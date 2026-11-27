@@ -1,0 +1,76 @@
+import type { ReviewItem, ReviewSnapshot } from "./review.ts";
+import type { TeachingPriorities } from "./capture.ts";
+import type { LearningCard } from "./learning-card.ts";
+import { clusterVersion } from "./learning-card.ts";
+export type PlanItemKind = "review" | "teach" | "inbox_followup";
+export type PlanItemStatus = "open" | "done" | "skipped";
+export interface PlanCaps { reviews: number; teach: number; followups: number }
+export interface PlanItem {
+ item_id: string; kind: PlanItemKind; order: number; title: string; reason: string;
+ refs: { prop_ids?: string[]; ticket_id?: string; cluster_id?: string; cluster_version?: string; inbox_ids?: string[]; node_ids?: string[] };
+ due?: string; retrievability?: number; status: PlanItemStatus; status_at?: string; note?: string;
+}
+export interface DailyPlan {
+ version: 1; date: string; timezone: string; status: "building" | "ready" | "failed";
+ trigger: "nightly" | "catch_up" | "manual"; built_at: string; caps: PlanCaps;
+ triage: { organizer: string; clusters: number; research: { status: string; ready: number; pending: number }; unprocessed: number; pending_fetch: number; stale: number };
+ items: PlanItem[]; error?: string;
+}
+export function planTimezone(tz = "Asia/Shanghai") { try { new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(); return tz; } catch { return "Asia/Shanghai"; } }
+export function planDate(now: number = Date.now(), tz = "Asia/Shanghai") { return new Intl.DateTimeFormat("en-CA", { timeZone: planTimezone(tz), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(now)); }
+export function validPlanDate(date: string) { return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date; }
+export function dayEndMs(date: string) { return Date.parse(`${date}T23:59:59.999+08:00`); }
+export function readCaps(env: Readonly<Record<string, string | undefined>>): PlanCaps {
+ const n = (key: string, fallback: number) => { const v = env[key]?.trim(); const x = v ? Number(v) : NaN; return Number.isSafeInteger(x) && x >= 0 ? x : fallback; };
+ return { reviews: n("LH_PLAN_MAX_REVIEWS", 20), teach: n("LH_PLAN_MAX_TEACH", 2), followups: n("LH_PLAN_MAX_FOLLOWUPS", 3) };
+}
+export interface PlanInputs { review: ReviewSnapshot; priorities: TeachingPriorities; cards: LearningCard[]; now: number; staleDays: number }
+export function reviewReason(item: ReviewItem, now: number, names: Map<string, string>) {
+ if (item.confusionWith?.length) return `上次和「${item.confusionWith.map(id => names.get(id) ?? id).join("、")}」搞混了，一起练`;
+ if (!item.reps) return "新知识点，第一次复习";
+ const days = Math.max(0, Math.floor((now - Date.parse(item.due)) / 86400000));
+ return `${days ? `已过期 ${days} 天` : "今天到期"}${item.retrievability === undefined ? "" : `，记得率约 ${Math.round(item.retrievability * 100)}%`}`;
+}
+export function buildPlanItems(input: PlanInputs, caps: PlanCaps, previous?: DailyPlan): PlanItem[] {
+ const { review, priorities, cards, now, staleDays } = input, items: PlanItem[] = [];
+ const names = new Map(review.scheduled.map(x => [x.id, x.name]));
+ const add = (item: Omit<PlanItem, "order" | "status">) => items.push({ ...item, title: item.title.slice(0, 120), order: items.length + 1, status: "open" });
+ const sort = (a: ReviewItem, b: ReviewItem) => Date.parse(a.due) - Date.parse(b.due) || (a.retrievability ?? 1) - (b.retrievability ?? 1) || a.id.localeCompare(b.id);
+ const reviews = [...[...review.dueReviews].sort(sort), ...[...review.dueNew].sort(sort)].filter(x => x.routing !== "teaching").slice(0, caps.reviews);
+ for (const r of reviews) add({ item_id: `review:${r.id}`, kind: "review", title: r.name, reason: reviewReason(r, now, names), refs: { prop_ids: [r.id] }, due: r.due, retrievability: r.retrievability });
+ const reviewed = new Set(reviews.map(x => x.id)), severity = { high: 0, medium: 1, low: 2 }, cn = { high: "高", medium: "中", low: "低" };
+ let taught = 0;
+ for (const t of [...priorities.needsTeaching].filter(t => !t.status || t.status === "open").sort((a,b) => severity[a.severity] - severity[b.severity] || a.created_at.localeCompare(b.created_at))) {
+  if (taught >= caps.teach) break;
+  add({ item_id: `teach:ticket:${t.ticket_id}`, kind: "teach", title: t.prop_ids.map(id => names.get(id) ?? id).join("、"), reason: `你说过“没懂”（严重度：${cn[t.severity]}），需要重讲`, refs: { ticket_id: t.ticket_id, prop_ids: t.prop_ids } }); taught++;
+ }
+ const clusters = priorities.clusters ?? [];
+ for (const card of cards) {
+  if (taught >= caps.teach) break;
+  const c = clusters.find(c => c.cluster_id === card.cluster_id);
+  if (card.status !== "ready" || !c || c.status !== "open" || (card.linked_node_ids.length > 0 && card.linked_node_ids.every(id => reviewed.has(id)))) continue;
+  add({ item_id: `teach:card:${c.cluster_id}`, kind: "teach", title: c.summary, reason: `学习卡已备好：收件箱里 ${c.item_count} 条相关内容`, refs: { cluster_id: c.cluster_id, cluster_version: card.cluster_version, node_ids: c.linked_node_ids, inbox_ids: c.item_ids } }); taught++;
+ }
+ let follows = 0;
+ for (const c of clusters.filter(c => c.status === "open")) {
+  if (follows >= caps.followups) break;
+  const card = cards.find(card => card.cluster_id === c.cluster_id), captured = priorities.inbox.filter(i => c.item_ids.includes(i.inbox_id));
+  const age = Math.max(0, ...captured.map(i => Math.floor((now - Date.parse(i.created_at)) / 86400000)));
+  if (card?.status === "ready") continue;
+  const reasons = [card?.status === "pending" && card.reason === "daily_cap" ? "学习卡还没生成（今天额度用完了），明晚再试" : card?.status === "pending" && card.reason === "model_unavailable" ? "学习卡还没生成（研究模型暂不可用），稍后再试" : card?.status === "pending" && card.reason === "generation_failed" ? "学习卡生成失败，稍后再试" : "学习卡还没生成，稍后再试"];
+  if (captured.some(i => i.fetch_status === "pending")) reasons.push("链接还没抓取");
+  if (age >= staleDays) reasons.push(`放了 ${age} 天还没整理，要不要保留？`);
+  add({ item_id: `inbox:${c.cluster_id}`, kind: "inbox_followup", title: c.summary, reason: reasons.join("；"), refs: { cluster_id: c.cluster_id, cluster_version: clusterVersion(c, priorities.inbox), inbox_ids: c.item_ids, node_ids: c.linked_node_ids } }); follows++;
+ }
+ return items.map(item => { const old = previous?.items.find(x => x.item_id === item.item_id); return old?.status_at ? { ...item, status: old.status, status_at: old.status_at, ...(old.note === undefined ? {} : { note: old.note }) } : item; });
+}
+export function mergeLiveStatus(plan: DailyPlan, live: { review: ReviewSnapshot; priorities: TeachingPriorities; cards: LearningCard[] }): DailyPlan {
+ return { ...plan, items: plan.items.map(item => {
+  if (item.status_at) return item;
+  const done = item.kind === "review" ? live.review.scheduled.some(r => item.refs.prop_ids?.includes(r.id) && r.lastReview && Date.parse(r.lastReview) > Date.parse(plan.built_at))
+   : item.refs.ticket_id ? !live.priorities.needsTeaching.some(t => t.ticket_id === item.refs.ticket_id && (!t.status || t.status === "open"))
+   : item.kind === "teach" ? live.priorities.clusters?.some(c => c.cluster_id === item.refs.cluster_id && c.status === "resolved")
+   : live.cards.some(c => c.cluster_id === item.refs.cluster_id && c.status === "ready");
+  return done ? { ...item, status: "done" as const } : item;
+ }) };
+}

@@ -1,16 +1,21 @@
 "use client";
+import { useT } from "@/lib/i18n";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2Icon, MicIcon } from "lucide-react";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
+import { isSpeechCancelled, useSpeech } from "@/components/speech/use-speech";
+import { transcribeAudio } from "@/components/speech/recognize";
 import { Hint } from "@/components/ui/hint";
 import { deepgramListenUrl, type DictationLanguage } from "@/src/core";
 import { useDictationLanguage } from "@/components/dictation-preference";
 import { setDictationActive } from "@/components/dictation-state";
+import { openMicrophone } from "@/components/speech/audio-devices";
 export { isDictationActive } from "@/components/dictation-state";
 
 /**
- * Voice dictation — the cloud engine (STT wave 1, 2026-09-17).
+ * Voice dictation uses Deepgram streaming when configured, otherwise the
+ * local speech service records a clip and appends its transcript on finish.
  *
  * Architecture (docs/research/stt.md): the renderer captures mic audio in
  * an AudioWorklet (public/worklets/pcm-capture.js → linear16 16kHz mono),
@@ -246,6 +251,7 @@ export type DictationPhase = "idle" | "connecting" | "recording" | "stopping";
 
 export type Dictation = {
 	phase: DictationPhase;
+	engine?: "deepgram" | "local";
 	/** Terminal-state explanation, shown inside the wide button (cleared on the next start). */
 	error: string | null;
 	/** Latest observed RMS, 0..1 — sampled by the meter's own tick, never reset. */
@@ -282,8 +288,12 @@ export type Dictation = {
  * question waits.
  */
 export function useDictation({ append }: { append: (text: string) => void }): Dictation {
+	const t = useT();
 	const { getLanguage } = useDictationLanguage();
 	const [phase, setPhase] = useState<DictationPhase>("idle");
+	const [engine, setEngine] = useState<"deepgram" | "local">();
+	const engineRef = useRef<"deepgram" | "local">("deepgram");
+	const localSpeech = useSpeech();
 	const [error, setError] = useState<string | null>(null);
 	/** Latest RMS from the worklet — the meter samples this (dictate pattern). */
 	const levelRef = useRef(0);
@@ -417,20 +427,21 @@ export function useDictation({ append }: { append: (text: string) => void }): Di
 						})
 						.catch(() => {
 							if (gen === genRef.current) {
-								setError("Deepgram reconnect failed");
+								setError(t("voice.reconnectFailed"));
 								cleanup();
 							}
 						});
 				} else {
-					setError(`Deepgram connection lost (${ev.code})`);
+					setError(t("voice.connectionLost", { code: ev.code }));
 					cleanup();
 				}
 			});
 		},
-		[cleanup],
+		[cleanup, t],
 	);
 
 	const start = useCallback(async () => {
+		engineRef.current = "deepgram";
 		setDictationActive(true);
 		setError(null);
 		setPhase("connecting");
@@ -443,23 +454,45 @@ export function useDictation({ append }: { append: (text: string) => void }): Di
 			language = await getLanguage();
 		} catch (e) {
 			if (gen !== genRef.current) return;
-			setError(e instanceof Error ? e.message : "Dictation language unavailable");
+			setError(e instanceof Error ? e.message : t("graph.dictation.language.unavailable"));
 			cleanup();
 			return;
 		}
 		if (gen !== genRef.current) return;
 
-		// Mitigation D: the warm token (pre-minted at mount / after the last
-		// run) resolves ~instantly; a cold/keyless mint surfaces below. The
-		// mic is the long pole (macOS HAL + APM init) and gates everything —
-		// the token runs concurrently with it. 127.0.0.1 is a secure
-		// context, so getUserMedia works without TLS; macOS TCC prompts on
-		// first use.
-		const tokenPromise = warmTokens.mint();
-		tokenPromise.catch(() => {}); // surfaced below; no unhandled rejection
-		const micPromise = navigator.mediaDevices.getUserMedia({
-			audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-		});
+		// Resolve the transport before choosing streaming capture or a local clip.
+		let token: string;
+		try {
+			token = await warmTokens.mint();
+			engineRef.current = "deepgram";
+			setEngine("deepgram");
+		} catch {
+			if (gen !== genRef.current) return;
+			try {
+				const health = await fetch("/api/speech/health");
+				if (!health.ok) throw new Error(t("lang.dictationUnavailable"));
+				const status = await health.json() as { ok: boolean };
+				if (!status.ok) throw new Error(t("lang.dictationUnavailable"));
+				if (gen !== genRef.current) return;
+				engineRef.current = "local";
+				setEngine("local");
+				const capture = localSpeech.record();
+				setPhase("recording");
+				const audio = await capture;
+				if (gen !== genRef.current) return;
+				setPhase("stopping");
+				const transcript = await transcribeAudio(audio, language);
+				if (gen !== genRef.current) return;
+				bufferRef.current.push(transcript.text);
+			} catch (cause) {
+				if (gen === genRef.current && !isSpeechCancelled(cause)) setError(t("lang.dictationUnavailable"));
+			} finally {
+				if (gen === genRef.current) cleanup();
+			}
+			return;
+		}
+		if (gen !== genRef.current) return;
+		const micPromise = openMicrophone({ channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true });
 		let stream: MediaStream;
 		try {
 			stream = await micPromise;
@@ -503,34 +536,29 @@ export function useDictation({ append }: { append: (text: string) => void }): Di
 			if (gen !== genRef.current) return;
 			const msg =
 				e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "SecurityError")
-					? "Microphone permission denied"
+					? t("graph.microphone.permission.denied")
 					: e instanceof Error
 						? e.message
-						: "mic unavailable";
+						: t("graph.mic.unavailable");
 			setError(msg);
 			cleanup();
 			return;
 		}
 		if (gen !== genRef.current) return;
-		let token: string;
-		try {
-			token = await tokenPromise;
-		} catch (e) {
-			if (gen !== genRef.current) return;
-			setError(e instanceof Error ? e.message : "token unavailable");
-			cleanup();
-			return;
-		}
-		if (gen !== genRef.current) return;
+
 		// Mitigation B: the handshake fires the moment the graph is live,
 		// overlapping any remaining token wait — mic-gated, never before it.
 		openSocket(gen, token, language);
-	}, [openSocket, cleanup, getLanguage]);
+	}, [openSocket, cleanup, getLanguage, t]);
 
 	const stop = useCallback(() => {
 		const gen = genRef.current;
 		if (phase !== "recording" && phase !== "connecting") return;
 		setPhase("stopping");
+		if (engineRef.current === "local") {
+			localSpeech.stopRecording();
+			return;
+		}
 
 		// Mic dies FIRST — no more audio enqueues (dictate pattern). The
 		// per-run nodes die with it; the AudioContext stays (mitigation C).
@@ -565,8 +593,9 @@ export function useDictation({ append }: { append: (text: string) => void }): Di
 		// buffer makes that flush a no-op. Also kills a "stopping" run: the
 		// flush already underway is abandoned (its timer is cleared inside).
 		bufferRef.current = [];
+		localSpeech.cancelRecording();
 		cleanup();
-	}, [phase, cleanup]);
+	}, [phase, cleanup, localSpeech.cancelRecording]);
 
 	const finish = useCallback((): Promise<void> => {
 		return new Promise((resolve) => {
@@ -600,11 +629,20 @@ export function useDictation({ append }: { append: (text: string) => void }): Di
 	// page owns ONE hook instance, and only the mounted page's listener is
 	// attached.
 	useEffect(() => {
-		warmTokens.refresh(); // pre-mint at mount (mitigation D) — silent if keyless
+		void warmTokens.mint().then(() => {
+			setEngine("deepgram");
+		}).catch(async () => {
+			try {
+				const health = await fetch("/api/speech/health");
+				if (health.ok) setEngine("local");
+				else setError(t("lang.dictationUnavailable"));
+			} catch { setError(t("lang.dictationUnavailable")); }
+		});
 		return () => {
 			// Navigation cancels capture: invalidate every pending await before
 			// releasing resources, and never append into a different page's input.
 			bufferRef.current = [];
+			localSpeech.cancelRecording();
 			cleanup(false);
 		};
 	}, [cleanup]);
@@ -618,7 +656,8 @@ export function useDictation({ append }: { append: (text: string) => void }): Di
 	}, [cancel]);
 
 	return {
-		phase,
+		phase: engine === "local" && phase === "recording" && localSpeech.isStartingRecording ? "connecting" : phase,
+		engine,
 		error,
 		levelRef,
 		active: phase !== "idle",
@@ -643,7 +682,10 @@ export function useDictation({ append }: { append: (text: string) => void }): Di
  *             (full text in the tooltip), cleared on the next click.
  */
 export function DictationBar({ dictation }: { dictation: Dictation }) {
-	const { phase, error, levelRef, toggle, active, clearError } = dictation;
+	const t = useT();
+	const { phase, error, levelRef, toggle, active, clearError, engine } = dictation;
+	const engineLabel = t(engine === "local" ? "lang.localDictation" : engine === "deepgram" ? "lang.cloudDictation" : "lang.voiceInput");
+	const errorLabel = error === DICTATION_KEYLESS ? t("graph.dictation.needs.a.deepgram.key") : error;
 	const { open: openSettings } = useSettingsDialog();
 	/** The keyless click (zero-keys wave, owner dictation trio): the errored
 	 *  idle button deep-links Settings → Keys → the Deepgram row and clears
@@ -695,7 +737,7 @@ export function DictationBar({ dictation }: { dictation: Dictation }) {
 		return (
 			<Hint
 				// The error line truncates in the button; its tooltip reveals it.
-				label={error ?? "Dictate"}
+				label={errorLabel ?? engineLabel}
 				action={error ? undefined : "toggle-dictation"}
 				side="top"
 			>
@@ -709,12 +751,12 @@ export function DictationBar({ dictation }: { dictation: Dictation }) {
 							toggle();
 						}
 					}}
-					aria-label={error ? `Dictation failed: ${error}` : "Start dictation"}
+					aria-label={errorLabel ? t("graph.dictation.failed", { error: errorLabel }) : engineLabel}
 					data-testid="dictation-toggle"
 					className="flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-border/50 bg-card/50 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground"
 				>
 					<MicIcon className="size-3.5" />
-					<span className="max-w-full truncate">{error ?? "Dictate"}</span>
+					<span className="max-w-full truncate">{errorLabel ?? engineLabel}</span>
 				</button>
 			</Hint>
 		);
@@ -722,19 +764,22 @@ export function DictationBar({ dictation }: { dictation: Dictation }) {
 
 	return (
 		<div className="flex w-full min-w-0 items-center gap-2" data-testid="dictation-bar">
-			<Hint label="Stop dictation (Esc)" side="top">
+			<Hint label={t("graph.stop.dictation.esc")} side="top">
 				<button
 					type="button"
 					onClick={toggle}
 					disabled={phase === "stopping"}
-					aria-label="Stop dictation"
+					aria-label={t("graph.stop.dictation")}
 					data-testid="dictation-toggle"
 					className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-destructive/10 px-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/20"
 				>
 					{phase === "stopping" ? <Loader2Icon className="size-3.5 animate-spin" /> : <MicIcon className="size-3.5" />}
-					Stop
+					{t("graph.stop")}
 				</button>
 			</Hint>
+			<span role="status" className="max-w-[12rem] truncate text-xs text-muted-foreground">
+				{engine === "local" ? t(phase === "stopping" ? "lang.localRecognizing" : "lang.localRecording") : engineLabel}
+			</span>
 			<span className="size-1.5 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden />
 			<div ref={meterRef} className="flex h-4 min-w-0 flex-1 items-center gap-[2px]" data-testid="dictation-meter">
 				{levels.slice(-cellCount).map((v, i) => (

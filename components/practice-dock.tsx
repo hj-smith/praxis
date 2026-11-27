@@ -3,11 +3,28 @@
 import { useCallback, useRef, useState } from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { ToolContentResponse } from "@/components/ai-elements/message";
+import { VisualAidControls, VisualAidPanel } from "@/components/visual-aid-panel";
+import { PracticeBridgeSteps, type PracticeProblemInput } from "@/components/practice-bridge-steps";
+import { plainMarkdownSummary } from "@/components/practice-window";
 import { Button } from "@/components/ui/button";
 import { joinDictation, useDictationTarget } from "@/components/dictation";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { PathInput } from "@/components/path-input";
 import { cn } from "@/lib/utils";
+import { useI18n, useT } from "@/lib/i18n";
+import { ScenePractice, type ScenePracticeProps } from "@/components/language/scene-practice";
+import { useSceneSession } from "@/components/language/scene-session";
+
+const copy = {
+	en: {
+		problem: "Problem", thinking: "YOUR THINKING", placeholder: "Work here, think out loud.",
+		compacting: "compacting session…", submitHint: "↵ submits · ⇧↵ newline", submit: "Submit thinking",
+	},
+	"zh-CN": {
+		problem: "练习题", thinking: "你的思路", placeholder: "在这里作答，写下你的思路。",
+		compacting: "正在压缩会话…", submitHint: "↵ 提交 · ⇧↵ 换行", submit: "提交思路",
+	},
+};
 
 /**
  * The practice dock (practice sessions, owner design 2026-10-04): an
@@ -24,17 +41,18 @@ import { cn } from "@/lib/utils";
  * collapsed (hidden) so a half-written trace survives scrolling.
  *
  * The commitment (modelSolution, decisionPoints, …) rides the tool call's
- * arguments and is NOT rendered here — only the statement is the
- * learner's. Esc dismisses the problem (the layered-Esc chain; the
+ * arguments and is NOT rendered here. The statement and visible
+ * scaffolding are the learner's. Esc dismisses the problem (the layered-Esc chain; the
  * confirm dialog then the silent route) — claimed by the page, not here.
  */
 
 export interface PracticeDockProps {
+	/** The scene uses the same dock; its state is folded by the session owner. */
+	scene?: ScenePracticeProps;
 	/** The active problem's tool-call id (submissions target it). */
 	problemCallId: string;
-	/** The pose's arguments — only the statement is the learner's (the
-	 *  mode badge would edge toward announcing the target; dropped). */
-	input: { statement: string };
+	/** The pose's statement and optional worked/completion scaffolding. */
+	input: PracticeProblemInput;
 	/** Collapse state, owned by the DockOverlay. */
 	expanded: boolean;
 	onExpand: () => void;
@@ -49,7 +67,30 @@ export interface PracticeDockProps {
 	compactionRunning?: boolean;
 }
 
-export function PracticeDock({ problemCallId, input, expanded, onExpand, onSubmit, onEscape, compactionRunning = false }: PracticeDockProps) {
+export function PracticeDock(props: PracticeDockProps) {
+	const t = useT();
+	const session = useSceneSession(props.problemCallId);
+	const scene = props.scene ?? session;
+	if (scene) {
+		return <>
+			<div hidden={!props.expanded}>
+				<ScenePractice {...scene} disabled={props.compactionRunning || scene.disabled} />
+			</div>
+			{!props.expanded && <button
+				type="button" data-testid="practice-dock-bar" onClick={props.onExpand}
+				className="flex min-h-11 w-full items-center gap-2 px-4 py-3 text-left text-sm text-muted-foreground"
+			>
+				<ChevronRightIcon aria-hidden className="size-4 shrink-0 rotate-90" />
+				<span className="font-medium">{t("lang.scene.title")}</span>
+				<span className="min-w-0 flex-1 truncate">{scene.state.spec.setting}</span>
+			</button>}
+		</>;
+	}
+	return <ThinkingPracticeDock {...props} />;
+}
+
+function ThinkingPracticeDock({ problemCallId, input, expanded, onExpand, onSubmit, onEscape, compactionRunning = false }: PracticeDockProps) {
+	const labels = copy[useI18n().locale];
 	const [thinking, setThinking] = useState("");
 	// Ref MIRRORS the field ("nothing gets lost", the question-dock
 	// discipline): a submit resuming after `await finishDictation()` reads
@@ -93,8 +134,8 @@ export function PracticeDock({ problemCallId, input, expanded, onExpand, onSubmi
 				className="flex w-full cursor-pointer items-center gap-2 px-4 py-3 text-left text-sm text-muted-foreground transition-colors hover:text-foreground"
 			>
 				<ChevronRightIcon className="size-4 shrink-0 rotate-90" />
-				<span className="font-medium">Problem</span>
-				<span className="min-w-0 flex-1 truncate">{input.statement}</span>
+				<span className="font-medium">{labels.problem}</span>
+				<span className="min-w-0 flex-1 truncate">{plainMarkdownSummary(input.statement)}</span>
 			</button>
 		);
 	}
@@ -107,10 +148,15 @@ export function PracticeDock({ problemCallId, input, expanded, onExpand, onSubmi
 			    markdown + LaTeX rendered, capped by the measured column
 			    (--dock-max-h; the old fixed 40vh cut long problems short). */}
 			<div data-dock-scroll-area="" className="max-h-[var(--dock-max-h,40vh)] overflow-y-auto px-4 pt-3 pb-2">
-				<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Problem</div>
+				<div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+					<div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{labels.problem}</div>
+					<VisualAidControls subjectId={problemCallId} text={input.statement} isUnansweredQuestion renderInlinePanel={false} />
+				</div>
 				<div className="lh-prose text-[15px]">
 					<ToolContentResponse>{input.statement}</ToolContentResponse>
 				</div>
+				<VisualAidPanel subjectId={problemCallId} className="mt-2" />
+				<PracticeBridgeSteps input={input} />
 			</div>
 
 			{/* The learner's half: Enter SENDS (owner round 2, 2026-10-05);
@@ -120,7 +166,7 @@ export function PracticeDock({ problemCallId, input, expanded, onExpand, onSubmi
 				className="m-1.5 rounded-[10px] border border-border/70 bg-background/60 transition-colors focus-within:border-primary/50"
 			>
 				<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-					YOUR THINKING
+					{labels.thinking}
 				</div>
 				<PathInput
 					value={thinking}
@@ -144,7 +190,7 @@ export function PracticeDock({ problemCallId, input, expanded, onExpand, onSubmi
 							submit();
 						}
 					}}
-					placeholder="Work here, think out loud."
+					placeholder={labels.placeholder}
 					className={cn(
 						"field-sizing-content lh-input max-h-64 min-h-16 w-full resize-none bg-transparent px-2.5 pb-2 outline-none placeholder:text-muted-foreground",
 					)}
@@ -155,7 +201,7 @@ export function PracticeDock({ problemCallId, input, expanded, onExpand, onSubmi
 				    field 10 − p-1 (4) = button 6. */}
 				<div className="flex items-center justify-between gap-2 p-1">
 					<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">
-						{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
+						{compactionRunning ? labels.compacting : labels.submitHint}
 					</span>
 					<Button
 						type="button"
@@ -164,7 +210,7 @@ export function PracticeDock({ problemCallId, input, expanded, onExpand, onSubmi
 						onClick={() => submit()}
 						className="ml-auto h-9 rounded-[6px] px-3.5 text-sm font-medium"
 					>
-						Submit thinking
+						{labels.submit}
 					</Button>
 				</div>
 			</div>

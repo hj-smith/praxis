@@ -61,6 +61,8 @@ export function graphRevision(): number {
 		LEDGER_FILES.chains,
 		LEDGER_FILES.sessions,
 		LEDGER_FILES.coverage,
+		LEDGER_FILES.mutations,
+		LEDGER_FILES.epistemic,
 		POSITIONS_FILE,
 	]) {
 		try {

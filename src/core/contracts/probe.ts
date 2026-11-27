@@ -31,6 +31,10 @@ export interface ProbeAssessment {
 	strands: ProbeStrand[];
 	/** Optional overall synthesis: the learner's apparent goal and edge. */
 	summary?: string;
+	/** Concrete learner misconceptions or flawed mental models surfaced during probing. */
+	misconceptionsDetected?: string[];
+	/** Unverified external claims or learner-stated assumptions for the teacher to verify before relying on them. */
+	assumptionsToVerify?: string[];
 }
 
 /** probe_done tool input (the assessment the prober authors). */
@@ -64,6 +68,18 @@ export const probeDoneInputSchema = Type.Object({
 			summary: Type.Optional(
 				Type.String({
 					description: "Optional overall synthesis: his apparent goal and where the teaching should enter.",
+				}),
+			),
+			misconceptionsDetected: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						"Concrete misconceptions or flawed mental models surfaced during probing — listed explicitly so the teacher confronts and repairs each one rather than building on top of it.",
+				}),
+			),
+			assumptionsToVerify: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						"Unverified external claims, [unverified source] assertions, or learner-stated premises that must be checked from first principles or primary evidence before teaching builds on them.",
 				}),
 			),
 		},

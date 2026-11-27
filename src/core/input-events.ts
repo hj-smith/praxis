@@ -42,11 +42,15 @@ import {
 	newMessageId,
 	questionCallsOf,
 	pendingProblemDismissalOf,
+	newSceneControlMessage,
 } from "./native-messages.ts";
+import { sceneStateOf } from "./scene.ts";
 import { QUESTION_TOOLS, toolQuestionKind } from "./pending.ts";
 
 /** One client-originated input event (the POST body's `input`). */
 export type ChatInput =
+	| { type: "scene-coach"; problemCallId: string; text: string }
+	| { type: "scene-end"; problemCallId: string }
 	| { type: "text"; text: string }
 	| { type: "answer"; toolCallId: string; answer: QuestionAnswerData }
 	| { type: "continue" }
@@ -164,6 +168,14 @@ export function parseChatInput(input: unknown): ChatInput {
 	if (typeof input !== "object" || input === null) throw new ChatInputError("input must be an object");
 	const i = input as Record<string, unknown>;
 	switch (i.type) {
+		case "scene-coach":
+		case "scene-end":
+			if (typeof i.problemCallId !== "string" || !i.problemCallId) {
+				throw new ChatInputError("scene input requires problemCallId");
+			}
+			if (i.type === "scene-end") return { type: "scene-end", problemCallId: i.problemCallId };
+			if (typeof i.text !== "string" || !i.text.trim()) throw new ChatInputError("scene-coach requires text");
+			return { type: "scene-coach", problemCallId: i.problemCallId, text: i.text };
 		case "text":
 			if (typeof i.text !== "string" || (i.text as string).trim().length === 0) {
 				throw new ChatInputError("text input requires non-empty text");
@@ -216,6 +228,15 @@ export function inputAppends(
 	input: ChatInput,
 ): LhMessage[] {
 	switch (input.type) {
+		case "scene-coach":
+		case "scene-end": {
+			const active = activeProblemOf(record.messages);
+			if (record.kind !== "practice" || active?.toolCallId !== input.problemCallId ||
+				sceneStateOf(record.messages, input.problemCallId) === null) {
+				throw new ChatInputError("scene input targets no active scene problem");
+			}
+			return [newSceneControlMessage(input.problemCallId, input.type, input.type === "scene-coach" ? input.text : undefined)];
+		}
 		case "text":
 			return [...dismissalConclusion(record), newUserMessage(input.text)];
 		case "answer": {

@@ -1,25 +1,30 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useI18n, useT } from "@/lib/i18n";
 import { ArrowDownIcon, ChevronRightIcon, PlayIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { finishDictation, isDictationActive, joinDictation, useDictationTarget } from "@/components/dictation";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { PathInput } from "@/components/path-input";
 import { MalformedQuestion } from "@/components/malformed-question";
+import { DeterministicAnswerInput } from "./answer-inputs/deterministic";
+import { OpenAnswerInput } from "./answer-inputs/open";
+import { SpokenAnswerInput } from "./answer-inputs/spoken";
+import { MicrophoneInput } from "./speech/microphone-input";
+import { useLanguageContext, useLanguageReady } from "./language/language-context";
 import { ToolContentResponse } from "@/components/ai-elements/message";
+import { VisualAidControls, VisualAidPanel } from "@/components/visual-aid-panel";
 import { cn } from "@/lib/utils";
 import {
 	buildAnswer,
+	questionDataFor,
+	isAnswerReady,
 	repairMathForDisplay,
 	normalizeQuizType,
 	CONFIDENCE_STOPS,
 	DEFAULT_CONFIDENCE_INDEX,
 	emptyDockSelection,
-	normalizeOptions,
-	resolveCorrect,
-	seededRandom,
-	shuffleOptions,
 	toolQuestionKind,
 	parseAskInput,
 	parseQuizInput,
@@ -33,12 +38,41 @@ import {
 	type QuestionAnswerData,
 	type QuestionFormDraft,
 	type QuestionData,
-	type QuestionMode,
 	type QuizToolInput,
 	type SelectMode,
 	type Phase3,
 } from "@/src/core";
 import { CONFIDENCE_COLORS, confidenceRailStyle } from "@/components/confidence-rail";
+
+const copy = {
+	en: {
+		probe: "Probe", recall: "Recall", prediction: "Prediction", check: "Check", explain: "Explain", question: "Question",
+		reveal: "Check your understanding", open: "Open", answer: "Answer", selectAll: " · select all that apply",
+		confidence: "Confidence", confidenceDescription: "Confidence — the probability your selected answer is correct",
+		confidenceHint: "The probability your selected answer is correct — 50% is a coin flip. Adjust with ←/→.",
+		confidenceValue: (value: number) => `${value} percent`,
+		yourAnswer: "Your answer", answerPlaceholder: "Type your answer…", otherPlaceholder: "Type your own answer…",
+		thinkingPlaceholder: "Why this answer? Whatever comes to mind.", compacting: "compacting session…",
+		submitHint: "↵ submits · ⇧↵ newline", submit: "Submit answer", dontKnow: "I don't know", thinking: "YOUR THINKING",
+		richInputHint: "Use Submit answer to send · Enter adds a line in text fields",
+	},
+	"zh-CN": {
+		probe: "摸底", recall: "回忆", prediction: "预测", check: "检查", explain: "解释", question: "提问",
+		reveal: "检查你的理解", open: "开始", answer: "作答", selectAll: " · 选择所有符合的选项",
+		confidence: "把握程度", confidenceDescription: "把握程度——你认为所选答案正确的概率",
+		confidenceHint: "你认为所选答案正确的概率——50% 表示两种结果一样可能。使用 ←/→ 调整。",
+		confidenceValue: (value: number) => `百分之${value}`,
+		yourAnswer: "你的回答", answerPlaceholder: "输入你的回答…", otherPlaceholder: "输入你自己的答案…",
+		thinkingPlaceholder: "为什么选这个？想到什么写什么。", compacting: "正在压缩会话…",
+		submitHint: "↵ 提交 · ⇧↵ 换行", submit: "提交回答", dontKnow: "我不知道", thinking: "你的思路",
+		richInputHint: "点击“提交回答”发送 · Enter 在文本框中换行",
+	},
+};
+
+function LegacyEnterSubmit({ submit }: { submit: () => void }) {
+	useEnterSubmits(submit);
+	return null;
+}
 
 /**
  * The question dock — a pending quiz/ask REPLACES the chat composer: the
@@ -114,6 +148,7 @@ export function QuestionDock({
 	dictationClaim = true,
 	compactionRunning = false,
 }: QuestionDockProps) {
+	const labels = copy[useI18n().locale];
 	// The probe-phase names (owner, 2026-10-09) canonicalize onto their
 	// teach twins for every dock concern — parse dispatch, labels, kinds:
 	// the probe quiz ("probe") is quiz-shaped, the probe free-recall
@@ -123,7 +158,7 @@ export function QuestionDock({
 	// The chip's display name carries the tool's OWN name (owner
 	// 2026-10-09): probe-phase questions label Probe/Recall in the
 	// composer; teach tools keep the standing labels.
-	const toolLabel = toolName === "probe" ? "Probe" : toolName === "recall" ? "Recall" : undefined;
+	const toolLabel = toolName === "probe" ? labels.probe : toolName === "recall" ? labels.recall : undefined;
 	// Parse, don't cast (src/core/tool-parts.ts): the model authored this
 	// input, and only the schema the tool declared vouches for its shape.
 	// The dock mounts on input-available parts (already validated at the
@@ -147,7 +182,7 @@ export function QuestionDock({
 					label={
 						(canonical === "quiz" || canonical === "explain") &&
 						normalizeQuizType((parsed as { type?: unknown }).type) === "predict"
-							? "Prediction"
+							? labels.prediction
 							: undefined
 					}
 				/>
@@ -200,7 +235,7 @@ export function QuestionDockBar({
 	question: string;
 	onExpand: () => void;
 	variant?: "collapsed" | "reveal";
-	/** The kind chip's text (owner 2026-10-03): "Prediction" when a
+	/** The kind chip's text (owner 2026-10-03): labels.prediction when a
 	 *  predict-type quiz minimizes by scroll — predictions never use the
 	 *  reveal variant, but the scroll-collapse strip can still hide them. */
 	label?: string;
@@ -208,6 +243,7 @@ export function QuestionDockBar({
 	 *  label Probe/Recall — the phase boundary visible in the composer. */
 	toolLabel?: string;
 }) {
+	const labels = copy[useI18n().locale];
 	if (variant === "reveal") {
 		return (
 			<button
@@ -220,11 +256,11 @@ export function QuestionDockBar({
 					<PlayIcon className="size-3.5" />
 				</span>
 				<span className="min-w-0 flex-1">
-					<span className="block text-sm font-medium">Check your understanding</span>
+					<span className="block text-sm font-medium">{labels.reveal}</span>
 					<span className="block truncate text-xs text-muted-foreground">{teaserText(question)}</span>
 				</span>
 				<span className="flex shrink-0 items-center gap-1 text-xs font-medium text-primary">
-					Open <ChevronRightIcon className="size-3.5" />
+					{labels.open} <ChevronRightIcon className="size-3.5" />
 				</span>
 			</button>
 		);
@@ -239,11 +275,11 @@ export function QuestionDockBar({
 			<span className="shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 				{label ??
 							toolLabel ??
-							(toolName === "quiz" ? "Check" : toolName === "explain" ? "Explain" : "Question")}
+							(toolName === "quiz" ? labels.check : toolName === "explain" ? labels.explain : labels.question)}
 			</span>
 			<span className="min-w-0 flex-1 truncate text-muted-foreground">{teaserText(question)}</span>
 			<span className="flex shrink-0 items-center gap-1 text-xs font-medium">
-				Answer <ArrowDownIcon className="size-3.5" />
+				{labels.answer} <ArrowDownIcon className="size-3.5" />
 			</span>
 		</button>
 	);
@@ -263,58 +299,20 @@ function QuestionDockForm({
 	dictationClaim = true,
 	compactionRunning = false,
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
+	const { locale } = useI18n();
+	const labels = copy[locale];
+	const t = useT();
+	const language = useLanguageContext();
+	const languageReady = useLanguageReady();
 	const kind = toolQuestionKind(toolName);
+	const quizSpec = kind === "quiz" ? input as QuizToolInput : undefined;
+	const spokenInput = quizSpec?.answerType === "spoken";
+	const richInput = quizSpec?.answerType !== undefined && quizSpec.answerType !== "single" && quizSpec.answerType !== "multi";
+	const openInput = ["short_text", "formula", "code", "sketch"].includes(quizSpec?.answerType ?? "");
 
-	// Canonical QuestionData, built once per question. Quiz options are
-	// deterministically shuffled (seeded by toolCallId) so position never leaks
-	// correctness AND server/client render the same order (hydration-safe);
-	// the display order is snapshotted into the answer record at submit time.
-	const qd = useMemo<QuestionData>(() => {
-		const quizInput = kind === "quiz" ? (input as QuizToolInput) : null;
-		const askInput = kind === "ask" ? (input as AskToolInput) : null;
-		const explainInput = kind === "explain" ? (input as ExplainToolInput) : null;
-		const multi = input instanceof Object && "multiSelect" in input ? input.multiSelect === true : false;
-		const mode: QuestionMode =
-			kind === "quiz"
-				? multi
-					? "multi-select"
-					: "single-select"
-				: askInput?.options?.length
-					? multi
-						? "multi-select"
-						: "single-select"
-						: "text";
-		const options = normalizeOptions(
-			(quizInput?.options ?? askInput?.options ?? []) as { label: string; value?: string }[],
-		);
-		const ordered = kind === "quiz" && options.length > 0 ? shuffleOptions(options, seededRandom(toolCallId)) : options;
-		const q: QuestionData = {
-			id: toolCallId,
-			kind,
-			// The role (owner 2026-10-03): predict questions gate by it in the
-			// view (never collapsed) and the answered card tucks the explanation.
-			questionType: kind === "quiz" ? normalizeQuizType((input as { type?: unknown }).type) : undefined,
-			question: input.question,
-			context: input.details,
-			mode,
-			options: ordered,
-			createdAt: new Date().toISOString(),
-		};
-		if (quizInput) {
-			const resolved = resolveCorrect(quizInput.correctAnswer, ordered);
-			if (resolved.error) console.error("[quiz] correctAnswer did not resolve:", resolved.error);
-			q.correctIndices = resolved.indices;
-			q.explanation = quizInput.explanation;
-		}
-		if (explainInput) {
-			// The commitment rides the question data (never sent to the
-			// client before answering) and snapshots into the answer at submit.
-			// One field, reasoning included — no separate explanation
-			// (owner ruling 2026-09-27).
-			q.committedAnswer = explainInput.correctAnswer;
-		}
-		return q;
-	}, [toolCallId, kind, input]);
+	// Canonical QuestionData, built once per question (question-data.ts —
+	// shared with the phone channel so both surfaces grade identically).
+	const qd = useMemo<QuestionData>(() => questionDataFor(toolCallId, toolName, input), [toolCallId, toolName, input]);
 
 	// The selection state machine lives in question-core (pure, tested):
 	// single-select displaces, multi-select coexists — picking the ask
@@ -325,6 +323,11 @@ function QuestionDockForm({
 	const [thinking, setThinking] = useState(initialDraft?.thinking ?? "");
 	const [other, setOther] = useState(initialDraft?.other ?? "");
 	const [text, setText] = useState(initialDraft?.text ?? "");
+	const [response, setResponse] = useState<AnswerRequest>(() => initialDraft?.response ?? (
+		quizSpec?.answerType === "ordering" ? { orderedValues: qd.options.map((option) => option.value) } : {}
+	));
+	const [answerBusy, setAnswerBusy] = useState(false);
+	const [thinkingBusy, setThinkingBusy] = useState(false);
 	/* Refs MIRROR the two dictation-target fields ("nothing gets lost"
 	 * round, owner 2026-10-01): the run's flush lands via setState, which
 	 * a closure waiting through `await finishDictation()` cannot observe
@@ -349,7 +352,7 @@ function QuestionDockForm({
 				// Ref-first (see the refs block above): the join is computed from
 				// the mirror, then both mirrors agree with state — a submit
 				// resuming post-finish reads the tail, never a stale closure.
-				if (qd.mode === "text") {
+				if (qd.mode === "text" && !richInput) {
 					const v = joinDictation(answerTextRef.current, t);
 					answerTextRef.current = v;
 					setText(v);
@@ -359,7 +362,7 @@ function QuestionDockForm({
 					setThinking(v);
 				}
 			},
-			[qd.mode],
+			[qd.mode, richInput],
 		),
 		// Released while a teach check sits unrevealed (owner 2026-10-03):
 		// the reading-thinking field owns dictated speech during the reading.
@@ -369,12 +372,12 @@ function QuestionDockForm({
 	const toggle = (idx: number) => setSel(toggleOption(selectMode, sel, idx));
 
 	const canSubmit =
-		qd.mode === "text"
+		richInput ? sel.dontKnow || isAnswerReady(quizSpec!, response) : qd.mode === "text"
 			? text.trim().length > 0
 			: sel.dontKnow || (sel.otherSelected && other.trim().length > 0) || sel.selected.size > 0;
 
 	const submit = () => {
-		if (!canSubmit || compactionRunning) return;
+		if (!canSubmit || compactionRunning || answerBusy || thinkingBusy) return;
 		/* FINISH DICTATION FIRST (owner, 2026-10-01): Enter may arrive while
 		 * a run is live with reasoning still in Deepgram's hands. Stop the
 		 * run, let the last finals land in the target field, and only then
@@ -390,11 +393,12 @@ function QuestionDockForm({
 	const doSubmit = () => {
 		if (!canSubmit) return;
 		const req: AnswerRequest = {
+			...(richInput ? response : {}),
 			dontKnow: sel.dontKnow,
 			values: [...sel.selected].map((i) => qd.options[i]!.value),
 			other: sel.otherSelected ? other : undefined,
-			text: qd.mode === "text" ? answerTextRef.current : undefined,
-			thinking: qd.mode !== "text" ? thinkingTextRef.current.trim() || undefined : undefined,
+			text: richInput ? response.text : qd.mode === "text" ? answerTextRef.current : undefined,
+			thinking: richInput || qd.mode !== "text" ? thinkingTextRef.current.trim() || undefined : undefined,
 			// Always sent on quiz answers (owner: 50 must mean 50, never
 			// "untouched"); buildAnswer drops it on "I don't know".
 			confidence: kind === "quiz" ? CONFIDENCE_STOPS[confIdx] : undefined,
@@ -407,6 +411,7 @@ function QuestionDockForm({
 			other,
 			text: answerTextRef.current,
 			confidenceIndex: confIdx,
+			response: richInput ? response : undefined,
 		});
 		onSubmit(buildAnswer(qd, req, toolName));
 	};
@@ -414,7 +419,6 @@ function QuestionDockForm({
 	/* ENTER SUBMITS FROM ANYWHERE (owner round 6, 2026-10-05): the same
 	 * law as the practice dock — dictated answers rarely focus the field.
 	 * Rides submit() so the dictation-flush law is shared, not forked. */
-	useEnterSubmits(submit);
 
 	// Selecting Other never clears the thinking field — two channels, the
 	// answer and the reasoning behind it, side by side.
@@ -476,9 +480,10 @@ function QuestionDockForm({
 	};
 
 	useEffect(() => {
-		if (!active || rowCount === 0) return;
+		if (!active || richInput || rowCount === 0) return;
 		const onKeyDown = (e: KeyboardEvent) => {
 			const t = e.target as HTMLElement | null;
+			if (t?.closest?.('[role="dialog"]')) return;
 			// A TYPING field is where keys mean text (owner round 4): the
 			// thinking/answer fields, search boxes, renames — never a range
 			// input, whose focus after a click or drag must not kill the
@@ -558,24 +563,28 @@ function QuestionDockForm({
 	}, [kbdIdx]);
 
 	return (
-		<div ref={rootRef} data-testid="question-dock">
-			{/* Question area — scrolls internally if very tall; the bottom row stays put.
-			    Capped by the measured column (--dock-max-h; the old fixed 55dvh cut
-			    long questions short — owner round, 2026-10-05). */}
-			<div data-dock-scroll-area="" data-session-find-root="" className="max-h-[var(--dock-max-h,55dvh)] overflow-y-auto px-4 pt-3">
-				<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-					{toolName === "probe"
-						? "Probe"
-						: toolName === "recall"
-							? "Recall"
-							: kind === "quiz"
-								? qd.questionType === "predict"
-									? "Prediction"
-									: "Check"
-									: kind === "explain"
-										? "Explain"
-											: "Question"}
-					{qd.mode === "multi-select" && " · select all that apply"}
+		<div ref={rootRef} data-testid="question-dock" className="flex min-h-0 flex-col overflow-hidden"
+			style={{ maxHeight: "min(var(--dock-max-h, 75dvh), calc(100dvh / var(--lh-ui-scale, 1) - 8rem))" }}>
+			{!richInput && <LegacyEnterSubmit submit={submit} />}
+			<div data-dock-scroll-area="" data-session-find-root="" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+			<div className="px-4 pt-3">
+				<div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+					<div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+						{toolName === "probe"
+							? labels.probe
+							: toolName === "recall"
+								? labels.recall
+								: kind === "quiz"
+									? qd.questionType === "predict"
+										? labels.prediction
+										: labels.check
+										: kind === "explain"
+											? labels.explain
+												: labels.question}
+						{qd.mode === "multi-select" && labels.selectAll}
+					</div>
+					{toolName !== "ask_user_question" && <VisualAidControls subjectId={toolCallId}
+						text={[qd.question, qd.context].filter(Boolean).join("\n\n")} isUnansweredQuestion renderInlinePanel={false} />}
 				</div>
 				<div className="mb-3 font-medium">
 					<ToolContentResponse>{qd.question}</ToolContentResponse>
@@ -585,7 +594,18 @@ function QuestionDockForm({
 						<ToolContentResponse>{qd.context}</ToolContentResponse>
 					</div>
 				)}
+				<VisualAidPanel subjectId={toolCallId} className="mb-3" />
 
+				{richInput && <>
+					{spokenInput ? <SpokenAnswerInput input={quizSpec!} value={response} onChange={setResponse}
+						disabled={sel.dontKnow || !active || thinkingBusy} idPrefix={toolCallId} onBusyChange={setAnswerBusy} />
+						: openInput ? <OpenAnswerInput input={quizSpec!} value={response} onChange={setResponse} disabled={sel.dontKnow} idPrefix={toolCallId} />
+							: <DeterministicAnswerInput input={quizSpec!} value={response} onChange={setResponse} disabled={sel.dontKnow} idPrefix={toolCallId} />}
+					<button type="button" data-testid="dont-know-option" aria-pressed={sel.dontKnow} onClick={() => setSel((previous) => ({ ...previous, dontKnow: !previous.dontKnow }))}
+						className={cn("mb-2 flex w-full items-start gap-3 rounded-lg border border-dashed px-3 py-2 text-left text-sm outline-none transition-colors", sel.dontKnow ? "border-primary text-foreground" : "text-muted-foreground")}>
+						{labels.dontKnow}
+					</button>
+				</>}
 				{qd.mode !== "text" && (
 					<div className="flex flex-col gap-2 pb-2" role={qd.mode === "multi-select" ? "group" : "radiogroup"}>
 						{qd.options.map((opt, i) => {
@@ -662,7 +682,7 @@ function QuestionDockForm({
 								>
 									{sel.dontKnow && <span className="size-1.5 rounded-full bg-current" />}
 								</span>
-								<span>I don't know</span>
+								<span>{labels.dontKnow}</span>
 							</button>
 						)}
 
@@ -729,7 +749,7 @@ function QuestionDockForm({
 												submit();
 											}
 									}}
-									placeholder="Type your own answer…"
+									placeholder={labels.otherPlaceholder}
 									className="lh-input w-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
 									onClick={(e) => e.stopPropagation()}
 								/>
@@ -761,7 +781,7 @@ function QuestionDockForm({
 								sel.dontKnow ? "text-muted-foreground/50" : "text-muted-foreground",
 							)}
 						>
-							Confidence
+							{labels.confidence}
 						</span>
 						<div
 							className={cn("relative h-4 min-w-0 flex-1", sel.dontKnow && "opacity-40")}
@@ -790,10 +810,16 @@ function QuestionDockForm({
 								step={1}
 								value={CONFIDENCE_STOPS[confIdx]}
 								disabled={sel.dontKnow}
-								aria-label="Confidence — the probability your selected answer is correct"
-								aria-valuetext={`${CONFIDENCE_STOPS[confIdx]} percent`}
-								title="The probability your selected answer is correct — 50% is a coin flip. Adjust with ←/→."
+								aria-label={labels.confidenceDescription}
+								aria-valuetext={labels.confidenceValue(CONFIDENCE_STOPS[confIdx]!)}
+								title={labels.confidenceHint}
 								data-testid="confidence-slider"
+								onKeyDown={richInput ? (event) => {
+									if (["ArrowLeft", "ArrowDown", "ArrowRight", "ArrowUp"].includes(event.key)) {
+										event.preventDefault();
+										setConfIdx((index) => Math.max(0, Math.min(CONFIDENCE_STOPS.length - 1, index + (event.key === "ArrowRight" || event.key === "ArrowUp" ? 1 : -1))));
+									}
+								} : undefined}
 								onChange={(e) => {
 									// Snap to the nearest stop; the rendered VALUE is the stop's own
 									// percent, so the thumb always rests at its true fraction (50 =
@@ -830,26 +856,26 @@ function QuestionDockForm({
 				</div>
 			)}
 
-			{/* The learner's half of the dock — a composer TWIN: a labeled, bordered
-			    field with Submit docked inside, exactly like the chat composer's
-			    send. Select modes get "Your thinking" (Enter makes a newline — it
-			    is for dumping, soon dictated; the button submits); text mode
-			    keeps "Your answer" with Enter-to-submit. */}
-			<form
-				className="border-t border-border/60 p-1.5"
-				onSubmit={(e) => {
-					e.preventDefault();
-					submit();
-				}}
-			>
+			{/* Reasoning scrolls with the question; the submit row stays below the scrolling area. */}
+			<div className="border-t border-border/60 p-1.5">
 				<div
-					data-testid={qd.mode === "text" ? "answer-field" : "thinking-field"}
+					data-testid={qd.mode === "text" && !richInput ? "answer-field" : "thinking-field"}
 					className="rounded-[10px] border border-border/70 bg-background/60 transition-colors focus-within:border-primary/50"
 				>
 					<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-						{qd.mode === "text" ? "Your answer" : "YOUR THINKING"}
+						{qd.mode === "text" && !richInput ? labels.yourAnswer : labels.thinking}
 					</div>
-					{qd.mode === "text" ? (
+					{(qd.mode !== "text" || richInput) && <div className="space-y-1 px-2.5 pt-2">
+						<MicrophoneInput context={[qd.question,qd.context].filter(Boolean).join("\n")} lang={locale} label={t("lang.answer.thinkingMic")}
+							disabled={!active || answerBusy || !languageReady} onBusyChange={setThinkingBusy}
+							onTranscript={({ transcript }) => {
+								const next = joinDictation(thinkingTextRef.current, transcript);
+								thinkingTextRef.current = next;
+								setThinking(next);
+							}} />
+						<p className="text-xs normal-case leading-relaxed text-muted-foreground">{t("lang.answer.thinkingHint")}</p>
+					</div>}
+					{qd.mode === "text" && !richInput ? (
 						<PathInput
 							value={text}
 							onValueChange={(value) => {
@@ -873,7 +899,7 @@ function QuestionDockForm({
 									submit();
 								}
 							}}
-							placeholder="Type your answer…"
+							placeholder={labels.answerPlaceholder}
 							className="field-sizing-content lh-input max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
 						/>
 					) : (
@@ -897,12 +923,12 @@ function QuestionDockForm({
 								// THE STANDARD CHORD (owner round 5, 2026-10-05): Enter
 								// submits, Shift+Enter is a newline, ⌘/Ctrl+Enter works
 								// too — identical to the practice dock and the composer.
-								if (e.key === "Enter" && (!e.shiftKey || e.metaKey || e.ctrlKey)) {
+								if (!richInput && e.key === "Enter" && (!e.shiftKey || e.metaKey || e.ctrlKey)) {
 									e.preventDefault();
 									submit();
 								}
 							}}
-							placeholder="Why this answer? Whatever comes to mind."
+							placeholder={labels.thinkingPlaceholder}
 							className={cn(
 								"field-sizing-content lh-input max-h-48 w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground/70",
 								// Phase-scaled prominence: teaching invites depth,
@@ -911,18 +937,22 @@ function QuestionDockForm({
 							)}
 						/>
 					)}
-					<div className="flex items-center justify-between gap-2 p-1">
-						<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">
-								{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
-						</span>
-						<Button
-							type="submit"
-							disabled={!canSubmit || compactionRunning}
-							className="ml-auto h-9 rounded-[6px] px-3.5 text-sm font-medium"
-						>
-							Submit answer
-						</Button>
-					</div>
+				</div>
+			</div>
+			</div>
+			<form className="shrink-0 border-t border-border/60 bg-background p-2"
+				onSubmit={(event) => { event.preventDefault(); submit(); }}>
+				<div className="flex items-center justify-between gap-2">
+					<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">
+						{compactionRunning ? labels.compacting : richInput ? labels.richInputHint : labels.submitHint}
+					</span>
+					<Button
+						type="submit"
+						disabled={!canSubmit || compactionRunning || answerBusy || thinkingBusy}
+						className="ml-auto h-9 shrink-0 rounded-[6px] px-3.5 text-sm font-medium"
+					>
+						{labels.submit}
+					</Button>
 				</div>
 			</form>
 		</div>

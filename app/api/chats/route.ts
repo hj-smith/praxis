@@ -1,6 +1,8 @@
-import { chainsForSelection, formatChainLine } from "@/src/core";
+import { chainsForSelection, formatChainLine, isLanguageContext } from "@/src/core";
 import { newGraphContextMessage, type GraphContextPick } from "@/src/core";
-import { compactionInFlight, createChat, isTurnRunning, listChats, readSettingsRecord, stores, titleFromPrompt } from "@/src/server";
+import {
+	purposeDefault, backfillSessionTitles, compactionInFlight, createChat, isTurnRunning, listChats, readSettingsRecord, reviewView, stores, titleFromPrompt,
+} from "@/src/server";
 import type { ChatListItem } from "@/src/core";
 
 /** The session picker's list: record-derived summaries (phase, pending
@@ -10,8 +12,12 @@ import type { ChatListItem } from "@/src/core";
  *  count — the sidebar's Background agents section is their channel now
  *  (a running spinner per row would double-signal them), so busy means
  *  exactly "a teach turn is in flight". */
-export async function GET() {
-	const chats: ChatListItem[] = listChats().map((c) => ({
+export async function GET(req?: Request) {
+	const all = req && new URL(req.url).searchParams.get("scope") === "all";
+	const summaries = listChats().filter(c => all || (!c.archivedAt && !c.trashedAt));
+	// Sessions from before automatic naming get named in the background.
+	backfillSessionTitles(summaries);
+	const chats: ChatListItem[] = summaries.map((c) => ({
 		...c,
 		busy: isTurnRunning(c.id),
 		compacting: compactionInFlight(c.id),
@@ -20,12 +26,17 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-	const body = (await req.json().catch(() => ({}))) as { title?: unknown; kind?: unknown; graphContext?: unknown };
+	const body = (await req.json().catch(() => ({}))) as {
+		title?: unknown; kind?: unknown; graphContext?: unknown; language?: unknown;
+	};
+	if (body.language !== undefined && !isLanguageContext(body.language)) {
+		return Response.json({ error: "Invalid language context" }, { status: 400 });
+	}
 	const title = typeof body.title === "string" ? body.title : "";
 	// Practice sessions (owner, 2026-10-04): kind "practice" marks the
 	// record — the practice agent + its tools from turn 1, no extraction.
 	const kind = body.kind === "practice" ? ("practice" as const) : undefined;
-	const chat = createChat(titleFromPrompt(title || "Untitled session"), kind);
+	const chat = createChat(titleFromPrompt(title || "Untitled session"), kind, body.language);
 	// PER-SESSION MODELS (owner, 2026-09-28): a session owns its model +
 	// thinking level from birth — stamped verbatim from the STRONG slot,
 	// the new-session default. From here the strong slot never reaches
@@ -33,7 +44,8 @@ export async function POST(req: Request) {
 	// (PUT /api/chats/:id/settings). No strong slot configured (fresh BYOK
 	// boot) → no stamp; the turn gate's 503 models_not_configured envelope
 	// refuses honestly until the setup flow fills the slot.
-	const strong = readSettingsRecord()?.models?.strong;
+	const purpose = purposeDefault(body.language ? "language" : kind === "practice" ? "practice" : "teaching");
+ const strong = purpose ? { model: { provider: purpose.provider, id: purpose.id }, thinkingLevel: purpose.thinkingLevel } : readSettingsRecord()?.models?.strong;
 	if (strong?.model) {
 		stores.chatStore.saveSettings(chat.id, {
 			model: { provider: strong.model.provider, id: strong.model.id },
@@ -60,6 +72,13 @@ export async function POST(req: Request) {
 					.slice(0, 64)
 			: [];
 	if (picks.length > 0) {
+		if (body.language !== undefined) {
+			const review = new Map(reviewView().scheduled.map((item) => [item.id, item]));
+			for (const pick of picks) {
+				const lastChannel = review.get(pick.id)?.lastChannel;
+				if (lastChannel !== undefined) pick.lastChannel = lastChannel;
+			}
+		}
 		const byId = new Map(stores.graphStore.readNodes().map((n) => [n.id, n]));
 		const pickedNodes = picks.map((p) => byId.get(p.id)).filter((n) => n !== undefined);
 		const chainLines = chainsForSelection(pickedNodes, stores.graphStore.readChains()).map((c) =>

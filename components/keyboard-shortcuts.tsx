@@ -23,6 +23,7 @@
  * event first and can claim it with stopPropagation.
  */
 
+import { useT } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { useBackdropDismiss } from "@/components/backdrop-dismiss";
 import { useRouter } from "next/navigation";
@@ -151,13 +152,33 @@ export function KeyboardShortcuts() {
  *  Until the settings milestone ships an editor, this is how shortcuts
  *  stay discoverable. */
 function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+	const t = useT();
+	const shortcutKeys = {
+		"toggle-dictation": "main.shortcut.toggle-dictation",
+		"open-settings": "main.shortcut.open-settings",
+		"open-model-picker": "main.shortcut.open-model-picker",
+		"cycle-thinking": "main.shortcut.cycle-thinking",
+		"toggle-sidebar": "main.shortcut.toggle-sidebar",
+		"sessions-search": "main.shortcut.sessions-search",
+		"jump-graph": "main.shortcut.jump-graph",
+		"new-session": "main.shortcut.new-session",
+		"rename-session": "main.shortcut.rename-session",
+		"toggle-user-thinking": "main.shortcut.toggle-user-thinking",
+		"find": "main.shortcut.find",
+		"cheat-sheet": "main.shortcut.cheat-sheet",
+		"question-focus": "main.shortcut.question-focus",
+		"question-next-row": "main.shortcut.question-next-row",
+		"question-prev-row": "main.shortcut.question-prev-row",
+		"question-pick-row": "main.shortcut.question-pick-row",
+		"question-submit": "main.shortcut.question-submit"
+	} as const;
 	const backdropDismiss = useBackdropDismiss(onClose);
 	if (!open) return null;
 	const scopes = ["global", "chat", "graph"] as const;
 	const scopeLabels: Record<(typeof scopes)[number], string> = {
-		global: "Global",
-		chat: "Chat",
-		graph: "Graph view",
+		global: t("main.global"),
+		chat: t("main.chat"),
+		graph: t("main.graphView"),
 	};
 	return (
 		<div
@@ -170,8 +191,8 @@ function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div className="mb-4 flex items-baseline justify-between">
-					<span className="text-sm font-medium text-card-foreground">Keyboard shortcuts</span>
-					<span className="text-xs text-muted-foreground">Esc to close</span>
+					<span className="text-sm font-medium text-card-foreground">{t("main.keyboardShortcuts")}</span>
+					<span className="text-xs text-muted-foreground">{t("main.escClose")}</span>
 				</div>
 				{scopes.map((scope) => {
 					const actions = KEYBOARD_ACTIONS.filter((a) => a.scope === scope);
@@ -184,7 +205,7 @@ function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 							<div className="flex flex-col gap-1">
 								{actions.map((a) => (
 									<div key={a.id} className="flex items-center justify-between gap-4 text-sm">
-										<span className="text-muted-foreground">{a.label}</span>
+										<span className="text-muted-foreground">{t(shortcutKeys[a.id])}</span>
 										<kbd className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-card-foreground">
 											{formatBinding(bindingForAction(a.id))}
 										</kbd>

@@ -7,6 +7,8 @@ import { ImageCard } from "@/components/artifacts/image-card";
 import { ProbeDoneCard } from "@/components/artifacts/probe-done-card";
 import { ToolCallCard } from "@/components/artifacts/tool-call-card";
 import { ProblemCard, ConcludeCard } from "@/components/practice-cards";
+import { MicroLabArtifactCard } from "@/components/artifacts/micro-lab-artifact";
+import { IllustrateArtifactCard } from "@/components/artifacts/illustrate-card";
 
 /**
  * Artifact renderer registry — the extension point for tool-part UI.
@@ -53,4 +55,6 @@ export const artifactRenderers: Record<string, ComponentType<ArtifactPartProps>>
 	// discipline (their results are pre-formatted strings too).
 	list_sessions: ToolCallCard,
 	list_propositions: ToolCallCard,
+	micro_lab: MicroLabArtifactCard,
+	illustrate: IllustrateArtifactCard,
 };

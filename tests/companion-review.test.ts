@@ -1,0 +1,377 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, beforeEach, test } from "node:test";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { ServerResponse } from "node:http";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { seedCompanionReview } from "./helpers/companion-review-fixture.ts";
+import type { LhMessage } from "../src/core/native-messages.ts";
+import { REVIEW_DEFAULTS, reviewSnapshot, reviewSnapshotFromEvents } from "../src/core/review.ts";
+import { defaultLearnerProfile } from "../src/core/learner-profile.ts";
+import { registerReviewTools, REVIEW_TOOL_SCOPES } from "../mcp/review-tools.ts";
+import { Auth, canCall, installToolPolicy, type RequestContext } from "../mcp/auth.ts";
+import type { RecordInput } from "../src/core/companion-review.ts";
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-companion-tests-"));
+process.env.LH_DATA_DIR = path.join(root, "data");
+process.env.LH_AUTH_FILE = path.join(root, "empty-credentials-fixture");
+const { learnerSnapshot, getReviewQueue, recordReview, companionReviewResponse } = await import("../src/server/companion-review.ts");
+const { companionReviewStore, CompanionReviewStore, QUEUE_TTL_MS, REVIEW_LOCK_STALE_MS } = await import("../src/store/companion-review.ts");
+const { reviewView } = await import("../src/server/review.ts");
+const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
+const data = process.env.LH_DATA_DIR;
+const now = Date.now();
+let fixture: ReturnType<typeof seedCompanionReview>;
+beforeEach(() => {
+	assert.ok(path.resolve(data).startsWith(path.resolve(root) + path.sep));
+	fs.rmSync(data, { recursive: true, force: true });
+	fixture = seedCompanionReview(data, 12, now);
+});
+after(() => { assert.ok(root.startsWith(path.join(os.tmpdir(), "lh-companion-tests-"))); fs.rmSync(root, { recursive: true, force: true }); });
+const queue = (extra = {}) => getReviewQueue({ budget_minutes: 10, modality: "voice", max_items: 10, ...extra }, now);
+function answer(extra: Partial<RecordInput> = {}): RecordInput {
+	const round = queue();
+	return { event_id: "e1", queue_token: round.data.queue_token, item_id: round.data.items[0]!.item_id,
+		response_text: "My answer", grade: "good", outcome: "solved", miss_class: null, rung: null,
+		latency_s: 7, modality: "voice", occurred_at: new Date(now - 1000).toISOString(), ...extra };
+}
+
+test("snapshot and queue have spoken/data envelopes, no spoken answers, deterministic persisted items and interleaving", () => {
+	const snapshot = learnerSnapshot({}, now), a = queue(), b = queue();
+	assert.equal(snapshot.data.goals.length, 3);
+	assert.deepEqual(snapshot.data.due_counts, { recall: 8, speak: 4, listen: 0 });
+	assert.equal(a.data.items.length, 10);
+	assert.notEqual(a.data.queue_token, b.data.queue_token);
+	assert.deepEqual(a.data.items, b.data.items);
+	assert.equal(typeof snapshot.spoken, "string");
+	assert.equal(typeof a.spoken, "string");
+	for (const item of a.data.items) {
+		assert.ok(!a.spoken.includes(item.expected));
+		assert.ok(!item.prompt_spoken.includes(item.expected));
+		assert.ok(item.rubric.length > 0 && item.rubric.length <= 3);
+		assert.deepEqual(Object.keys(item.hints), ["R1", "R2", "R3"]);
+		assert.deepEqual(new CompanionReviewStore(companionReviewStore.directory).resolve(a.data.queue_token, item.item_id), item);
+	}
+	const domains = a.data.items.map((item) => fixture.nodes.find((node) => node.id === item.prop_ids[0])!.provenance[0]!.chatId);
+	assert.ok(domains.every((domain, i) => !i || domain !== domains[i - 1]));
+	assert.equal(queue({ budget_minutes: 2.5 }).data.items.length, 2);
+	assert.equal(queue({ budget_minutes: 0.5 }).data.items.length, 0);
+});
+
+test("scope, language and domain filters use existing proposition provenance", () => {
+	assert.deepEqual(learnerSnapshot({ scope: "language" }, now).data.due_counts, { recall: 0, speak: 4, listen: 0 });
+	assert.deepEqual(learnerSnapshot({ scope: "domain" }, now).data.due_counts, { recall: 8, speak: 0, listen: 0 });
+	assert.equal(queue({ lang: "en" }).data.items.length, 4);
+	assert.equal(queue({ domain: "topic-a" }).data.items.length, 4);
+	assert.equal(queue({ domain: "missing" }).data.items.length, 0);
+});
+
+test("pending or running teaching lessons exclude their propositions unless explicitly overridden", () => {
+	beginTurn("topic-a");
+	try {
+		assert.equal(queue().data.items.length, 8);
+		assert.ok(queue().data.items.every((item) => !item.prop_ids.includes("n_review_0")));
+		assert.equal(queue({ exclude_active_lessons: false }).data.items.length, 10);
+	} finally { endTurn("topic-a"); }
+	const lesson = fixture.chats[1]!;
+	lesson.messages = [{ role: "assistant", id: "pending", timestamp: now - 1000,
+		content: [{ type: "toolCall", id: "ask", name: "quiz", arguments: { question: "Why?", explanation: "Because", options: [{ label: "Yes", value: "yes" }, { label: "No", value: "no" }], correctAnswer: "yes" } }] }] as unknown as LhMessage[];
+	fs.writeFileSync(path.join(data, "chats", `${lesson.id}.json`), JSON.stringify(lesson));
+	assert.equal(queue().data.items.length, 8);
+});
+
+test("concurrent idempotent replay survives a store restart and returns the original result after later reviews", async () => {
+	const input = answer();
+	const results = await Promise.all(Array.from({ length: 8 }, () => recordReview(input, now)));
+	assert.ok(results.every((result) => JSON.stringify(result) === JSON.stringify(results[0])));
+	assert.equal(companionReviewStore.entries().length, 1);
+	assert.equal(reviewView(now).scheduled.find((card) => card.id === "n_review_0")!.reps, 1);
+	const duplicate = await recordReview({ ...input, event_id: "e2", occurred_at: new Date(now).toISOString(), grade: "again", outcome: "surrendered" }, now);
+	assert.deepEqual(duplicate, { ...results[0], data: { ...results[0]!.data, duplicate_item: true } });
+	assert.deepEqual(await recordReview(input, now + 86400000), results[0]);
+	const restarted = new CompanionReviewStore(companionReviewStore.directory);
+	assert.deepEqual(await restarted.record(input.event_id, () => { throw new Error("Replay must not rebuild"); }), results[0]);
+	assert.equal(restarted.entries().length, 1);
+	assert.equal(restarted.entries()[0]!.source, "xueban");
+	assert.equal(restarted.entries()[0]!.modality, "voice");
+	assert.equal(restarted.events()[0]!.confidence, undefined);
+	assert.equal(fs.readdirSync(path.join(data, "chats")).length, 3);
+});
+
+for (const scenario of [
+	{ outcome: "solved", rung: null, miss_class: null, grade: "good" },
+	{ outcome: "solvedWithHints", rung: "R1", miss_class: "cue", grade: "good", stated_confidence: 20 },
+	{ outcome: "solved", rung: "R3", miss_class: "careless", grade: "good" },
+	{ outcome: "surrendered", rung: null, miss_class: "structural", grade: "again", stated_confidence: 95 },
+	{ outcome: "movedOn", rung: null, miss_class: "discrimination", grade: "again", stated_confidence: 90 },
+] as const) test(`FSRS agrees with desktop transcript replay: ${JSON.stringify(scenario)}`, async () => {
+	const input = answer(scenario), result = await recordReview(input, now);
+	const targets = companionReviewStore.events().map((event) => event.nodeId);
+	const timestamp = Date.parse(input.occurred_at);
+	const messages = [
+		{ id: "p", role: "assistant", timestamp: timestamp - 10, content: [{ type: "toolCall", id: "pose", name: "problem", arguments: { target: targets, statement: "Recall", mode: "recall" } }] },
+		{ id: "pr", role: "toolResult", timestamp: timestamp - 9, toolName: "problem", toolCallId: "pose", content: [] },
+		{ id: "c", role: "assistant", timestamp, content: [{ type: "toolCall", id: "conclude", name: "conclude", arguments: { outcome: input.outcome, rung: input.rung, missClass: input.miss_class, confidence: input.stated_confidence } }] },
+		{ id: "cr", role: "toolResult", timestamp: timestamp + 1, toolName: "conclude", toolCallId: "conclude", content: [] },
+	] as unknown as LhMessage[];
+	const expected = reviewSnapshot(fixture.nodes, [...fixture.chats, { id: "desktop", kind: "practice", messages }], now, REVIEW_DEFAULTS,
+		new Map(fixture.chats.map((chat) => [chat.id, Date.parse(chat.createdAt)])));
+	const actual = reviewView(now);
+	const fields = (card: typeof actual.scheduled[number]) => [card.due, card.stability, card.reps, card.lapses, card.lastConfidence, card.lastMissClass, card.routing];
+	assert.deepEqual(fields(actual.scheduled.find((card) => card.id === targets[0])!), fields(expected.scheduled.find((card) => card.id === targets[0])!));
+	assert.equal(result.data.next_due, actual.scheduled.find((card) => card.id === targets[0])!.due);
+	assert.equal(result.data.routing, scenario.miss_class === "structural" ? "needsTeaching" : scenario.miss_class === "discrimination" ? "confusion" : "recall");
+});
+
+test("easy remains easy and profile includes companion confidence without fitting or writes", async () => {
+	const input = answer({ grade: "easy", stated_confidence: 95 });
+	await recordReview(input, now);
+	assert.equal(companionReviewStore.events()[0]!.grade, 4);
+	const expected = reviewSnapshotFromEvents(fixture.nodes, fixture.chats, companionReviewStore.events(), now);
+	assert.equal(reviewView(now).scheduled[0]!.reps, expected.scheduled[0]!.reps);
+	const profile = defaultLearnerProfile();
+	profile.fsrs.lastEventKey = "unchanged";
+	fs.writeFileSync(path.join(data, "profile.json"), JSON.stringify(profile));
+	const bytes = fs.readFileSync(path.join(data, "profile.json"), "utf8");
+	const snapshot = learnerSnapshot({}, now);
+	assert.equal(snapshot.data.calibration.attempts, 1);
+	assert.equal(snapshot.data.calibration.meanConfidence, 95);
+	assert.equal(snapshot.data.best_time_of_day, null);
+	assert.equal(fs.readFileSync(path.join(data, "profile.json"), "utf8"), bytes);
+});
+
+test("queue membership, deleted propositions, malformed input and future events cannot write reviews", async () => {
+	const input = answer();
+	await assert.rejects(recordReview({ ...input, queue_token: "forged" }, now));
+	await assert.rejects(recordReview({ ...input, item_id: "../forged" }, now));
+	await assert.rejects(recordReview({ ...input, occurred_at: new Date(now + 120001).toISOString() }, now));
+	fs.writeFileSync(path.join(data, "graph", "nodes.jsonl"), "");
+	await assert.rejects(recordReview(input, now));
+	assert.equal(companionReviewStore.entries().length, 0);
+	for (const body of ["{", JSON.stringify({}), "x".repeat(66000)]) {
+		const response = await companionReviewResponse(new Request("http://fixture/api/review/events", { method: "POST", body }), "events");
+		assert.ok(response.status >= 400);
+		const envelope = await response.json(); assert.equal(typeof envelope.spoken, "string"); assert.ok(envelope.data.error);
+	}
+});
+
+test("confusion evidence creates a bounded comparison item and active partners remain excluded", async () => {
+	const input = answer({ outcome: "surrendered", grade: "again", miss_class: "discrimination" });
+	await recordReview(input, now);
+	const entry = companionReviewStore.entries()[0]!;
+	entry.events[0]!.confusionPair = ["n_review_0", "n_review_1"];
+	fs.writeFileSync(path.join(data, "review", "events.json"), JSON.stringify({ version: 1, entries: [entry] }));
+	const round = queue({ max_items: 1 });
+	assert.equal(round.data.items.length, 1);
+	assert.deepEqual([...round.data.items[0]!.prop_ids].sort(), ["n_review_0", "n_review_1"]);
+	assert.equal(round.data.items[0]!.rubric.length, 3);
+	assert.equal(round.data.items[0]!.expected, round.data.items[0]!.prop_ids.map((id) => fixture.nodes.find((node) => node.id === id)!.statement).join("\n"));
+	const result = await recordReview({ ...input, event_id: "pair-review", item_id: round.data.items[0]!.item_id, queue_token: round.data.queue_token }, now);
+	assert.equal(result.data.routing, "confusion");
+	assert.equal(companionReviewStore.entries()[1]!.events.length, 2);
+	beginTurn("topic-b");
+	try { assert.ok(queue({ max_items: 1 }).data.items[0]!.prop_ids.every((id) => id !== "n_review_1")); }
+	finally { endTurn("topic-b"); }
+});
+
+test("persisted practice problems supply deterministic prompts and expected solutions", () => {
+	const chat = { ...fixture.chats[0]!, id: "practice", kind: "practice", messages: [
+		{ id: "p", role: "assistant", timestamp: now - 10, content: [{ type: "toolCall", id: "problem", name: "problem", arguments: { target: ["n_review_0"], mode: "recall", statement: "Explain the previously studied principle.", modelSolution: "A recorded model solution." } }] },
+		{ id: "pr", role: "toolResult", timestamp: now - 9, toolName: "problem", toolCallId: "problem", content: [] },
+	] };
+	fs.writeFileSync(path.join(data, "chats", "practice.json"), JSON.stringify(chat));
+	const item = queue().data.items.find((candidate) => candidate.prop_ids[0] === "n_review_0")!;
+	assert.equal(item.prompt_text, "Explain the previously studied principle.");
+	assert.equal(item.prompt_spoken, item.prompt_text);
+	assert.equal(item.expected, "A recorded model solution.");
+});
+
+test("a dead writer lock recovers, and a failed ledger commit can be retried exactly once", async () => {
+	const input = answer();
+	const exited = spawn(process.execPath, ["-e", "process.exit(0)"], { windowsHide: true, stdio: "ignore" });
+	await once(exited, "exit");
+	const lock = path.join(data, "review", "events.lock");
+	fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, "pid"), String(exited.pid));
+	const original = fs.renameSync;
+	fs.renameSync = (from, to) => {
+		if (String(to) === path.join(data, "review", "events.json")) throw Object.assign(new Error("Fixture commit failure"), { code: "EIO" });
+		return original(from, to);
+	};
+	try { await assert.rejects(recordReview(input, now), /Fixture commit failure/); }
+	finally { fs.renameSync = original; }
+	assert.equal(companionReviewStore.entries().length, 0);
+	assert.equal(fs.existsSync(lock), false);
+	const result = await recordReview(input, now);
+	assert.deepEqual(await recordReview(input, now), result);
+	assert.equal(companionReviewStore.entries().length, 1);
+});
+
+test("queue time window accepts both boundaries and clamps an ahead phone clock", async () => {
+	const input = answer();
+	assert.equal(companionReviewStore.queue(input.queue_token, now).created_at, new Date(now).toISOString());
+	for (const occurred of [now - 120001, now + 120001]) {
+		await assert.rejects(recordReview({ ...input, occurred_at: new Date(occurred).toISOString() }, now), { code: "invalid_time", status: 422 });
+	}
+	await recordReview({ ...input, occurred_at: new Date(now + 120000).toISOString() }, now);
+	assert.equal(companionReviewStore.events()[0]!.at, now);
+	assert.equal(companionReviewStore.entries()[0]!.input.occurred_at, new Date(now).toISOString());
+	await assert.rejects(recordReview({ ...input, event_id: "invalid-duplicate", occurred_at: new Date(now + 120001).toISOString() }, now), { code: "invalid_time", status: 422 });
+	const other = answer({ event_id: "lower-bound" });
+	await recordReview({ ...other, occurred_at: new Date(now - 120000).toISOString() }, now);
+	assert.equal(companionReviewStore.events().at(-1)!.at, now - 120000);
+});
+
+test("different concurrent event IDs for one queue item return its first result without new events", async () => {
+	const input = answer({ response_text: "答".repeat(5000), audio_ref: "fixture-audio" });
+	const results = await Promise.all(Array.from({ length: 10 }, (_, index) => recordReview({ ...input, event_id: `race-${index}` }, now)));
+	assert.equal(results.filter((result) => result.data.duplicate_item).length, 9);
+	assert.ok(results.every((result) => result.data.next_due === results[0]!.data.next_due));
+	assert.equal(companionReviewStore.entries().length, 1);
+	assert.equal(companionReviewStore.events().length, 1);
+	const ledger = fs.readFileSync(path.join(data, "review", "events.json"), "utf8");
+	assert.ok(!ledger.includes("response_text") && !ledger.includes("audio_ref"));
+	const responses = fs.readdirSync(path.join(data, "review", "responses"));
+	assert.equal(responses.length, 1);
+	assert.equal(JSON.parse(fs.readFileSync(path.join(data, "review", "responses", responses[0]!), "utf8")).response_text, input.response_text);
+});
+
+test("24-hour expiry prunes queue and orphaned item files and stays 410 after pruning", async () => {
+	const input = answer();
+	const queueDir = path.join(data, "review", "queues"), itemDir = path.join(data, "review", "items");
+	for (const file of fs.readdirSync(itemDir)) fs.utimesSync(path.join(itemDir, file), new Date(now), new Date(now));
+	await assert.rejects(recordReview(input, now + QUEUE_TTL_MS), { code: "queue_expired", status: 410 });
+	assert.equal(fs.readdirSync(queueDir).length, 0);
+	assert.equal(fs.readdirSync(itemDir).length, 0);
+	await assert.rejects(recordReview(input, now + QUEUE_TTL_MS + 1), { code: "queue_expired", status: 410 });
+	assert.equal(companionReviewStore.events().length, 0);
+});
+
+test("expired queue cleanup preserves items referenced by a newer queue", () => {
+	const first = queue();
+	const second = getReviewQueue({ budget_minutes: 10, modality: "voice", max_items: 10 }, now + 1000);
+	companionReviewStore.prune(now + QUEUE_TTL_MS);
+	assert.throws(() => companionReviewStore.resolve(first.data.queue_token, first.data.items[0]!.item_id, now + QUEUE_TTL_MS), { code: "queue_expired" });
+	assert.equal(companionReviewStore.resolve(second.data.queue_token, second.data.items[0]!.item_id, now + QUEUE_TTL_MS).item_id, second.data.items[0]!.item_id);
+});
+
+test("stale live-PID locks and stale recovery directories both recover by mtime", async () => {
+	const input = answer();
+	const lock = path.join(data, "review", "events.lock"), recovery = `${lock}.recovery`;
+	for (const dir of [lock, recovery]) {
+		fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, "pid"), String(process.pid));
+		fs.utimesSync(dir, new Date(Date.now() - REVIEW_LOCK_STALE_MS - 1000), new Date(Date.now() - REVIEW_LOCK_STALE_MS - 1000));
+	}
+	await recordReview(input, now);
+	assert.equal(fs.existsSync(lock), false); assert.equal(fs.existsSync(recovery), false);
+	assert.equal(companionReviewStore.events().length, 1);
+});
+
+test("a replaced lock owner cannot commit or release the replacement writer's lock", async () => {
+	const input = answer(); await recordReview(input, now);
+	const lock = path.join(data, "review", "events.lock");
+	try {
+		await assert.rejects(companionReviewStore.record("lost-owner", (entries) => {
+			fs.writeFileSync(path.join(lock, "owner"), "replacement");
+			return { ...entries[0]!, event_id: "lost-owner" };
+		}), { code: "busy", status: 503 });
+		assert.equal(companionReviewStore.entries().length, 1);
+		assert.equal(fs.readFileSync(path.join(lock, "owner"), "utf8"), "replacement");
+	} finally { fs.unlinkSync(path.join(lock, "pid")); fs.unlinkSync(path.join(lock, "owner")); fs.rmdirSync(lock); }
+});
+
+test("HTTP errors distinguish unknown items, invalid time, expired queues and retryable busy", async () => {
+	const input = answer();
+	const request = (body: unknown) => companionReviewResponse(new Request("http://fixture/api/review/events", { method: "POST", body: JSON.stringify(body) }), "events");
+	for (const [body, status, code] of [
+		[{ ...input, item_id: "missing" }, 404, "unknown_item"],
+		[{ ...input, occurred_at: new Date(now + 3600000).toISOString() }, 422, "invalid_time"],
+		[{ ...input, occurred_at: "yesterday" }, 422, "invalid_time"],
+	] as const) { const response = await request(body); assert.equal(response.status, status); assert.equal((await response.json()).data.error, code); }
+	const old = getReviewQueue({ budget_minutes: 1, modality: "voice", max_items: 1 }, now - QUEUE_TTL_MS);
+	const expired = await request({ ...input, queue_token: old.data.queue_token, item_id: old.data.items[0]!.item_id });
+	assert.equal(expired.status, 410); assert.equal((await expired.json()).data.error, "queue_expired");
+	const lock = path.join(data, "review", "events.lock"); fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, "pid"), String(process.pid));
+	try {
+		const busy = await request(input);
+		assert.equal(busy.status, 503); assert.equal(busy.headers.get("Retry-After"), "1");
+		assert.deepEqual((await busy.json()).data, { error: "busy", retryable: true });
+	} finally { fs.unlinkSync(path.join(lock, "pid")); fs.rmdirSync(lock); }
+});
+
+test("best time needs five distinct question attempts, and deleted confusion partners are omitted", async () => {
+	const round = queue(), input = answer();
+	for (let index = 0; index < 5; index++) {
+		await recordReview({ ...input, event_id: `hour-${index}`, queue_token: round.data.queue_token, item_id: round.data.items[index]!.item_id }, now);
+		const best = learnerSnapshot({}, now).data.best_time_of_day;
+		if (index < 4) assert.equal(best, null); else { assert.equal(best!.attempts, 5); assert.equal(best!.hour, new Date(now).getHours()); }
+	}
+	const entries = companionReviewStore.entries();
+	entries[0]!.events[0]!.confusionPair = ["n_review_0", "gone"];
+	entries[0]!.events[0]!.missClass = "discrimination";
+	fs.writeFileSync(path.join(data, "review", "events.json"), JSON.stringify({ version: 1, entries }));
+	const later = getReviewQueue({ budget_minutes: 10, modality: "voice", max_items: 10 }, now + 10 * 86400000);
+	assert.ok(later.data.items.every((item) => !item.confusion_with.includes("gone")));
+});
+
+test("MCP scope lists and calls enforce answer-bearing queue privacy; cheap tools bypass the expensive cap", async () => {
+	for (const scope of ["read", "review", "full"] as const) {
+		const auth = new Auth({ NODE_ENV: "test", LH_MCP_TOKEN_FILE: path.join(root, "absent-fixture"), LH_MCP_TOKENS_FILE: path.join(root, "credentials-fixture"), LH_MCP_QUOTA_FILE: path.join(root, "quota-fixture") });
+		auth.daily.take = async () => { throw new Error("Cheap reviews must not charge the daily cap"); };
+		const context: RequestContext = { capability: false, identity: { key: "a".repeat(64), name: "fixture", scope } };
+		const server = new McpServer({ name: "review-tests", version: "1" });
+		installToolPolicy(server, context, auth);
+		registerReviewTools(server, async (url, init) => companionReviewResponse(new Request(`http://fixture${url}`, init), url.includes("snapshot") ? "snapshot" : url.endsWith("queue") ? "queue" : "events"));
+		const client = new Client({ name: "review-tests", version: "1" });
+		const [a, b] = InMemoryTransport.createLinkedPair(); await server.connect(a); await client.connect(b);
+		try {
+			const listed = (await client.listTools()).tools.map((tool) => tool.name);
+			assert.deepEqual(listed.sort(), (scope === "read" ? ["learner_snapshot"] : ["learner_snapshot", "get_review_queue", "record_review", "export_offline_pack", "sync_events"]).sort());
+			const result = await client.callTool({ name: "learner_snapshot", arguments: {} });
+			assert.ok((result.structuredContent as { spoken: string }).spoken);
+			if (scope === "read") {
+				const denied = await client.callTool({ name: "get_review_queue", arguments: { budget_minutes: 10, modality: "voice", max_items: 10 } });
+				assert.ok(denied.isError);
+			}
+			for (const tool of Object.keys(REVIEW_TOOL_SCOPES)) {
+				assert.equal(canCall(scope, tool), scope !== "read" || tool === "learner_snapshot");
+				if (canCall(scope, tool) && tool !== "sync_events") assert.equal(await auth.authorizeTool({ method: "tools/call", params: { name: tool, arguments: {} } }, context, {} as ServerResponse, new Set(Object.keys(REVIEW_TOOL_SCOPES))), true);
+			}
+		} finally { await client.close(); await server.close(); }
+	}
+});
+
+test("MCP review deadline returns a spoken/data error within three seconds", async () => {
+	const server = new McpServer({ name: "deadline", version: "1" });
+	registerReviewTools(server, () => new Promise(() => {}));
+	const client = new Client({ name: "deadline", version: "1" });
+	const [a, b] = InMemoryTransport.createLinkedPair(); await server.connect(a); await client.connect(b);
+	try {
+		const start = performance.now();
+		const result = await client.callTool({ name: "learner_snapshot", arguments: {} });
+		assert.ok(performance.now() - start < 3000); assert.ok(result.isError);
+		assert.equal((result.structuredContent as { data: { error: string } }).data.error, "review_unavailable");
+	} finally { await client.close(); await server.close(); }
+});
+
+
+test("teaching flags exclude companion and ordinary picks and a later graded review resolves them", async () => {
+ const { captureStore } = await import("../src/store/capture.ts");
+ const { captureRequest } = await import("../src/server/capture.ts");
+ const input = answer({ event_id: "teaching-resolution", occurred_at: new Date(Date.now() + 1000).toISOString() });
+ const item = companionReviewStore.resolve(input.queue_token, input.item_id, now);
+ const id = item.prop_ids[0]!;
+ const response = await captureRequest(new Request("http://localhost/api/review/flag", { method: "POST", body: JSON.stringify({ prop_ids: [id], evidence: "Needs another explanation", severity: "high", event_id: "integration-flag" }) }), "flag");
+ assert.equal(response.status, 200);
+ assert.ok(captureStore.readPriorities().needsTeaching.some(ticket => ticket.prop_ids.includes(id)));
+ assert.ok(queue().data.items.every(card => !card.prop_ids.includes(id)));
+ const ordinary = reviewView(now);
+ assert.ok(ordinary.needsTeaching.some(card => card.id === id));
+ assert.ok(ordinary.groups.every(group => group.picks.every(card => card.id !== id)));
+ await recordReview(input, Date.now() + 2000);
+ assert.ok(!captureStore.readPriorities().needsTeaching.some(ticket => ticket.prop_ids.includes(id)));
+});

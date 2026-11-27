@@ -1,0 +1,294 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { comparisonPath, resolvePolicy, type FileAccessPolicy } from "../agent/tools/file-access.ts";
+import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
+import { fileAccessPolicy } from "./file-access.ts";
+import { readLibrarySources } from "./library.ts";
+import {
+	extractOfficePages,
+	extractPdfPageFigures,
+	renderPdfPagePreview,
+	xhtmlToMarkdown,
+	type PdfFigureBBox,
+	type PdfPageFigure,
+	type PdfPagePreviewResult,
+	type RenderPdfPagePreviewOptions,
+} from "./office-ocr.ts";
+import { stores } from "./stores.ts";
+
+export {
+	extractPdfPageFigures,
+	renderPdfPagePreview,
+	type PdfFigureBBox,
+	type PdfPageFigure,
+	type PdfPagePreviewResult,
+	type RenderPdfPagePreviewOptions,
+};
+
+export interface LibraryPreviewPayload {
+	ok: true;
+	title: string;
+	filePath: string;
+	ext: string;
+	page: number;
+	totalPages: number;
+	unverified: true;
+	kind: "pdf" | "office" | "text";
+	pageImageDataUrl?: string;
+	figures?: PdfPageFigure[];
+	textMarkdown?: string;
+}
+
+export interface LibraryPreviewSourceRef {
+	id: string;
+	filePath: string;
+}
+
+export interface LibraryPreviewDependencies {
+	librarySources: () => ReadonlyArray<LibraryPreviewSourceRef>;
+	graphSources: () => ReadonlyArray<LibraryPreviewSourceRef>;
+	policy: () => FileAccessPolicy;
+	readSource: (filePath: string) => Promise<Buffer>;
+	renderPdfPage: (filePath: string, pageNumber: number, options?: RenderPdfPagePreviewOptions) => Promise<PdfPagePreviewResult>;
+}
+
+const MAX_PREVIEW_BYTES = 25 * 1024 * 1024;
+const OFFICE_PREVIEW_EXTENSIONS = new Set([".docx", ".pptx", ".epub", ".xlsx"]);
+
+function canonicalKey(filePath: string): string {
+	const comp = comparisonPath(filePath);
+	return process.platform === "win32" ? comp.toLowerCase() : comp;
+}
+
+function hasPathTraversal(rawPath: string): boolean {
+	if (rawPath.includes("\0")) return true;
+	return /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawPath);
+}
+
+function splitTextPages(text: string): string[] {
+	const normalized = text.replace(/\r\n?/g, "\n");
+	if (normalized.includes("\f")) {
+		const parts = normalized.split("\f").map((part) => part.trim()).filter(Boolean);
+		return parts.length > 0 ? parts : [""];
+	}
+	const markerRegex = /^\s*---\s*Page\s+\d+\s*---\s*$/gim;
+	if (markerRegex.test(normalized)) {
+		const parts = normalized.split(/^\s*---\s*Page\s+\d+\s*---\s*$/gim).map((part) => part.trim()).filter(Boolean);
+		return parts.length > 0 ? parts : [""];
+	}
+	return [normalized.trim()];
+}
+
+interface AuthorizedEntry {
+	canonical: string;
+	displayPath: string;
+	ids: Set<string>;
+}
+
+export function createLibraryPreviewService(options: Partial<LibraryPreviewDependencies> = {}) {
+	const deps: LibraryPreviewDependencies = {
+		librarySources: () => readLibrarySources(),
+		graphSources: () => stores.graphStore.readSources(),
+		policy: fileAccessPolicy,
+		readSource: (filePath) => fs.readFile(filePath),
+		renderPdfPage: renderPdfPagePreview,
+		...options,
+	};
+
+	async function previewResponse(request: Request): Promise<Response> {
+		const url = new URL(request.url);
+		const rawSourceId = url.searchParams.get("sourceId")?.trim() ?? "";
+		const rawFilePath = url.searchParams.get("filePath")?.trim() ?? "";
+		const rawPage = url.searchParams.get("page")?.trim() ?? "1";
+
+		if (rawSourceId.includes("\0") || hasPathTraversal(rawFilePath)) {
+			return Response.json(
+				{ ok: false, error: "Forbidden: invalid or traversal source path" },
+				{ status: 403 },
+			);
+		}
+		if (!rawSourceId && !rawFilePath) {
+			return Response.json(
+				{ ok: false, error: "Missing sourceId or filePath parameter" },
+				{ status: 400 },
+			);
+		}
+
+		let resolvedPolicy: ReturnType<typeof resolvePolicy>;
+		try {
+			resolvedPolicy = resolvePolicy(deps.policy());
+		} catch {
+			return Response.json(
+				{ ok: false, error: "Forbidden: file access policy unavailable" },
+				{ status: 403 },
+			);
+		}
+
+		const byKey = new Map<string, AuthorizedEntry>();
+		const byId = new Map<string, AuthorizedEntry>();
+		const combinedSources = [...deps.graphSources(), ...deps.librarySources()];
+
+		for (const src of combinedSources) {
+			if (!src?.filePath || hasPathTraversal(src.filePath)) continue;
+			try {
+				const canonical = resolveSourcePath(src.filePath, resolvedPolicy);
+				const key = canonicalKey(canonical);
+				let entry = byKey.get(key);
+				if (!entry) {
+					entry = { canonical, displayPath: src.filePath, ids: new Set() };
+					byKey.set(key, entry);
+				}
+				if (src.id) {
+					entry.ids.add(src.id);
+					byId.set(src.id, entry);
+				}
+			} catch {
+				// Protected or revoked paths are never authorized.
+			}
+		}
+
+		const cleanSourceId = rawSourceId.includes(":") ? rawSourceId.split(":")[0]! : rawSourceId;
+		let authorized: AuthorizedEntry | undefined;
+
+		if (rawFilePath) {
+			if (!path.isAbsolute(rawFilePath) && !rawFilePath.startsWith("~")) {
+				return Response.json(
+					{ ok: false, error: "Forbidden: relative paths are not permitted" },
+					{ status: 403 },
+				);
+			}
+			let requestedCanonical: string;
+			try {
+				requestedCanonical = resolveSourcePath(rawFilePath, resolvedPolicy);
+			} catch {
+				return Response.json(
+					{ ok: false, error: "Forbidden: source path denied by security policy" },
+					{ status: 403 },
+				);
+			}
+			authorized = byKey.get(canonicalKey(requestedCanonical));
+			if (!authorized) {
+				return Response.json(
+					{ ok: false, error: "Forbidden: file is not a registered library or imported source" },
+					{ status: 403 },
+				);
+			}
+			if (cleanSourceId) {
+				const idMatch = byId.get(cleanSourceId);
+				if (idMatch && idMatch.canonical !== authorized.canonical) {
+					return Response.json(
+						{ ok: false, error: "Forbidden: sourceId does not match registered filePath" },
+						{ status: 403 },
+					);
+				}
+				if (!idMatch && cleanSourceId.startsWith("src_") && !authorized.ids.has(cleanSourceId)) {
+					return Response.json(
+						{ ok: false, error: "Forbidden: unregistered sourceId" },
+						{ status: 403 },
+					);
+				}
+			}
+		} else {
+			authorized = byId.get(cleanSourceId);
+			if (!authorized) {
+				return Response.json(
+					{ ok: false, error: "Forbidden: unregistered sourceId" },
+					{ status: 403 },
+				);
+			}
+		}
+
+		let stat: Awaited<ReturnType<typeof fs.stat>>;
+		try {
+			stat = await fs.stat(authorized.canonical);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				return Response.json({ ok: false, error: "Source file not found on disk" }, { status: 404 });
+			}
+			return Response.json({ ok: false, error: "Unable to inspect source file" }, { status: 500 });
+		}
+		if (!stat.isFile()) {
+			return Response.json({ ok: false, error: "Forbidden: target is not a regular file" }, { status: 403 });
+		}
+		if (stat.size > MAX_PREVIEW_BYTES) {
+			return Response.json({ ok: false, error: "Source file exceeds 25 MB preview limit" }, { status: 413 });
+		}
+
+		const parsedPage = Number.parseInt(rawPage, 10);
+		const requestedPage = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+		const ext = path.extname(authorized.canonical).toLowerCase();
+		const title = path.basename(authorized.displayPath);
+
+		try {
+			if (ext === ".pdf") {
+				const rendered = await deps.renderPdfPage(authorized.canonical, requestedPage);
+				const payload: LibraryPreviewPayload = {
+					ok: true,
+					title,
+					filePath: authorized.displayPath,
+					ext,
+					page: rendered.page,
+					totalPages: rendered.totalPages,
+					unverified: true,
+					kind: "pdf",
+					pageImageDataUrl: rendered.pageImageDataUrl,
+					figures: rendered.figures,
+					...(rendered.textMarkdown ? { textMarkdown: rendered.textMarkdown } : {}),
+				};
+				return Response.json(payload);
+			}
+
+			const rawBytes = await deps.readSource(authorized.canonical);
+			if (OFFICE_PREVIEW_EXTENSIONS.has(ext)) {
+				const officePages = extractOfficePages(ext, rawBytes);
+				const totalPages = Math.max(1, officePages.length);
+				const byExplicitPage = officePages.find((item) => item.page === requestedPage);
+				const clampedIndex = Math.min(Math.max(1, requestedPage), totalPages) - 1;
+				const selected = byExplicitPage ?? officePages[clampedIndex];
+				const resolvedPage = byExplicitPage?.page ?? clampedIndex + 1;
+				const payload: LibraryPreviewPayload = {
+					ok: true,
+					title,
+					filePath: authorized.displayPath,
+					ext,
+					page: resolvedPage,
+					totalPages,
+					unverified: true,
+					kind: "office",
+					textMarkdown: selected?.text ?? "",
+				};
+				return Response.json(payload);
+			}
+
+			const rawText = rawBytes.toString("utf8");
+			const converted = /^\.html?$/i.test(ext) ? xhtmlToMarkdown(rawText) : rawText;
+			const pages = splitTextPages(converted);
+			const totalPages = Math.max(1, pages.length);
+			const safePage = Math.min(Math.max(1, requestedPage), totalPages);
+			const payload: LibraryPreviewPayload = {
+				ok: true,
+				title,
+				filePath: authorized.displayPath,
+				ext,
+				page: safePage,
+				totalPages,
+				unverified: true,
+				kind: "text",
+				textMarkdown: pages[safePage - 1] ?? "",
+			};
+			return Response.json(payload);
+		} catch (error) {
+			return Response.json(
+				{ ok: false, error: (error as Error).message || "Preview failed" },
+				{ status: 500 },
+			);
+		}
+	}
+
+	return {
+		previewResponse,
+	};
+}
+
+const defaultPreviewService = createLibraryPreviewService();
+export const libraryPreviewResponse = defaultPreviewService.previewResponse;

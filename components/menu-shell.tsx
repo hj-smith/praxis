@@ -77,6 +77,7 @@ export function computeMenuPlacement(
 	preferredSide: MenuSide,
 	align: MenuAlign,
 ): MenuPlacement {
+	if (viewport.width < 640) return { side: "up", style: { left: EDGE, right: EDGE, bottom: EDGE, width: viewport.width - 2 * EDGE }, maxHeight: Math.max(100, viewport.height - 2 * EDGE) };
 	const availDown = viewport.height - EDGE - (rect.bottom + GAP);
 	const availUp = rect.top - GAP - EDGE;
 	// contentHeight ≤ 0 (nothing measured yet) keeps the preferred side —
@@ -200,7 +201,7 @@ export function MenuShell({
 			if (!el || !menuRef.current) return;
 			const p = computeMenuPlacement(
 				el.getBoundingClientRect(),
-				{ width: window.innerWidth, height: window.innerHeight },
+				{ width: window.innerWidth, height: window.visualViewport?.height ?? window.innerHeight },
 				menuRef.current.scrollHeight,
 				preferredSide,
 				align,

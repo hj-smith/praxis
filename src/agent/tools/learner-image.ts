@@ -47,7 +47,11 @@ async function readBounded(absolute: string, signal?: AbortSignal): Promise<Uint
 	} finally { await handle.close(); }
 }
 
-async function normalize(bytes: Uint8Array, signal?: AbortSignal): Promise<ResizedImage> {
+export async function normalizeLearnerImage(bytes: Uint8Array, signal?: AbortSignal): Promise<ResizedImage> { // [answers]
+	if (bytes.byteLength > MAX_LEARNER_IMAGE_BYTES) throw new Error("Image exceeds 25 MiB; provide a smaller image"); // [answers]
+	const mime = detectSupportedImageMimeType(bytes); // [answers]
+	if (!mime) throw new Error("Not a supported learner image"); // [answers]
+	checkImageDimensions(bytes, mime); // [answers]
 	signal?.throwIfAborted();
 	const worker = new Worker(path.join(process.cwd(), "src/agent/image-processing/learner-image-worker.mjs"));
 	try {
@@ -75,7 +79,7 @@ export async function loadLearnerImage(rawPath: string, signal?: AbortSignal): P
 	const mime = detectSupportedImageMimeType(bytes);
 	if (!mime) throw new Error(`Not a supported image: ${absolute}`);
 	checkImageDimensions(bytes, mime);
-	const stored = await normalize(bytes, signal);
+	const stored = await normalizeLearnerImage(bytes, signal); // [answers]
 	signal?.throwIfAborted();
 	if (stored.mimeType !== "image/png" && stored.mimeType !== "image/jpeg") throw new Error("Unexpected stored image format");
 	const snapshotId = createHash("sha256").update(Buffer.from(stored.data, "base64")).digest("hex");

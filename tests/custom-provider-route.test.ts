@@ -31,7 +31,7 @@ before(async () => {
 	route = await import("../app/api/custom-provider/route.ts");
 });
 
-const BASE = "http://h/v1";
+const BASE = "https://example.com/v1";
 /** A connected endpoint with two discovered models, a pin on each, one typed id. */
 const CONNECTED = {
 	version: 1,
@@ -95,7 +95,7 @@ describe("POST /api/custom-provider — typed ids and a failed probe", () => {
 		seed(CONNECTED);
 		answerWith(404, "Not Found");
 
-		const res = await post({ baseUrl: "http://other/v1", manualModels: "y, x" });
+		const res = await post({ baseUrl: "https://other.example.com/v1", manualModels: "y, x" });
 		assert.equal(res.status, 200);
 
 		const cp = stored().customProvider;

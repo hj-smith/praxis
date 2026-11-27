@@ -47,7 +47,7 @@ import {
 import { composeInstructions, createTeacherAgent } from "../src/agent/teacher-agent.ts";
 import { createTeacherTools } from "../src/agent/tools.ts";
 import { webTools } from "../src/agent/tools/web.ts";
-import { handleChatRequest } from "../src/server/chat-handler.ts";
+import { handleChatRequest as realHandleChatRequest } from "../src/server/chat-handler.ts";
 import { runningTurn } from "../src/server/turn-runs.ts";
 import {
 	abortJob,
@@ -78,6 +78,10 @@ import { projectView as projectNative } from "../src/core/view.ts";
 import { subscribe } from "../src/core/events.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import type { SteerInput, TurnInput } from "../src/core/input-events.ts";
+
+// [recall] Job-delivery fixtures explicitly supply no earlier knowledge or source passages.
+const handleChatRequest: typeof realHandleChatRequest = (request, factory) =>
+	realHandleChatRequest(request, factory, async () => []);
 
 const JOBS_DIR = path.join(PATHS.data, "jobs");
 

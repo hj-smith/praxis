@@ -1,0 +1,266 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { PATHS } from "../../config.ts";
+import type { LibraryFile, LibraryRoot } from "../core/recall.ts";
+import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
+import { resolvePolicy, type FileAccessPolicy } from "../agent/tools/file-access.ts";
+import { fileAccessPolicy } from "./file-access.ts";
+
+export interface LibraryIndexSummary {
+	filePath: string;
+	chunks: number;
+	embedded?: number;
+	reason?: string;
+}
+
+interface LibraryDependencies {
+	file: string;
+	policy: () => FileAccessPolicy;
+	readSource: (filePath: string) => Promise<Buffer>;
+	indexer: (changedPaths: string[], extract: boolean) => Promise<LibraryIndexSummary[]>;
+}
+
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const FORMATS = new Set([".md", ".txt", ".html", ".pdf", ".docx", ".pptx", ".epub", ".xlsx"]);
+const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+const sourceId = (filePath: string) => `src_${hash(filePath).slice(0, 12)}`;
+const excludedDirectory = (name: string) => name.startsWith(".") || name === "node_modules";
+
+export function createLibraryService(options: Partial<LibraryDependencies> = {}) {
+	const deps: LibraryDependencies = {
+		file: path.join(PATHS.data, "recall", "libraries.json"),
+		policy: fileAccessPolicy,
+		readSource: (filePath) => fsp.readFile(filePath),
+		indexer: async (changedPaths, extract) => {
+			const { refreshLibraryIndex } = await import("./recall.ts");
+			return refreshLibraryIndex(changedPaths, extract);
+		},
+		...options,
+	};
+	let opened = false;
+	let queue = Promise.resolve();
+	const exclusionsFile = path.join(path.dirname(deps.file), "library-exclusions.json");
+
+	function exclusions(): string[] {
+		try {
+			return JSON.parse(fs.readFileSync(exclusionsFile, "utf8")) as string[];
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+			throw error;
+		}
+	}
+
+	function read(): LibraryRoot[] {
+		try {
+			return (JSON.parse(fs.readFileSync(deps.file, "utf8")) as { roots: LibraryRoot[] }).roots;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+			throw error;
+		}
+	}
+
+	function write(roots: LibraryRoot[]): void {
+		fs.mkdirSync(path.dirname(deps.file), { recursive: true });
+		fs.writeFileSync(deps.file, JSON.stringify({ roots }) + "\n");
+	}
+
+	function update(id: string, change: (root: LibraryRoot) => LibraryRoot): void {
+		write(read().map((root) => root.id === id ? change(root) : root));
+	}
+
+	function enqueue(task: () => Promise<void>): Promise<void> {
+		queue = queue.then(task, task);
+		return queue;
+	}
+
+	function readSources(): Array<{ id: string; filePath: string; contentFp: string }> {
+		const roots = list();
+		const policy = resolvePolicy(deps.policy());
+		return roots.flatMap((root) => root.files.flatMap((file) => {
+			if (!FORMATS.has(path.extname(file.filePath).toLowerCase()) || file.size > MAX_FILE_BYTES) return [];
+			if (file.status === "skipped" && file.reason !== "Scanned PDF: no text layer") return [];
+			try {
+				const filePath = resolveSourcePath(file.filePath, policy);
+				return [{ id: sourceId(filePath), filePath, contentFp: file.hash }];
+			} catch {
+				return []; // Access was revoked or the canonical path is now protected.
+			}
+		}));
+	}
+
+	async function scanRoot(id: string, extract: boolean): Promise<void> {
+		const root = read().find((candidate) => candidate.id === id);
+		if (root === undefined) return; // Removal can precede a queued scan.
+		update(id, (current) => ({ ...current, status: "scanning", processed: 0, total: 0, changed: 0, error: undefined }));
+		const files: LibraryFile[] = [];
+		const changed: string[] = [];
+		const previous = new Map(root.files.map((file) => [file.filePath, file]));
+		try {
+			const policy = resolvePolicy(deps.policy());
+			async function visit(namedPath: string): Promise<void> {
+				let filePath: string;
+				try {
+					filePath = resolveSourcePath(namedPath, policy);
+				} catch (error) {
+					files.push({
+						filePath: namedPath, mtimeMs: 0, size: 0, hash: "", status: "skipped",
+						reason: (error as Error).message, chunks: 0, embedded: 0,
+					});
+					update(id, (current) => ({ ...current, processed: files.length, total: files.length }));
+					return;
+				}
+				let stat: fs.Stats;
+				try {
+					stat = await fsp.stat(filePath);
+				} catch (error) {
+					files.push({
+						filePath, mtimeMs: 0, size: 0, hash: "", status: "failed",
+						reason: (error as Error).message, chunks: 0, embedded: 0,
+					});
+					return;
+				}
+				if (stat.isDirectory()) {
+					if (excludedDirectory(path.basename(namedPath))) return;
+					const entries = await fsp.readdir(filePath, { withFileTypes: true });
+					for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+						if (entry.isDirectory() && excludedDirectory(entry.name)) continue;
+						if (entry.isSymbolicLink()) {
+							const linkedPath = path.join(filePath, entry.name);
+							const link = await fsp.lstat(linkedPath);
+							files.push({
+								filePath: linkedPath, mtimeMs: link.mtimeMs, size: link.size, hash: "", status: "skipped",
+								reason: "Symbolic links are not followed during directory scans.", chunks: 0, embedded: 0,
+							});
+							continue;
+						}
+						await visit(path.join(filePath, entry.name));
+					}
+					return;
+				}
+				const old = previous.get(filePath);
+				let file: LibraryFile = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, hash: "", status: "ready", chunks: 0, embedded: 0 };
+				if (!FORMATS.has(path.extname(filePath).toLowerCase())) {
+					file = { ...file, status: "skipped", reason: "Unsupported format" };
+				} else if (stat.size > MAX_FILE_BYTES) {
+					file = { ...file, status: "skipped", reason: "File exceeds 25 MB" };
+				} else if (old !== undefined && old.mtimeMs === stat.mtimeMs && old.size === stat.size && old.hash !== "") {
+					file = old;
+				} else {
+					try {
+						const contentHash = hash(await deps.readSource(filePath));
+						file = old !== undefined && old.hash === contentHash
+							? { ...old, mtimeMs: stat.mtimeMs, size: stat.size }
+							: { ...file, hash: contentHash };
+						if (old === undefined || old.hash !== contentHash) changed.push(filePath);
+					} catch (error) {
+						file = { ...file, status: "failed", reason: (error as Error).message };
+					}
+				}
+				files.push(file);
+				update(id, (current) => ({
+					...current, processed: files.length, total: files.length, changed: changed.length,
+				}));
+			}
+			await visit(root.path);
+			update(id, (current) => ({
+				...current, status: "embedding", files, processed: files.length, total: files.length, changed: changed.length,
+			}));
+			const summaries = await deps.indexer(changed, extract);
+			const indexed = new Map(summaries.map((summary) => [summary.filePath, summary]));
+			update(id, (current) => ({
+				...current, status: "idle", lastScan: new Date().toISOString(),
+				files: current.files.map((file) => {
+					const summary = indexed.get(file.filePath);
+					if (summary === undefined) return file;
+					const status = summary.reason === undefined ? "ready"
+						: summary.reason === "Scanned PDF: no text layer" ? "skipped" : "failed";
+					return { ...file, status, chunks: summary.chunks, embedded: summary.embedded ?? 0, reason: summary.reason };
+				}),
+			}));
+		} catch (error) {
+			update(id, (current) => ({
+				...current, status: "failed", lastScan: new Date().toISOString(), error: (error as Error).message,
+			}));
+		}
+	}
+
+	function scan(id?: string, extract = false): void {
+		opened = true;
+		const selected = read().filter((root) => id === undefined || root.id === id);
+		for (const root of selected) {
+			if (root.status === "scanning" || root.status === "embedding") continue;
+			update(root.id, (current) => ({ ...current, status: "scanning" }));
+			void enqueue(() => scanRoot(root.id, extract));
+		}
+	}
+
+	function list(): LibraryRoot[] {
+		if (!opened) {
+			opened = true;
+			write(read().map((root) => root.sync ? { ...root, status: "idle" } : root));
+			for (const root of read().filter((candidate) => candidate.sync)) scan(root.id);
+		}
+		return read();
+	}
+
+	function add(paths: string[], extract = false): LibraryRoot[] {
+		const policy = resolvePolicy(deps.policy());
+		const selected = paths.map((namedPath) => resolveSourcePath(namedPath, policy));
+		list();
+		const roots = read();
+		for (const filePath of selected) {
+			if (roots.some((root) => root.path === filePath)) continue;
+			roots.push({
+				id: `lib_${hash(filePath).slice(0, 12)}`, path: filePath, addedAt: new Date().toISOString(), sync: true,
+				lastScan: null, status: "idle", processed: 0, total: 0, changed: 0, files: [],
+			});
+		}
+		write(roots);
+		for (const filePath of selected) scan(roots.find((root) => root.path === filePath)!.id, extract);
+		return read();
+	}
+
+	async function remove(id: string): Promise<void> {
+		const roots = read();
+		const removed = roots.find((root) => root.id === id)!;
+		const excluded = new Set([...exclusions(), ...removed.files.map((file) => file.filePath)]);
+		fs.writeFileSync(exclusionsFile, JSON.stringify([...excluded]) + "\n");
+		write(roots.filter((root) => root.id !== id));
+		await enqueue(async () => { await deps.indexer([], false); });
+	}
+
+	function response(): Response {
+		return Response.json({ roots: list() });
+	}
+
+	async function addResponse(request: Request): Promise<Response> {
+		const { paths, extract = false } = await request.json() as { paths: string[]; extract?: boolean };
+		return Response.json({ roots: add(paths, extract) }, { status: 202 });
+	}
+
+	async function scanResponse(request: Request): Promise<Response> {
+		const { id } = await request.json() as { id?: string };
+		scan(id);
+		return Response.json({ ok: true }, { status: 202 });
+	}
+
+	async function removeResponse(request: Request): Promise<Response> {
+		await remove(new URL(request.url).searchParams.get("id")!);
+		return Response.json({ ok: true });
+	}
+
+	return {
+		list, add, scan, remove, readLibrarySources: readSources, exclusions, settled: () => queue,
+		response, addResponse, scanResponse, removeResponse,
+	};
+}
+
+const service = createLibraryService();
+export const readLibrarySources = service.readLibrarySources;
+export const libraryExclusions = service.exclusions;
+export const libraryResponse = service.response;
+export const addLibrary = service.addResponse;
+export const scanLibrary = service.scanResponse;
+export const removeLibrary = service.removeResponse;

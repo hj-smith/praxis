@@ -27,7 +27,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { createTeacherAgent } from "../src/agent/teacher-agent.ts";
 import { createTeacherTools } from "../src/agent/tools.ts";
-import { handleChatInput, handleChatRequest } from "../src/server/chat-handler.ts";
+import { handleChatInput as realHandleChatInput, handleChatRequest as realHandleChatRequest } from "../src/server/chat-handler.ts";
 import { effectiveSettings } from "../src/server/stores.ts";
 import { isTurnRunning } from "../src/server/turn-liveness.ts";
 import { deliverJobResult, registerLiveAgent, setTurnRunner, steerLiveChat, unregisterLiveAgent } from "../src/server/jobs.ts";
@@ -41,6 +41,12 @@ import { danglingQuestionOf, endsInDismissal, needsContinuation, newAnswerResult
 import { projectView } from "../src/core/view.ts";
 import type { PiEngine } from "../src/agent/models.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
+
+// [recall] These offline lesson fixtures explicitly have no earlier knowledge or source passages.
+const handleChatRequest: typeof realHandleChatRequest = (request, factory) =>
+	realHandleChatRequest(request, factory, async () => []);
+const handleChatInput: typeof realHandleChatInput = (chatId, input, factory) =>
+	realHandleChatInput(chatId, input, factory, async () => []);
 
 // Route-level pin (the chat-birth-stamp pattern): the dismiss route's
 // handler, driven directly. Env is the runner's (the same the static
@@ -995,6 +1001,10 @@ describe("mid-turn navigation (turn liveness + write-ahead)", () => {
 		assert.equal(saved2.messages.length, 4, "full turn persisted as usual at finish");
 		assert.equal(projectView(saved2.messages).length, 2, "the projection groups the answered quiz + reaction");
 		assert.equal(isTurnRunning(chat.id), false, "registry cleared at finish");
+		const duplicate = await handleChatRequest(post(chat.id, { type: "answer", toolCallId: "call-1", answer }), agentFactory(engine));
+		assert.equal(duplicate.status, 400, "POST /api/chat rejects an already answered toolCallId");
+		assert.match((await duplicate.json()).error, /answer input targets no pending question call/);
+		assert.equal(chatStore.getChat(chat.id)!.messages.filter(m => m.role === "toolResult" && m.toolCallId === "call-1").length, 1, "the duplicate appends no second answer");
 	});
 });
 

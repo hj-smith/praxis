@@ -11,6 +11,7 @@ import {
 	ROLE_SLOT,
 	type ModelSlotName,
 	type ProviderKeyMissing,
+	type GraphSettings,
 } from "../../core/settings.ts";
 import type { PiEngine } from "../models.ts";
 import { runSubagent } from "./pi-run.ts";
@@ -29,6 +30,7 @@ import { emit } from "../../core/events.ts";
 import { settleGraphLayout } from "../../core/layout-settle.ts";
 import { batchRuns, coverageOf, messageViewLines } from "../../core/coverage.ts";
 import { failedOutputCallIds, type LhMessage } from "../../core/native-messages.ts";
+import type { LanguageContext } from "../../core/contracts/language.ts";
 import { prepareAuditorReview } from "../tools/graph.ts";
 import { runSubmitAgent, healStringifiedArrays } from "./submit-agent.ts";
 
@@ -455,7 +457,7 @@ derivation. Use chains for reasoning the notes give, including direct inferences
 relationships. A sketch need not spell out every intermediate step, but a topic outline or component
 dependency alone is not a derivation. Where the notes just state an idea, record it as a proposition
 rather than constructing an argument for it. Select enough detail to preserve the knowledge, without
-expanding the note into a full treatment of the subject.`,
+expanding the note into a full treatment of the subject. Personal notes and imported documents are not guaranteed to be accurate: verify claims against established domain knowledge, include necessary scope assumptions, and turn any erroneous claim or misconception into its true correction rather than recording a falsehood.`,
 );
 
 // ── the same-source digest (owner, 2026-09-30 evening) ──
@@ -490,14 +492,33 @@ export function sourceDigest(graph: DerivedGraph, sourceId: string): string {
  *  `batchIds` — the CURRENT batch's teacher-prose message ids — is the
  *  anchor boundary: every submitted proposition's messageId must name
  *  one of them (validateSessionAnchors at the submit seam). */
+export function propositionLanguageInstruction(language: NonNullable<GraphSettings["propositionLanguage"]>): string {
+	const instructions = {
+		source: "Write proposition names and statements in the language of the source conversation or notes, rather than the language of these instructions; preserve verbatim source aliases.",
+		en: "Write proposition names and statements in English; preserve verbatim source aliases.",
+		"zh-CN": "Write proposition names and statements in Simplified Chinese; preserve verbatim source aliases.",
+	};
+	return instructions[language];
+}
+
+export function languageExtractionInstruction(language: LanguageContext): string {
+	return `[LANGUAGE LEARNING: target ${language.target}, native ${language.native}] ` +
+		`Write proposition names and statements in the learner's native language (${language.native}), quoting target-language forms. ` +
+		"A proposition is a generative rule or a fact about usage; a reasoning chain is rule + anchored word(s) → this sentence. " +
+		"A word becomes a proposition only when the taught passage anchors it to something already held " +
+		"(a component, cognate, contrast, or the immediate situational need). Do not create a vocabulary list or a word bank.";
+}
+
 function runExtractor(
 	engine: PiEngine | undefined,
 	sourceId: string,
 	prompt: string,
 	existingIds: ReadonlySet<string>,
 	batchIds: ReadonlySet<string>,
+	language: NonNullable<GraphSettings["propositionLanguage"]>,
 	signal: AbortSignal | undefined,
 	onStep: (usage: Usage, model: string, step: number, finishReason: string, tools: string) => void,
+	sessionLanguage?: LanguageContext,
 ): Promise<SessionFindings> {
 	// Chains in (the wire), chains out (the store) — no translation seam
 	// since chains-primary. Validation runs at the submit seam (error-back)
@@ -514,7 +535,8 @@ function runExtractor(
 		fill: fillFindings,
 		validate: (value) => validateSessionAnchors(value, batchIds) ?? validateFindingsChains(value, existingIds),
 		systemPrompt: EXTRACTOR_INSTRUCTIONS,
-		prompt,
+		prompt: `${prompt}\n\n${sessionLanguage === undefined
+			? propositionLanguageInstruction(language) : languageExtractionInstruction(sessionLanguage)}`,
 		engine,
 		signal,
 		onStep,
@@ -532,6 +554,7 @@ function runNotesExtractor(
 	sourceId: string,
 	prompt: string,
 	existingIds: ReadonlySet<string>,
+	language: NonNullable<GraphSettings["propositionLanguage"]>,
 	signal: AbortSignal | undefined,
 	onStep: (usage: Usage, model: string, step: number, finishReason: string, tools: string) => void,
 ): Promise<NotesFindings> {
@@ -545,7 +568,7 @@ function runNotesExtractor(
 		fill: fillNotesFindings,
 		validate: (value) => validateFindingsChains(value, existingIds),
 		systemPrompt: NOTES_EXTRACTOR_INSTRUCTIONS,
-		prompt,
+		prompt: `${prompt}\n\n${propositionLanguageInstruction(language)}`,
 		engine,
 		signal,
 		onStep,
@@ -589,6 +612,7 @@ function runAuditor(
 	engine: PiEngine | undefined,
 	sourceId: string,
 	prompt: string,
+	language: NonNullable<GraphSettings["propositionLanguage"]>,
 	signal: AbortSignal | undefined,
 	onStep: (usage: Usage, model: string, step: number, finishReason: string, tools: string) => void,
 	tools: Record<string, AgentTool<any>>,
@@ -601,14 +625,13 @@ function runAuditor(
 		toolDescription: "Submit the identity verdicts ONLY (links) — never the propositions themselves.",
 		parameters: auditSchema,
 		fill: fillAudit,
-		systemPrompt: AUDITOR_INSTRUCTIONS,
+		systemPrompt: `${AUDITOR_INSTRUCTIONS}\n\n${propositionLanguageInstruction(language)} Match equivalent propositions across languages without translating or rewriting existing graph records.`,
 		prompt,
 		engine,
 		signal,
 		onStep,
 		neverSubmitted: "the auditor never submitted a review",
 		extraTools: tools,
-		maxTurns: 16,
 		prepareArguments: healStringifiedArrays,
 	});
 }
@@ -741,6 +764,7 @@ export interface ExtractionModels {
 }
 
 export interface ExtractionPipelineDeps extends GraphDeps, ExtractionModels {
+	getPropositionLanguage?: () => NonNullable<GraphSettings["propositionLanguage"]>;
 	/** The chunk budget — the transcript-token share of the extractor's
 	 *  context; batches fill to it (the trigger fires on the same number,
 	 *  read fresh per turn by the composition root). OPTIONAL with the
@@ -951,11 +975,13 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			prompt,
 			new Set(graph.nodes.map((n) => n.id)),
 			batchIds,
+			deps.getPropositionLanguage?.() ?? FACTORY_SETTINGS.graph.propositionLanguage,
 			signal,
 			(usage, model, step, finishReason, tools) => {
 				recordStep(jobKey, "extractor", callUsage(usage), model);
 				console.info(`[extraction] extractor step ${step}: ${finishReason}, tools: ${tools}`);
 			},
+			chatStore.getChat(sourceId)?.language,
 		);
 		console.info(`[extraction ${jobKey}] extractor done in ${Math.round(performance.now() - t0)}ms`);
 		return findings;
@@ -994,7 +1020,8 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 					},
 					null,
 					2,
-				)}`,
+			)}`,
+			deps.getPropositionLanguage?.() ?? FACTORY_SETTINGS.graph.propositionLanguage,
 			signal,
 			(usage, model, step, finishReason, tools) => {
 				recordStep(jobKey, "auditor", callUsage(usage), model);
@@ -1303,6 +1330,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			input.id,
 			prompt,
 			new Set(graph.nodes.map((n) => n.id)),
+			deps.getPropositionLanguage?.() ?? FACTORY_SETTINGS.graph.propositionLanguage,
 			signal,
 			(usage, model, step, finishReason, tools) => {
 				recordStep(jobKey, "extractor", callUsage(usage), model);

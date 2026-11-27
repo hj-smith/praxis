@@ -68,7 +68,8 @@ describe("the schema's argument order (reasoning before the pick)", () => {
 				keys.indexOf("explanation") < keys.indexOf("correctAnswer"),
 				`explanation must precede correctAnswer in the emitted schema (got: ${keys.join(", ")})`,
 			);
-			assert.deepEqual(keys, schema === quizInputSchema
+			const choiceFields = keys.filter((key) => ["type", "nodeId", "question", "options", "multiSelect", "explanation", "correctAnswer", "details"].includes(key));
+			assert.deepEqual(choiceFields, schema === quizInputSchema
 				? ["type", "nodeId", "question", "options", "multiSelect", "explanation", "correctAnswer", "details"]
 				: ["question", "options", "multiSelect", "explanation", "correctAnswer", "details"]);
 		}

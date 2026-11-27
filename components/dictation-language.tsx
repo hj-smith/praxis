@@ -1,4 +1,5 @@
 "use client";
+import { useT, useI18n } from "@/lib/i18n";
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { DICTATION_LANGUAGES, type DictationLanguage } from "@/src/core";
@@ -12,9 +13,10 @@ import { useDictationLanguage } from "@/components/dictation-preference";
 type LanguagePreference = ReturnType<typeof useDictationLanguage>;
 
 export function DictationLanguageSetting() {
+	const t = useT();
 	const preference = useDictationLanguage();
 	const active = useDictationActive();
-	return <SettingsRow label="Language" testid="row-dictation-language" dimmed={active}>
+	return <SettingsRow label={t("graph.language")} testid="row-dictation-language" dimmed={active}>
 		<DictationLanguagePicker preference={preference} disabled={active} />
 	</SettingsRow>;
 }
@@ -23,10 +25,15 @@ function DictationLanguagePicker({ preference, disabled }: {
 	preference: LanguagePreference;
 	disabled: boolean;
 }) {
+	const t = useT();
 	const { language, saving, error, load, save } = preference;
+	const { locale } = useI18n();
+	const displayNames = new Intl.DisplayNames([locale], { type: "language" });
+	const labelFor = (item: typeof DICTATION_LANGUAGES[number]) => locale === "en" ? item.label : item.code === "multi" ? t("graph.dictation.multilingual") : displayNames.of(item.code)!;
 	const [open, setOpen] = useState(false);
 	const triggerRef = useRef<HTMLButtonElement>(null);
-	const label = DICTATION_LANGUAGES.find((item) => item.code === language)?.label ?? "—";
+	const selectedLanguage = DICTATION_LANGUAGES.find((item) => item.code === language);
+	const label = selectedLanguage ? labelFor(selectedLanguage) : "—";
 
 	useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
 	useEffect(() => {
@@ -55,12 +62,12 @@ function DictationLanguagePicker({ preference, disabled }: {
 	};
 
 	return <>
-		<Hint label={error ?? `Dictation language: ${label}`} side="top">
+		<Hint label={error ?? t("graph.dictation.language.label", { label })} side="top">
 			<SettingsMenuTrigger
 				ref={triggerRef}
 				value={label}
 				data-testid="dictation-language"
-				aria-label={`Dictation language: ${label}`}
+				aria-label={t("graph.dictation.language.label", { label })}
 				aria-expanded={open && !disabled}
 				disabled={disabled || saving}
 				onKeyDown={(event) => { if (open) closeOnEscape(event); }}
@@ -90,17 +97,17 @@ function DictationLanguagePicker({ preference, disabled }: {
 				<SearchMenuList
 					items={DICTATION_LANGUAGES}
 					itemKey={(item) => item.code}
-					searchTerms={(item) => [item.code, item.label]}
+					searchTerms={(item) => [item.code, item.label, labelFor(item)]}
 					isSelected={(item) => item.code === language}
 					onPick={(item) => { void pick(item.code); }}
 					disabled={saving || language === undefined}
 					searchTestid="dictation-language-search"
 					listTestid="dictation-language-list"
 					optionTestid={(item) => `dictation-language-${item.code}`}
-					ariaLabel="Search dictation languages"
-					placeholder="Search languages…"
-					empty="No languages match."
-					renderItem={(item) => <span className="text-card-foreground">{item.label}</span>}
+					ariaLabel={t("graph.search.dictation.languages")}
+					placeholder={t("graph.search.languages")}
+					empty={t("graph.no.languages.match")}
+					renderItem={(item) => <span className="text-card-foreground">{labelFor(item)}</span>}
 				/>
 			</div>
 		</MenuShell>}

@@ -140,8 +140,8 @@ describe("the emphasis-ink factory ruling (globals.css)", () => {
 
 	it("both blocks default the inks to the regular text color", () => {
 		const css = fs.readFileSync("app/globals.css", "utf-8");
-		assert.equal((css.match(/--lh-ink-strong: var\(--foreground\)/g) ?? []).length, 2, "both theme blocks");
-		assert.equal((css.match(/--lh-ink-italic: var\(--foreground\)/g) ?? []).length, 2, "both theme blocks");
+		assert.equal((css.match(/--lh-ink-strong: var\(--foreground\)/g) ?? []).length, 1, "shared ink follows either theme's foreground");
+		assert.equal((css.match(/--lh-ink-italic: var\(--foreground\)/g) ?? []).length, 1, "shared italic ink follows either theme's foreground");
 	});
 
 	it("the appearance rows' empty-state labels say 'same as text'", () => {

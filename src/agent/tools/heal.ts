@@ -24,18 +24,30 @@
 
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { healEncodedArguments } from "../../core/argument-heal.ts";
+import { normalizeQuizChoiceArguments } from "../../core/question-core.ts";
 
-export { healEncodedArguments };
+export { healEncodedArguments, normalizeQuizChoiceArguments };
+
+function hasQuizChoiceShape(schema: unknown): boolean {
+	if (typeof schema !== "object" || schema === null) return false;
+	const props = (schema as { properties?: Record<string, unknown> }).properties;
+	return Boolean(props && "options" in props && "correctAnswer" in props);
+}
 
 /** Wrap ONE tool with the standard heal: the tool's own prepareArguments
  *  (options-unwrap, target normalization, …) runs first, then the heal
- *  against the tool's declared schema. Spread-safe (these are plain
- *  object literals) and idempotent. */
+ *  against the tool's declared schema, plus unambiguous label→value
+ *  canonicalization on quiz/probe choice arguments. Spread-safe (these are
+ *  plain object literals) and idempotent. */
 export function withArgumentHeal(tool: AgentTool<any>): AgentTool<any> {
 	const inner = tool.prepareArguments;
+	const isQuizChoice = tool.name === "quiz" || tool.name === "probe" || hasQuizChoiceShape(tool.parameters);
 	return {
 		...tool,
-		prepareArguments: (args: unknown) => healEncodedArguments(inner ? inner(args) : args, tool.parameters),
+		prepareArguments: (args: unknown) => {
+			const healed = healEncodedArguments(inner ? inner(args) : args, tool.parameters);
+			return isQuizChoice ? normalizeQuizChoiceArguments(healed) : healed;
+		},
 	};
 }
 

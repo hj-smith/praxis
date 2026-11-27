@@ -1,4 +1,5 @@
 "use client";
+import { useT, englishT, type T } from "@/lib/i18n";
 
 /**
  * The home knowledge-graph view (W4; vision §1 "Rendering (DECIDED)").
@@ -67,9 +68,16 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport } from "@/components/notes-import.tsx";
 import Link from "next/link";
 import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
+import dynamic from "next/dynamic";
+import type { GraphHistoryEvent } from "@/src/core";
 import { incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { GraphCanvasRenderer, type GraphRenderSettings } from "./graph-canvas.ts";
+import { GraphTimeline } from "./graph-timeline";
+import { GraphTerrainControls, type TerrainFilters } from "./graph-terrain-controls";
+import { NodeEpistemicQuickBar } from "./graph-intel-dock";
+import { displayTitle } from "./session-title";
+import { computeElevations, filterGraphAtTime, terrainViewEdges, memoryAtTime, memoryBand, type TerrainGraphSnapshot, type ReviewItem } from "@/src/core";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { useActivity } from "@/components/activity-dock";
 import { useServerEvent, useServerResync } from "@/components/server-events";
@@ -108,6 +116,8 @@ import {
 	toOffSliderPosition,
 	toSliderPosition,
 } from "@/src/core";
+
+const GraphSpace3D = dynamic(() => import("./graph-space-3d").then((module) => module.GraphSpace3D), { ssr: false });
 
 /** The uniform node look (no state classes — canvas wants hex, not oklch):
  *  the accent color, until the state model lands. */
@@ -284,13 +294,13 @@ function fmtTokens(n: number | undefined): string {
 }
 
 /** Relative time for run rows: "now", "12m", "3h", "2d". */
-function timeAgo(startedAt: number): string {
+function timeAgo(startedAt: number, t: T = englishT): string {
 	const mins = Math.round((Date.now() - startedAt) / 60_000);
-	if (mins < 1) return "now";
-	if (mins < 60) return `${mins}m`;
+	if (mins < 1) return t("graph.now");
+	if (mins < 60) return t("graph.minutes", { n: mins });
 	const hours = Math.round(mins / 60);
-	if (hours < 24) return `${hours}h`;
-	return `${Math.round(hours / 24)}d`;
+	if (hours < 24) return t("graph.hours", { n: hours });
+	return t("graph.days", { n: Math.round(hours / 24) });
 }
 
 /** Run/stage cost at 3 decimals (pipeline pennies are real money at this
@@ -340,6 +350,7 @@ export function displayCostTotals(costs: Pick<GraphCostSummary, "stages">): {
 /** Exported for the chains home (graph rendering off, owner
  * 2026-10-06): the same bare cumulative-dollars pill + panel. */
 export function GraphCostControl({ costs }: { costs: GraphCostSummary }) {
+	const t = useT();
 	const [open, setOpen] = useState(false);
 	// Click anywhere outside (or Escape) closes the panel — the root
 	// wraps button + panel, so the toggle itself keeps working.
@@ -349,7 +360,7 @@ export function GraphCostControl({ costs }: { costs: GraphCostSummary }) {
 		<div ref={rootRef} className="relative">
 			<Hint
 				// Trimmed (owner, subtlety round 2026-09-25).
-				label="Graph costs — click for details"
+				label={t("graph.graph.costs.click.for.details")}
 				side="bottom"
 			>
 				<button
@@ -383,9 +394,10 @@ export function GraphCostControl({ costs }: { costs: GraphCostSummary }) {
  * naming-kind runs never reach the list.
  */
 function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
+	const t = useT();
 	const stageRows: [string, GraphCostSummary["stages"]["extraction"]][] = [
-		["Extraction", costs.stages.extraction],
-		["Audit", costs.stages.audit],
+		[t("graph.extraction"), costs.stages.extraction],
+		[t("graph.audit"), costs.stages.audit],
 	];
 	// The displayed figures come from displayCostTotals (naming excluded —
 	// the pill and this panel must agree).
@@ -394,12 +406,12 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 		<div className="w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border bg-card/95 p-3 text-xs shadow-lg backdrop-blur">
 			<div className="mb-2 flex items-baseline justify-between">
 				<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-					Graph pipeline costs
+					{t("graph.graph.pipeline.costs")}
 				</span>
 				<span className="text-foreground tabular-nums">
 					{graphUsageLabel(costs)}
 					{unpricedRuns > 0 && (
-						<span className="text-muted-foreground"> · {unpricedRuns} unpriced</span>
+						<span className="text-muted-foreground"> · {unpricedRuns} {t("graph.unpriced")}</span>
 					)}
 				</span>
 			</div>
@@ -410,11 +422,11 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 						<span className="min-w-0 text-right tabular-nums">
 							{fmtRunCost(stage.runs - stage.unpricedRuns - (stage.subscriptionRuns ?? 0) <= 0 ? null : stage.dollars, graphProviders(stage))}
 							{stage.unpricedRuns > 0 && (stage.runs - stage.unpricedRuns - (stage.subscriptionRuns ?? 0) > 0 || (stage.subscriptionRuns ?? 0) > 0) && (
-								<span className="text-muted-foreground"> +{stage.unpricedRuns} unpriced</span>
+								<span className="text-muted-foreground"> +{stage.unpricedRuns} {t("graph.unpriced")}</span>
 							)}
 							<span className="text-muted-foreground">
 								{" "}
-								· {fmtTokens(stage.tokens.inputTokens)} in / {fmtTokens(stage.tokens.outputTokens)} out
+								· {fmtTokens(stage.tokens.inputTokens)} {t("graph.in")} {fmtTokens(stage.tokens.outputTokens)} {t("graph.out")}
 							</span>
 						</span>
 					</div>
@@ -424,16 +436,16 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 				{costs.runs.map((run) => (
 						<div key={run.startedAt} className="flex items-baseline justify-between gap-2 text-[11px]">
 							<span className="min-w-0 flex-1 truncate text-muted-foreground">
-								<span className="text-foreground/70">{timeAgo(run.startedAt)}</span>{" "}
+								<span className="text-foreground/70">{timeAgo(run.startedAt, t)}</span>{" "}
 								{run.title}
 								{run.merged && (
 									<span className="text-muted-foreground">
 										{" "}
-										+{run.merged.nodes}n
+										+{t("graph.count.nodes", { n: run.merged.nodes })}
 									</span>
 								)}
 							</span>
-							<span className="shrink-0 tabular-nums">{fmtRunCost(run.dollars, graphProviders(run))}{run.dollars === null && run.subscriptionRuns === 1 ? " +1 unpriced" : ""}</span>
+							<span className="shrink-0 tabular-nums">{fmtRunCost(run.dollars, graphProviders(run))}{run.dollars === null && run.subscriptionRuns === 1 ? ` ${t("graph.1.unpriced")}` : ""}</span>
 						</div>
 					))}
 			</div>
@@ -454,6 +466,7 @@ function GraphSettingsControl({
 	settings: GraphRenderSettings;
 	changeSettings: (update: (cur: RenderSettings) => RenderSettings) => void;
 }) {
+	const t = useT();
 	const [open, setOpen] = useState(false);
 	// Click anywhere outside (or Escape) closes the panel (2026-09-17) —
 	// the root wraps button + panel, so the toggle itself keeps working.
@@ -465,7 +478,7 @@ function GraphSettingsControl({
 		<div ref={rootRef} className="relative">
 			<Hint
 				// User language (tooltip wave) — "rendering" is internal.
-				label="Graph display settings"
+				label={t("graph.graph.display.settings")}
 				side="bottom"
 			>
 				<button
@@ -498,7 +511,7 @@ function GraphSettingsControl({
 							    number — src/core/render-settings.ts). Physics keeps the
 							    fine-grained log sliders (step 5). */}
 							<SettingSlider
-								label="Node size"
+								label={t("graph.node.size")}
 								min={0}
 								max={100}
 								step={10}
@@ -508,7 +521,7 @@ function GraphSettingsControl({
 									changeSettings((cur) => ({ ...cur, nodeSize: fromLadderPosition(p, NODE_SIZE_LADDER) }))}
 							/>
 							<SettingSlider
-								label="Edge width"
+								label={t("graph.edge.width")}
 								min={0}
 								max={100}
 								step={10}
@@ -518,7 +531,7 @@ function GraphSettingsControl({
 									changeSettings((cur) => ({ ...cur, edgeWidth: fromLadderPosition(p, EDGE_WIDTH_LADDER) }))}
 							/>
 							<SettingSlider
-								label="Arrowhead size"
+								label={t("graph.arrowhead.size")}
 								min={0}
 								max={100}
 								step={10}
@@ -528,7 +541,7 @@ function GraphSettingsControl({
 									changeSettings((cur) => ({ ...cur, arrowLength: fromLadderPosition(p, ARROW_LENGTH_LADDER) }))}
 							/>
 							<SettingSlider
-								label="Label size"
+								label={t("graph.label.size")}
 								min={0}
 								max={100}
 								step={10}
@@ -539,7 +552,7 @@ function GraphSettingsControl({
 							/>
 							{/* Display is absolute (ratio / 0.5): "1×" is the default, dead-center (owner, 2026-10-07). */}
 							<SettingSlider
-								label="Labels until zoom"
+								label={t("graph.labels.until.zoom")}
 								min={0}
 								max={100}
 								step={10}
@@ -557,10 +570,10 @@ function GraphSettingsControl({
 						    the paint. */}
 						<div className="mt-1.5 flex flex-col gap-1.5 border-t pt-1.5">
 							<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-								Regions
+								{t("graph.regions")}
 							</span>
 							<label className="flex cursor-pointer items-center justify-between text-[11px] text-muted-foreground">
-								<span>Background colors</span>
+								<span>{t("graph.background.colors")}</span>
 								<input
 									type="checkbox"
 									checked={settings.regions.enabled}
@@ -573,7 +586,7 @@ function GraphSettingsControl({
 								/>
 							</label>
 							<SettingSlider
-								label="Dilation"
+								label={t("graph.dilation")}
 								disabled={!regionTuning.enabled}
 								min={0}
 								max={100}
@@ -587,7 +600,7 @@ function GraphSettingsControl({
 									}))}
 							/>
 							<SettingSlider
-								label="Blur"
+								label={t("graph.blur")}
 								disabled={!regionTuning.enabled}
 								min={0}
 								max={100}
@@ -602,7 +615,7 @@ function GraphSettingsControl({
 								}
 							/>
 							<SettingSlider
-								label="Edge alpha"
+								label={t("graph.edge.alpha")}
 								disabled={!regionTuning.enabled}
 								min={0}
 								max={100}
@@ -618,7 +631,7 @@ function GraphSettingsControl({
 							<label
 								className={`flex items-center justify-between gap-2 text-[11px] text-muted-foreground${!regionTuning.enabled ? " opacity-40" : ""}`}
 							>
-								<span>Bitmap resolution</span>
+								<span>{t("graph.bitmap.resolution")}</span>
 								<select
 									disabled={!regionTuning.enabled}
 									className="rounded-md border bg-background px-1.5 py-0.5 text-xs tabular-nums text-foreground"
@@ -643,7 +656,7 @@ function GraphSettingsControl({
 							    their own clusterLabels toggle. Size is screen px
 							    (constant at any zoom, unlike node labels). */}
 							<label className="flex cursor-pointer items-center justify-between text-[11px] text-muted-foreground">
-								<span>Cluster labels</span>
+								<span>{t("graph.cluster.labels")}</span>
 								<input
 									type="checkbox"
 									checked={settings.clusterLabels}
@@ -652,7 +665,7 @@ function GraphSettingsControl({
 								/>
 							</label>
 							<SettingSlider
-								label="Cluster label size"
+								label={t("graph.cluster.label.size")}
 								disabled={!settings.clusterLabels}
 								min={0}
 								max={100}
@@ -678,10 +691,10 @@ function GraphSettingsControl({
 						    anchor + its gray-out-able controls last. */}
 						<div className="mt-1.5 flex flex-col gap-1.5 border-t pt-1.5">
 							<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-								Physics
+								{t("graph.physics")}
 							</span>
 							<SettingSlider
-								label="Node repulsion"
+								label={t("graph.node.repulsion")}
 								min={0}
 								max={100}
 								step={5}
@@ -694,7 +707,7 @@ function GraphSettingsControl({
 									}))}
 							/>
 							<SettingSlider
-								label="Edge attraction"
+								label={t("graph.edge.attraction")}
 								min={0}
 								max={100}
 								step={5}
@@ -707,7 +720,7 @@ function GraphSettingsControl({
 									}))}
 							/>
 							<SettingSlider
-								label="Edge length"
+								label={t("graph.edge.length")}
 								min={0}
 								max={100}
 								step={5}
@@ -720,7 +733,7 @@ function GraphSettingsControl({
 									}))}
 							/>
 							<SettingSlider
-								label="Central pull"
+								label={t("graph.central.pull")}
 								min={0}
 								max={100}
 								step={5}
@@ -733,7 +746,7 @@ function GraphSettingsControl({
 									}))}
 							/>
 							<SettingSlider
-								label="Cluster pull"
+								label={t("graph.cluster.pull")}
 								min={0}
 								max={100}
 								step={5}
@@ -746,7 +759,7 @@ function GraphSettingsControl({
 									}))}
 							/>
 							<SettingSlider
-								label="Friction"
+								label={t("graph.friction")}
 								min={0}
 								max={100}
 								step={5}
@@ -763,7 +776,7 @@ function GraphSettingsControl({
 							    controls at the very bottom — the grayed group reads
 							    as a self-contained sub-section. */}
 							<label className="flex items-center justify-between gap-2 text-xs">
-								Depth anchor
+								{t("graph.depth.anchor")}
 								<select
 									className="rounded border bg-background px-1 py-0.5 text-xs"
 									value={physicsTuning.depthMode}
@@ -774,13 +787,13 @@ function GraphSettingsControl({
 										}))
 									}
 								>
-									<option value="off">Off</option>
-									<option value="vertical">Vertical (up)</option>
-									<option value="radial">Radial (outward)</option>
+									<option value="off">{t("graph.off")}</option>
+									<option value="vertical">{t("graph.vertical.up")}</option>
+									<option value="radial">{t("graph.radial.outward")}</option>
 								</select>
 							</label>
 							<SettingSlider
-								label="Depth strength"
+								label={t("graph.depth.strength")}
 								disabled={physicsTuning.depthMode === "off"}
 								min={0}
 								max={100}
@@ -794,7 +807,7 @@ function GraphSettingsControl({
 									}))}
 							/>
 							<SettingSlider
-								label="Depth spacing"
+								label={t("graph.depth.spacing")}
 								disabled={physicsTuning.depthMode === "off"}
 								min={0}
 								max={100}
@@ -808,7 +821,7 @@ function GraphSettingsControl({
 									}))}
 							/>
 							<SettingSlider
-								label="Base ring radius"
+								label={t("graph.base.ring.radius")}
 								disabled={physicsTuning.depthMode !== "radial"}
 								min={0}
 								max={100}
@@ -848,6 +861,7 @@ export function GraphChromeRow({
 	settings,
 	changeSettings,
 	onOpenChains,
+	terrainControls,
 }: {
 	isEmpty: boolean;
 	query: string;
@@ -863,14 +877,38 @@ export function GraphChromeRow({
 	/** Opens the chain table overlay (the chains-overlay plan,
 	 *  2026-09-29). */
 	onOpenChains: () => void;
+	terrainControls?: React.ReactNode;
 }) {
+	const t = useT();
+	const [searchOpen, setSearchOpen] = useState(false);
+	const searchRootRef = useRef<HTMLDivElement>(null);
+	const searchButtonRef = useRef<HTMLButtonElement>(null);
+	usePopoverDismiss(searchRootRef, searchOpen, () => {
+		setSearchOpen(false);
+		if (window.matchMedia("(max-width: 639px)").matches) searchButtonRef.current!.focus();
+	});
 	return (
 		<>
 			{!isEmpty && (
-				<div className="graph-chrome-fade-in w-56 min-w-0 shrink rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
+				<div ref={searchRootRef}
+					className="graph-chrome-fade-in relative h-9 w-9 min-w-9 shrink-0 rounded-xl border bg-card/85
+						shadow-lg backdrop-blur sm:h-auto sm:w-56 sm:shrink sm:px-1 sm:py-[3px]">
+					<button ref={searchButtonRef} type="button" data-testid="terrain-mobile-search"
+						className="flex h-full w-full items-center justify-center rounded-xl text-muted-foreground sm:hidden"
+						aria-label={t("graph.search.nodes")} title={t("graph.search.nodes")} aria-expanded={searchOpen}
+						onClick={() => {
+							setSearchOpen(!searchOpen);
+							if (!searchOpen) requestAnimationFrame(() => searchInputRef.current!.focus());
+						}}>
+						<SearchIcon className="size-3.5" aria-hidden="true" />
+					</button>
+					<div className={searchOpen
+						? "max-sm:absolute max-sm:left-0 max-sm:top-11 max-sm:z-30 max-sm:w-64 "
+							+ "max-sm:max-w-[calc(100vw-5rem)] max-sm:rounded-xl max-sm:border max-sm:bg-card max-sm:p-1 max-sm:shadow-lg"
+						: "max-sm:sr-only"}>
 					<Hint
 						// ⌘F focuses node search (surface-scoped registry action).
-						label="Search nodes"
+						label={t("graph.search.nodes")}
 						action="find"
 						side="bottom"
 					>
@@ -879,23 +917,25 @@ export function GraphChromeRow({
 						<input
 							ref={searchInputRef}
 							value={query}
+							onFocus={() => setSearchOpen(true)}
 							onChange={(e) => onQuery(e.target.value)}
-							placeholder="Search nodes…"
-							aria-label="Search nodes"
+							placeholder={t("graph.search.nodes2")}
+							aria-label={t("graph.search.nodes")}
 							spellCheck={false}
 							className="h-7 w-full rounded-lg border bg-background pl-8 text-xs outline-none placeholder:text-muted-foreground focus:border-ring"
 						/>
 					</div>
 					</Hint>
 					{noMatch && (
-						<div className="px-1.5 pt-1 text-[11px] text-muted-foreground">No matching nodes.</div>
+						<div className="px-1.5 pt-1 text-[11px] text-muted-foreground">{t("graph.no.matching.nodes")}</div>
 					)}
+					</div>
 				</div>
 			)}
 			{/* The chain table (chains overlay, owner plan 2026-09-29). Own
 			    container (36px band), between the search and Import. */}
 			<div className="graph-chrome-fade-in shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
-					<Hint label="Every reasoning chain" side="bottom">
+					<Hint label={t("graph.every.reasoning.chain")} side="bottom">
 						<button
 							type="button"
 							onClick={onOpenChains}
@@ -903,13 +943,18 @@ export function GraphChromeRow({
 							className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent"
 						>
 							<ListTreeIcon className="size-3" />
-							Chains
+							<span className="hidden sm:inline">{t("graph.chains")}</span>
 						</button>
 					</Hint>
 				</div>
 			{/* Import notes — its own container (36px, header band); ALWAYS
 			    rendered (the empty-graph ruling above — the entry point). */}
-			<NotesImportControl importing={importing} onImportFiles={onImportFiles} />
+			<div className="shrink-0 max-sm:[&_button[data-testid=import-notes]]:w-7
+				max-sm:[&_button[data-testid=import-notes]]:justify-center max-sm:[&_button[data-testid=import-notes]]:gap-0
+				max-sm:[&_button[data-testid=import-notes]]:p-0 max-sm:[&_button[data-testid=import-notes]]:text-[0px]">
+				<NotesImportControl importing={importing} onImportFiles={onImportFiles} />
+			</div>
+			{terrainControls}
 			{!isEmpty && (
 				// Rendering settings — own component; the gear toggles it. The
 				// gear sits at the far right (owner, round 3) so its panel drops
@@ -940,11 +985,63 @@ export function GraphView({
 	onPracticeSelectionChange?: (nodes: { id: string; name: string; statement: string }[]) => void;
 	onChainSelectClose?: () => void;
 }) {
+	const t = useT();
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
 	const cardRef = useRef<HTMLDivElement | null>(null);
-	const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
+	const [snapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
+	const [hovered, setHovered] = useState<{ id: string; x: number; y: number } | null>(null);
+	const [terrain, setTerrain] = useState(true);
+	const [perspective, setPerspective] = useState(false);
+	const [highlightedEvent, setHighlightedEvent] = useState<GraphHistoryEvent | null>(null);
+	const [present, setPresent] = useState(() => Date.now());
+	const [historicalTime, setHistoricalTime] = useState<number | null>(null);
+	const [filters, setFilters] = useState<TerrainFilters>({ source: "", language: "", status: "" });
+	const at = historicalTime === null ? present : historicalTime;
+	const recordedTimes = snapshot ? [
+		...snapshot.propositions.map((node) => Date.parse(node.createdAt)),
+		...(snapshot.timeline?.events ?? []).map((event) => event.at),
+	].filter((time) => Number.isFinite(time) && time <= present) : [];
+	const start = recordedTimes.length > 0 ? Math.min(...recordedTimes) : present;
+	// Structural height stays fixed as the time cursor moves; time never changes inference depth.
+	const elevations = useMemo(() => snapshot
+		? computeElevations(snapshot.propositions, snapshot.chains)
+		: new Map<string, { level: number; elevation: number }>(), [snapshot]);
+	const historyGraph = useMemo(() => snapshot
+		? filterGraphAtTime(snapshot.propositions, snapshot.chains, at, snapshot.mutations) : { nodes: [], chains: [] }, [snapshot, at]);
+	const temporalEdges = useMemo(() => terrainViewEdges(historyGraph.chains), [historyGraph]);
+	// A theme-only data refresh must not restore full present-day edges at a historical cursor.
+	const temporalEdgesRef = useRef(temporalEdges);
+	temporalEdgesRef.current = temporalEdges;
+	// While scrubbing or replaying, what was just recorded lights up for a moment as the cursor passes it.
+	const passingWindow = Math.max(1, (present - start) / 30);
+	const highlightedIds = useMemo(() => new Set([
+		...(highlightedEvent && highlightedEvent.at <= at ? highlightedEvent.nodeIds : []),
+		...(historicalTime === null ? [] : (snapshot?.timeline?.events ?? [])
+			.filter((event) => event.at <= at && event.at > at - passingWindow)
+			.flatMap((event) => event.nodeIds)),
+	]), [highlightedEvent, at, historicalTime, snapshot, passingWindow]);
+	const memories = useMemo(() => snapshot
+		? memoryAtTime(snapshot.propositions, snapshot.terrain, at) : new Map<string, ReviewItem>(), [snapshot, at]);
+	const nodeLanguages = useMemo(() => new Map(historyGraph.nodes.map((node) => [node.id,
+		node.provenance.flatMap(({ chatId }) => {
+			const session = snapshot!.terrain.sessions[chatId];
+			return session?.language && Date.parse(session.createdAt) <= at ? [session.language.target] : [];
+		}),
+	])), [snapshot, historyGraph, at]);
+	const languages = useMemo(() => snapshot
+		? [...new Set(Object.values(snapshot.terrain.sessions)
+			.flatMap((session) => session.language === undefined ? [] : [session.language.target]))].sort()
+		: [], [snapshot]);
+	const sources = snapshot ? [
+		...Object.entries(snapshot.sessions).map(([id, label]) => ({ id, label })),
+		...Object.entries(snapshot.fileSources).map(([id, label]) => ({ id, label })),
+	] : [];
+	useEffect(() => {
+		const timer = setInterval(() => setPresent(Date.now()), 60_000);
+		return () => clearInterval(timer);
+	}, []);
 	// The latest snapshot for the renderer's click callbacks (they are
 	// constructed once, so they read through this ref, never a closure).
 	const snapshotRef = useRef<GraphSnapshot | null>(null);
@@ -1024,12 +1121,23 @@ export function GraphView({
 	// visibility feed and the "no matches" hint.
 	const visibleIds = useMemo(() => {
 		const set = new Set<string>();
-		if (snapshot)
-			for (const node of snapshot.nodes) {
-				if (isNodeVisible(node, query)) set.add(node.id);
-			}
+		for (const node of historyGraph.nodes) {
+			const language = nodeLanguages.get(node.id)!;
+			const languageMatches = filters.language === "" || (filters.language === "language" ? language.length > 0
+				: filters.language === "knowledge" ? language.length === 0 : language.includes(filters.language));
+			if (isNodeVisible(node, query) && languageMatches
+				&& (filters.source === "" || node.provenance.some((p) => p.chatId === filters.source))
+				&& (filters.status === "" || (filters.status === "due"
+					? memories.get(node.id) !== undefined && memories.get(node.id)!.reps > 0
+						&& Date.parse(memories.get(node.id)!.due) <= at
+					: memoryBand(memories.get(node.id), at) === filters.status))) set.add(node.id);
+		}
+		for (const chain of historyGraph.chains) {
+			if (chain.premises.every((id) => set.has(id)) && set.has(chain.conclusion)) set.add(chain.id);
+		}
 		return set;
-	}, [snapshot, query]);
+	}, [historyGraph, query, filters, nodeLanguages, memories, at]);
+	const visibleCount = historyGraph.nodes.filter((node) => visibleIds.has(node.id)).length;
 
 	// Fetch the derived graph. Re-runs when a background pipeline run
 	// finishes (refreshTick) — its merges just landed in the ledger.
@@ -1052,15 +1160,20 @@ export function GraphView({
 	useEffect(() => {
 		let cancelled = false;
 		fetch("/api/graph")
-			.then((res) => res.json() as Promise<GraphSnapshot>)
+			.then((res) => res.json() as Promise<TerrainGraphSnapshot>)
 			.then((data) => {
-				if (!cancelled) setSnapshot(data);
+				if (!cancelled) {
+					setPresent(Date.now());
+					setSnapshot(data);
+				}
 			})
 			.catch((err) => console.error("[graph] fetch failed:", err));
 		return () => {
 			cancelled = true;
 		};
 	}, [refreshTick]);
+	useServerEvent("turn-settled", () => setRefreshTick((tick) => tick + 1));
+	useServerEvent("record-changed", () => setRefreshTick((tick) => tick + 1));
 
 	// Notes import (the format-agnostic front door): file picker → POST
 	// /api/graph/import; the runs surface in the status chips below, and the
@@ -1092,7 +1205,7 @@ export function GraphView({
 	// chunk jobs), NOT chatId: chatId-scoping re-batched per-chunk jobs
 	// into one end-of-import reveal (the exact bug this rule exists to
 	// prevent — a chunk's row leaving IS its merge landing).
-	const [pipelineRuns, setPipelineRuns] = useState<{ id: string; chatId: string; title: string; phase: string; startedAt: number }[]>([]);
+	const [pipelineRuns, setPipelineRuns] = useState<{ id: string; chatId: string; title: string; phase: "queued" | "extracting" | "waiting" | "auditing" | "merging"; startedAt: number }[]>([]);
 	const rowIdsRef = useRef<Set<string>>(new Set());
 	const readPipelineStatus = useCallback(() => {
 		fetch("/api/graph/status")
@@ -1317,6 +1430,7 @@ export function GraphView({
 		const renderer = new GraphCanvasRenderer(
 			canvas,
 			{
+				onHover: (id, pos) => setHovered(id === null ? null : { id, ...pos }),
 				onSelect: (nodeId, pos) => {
 					const snap = snapshotRef.current;
 					const node = snap?.nodes.find((n) => n.id === nodeId);
@@ -1347,6 +1461,7 @@ export function GraphView({
 				// graph is anchored to nothing.
 				onCameraMove: (t) => {
 					setSelected(null);
+					setHovered(null);
 					setCtxNode(null);
 					persistCamera(t);
 				},
@@ -1380,6 +1495,15 @@ export function GraphView({
 		};
 	}, [isEmpty]);
 
+	// The canvas takes resolved hex colours, so a theme switch has to feed
+	// them again; watching the root class catches the toggle and "system".
+	const [themeTick, setThemeTick] = useState(0);
+	useEffect(() => {
+		const observer = new MutationObserver(() => setThemeTick((n) => n + 1));
+		observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+		return () => observer.disconnect();
+	}, []);
+
 	// Feed #1 — data: positions + edges + clusters + resolved colors. Runs
 	// after the layout effect (same commit, declaration order) and after
 	// the construct effect, so the renderer exists and positions are fresh.
@@ -1394,7 +1518,7 @@ export function GraphView({
 				y: positions.get(n.id)?.y ?? 0,
 				label: n.name,
 			})),
-			edges: snapshot.edges.map((e) => ({ from: e.from, to: e.to })),
+			edges: temporalEdgesRef.current.map((e) => ({ from: e.from, to: e.to })),
 			logicalEdges: snapshot.logicalEdges.map((e) => ({ from: e.from, to: e.to })),
 			impLinks: snapshot.impLinks,
 			clusters: snapshot.clusters.map((c) => ({ id: c.id, label: c.label, members: c.members })),
@@ -1403,11 +1527,12 @@ export function GraphView({
 				edge: tokenHex("--ring"),
 				label: tokenHex("--muted-foreground"),
 				hoverText: tokenHex("--foreground"),
+				dark: document.documentElement.classList.contains("dark"),
 			},
 			// Match the app typography (Geist via the body's stack).
 			fontFamily: getComputedStyle(document.body).fontFamily,
 		});
-	}, [snapshot, isEmpty]);
+	}, [snapshot, isEmpty, themeTick]);
 
 	// Feed #2 — settings: just marks the frame dirty. No rebuild, no
 	// re-layout, no camera touch (the whole point of the new renderer).
@@ -1419,10 +1544,48 @@ export function GraphView({
 	// Feed #3 — visibility: hidden nodes drop out of rendering, picking,
 	// hover, AND labels; edges drop when either endpoint is hidden.
 	useEffect(() => {
-		rendererRef.current?.setVisible(query.trim() ? visibleIds : null);
+		rendererRef.current?.setVisible(visibleIds);
 		// The open detail card cannot outlive its node's visibility.
 		setSelected((sel) => (sel && visibleIds.has(sel.node.id) ? sel : null));
-	}, [visibleIds, query]);
+		setHovered((hover) => (hover && visibleIds.has(hover.id) ? hover : null));
+	}, [visibleIds, isEmpty]);
+
+	useEffect(() => {
+		// The original Canvas renderer remains a flat map. The separate WebGL scene owns 3D.
+		rendererRef.current?.setTerrain(terrain && !perspective, false);
+		setHovered(null);
+		setSelected(null);
+		setCtxNode(null);
+	}, [terrain, perspective, isEmpty]);
+	useEffect(() => {
+		const id = new URLSearchParams(window.location.search).get("node");
+		const node = snapshot?.nodes.find(node => node.id === id);
+		if (node && snapshot) setSelected({ node, sourceIds: snapshot.nodeSessions[node.id] ?? [], anchor: { x: (containerRef.current?.clientWidth ?? 390) / 2, y: 180 } });
+	}, [snapshot]);
+
+	useEffect(() => {
+		rendererRef.current?.setHighlightedNodes(highlightedIds);
+	}, [highlightedIds, isEmpty]);
+
+	useEffect(() => {
+		const renderer = rendererRef.current;
+		if (!renderer || !snapshot) return;
+		const states = new Map(snapshot.nodes.map((node) => [node.id, {
+			level: elevations.get(node.id)?.level ?? 0,
+			elevation: elevations.get(node.id)?.elevation ?? 0,
+			memory: memoryBand(memories.get(node.id), at),
+		}]));
+		for (const chain of historyGraph.chains) {
+			states.set(chain.id, {
+				level: elevations.get(chain.conclusion)!.level,
+				elevation: (Math.max(...chain.premises.map((id) => elevations.get(id)!.elevation))
+					+ elevations.get(chain.conclusion)!.elevation) / 2,
+				memory: memoryBand(memories.get(chain.conclusion), at),
+			});
+		}
+		renderer.setNodeTerrain(states);
+		renderer.setEdges(temporalEdges);
+	}, [snapshot, historyGraph, temporalEdges, elevations, memories, at, isEmpty]);
 
 	// Feed #4 — region tuning. `isEmpty` in the deps (same as Feed #2):
 	// the settings fetch resolves BEFORE the snapshot creates the renderer,
@@ -1438,6 +1601,22 @@ export function GraphView({
 	useEffect(() => {
 		rendererRef.current?.setPhysicsTuning(physicsTuning);
 	}, [physicsTuning, isEmpty]);
+
+	const spaceNodes = useMemo(() => {
+		if (!snapshot) return [];
+		const chains = new Map(snapshot.chains.map((chain) => [chain.id, chain]));
+		return snapshot.nodes.map((node) => {
+			const chain = chains.get(node.id);
+			const structural = chain ? {
+				level: elevations.get(chain.conclusion)?.level ?? 0,
+				elevation: ((elevations.get(chain.conclusion)?.elevation ?? 0)
+					+ Math.max(0, ...chain.premises.map((id) => elevations.get(id)?.elevation ?? 0))) / 2,
+			} : elevations.get(node.id) ?? { level: 0, elevation: 0 };
+			const point = snapshot.positions?.[node.id] ?? posRef.current?.get(node.id) ?? { x: 0, y: 0 };
+			return { id: node.id, label: node.name, x: point.x, y: point.y, ...structural,
+				memory: memoryBand(memories.get(chain?.conclusion ?? node.id), at) };
+		});
+	}, [snapshot, elevations, memories, at, perspective]);
 
 	// Position the detail card: below the clicked node, flipped above near
 	// the bottom edge, clamped horizontally. Imperative (ref + layout effect,
@@ -1470,10 +1649,10 @@ export function GraphView({
 				<div className="flex h-full w-full items-center justify-center px-4">
 					<div className="flex flex-col items-center gap-3 text-center text-muted-foreground">
 						<WaypointsIcon className="size-10 opacity-40" strokeWidth={1.25} />
-						<div className="text-lg font-medium text-foreground">Knowledge graph</div>
+						<div className="text-lg font-medium text-foreground">{t("graph.knowledge.graph")}</div>
 						<div className="max-w-sm text-sm">
-							<p>Start a session to begin learning.</p>
-							<p className="mt-1 text-xs">Attach your material with the paperclip or drag and drop.</p>
+							<p>{t("graph.start.a.session.to.begin.learning")}</p>
+							<p className="mt-1 text-xs">{t("graph.attach.your.material.with.the.paperclip.or.drag.and.drop")}</p>
 						</div>
 					</div>
 				</div>
@@ -1481,7 +1660,37 @@ export function GraphView({
 				<div ref={containerRef} className="relative h-full w-full">
 					{/* THE single canvas: every layer (hulls, edges, nodes, both
 					    label systems, hover) draws into it, once per frame. */}
-					<canvas ref={canvasRef} className="block h-full w-full touch-none" />
+					<canvas ref={canvasRef} className="block h-full w-full touch-none"
+						style={perspective ? { visibility: "hidden", pointerEvents: "none" } : undefined}
+						aria-hidden={perspective || undefined} aria-label={t("graph.knowledge.graph")} />
+					{perspective && <div className="absolute inset-0" data-testid="graph-space-container">
+						<GraphSpace3D nodes={spaceNodes} edges={temporalEdges} visibleIds={visibleIds}
+							dark={typeof document !== "undefined" && document.documentElement.classList.contains("dark")}
+							selectedId={selected?.node.id ?? null} highlightedIds={highlightedIds}
+							onSelect={(id, anchor) => {
+								const node = snapshot!.nodes.find((candidate) => candidate.id === id);
+								if (node) setSelected({ node, sourceIds: snapshot!.nodeSessions[id] ?? [], anchor });
+							}}
+							onContext={(id, anchor) => {
+								const node = snapshot!.nodes.find((candidate) => candidate.id === id);
+								setCtxNode(node ? { id: node.id, name: node.name, ...anchor } : null);
+							}}
+							onStageClick={() => { setSelected(null); setCtxNode(null); }} />
+					</div>}
+					{visibleCount === 0 && <p className="pointer-events-none absolute inset-x-4 top-1/2 text-center text-sm text-muted-foreground">
+						{t("terrain.noMatches")}
+					</p>}
+					{hovered && visibleIds.has(hovered.id) && !selected && <div role="tooltip"
+						className="pointer-events-none absolute z-10 max-w-60 rounded-md border bg-card px-3 py-2 text-xs shadow-sm"
+						style={{ left: Math.max(8, Math.min(hovered.x + 12, (containerRef.current?.clientWidth ?? 300) - 248)),
+							top: Math.max(8, hovered.y - 68) }}>
+						<div className="font-medium">{snapshot!.nodes.find((node) => node.id === hovered.id)!.name}</div>
+						<div className="mt-1 text-muted-foreground">
+							{elevations.get(hovered.id)!.level === 0 ? t("terrain.foundation")
+								: t("terrain.layer", { n: elevations.get(hovered.id)!.level })}
+							{" · "}{t(`terrain.${memoryBand(memories.get(hovered.id), at)}`)}
+						</div>
+					</div>}
 					{/* The context menu's anchor: a zero-size point at the
 					    right-click position (canvas-relative == container-relative,
 					    the canvas fills this div). */}
@@ -1491,6 +1700,21 @@ export function GraphView({
 							style={{ position: "absolute", left: ctxNode.x, top: ctxNode.y, width: 0, height: 0 }}
 						/>
 					)}
+				</div>
+			)}
+			{!isEmpty && (
+				<div className="lh-no-drag pointer-events-none absolute inset-x-3 bottom-36 z-30 flex justify-end">
+					<div className="pointer-events-none flex w-full max-w-[38rem] justify-end [&>*]:pointer-events-auto">
+						<GraphTimeline start={start} end={present} value={at} history={snapshot?.timeline}
+							onChange={(value) => {
+								setHistoricalTime(value >= present ? null : value);
+								setHighlightedEvent(null);
+							}}
+							onSelectEvent={(event) => {
+								setHistoricalTime(Math.min(event.at, present));
+								setHighlightedEvent(event);
+							}} />
+					</div>
 				</div>
 			)}
 
@@ -1514,7 +1738,7 @@ export function GraphView({
 						}}
 						className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
 					>
-						Delete
+						{t("graph.delete")}
 					</button>
 				</MenuShell>
 			)}
@@ -1564,13 +1788,14 @@ export function GraphView({
 			    against the full-bleed parent) — the row NEVER wraps (owner
 			    rejected the two-row fold); in narrow windows the search is
 			    the flexible element and shrinks instead. */}
-			<div className="lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex max-w-[calc(100%-5.5rem)] flex-col items-end gap-2">
+			<div className="lh-no-drag lh-wco-floating absolute right-2 top-2 z-20 flex max-w-[calc(100%-4.5rem)]
+				flex-col items-end gap-2 sm:max-w-[calc(100%-5.5rem)]">
 			{/* z-20 (2026-09-20): the row paints above the cost number below
 			    it — without this, the later-in-DOM cost control layered over
 			    the settings/coverage dropdowns (owner report), still hoverable
 			    and clickable on top of them. The row is a stacking context, so
 			    its open dropdowns cover the number; clicks land on the panel. */}
-			<div className="relative z-20 flex min-w-0 items-start gap-2">
+			<div className="relative z-20 flex w-full min-w-0 items-start gap-1 sm:gap-2">
 				{/* The actions row (empty-graph chrome wave, owner 2026-09-25):
 				    Import Notes always — the empty graph's entry point; search +
 				    settings only when nodes exist, fading in on their mount. */}
@@ -1585,6 +1810,13 @@ export function GraphView({
 					settings={settings}
 					changeSettings={changeSettings}
 					onOpenChains={() => setChainsOpen(true)}
+					terrainControls={!isEmpty && (
+						<div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+							<GraphTerrainControls terrain={terrain} perspective={perspective}
+								onTerrain={setTerrain} onPerspective={setPerspective} filters={filters} onFilters={setFilters}
+								sources={sources} languages={languages} count={visibleCount} />
+						</div>
+					)}
 				/>
 			</div>
 
@@ -1603,14 +1835,14 @@ export function GraphView({
 					className="flex items-center gap-2 rounded-full border bg-card/85 px-3 py-1.5 text-xs text-muted-foreground shadow-lg backdrop-blur"
 				>
 					<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
-					<span className="capitalize">{run.phase}</span>
+					<span className="capitalize">{t(({ queued: "graph.phase.queued", extracting: "graph.phase.extracting", waiting: "graph.phase.waiting", auditing: "graph.phase.auditing", merging: "graph.phase.merging" } as const)[run.phase])}</span>
 					<span className="max-w-48 truncate text-foreground">{run.title}</span>
-					<span className="tabular-nums">{Math.max(0, Math.round((Date.now() - run.startedAt) / 1000))}s</span>
+					<span className="tabular-nums">{t("graph.seconds", { n: Math.max(0, Math.round((Date.now() - run.startedAt) / 1000)) })}</span>
 				</div>
 			))}
 			</div>
 
-			{selected && !isEmpty && (
+			{selected && visibleIds.has(selected.node.id) && !isEmpty && (
 				<div
 					ref={cardRef}
 					// Positioned imperatively in the layout effect above; hidden
@@ -1622,10 +1854,18 @@ export function GraphView({
 					className="lh-no-drag absolute z-10 w-80 max-w-[calc(100%-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
 				>
 					<div className="text-sm font-medium leading-snug">{selected.node.name}</div>
+					<div className="mt-1 text-xs text-muted-foreground">
+						{elevations.get(selected.node.id)!.level === 0 ? t("terrain.foundation")
+							: t("terrain.layer", { n: elevations.get(selected.node.id)!.level })}
+						{" · "}{t(`terrain.${memoryBand(memories.get(selected.node.id), at)}`)}
+						{memories.get(selected.node.id)?.retrievability !== undefined && <span className="ml-2">
+							{t("terrain.remembered", { n: Math.round(memories.get(selected.node.id)!.retrievability! * 100) })}
+						</span>}
+					</div>
 					<div className="mt-1 text-xs leading-relaxed text-muted-foreground">{selected.node.statement}</div>
 					{selected.sourceIds.length > 0 ? (
 						<div className="mt-3 flex flex-col gap-1">
-							<div className="text-xs text-muted-foreground">Sessions</div>
+							<div className="text-xs text-muted-foreground">{t("graph.sessions")}</div>
 							{selected.sourceIds.map((sourceId) => {
 								// An imported-notes file: a STATIC entry — the path,
 								// plain text, never a link (no session to open).
@@ -1647,15 +1887,20 @@ export function GraphView({
 											scroll={false}
 											className="min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-accent"
 										>
-											{snapshot?.sessions[sourceId] ?? sourceId}
+											{displayTitle(snapshot?.sessions[sourceId] ?? sourceId)}
 										</Link>
 									</div>
 								);
 							})}
 						</div>
 					) : (
-						<div className="mt-3 text-xs text-muted-foreground">No sessions recorded.</div>
+						<div className="mt-3 text-xs text-muted-foreground">{t("graph.no.sessions.recorded")}</div>
 					)}
+					<NodeEpistemicQuickBar
+						node={selected.node}
+						epistemic={snapshot?.epistemic?.[selected.node.id]}
+						onUpdated={() => setRefreshTick((tick) => tick + 1)}
+					/>
 				</div>
 			)}
 			{/* The chain table overlay (chains-overlay plan, 2026-09-29):

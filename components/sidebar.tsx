@@ -1,13 +1,18 @@
 "use client";
 
+import { useT, englishT, type T } from "@/lib/i18n";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteSessionDialog } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode } from "@/src/core";
-import { DumbbellIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { DumbbellIcon, LanguagesIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, TrendingUpIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
+import { ReviewButton } from "@/components/review-button";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { displayTitle } from "@/components/session-title";
+import { DOOR } from "@/components/door-style";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
 import { BrailleSpinner } from "@/components/braille-spinner";
@@ -107,7 +112,26 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	// mismatch); the stored value is applied after mount.
 	const [open, setOpen] = useState(false);
 	const [narrow, setNarrow] = useState(false);
+	const [mobileOpen, setMobileOpen] = useState(false);
 	const [mounted, setMounted] = useState(false);
+	const pathname = usePathname();
+	useEffect(() => setMobileOpen(false), [pathname]);
+	useEffect(() => {
+		if (!mobileOpen || !narrow) return;
+		const previous = document.activeElement as HTMLElement | null;
+		const focusable = () => Array.from(document.querySelectorAll<HTMLElement>("[data-sidebar-panel] a[href], [data-sidebar-panel] button:not([disabled]), [data-sidebar-panel] input"));
+		focusable()[0]?.focus();
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setMobileOpen(false); }
+			if (event.key === "Tab") {
+				const items = focusable();
+				if (event.shiftKey && document.activeElement === items[0]) { event.preventDefault(); items.at(-1)?.focus(); }
+				else if (!event.shiftKey && document.activeElement === items.at(-1)) { event.preventDefault(); items[0]?.focus(); }
+			}
+		};
+		document.addEventListener("keydown", onKey, true);
+		return () => { document.removeEventListener("keydown", onKey, true); previous?.focus(); };
+	}, [mobileOpen, narrow]);
 
 	useEffect(() => {
 		// Electron shell detection (merged chrome, 2026-09-17): keys the
@@ -142,7 +166,6 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	// Both this and the mount effect land before the first paint, so a
 	// narrow window never flashes the open sidebar on load.
 	useEffect(() => {
-		if (!IS_ELECTRON) return; // plain-browser tabs open freely
 		const onResize = () => setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
 		onResize();
 		window.addEventListener("resize", onResize);
@@ -150,6 +173,10 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, []);
 
 	const toggle = useCallback(() => {
+		if (narrow && !IS_ELECTRON) {
+			setMobileOpen((value) => !value);
+			return;
+		}
 		// Opening while narrow (auto-closed, or the user's own closed-at-
 		// narrow): ask the shell to widen to the threshold — the resize
 		// listener flips `narrow` and the sidebar appears. The preference
@@ -181,7 +208,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: open && !narrow, toggle }}>
+		<SidebarContext.Provider value={{ open: (open && !narrow) || (mobileOpen && narrow), toggle }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
 			<div className={cn("flex h-dvh", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
 		</SidebarContext.Provider>
@@ -201,6 +228,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
  *  The icon fades with the slot and is clipped by it as it collapses —
  *  no popping in either direction. */
 export function SidebarToggle() {
+	const t = useT();
 	const { open, toggle } = useSidebar();
 	return (
 		<span
@@ -209,11 +237,11 @@ export function SidebarToggle() {
 				open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle",
 			)}
 		>
-			<Hint label="Open sidebar" action="toggle-sidebar">
+			<Hint label={t("main.openSidebar")} action="toggle-sidebar">
 			<Button
 				variant="ghost"
 				size="icon"
-				aria-label="Open sidebar"
+				aria-label={t("main.openSidebar")}
 				aria-hidden={open}
 				tabIndex={open ? -1 : 0}
 				onClick={toggle}
@@ -252,15 +280,15 @@ function SessionStatus({ busy }: { busy: boolean }) {
  *  in any locale and it sorts (owner, typography round 5; the old
  *  M/D/YYYY was the US convention. A user-locale setting can come later
  *  — trivial, a format function swap). Pure — exported for tests. */
-export function timeAgo(iso: string, now = new Date()): string {
+export function timeAgo(iso: string, now = new Date(), t: T = englishT): string {
 	const ms = now.getTime() - new Date(iso).getTime();
-	if (ms < 60_000) return "just now";
+	if (ms < 60_000) return t("main.justNow");
 	const min = Math.floor(ms / 60_000);
-	if (min < 60) return `${min}m ago`;
+	if (min < 60) return t("main.minutesAgo", { n: min });
 	const h = Math.floor(min / 60);
-	if (h < 24) return `${h}h ago`;
+	if (h < 24) return t("main.hoursAgo", { n: h });
 	const d = Math.floor(h / 24);
-	if (d < 7) return `${d}d ago`;
+	if (d < 7) return t("main.daysAgo", { n: d });
 	const date = new Date(iso);
 	const mm = String(date.getMonth() + 1).padStart(2, "0");
 	const dd = String(date.getDate()).padStart(2, "0");
@@ -272,14 +300,14 @@ export function timeAgo(iso: string, now = new Date()): string {
  *  typography round 5): it informed no decision — clutter. messageCount
  *  still rides the API payload, so this is a one-line flip back if it's
  *  ever wanted. */
-function sessionMeta(chat: ChatListItem): string {
-	if (chat.compacting) return `Compacting context · ${timeAgo(chat.updatedAt)}`;
-	if (chat.pendingQuestion) return `Waiting for input · ${timeAgo(chat.updatedAt)}`;
+function sessionMeta(chat: ChatListItem, t: T): string {
+	if (chat.compacting) return t("main.compactingMeta", { time: timeAgo(chat.updatedAt, new Date(), t) });
+	if (chat.pendingQuestion) return t("main.waitingMeta", { time: timeAgo(chat.updatedAt, new Date(), t) });
 	if ((chat.kind ?? "teach") === "practice" && chat.pendingProblem) {
-		return `Problem waiting · ${timeAgo(chat.updatedAt)}`;
+		return t("main.problemMeta", { time: timeAgo(chat.updatedAt, new Date(), t) });
 	}
-	if (chat.busy) return "Working…";
-	return timeAgo(chat.updatedAt);
+	if (chat.busy) return t("main.working");
+	return timeAgo(chat.updatedAt, new Date(), t);
 }
 
 /**
@@ -303,14 +331,16 @@ export function SessionRow({
 	/** Right-click opens the context menu (wave 6: Rename / Delete). */
 	onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
+	const t = useT();
 	return (
+		<div className="flex min-w-0 items-center">
 		<button
 			type="button"
 			onClick={onOpen}
 			onContextMenu={onContextMenu}
 			data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 			className={cn(
-				"relative mb-0.5 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-accent",
+				"relative mb-0.5 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-accent",
 				active && "bg-accent",
 				kbdSelected && !active && "bg-accent/60 ring-1 ring-border",
 			)}
@@ -322,16 +352,20 @@ export function SessionRow({
 				    the meta line below stays JetBrains Mono (machine data). One
 				    rule, finally applied to the picker too (owner, typography
 				    round): mono = chrome, Source Sans = human words. */}
-				<span className="block truncate font-prose text-(length:--lh-prose-size)">{chat.title}</span>
-				<span className="block text-xs text-muted-foreground">{sessionMeta(chat)}</span>
+				<span className="block truncate font-prose text-(length:--lh-prose-size)">{displayTitle(chat.title, chat.kind)}</span>
+				<span className="block text-xs text-muted-foreground">{sessionMeta(chat, t)}</span>
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —
 			    was left of the name; right-aligned keeps the titles flush with
 			    the teaching rows and reads cleaner. */}
 			{(chat.kind ?? "teach") === "practice" && (
-				<DumbbellIcon className="size-3.5 shrink-0 text-muted-foreground/70" aria-label="Practice session" />
+				<DumbbellIcon className="size-3.5 shrink-0 text-muted-foreground/70" aria-label={t("main.practiceSession")} />
 			)}
 		</button>
+		<button type="button" aria-label={t("main.sessionActions", { title: chat.title })}
+			data-testid="session-actions" onClick={onContextMenu}
+			className="flex size-10 shrink-0 items-center justify-center rounded-lg text-lg text-muted-foreground hover:bg-accent">⋯</button>
+		</div>
 	);
 }
 
@@ -340,6 +374,7 @@ export function SessionRow({
  *  "replace", the header rename's rule), Enter/blur commits, Esc discards.
  *  The meta line stays so the row never changes height mid-edit. */
 export function RenameRow({ chat, onCommit, onCancel }: { chat: ChatListItem; onCommit: (next: string) => void; onCancel: () => void }) {
+	const t = useT();
 	const [draft, setDraft] = useState(chat.title);
 	const inputRef = useRef<HTMLInputElement | null>(null);
 	useEffect(() => {
@@ -375,11 +410,11 @@ export function RenameRow({ chat, onCommit, onCancel }: { chat: ChatListItem; on
 							onCancel();
 						}
 					}}
-					aria-label="Rename session"
+					aria-label={t("main.renameSession")}
 					data-testid="session-rename-input"
 					className="lh-input w-full min-w-0 truncate border-0 border-b border-border bg-transparent px-0 text-foreground outline-none"
 				/>
-				<span className="block truncate text-xs text-muted-foreground">{sessionMeta(chat)}</span>
+				<span className="block truncate text-xs text-muted-foreground">{sessionMeta(chat, t)}</span>
 			</span>
 		</div>
 	);
@@ -392,9 +427,12 @@ export type SessionKindFilter = "teach" | "all" | "practice";
 const KIND_FILTER_KEY = "lh:session-kind-filter";
 
 function SessionsSidebar() {
+	const t = useT();
 	const { open, toggle } = useSidebar();
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
+	const [sessionLocation, setSessionLocation] = useState<"active" | "archived" | "trash">("active");
+	const [moveError, setMoveError] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
 	useEffect(() => {
 		const stored = window.localStorage.getItem(KIND_FILTER_KEY);
@@ -421,7 +459,7 @@ function SessionsSidebar() {
 	 * keeps the natural list order (scores are all 0, sort is stable). */
 	const shown = useMemo(() => {
 		const q = query.trim();
-		let list = chats;
+		let list = chats?.filter(c => sessionLocation === "trash" ? Boolean(c.trashedAt) : sessionLocation === "archived" ? Boolean(c.archivedAt) && !c.trashedAt : !c.archivedAt && !c.trashedAt) ?? null;
 		if (list && kindFilter !== "all") {
 			list = list.filter((c) => (c.kind ?? "teach") === kindFilter);
 		}
@@ -432,7 +470,7 @@ function SessionsSidebar() {
 			.filter((r): r is { c: (typeof list)[number]; score: number } => r.score !== null)
 			.sort((a, b) => b.score - a.score)
 			.map((r) => r.c);
-	}, [chats, query, kindFilter]);
+	}, [chats, query, kindFilter, sessionLocation]);
 
 	const refreshInFlightRef = useRef(false);
 	const refresh = useCallback(async () => {
@@ -442,7 +480,7 @@ function SessionsSidebar() {
 		if (refreshInFlightRef.current) return;
 		refreshInFlightRef.current = true;
 		try {
-			const res = await fetch("/api/chats", { cache: "no-store" });
+			const res = await fetch("/api/chats?scope=all", { cache: "no-store" });
 			const d = (await res.json()) as { chats: ChatListItem[] };
 			setChats(d.chats);
 		} catch {
@@ -559,6 +597,20 @@ function SessionsSidebar() {
 		setCtxChatId(chat.id);
 	};
 
+	const changeLocation = async (id: string, action: "archive" | "unarchive" | "trash" | "restore") => {
+		setCtxChatId(null);
+		setMoveError("");
+		try {
+			const response = await fetch(`/api/chats/${id}`, {
+				method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }),
+			});
+			if (!response.ok) throw new Error("move_failed");
+			await refresh();
+			if ((action === "trash" || action === "archive") && pathname === `/chat/${id}`) router.push("/");
+		} catch { setMoveError(t("main.moveFailed")); }
+	};
+	const contextChat = chats?.find(c => c.id === ctxChatId);
+
 	// The menu contract (agent-section's): any pointerdown outside the menu
 	// or its row closes it; Esc is CLAIMED so it never also aborts a turn
 	// or folds the sidebar. Right-clicking another row re-anchors: its
@@ -637,7 +689,7 @@ function SessionsSidebar() {
 	// buttons, so the index matches).
 	useEffect(() => {
 		if (kbdIndex === null) return;
-		listRef.current?.querySelectorAll("button")[kbdIndex]?.scrollIntoView({ block: "nearest" });
+		listRef.current?.querySelectorAll('[data-testid="session-row"], [data-testid="session-row-kbd"]')[kbdIndex]?.scrollIntoView({ block: "nearest" });
 	}, [kbdIndex]);
 
 	useEffect(() => {
@@ -648,8 +700,8 @@ function SessionsSidebar() {
 	}, [open, pathname, refresh]);
 
 	return (
-		<aside
-			className={cn("sidebar-motion shrink-0 overflow-hidden duration-200", open ? "w-72" : "w-0")}
+		<aside data-sidebar-panel inert={!open}
+			className={cn("sidebar-motion shrink-0 overflow-hidden duration-200 max-[927px]:fixed max-[927px]:inset-y-0 max-[927px]:left-0 max-[927px]:z-50", open ? "w-72" : "w-0")}
 			aria-hidden={!open}
 		>
 			<div className="flex h-full w-72 flex-col border-r bg-background">
@@ -669,23 +721,24 @@ function SessionsSidebar() {
 						// of the logo, carrying its real shortcut: ⌘G jumps to
 						// the graph view (keyboard-shortcuts routes it to "/",
 						// the same destination as this logo).
-						label="Home"
+						label={t("main.home")}
 						action="jump-graph"
 						side="right"
 					>
 						<Link
 							href="/"
-							aria-label="Home"
-							className="lh-no-drag flex size-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
+							aria-label={t("main.home")}
+							className="lh-no-drag flex min-w-0 items-center gap-2 rounded-md px-1 py-2 font-semibold transition-colors hover:bg-accent hover:text-accent-foreground"
 						>
-							<LhMark className="size-6" />
+							<LhMark className="size-6 shrink-0" />
+							<span className="truncate text-sm tracking-tight">{t("main.productName")}</span>
 						</Link>
 					</Hint>
-					<Hint label="Close sidebar" action="toggle-sidebar">
+					<Hint label={t("main.closeSidebar")} action="toggle-sidebar">
 						<Button
 							variant="ghost"
 							size="icon"
-							aria-label="Close sidebar"
+							aria-label={t("main.closeSidebar")}
 							onClick={toggle}
 							className="lh-no-drag"
 						>
@@ -698,32 +751,42 @@ function SessionsSidebar() {
 				    half/half row): full-width rows read cleaner and give the
 				    labels room; teaching keeps the original draft route,
 				    practice carries its mode. */}
-				<div className="mx-3 mb-2 flex flex-col gap-1.5">
+				<div className="mx-3 mb-3 flex flex-col gap-0.5">
 					<button
 						type="button"
 						data-testid="new-session"
 						onClick={() => void newSession()}
-						className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className={DOOR}
 					>
-						<PlusIcon className="size-3" />
-						Teaching
-						<span className="sr-only">create a new teaching session</span>
+						<PlusIcon className="size-4" />
+						{t("main.teaching")}
+						<span className="sr-only">{t("main.createTeaching")}</span>
 					</button>
 					<button
 						type="button"
 						data-testid="new-session-practice"
 						onClick={() => router.push("/chat/new?mode=practice")}
-						className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className={DOOR}
 					>
-						<DumbbellIcon className="size-3" />
-						Practice
-						<span className="sr-only">create a new practice session</span>
+						<DumbbellIcon className="size-4" />
+						{t("main.practice")}
+						<span className="sr-only">{t("main.createPractice")}</span>
 					</button>
+					<ReviewButton />
+					<Link href="/today" className={DOOR}>{t("companion.entry")}</Link>
+					<Link href="/progress" className={DOOR} data-testid="progress-entry">
+						<TrendingUpIcon className="size-4" />
+						{t("review.progress")}
+					</Link>
+					<Link href="/chat/new?language=1" data-testid="new-session-language" className={DOOR}>
+						<LanguagesIcon className="size-4" />
+						{t("common.languageLearning")}
+					</Link>
 				</div>
 
 				<div className="mx-3 mb-2 flex items-center gap-2">
-					<span className="text-xs uppercase tracking-widest text-muted-foreground/70">Sessions</span>
-					<Hint label="Search sessions" action="sessions-search" side="bottom">
+					<span className="text-xs uppercase tracking-widest text-muted-foreground/70">{t("main.sessions")}</span>
+					<Hint label={t("main.searchSessions")} action="sessions-search" side="bottom">
 					<span className="relative flex-1">
 						<Input
 							ref={searchRef}
@@ -773,8 +836,8 @@ function SessionsSidebar() {
 									e.currentTarget.blur();
 								}
 							}}
-							placeholder="Search…"
-							aria-label="Search sessions"
+							placeholder={t("main.search")}
+							aria-label={t("main.searchSessions")}
 							className="h-6 rounded-sm border-border bg-background pl-6 text-xs placeholder:text-muted-foreground/60"
 						/>
 						<SearchIcon className="pointer-events-none absolute left-1.5 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/70" />
@@ -803,17 +866,27 @@ function SessionsSidebar() {
 									: "text-muted-foreground hover:text-foreground",
 							)}
 						>
-							{f === "teach" ? "Teaching" : f === "all" ? "All" : "Practice"}
+							{f === "teach" ? t("main.teaching") : f === "all" ? t("main.all") : t("main.practice")}
 						</button>
 					))}
 				</div>
 
+				<div className="mx-3 mt-2 flex gap-1" role="group" aria-label={t("main.sessionLocation")}>
+					{(["active", "archived", "trash"] as const).map(location => <button key={location} type="button"
+						aria-pressed={sessionLocation === location} onClick={() => { setSessionLocation(location); setKbdIndex(null); setCtxChatId(null); }}
+						className={cn("min-h-10 flex-1 rounded-md px-1 text-xs", sessionLocation === location ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent")}>
+						{t(`main.sessions.${location}`)}
+					</button>)}
+				</div>
+				{sessionLocation === "trash" && <p className="mx-3 mt-2 text-xs text-muted-foreground">{t("main.trashHint")}</p>}
+				{moveError && <p role="alert" className="mx-3 text-xs text-destructive">{moveError}</p>}
+
 				<div ref={listRef} className="flex-1 overflow-y-auto p-2">
 					{shown === null ? (
-						<div className="px-2 py-4 text-xs text-muted-foreground">Loading…</div>
+						<div className="px-2 py-4 text-xs text-muted-foreground">{t("main.loading")}</div>
 					) : shown.length === 0 ? (
 						<div className="px-2 py-4 text-xs text-muted-foreground">
-							{query.trim() ? "No sessions match." : "No sessions yet."}
+							{query.trim() ? t("main.noMatches") : t("main.noSessions")}
 						</div>
 					) : (
 						shown.map((c, i) =>
@@ -851,8 +924,8 @@ function SessionsSidebar() {
 					{/* Settings entry (settings-app wave): same row language as
 					    New session — quiet, bottom-pinned, opens the centered
 					    dialog (also mod+, in the keyboard registry). */}
-					<div className="px-3 pb-3 pt-1">
-						<Hint label="Settings" action="open-settings" side="right">
+					<div className="flex items-center justify-between px-3 pb-3 pt-1">
+						<Hint label={t("main.settings")} action="open-settings" side="right">
 							<button
 								type="button"
 								onClick={() => openSettings()}
@@ -860,9 +933,10 @@ function SessionsSidebar() {
 								className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
 								<SettingsIcon className="size-3" />
-								Settings
+								{t("main.settings")}
 							</button>
 						</Hint>
+						<ThemeToggle />
 					</div>
 				</div>
 
@@ -892,7 +966,7 @@ function SessionsSidebar() {
 							}}
 							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
-							Rename
+							{t("main.rename")}
 						</button>
 						{/* Export as Markdown (owner, release polish 2026-10-06): the
 					    session-markdown engine's user-facing debut — same-origin
@@ -914,19 +988,25 @@ function SessionsSidebar() {
 							}}
 							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
-							Export as Markdown…
+							{t("main.exportMarkdown")}
+						</button>
+						<button type="button" data-testid="ctx-archive-restore"
+							onClick={() => void changeLocation(ctxChatId, contextChat?.trashedAt ? "restore" : contextChat?.archivedAt ? "unarchive" : "archive")}
+							className="min-h-10 rounded-lg px-2.5 py-1.5 text-left hover:bg-accent">
+							{t(contextChat?.trashedAt ? "main.restoreSession" : contextChat?.archivedAt ? "main.unarchiveSession" : "main.archiveSession")}
 						</button>
 						<button
 							type="button"
 							data-testid="ctx-delete"
 							onClick={() => {
 								const target = chats?.find((c) => c.id === ctxChatId);
-								if (target) setDeleting(target);
+								if (target?.trashedAt) setDeleting(target);
+								else if (target) void changeLocation(target.id, "trash");
 								setCtxChatId(null);
 							}}
 							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
 						>
-							Delete…
+							{t(contextChat?.trashedAt ? "main.deletePermanently" : "main.moveToTrash")}
 						</button>
 						<div className="my-0.5 border-t border-border/60" aria-hidden="true" />
 						<CoverageMenuBlock chatId={ctxChatId} />
@@ -946,8 +1026,11 @@ function SessionsSidebar() {
 
 /** The app frame: sidebar inline + content. Rendered once in the root layout. */
 export function AppShell({ children }: { children: React.ReactNode }) {
+	const { open, toggle } = useSidebar();
+	const t = useT();
 	return (
 		<SettingsDialogProvider>
+			{open && <button type="button" aria-label={t("main.closeSidebar")} onClick={toggle} className="fixed inset-0 z-40 hidden bg-foreground/20 max-[927px]:block" />}
 			<SessionsSidebar />
 			<FilePathDropZone className="relative min-w-0 flex-1">{children}</FilePathDropZone>
 			{/* The single document-level keydown listener (keyboard wave A) —

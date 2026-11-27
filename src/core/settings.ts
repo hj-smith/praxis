@@ -1,3 +1,4 @@
+import { ULTRA } from "./thinking-level-value.ts";
 /**
  * THE USER SETTINGS RECORD's shape + sanitizer (settings-storage wave,
  * 2026-09-19): one versioned, DELTA-shaped record at the data-dir seam
@@ -95,6 +96,7 @@ export const DEFAULT_THINKING_ORDER = [
 	"minimal",
 	"xhigh",
 	"max",
+	ULTRA,
 ] as const satisfies readonly ThinkingLevel[];
 
 /** The machine-readable NOT-CONFIGURED refusal envelope (owner, 2026-09-22):
@@ -234,6 +236,8 @@ export const CUSTOM_MODEL_PIN_FLOOR = 1;
  *  to a default. */
 export interface CustomModel {
 	id: string;
+	name?: string;
+	levels?: string[];
 	/** Accepts image input (Vision-capable). Default false (text-only). */
 	image?: boolean;
 	/** Accepts a reasoning effort (thinking). Default false → the only
@@ -389,8 +393,11 @@ export interface MdRenderingSettings {
 
 /** Appearance settings — mode, colors, type, markdown emphasis. */
 export interface AppearanceSettings {
-	/** "dark" | "light" (default dark). */
-	mode?: "dark" | "light";
+	language?: "auto" | "en" | "zh-CN";
+	/** Whole-interface scale in percent, 85–150 (default 100). */
+	uiScale?: number;
+	/** "system" follows the OS preference (the default); "light" and "dark" pin it. */
+	mode?: "dark" | "light" | "system";
 	/** The one user-chosen color; everything else derives per-mode in code.
 	 *  null = the mode's default background. */
 	background?: string | null;
@@ -410,6 +417,7 @@ export interface AppearanceSettings {
  *  meaningful when its parent is on (the UI grays dependents out; stored
  *  values persist but resolve inert). All default true. */
 export interface GraphSettings {
+	propositionLanguage?: "source" | "en" | "zh-CN";
 	/** MASTER (and, since wave 7, ONLY): off = no extraction, no auditor.
 	 *  The wave-7 collapse (owner ruling 2026-09-23) deleted the three
 	 *  subordinate rungs — embedding/clustering/labeling — and the BYOK
@@ -471,6 +479,7 @@ export interface CompactionSettings {
 /** THE record. Every section optional (delta); unknown top-level keys are
  *  preserved verbatim by the sanitizer (forward-compat with newer records). */
 export interface UserSettings {
+ modelServices?: unknown;
 	version: number;
 	general?: GeneralSettings;
 	dictation?: DictationSettings;
@@ -497,7 +506,8 @@ export interface FactorySettings {
 	general: Required<GeneralSettings>;
 	dictation: Required<DictationSettings>;
 	appearance: {
-		mode: "dark" | "light";
+		language: "auto" | "en" | "zh-CN";
+		mode: "dark" | "light" | "system";
 		background: string | null;
 		fontFamily: string | null;
 		proseFontSize: number;
@@ -517,14 +527,15 @@ export const FACTORY_SETTINGS: FactorySettings = {
 	general: { autoUpdate: true },
 	dictation: { language: "en" },
 	appearance: {
-		mode: "dark",
+		language: "auto",
+		mode: "system",
 		background: null, // the dark default (#141414) lives in the mode's derivation curve
 		fontFamily: null, // Source Sans 3
 		proseFontSize: 16,
 		sessionNameSerif: true,
 		mdRendering: { headingWeight: 900, boldColor: null, italicColor: null },
 	},
-	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096 },
+	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096, propositionLanguage: "source" },
 	compaction: { thresholdTokens: 150_000 },
 };
 
@@ -571,6 +582,7 @@ const THINKING_LEVELS: readonly ThinkingLevel[] = [
 	"high",
 	"xhigh",
 	"max",
+	ULTRA,
 ];
 
 function sanitizeRoleOverride(raw: unknown): RoleModelOverride | undefined {
@@ -669,6 +681,8 @@ function sanitizeCustomProvider(raw: Record<string, unknown>): CustomProviderSet
 			const id = rec.id.trim();
 			if (!id) continue;
 			const model: CustomModel = { id };
+			if (typeof rec.name === "string") model.name = rec.name;
+			if (Array.isArray(rec.levels)) model.levels = rec.levels.filter((x): x is string => typeof x === "string");
 			if (rec.image === true) model.image = true;
 			if (rec.reasoning === true) model.reasoning = true;
 			const context = positiveInt(rec.context);
@@ -750,7 +764,9 @@ function sanitizeMdRendering(raw: unknown): MdRenderingSettings {
 
 function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	const out: AppearanceSettings = {};
-	if (raw.mode === "dark" || raw.mode === "light") out.mode = raw.mode;
+	if (raw.language === "auto" || raw.language === "en" || raw.language === "zh-CN") out.language = raw.language;
+	if (raw.mode === "dark" || raw.mode === "light" || raw.mode === "system") out.mode = raw.mode;
+	if (typeof raw.uiScale === "number" && Number.isFinite(raw.uiScale)) out.uiScale = clamp(Math.round(raw.uiScale), 85, 150);
 	if (raw.background !== undefined) out.background = sanitizeHexOrNull(raw.background);
 	if (raw.fontFamily !== undefined) {
 		out.fontFamily = typeof raw.fontFamily === "string" && raw.fontFamily.trim() ? raw.fontFamily : null;
@@ -779,6 +795,9 @@ function sanitizeGraph(raw: Record<string, unknown>): GraphSettings {
 	// resolution. A disk record below the floor (older app, hand edit)
 	// clamps UP — the floor is a cost protection, not data to honor.
 	const out: GraphSettings = {};
+	if (raw.propositionLanguage === "source" || raw.propositionLanguage === "en" || raw.propositionLanguage === "zh-CN") {
+		out.propositionLanguage = raw.propositionLanguage;
+	}
 	const enabled = boolOrDrop(raw.enabled);
 	if (enabled !== undefined) out.enabled = enabled;
 	const rendering = boolOrDrop(raw.rendering);

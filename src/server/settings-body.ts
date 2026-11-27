@@ -237,9 +237,21 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const settings: AppearanceSettings = {};
+	if (raw.uiScale !== undefined) {
+		if (typeof raw.uiScale !== "number" || !Number.isInteger(raw.uiScale) || raw.uiScale < 85 || raw.uiScale > 150) {
+			return { ok: false, error: "uiScale must be an integer between 85 and 150" };
+		}
+		settings.uiScale = raw.uiScale;
+	}
+	if (raw.language !== undefined) {
+		if (raw.language !== "auto" && raw.language !== "en" && raw.language !== "zh-CN") {
+			return { ok: false, error: 'language must be "auto", "en" or "zh-CN"' };
+		}
+		settings.language = raw.language;
+	}
 	if (raw.mode !== undefined) {
-		if (raw.mode !== "dark" && raw.mode !== "light") {
-			return { ok: false, error: "mode must be \"dark\" or \"light\"" };
+		if (raw.mode !== "dark" && raw.mode !== "light" && raw.mode !== "system") {
+			return { ok: false, error: "mode must be \"dark\", \"light\" or \"system\"" };
 		}
 		settings.mode = raw.mode;
 	}
@@ -316,6 +328,12 @@ export function parseGraphSettingsBody(body: unknown): SettingsBodyResult<GraphS
 	// resolution); the dead rungs' keys in old records are unread (the
 	// sanitizer drops them; see sanitizeGraph).
 	const settings: GraphSettings = {};
+	if (raw.propositionLanguage !== undefined) {
+		if (raw.propositionLanguage !== "source" && raw.propositionLanguage !== "en" && raw.propositionLanguage !== "zh-CN") {
+			return { ok: false, error: 'propositionLanguage must be "source", "en" or "zh-CN"' };
+		}
+		settings.propositionLanguage = raw.propositionLanguage;
+	}
 	if (raw.enabled !== undefined) {
 		if (typeof raw.enabled !== "boolean") return { ok: false, error: "enabled must be a boolean" };
 		settings.enabled = raw.enabled;

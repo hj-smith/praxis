@@ -59,11 +59,15 @@ import type { JobRecord } from "../src/core/contracts.ts";
 import { createTeacherTools } from "../src/agent/tools.ts";
 import { chatStore } from "../src/store/chats.ts";
 import { jobStore } from "../src/store/jobs.ts";
-import { handleChatRequest } from "../src/server/chat-handler.ts";
+import { handleChatRequest as realHandleChatRequest } from "../src/server/chat-handler.ts";
 import { runningTurn } from "../src/server/turn-runs.ts";
 import { createTeacherAgent } from "../src/agent/teacher-agent.ts";
 import { projectView as projectNative } from "../src/core/view.ts";
 import type { PiEngine } from "../src/agent/models.ts";
+
+// [recall] Artifact fixtures explicitly supply an empty search over earlier learning material.
+const handleChatRequest: typeof realHandleChatRequest = (request, factory) =>
+	realHandleChatRequest(request, factory, async () => []);
 
 /**
  * A fake deliver seam + a runner wired like the chat-handler's, per test:

@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createCaptureStore } from "../src/store/capture.ts";
+import { acquireLease, LeaseBusy } from "../src/store/lease-lock.ts";
+import { CaptureByteBudget } from "../mcp/capture-budget.ts";
+import { StartRequests } from "../mcp/start-requests.ts";
+import { organizeCapturedItems, normalizedShareUrl } from "../src/core/inbox-organizer.ts";
+import { createInboxOrganizer } from "../src/server/inbox-organizer.ts";
+import { safeTeachingPriorities } from "../src/core/capture-safety.ts";
+import { captureRequest } from "../src/server/capture.ts";
+import type { InboxItem, InboxCluster, InboxOrganization } from "../src/core/capture.ts";
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+function fixture(t: { after: (fn: () => void) => void }) {
+	const dir = mkdtempSync(path.join(tmpdir(), "lh-inbox-organizer-"));
+	t.after(() => { assert.ok(path.resolve(dir).startsWith(path.resolve(tmpdir()) + path.sep)); rmSync(dir, { recursive: true, force: true }); });
+	return { dir, store: createCaptureStore(dir) };
+}
+const note = (id: string, text: string, extra: Partial<InboxItem> = {}): InboxItem => ({ inbox_id: id, kind: "question", text, title: "", created_at: "2026-11-11T12:00:00Z", source: "capture", status: "open", ...extra });
+const cluster = (id: string, items: string[], summary = id): InboxCluster => ({ cluster_id: id, status: "open", summary, item_ids: items, item_count: items.length, unique_count: items.length, sources: ["note"], latest_at: "2026-11-11T12:00:00Z", linked_node_ids: [] });
+
+test("stale capture locks recover after a killed writer, including an alive reused PID", t => {
+	const { dir, store } = fixture(t); mkdirSync(path.join(dir, "capture")); const file = path.join(dir, "capture", "write.lock");
+	const old = Date.now() - 120000;
+	writeFileSync(file, JSON.stringify({ pid: process.pid, timestamp: old, nonce: "orphan" })); utimesSync(file, old / 1000, old / 1000);
+	assert.ok(store.capture({ kind: "question", text: "Recovered", title: "" }).inbox_id); assert.equal(existsSync(file), false);
+	writeFileSync(file, ""); utimesSync(file, old / 1000, old / 1000);
+	assert.ok(createCaptureStore(dir).flag({ prop_ids: ["p"], evidence: "Please teach it", severity: "low" }, new Set(["p"])).ticket_id);
+});
+test("fresh lease is exclusive; stale takeover fences the old owner and its release", t => {
+	const { dir } = fixture(t), file = path.join(dir, "lease"); let now = Date.now();
+	const first = acquireLease(file, 1000, () => now); assert.throws(() => acquireLease(file, 1000, () => now), LeaseBusy);
+	now += 1001; const second = acquireLease(file, 1000, () => now);
+	assert.throws(first.assertOwned, LeaseBusy); first.release(); second.assertOwned(); second.release(); assert.equal(existsSync(file), false);
+});
+test("1 GiB daily byte default and cached disk-low protection apply only to new blobs", t => {
+	const { dir } = fixture(t); assert.equal(new CaptureByteBudget(path.join(dir, "budget")).limit, 1024 ** 3);
+	let now = Date.now(), available = 6 * 1024 ** 3, reads = 0;
+	const store = createCaptureStore(dir, { ...process.env }, () => now, () => { reads++; return available; });
+	const file = (text: string) => ({ kind: "resource" as const, text: "", title: "", attachment: { filename: "n.txt", mime: "text/plain", base64: Buffer.from(text).toString("base64") } });
+	store.capture(file("first")); store.capture(file("second")); assert.equal(reads, 1);
+	available = 4 * 1024 ** 3; now += 5001;
+	assert.throws(() => store.capture(file("third")), { status: 507, code: "disk_low" }); assert.equal(reads, 2);
+	assert.ok(store.capture(file("first")).inbox_id); assert.equal(reads, 2);
+});
+test("blind starts use normalized token-scoped retry keys across a 60s bucket boundary", async t => {
+	const { dir } = fixture(t); let now = Math.floor(Date.now() / 60000) * 60000 + 59000;
+	const requests = new StartRequests(path.join(dir, "starts"), () => now), args = { mode: "lesson", topic: "  Stress   and force " };
+	const event = requests.automaticEvent("a", args); let charges = 0;
+	await requests.charge("a", { ...args, event_id: event }, async () => { charges++; return 0; });
+	now += 2000;
+	assert.equal(requests.automaticEvent("a", { ...args, topic: "Stress and force", wait: false, render: "voice" }), event);
+	await requests.charge("a", { ...args, event_id: event }, async () => { charges++; return 0; }); assert.equal(charges, 1);
+	await requests.charge("b", { ...args, event_id: event }, async () => { charges++; return 0; }); assert.equal(charges, 2);
+	now += 61000; assert.notEqual(requests.automaticEvent("a", args), event);
+});
+test("organizer deduplicates normalized URLs, hashes and near-identical normalized text", async () => {
+	assert.equal(normalizedShareUrl("https://EXAMPLE.com/a/?utm_source=phone&b=2&a=1#part"), "https://example.com/a?a=1&b=2");
+	const attachment = { original_filename: "x.txt", filename: "x.txt", mime: "text/plain", size: 3, sha256: "same" };
+	const items = [note("u1", "", { url: "https://example.com/a/?utm_source=phone", source: "share" }), note("u2", "", { url: "https://example.com/a#top", source: "share" }),
+		note("f1", "", { attachment, source: "share" }), note("f2", "", { attachment: { ...attachment, original_filename: "other.txt" }, source: "share" }),
+		note("t1", "What is STRESS?"), note("t2", "  what is stress!!!  ")];
+	const result = await organizeCapturedItems(items, { clusters: [] }, {});
+	assert.equal(result.organization.clusters.length, 3); assert.equal(result.duplicates.size, 3);
+	for (const group of result.organization.clusters) { assert.equal(group.item_count, 2); assert.equal(group.unique_count, 1); }
+	assert.deepEqual(result.organization.clusters.find(item => item.item_ids.includes("u1"))?.sources, ["share", "url"]);
+});
+test("fake embeddings cluster related notes, recall links graph nodes and summaries use node names", async () => {
+	const result = await organizeCapturedItems([note("force", "Force per area"), note("pressure", "Pressure under loading"), note("french", "Bonjour")], { clusters: [] }, {
+		embed: async () => [[1, 0], [0, 1], [0.99, 0.02]], // IDs sort force/french/pressure.
+		recall: async query => query.includes("Force") ? [{ kind: "proposition", id: "p1", title: "Mechanics", snippet: "", score: 1, reasons: [] }] : [],
+		nodeNames: new Map([["p1", "Mechanics"]]),
+	});
+	assert.equal(result.organization.clusters.length, 2);
+	const mechanics = result.organization.clusters.find(item => item.item_ids.includes("force"))!;
+	assert.equal(mechanics.item_count, 2); assert.deepEqual(mechanics.linked_node_ids, ["p1"]); assert.match(mechanics.summary, /Mechanics/);
+});
+test("organized views bound clusters and summaries; raw items require cluster_id and are truncated", () => {
+	const inbox = Array.from({ length: 40 }, (_, i) => note(String(i), "x".repeat(2000), { context: "y".repeat(2000) }));
+	const clusters = Array.from({ length: 30 }, (_, i) => cluster(`c${i}`, i === 0 ? inbox.map(item => item.inbox_id) : [], "z".repeat(1000)));
+	clusters.push({ ...cluster("closed", [], "secret"), status: "resolved" });
+	const view = safeTeachingPriorities({ inbox, needsTeaching: [], clusters });
+	assert.equal(view.clusters!.length, 20); assert.ok(view.clusters!.every(item => item.summary.length <= 300)); assert.equal(view.items, undefined);
+	const raw = safeTeachingPriorities({ inbox, needsTeaching: [], clusters }, "c0");
+	assert.equal(raw.items!.length, 20); assert.ok(raw.items!.every(item => item.text.length < 560)); assert.match(raw.items![0]!.text, /^\[BEGIN LEARNER CONTENT\]/);
+	assert.equal(safeTeachingPriorities({ inbox, needsTeaching: [], clusters }, "unknown").items!.length, 0);
+});
+test("debounce and in-process/cross-process single-flight process once, with stale organizer recovery", async t => {
+	const { store } = fixture(t); store.capture({ kind: "question", text: "One topic", title: "" });
+	let release!: (vectors: number[][]) => void, calls = 0;
+	const job = createInboxOrganizer({ store, embed: async () => { calls++; return new Promise<number[][]>(resolve => { release = resolve; }); } }, { ...process.env, LH_INBOX_DEBOUNCE_MS: "15" });
+	t.after(job.stop); job.schedule(); job.schedule(); job.schedule(); await sleep(35);
+	const a = job.organize(), b = job.organize(); assert.equal(a, b); assert.equal(calls, 1);
+	const other = createInboxOrganizer({ store }, { ...process.env }); t.after(other.stop);
+	assert.equal((await other.organize()).status, "busy"); release([[1, 0]]); assert.equal((await a).status, "done");
+	assert.ok(store.readPriorities().inbox[0]?.processed_at);
+	const old = Date.now() - 1000000; writeFileSync(store.organizerLockPath(), JSON.stringify({ pid: process.pid, timestamp: old, nonce: "crashed" }));
+	assert.equal((await other.organize()).status, "done"); assert.equal(store.readOrganization().clusters[0]?.item_count, 1);
+});
+test("summary absence, failure and persistent daily-call cap fall back to rule summaries", async t => {
+	const { store } = fixture(t); for (const text of ["Alpha", "Beta", "Gamma"]) store.capture({ kind: "question", text, title: "" });
+	let calls = 0;
+	const job = createInboxOrganizer({ store, summarize: async () => { calls++; throw new Error("fixture failure"); } }, { ...process.env, LH_INBOX_SUMMARY_DAILY_CALLS: "1" }); t.after(job.stop);
+	await job.organize(); assert.equal(calls, 1); assert.equal(store.readOrganization().summary_usage?.calls, 1);
+	assert.ok(store.readOrganization().clusters.every(item => item.summary.length > 0));
+	store.capture({ kind: "goal", text: "Delta", title: "" }); await job.organize(); assert.equal(calls, 1);
+	const noModel = createInboxOrganizer({ store }, { ...process.env, LH_INBOX_SUMMARY_DAILY_CALLS: "10" }); t.after(noModel.stop); await noModel.organize();
+	assert.equal(store.readOrganization().clusters.length, 4);
+});
+test("nightly timer runs without a new capture and stops cleanly", async t => {
+	const { store } = fixture(t); store.capture({ kind: "question", text: "Nightly cleanup", title: "" });
+	const date = new Date(); date.setHours(1, 59, 59, 975); const base = date.getTime(), started = performance.now();
+	const job = createInboxOrganizer({ store, clock: () => base + performance.now() - started }, { ...process.env, LH_INBOX_NIGHTLY_HOUR: "2" }); t.after(job.stop);
+	job.startNightly(); await sleep(65); assert.ok(store.readPriorities().inbox[0]?.processed_at); job.stop();
+});
+test("capture returns promptly without awaiting organizer work", async t => {
+	const { store } = fixture(t); let scheduled = false;
+	const start = performance.now();
+	const response = await captureRequest(new Request("http://fixture/api/inbox", { method: "POST", body: JSON.stringify({ kind: "question", text: "Fast capture" }), headers: { "content-type": "application/json" } }), "capture", () => { scheduled = true; return new Promise(() => {}); }, store);
+	assert.equal(response.status, 200); assert.equal(scheduled, true); assert.ok(performance.now() - start < 1000);
+});
+test("organizer crash after cluster snapshot replays without double-counting and merges new related notes", async t => {
+	const { store, dir } = fixture(t); const first = store.capture({ kind: "question", text: "Force per area", title: "" });
+	const staged = await organizeCapturedItems([first], { clusters: [] }, { embed: async () => [[1, 0]] });
+	writeFileSync(path.join(dir, "capture", "organization.json"), JSON.stringify(staged.organization));
+	const second = store.capture({ kind: "question", text: "Pressure explanation", title: "" });
+	const job = createInboxOrganizer({ store, embed: async texts => texts.map(() => [1, 0]) }, { ...process.env }); t.after(job.stop);
+	await job.organize(); const saved: InboxOrganization = JSON.parse(readFileSync(path.join(dir, "capture", "organization.json"), "utf8"));
+	assert.equal(saved.clusters.length, 1); assert.equal(saved.clusters[0]?.item_count, 2); assert.ok(saved.clusters[0]?.item_ids.includes(second.inbox_id));
+	assert.ok(store.readPriorities().inbox.every(item => item.processed_at));
+});

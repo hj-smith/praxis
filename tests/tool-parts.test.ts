@@ -182,8 +182,8 @@ describe("LaTeX-escape restoration (the JSON-debris fix, owner ruling 2026-09-26
 		});
 		assert.ok(parsed);
 		assert.equal(parsed.question, "What does \\(\\forall x\\, \\varphi(x)\\) mean?");
-		assert.equal(repairMathForDisplay(parsed.options[0]!.label), "\\(\\varphi\\) is true when every element satisfies it");
-		assert.equal(repairMathForDisplay(parsed.options[1]!.label), "\\(\\forall\\) and \\(\\exists\\) are just shorthand");
+		assert.equal(repairMathForDisplay(parsed.options![0]!.label), "\\(\\varphi\\) is true when every element satisfies it");
+		assert.equal(repairMathForDisplay(parsed.options![1]!.label), "\\(\\forall\\) and \\(\\exists\\) are just shorthand");
 		assert.equal(repairMathForDisplay(parsed.explanation), "\\(\\forall\\) quantifies over the domain.");
 	});
 
@@ -290,7 +290,7 @@ describe("dollar-delimiter recognition — existing escape restoration rules", (
 		});
 		assert.ok(parsed);
 		assert.equal(repairMathForDisplay(parsed.question), "What does $\\forall x$ mean?");
-		assert.equal(repairMathForDisplay(parsed.options[0]!.label), "$\\varphi$ holds");
+		assert.equal(repairMathForDisplay(parsed.options![0]!.label), "$\\varphi$ holds");
 		assert.equal(repairMathForDisplay(parsed.explanation), "Here $p\\to q$ is an implication.");
 	});
 
@@ -422,7 +422,7 @@ describe("over-escaped command recovery after shape parsing", () => {
 		assert.equal(parsed.question, DOUBLE(CLEAN), "shape parsing retains source");
 		assert.equal(repairMathForDisplay(parsed.question), CLEAN);
 		// The CLEAN sibling fields of the same call stay byte-identical.
-		assert.equal(parsed.options[0]!.label, BASE.options[0]!.label);
+		assert.equal(parsed.options![0]!.label, BASE.options[0]!.label);
 		assert.equal(parsed.explanation, BASE.explanation);
 	});
 
@@ -444,8 +444,8 @@ describe("over-escaped command recovery after shape parsing", () => {
 			explanation: DOUBLE("$$c_{ij} = \\sum_{\\ell=1}^{k} a_{i\\ell}\\, b_{\\ell j}$$"),
 		});
 		assert.ok(parsed, "parses");
-		assert.equal(parsed.options[0]!.label, "$mkn$");
-		assert.equal(parsed.options[1]!.label, "$2mkn$");
+		assert.equal(parsed.options![0]!.label, "$mkn$");
+		assert.equal(parsed.options![1]!.label, "$2mkn$");
 		assert.equal(repairMathForDisplay(parsed.explanation), "$$c_{ij} = \\sum_{\\ell=1}^{k} a_{i\\ell}\\, b_{\\ell j}$$");
 	});
 

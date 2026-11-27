@@ -114,6 +114,8 @@ if (process.argv.includes("--browser-service")) {
 	// its own userData so (a) the single-instance lock — checked below — doesn't
 	// silently kill it, and (b) it never reads/writes the real app's
 	// localStorage, auth.json, or logs. Must run before the lock check.
+	const remoteProfile = process.argv.find(arg => arg.startsWith("--lh-profile="))?.slice(13) ?? process.env.LH_REMOTE_USER_DATA;
+	if (remoteProfile) app.setPath("userData", remoteProfile);
 	if (process.env.LH_DEV_URL) {
 		app.setPath("userData", `${app.getPath("userData")}-dev`);
 	}
@@ -136,6 +138,7 @@ if (process.argv.includes("--browser-service")) {
 }
 
 let serverProcess = null;
+let runtimePublished = false;
 let chatgpt = null;
 let chatgptChild = null;
 let subscriptions = null;
@@ -264,9 +267,24 @@ function waitUntilUp(url, tries = 150) {
 	});
 }
 
+/** Where local clients (the LearnHarness MCP server) find this launch's server:
+ *  its URL and the per-launch API header. userData is the same per-user place
+ *  auth.json lives; the file exists only while this server runs. */
+const RUNTIME_FILE = () => path.join(app.getPath("userData"), "desktop-server.json");
+
+function writeRuntimeFile(url, secret) {
+	try {
+		runtimePublished = true;
+		fs.writeFileSync(RUNTIME_FILE(), JSON.stringify({ url, secret, pid: process.pid, startedAt: new Date().toISOString() }), { mode: 0o600 });
+	} catch (err) {
+		log(`could not write ${RUNTIME_FILE()}: ${err?.message ?? err}`);
+	}
+}
+
 function killServer() {
 	chatgpt?.close();
 	subscriptions?.close();
+	try { if (runtimePublished) fs.rmSync(RUNTIME_FILE(), { force: true }); } catch { /* already gone */ }
 	if (!serverProcess) return;
 	const child = serverProcess;
 	serverProcess = null;
@@ -291,7 +309,7 @@ function createWindow(url) {
 	const win = new BrowserWindow({
 		width: 1440,
 		height: 900,
-		title: PRODUCT_NAME,
+		title: "Praxis",
 		// Merged chrome (owner, 2026-09-17): the system title bar is gone;
 		// the app's own 60px header bands ARE the title bar. The traffic
 		// lights float over the sidebar's LH wordmark band, vertically
@@ -646,6 +664,15 @@ async function main() {
 	process.on("SIGHUP", killServer);
 
 	await app.whenReady();
+	const remoteOnly = require("../package.json").remoteOnly;
+	let remoteUrl = process.argv.find(arg => arg.startsWith("--lh-url="))?.slice(9) ?? process.env.LH_REMOTE_URL;
+	if (!remoteUrl && !process.env.LH_DEV_URL) {
+		try { const response = await fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(1500) }); if (response.ok) remoteUrl = "http://127.0.0.1:3000/today"; } catch { /* no shared host running */ }
+	}
+	if (remoteOnly || remoteUrl || fs.existsSync(path.join(app.getPath("userData"), "remote-window.json"))) {
+		await require("./remote-shell.cjs")(remoteUrl);
+		return;
+	}
 
 	// Dev mode: point at a running `next dev` server (LH_DEV_URL) — no
 	// spawn, no packaging, full HMR. The rest of this shell still applies
@@ -682,6 +709,7 @@ async function main() {
 		await startServer(new URL(url).port);
 		await waitUntilUp(url);
 		log(`server up: ${url}`);
+		writeRuntimeFile(url, desktopAPISecret);
 	} else {
 		log(`dev mode: ${devUrl}`);
 	}

@@ -1,0 +1,343 @@
+"use client";
+import { useT, useI18n } from "@/lib/i18n";
+import { useState } from "react";
+import type {
+  CompanionItem,
+  RecordInput,
+  RecordResult,
+  ReviewEnvelope,
+} from "@/src/core";
+import { MicrophoneInput } from "@/components/speech/microphone-input";
+import { ReviewButton } from "@/components/review-button";
+import { companionAPI } from "./api";
+type Assessment = {
+  grade: RecordInput["grade"];
+  outcome: RecordInput["outcome"];
+  reason: string;
+};
+
+export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
+  const t = useT();
+  const { locale } = useI18n();
+  const grades = {
+    again: t("companion.copy019"),
+    hard: t("companion.copy020"),
+    good: t("companion.copy021"),
+    easy: t("companion.copy022"),
+  } as const;
+
+  const [queue, setQueue] = useState<{
+    queue_token: string;
+    items: CompanionItem[];
+  }>();
+  const [index, setIndex] = useState(0),
+    [answer, setAnswer] = useState(""),
+    [hints, setHints] = useState(0);
+  const [assessment, setAssessment] = useState<Assessment>(),
+    [revealed, setRevealed] = useState(false),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const [confidence, setConfidence] = useState<number>(),
+    [miss, setMiss] = useState<RecordInput["miss_class"]>(null);
+  const [eventId, setEventId] = useState(""),
+    [started, setStarted] = useState(0),
+    [saved, setSaved] = useState<ReviewEnvelope<RecordResult>>();
+  const [voice, setVoice] = useState(false),
+    [micBusy, setMicBusy] = useState(false);
+  const item = queue?.items[index];
+  const reset = () => {
+    setVoice(false);
+    setAnswer("");
+    setHints(0);
+    setAssessment(undefined);
+    setRevealed(false);
+    setConfidence(undefined);
+    setMiss(null);
+    setSaved(undefined);
+    setError("");
+    setEventId(crypto.randomUUID());
+    setStarted(Date.now());
+  };
+  async function start() {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await companionAPI<
+        ReviewEnvelope<NonNullable<typeof queue>>
+      >("/api/review/queue", {
+        budget_minutes: 10,
+        modality: "any",
+        max_items: 10,
+      });
+      setQueue(result.data);
+      setIndex(0);
+      reset();
+    } catch {
+      setError(t("companion.requestFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function submit() {
+    if (!item || !queue) return;
+    setBusy(true);
+    setError("");
+    try {
+      setAssessment(
+        await companionAPI<Assessment>("/api/review/grade", {
+          queue_token: queue.queue_token,
+          item_id: item.item_id,
+          response_text: answer,
+          locale,
+          rung: `R${hints}`,
+        }),
+      );
+    } catch {
+      setError(t("companion.gradeFallback"));
+    } finally {
+      setRevealed(true);
+      setBusy(false);
+    }
+  }
+  async function save() {
+    if (!item || !queue || !assessment) return;
+    setBusy(true);
+    setError("");
+    try {
+      setSaved(
+        await companionAPI<ReviewEnvelope<RecordResult>>("/api/review/events", {
+          event_id: eventId,
+          queue_token: queue.queue_token,
+          item_id: item.item_id,
+          response_text: answer,
+          grade: assessment.grade,
+          outcome: assessment.outcome,
+          rung: `R${hints}`,
+          miss_class: miss,
+          ...(confidence === undefined
+            ? {}
+            : { stated_confidence: confidence }),
+          latency_s: Math.min(86400, (Date.now() - started) / 1000),
+          modality: voice ? "voice" : "text",
+          occurred_at: new Date().toISOString(),
+          client: "web",
+        }),
+      );
+      onRecorded?.();
+    } catch {
+      setError(t("companion.requestFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="space-y-4 border-t py-6">
+      <h2 className="text-lg font-semibold">{t("companion.copy023")}</h2>
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          className="lh-button lh-button-primary"
+          disabled={busy || Boolean(item && !saved)}
+          onClick={start}
+        >
+          {t("companion.copy024")}
+        </button>
+        <ReviewButton />
+      </div>
+      {queue && !item && (
+        <p role="status">
+          {queue.items.length ? t("companion.copy025") : t("companion.copy026")}
+        </p>
+      )}
+      {item && (
+        <div className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            {t("companion.copy027")}
+            {index + 1} / {queue!.items.length} {t("companion.copy028")}
+          </p>
+          <p className="whitespace-pre-wrap break-words text-base">
+            {item.prompt_text}
+          </p>
+          {Array.from({ length: hints }, (_, i) => (
+            <p key={i} className="text-sm">
+              {t("companion.copy029")}
+              {i + 1}：{item.hints[`R${i + 1}` as keyof CompanionItem["hints"]]}
+            </p>
+          ))}
+          {!revealed && (
+            <>
+              <label htmlFor="review-answer" className="block">
+                {t("companion.copy030")}
+              </label>
+              <textarea
+                id="review-answer"
+                className="lh-field min-h-32 w-full"
+                value={answer}
+                disabled={busy}
+                onChange={(event) => setAnswer(event.target.value)}
+              />
+              <MicrophoneInput
+                lang={locale}
+                context={item.prompt_text}
+                analyse
+                disabled={busy}
+                onBusyChange={setMicBusy}
+                onTranscript={(result) => {
+                  setAnswer(result.transcript);
+                  setVoice(true);
+                }}
+              />
+              <label className="block text-sm">
+                {t("companion.copy031")}
+                {confidence === undefined
+                  ? t("companion.copy032")
+                  : `${confidence}%`}
+                <input
+                  aria-label={t("companion.copy033")}
+                  className="mt-2 block w-full"
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={confidence ?? 50}
+                  onChange={(event) =>
+                    setConfidence(Number(event.target.value))
+                  }
+                  disabled={busy}
+                />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  className="lh-button"
+                  disabled={busy || micBusy || hints >= 3}
+                  onClick={() => setHints(hints + 1)}
+                >
+                  {t("companion.copy034")}
+                </button>
+                <button
+                  className="lh-button lh-button-primary"
+                  disabled={busy || micBusy || !answer.trim()}
+                  onClick={submit}
+                >
+                  {busy ? t("companion.copy035") : t("companion.copy036")}
+                </button>
+                <button
+                  className="lh-button"
+                  disabled={busy || micBusy}
+                  onClick={() => {
+                    setAssessment({
+                      grade: "again",
+                      outcome: "surrendered",
+                      reason: t("companion.copy037"),
+                    });
+                    setRevealed(true);
+                  }}
+                >
+                  {t("companion.copy038")}
+                </button>
+              </div>
+            </>
+          )}
+          {revealed && (
+            <>
+              <div className="space-y-2 whitespace-pre-wrap break-words">
+                <h3 className="font-medium">{t("companion.copy039")}</h3>
+                <p>{item.expected}</p>
+                <ul className="list-disc pl-5">
+                  {item.rubric.map((point, i) => (
+                    <li key={i}>{point}</li>
+                  ))}
+                </ul>
+              </div>
+              <p role="status">
+                {assessment?.reason ?? t("companion.copy040")}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {Object.entries(grades).map(([grade, label]) => (
+                  <button
+                    key={grade}
+                    className={`lh-button ${assessment?.grade === grade ? "lh-button-primary" : ""}`}
+                    aria-pressed={assessment?.grade === grade}
+                    disabled={busy || !!saved}
+                    onClick={() =>
+                      setAssessment({
+                        grade: grade as RecordInput["grade"],
+                        outcome:
+                          grade === "again"
+                            ? "movedOn"
+                            : hints
+                              ? "solvedWithHints"
+                              : "solved",
+                        reason: t("companion.copy041"),
+                      })
+                    }
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="block">
+                {t("companion.copy042")}
+                <select
+                  className="lh-field ml-2 max-w-full"
+                  disabled={busy || !!saved}
+                  value={miss ?? ""}
+                  onChange={(event) =>
+                    setMiss(
+                      (event.target.value || null) as RecordInput["miss_class"],
+                    )
+                  }
+                >
+                  <option value="">{t("companion.copy043")}</option>
+                  <option value="discrimination">
+                    {t("companion.copy044")}
+                  </option>
+                  <option value="cue">{t("companion.copy045")}</option>
+                  <option value="execution">{t("companion.copy046")}</option>
+                  <option value="careless">{t("companion.copy047")}</option>
+                  <option value="structural">{t("companion.copy048")}</option>
+                </select>
+              </label>
+              {!saved && (
+                <button
+                  className="lh-button lh-button-primary"
+                  disabled={busy || !assessment}
+                  onClick={save}
+                >
+                  {busy ? t("companion.copy049") : t("companion.copy050")}
+                </button>
+              )}
+            </>
+          )}
+          {saved && (
+            <div role="status" className="space-y-3">
+              <p>
+                {t(
+                  saved.data.routing === "needsTeaching"
+                    ? "companion.needsTeaching"
+                    : saved.data.routing === "confusion"
+                      ? "companion.confusion"
+                      : "companion.recorded",
+                )}
+                {t("companion.copy051")}
+                {new Date(saved.data.next_due).toLocaleString(locale)}
+              </p>
+              <button
+                className="lh-button lh-button-primary"
+                onClick={() => {
+                  setIndex(index + 1);
+                  reset();
+                }}
+              >
+                {t("companion.copy052")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}

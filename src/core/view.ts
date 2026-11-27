@@ -34,9 +34,11 @@
 
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { LhMarkerMessage, LhMessage } from "./native-messages.ts";
+import { sceneStateOf, sceneForConclude } from "./scene.ts";
+import type { SceneState } from "./contracts/language.ts";
 import { modelSolutionForConclude, PRACTICE_CONCLUDE_TOOL, problemInputForConclude, SEND_TO_USER_TOOL, sendToUserText } from "./native-messages.ts";
 import { activeCompactionOf, type CompactionDetails } from "./compaction.ts";
-import { QUESTION_TOOLS } from "./pending.ts";
+import { isQuestionToolCall } from "./pending.ts"; // [recall]
 import type { SubagentArtifactData, SubagentResultMeta } from "./contracts/jobs.ts";
 import type { PlanBlockData } from "./contracts/chat.ts";
 
@@ -47,6 +49,7 @@ import type { PlanBlockData } from "./contracts/chat.ts";
  *  against it with minimal casts; anything else stays `unknown` through
  *  the index signature. */
 export interface LhViewPart extends Record<string, unknown> {
+	scene?: SceneState;
 	type: string;
 	id?: string;
 	text?: string;
@@ -229,7 +232,7 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 					reasoning.push({ type: "reasoning", id: `${m.id}-r${reasoningN++}`, text: block.thinking, state: "done" });
 				} else if (block.type === "toolCall") {
 					const part = toolPartOf(block, live, streamingMessage);
-					if ((QUESTION_TOOLS as readonly string[]).includes(block.name)) {
+					if (isQuestionToolCall(block.name, block.arguments)) { // [recall]
 						part.sourceMessageId = m.id;
 						part.sourceContentIndex = contentIndex;
 					}
@@ -257,6 +260,14 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 					if (block.name === PRACTICE_CONCLUDE_TOOL) {
 						part.reveal = modelSolutionForConclude(messages, block.id);
 						part.problemInput = problemInputForConclude(messages, block.id);
+					}
+					if (block.name === "problem") {
+						const scene = sceneStateOf(messages, block.id);
+						if (scene !== null) part.scene = scene;
+					}
+					if (block.name === PRACTICE_CONCLUDE_TOOL) {
+						const pose = sceneForConclude(messages, block.id);
+						if (pose !== null) part.scene = pose;
 					}
 					rest.push(part);
 				}
@@ -299,8 +310,8 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
  *  a NORMAL tool part (its result acks with no payload, details null —
  *  but the ConcludeCard reads the call's input, and output-available with
  *  output undefined renders fine). */
-function isPlaceholderResultTool(name: string): boolean {
-	return (QUESTION_TOOLS as readonly string[]).includes(name) || name === "problem";
+function isPlaceholderResultTool(name: string, input: unknown): boolean { // [recall]
+	return isQuestionToolCall(name, input) || name === "problem"; // [recall]
 }
 
 /** A tool call block → its view part, with the live execution layer.
@@ -319,7 +330,7 @@ function toolPartOf(
 		input: block.arguments,
 	};
 	const exec = live?.executions.get(block.id);
-	const isQuestion = isPlaceholderResultTool(block.name);
+	const isQuestion = isPlaceholderResultTool(block.name, block.arguments); // [recall]
 	if (exec) {
 		if (exec.isError) {
 			// An invalid call NEVER becomes input-available — the dock's mount
@@ -356,7 +367,7 @@ function applyResultTo(part: LhViewPart | undefined, result: ToolResultMessage):
 		// Flipping the part to output-available on the placeholder would hand
 		// AnsweredCard a null and crash the render (the live crash, 2026-09-26).
 		const tool = part.type.startsWith("tool-") ? part.type.slice("tool-".length) : part.type;
-		const isQuestion = isPlaceholderResultTool(tool);
+		const isQuestion = isPlaceholderResultTool(tool, part.input); // [recall]
 		if (isQuestion && !result.isError && result.details == null) {
 			// The placeholder fork (fork 2) stands: the clean pose/ask ack carries
 			// no card data — NEVER output-available. But the call IS settled
@@ -377,6 +388,16 @@ function applyResultTo(part: LhViewPart | undefined, result: ToolResultMessage):
 /** A marker's projected message (handoff/steers) or splice (plan block). */
 function projectMarker(marker: LhMarkerMessage, out: LhViewMessage[]): void {
 	switch (marker.customType) {
+		case "practice-context":
+		case "scene-line":
+			return;
+		case "scene-coach":
+		case "scene-end":
+			out.push({
+				id: marker.id, role: "user",
+				parts: [{ type: `data-${marker.customType}`, id: marker.id, data: marker.details }],
+			});
+			return;
 		case "graph-context": {
 			// The session's map context (owner, 2026-10-04): user-side —
 			// a minimal collapsible card ABOVE the first user message;

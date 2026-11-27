@@ -1,0 +1,117 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { ArrowRightIcon } from "lucide-react";
+import type { RecallResult } from "@/src/core";
+import { RecallReasons, RecallSource, recallSourceLabel } from "@/components/recall-result";
+import { SessionStarter } from "@/components/start-session";
+import { useServerEvent, useServerResync } from "@/components/server-events";
+import { useT } from "@/lib/i18n";
+
+export function RecallSuggestions() {
+	const t = useT();
+	const router = useRouter();
+	const [starter] = useState(() => new SessionStarter());
+	const [results, setResults] = useState<RecallResult[]>([]);
+	const [dismissed, setDismissed] = useState<string[]>([]);
+	const [loadState, setLoadState] = useState<"loading" | "ready" | "failed">("loading");
+	const [actionError, setActionError] = useState<"feedback" | "start" | null>(null);
+	const [starting, setStarting] = useState<string | null>(null);
+
+	const refresh = useCallback(async () => {
+		try {
+			const response = await fetch("/api/recall/suggestions", { cache: "no-store" });
+			if (!response.ok) throw new Error("Recall suggestions request failed");
+			setResults(await response.json() as RecallResult[]);
+			setLoadState("ready");
+		} catch {
+			setLoadState("failed");
+		}
+	}, []);
+	useEffect(() => { void refresh(); }, [refresh]);
+	useServerEvent("turn-settled", () => void refresh());
+	useServerEvent("sources-changed", () => void refresh());
+	useServerResync(() => void refresh());
+
+	const dismiss = async (id: string) => {
+		setDismissed((items) => [...items, id]);
+		setActionError(null);
+		try {
+			const response = await fetch("/api/recall/feedback", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ id }),
+			});
+			if (!response.ok) throw new Error("Recall feedback request failed");
+		} catch {
+			setDismissed((items) => items.filter((item) => item !== id));
+			setActionError("feedback");
+		}
+	};
+
+	const startLesson = async (result: RecallResult) => {
+		setStarting(result.id);
+		setActionError(null);
+		try {
+			const goal = t("recall.lessonGoal", {
+				title: result.title,
+				snippet: result.snippet,
+				source: recallSourceLabel(result, t),
+			});
+			const target = await starter.start({ title: goal }, fetch);
+			router.push(target);
+		} catch {
+			setActionError("start");
+		} finally {
+			setStarting(null);
+		}
+	};
+
+	const visible = results.filter((result) => !dismissed.includes(result.id)).slice(0, 3);
+	if (loadState === "ready" && visible.length === 0 && !actionError) return null;
+	return (
+		<section aria-label={t("recall.suggestions")} data-testid="recall-suggestions" className="mt-4 border-t border-border pt-3">
+			<h3 className="text-xs font-medium text-muted-foreground">{t("recall.suggestions")}</h3>
+			{loadState === "loading" && <p role="status" className="mt-2 text-xs text-muted-foreground">{t("recall.loading")}</p>}
+			{loadState === "failed" && (
+				<div className="mt-2 text-xs text-muted-foreground">
+					<p role="status">{t("recall.loadFailed")}</p>
+					<button type="button" className="lh-button mt-1" onClick={() => void refresh()}>{t("recall.retry")}</button>
+				</div>
+			)}
+			{actionError && (
+				<p role="alert" className="mt-2 text-xs text-destructive">
+					{t(actionError === "feedback" ? "recall.feedbackFailed" : "recall.startFailed")}
+				</p>
+			)}
+			<ul className="mt-1 divide-y divide-border">
+				{visible.map((result) => (
+					<li key={result.id} data-recall-id={result.id} className="py-2.5">
+						<button
+							type="button"
+							onClick={() => void startLesson(result)}
+							disabled={starting !== null}
+							className="group flex w-full items-start gap-2 rounded-md text-left text-sm font-medium
+								transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+						>
+							<span className="min-w-0 flex-1 break-words">{starting === result.id ? t("recall.starting") : result.title}</span>
+							<ArrowRightIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+						</button>
+						<RecallReasons result={result} compact />
+						<RecallSource result={result} />
+						<button
+							type="button"
+							onClick={() => void dismiss(result.id)}
+							aria-label={t("recall.dismissLabel", { title: result.title })}
+							className="mt-1.5 min-h-9 rounded px-1 text-xs text-muted-foreground transition-colors
+								hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+						>
+							{t("recall.dismiss")}
+						</button>
+					</li>
+				))}
+			</ul>
+		</section>
+	);
+}

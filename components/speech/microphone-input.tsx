@@ -1,0 +1,162 @@
+"use client";
+
+import { useEffect, useId, useRef, useState } from "react";
+import { LoaderCircleIcon, MicIcon, SquareIcon } from "lucide-react";
+import { useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import type { SpokenAnswer } from "@/src/core";
+import { analysisSummary, analyzeAudio, assessAudio, assessmentSummary, transcribeAudio } from "./recognize";
+import type { SpeechAnalysis } from "./types";
+import { isMicrophoneUnavailable, isSpeechCancelled, useSpeech } from "./use-speech";
+
+export interface MicrophoneInputProps {
+	lang: string;
+	expected?: string;
+	/** The question on screen: recognition hints and the clean-up context. */
+	context?: string;
+	/** Spoken answers: one full analysis (pronunciation, clarity, fluency, intonation). */
+	analyse?: boolean;
+	onTranscript: (answer: SpokenAnswer, analysis?: SpeechAnalysis) => void;
+	disabled?: boolean;
+	large?: boolean;
+	label?: string;
+	className?: string;
+	onBusyChange?: (busy: boolean) => void;
+	/** Called when no microphone can be used here; the caller switches to typing. */
+	onUnavailable?: () => void;
+}
+
+export function MicrophoneInput({
+	lang, expected, context = "", analyse = false, onTranscript, disabled = false, large = false, label, className, onBusyChange, onUnavailable,
+}: MicrophoneInputProps) {
+	const t = useT();
+	const { record, stopRecording, isRecording, isStartingRecording } = useSpeech();
+	const [processing, setProcessing] = useState<"transcribing" | "assessing" | "analysing" | null>(null);
+	const [raw, setRaw] = useState("");
+	const [message, setMessage] = useState<string | null>(null);
+	const [seconds, setSeconds] = useState(0);
+	const statusId = useId();
+	const hintId = useId();
+	const mounted = useRef(true);
+	const busy = isRecording || isStartingRecording || processing !== null;
+
+	useEffect(() => {
+		mounted.current = true;
+		return () => { mounted.current = false; };
+	}, []);
+	useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
+	useEffect(() => {
+		if (isRecording) {
+			const startedAt = Date.now();
+			const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 250);
+			return () => window.clearInterval(timer);
+		}
+	}, [isRecording]);
+
+	const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+	const buttonLabel = isStartingRecording ? t("lang.answer.starting")
+		: processing === "analysing" ? t("lang.answer.analysing")
+		: processing === "assessing" ? t("lang.answer.assessing")
+			: processing === "transcribing" ? t("lang.answer.processing")
+				: isRecording ? t("lang.answer.stop") : label ?? t("lang.answer.record");
+
+	const toggleRecording = async () => {
+		if (isRecording) {
+			stopRecording();
+			return;
+		}
+		setMessage(null);
+		setRaw("");
+		setSeconds(0);
+		let blob: Blob;
+		try {
+			blob = await record();
+		} catch (cause) {
+			if (isSpeechCancelled(cause)) return;
+			if (isMicrophoneUnavailable(cause) && onUnavailable) {
+				onUnavailable();
+				return;
+			}
+			setMessage(t("lang.answer.recordingFailed"));
+			return;
+		}
+		if (analyse) {
+			setProcessing("analysing");
+			try {
+				const analysis = await analyzeAudio(blob, lang, expected, context);
+				if (analysis.rawText && analysis.rawText !== analysis.transcript) setRaw(analysis.rawText);
+				if (!analysis.transcript.trim()) {
+					setMessage(t("lang.answer.emptyTranscript"));
+					return;
+				}
+				if (mounted.current) {
+					onTranscript({ transcript: analysis.transcript, via: "speech", lang: analysis.lang, assessment: analysisSummary(analysis) }, analysis);
+				}
+				return;
+			} catch {
+				// The answer still goes in on its transcript; only the analysis is missing.
+				if (mounted.current) setMessage(t("lang.answer.analysisFailed"));
+			} finally {
+				setProcessing(null);
+			}
+		}
+		setProcessing("transcribing");
+		try {
+			const recognised = await transcribeAudio(blob, lang, context);
+			if (recognised.rawText && recognised.rawText !== recognised.text) setRaw(recognised.rawText);
+			const answer: SpokenAnswer = { transcript: recognised.text, via: "speech", lang: recognised.lang };
+			if (!answer.transcript.trim()) {
+				setMessage(t("lang.answer.emptyTranscript"));
+				return;
+			}
+			if (expected && !analyse && mounted.current) {
+				setProcessing("assessing");
+				try {
+					answer.assessment = assessmentSummary(await assessAudio(blob, expected, lang));
+				} catch {
+					setMessage(t("lang.answer.assessmentFailed"));
+				}
+			}
+			if (mounted.current) onTranscript(answer);
+		} catch {
+			setMessage(t("lang.answer.transcriptionFailed"));
+		} finally {
+			setProcessing(null);
+		}
+	};
+
+	return (
+		<div className={cn("flex min-w-0 flex-col gap-2", className)} data-testid="microphone-input">
+			{raw && <details className="text-sm text-muted-foreground"><summary className="cursor-pointer py-2">{t("speech.rawTranscript")}</summary><p className="whitespace-pre-wrap break-words">{raw}</p><button type="button" className="lh-button mt-2" disabled={disabled || busy} onClick={() => onTranscript({ transcript: raw, via: "speech", lang })}>{t("speech.restoreRaw")}</button></details>}
+			<Button
+				type="button"
+				variant={isRecording ? "secondary" : large ? "default" : "outline"}
+				disabled={processing !== null || isStartingRecording || (disabled && !isRecording)}
+				aria-pressed={isRecording}
+				aria-label={buttonLabel}
+				aria-describedby={large ? `${statusId} ${hintId}` : statusId}
+				onClick={() => void toggleRecording()}
+				onKeyDown={(event) => {
+					if (event.key === " " || event.key === "Enter" || event.key === "Tab") event.stopPropagation();
+				}}
+				className={cn(
+					"min-h-11 whitespace-normal",
+					large && "min-h-16 w-full gap-3 rounded-xl px-5 py-4 text-base",
+					isRecording && "border border-destructive text-destructive",
+				)}
+			>
+				{processing || isStartingRecording
+					? <LoaderCircleIcon aria-hidden className="size-5 animate-spin motion-reduce:animate-none" />
+					: isRecording ? <SquareIcon aria-hidden className="size-5 fill-current" />
+						: <MicIcon aria-hidden className={large ? "size-6" : "size-4"} />}
+				{buttonLabel}
+			</Button>
+			<p id={statusId} role="status" className={cn("text-sm tabular-nums", isRecording ? "text-destructive" : "sr-only")}>
+				{isRecording ? t("lang.answer.recording", { time }) : busy ? buttonLabel : ""}
+			</p>
+			{large && <p id={hintId} className="text-xs leading-relaxed text-muted-foreground">{t("lang.answer.microphoneHint")}</p>}
+			{message && <p role="alert" className="text-sm text-destructive">{message}</p>}
+		</div>
+	);
+}

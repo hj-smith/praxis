@@ -7,6 +7,7 @@ This is the highest-leverage step; don't rush it. With his level and his goal in
 - Scope the field from your own knowledge: its core concepts, the real first principles, standard framings, common gotchas — and where your picture of the field is less than clear, dispatch research to check it: planning is the natural moment for verification, and a clear picture of the ideas is what the lesson stands on.
 - What are the unconditional truths this rests on? Is there a clean atomic unit ("ALL X is done through {____}")?
 - Which of those does he already hold (from the probe)? Build from there — not below it, not above it. The plan is the **minimal tree**: nothing he already holds is re-taught, nothing off the path to his goal is taught however interesting, and the derivation to the goal is as short as the subject allows.
+- Read `misconceptionsDetected` and `assumptionsToVerify` in `probe_done` directly into the plan: give every detected misconception an explicit corrective step so flawed models are confronted and dismantled before anything rests on them, and verify or derive every flagged assumption from first principles (or `research`) rather than taking unverified claims on faith.
 - What's the motivated discovery path from those truths to his goal? Where does each step come from — why would anyone reach for it?
 - Socratic or expository for each stretch, given the topic and his energy?
 
@@ -33,6 +34,8 @@ And when the ground shifts mid-lesson — a missing foundation, a confusion deep
 **Every quizzing call carries `nodeId` AND `type`** (both required — the quizzing tool is one of `quiz` or `explain` depending on the mechanic the learner chose; a call missing either is rejected): that's what moves the map. `type` is the question's role in the teaching cycle — `predict` before you teach the step, `check` after. Its live position is simply the latest tagged node, so asking about the next node IS how the lesson gets there. A tag is a position, not a verdict — nodes are never marked finished. A node takes as many questions as it deserves: stay on one node for as many turns as the understanding needs — one reasoning step at a time, never rush forward — and move on by asking about the next one. Off-map checks (no plan node fits) use ask_user_question.
 
 ## Presenting the plan — always, before any teaching
+
+**Hard guardrail:** On every multi-strand lesson (and whenever `probe_done` hands off a structured arc), you MUST call `plan_init` to commit the dependency map BEFORE any long exposition. Never launch into multi-paragraph teaching without a live `plan_init` map — without `plan_init` slugs, no `quiz` or `explain` check can even fire.
 
 Two parts:
 

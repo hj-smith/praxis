@@ -1,0 +1,69 @@
+import { isMissionDeliverableType, type MissionFrontierItem } from "@/src/core";
+import { deleteMission, getMissionDetail, patchMissionRecord } from "@/src/server";
+
+export async function GET(
+	_req: Request,
+	{ params }: { params: Promise<{ id: string }> },
+) {
+	const { id } = await params;
+	const detail = getMissionDetail(id);
+	if (!detail) {
+		return Response.json({ error: "Mission not found", code: "not_found" }, { status: 404 });
+	}
+	return Response.json(detail);
+}
+
+export async function PATCH(
+	req: Request,
+	{ params }: { params: Promise<{ id: string }> },
+) {
+	const { id } = await params;
+	const body = (await req.json().catch(() => null)) as {
+		title?: unknown;
+		objective?: unknown;
+		deliverableType?: unknown;
+		sourceIds?: unknown;
+		frontier?: unknown;
+		draftMarkdown?: unknown;
+	} | null;
+
+	if (!body || typeof body !== "object") {
+		return Response.json({ error: "Invalid JSON body", code: "bad_request" }, { status: 400 });
+	}
+
+	if (body.deliverableType !== undefined && !isMissionDeliverableType(body.deliverableType)) {
+		return Response.json(
+			{ error: "Invalid deliverableType", code: "invalid_deliverable_type" },
+			{ status: 400 },
+		);
+	}
+
+	const updated = patchMissionRecord(id, {
+		...(typeof body.title === "string" ? { title: body.title } : {}),
+		...(typeof body.objective === "string" ? { objective: body.objective } : {}),
+		...(isMissionDeliverableType(body.deliverableType) ? { deliverableType: body.deliverableType } : {}),
+		...(Array.isArray(body.sourceIds)
+			? { sourceIds: body.sourceIds.filter((s): s is string => typeof s === "string") }
+			: {}),
+		...(Array.isArray(body.frontier) ? { frontier: body.frontier as MissionFrontierItem[] } : {}),
+		...(typeof body.draftMarkdown === "string" ? { draftMarkdown: body.draftMarkdown } : {}),
+	});
+
+	if (!updated) {
+		return Response.json({ error: "Mission not found", code: "not_found" }, { status: 404 });
+	}
+
+	return Response.json(updated);
+}
+
+export async function DELETE(
+	_req: Request,
+	{ params }: { params: Promise<{ id: string }> },
+) {
+	const { id } = await params;
+	const removed = deleteMission(id);
+	if (!removed) {
+		return Response.json({ error: "Mission not found", code: "not_found" }, { status: 404 });
+	}
+	return Response.json({ ok: true, id });
+}

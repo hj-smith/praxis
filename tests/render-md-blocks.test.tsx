@@ -138,8 +138,9 @@ describe("session-scoped overlays (chrome-melt wave, 2026-09-19)", () => {
 		const html = renderToStaticMarkup(<PlanPopup messages={[]} onClose={() => {}} />);
 		assert.match(html, /data-testid="plan-popup"/);
 		assert.match(html, /class="absolute inset-0[^"]*z-40/, "absolute inset-0 z-40 — scoped, not fullscreen");
-		assert.ok(html.includes("bg-background/80"), "80% background");
-		assert.ok(html.includes("backdrop-blur"), "blur surface");
+		assert.match(html, /\bbg-background\b/);
+		assert.ok(!html.includes("bg-background/80"), "opaque theme surface keeps route text readable");
+		assert.ok(!html.includes("backdrop-blur"), "no decorative blur");
 		assert.ok(!html.includes("fixed inset-0"), "never fixed — the drag bar stays uncovered");
 	});
 

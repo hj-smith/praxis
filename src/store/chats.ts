@@ -34,7 +34,7 @@ function chatFile(id: string): string {
  *  phase, busy, pendingQuestion) is already announced by turn-started /
  *  turn-settled, which the sidebar refetches on. Silence here is law,
  *  not oversight. */
-function createChat(title: string, kind?: "practice"): ChatRecord {
+function createChat(title: string, kind?: "practice", language?: import("../core/contracts/language.ts").LanguageContext): ChatRecord {
 	const now = new Date().toISOString();
 	const record: ChatRecord = {
 		id: `chat_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`,
@@ -42,6 +42,7 @@ function createChat(title: string, kind?: "practice"): ChatRecord {
 		createdAt: now,
 		updatedAt: now,
 		messages: [],
+		...(language === undefined ? {} : { language }),
 		// Practice sessions carry the marker; teach stays ABSENT (absence
 		// reads as teach — pre-practice records never migrate).
 		...(kind === "practice" ? { kind: "practice" as const } : {}),
@@ -78,7 +79,7 @@ function getChat(id: string): ChatRecord | null {
 	return parsed as ChatRecord;
 }
 
-function listChats(): ChatSummary[] {
+function listChats(loadedRecords?: ChatRecord[]): ChatSummary[] {
 	try {
 		fs.mkdirSync(PATHS.chats, { recursive: true });
 		return fs
@@ -86,13 +87,14 @@ function listChats(): ChatSummary[] {
 			.filter((f) => f.endsWith(".json"))
 			.map((f) => getChat(f.slice(0, -5)))
 			.filter((r): r is ChatRecord => r !== null)
-			.map(({ messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, ...summary }) => {
+			.map((record) => {
+				const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, ...summary } = record;
 				// Per-record isolation (Wave B): a record whose messages fail the
 				// projection (e.g. pre-Wave-B UIMessage-format scratch — the
 				// zero-back-compat wipe makes these "corrupt") must not blank the
 				// whole sidebar — same isolation getChat's per-file catch gives.
 				try {
-					return {
+					const result = {
 						// turns and extractions stay out of the list payload (list =
 						// summaries; usage aggregates ride the full record, the picker
 						// never needs them).
@@ -114,6 +116,8 @@ function listChats(): ChatSummary[] {
 						// have no problem tool.
 						pendingProblem: activeProblemOf(messages) !== null,
 					};
+					loadedRecords?.push(record);
+					return result;
 				} catch (err) {
 					console.error(`[chat ${summary.id}] summary projection failed:`, err);
 					return null;
@@ -124,6 +128,14 @@ function listChats(): ChatSummary[] {
 	} catch {
 		return [];
 	}
+}
+
+/** Reuse exactly the valid records parsed for the summaries, in summary order. */
+export function listChatsWithRecords() {
+	const records: ChatRecord[] = [];
+	const summaries = listChats(records);
+	const byId = new Map(records.map((record) => [record.id, record]));
+	return { summaries, chats: summaries.map((summary) => byId.get(summary.id)!) };
 }
 
 /** Persist the full native message list (the record IS the agent state —
@@ -196,9 +208,37 @@ function renameChat(id: string, title: string): ChatRecord {
 	const record = getChat(id);
 	if (!record) throw new Error(`Chat not found: ${id}`);
 	record.title = title.trim() || "Untitled session";
+	record.titleSource = "user";
 	writeChat(record);
 	emit("chats-changed", {});
 	return record;
+}
+
+/** Move without deleting transcript, graph contributions or review history.
+ * Trashing an archived record keeps its archive marker, so restore returns there. */
+export function moveChat(id: string, action: "archive" | "unarchive" | "trash" | "restore"): ChatRecord | null {
+	const record = getChat(id);
+	if (!record) return null;
+	if (action === "archive") record.archivedAt = new Date().toISOString();
+	if (action === "unarchive") delete record.archivedAt;
+	if (action === "trash") record.trashedAt = new Date().toISOString();
+	if (action === "restore") delete record.trashedAt;
+	writeChat(record);
+	emit("chats-changed", {});
+	return record;
+}
+
+/** Automatic naming (session-title.ts). A hand rename always wins: once
+ *  titleSource is "user" the automatic title is never written again. */
+function saveAutoTitle(id: string, title: string, autoTitle: { topic: string; inputs: number }): void {
+	const record = getChat(id);
+	if (!record || record.titleSource === "user") return;
+	if (record.title === title && record.autoTitle?.topic === autoTitle.topic && record.autoTitle.inputs === autoTitle.inputs) return;
+	const changed = record.title !== title;
+	record.title = title;
+	record.autoTitle = autoTitle;
+	writeChat(record);
+	if (changed) emit("chats-changed", {});
 }
 
 /** Delete the session record file entirely (session-deletion wave 6,
@@ -235,6 +275,7 @@ export const chatStore: ChatStore = {
 	saveTree,
 	saveSettings,
 	renameChat,
+	saveAutoTitle,
 	deleteChat,
 	appendTurnUsage,
 	appendExtractionUsage,

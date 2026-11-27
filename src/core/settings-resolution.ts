@@ -203,6 +203,7 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 			vision: resolveSlot(modelsSection.vision),
 		},
 		appearance: {
+			language: appearance.language ?? factoryAppearance.language, // [i18n]
 			mode: appearance.mode ?? factoryAppearance.mode,
 			background: appearance.background ?? factoryAppearance.background,
 			fontFamily: appearance.fontFamily ?? factoryAppearance.fontFamily,
@@ -215,6 +216,7 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 			},
 		},
 		graph: {
+			propositionLanguage: graph.propositionLanguage ?? FACTORY_SETTINGS.graph.propositionLanguage, // [i18n]
 			// Wave 7 collapse (owner ruling 2026-09-23): the master switch ONLY —
 			// the embedding/clustering/labeling rungs and the BYOK embeddingModel
 			// are gone (stale record keys are simply never read here).

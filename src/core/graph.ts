@@ -62,13 +62,15 @@ import type {
 	GraphEdge,
 	GraphNode,
 	ProvenancePoint,
-	GraphSnapshot,
 } from "./contracts.ts";
 import { MIN_CLUSTER_SIZE } from "./clusters.ts";
 import { formatChainLine } from "./chains.ts";
 import { attachImpToCommunities, birthSessionOf, birthSessionPartition } from "./session-clusters.ts";
 import { sourceFileLabel } from "./source-label.ts";
 import type { ChatStore, GraphStore } from "./ports.ts";
+import { createTerrainHistory, type TerrainGraphSnapshot, type TerrainHistoryChat } from "./graph-terrain.ts"; // [terrain]
+import { createGraphHistory, type GraphHistoryChat } from "./graph-history.ts";
+import { deriveEpistemicMap, newGraphMutationId } from "./graph-mutations.ts";
 
 /** The storage ports every graph operation needs, passed explicitly. */
 export interface GraphDeps {
@@ -167,6 +169,9 @@ export function mergeFindings(
 	const mapping = new Map<string, string>();
 	const now = new Date().toISOString();
 	const linkOf = new Map(verdicts.links.map((l) => [l.id, l.linkTo]));
+	const addedNodeIds: string[] = [];
+	const linkedNodeIds: string[] = [];
+	const addedChainIds: string[] = [];
 
 	// VERDICTS-ONLY (owner, 2026-09-28): the propositions come from the
 	// extractor's findings verbatim; the auditor's links join here by id.
@@ -194,6 +199,7 @@ export function mergeFindings(
 				createdAt: now,
 				provenance: points,
 			});
+			linkedNodeIds.push(graphNodeId);
 		} else {
 			const node: GraphNode = {
 				id: newGraphNodeId(),
@@ -207,6 +213,7 @@ export function mergeFindings(
 			stats.nodes++;
 			graphNodeId = node.id;
 			existingIds.add(graphNodeId);
+			addedNodeIds.push(graphNodeId);
 		}
 		mapping.set(p.id, graphNodeId);
 	}
@@ -251,9 +258,22 @@ export function mergeFindings(
 		ledgers.appendChain({ id, premises, conclusion, createdAt: now, provenance: pointOf(chatId) });
 		idOfKey.set(key, id);
 		assertedByChat.add(key);
+		addedChainIds.push(id);
 		stats.chains!++;
 	};
 	for (const chain of findings.chains) emitChain(chain); // the extractor's chains — the one chain source (digest-aware, owner 2026-09-30)
+
+	if (addedNodeIds.length > 0 || linkedNodeIds.length > 0 || addedChainIds.length > 0) {
+		ledgers.appendMutation?.({
+			id: newGraphMutationId(),
+			kind: "merge",
+			at: now,
+			sourceId: chatId,
+			...(addedNodeIds.length > 0 ? { addedNodeIds } : {}),
+			...(linkedNodeIds.length > 0 ? { linkedNodeIds: [...new Set(linkedNodeIds)] } : {}),
+			...(addedChainIds.length > 0 ? { addedChainIds: [...new Set(addedChainIds)] } : {}),
+		});
+	}
 
 	// 2b. Simplification (owner, 2026-09-30 evening) — the deterministic
 	//     dedupe pass over the WHOLE chain ledger (this merge runs inside
@@ -269,7 +289,11 @@ export function mergeFindings(
 	//     Dropped keys take every provenance line with them (the rewrite is
 	//     atomic); stats count APPENDS only — simplification is maintenance.
 	const allChains = ledgers.readChains();
-	const keptChains = simplifyChains(allChains);
+	const keptChains = simplifyChains(allChains, {
+		appendMutation: ledgers.appendMutation?.bind(ledgers),
+		sourceId: chatId,
+		at: now,
+	});
 	if (keptChains.length !== allChains.length) {
 		ledgers.rewriteLedgers({ chains: keptChains });
 		stats.droppedChains = allChains.length - keptChains.length;
@@ -298,7 +322,14 @@ export function mergeFindings(
  *  Same (premises, conclusion) lines are ONE logical chain (read-time
  *  merge semantics) — a key is kept or dropped as a whole, every
  *  provenance line with it. */
-export function simplifyChains(lines: GraphChain[]): GraphChain[] {
+export function simplifyChains(
+	lines: GraphChain[],
+	options?: {
+		appendMutation?: GraphStore["appendMutation"];
+		sourceId?: string;
+		at?: string;
+	},
+): GraphChain[] {
 	if (lines.length < 2) return lines;
 
 	// Group lines by chain key (logical chains).
@@ -379,6 +410,36 @@ export function simplifyChains(lines: GraphChain[]): GraphChain[] {
 		}
 	}
 	if (droppedKeys.size === 0) return lines;
+	if (options?.appendMutation) {
+		const deletedChains: GraphChain[] = [];
+		for (const key of droppedKeys) {
+			const bucket = groups.get(key);
+			if (!bucket || bucket.length === 0) continue;
+			const head = bucket[0]!;
+			const merged: GraphChain = {
+				...head,
+				premises: [...head.premises],
+				provenance: [...head.provenance],
+			};
+			for (let i = 1; i < bucket.length; i++) {
+				for (const pt of bucket[i]!.provenance) {
+					if (!merged.provenance.some((q) => samePoint(q, pt))) {
+						merged.provenance.push(pt);
+					}
+				}
+			}
+			deletedChains.push(merged);
+		}
+		if (deletedChains.length > 0) {
+			options.appendMutation({
+				id: newGraphMutationId(),
+				kind: "simplify",
+				at: options.at ?? new Date().toISOString(),
+				...(options.sourceId ? { sourceId: options.sourceId } : {}),
+				deletedChains,
+			});
+		}
+	}
 	return lines.filter((line) => !droppedKeys.has(chainKey(line.premises, line.conclusion)));
 }
 
@@ -507,8 +568,14 @@ export function deriveView(graph: DerivedGraph): {
 // ─── the /api/graph payload ──────────────────────────────────────────────────
 
 /** Everything the home graph view needs, in one fetch (shape: contracts). */
-export function graphSnapshot(deps: GraphDeps, sourceNames: Readonly<Record<string, string>> = {}): GraphSnapshot {
-	const graph = getGraph(deps.graphStore);
+export function graphSnapshot(deps: GraphDeps, sourceNames: Readonly<Record<string, string>> = {}): TerrainGraphSnapshot { // [terrain]
+	// Read once: the timeline needs the raw later append timestamps which
+	// getGraph intentionally folds away, and the view shares this same read.
+	const nodeLines = deps.graphStore.readNodes();
+	const chainLines = deps.graphStore.readChains();
+	const sources = deps.graphStore.readSources();
+	const sourcesById = new Map(sources.map((source) => [source.id, source]));
+	const graph = getGraph({ readNodes: () => nodeLines, readChains: () => chainLines });
 	// The canvas-facing lossy image: propositions + derived implication
 	// nodes, untyped arrows. `chains` (the stored truth) ride along for
 	// the chain table — it reads the truth, never the derived fan-out,
@@ -537,15 +604,30 @@ export function graphSnapshot(deps: GraphDeps, sourceNames: Readonly<Record<stri
 	}
 	const sessions: Record<string, string> = {};
 	const fileSources: Record<string, string> = {};
+	const historyChats = new Map<string, TerrainHistoryChat & { title: string }>(); // [terrain]
 	for (const id of sourceIds) {
 		const chat = deps.chatStore.getChat(id);
 		if (chat) {
+			historyChats.set(id, chat); // [terrain]
 			sessions[id] = chat.title;
 			continue;
 		}
-		const source = deps.graphStore.readSources().find((s) => s.id === id);
+		const source = sourcesById.get(id);
 		if (source) fileSources[id] = source.filePath;
 	}
+	// Real sessions and graded practice/checks also exist before extraction
+	// or without graph provenance. Keep the legacy source-label maps scoped
+	// to graph sources, while history includes every listed session.
+	const listedChats = deps.chatStore.listChats();
+	const timelineChats = new Map<string, GraphHistoryChat>(listedChats.map((chat) => [chat.id, chat]));
+	for (const chat of listedChats) {
+		// Teaching checks need a node provenance anchor: those sessions were already read above.
+		// Practice sessions can target nodes without provenance and must still be inspected.
+		if (chat.kind !== "practice" || historyChats.has(chat.id)) continue;
+		const record = deps.chatStore.getChat(chat.id);
+		if (record) historyChats.set(chat.id, record);
+	}
+	for (const [id, chat] of historyChats) timelineChats.set(id, chat);
 
 	const nodeSessions: Record<string, string[]> = {};
 	for (const [nodeId, chats] of nodeChats) {
@@ -587,6 +669,9 @@ export function graphSnapshot(deps: GraphDeps, sourceNames: Readonly<Record<stri
 	// ever run. Absent on a fresh graph — the view falls back to its own
 	// one-shot pass until the first merge writes the ledger.
 	const positions = deps.graphStore.readPositions();
+	const mutations = deps.graphStore.readMutations?.() ?? [];
+	const epistemicLines = deps.graphStore.readEpistemic?.() ?? [];
+	const epistemic = deriveEpistemicMap(graph.nodes, epistemicLines, graph.chains);
 
 	return {
 		nodes,
@@ -599,6 +684,11 @@ export function graphSnapshot(deps: GraphDeps, sourceNames: Readonly<Record<stri
 		fileSources,
 		nodeSessions,
 		clusters,
+		terrain: createTerrainHistory([...historyChats.values()], graph.nodes), // [terrain]
+		timeline: createGraphHistory({ nodeLines, chainLines, nodes: graph.nodes,
+			chats: [...timelineChats.values()], sources, mutations, epistemicLines }),
+		mutations,
+		epistemic,
 		...(Object.keys(positions).length > 0 ? { positions } : {}),
 	};
 }

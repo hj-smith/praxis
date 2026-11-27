@@ -1,0 +1,216 @@
+--- a/service/recognition.py
++++ b/service/recognition.py
+@@ -339,6 +339,8 @@
+                        "assessment": "ready" if assess_ready and assess_deps else "text-confidence-fallback",
+                        "device": DEVICE, "computeType": COMPUTE_TYPE,
+                        "sttModel": "faster-whisper-large-v3-turbo",
++                       "selectedEngine": os.environ.get("LH_ASR_ENGINE", "whisper"),
++                       "paraformer": __import__("service.asr_engines", fromlist=["status"]).status(),
+                        "assessmentModel": "facebook/wav2vec2-xlsr-53-espeak-cv-ft",
+                        "sttLoaded": _stt is not None,
+                        "assessmentLoaded": _acoustic is not None,
+@@ -395,7 +397,7 @@
+     return _stt
+ 
+ 
+-def _transcribe_audio(audio, lang):
++def _transcribe_whisper(audio, lang, initial_prompt=None, hotwords=None, vad_filter=None):
+     language = _base_lang(lang) or None
+     model = _get_stt()
+     # Energy and Whisper's built-in no-speech test avoid downloading a VAD model.
+@@ -405,7 +407,10 @@
+                 "durationMs": round(len(audio) / _SR * 1000)}
+     with _stt_lock:
+         segments, info = model.transcribe(audio, language=language, word_timestamps=True,
+-                                          vad_filter=False, beam_size=3, temperature=0,
++                                          vad_filter=(os.environ.get("LH_WHISPER_VAD", "1") == "1" if vad_filter is None else vad_filter), beam_size=3, temperature=0,
++                                          initial_prompt=initial_prompt, hotwords=hotwords,
++                                          vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 150},
++                                          hallucination_silence_threshold=2.0,
+                                           condition_on_previous_text=False)
+         segments = list(segments)
+     words = [{"w": w.word.strip(), "start": round(float(w.start), 3),
+@@ -415,6 +420,30 @@
+             "words": words, "durationMs": round(len(audio) / _SR * 1000)}
+ 
+ 
++def _transcribe_audio(audio, lang, initial_prompt=None, hotwords=None, vad_filter=None, engine=None):
++    language = _base_lang(lang)
++    if language in ("auto", "multi", "und"):
++        language = ""
++    from .asr_engines import available, transcribe_paraformer, trim_hallucination_tail
++    selected = engine or os.environ.get("LH_ASR_ENGINE", "whisper")
++    if selected not in ("whisper", "paraformer", "auto"):
++        raise ValueError("Unsupported ASR engine")
++    fallback = None
++    if selected in ("paraformer", "auto") and language in ("", "zh"):
++        try:
++            if not available():
++                raise RuntimeError("Paraformer model or dependencies unavailable")
++            return transcribe_paraformer(audio, language or "zh", hotwords or initial_prompt or "", vad_filter is not False)
++        except Exception as exc:
++            fallback = type(exc).__name__
++    result = _transcribe_whisper(audio, language or None, initial_prompt, hotwords, vad_filter)
++    result["text"] = trim_hallucination_tail(result["text"])
++    result["engine"] = "whisper"
++    if fallback:
++        result["fallbackReason"] = fallback
++    return result
++
++
+ def _unspaced(ch):
+     """Scripts written without spaces between words (CJK, kana, Thai, ...)."""
+     code = ord(ch)
+@@ -437,8 +466,8 @@
+ 
+ 
+ @serialized_inference
+-def transcribe(content: bytes, lang: str | None = None) -> dict:
+-    return _transcribe_audio(_audio(content), lang)
++def transcribe(content: bytes, lang: str | None = None, initial_prompt=None, hotwords=None, vad_filter=None, engine=None) -> dict:
++    return _transcribe_audio(_audio(content), lang, initial_prompt, hotwords, vad_filter, engine)
+ 
+ 
+ def _tokens(text):
+--- a/service/app.py
++++ b/service/app.py
+@@ -107,11 +107,11 @@
+ 
+ 
+ @app.post("/stt")
+-async def stt(audio: UploadFile = File(...), lang: str | None = Form(None)):
++async def stt(audio: UploadFile = File(...), lang: str | None = Form(None), initial_prompt: str | None = Form(None), hotwords: str | None = Form(None), vad_filter: bool | None = Form(None), engine: str | None = Form(None)):
+     from .recognition import transcribe
+     content = await audio.read()
+     try:
+-        return await run_in_threadpool(transcribe, content, lang)
++        return await run_in_threadpool(transcribe, content, lang, initial_prompt, hotwords, vad_filter, engine)
+     except ValueError:
+         raise
+     except Exception as exc:
+@@ -131,11 +131,11 @@
+ 
+ 
+ @app.post("/analyze")
+-async def analyze(audio: UploadFile = File(...), lang: str | None = Form(None), text: str | None = Form(None)):
++async def analyze(audio: UploadFile = File(...), lang: str | None = Form(None), text: str | None = Form(None), initial_prompt: str | None = Form(None), hotwords: str | None = Form(None), vad_filter: bool | None = Form(None), engine: str | None = Form(None)):
+     from .analysis import analyze as analyze_audio
+     content = await audio.read()
+     try:
+-        return await run_in_threadpool(analyze_audio, content, lang, text)
++        return await run_in_threadpool(analyze_audio, content, lang, text, initial_prompt, hotwords, vad_filter, engine)
+     except ValueError:
+         raise
+     except Exception as exc:
+--- a/service/analysis.py
++++ b/service/analysis.py
+@@ -85,7 +85,7 @@
+     if trust_transcript:
+         # Without a reference sentence the recognised word IS the reference: when the
+         # recogniser was unsure, the word itself may be wrong, so its sounds are not judged.
+-        rated = [e for e in rated if e.get("prob", 1.0) >= UNCLEAR_PROB]
++        rated = [e for e in rated if e.get("prob") is not None and e["prob"] >= UNCLEAR_PROB]
+         if not rated:
+             return None
+     if not rated:
+@@ -225,20 +225,20 @@
+ 
+ 
+ @serialized_inference
+-def analyze(content: bytes, lang: str | None = None, text: str | None = None) -> dict:
++def analyze(content: bytes, lang: str | None = None, text: str | None = None, initial_prompt=None, hotwords=None, vad_filter=None, engine=None) -> dict:
+     audio = _audio(content)
+-    transcript = _transcribe_audio(audio, lang)
++    transcript = _transcribe_audio(audio, lang, initial_prompt, hotwords, vad_filter, engine) if any(x is not None for x in (initial_prompt, hotwords, vad_filter, engine)) else _transcribe_audio(audio, lang)
+     language = lang or transcript["lang"]
+     base = _base_lang(language)
+     words = [w for w in transcript["words"] if w["w"].strip()]
+     expected = (text or "").strip()
+     notes = ["Local heuristics: they show where to listen, not a standardized pronunciation grade."]
+     result = {"transcript": transcript["text"], "lang": transcript["lang"], "durationMs": transcript["durationMs"],
+-              "reference": "expected" if expected else "transcript", "words": [], "scoringMode": "text-confidence-only"}
++              "engine": transcript.get("engine", "whisper"), "reference": "expected" if expected else "transcript", "words": [], "scoringMode": "text-confidence-only"}
+     if not words:
+-        result["notes"] = notes + ["No speech was recognised."]
++        result["notes"] = notes + (["ASR token timing unavailable; text recognition succeeded."] if transcript["text"].strip() else ["No speech was recognised."])
+         return result
+-    entries = [{"w": w["w"].strip(), "start": w["start"], "end": w["end"], "prob": w["prob"], "score": None, "phones": []} for w in words]
++    entries = [{"w": w["w"].strip(), "start": w["start"], "end": w["end"], "prob": w.get("prob"), "score": None, "phones": []} for w in words]
+     phone_lang = base in _PHONEME_LANGS
+     if expected:
+         tokens = _tokens(expected)
+@@ -272,9 +272,13 @@
+         notes.append(f"No phoneme model for '{language}': pronunciation is judged from recognition confidence only.")
+     result["words"] = entries
+     result["pronunciation"] = pron
+-    result["clarity"] = {"meanConfidence": round(sum(w["prob"] for w in words) / len(words), 3),
+-                         "unclearWords": [{"w": _shown(w["w"]), "prob": round(w["prob"], 2)} for w in words
+-                                          if w["prob"] < UNCLEAR_PROB and _norm(w["w"]) not in FILLERS][:10]}
++    confident_words = [w for w in words if w.get("prob") is not None]
++    if confident_words:
++        result["clarity"] = {"meanConfidence": round(sum(w["prob"] for w in confident_words) / len(confident_words), 3),
++                             "unclearWords": [{"w": _shown(w["w"]), "prob": round(w["prob"], 2)} for w in confident_words
++                                              if w["prob"] < UNCLEAR_PROB and _norm(w["w"]) not in FILLERS][:10]}
++    else:
++        notes.append("ASR word confidence unavailable; no confidence-based clarity score was inferred.")
+     result["fluency"] = _fluency(words, transcript["durationMs"], audio)
+     result["intonation"] = _intonation(audio, words, expected or transcript["text"], language)
+     result["loudness"] = _loudness(audio)
+--- a/service/asr_engines.py
++++ b/service/asr_engines.py
+@@ -0,0 +1,55 @@
++"""Optional CPU Chinese ASR. The legacy Whisper process remains a separate fallback."""
++from __future__ import annotations
++import importlib.util
++import os
++from pathlib import Path
++import re
++import threading
++import time
++
++MODEL_DIR = Path(os.environ.get("LH_PARAFORMER_MODEL", str(Path(__file__).resolve().parents[1] / "models/stt/seaco-paraformer-zh")))
++_model = None
++_lock = threading.RLock()
++_last = {}
++
++def available():
++    return (MODEL_DIR / "model.pt").is_file() and importlib.util.find_spec("funasr") is not None
++
++def status():
++    return {"engine": "seaco-paraformer", "available": available(), "loaded": _model is not None,
++            "device": "cpu", "threads": int(os.environ.get("LH_ASR_THREADS", "4")), "last": _last}
++
++def trim_hallucination_tail(text):
++    pattern = r"(?:[，。！？,.!\s]*(?:感谢观看|谢谢观看|请不吝点赞(?:[、，,\s]*订阅)?|字幕由[^。！？\n]{0,40}提供)[，。！？,.!\s]*)$"
++    previous = None
++    while previous != text:
++        previous = text
++        text = re.sub(pattern, "", text).rstrip()
++    return text
++
++def transcribe_paraformer(audio, language, hotwords="", vad=True):
++    global _model, _last
++    from faster_whisper.vad import get_speech_timestamps, VadOptions
++    sr = 16000
++    regions = get_speech_timestamps(audio, VadOptions(threshold=0.4, min_speech_duration_ms=200, min_silence_duration_ms=500, speech_pad_ms=150)) if vad else [{"start": 0, "end": len(audio)}]
++    start = time.perf_counter()
++    words, texts = [], []
++    if regions:
++        with _lock:
++            if _model is None:
++                import torch
++                torch.set_num_threads(int(os.environ.get("LH_ASR_THREADS", "4")))
++                from funasr import AutoModel
++                _model = AutoModel(model=str(MODEL_DIR), device="cpu", ncpu=int(os.environ.get("LH_ASR_THREADS", "4")), disable_update=True, disable_pbar=True, disable_log=True)
++            for region in regions:
++                result = _model.generate(input=audio[region["start"]:region["end"]], hotword=hotwords, output_timestamp=True, disable_pbar=True)[0]
++                text = trim_hallucination_tail(result.get("text", ""))
++                text = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", text)
++                texts.append(text)
++                tokens = re.findall(r"[A-Za-z]+|\d+(?:\.\d+)?|[^\s]", text)
++                stamps = result.get("timestamp") or []
++                # Do not invent timing or confidence for a token whose alignment is unavailable.
++                if len(tokens) == len(stamps):
++                    words.extend({"w": token, "start": round(region["start"] / sr + stamp[0] / 1000, 3), "end": round(region["start"] / sr + stamp[1] / 1000, 3), "prob": None} for token, stamp in zip(tokens, stamps))
++    _last = {"inferenceMs": round((time.perf_counter() - start) * 1000), "speechRegions": len(regions)}
++    return {"text": "".join(texts), "lang": language or "zh", "words": words, "durationMs": round(len(audio) / sr * 1000), "engine": "seaco-paraformer", "device": "cpu", **_last}

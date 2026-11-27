@@ -1,18 +1,20 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
 import type { ReactNode } from "react";
 import { DumbbellIcon } from "lucide-react";
 
 /** Home and the draft share one wrapping action row. Picker controls lead;
  * setup is centered only when it is the sole action. */
-export function ComposerActions({ picker, setup }: { picker?: ReactNode; setup?: ReactNode }) {
-	if (!picker && !setup) return null;
+export function ComposerActions({ picker, setup, language }: { picker?: ReactNode; setup?: ReactNode; language?: ReactNode }) {
+	if (!picker && !setup && !language) return null;
 	return (
 		<div
 			data-testid="composer-actions"
-			className={`pointer-events-auto mb-2 flex flex-wrap items-center gap-2 ${picker ? "justify-start" : "justify-center"}`}
+			className={`pointer-events-auto mb-2 flex flex-wrap items-center gap-2 ${picker || language ? "justify-start" : "justify-center"}`}
 		>
 			{picker}
+			{language}
 			{setup}
 		</div>
 	);
@@ -25,6 +27,7 @@ export function NodePickerControl({ count, onOpen, onClear }: {
 	onOpen?: () => void;
 	onClear?: () => void;
 }) {
+	const t = useT();
 	return (
 		<div className="flex items-center gap-1.5">
 			<button
@@ -39,7 +42,7 @@ export function NodePickerControl({ count, onOpen, onClear }: {
 				}
 			>
 				<DumbbellIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-				{count > 0 ? `${count} ${count === 1 ? "node" : "nodes"} selected` : "Pick nodes"}
+				{count > 0 ? t("main.selectedNodes", { n: count }) : t("main.pickNodes")}
 			</button>
 			{count > 0 && (
 				<button
@@ -48,7 +51,7 @@ export function NodePickerControl({ count, onOpen, onClear }: {
 					onClick={onClear}
 					className="cursor-pointer rounded-full px-2 py-1 font-ui text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 				>
-					Clear
+					{t("main.clear")}
 				</button>
 			)}
 		</div>

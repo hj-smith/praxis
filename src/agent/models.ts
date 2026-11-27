@@ -1,7 +1,6 @@
+import { clampThinkingLevel, getSupportedThinkingLevels, sdkThinkingRequest } from "../core/thinking-levels.ts";
 import {
-	clampThinkingLevel,
 	createModels,
-	getSupportedThinkingLevels,
 	type Api,
 	type CacheRetention,
 	type Model,
@@ -57,6 +56,7 @@ let collection: ReturnType<typeof createModels> | undefined;
 interface ProviderSource {
 	sync(models: MutableModels): void;
 	isCustom(id: string): boolean;
+ modelPolicy?(provider: string, id: string): { available: boolean; temperature?: number; maxTokens?: number; tools?: boolean; image?: boolean; thinkingLevel?: ThinkingLevel };
 }
 let providerSource: ProviderSource | undefined;
 
@@ -131,12 +131,13 @@ function defaultThinkingLevel(model: Model<Api>): ThinkingLevel {
  *  hardcodes OpenRouter's. */
 export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (() => boolean) = true, lifecycle?: ChatGPTDispatchLifecycle, cacheRetention?: () => CacheRetention | undefined): PiEngine {
 	const models: Models = piModels();
+ if (providerSource?.modelPolicy?.(spec.provider, spec.id).available === false) throw new Error("Selected model is disabled. Choose an enabled model in settings.");
 	const nativeId = nativeSubscriptionId(spec.provider);
 	const registeredModel = spec.provider === "chatgpt" ? chatGPTModel(spec.id) : nativeId ? nativeSubscriptionModel(spec.provider, spec.id) : models.getModel(spec.provider, spec.id);
 	const custom = providerSource?.isCustom(spec.provider) ?? false;
 	// Custom endpoint owners authorize image attempts independently of sparse
 	// discovery metadata. Never promote the registered/catalog capabilities.
-	const permitImages = (value: Model<Api>): Model<Api> => ({ ...value, input: ["text", "image"] });
+	const permitImages = (value: Model<Api>): Model<Api> => spec.provider === "custom" && providerSource?.modelPolicy?.(spec.provider,spec.id).image !== false ? ({ ...value, input: ["text", "image"] }) : value;
 	const model = custom && registeredModel ? permitImages(registeredModel) : registeredModel;
 	if (!model) {
 		throw new Error(`${spec.provider} catalog has no model ${spec.id}`);
@@ -144,7 +145,7 @@ export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (
 	// UNSET level → the baked default order (first entry the model
 	// supports); SET level → pi's native nearest-clamp (model swaps keep
 	// the user's intent and adapt honestly).
-	const thinkingPreference = spec.thinkingLevel;
+	const thinkingPreference = spec.thinkingLevel ?? providerSource?.modelPolicy?.(spec.provider,spec.id).thinkingLevel;
 	const level = thinkingPreference
 		? clampThinkingLevel(model, thinkingPreference)
 		: defaultThinkingLevel(model);
@@ -159,9 +160,13 @@ export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (
 		streamFn: (requestModel, context, options) => {
 			// Read the slot preference for every operation, not just engine creation.
 			// Unset adds NOTHING: native defaults/env and explicit caller options survive.
-			const retention = cacheRetention?.();
+			const policy = providerSource?.modelPolicy?.(spec.provider, spec.id);
+ if (policy?.available === false) return lazyStream(requestModel, async () => { throw new Error("Selected model is disabled."); });
+ const retention = cacheRetention?.();
 			const requestOptions = {
-				...options,
+				...(policy?.temperature !== undefined ? { temperature: policy.temperature } : {}),
+ ...(policy?.maxTokens !== undefined ? { maxTokens: policy.maxTokens } : {}),
+ ...options,
 				...(retention !== undefined ? { cacheRetention: retention } : {}),
 				reasoning: level === "off" ? undefined : level,
 			};
@@ -176,11 +181,12 @@ export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (
 				const currentLevel = thinkingPreference
 					? clampThinkingLevel(currentModel, thinkingPreference)
 					: defaultThinkingLevel(currentModel);
-				return current.streamSimple(permitImages(currentModel), context, { ...requestOptions, reasoning: currentLevel === "off" ? undefined : currentLevel });
+				const wire = sdkThinkingRequest(permitImages(currentModel), currentLevel);
+				return current.streamSimple(wire.model, policy?.tools === false ? { ...context, tools: undefined } : context, { ...requestOptions, reasoning: wire.level === "off" ? undefined : wire.level });
 			}
 			const purpose = typeof background === "function" ? background : () => background;
 			const stream = spec.provider === "chatgpt" ? chatGPTStream(purpose, lifecycle) : nativeId ? nativeSubscriptionStream(models.getProvider(nativeId)!, purpose, lifecycle) : models.streamSimple.bind(models);
-			return stream(requestModel, context, requestOptions);
+			return stream(requestModel, policy?.tools === false ? { ...context, tools: undefined } : context, requestOptions);
 		},
 	};
 }

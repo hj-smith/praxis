@@ -10,6 +10,7 @@ import type { LhMessage } from "../native-messages.ts";
 import type { Phase3 } from "../phases.ts";
 import type { PlanNodeStatus, PlanTree } from "./plan.ts";
 import type { EmissionStats } from "./graph.ts";
+import type { LanguageContext, SceneState } from "./language.ts";
 
 // ─── Chat records (the session store's on-disk format) ───────────────────────
 
@@ -28,8 +29,17 @@ import type { EmissionStats } from "./graph.ts";
 export type ChatKind = "teach" | "practice";
 
 export interface ChatRecord {
+	/** List placement only: knowledge and review history stay intact. */
+	archivedAt?: string;
+	trashedAt?: string;
+	language?: LanguageContext;
 	id: string;
 	title: string;
+	/** "user" once the learner renamed the session by hand — automatic naming stops for good. */
+	titleSource?: "user";
+	/** Automatic naming state (session-title.ts): the model-chosen topic and the
+	 *  learner-input count it was chosen at; the title is topic + derived progress. */
+	autoTitle?: { topic: string; inputs: number };
 	createdAt: string;
 	updatedAt: string;
 	messages: LhMessage[];
@@ -259,6 +269,9 @@ export interface PlanBlockData {
  *  plan_init; derived from the transcript (core/phases.ts phaseAt3).
  */
 export interface ChatSummary {
+	archivedAt?: string;
+	trashedAt?: string;
+	language?: LanguageContext;
 	id: string;
 	title: string;
 	createdAt: string;
@@ -338,6 +351,7 @@ export interface ArtifactPartProps {
 		 * arguments joined onto the conclude part by projectView — the
 		 * observability drawer's data. */
 		problemInput?: unknown;
+		scene?: SceneState;
 		/** The view-seam join for conclude cards (owner round, 2026-10-05):
 		 *  the modelSolution committed at POSE time, folded onto the part by
 		 *  projectView — the reveal is never re-authored. */

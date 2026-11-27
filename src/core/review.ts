@@ -1,0 +1,612 @@
+/**
+ * SPACED REVIEW (fork feature, 2026-11-09): FSRS scheduling over the
+ * knowledge graph's propositions.
+ *
+ * Desktop evidence derives from graph/transcripts; app callers merge the
+ * companion event ledger before replay. Saved profile settings select FSRS parameters.
+ *
+ *   - the graph's nodes — a proposition ENTERS the queue when it was born
+ *     from a teaching session (any provenance point that is not an
+ *     imported-notes source "src_…"); its first review falls due one day
+ *     after `createdAt`;
+ *   - practice transcripts — every clean `conclude` whose pose carried
+ *     `target` ids is one review of each target, graded from the outcome
+ *     and the hint rung it needed (gradeForConclude);
+ *   - answered teaching checks with one unambiguous proposition anchor.
+ *
+ * Replaying the review events through FSRS gives each proposition its
+ * stability, difficulty and next due time. Deleting a practice session
+ * therefore also removes its reviews — the record stays the only truth.
+ *
+ * Pure: callers pass nodes + chats in; no store, clock or fs access.
+ */
+
+import { createEmptyCard, fsrs, generatorParameters, State, type Card, type Grade } from "ts-fsrs";
+import type { GraphChain, GraphNode } from "./contracts/graph.ts";
+import type { LanguageContext, SceneLine, SceneSpec } from "./contracts/language.ts";
+import type { QuestionAnswerData } from "./question-core.ts";
+import {
+	cleanToolCallIds,
+	PRACTICE_CONCLUDE_TOOL,
+	PRACTICE_PROBLEM_TOOL,
+	type LhMessage,
+} from "./native-messages.ts";
+
+// ─── defaults (one place; adjustable) ────────────────────────────────────────
+
+export const REVIEW_DEFAULTS = {
+	/** Target probability of recall at the due moment. */
+	requestRetention: 0.9,
+	/** New propositions released into the queue per local day. */
+	newPerDay: 20,
+	/** Propositions handed to one review practice session. */
+	perSession: 8,
+	/** Delay before a freshly taught proposition's first review. */
+	firstReviewDelayMs: 24 * 60 * 60 * 1000,
+} as const;
+
+export type ReviewSettings = {
+	weights?: number[];
+	requestRetention: number;
+	newPerDay: number;
+	perSession: number;
+	firstReviewDelayMs: number;
+};
+
+// ─── grading ─────────────────────────────────────────────────────────────────
+
+/** 1 again · 2 hard · 3 good · 4 easy (FSRS ratings). */
+export type ReviewGrade = 1 | 2 | 3 | 4;
+export type ReviewMissClass = "cue" | "discrimination" | "execution" | "careless" | "structural";
+
+/** Confidence calibrates retrieval; slips are evidence of execution, not forgetting. */
+export function calibratedReviewGrade(
+	grade: ReviewGrade, correct: boolean, confidence?: number, missClass?: ReviewMissClass | null,
+): ReviewGrade {
+	if (!correct && confidence !== undefined && confidence >= 70) return 1;
+	if (missClass === "careless" || missClass === "execution") return 2;
+	if (correct && confidence !== undefined && confidence <= 30) return 2;
+	return grade;
+}
+
+/** The conclude → FSRS rating map:
+ *  - solved with no hint (rung null or R0)           → good
+ *  - solved with a light hint (R1–R2)                → hard
+ *  - solved only with heavy hints (R3–R5)            → again
+ *  - movedOn / surrendered                           → again
+ *  - dismissed (the learner skipped; synthesized)    → no review */
+export function gradeForConclude(outcome: unknown, rung: unknown): ReviewGrade | null {
+	if (outcome === "solved") {
+		if (rung === "R1" || rung === "R2") return 2;
+		if (rung === "R3" || rung === "R4" || rung === "R5") return 1;
+		return 3;
+	}
+	if (outcome === "solvedWithHints") {
+		if (rung === "R3" || rung === "R4" || rung === "R5") return 1;
+		return 2;
+	}
+	if (outcome === "movedOn" || outcome === "surrendered") return 1;
+	return null;
+}
+
+/** One graded encounter of one proposition. */
+export interface ReviewEvent {
+	missClass?: ReviewMissClass | null;
+	rung?: string | null;
+	confidence?: number;
+	correct?: boolean;
+	confusionPair?: [string, string];
+	questionType?: string;
+	source?: "practice" | "check" | "probe" | "xueban";
+	client?: "web";
+	channel?: "spoken" | "heard" | "typed";
+	nodeId: string;
+	/** Epoch ms of the concluding assistant message. */
+	at: number;
+	grade: ReviewGrade;
+	chatId: string;
+	concludeCallId: string;
+}
+
+/** Every review event in one practice transcript, in transcript order.
+ *  One forward walk: a clean `problem` block becomes the current pose, a
+ *  clean `conclude` grades that pose's targets and clears it — so a
+ *  conclude → problem pair inside one reply grades the EARLIER problem. */
+export function reviewEventsOf(chatId: string, messages: readonly LhMessage[]): ReviewEvent[] {
+	const clean = cleanToolCallIds(messages);
+	const events: ReviewEvent[] = [];
+	type Pose = { target?: string[]; mode?: string; statement?: string; scene?: SceneSpec; confidence?: number };
+	let pose: Pose | null = null;
+	let problemCallId: string | null = null;
+	let channel: ReviewEvent["channel"];
+	let targetChannels = new Map<string, ReviewEvent["channel"]>();
+	for (const m of messages) {
+		if (m.role === "custom" && m.customType === "scene-line") {
+			const line = m.details as SceneLine;
+			if (line.problemCallId === problemCallId && line.role === "learner") {
+				channel = line.via === "speech" ? "spoken" : "typed";
+				const beat = pose!.scene!.beats.find((b) => b.id === line.beat)!;
+				for (const id of beat.target ?? pose!.target ?? []) targetChannels.set(id, channel);
+			}
+			continue;
+		}
+		const role = (m as { role?: string }).role;
+		if (role === "custom" && (m as { customType?: string }).customType === "problem-dismissed") {
+			pose = null;
+			continue;
+		}
+		if (role !== "assistant") continue;
+		const assistant = m as LhMessage & { content: unknown[]; timestamp?: number };
+		if (!Array.isArray(assistant.content)) continue;
+		for (const block of assistant.content as Array<{ type?: string; id?: string; name?: string; arguments?: unknown }>) {
+			if (block.type !== "toolCall" || !block.id || !clean.has(block.id)) continue;
+			if (block.name === PRACTICE_PROBLEM_TOOL) {
+				pose = block.arguments as Pose;
+				problemCallId = block.id;
+				channel = pose.statement?.includes("```listen") ? "heard" : "typed";
+				targetChannels = new Map();
+				continue;
+			}
+			if (block.name !== PRACTICE_CONCLUDE_TOOL) continue;
+			const current = pose;
+			pose = null;
+			const args = block.arguments as {
+				outcome: string; rung: string | null; missClass: ReviewMissClass | null; confidence?: number;
+			};
+			const rawGrade = gradeForConclude(args.outcome, args.rung);
+			if (rawGrade === null || !current || current.mode === "worked") continue;
+			const correct = args.outcome === "solved" || args.outcome === "solvedWithHints";
+			const confidence = args.confidence ?? current.confidence;
+			const grade = calibratedReviewGrade(rawGrade, correct, confidence, args.missClass);
+			const targets = [...new Set([
+				...(current.target ?? []), ...(current.scene?.beats.flatMap((b) => b.target ?? []) ?? []),
+			])];
+			const confusionPair: [string, string] | undefined = args.missClass === "discrimination" && targets.length === 2
+				? [targets[0]!, targets[1]!] : undefined;
+			const at = typeof assistant.timestamp === "number" ? assistant.timestamp : 0;
+			for (const nodeId of new Set(targets)) {
+				events.push({
+					nodeId, at, grade, chatId, concludeCallId: block.id, channel: targetChannels.get(nodeId) ?? channel,
+					missClass: args.missClass, rung: args.rung, correct, confidence, confusionPair,
+					questionType: current.mode, source: "practice",
+				});
+			}
+		}
+	}
+	return events;
+}
+
+// ─── scheduling ──────────────────────────────────────────────────────────────
+
+export type ReviewCardState = "new" | "learning" | "review" | "relearning";
+
+export interface ReviewItem {
+	lastMissClass?: ReviewMissClass | null;
+	lastConfidence?: number;
+	routing?: "recall" | "discrimination" | "execution" | "teaching";
+	confusionWith?: string[];
+	diagnosticPremises?: string[];
+	language?: LanguageContext;
+	lastChannel?: ReviewEvent["channel"];
+	id: string;
+	name: string;
+	statement: string;
+	state: ReviewCardState;
+	/** ISO — when it falls (or fell) due. */
+	due: string;
+	/** ISO of the last graded review, if any. */
+	lastReview?: string;
+	reps: number;
+	lapses: number;
+	/** FSRS stability in days (0 for never reviewed). */
+	stability: number;
+	/** Probability of recall right now, 0–1 (undefined when never reviewed). */
+	retrievability?: number;
+}
+
+export type DueEntry = { nodeId: string; due: number; doneAt?: number };
+
+export function onTimeStats(log: readonly DueEntry[], startMs: number, endMs: number, nowMs: number) {
+	let on_time = 0, late = 0, missed = 0, pending = 0;
+	for (const entry of log) {
+		if (entry.due < startMs || entry.due >= endMs) continue;
+		if (entry.doneAt !== undefined) {
+			if (entry.doneAt <= entry.due + 86400000) on_time++; else late++;
+		} else if (nowMs > entry.due + 86400000) missed++; else pending++;
+	}
+	const total = on_time + late + missed;
+	return { on_time, late, missed, pending, rate: total ? on_time / total : null };
+}
+
+export interface ReviewSnapshot {
+	dueLog: DueEntry[];
+	events: ReviewEvent[];
+	needsTeaching: ReviewItem[];
+	overconfident: ReviewItem[];
+	confusionPairs: Array<{ a: string; b: string; count: number }>;
+	groups: Array<{ key: string; language?: LanguageContext; due: number; picks: ReviewItem[] }>;
+	now: string;
+	/** Propositions due now that have been reviewed before. */
+	dueReviews: ReviewItem[];
+	/** Never-reviewed propositions released today (capped by newPerDay). */
+	dueNew: ReviewItem[];
+	/** Never-reviewed propositions past their first-review time but beyond today's cap. */
+	newBacklog: number;
+	/** The picks for the next review session, review-first then new. */
+	sessionPicks: ReviewItem[];
+	/** Every scheduled proposition (queue members), soonest due first. */
+	scheduled: ReviewItem[];
+	stats: {
+		onTimeReviews: number;
+		scheduledReviews: number;
+		dailyNewLimit: number;
+		scheduled: number;
+		reviewedToday: number;
+		newStartedToday: number;
+		totalReviews: number;
+	};
+}
+
+const STATE_NAME: Record<State, ReviewCardState> = {
+	[State.New]: "new",
+	[State.Learning]: "learning",
+	[State.Review]: "review",
+	[State.Relearning]: "relearning",
+};
+
+/** Does a node belong in the queue: born (at least partly) in a session,
+ *  not only in imported notes. */
+export function isTaughtNode(node: Pick<GraphNode, "provenance">): boolean {
+	return node.provenance.some((p) => !p.chatId.startsWith("src_"));
+}
+
+/** Local-midnight bounds of the calendar day containing `ms` (server
+ *  timezone; DST days are 23 or 25 hours long). */
+function localDayBounds(ms: number): [number, number] {
+	const d = new Date(ms);
+	d.setHours(0, 0, 0, 0);
+	const start = d.getTime();
+	d.setDate(d.getDate() + 1);
+	return [start, d.getTime()];
+}
+
+export interface ReviewChatInput {
+	title?: string;
+	id: string;
+	kind?: string;
+	language?: LanguageContext;
+	createdAt?: string;
+	messages: readonly LhMessage[];
+}
+
+/** Plan ids are session-local. A unique anchored proposition is required for a check. */
+export function checkReviewEventsOf(chat: ReviewChatInput, nodes: readonly GraphNode[]): ReviewEvent[] {
+	const clean = cleanToolCallIds(chat.messages);
+	const calls = chat.messages.flatMap((message) => message.role === "assistant"
+		? message.content.flatMap((block) => block.type === "toolCall" && clean.has(block.id)
+			? [{ messageId: message.id, block }] : []) : []);
+	const events: ReviewEvent[] = [];
+	for (const [index, { messageId, block }] of calls.entries()) {
+		if (block.name !== "quiz" && block.name !== "probe") continue;
+		const input = block.arguments as { nodeId?: string; type?: string; answerType?: string; question?: string };
+		if (block.name === "quiz" && (input.type !== "check" || input.nodeId === undefined)) continue;
+		const result = chat.messages.find((m) => m.role === "toolResult" && m.toolCallId === block.id);
+		if (result?.role !== "toolResult" || result.isError) continue;
+		const answer = result.details as QuestionAnswerData | undefined;
+		if (answer === undefined || answer.dismissed || answer.correct === undefined) continue;
+		const exact = nodes.filter((node) => node.provenance.some((p) =>
+			p.chatId === chat.id && p.messageId === messageId));
+		const relatedMessages = new Set(calls.slice(0, index + 1).filter((call) => {
+			const args = call.block.arguments as { nodeId?: string };
+			return input.nodeId !== undefined && args.nodeId === input.nodeId;
+		}).map((call) => call.messageId));
+		const candidates = exact.length > 0 ? exact : nodes.filter((node) => node.provenance.some((p) =>
+			p.chatId === chat.id && relatedMessages.has(p.messageId)));
+		if (candidates.length !== 1) continue;
+		const correct = answer.correct && !answer.dontKnow;
+		events.push({
+			nodeId: candidates[0]!.id, at: result.timestamp, chatId: chat.id, concludeCallId: block.id,
+			grade: calibratedReviewGrade(correct ? 3 : 1, correct, answer.confidence),
+			correct, confidence: answer.confidence, rung: null,
+			channel: answer.spoken ? "spoken" : input.question?.includes("```listen") ? "heard" : "typed",
+			questionType: answer.answerType ?? input.answerType ?? "single",
+			source: block.name === "probe" ? "probe" : "check",
+		});
+	}
+	return events;
+}
+
+export function collectReviewEvents(nodes: readonly GraphNode[], chats: readonly ReviewChatInput[]): ReviewEvent[] {
+	const ids = new Set(nodes.map((node) => node.id));
+	return chats.flatMap((chat) => chat.kind === "practice"
+		? reviewEventsOf(chat.id, chat.messages) : checkReviewEventsOf(chat, nodes))
+		.filter((event) => ids.has(event.nodeId))
+		.sort((a, b) => a.at - b.at);
+}
+
+export function isOverconfidentReview(event: ReviewEvent): boolean {
+	return event.correct === false && event.confidence !== undefined && event.confidence >= 70;
+}
+
+export function reviewRouting(event: ReviewEvent | undefined): ReviewItem["routing"] {
+	if (event?.missClass === "structural") return "teaching";
+	if (event?.missClass === "discrimination") return "discrimination";
+	if (event?.missClass === "careless" || event?.missClass === "execution") return "execution";
+	return "recall";
+}
+
+/** When a proposition entered the queue: its birth — or, for one born in
+ *  imported notes and taught later, the start of the earliest teaching
+ *  session that mentions it (when that session's start is known). */
+function introducedAt(node: GraphNode, teachStarts: ReadonlyMap<string, number>, fallbackMs: number): number {
+	const created = Date.parse(node.createdAt);
+	const born = Number.isFinite(created) ? created : fallbackMs;
+	const starts = node.provenance.flatMap((p) => {
+		const t = teachStarts.get(p.chatId);
+		return t === undefined ? [] : [t];
+	});
+	return starts.length > 0 ? Math.max(born, Math.min(...starts)) : born;
+}
+
+/** Traverse the upstream premise DAG of `nodeId` cycle-safely and return
+ *  suspect ancestor IDs (untested, lapsed/relearning/teaching, or `< 0.85`
+ *  retrievability) ordered by proximity to the binary-midpoint depth
+ *  `Math.max(1, Math.floor(maxDepth / 2))`. */
+export function diagnoseBrokenPremiseChain(
+	nodeId: string,
+	chains: readonly Pick<GraphChain, "id" | "premises" | "conclusion">[],
+	scheduledById: ReadonlyMap<string, ReviewItem>,
+): string[] {
+	if (!nodeId || chains.length === 0) return [];
+	const upstreamByConclusion = new Map<string, string[]>();
+	for (const chain of chains) {
+		if (!chain.conclusion) continue;
+		const list = upstreamByConclusion.get(chain.conclusion) ?? [];
+		for (const premise of chain.premises) {
+			if (premise && premise !== chain.conclusion && !list.includes(premise)) {
+				list.push(premise);
+			}
+		}
+		upstreamByConclusion.set(chain.conclusion, list);
+	}
+
+	type AncestorEntry = {
+		id: string;
+		depth: number;
+		order: number;
+		severity: number;
+		retrievability: number;
+		suspect: boolean;
+	};
+	const visited = new Set<string>([nodeId]);
+	const queue: Array<{ id: string; depth: number }> = [{ id: nodeId, depth: 0 }];
+	const ancestors: AncestorEntry[] = [];
+	let order = 0;
+
+	for (let head = 0; head < queue.length; head++) {
+		const current = queue[head]!;
+		const premises = upstreamByConclusion.get(current.id);
+		if (!premises) continue;
+		for (const premiseId of premises) {
+			if (visited.has(premiseId)) continue;
+			visited.add(premiseId);
+			const depth = current.depth + 1;
+			queue.push({ id: premiseId, depth });
+			const item = scheduledById.get(premiseId);
+			const untested = item === undefined || item.reps === 0 || item.state === "new" || item.retrievability === undefined;
+			const lapsed = item !== undefined && (item.lapses > 0 || item.state === "relearning" || item.routing === "teaching");
+			const lowRetrievability = item?.retrievability !== undefined && item.retrievability < 0.85;
+			const suspect = untested || lapsed || lowRetrievability;
+			const severity = lapsed ? 0 : lowRetrievability ? 1 : untested ? 2 : 3;
+			ancestors.push({
+				id: premiseId,
+				depth,
+				order: order++,
+				severity,
+				retrievability: item?.retrievability ?? 0,
+				suspect,
+			});
+		}
+	}
+
+	if (ancestors.length === 0) return [];
+	const maxDepth = Math.max(...ancestors.map((a) => a.depth));
+	const midpoint = Math.max(1, Math.floor(maxDepth / 2));
+	return ancestors
+		.filter((a) => a.suspect)
+		.sort((a, b) =>
+			Math.abs(a.depth - midpoint) - Math.abs(b.depth - midpoint)
+			|| a.severity - b.severity
+			|| a.retrievability - b.retrievability
+			|| a.depth - b.depth
+			|| a.order - b.order,
+		)
+		.map((a) => a.id);
+}
+
+export function reviewSnapshot(
+	nodes: readonly GraphNode[],
+	chats: readonly ReviewChatInput[],
+	nowMs: number,
+	settings: ReviewSettings = REVIEW_DEFAULTS,
+	/** Teaching sessions' start times (chat id → epoch ms), optional. */
+	teachStarts: ReadonlyMap<string, number> = new Map(),
+	chains?: readonly Pick<GraphChain, "id" | "premises" | "conclusion">[],
+): ReviewSnapshot {
+	return reviewSnapshotFromEvents(nodes, chats, collectReviewEvents(nodes, chats), nowMs, settings, teachStarts, chains);
+}
+
+/** Replay recorded evidence directly: historical views must preserve grades, confidence and error routing. */
+export function reviewSnapshotFromEvents(
+	nodes: readonly GraphNode[],
+	chats: readonly Omit<ReviewChatInput, "messages">[],
+	recordedEvents: readonly ReviewEvent[],
+	nowMs: number,
+	settings: ReviewSettings = REVIEW_DEFAULTS,
+	teachStarts: ReadonlyMap<string, number> = new Map(),
+	chains?: readonly Pick<GraphChain, "id" | "premises" | "conclusion">[],
+): ReviewSnapshot {
+	const scheduler = fsrs(
+		generatorParameters({
+			request_retention: settings.requestRetention, enable_fuzz: false, enable_short_term: false,
+			...(settings.weights === undefined ? {} : { w: settings.weights }),
+		}),
+	);
+	const chatsById = new Map(chats.map((chat) => [chat.id, chat]));
+	const nodeIds = new Set(nodes.map((node) => node.id));
+	const events = recordedEvents.filter((event) => nodeIds.has(event.nodeId) && Number.isFinite(event.at) && event.at <= nowMs)
+		.toSorted((a, b) => a.at - b.at);
+	const eventsByNode = new Map<string, ReviewEvent[]>();
+	for (const e of events) {
+		const list = eventsByNode.get(e.nodeId) ?? [];
+		list.push(e);
+		eventsByNode.set(e.nodeId, list);
+	}
+
+	const [today, tomorrow] = localDayBounds(nowMs);
+	let reviewedToday = 0;
+	let newStartedToday = 0;
+	let onTimeReviews = 0;
+	let scheduledReviews = 0;
+	const items: ReviewItem[] = [];
+	const dueLog: DueEntry[] = [];
+
+	for (const node of nodes) {
+		const nodeEvents = eventsByNode.get(node.id) ?? [];
+		// A node enters on teaching birth — or on any practice review of it
+		// (a practiced imported-notes proposition is evidently being learned).
+		if (!isTaughtNode(node) && nodeEvents.length === 0) continue;
+		const introducedMs = introducedAt(node, teachStarts, nowMs);
+
+		let card: Card = createEmptyCard(new Date(introducedMs));
+		card = { ...card, due: new Date(introducedMs + settings.firstReviewDelayMs) };
+		for (const e of nodeEvents) {
+			if (card.reps > 0) dueLog.push({ nodeId: node.id, due: card.due.getTime(), doneAt: e.at });
+			const at = new Date(Math.max(e.at, card.last_review ? card.last_review.getTime() : 0));
+			if (e.at >= nowMs - 7 * 86400000 && e.at <= nowMs) {
+				scheduledReviews++;
+				if (e.at <= card.due.getTime() + 86400000) onTimeReviews++;
+			}
+			card = scheduler.next(card, at, e.grade as Grade).card;
+			if (isOverconfidentReview(e)) {
+				card.due = new Date(at.getTime() + (card.due.getTime() - at.getTime()) * 0.5);
+			}
+			if (e.at >= today && e.at < tomorrow) reviewedToday++;
+		}
+		if (nodeEvents.length > 0 && nodeEvents[0]!.at >= today && nodeEvents[0]!.at < tomorrow) newStartedToday++;
+
+		if (card.reps > 0) dueLog.push({ nodeId: node.id, due: card.due.getTime() });
+		const reviewed = nodeEvents.length > 0;
+		const latest = nodeEvents.at(-1);
+		const language = node.provenance
+			.map((p) => chatsById.get(p.chatId))
+			.filter((chat): chat is ReviewChatInput & { language: LanguageContext } => chat?.language !== undefined)
+			.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))[0]?.language;
+		items.push({
+			lastMissClass: latest?.missClass, lastConfidence: latest?.confidence, routing: reviewRouting(latest),
+			confusionWith: latest?.confusionPair === undefined ? [] : latest.confusionPair.filter((id) => id !== node.id),
+			...(language === undefined ? {} : { language }),
+			...(reviewed ? { lastChannel: nodeEvents[nodeEvents.length - 1]!.channel } : {}),
+			id: node.id,
+			name: node.name,
+			statement: node.statement,
+			state: STATE_NAME[card.state],
+			due: card.due.toISOString(),
+			...(card.last_review ? { lastReview: card.last_review.toISOString() } : {}),
+			reps: card.reps,
+			lapses: card.lapses,
+			stability: reviewed ? card.stability : 0,
+			...(reviewed ? { retrievability: scheduler.get_retrievability(card, new Date(nowMs), false) } : {}),
+		});
+	}
+
+	items.sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
+	if (chains !== undefined && chains.length > 0) {
+		const scheduledById = new Map(items.map((item) => [item.id, item]));
+		for (const item of items) {
+			const latest = eventsByNode.get(item.id)?.at(-1);
+			const needsDiagnosis = item.lapses > 0
+				|| item.state === "relearning"
+				|| item.routing === "teaching"
+				|| (item.retrievability !== undefined && item.retrievability < 0.85)
+				|| (latest !== undefined && (latest.correct === false || latest.grade === 1));
+			if (!needsDiagnosis) continue;
+			const diagnosticPremises = diagnoseBrokenPremiseChain(item.id, chains, scheduledById);
+			if (diagnosticPremises.length > 0) item.diagnosticPremises = diagnosticPremises;
+		}
+	}
+	const needsTeaching = items.filter((item) => item.routing === "teaching");
+	const reviewable = items.filter((item) => item.routing !== "teaching");
+	const overconfident = items.filter((item) => {
+		const latest = eventsByNode.get(item.id)?.at(-1);
+		return latest !== undefined && isOverconfidentReview(latest);
+	});
+	const pairCounts = new Map<string, { a: string; b: string; count: number }>();
+	const seenPairCalls = new Set<string>();
+	for (const event of events) {
+		if (event.confusionPair === undefined) continue;
+		const [a, b] = [...event.confusionPair].sort() as [string, string];
+		const key = JSON.stringify([a, b]);
+		const encounter = JSON.stringify([event.chatId, event.concludeCallId, a, b]);
+		if (seenPairCalls.has(encounter)) continue;
+		seenPairCalls.add(encounter);
+		const previous = pairCounts.get(key);
+		pairCounts.set(key, { a, b, count: (previous?.count ?? 0) + 1 });
+	}
+	const dueReviews = reviewable
+		.filter((i) => i.reps > 0 && Date.parse(i.due) <= nowMs)
+		.sort((a, b) => (a.retrievability ?? 1) - (b.retrievability ?? 1));
+	const newEligible = reviewable
+		.filter((i) => i.reps === 0 && Date.parse(i.due) <= nowMs)
+		.sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
+	const allowance = Math.max(0, settings.newPerDay - newStartedToday);
+	const dueNew = newEligible.slice(0, allowance);
+	const groups: ReviewSnapshot["groups"] = [{ key: "knowledge", due: 0, picks: [] }];
+	for (const item of items) {
+		if (item.language === undefined) continue;
+		const key = `lang:${item.language.target}`;
+		if (!groups.some((group) => group.key === key)) groups.push({ key, language: item.language, due: 0, picks: [] });
+	}
+	for (const group of groups) {
+		const eligible = [...dueReviews, ...dueNew].filter((item) =>
+			(item.language === undefined ? "knowledge" : `lang:${item.language.target}`) === group.key);
+		group.due = eligible.length;
+		for (const item of eligible) {
+			if (group.picks.some((pick) => pick.id === item.id)) continue;
+			const pair = item.routing === "discrimination"
+				? reviewable.filter((candidate) => item.confusionWith?.includes(candidate.id)) : [];
+			const additions = [item, ...pair].filter((candidate) => !group.picks.some((pick) => pick.id === candidate.id));
+			if (group.picks.length > 0 && group.picks.length + additions.length > settings.perSession) continue;
+			group.picks.push(...additions);
+			if (group.picks.length >= settings.perSession) break;
+		}
+	}
+
+	return {
+		dueLog, events, needsTeaching, overconfident,
+		confusionPairs: [...pairCounts.values()].sort((a, b) => b.count - a.count),
+		now: new Date(nowMs).toISOString(),
+		dueReviews,
+		dueNew,
+		newBacklog: newEligible.length - dueNew.length,
+		groups,
+		sessionPicks: groups.find((group) => group.picks.length > 0)?.picks ?? [],
+		scheduled: items,
+		stats: {
+			onTimeReviews, scheduledReviews, dailyNewLimit: settings.newPerDay,
+			scheduled: items.length,
+			reviewedToday,
+			newStartedToday,
+			totalReviews: events.length,
+		},
+	};
+}
+
+/** The learner's opening line for a review practice session. */
+export function reviewOpeningPrompt(count: number): string {
+	return (
+		`Spaced review: ${count} proposition${count === 1 ? " is" : "s are"} due. ` +
+		"Pose one problem per proposition from the session context (vary the surface; don't name the proposition), " +
+		"and tag every problem's target with its id so the result is scheduled."
+	);
+}

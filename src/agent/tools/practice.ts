@@ -2,8 +2,8 @@
  * THE PRACTICE TOOLS (practice sessions, owner design 2026-10-04): the
  * practice agent's ENTIRE toolset — `problem` (pose: terminates the turn;
  * the commitment rides the call's arguments, hidden from the learner UI)
- * and `conclude` (end the problem: normal result, the turn continues so
- * the same reply can reveal + pose the next). The gating law (owner
+ * and `conclude` (end the problem: normal result, closing prose may
+ * follow; the next pose waits for the learner's go-ahead). The gating law (owner
  * ruling): an agent cannot pose while a problem is active and cannot
  * conclude with nothing active — activeProblemOf is the single fold both
  * gates read.
@@ -27,6 +27,7 @@ import { activeProblemOf } from "../../core/native-messages.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
 import { concludeResult, invalidInputResult, problemResult } from "../tool-execute.ts";
 import { healEncodedArguments, healToolRecord } from "./heal.ts";
+import { sceneSpecSchema, sceneSpecProblems } from "../../core/scene.ts";
 
 
 /** The record-reading context the gates need (the plan-tools idiom). */
@@ -75,9 +76,12 @@ export const problemInputObject = Type.Object({
 			"REQUIRED — the problem as the learner sees it (markdown + LaTeX). Must be self-contained and " +
 			"solvable from the session's material. NEVER announces the target proposition.",
 	}),
-	mode: Type.Union([Type.Literal("recall"), Type.Literal("discrimination"), Type.Literal("composition")], {
-		description: "REQUIRED — the demand mode: recall, discrimination, or composition (bare words, no quotes).",
-	}),
+	mode: Type.Union(
+		[Type.Literal("worked"), Type.Literal("completion"), Type.Literal("recall"), Type.Literal("discrimination"),
+			Type.Literal("composition"), Type.Literal("scene")],
+		{ description: "REQUIRED — worked, completion, recall, discrimination, composition, or scene (role-play; requires scene). Bare words." },
+	),
+	scene: Type.Optional(sceneSpecSchema),
 	target: Type.Optional(
 		Type.Array(Type.String(), {
 			minItems: 1,
@@ -87,12 +91,47 @@ export const problemInputObject = Type.Object({
 				"Names are normalized to ids at the seam; an unknown proposition is rejected.",
 		}),
 	),
+	steps: Type.Optional(Type.Array(
+		Type.Object({
+			move: Type.String({ minLength: 1, description: "The complete move at this step (markdown + LaTeX)." }),
+			why: Type.String({ minLength: 1, description: "Why this move applies, including its relevant conditions." }),
+			hidden: Type.Optional(Type.Boolean({ description: "In completion mode, hide BOTH move and why for the learner to supply; worked shows every step regardless." })),
+		}),
+		{ description: "Required and nonempty for worked/completion. Commit every step, including hidden ones. Completion needs at least one hidden:true step. Independent modes ignore steps." },
+	)),
+	explainStep: Type.Optional(Type.Integer({
+		minimum: 1,
+		description: "Optional 1-based index of a visible step to self-explain in the existing thinking field; must refer to a supplied step. Omit in independent modes.",
+	})),
 	modelSolution: Type.String({
 		description: "REQUIRED — the full solution, moves in order, committed BEFORE the learner sees the problem. This IS the reveal — conclude shows it verbatim; never re-author it.",
 	}),
 });
 
 export type ProblemInput = Static<typeof problemInputObject>;
+
+function scaffoldingProblems(input: ProblemInput): string[] {
+	if (input.mode !== "worked" && input.mode !== "completion") return [];
+	const steps = input.steps;
+	if (!steps?.length) return [`${input.mode} requires nonempty steps with move and why`];
+	const problems: string[] = [];
+	for (const [index, step] of steps.entries()) {
+		if (!step.move.trim() || !step.why.trim()) {
+			problems.push(`steps[${index}] must have nonblank move and why`);
+		}
+	}
+	if (input.mode === "completion" && !steps.some((step) => step.hidden === true)) {
+		problems.push("completion requires at least one hidden:true step (both move and why are hidden)");
+	}
+	if (input.explainStep !== undefined) {
+		if (!Number.isInteger(input.explainStep) || input.explainStep < 1 || input.explainStep > steps.length) {
+			problems.push(`explainStep must be a 1-based step index from 1 to ${steps.length}`);
+		} else if (input.mode === "completion" && steps[input.explainStep - 1]!.hidden === true) {
+			problems.push("explainStep must refer to a visible step in completion mode");
+		}
+	}
+	return problems;
+}
 
 export function problemTool(
 	gate: PracticeGate,
@@ -105,11 +144,23 @@ export function problemTool(
 			"Pose one practice problem. Ends the turn — the learner works in the thinking field; their thinking " +
 			"traces and answer commits arrive back as labeled messages. The modelSolution rides this call's " +
 			"arguments and stays hidden from the learner until you conclude (conclude shows it verbatim — the " +
-			"reveal needs no new field). Only one problem may be active — conclude it before posing the next.",
+			"reveal needs no new field). Worked shows every step's move and why; completion hides both fields of " +
+			"hidden steps. explainStep selects a visible step to explain using the same thinking field. " +
+			"Scene mode requires a complete scene: setting, learnerRole, goals, cast, beats and opening. " +
+			"Characters then handle dialogue directly while you remain silent; return only for a coach request (one hint rung) " +
+			"or scene-end (conclude from actual recorded lines). " +
+			"Only one problem may be active — conclude it before posing the next.",
 		parameters: problemInputObject,
 		executionMode: "sequential",
 		prepareArguments: (args: unknown) => {
 			const healed = healEncodedArguments(args, problemInputObject);
+			const scene = (healed as { scene?: ProblemInput["scene"] }).scene;
+			if (scene && graphNodes) {
+				const nodes = graphNodes();
+				for (const beat of scene.beats) {
+					if (beat.target) beat.target = beat.target.map((target) => resolveTargetId(target, nodes) ?? target);
+				}
+			}
 			// TARGET NORMALIZATION (owner round 9): names silently become ids —
 			// the RECORD carries canonical ids (the mastery trace groups on
 			// them); unresolvable strings pass through for execute to reject.
@@ -154,6 +205,12 @@ export function problemTool(
 					]);
 				}
 			}
+			const problems = scaffoldingProblems(input);
+			if (input.mode === "scene") {
+				if (input.scene === undefined) problems.push("scene mode requires scene");
+				else problems.push(...sceneSpecProblems(input.scene, graphNodes ? graphNodes() : []));
+			}
+			if (problems.length > 0) return invalidInputResult("problem", problems);
 			gate.problemActive = true;
 			return problemResult();
 		},

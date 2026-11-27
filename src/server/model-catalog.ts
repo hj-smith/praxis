@@ -1,3 +1,6 @@
+import { clampThinkingLevel, getSupportedThinkingLevels } from "../core/thinking-levels.ts";
+import { currentServicePolicy } from "./model-service-runtime.ts";
+import { readModelServices } from "../core/model-services.ts";
 /**
  * The model catalog's server surface (model-control wave, 2026-09-12;
  * federated since the model-slots wave, 2026-09-20): pi-ai's catalog for
@@ -17,7 +20,7 @@
  * set; nothing here changes.
  */
 
-import { clampThinkingLevel, getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
+import { type Api, type Model } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { piModels } from "../agent/models.ts";
 import { customProviderAvailable } from "./custom-provider.ts";
@@ -161,7 +164,7 @@ export function catalogProviders(): CatalogProvider[] {
 		...(customProviderUsable(effectiveSettings().customProvider)
 			? [{ id: CUSTOM_PROVIDER.id, envVar: CUSTOM_PROVIDER.envVar, keyPresent: customProviderAvailable() }]
 			: []),
-	]).sort((a, b) => a.id.localeCompare(b.id));
+	]).concat(readModelServices(settingsStore.readSettings()).providers.filter(p=>p.managed).map(p=>({id:p.id,envVar:"",keyPresent:p.authMode==="keyless"||Boolean(keyValue(`LH_SERVICE_${p.id.replace(/[^a-zA-Z0-9]/g,"_")}`))}))).sort((a, b) => a.id.localeCompare(b.id));
 }
 
 /** The providers whose key is present — the picker federates exactly
@@ -180,7 +183,7 @@ export function toModelDto(model: Model<Api>): ModelDto {
 		reasoning: model.reasoning,
 		input: [...model.input],
 		supportedLevels: getSupportedThinkingLevels(model),
-		cost: model.provider === CLAUDE_CODE_PROVIDER || model.provider === CUSTOM_PROVIDER.id ? null : {
+		cost: model.provider === CLAUDE_CODE_PROVIDER || model.provider === CUSTOM_PROVIDER.id || model.provider.startsWith("service-") ? null : {
 			input: model.cost.input,
 			output: model.cost.output,
 			cacheRead: model.cost.cacheRead,
@@ -222,10 +225,13 @@ export function modelCatalog(): ModelCatalogResponse {
 		.getProviders()
 		.filter((p) => keyed.has(p.id))
 		.flatMap((p) => piModels().getModels(p.id))
-		.map(toModelDto)
+		.filter(model=>currentServicePolicy(model.provider,model.id).available)
+ .map(toModelDto)
 		.sort((a, b) => (a.provider === b.provider ? a.id.localeCompare(b.id) : a.provider.localeCompare(b.provider)))
-		.concat([...chatGPTModels(), ...nativeSubscriptionModels()].map(toModelDto));
+		.concat([...chatGPTModels(), ...nativeSubscriptionModels()].map(toModelDto))
+ .filter(model=>currentServicePolicy(model.provider,model.id).available);
 	return {
+ purposeDefaults: readModelServices(settingsStore.readSettings()).defaults,
 		models,
 		defaults: catalogDefaults(),
 		rolePins: catalogRolePins(),
@@ -249,6 +255,7 @@ export function validateChatSettings(settings: ChatSettings): SettingsValidation
 	const providers = connectionProviderIds();
 	if (settings.model) {
 		const { provider, id } = settings.model;
+ if(!currentServicePolicy(provider,id).available)return {ok:false,error:"Selected model is disabled."};
 		if (!providers.includes(provider)) {
 			return { ok: false, error: `Unknown provider "${provider}" — configured: ${providers.join(", ")}` };
 		}

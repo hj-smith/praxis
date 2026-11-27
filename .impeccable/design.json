@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-09T18:35:48Z",
+  "title": "Design System: LearnHarness",
+  "extensions": {
+    "colorMeta": {
+      "primary": { "role": "primary", "displayName": "Course action", "tonalRamp": ["oklch(20% 0.04 325)", "oklch(30% 0.08 325)", "oklch(40% 0.14 325)", "oklch(50% 0.18 325)", "oklch(62% 0.17 325)", "oklch(75% 0.12 325)", "oklch(86% 0.07 325)", "oklch(95% 0.025 325)"] },
+      "open-yellow": { "role": "secondary", "displayName": "Open terrain", "tonalRamp": ["oklch(20% 0.025 90)", "oklch(30% 0.05 90)", "oklch(40% 0.08 90)", "oklch(52% 0.11 90)", "oklch(65% 0.13 90)", "oklch(77% 0.14 90)", "oklch(87% 0.12 90)", "oklch(95% 0.045 90)"] },
+      "thicket-green": { "role": "secondary", "displayName": "Thicket", "tonalRamp": ["oklch(20% 0.025 130)", "oklch(30% 0.045 130)", "oklch(40% 0.07 130)", "oklch(52% 0.1 130)", "oklch(65% 0.13 130)", "oklch(77% 0.13 130)", "oklch(87% 0.08 130)", "oklch(95% 0.03 130)"] },
+      "contour-brown": { "role": "secondary", "displayName": "Landform contours", "tonalRamp": ["oklch(20% 0.025 60)", "oklch(30% 0.05 60)", "oklch(40% 0.08 60)", "oklch(52% 0.12 60)", "oklch(65% 0.13 60)", "oklch(77% 0.1 60)", "oklch(87% 0.06 60)", "oklch(95% 0.02 60)"] },
+      "water-blue": { "role": "secondary", "displayName": "Water and keyboard focus", "tonalRamp": ["oklch(20% 0.025 240)", "oklch(30% 0.05 240)", "oklch(40% 0.08 240)", "oklch(52% 0.11 240)", "oklch(65% 0.12 240)", "oklch(77% 0.1 240)", "oklch(87% 0.055 240)", "oklch(95% 0.02 240)"] },
+      "reading-ground": { "role": "neutral", "displayName": "Daylight reading ground" },
+      "forest-ink": { "role": "neutral", "displayName": "Forest ink" },
+      "night-ground": { "role": "neutral", "displayName": "Night forest ground" },
+      "night-ink": { "role": "neutral", "displayName": "Night reading ink" }
+    },
+    "typographyMeta": {
+      "title": { "displayName": "Session title", "purpose": "A semibold title inside the shared top bar." },
+      "body": { "displayName": "Lesson reading", "purpose": "Mixed English and Chinese explanations and the learner's reasoning." },
+      "interface": { "displayName": "Interface", "purpose": "Buttons, fields, navigation and checkpoint descriptions." },
+      "label": { "displayName": "Course notation", "purpose": "Condensed control numbers, position and compact metadata." },
+      "code": { "displayName": "Code", "purpose": "Code and precise monospaced technical content." }
+    },
+    "shadows": [
+      { "name": "route-sheet", "value": "-8px 0 32px rgb(0 0 0 / 12%)", "purpose": "Only the narrow-screen route sheet when it overlays the reading area." }
+    ],
+    "motion": [
+      { "name": "control-duration", "value": "140ms", "purpose": "Shared button background and border transitions." },
+      { "name": "control-ease", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "A short ease-out response to input, removed under reduced motion." }
+    ],
+    "breakpoints": [
+      { "name": "narrow-controls", "value": "40rem" },
+      { "name": "route-sheet", "value": "64rem" },
+      { "name": "route-available-width", "value": "56rem" },
+      { "name": "compact-route-pane", "value": "75rem" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary action",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The main action uses course purple with readable contrasting text.",
+      "html": "<button class=\"ds-primary\">Submit</button>",
+      "css": ".ds-primary{display:inline-flex;align-items:center;justify-content:center;min-height:2.25rem;padding:.5rem .875rem;border:1px solid var(--primary,#942392);border-radius:var(--radius-md,.375rem);background:var(--primary,#942392);color:var(--primary-foreground,#fff);font:600 .875rem/1.25 var(--font-ui,Barlow,sans-serif);cursor:pointer;transition:background-color 140ms cubic-bezier(.16,1,.3,1)}.ds-primary:hover{background:color-mix(in srgb,var(--primary,#942392) 88%,var(--foreground,#1f2a1f))}.ds-primary:focus-visible{outline:2px solid var(--ring,#2a7ab0);outline-offset:3px}.ds-primary:disabled{opacity:.5;cursor:not-allowed}@media(pointer:coarse){.ds-primary{min-height:2.75rem}}@media(prefers-reduced-motion:reduce){.ds-primary{transition:none}}"
+    },
+    {
+      "name": "Secondary action",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "A conventional outlined action on the reading ground.",
+      "html": "<button class=\"ds-secondary\">Learning route</button>",
+      "css": ".ds-secondary{min-height:2.25rem;padding:.5rem .875rem;border:1px solid var(--border,#d9ddd0);border-radius:var(--radius-md,.375rem);background:var(--background,#fff);color:var(--foreground,#1f2a1f);font:500 .875rem/1.25 var(--font-ui,Barlow,sans-serif);cursor:pointer;transition:background-color 140ms cubic-bezier(.16,1,.3,1)}.ds-secondary:hover{background:var(--accent,#ecefe3)}.ds-secondary:focus-visible{outline:2px solid var(--ring,#2a7ab0);outline-offset:3px}.ds-secondary:disabled{opacity:.5;cursor:not-allowed}@media(pointer:coarse){.ds-secondary{min-height:2.75rem}}@media(prefers-reduced-motion:reduce){.ds-secondary{transition:none}}"
+    },
+    {
+      "name": "Quiet icon action",
+      "kind": "button",
+      "description": "An accessible icon control for full-plan access or closing a route sheet.",
+      "html": "<button class=\"ds-icon\" aria-label=\"Open the full plan\"><svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M7 17 17 7M7 7h10v10\"/></svg></button>",
+      "css": ".ds-icon{display:inline-flex;align-items:center;justify-content:center;width:2.25rem;height:2.25rem;border:1px solid transparent;border-radius:var(--radius-md,.375rem);background:transparent;color:var(--muted-foreground,#53614f);cursor:pointer}.ds-icon:hover{background:var(--accent,#ecefe3);color:var(--foreground,#1f2a1f)}.ds-icon:focus-visible{outline:2px solid var(--ring,#2a7ab0);outline-offset:3px}.ds-icon:disabled{opacity:.5;cursor:not-allowed}@media(pointer:coarse){.ds-icon{width:2.75rem;height:2.75rem}}"
+    },
+    {
+      "name": "Reasoning field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Reading-sized text and a stronger rule distinguish an editable field.",
+      "html": "<label class=\"ds-field-label\">Your thinking<textarea class=\"ds-field\" rows=\"2\" placeholder=\"Write what led you to this answer.\"></textarea></label>",
+      "css": ".ds-field-label{display:grid;gap:.5rem;color:var(--muted-foreground,#53614f);font:400 .875rem/1.5 var(--font-ui,Barlow,sans-serif)}.ds-field{min-width:0;padding:.5rem .75rem;border:1px solid var(--input,#899582);border-radius:var(--radius-md,.375rem);background:var(--background,#fff);color:var(--foreground,#1f2a1f);font:400 1rem/1.5 var(--font-prose,Barlow,sans-serif);caret-color:var(--lh-course-ink,#8b2089)}.ds-field::placeholder{color:var(--muted-foreground,#53614f);opacity:1}.ds-field:focus-visible{outline:2px solid var(--ring,#2a7ab0);outline-offset:1px}.ds-field[aria-invalid=true]{border-color:var(--destructive,#b33428)}.ds-field:disabled{opacity:.5;cursor:not-allowed}"
+    },
+    {
+      "name": "Current step",
+      "kind": "chip",
+      "refersTo": "current-step",
+      "description": "A compact position label, with purple reserved for the learning route.",
+      "html": "<span class=\"ds-step\">Step 3 / 6</span>",
+      "css": ".ds-step{display:inline-flex;align-items:center;gap:.375rem;padding:.1875rem .625rem;border-radius:var(--radius-sm,.25rem);background:var(--lh-course-surface,#f8eaf7);color:var(--lh-course-ink,#8b2089);font:600 .875rem/1.5 var(--font-label,'Barlow Condensed',sans-serif)}"
+    },
+    {
+      "name": "Checkpoint selection",
+      "kind": "nav",
+      "description": "Number, title and an explicit state stay together in a flat description table.",
+      "html": "<table class=\"ds-controls\"><thead><tr><th>No.</th><th>Step</th><th>Status</th></tr></thead><tbody><tr aria-current=\"step\"><td>3</td><th scope=\"row\"><button>Before and after the gel point</button></th><td>Current</td></tr></tbody></table>",
+      "css": ".ds-controls{width:100%;border-collapse:collapse;color:var(--foreground,#1f2a1f);font:400 .875rem/1.45 var(--font-ui,Barlow,sans-serif)}.ds-controls thead{border-bottom:1.5px solid var(--foreground,#1f2a1f)}.ds-controls thead th{padding:0 .375rem .5rem;text-align:left;font:600 .75rem/1.4 var(--font-label,'Barlow Condensed',sans-serif);color:var(--muted-foreground,#53614f)}.ds-controls tbody tr{background:var(--lh-course-surface,#f8eaf7)}.ds-controls tbody td,.ds-controls tbody th{padding:.625rem .375rem;border-bottom:1px solid var(--border,#d9ddd0);text-align:left}.ds-controls tbody td:first-child{width:2.25rem;text-align:center;font:600 1.125rem/1.4 var(--font-label,'Barlow Condensed',sans-serif);color:var(--lh-course-ink,#8b2089)}.ds-controls tbody td:last-child{color:var(--lh-course-ink,#8b2089);font-size:.75rem;white-space:nowrap}.ds-controls button{border:0;background:transparent;padding:0;color:inherit;font:500 .875rem/1.45 var(--font-ui,Barlow,sans-serif);text-align:left;cursor:pointer}.ds-controls button:hover{text-decoration:underline;text-underline-offset:.2em}.ds-controls button:focus-visible{outline:2px solid var(--ring,#2a7ab0);outline-offset:3px}"
+    },
+    {
+      "name": "Route work area",
+      "kind": "custom",
+      "refersTo": "route-pane",
+      "description": "An adjacent work area separated by one rule, with the map preceding the descriptions.",
+      "html": "<aside class=\"ds-route\"><h2>Learning route</h2><div class=\"ds-route-position\">Step 3 / 6</div><svg class=\"ds-map\" viewBox=\"0 0 360 160\" role=\"img\" aria-label=\"Current route example\"><rect width=\"360\" height=\"160\" fill=\"var(--lh-terrain-ground,#fff)\"/><path d=\"M0 0h170c-20 40 5 80-30 120L0 160Z\" fill=\"var(--lh-terrain-open,#ffe69b)\"/><path d=\"M170 0h190v100c-40-10-70 20-110 10-50-10-60-80-80-110Z\" fill=\"var(--lh-terrain-thicket,#a8cc83)\"/><path d=\"m75 120 90-42 112-30\" fill=\"none\" stroke=\"var(--lh-course,#a626a4)\" stroke-width=\"2.4\"/><circle cx=\"165\" cy=\"78\" r=\"19\" fill=\"none\" stroke=\"var(--lh-course,#a626a4)\"/><circle cx=\"165\" cy=\"78\" r=\"13\" fill=\"var(--lh-course,#a626a4)\"/><text x=\"165\" y=\"83\" text-anchor=\"middle\" fill=\"var(--background,#fff)\" font-size=\"15\" font-family=\"Barlow Condensed,sans-serif\">3</text></svg><h3>Checkpoints</h3></aside>",
+      "css": ".ds-route{display:flex;flex-direction:column;gap:.875rem;max-width:25rem;padding:1.25rem;border-left:1px solid var(--border,#d9ddd0);background:var(--background,#fff);color:var(--foreground,#1f2a1f);font-family:var(--font-ui,Barlow,sans-serif)}.ds-route h2{margin:0;font-size:1rem;font-weight:600}.ds-route h3{margin:.375rem 0 0;font-size:.875rem;font-weight:600}.ds-route-position{font:600 .875rem/1.4 var(--font-label,'Barlow Condensed',sans-serif);color:var(--lh-course-ink,#8b2089)}.ds-map{display:block;width:100%;border:1px solid var(--border,#d9ddd0);border-radius:var(--radius-md,.375rem)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Orienteering / 越野识图",
+    "overview": "LearnHarness is a place to think for a long stretch. Its reading ground is white in daylight and deep forest in a dark room. A precise, compact interface lets explanations, questions and the learner's own reasoning take precedence. The map's functional inks establish a recognizable system without turning the controls into sporting equipment.\n\nThe signature notation is a purple course across knowledge terrain: numbered controls, explicit dependencies and a corresponding description table. Conventional buttons, fields, navigation and dialogs keep their familiar meanings. The LearnHarness name remains; the mark is a course circle with a northward bearing.",
+    "keyCharacteristics": [
+      "A white or deep forest reading ground with distinct text and interface voices.",
+      "Purple for the active route, current learning step and primary action.",
+      "Functional yellow, green, brown and blue for terrain and relevant states.",
+      "Compact controls, restrained borders and a visible keyboard focus.",
+      "A responsive route view backed by real session data."
+    ],
+    "rules": [
+      { "name": "The Course Rule", "body": "Purple means route, current position, selection connected to the route, or the primary action. Use explicit text and shape with color for state.", "section": "colors" },
+      { "name": "The Honest State Rule", "body": "A visited checkpoint records that the session reached it. It does not claim correctness, mastery, or completion of the learner's goal.", "section": "colors" },
+      { "name": "The Reading Rule", "body": "Keep explanations near 65–75 characters per line in the session's reading column. Do not apply that width cap to diagrams, tables or interactive artifacts.", "section": "typography" }
+    ],
+    "dos": [
+      "Do give the explanation and the learner's answer a clear reading measure.",
+      "Do pair route color with numbered shapes and explicit state labels.",
+      "Do keep the complete transcript as the source of route position.",
+      "Do preserve full-plan access, keyboard controls, appearance overrides and Electron chrome behavior.",
+      "Do verify both themes, English and Chinese, narrow screens and whole-interface scaling."
+    ],
+    "donts": [
+      "Don't turn a visited checkpoint into a claim of mastery or a score.",
+      "Don't replace real branch dependencies with an invented linear course.",
+      "Don't use map colors as arbitrary decoration on every control.",
+      "Don't remove keyboard focus visibility.",
+      "Don't put a decorative card around every route row or paragraph."
+    ]
+  }
+}

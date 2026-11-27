@@ -58,6 +58,18 @@ export const QUESTION_TOOLS = [
 	"recall",
 ] as const;
 
+// [recall] Historical free-answer calls keep their name; retrieval is identified by its query payload.
+export function isQuestionToolCall(name: string, input: unknown): boolean {
+	return (QUESTION_TOOLS as readonly string[]).includes(name) &&
+		!(name === "recall" && typeof input === "object" && input !== null && "query" in input);
+}
+
+// [recall] Retrieval results are durable data, rather than client-answered question placeholders.
+export function isQuestionToolResult(name: string, details: unknown): boolean {
+	return (QUESTION_TOOLS as readonly string[]).includes(name) &&
+		!(name === "recall" && typeof details === "object" && details !== null && "recallResults" in details);
+}
+
 /** The tool→kind map (the dock's own fold, named once — the dismissal
  *  path and the dock must never disagree on what a tool is). The probe
  *  names fold onto their teach kinds — the dock is kind-driven. */
@@ -121,6 +133,7 @@ function findPending(messages: UIMessage[], names: readonly string[], authority?
 			if (isToolUIPart(part) && part.state === "input-available") {
 				const tool = part.type.slice("tool-".length);
 				if (!names.includes(tool)) continue;
+				if (!isQuestionToolCall(tool, part.input)) continue; // [recall]
 				if (typeof authority === "object") {
 					if (part.toolCallId !== authority.toolCallId || tool !== authority.tool ||
 						part.sourceMessageId !== authority.messageId || part.sourceContentIndex !== authority.contentIndex) continue;

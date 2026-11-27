@@ -1,0 +1,15 @@
+{
+  "id": "bayes-base-rate-en",
+  "title": "Bayes' rule and the base rate",
+  "language": "en",
+  "opening": "If a medical test catches 99% of people who have a condition, does a positive result mean I have a 99% chance of having it? I want to understand how the base rate changes the answer.",
+  "profile": "An English-speaking adult who understands percentages, multiplication, fractions, and proportions within a group. Can correctly calculate 1% of 10,000 and simple ratios when the numerator and denominator are clear. Knows that a positive test flags a condition. Has not learned Bayes' rule or how to distinguish the two directions of a conditional probability. Does not yet know how false positives and prevalence combine. Prefers concrete people counts and short everyday English; do not suddenly use expert probability notation or the correct Bayesian explanation before it has been taught.",
+  "misconceptions": [
+    {
+      "content": "P(A|B) equals P(B|A): if 99% of people with a condition test positive, then 99% of people who test positive must have the condition, regardless of the base rate.",
+      "trigger": "Asked to reverse a conditional probability, interpret test sensitivity, estimate illness after a positive result, or compare populations with different condition prevalence."
+    }
+  ],
+  "goal": "Distinguish P(positive|condition) from P(condition|positive), explain their different reference groups, and use counts from 10,000 people with 1% prevalence, 99% sensitivity, and a 1% false-positive rate to find 99 true positives and 99 false positives. Explain why the positive predictive value is 50% and why changing the base rate changes it even when the test properties stay fixed.",
+  "maxLearnerTurns": 18
+}

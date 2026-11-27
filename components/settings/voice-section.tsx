@@ -1,0 +1,565 @@
+"use client";
+
+/**
+ * Settings → Voice. Three things a learner needs before speaking practice works:
+ *   1. the local speech service is running, and the natural-voice model can be loaded or released;
+ *   2. the right microphone and the right speaker/headphones, each testable on the spot;
+ *   3. their own voices — designed from a description or cloned from a recording —
+ *      and which voice reads lesson examples and role-play characters.
+ * Device and voice choices are per device (localStorage); the voice library lives
+ * with the speech service on this machine.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { MicIcon, PlayIcon, SquareIcon, Trash2Icon, UploadIcon, Volume2Icon } from "lucide-react";
+import { SettingsGroup, SettingsRow, ThinSelect } from "@/components/settings/controls";
+import { canChooseOutput, openMicrophone, routeToSpeaker, useAudioDevices } from "@/components/speech/audio-devices";
+import {
+	defaultVoice, sceneVoiceQuality, setDefaultVoice, setSceneVoiceQuality, type SceneVoiceQuality,
+} from "@/components/speech/voice-preferences";
+import type { SpeechVoice } from "@/components/speech/types";
+import { useT, useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+
+interface VoxStatus {
+	loaded: boolean;
+	available: boolean;
+	blockedReason: string | null;
+	idleUnloadSeconds?: number;
+	lastError?: string | null;
+}
+interface Health {
+	device?: { vramFreeMb?: number };
+	status?: { tts?: { voxcpm2?: VoxStatus } };
+}
+
+const BUTTON = "inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-sm text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50";
+const PRIMARY = "inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50";
+
+async function errorText(response: Response): Promise<string> {
+	try {
+		const body = (await response.json()) as { detail?: unknown; error?: unknown };
+		return String(body.detail ?? body.error ?? response.statusText);
+	} catch {
+		return response.statusText || String(response.status);
+	}
+}
+
+/** Fetch a WAV for `text` and play it on the chosen output. */
+async function playTts(text: string, lang: string, voice?: string): Promise<void> {
+	const response = await fetch("/api/speech/tts", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ text, lang, ...(voice ? { voice } : {}) }),
+	});
+	if (!response.ok) throw new Error(await errorText(response));
+	await playBlob(await response.blob());
+}
+
+async function playBlob(blob: Blob): Promise<void> {
+	const url = URL.createObjectURL(blob);
+	const audio = new Audio(url);
+	await routeToSpeaker(audio);
+	try {
+		await audio.play();
+		await new Promise<void>((resolve) => {
+			audio.onended = () => resolve();
+			audio.onerror = () => resolve();
+		});
+	} finally {
+		URL.revokeObjectURL(url);
+	}
+}
+
+// ─── 1. service ──────────────────────────────────────────────────────────────
+
+function ServiceGroup({ health, refresh }: { health: Health | null | "down"; refresh: () => void }) {
+	const t = useT();
+	const [busy, setBusy] = useState<"load" | "unload" | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const vox = health && health !== "down" ? health.status?.tts?.voxcpm2 : undefined;
+	const free = health && health !== "down" ? health.device?.vramFreeMb ?? 0 : 0;
+	const act = async (action: "load" | "unload") => {
+		setBusy(action);
+		setError(null);
+		const response = await fetch(`/api/speech/engines/${action}`, { method: "POST" }).catch(() => null);
+		if (response && !response.ok) {
+			const reason = await errorText(response);
+			setError(/VRAM|free/i.test(reason) ? t("voice.vox.blocked", { free }) : t("voice.error", { reason }));
+		}
+		setBusy(null);
+		refresh();
+	};
+	return (
+		<SettingsGroup label={t("voice.service")} testid="voice-service">
+			<SettingsRow label={t("voice.service")}>
+				<span className={cn("text-sm", health === "down" ? "text-destructive" : "text-muted-foreground")}>
+					{health === null ? t("voice.service.checking") : health === "down" ? "—" : t("voice.service.running")}
+				</span>
+			</SettingsRow>
+			{health === "down" && <p className="text-sm text-muted-foreground">{t("voice.service.down")}</p>}
+			{vox && (
+				<SettingsRow
+					label={t("voice.vox")}
+					hint={vox.loaded
+						? t("voice.vox.loaded", { minutes: Math.max(1, Math.round((vox.idleUnloadSeconds ?? 600) / 60)) })
+						: t("voice.vox.unloaded", { free })}
+				>
+					{vox.loaded ? (
+						<button type="button" className={BUTTON} disabled={busy !== null} onClick={() => void act("unload")}>
+							{t("voice.vox.unload")}
+						</button>
+					) : (
+						<button type="button" className={BUTTON} disabled={busy !== null} onClick={() => void act("load")}>
+							{busy === "load" ? t("voice.vox.loading") : t("voice.vox.load")}
+						</button>
+					)}
+				</SettingsRow>
+			)}
+			{vox && !vox.loaded && <p className="text-xs text-muted-foreground">{t("voice.vox.hint")}</p>}
+			{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+		</SettingsGroup>
+	);
+}
+
+// ─── 2. devices ──────────────────────────────────────────────────────────────
+
+function useLevelMeter() {
+	const [level, setLevel] = useState(0);
+	const [running, setRunning] = useState(false);
+	const stop = useRef<(() => Promise<Blob | null>) | null>(null);
+
+	const start = useCallback(async () => {
+		const stream = await openMicrophone();
+		const context = new AudioContext();
+		const analyser = context.createAnalyser();
+		analyser.fftSize = 1024;
+		context.createMediaStreamSource(stream).connect(analyser);
+		const samples = new Float32Array(analyser.fftSize);
+		let frame = 0;
+		const tick = () => {
+			analyser.getFloatTimeDomainData(samples);
+			let peak = 0;
+			for (const value of samples) peak = Math.max(peak, Math.abs(value));
+			setLevel(Math.min(1, peak * 1.6));
+			frame = requestAnimationFrame(tick);
+		};
+		tick();
+		const chunks: Blob[] = [];
+		const recorder = new MediaRecorder(stream);
+		recorder.ondataavailable = (event) => event.data.size && chunks.push(event.data);
+		recorder.start();
+		setRunning(true);
+		stop.current = () => new Promise<Blob | null>((resolve) => {
+			recorder.onstop = () => resolve(chunks.length ? new Blob(chunks, { type: recorder.mimeType }) : null);
+			recorder.stop();
+			cancelAnimationFrame(frame);
+			stream.getTracks().forEach((track) => track.stop());
+			void context.close();
+			setRunning(false);
+			setLevel(0);
+		});
+	}, []);
+
+	const finish = useCallback(async () => {
+		const done = stop.current;
+		stop.current = null;
+		return done ? done() : null;
+	}, []);
+
+	useEffect(() => () => void stop.current?.(), []);
+	return { level, running, start, finish };
+}
+
+function DevicesGroup() {
+	const t = useT();
+	const { locale } = useI18n();
+	const devices = useAudioDevices();
+	const meter = useLevelMeter();
+	const [message, setMessage] = useState<string | null>(null);
+	const [playing, setPlaying] = useState(false);
+
+	const testMic = async () => {
+		setMessage(null);
+		if (meter.running) {
+			const blob = await meter.finish();
+			if (blob) await playBlob(blob).catch(() => {});
+			return;
+		}
+		try {
+			await meter.start();
+		} catch (cause) {
+			const name = (cause as { name?: string }).name;
+			setMessage(name === "NotAllowedError" ? t("voice.micDenied") : t("voice.testFailed", { reason: name ?? String(cause) }));
+		}
+	};
+	const testOutput = async () => {
+		setMessage(null);
+		setPlaying(true);
+		try {
+			await playTts(t("voice.testOutputText"), locale);
+		} catch (cause) {
+			setMessage(t("voice.testFailed", { reason: cause instanceof Error ? cause.message : String(cause) }));
+		} finally {
+			setPlaying(false);
+		}
+	};
+
+	const label = (device: MediaDeviceInfo, index: number) => device.label || `${index + 1}`;
+	return (
+		<SettingsGroup label={t("voice.devices")} testid="voice-devices">
+			<SettingsRow label={t("voice.mic")}>
+				<ThinSelect value={devices.input} ariaLabel={t("voice.mic")} testid="voice-mic" onChange={devices.setInput}>
+					<option value="">{t("voice.systemDefault")}</option>
+					{devices.inputs.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{label(device, index)}</option>)}
+				</ThinSelect>
+			</SettingsRow>
+			<div className="flex items-center gap-3">
+				<button type="button" className={BUTTON} onClick={() => void testMic()} data-testid="voice-test-mic">
+					{meter.running ? <SquareIcon className="size-3.5" /> : <MicIcon className="size-3.5" />}
+					{meter.running ? t("voice.testMicStop") : t("voice.testMic")}
+				</button>
+				<div className="relative h-2 w-56 shrink-0 overflow-hidden rounded-full bg-border" role="meter" aria-label={t("voice.level")}
+					aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meter.level * 100)}>
+					<div className="absolute inset-y-0 left-0 rounded-full bg-primary" style={{ width: `${Math.round(meter.level * 100)}%` }} />
+				</div>
+			</div>
+			{meter.running && <p className="text-xs text-muted-foreground">{t("voice.testMicHint")}</p>}
+
+			<SettingsRow label={t("voice.output")} hint={canChooseOutput() ? undefined : t("voice.outputFixed")}>
+				<ThinSelect value={devices.output} ariaLabel={t("voice.output")} testid="voice-output" onChange={devices.setOutput}
+					disabled={!canChooseOutput()}>
+					<option value="">{t("voice.systemDefault")}</option>
+					{devices.outputs.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{label(device, index)}</option>)}
+				</ThinSelect>
+			</SettingsRow>
+			<div>
+				<button type="button" className={BUTTON} onClick={() => void testOutput()} disabled={playing} data-testid="voice-test-output">
+					<Volume2Icon className="size-3.5" />
+					{t("voice.testOutput")}
+				</button>
+			</div>
+
+			{!devices.labelled && (
+				<div className="flex items-center justify-between gap-3 rounded-md bg-muted px-3 py-2">
+					<span className="text-xs text-muted-foreground">{t("voice.revealHint")}</span>
+					<button type="button" className={BUTTON} onClick={() => void devices.reveal()}>{t("voice.reveal")}</button>
+				</div>
+			)}
+			{devices.error === "NotAllowedError" && <p role="alert" className="text-sm text-destructive">{t("voice.micDenied")}</p>}
+			{message && <p role="alert" className="text-sm text-destructive">{message}</p>}
+		</SettingsGroup>
+	);
+}
+
+// ─── 3. voices ───────────────────────────────────────────────────────────────
+
+function DesignForm({ onSaved }: { onSaved: () => void }) {
+	const t = useT();
+	const { locale } = useI18n();
+	const [name, setName] = useState("");
+	const [design, setDesign] = useState("");
+	const [sample, setSample] = useState("");
+	const [busy, setBusy] = useState<"try" | "save" | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const sentence = sample.trim() || t("voice.previewDefault");
+
+	const tryIt = async () => {
+		setBusy("try");
+		setError(null);
+		try {
+			const response = await fetch("/api/speech/tts", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ text: sentence, lang: locale, engine: "voxcpm2", voiceDesign: design }),
+			});
+			if (!response.ok) throw new Error(await errorText(response));
+			await playBlob(await response.blob());
+		} catch (cause) {
+			setError(t("voice.error", { reason: cause instanceof Error ? cause.message : String(cause) }));
+		} finally {
+			setBusy(null);
+		}
+	};
+	const save = async () => {
+		setBusy("save");
+		setError(null);
+		const response = await fetch("/api/speech/voices/design", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ name, design }),
+		});
+		setBusy(null);
+		if (!response.ok) return setError(t("voice.error", { reason: await errorText(response) }));
+		setName("");
+		setDesign("");
+		onSaved();
+	};
+
+	return (
+		<div className="space-y-3">
+			<Field label={t("voice.name")}>
+				<input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("voice.namePlaceholder")} className={INPUT} maxLength={60} />
+			</Field>
+			<Field label={t("voice.description")}>
+				<textarea value={design} onChange={(e) => setDesign(e.target.value)} placeholder={t("voice.descriptionPlaceholder")}
+					rows={3} maxLength={400} className={cn(INPUT, "h-auto py-2")} />
+			</Field>
+			<div className="flex flex-wrap gap-1.5">
+				<span className="text-xs text-muted-foreground">{t("voice.descriptionExamples")}</span>
+				{(["voice.example1", "voice.example2", "voice.example3"] as const).map((key) => (
+					<button key={key} type="button" onClick={() => setDesign(t(key))}
+						className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+						{t(key)}
+					</button>
+				))}
+			</div>
+			<Field label={t("voice.previewText")}>
+				<input value={sample} onChange={(e) => setSample(e.target.value)} placeholder={t("voice.previewDefault")} className={INPUT} />
+			</Field>
+			<div className="flex gap-2">
+				<button type="button" className={BUTTON} disabled={!design.trim() || busy !== null} onClick={() => void tryIt()}>
+					<PlayIcon className="size-3.5" />{t("voice.tryDesign")}
+				</button>
+				<button type="button" className={PRIMARY} disabled={!design.trim() || !name.trim() || busy !== null} onClick={() => void save()}>
+					{busy === "save" ? t("voice.saving") : t("voice.save")}
+				</button>
+			</div>
+			{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+		</div>
+	);
+}
+
+function CloneForm({ onSaved }: { onSaved: () => void }) {
+	const t = useT();
+	const [name, setName] = useState("");
+	const [transcript, setTranscript] = useState("");
+	const [consent, setConsent] = useState(false);
+	const [audio, setAudio] = useState<{ blob: Blob; seconds: number } | null>(null);
+	const [recording, setRecording] = useState<{ stop: () => void; started: number } | null>(null);
+	const [elapsed, setElapsed] = useState(0);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (!recording) return;
+		const timer = setInterval(() => setElapsed(Math.round((Date.now() - recording.started) / 1000)), 250);
+		return () => clearInterval(timer);
+	}, [recording]);
+
+	const record = async () => {
+		setError(null);
+		if (recording) return recording.stop();
+		try {
+			const stream = await openMicrophone({ echoCancellation: true, noiseSuppression: true });
+			const recorder = new MediaRecorder(stream);
+			const chunks: Blob[] = [];
+			const started = Date.now();
+			recorder.ondataavailable = (event) => event.data.size && chunks.push(event.data);
+			recorder.onstop = () => {
+				stream.getTracks().forEach((track) => track.stop());
+				setRecording(null);
+				setAudio({ blob: new Blob(chunks, { type: recorder.mimeType }), seconds: Math.round((Date.now() - started) / 1000) });
+			};
+			recorder.start();
+			const auto = setTimeout(() => recorder.state === "recording" && recorder.stop(), 30_000);
+			setElapsed(0);
+			setRecording({ started, stop: () => { clearTimeout(auto); recorder.stop(); } });
+		} catch (cause) {
+			const reason = (cause as { name?: string }).name;
+			setError(reason === "NotAllowedError" ? t("voice.micDenied") : t("voice.error", { reason: reason ?? String(cause) }));
+		}
+	};
+	const save = async () => {
+		if (!audio) return;
+		setBusy(true);
+		setError(null);
+		const form = new FormData();
+		form.set("name", name);
+		form.set("audio", audio.blob, "voice.webm");
+		if (transcript.trim()) form.set("transcript", transcript.trim());
+		const response = await fetch("/api/speech/voices/clone", { method: "POST", body: form });
+		setBusy(false);
+		if (!response.ok) return setError(t("voice.error", { reason: await errorText(response) }));
+		setName("");
+		setTranscript("");
+		setAudio(null);
+		setConsent(false);
+		onSaved();
+	};
+
+	return (
+		<div className="space-y-3">
+			<Field label={t("voice.name")}>
+				<input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("voice.namePlaceholder")} className={INPUT} maxLength={60} />
+			</Field>
+			<p className="text-xs text-muted-foreground">{t("voice.cloneHint")}</p>
+			<div className="flex flex-wrap items-center gap-2">
+				<button type="button" className={recording ? PRIMARY : BUTTON} onClick={() => void record()}>
+					{recording ? <SquareIcon className="size-3.5" /> : <MicIcon className="size-3.5" />}
+					{recording ? t("voice.cloneStop", { seconds: elapsed }) : t("voice.cloneRecord")}
+				</button>
+				<label className={cn(BUTTON, "cursor-pointer")}>
+					<UploadIcon className="size-3.5" />{t("voice.cloneUpload")}
+					<input type="file" accept="audio/*" className="sr-only" onChange={(event) => {
+						const file = event.target.files?.[0];
+						if (file) setAudio({ blob: file, seconds: 0 });
+					}} />
+				</label>
+				{audio && (
+					<button type="button" className={BUTTON} onClick={() => void playBlob(audio.blob)}>
+						<PlayIcon className="size-3.5" />
+						{audio.seconds ? t("voice.cloneReady", { seconds: audio.seconds }) : t("voice.preview")}
+					</button>
+				)}
+			</div>
+			<Field label={t("voice.cloneTranscript")}>
+				<input value={transcript} onChange={(e) => setTranscript(e.target.value)} className={INPUT} />
+			</Field>
+			<label className="flex items-start gap-2 text-sm">
+				<input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-1" />
+				<span>{t("voice.cloneConsent")}</span>
+			</label>
+			<button type="button" className={PRIMARY} disabled={!audio || !name.trim() || !consent || busy} onClick={() => void save()}>
+				{busy ? t("voice.saving") : t("voice.save")}
+			</button>
+			{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+		</div>
+	);
+}
+
+const INPUT = "h-8 w-full rounded-md border border-border bg-background px-2.5 text-sm text-foreground placeholder:text-muted-foreground";
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+	return (
+		<label className="block space-y-1">
+			<span className="text-xs font-medium text-muted-foreground">{label}</span>
+			{children}
+		</label>
+	);
+}
+
+function VoicesGroup({ voices, refresh }: { voices: SpeechVoice[]; refresh: () => void }) {
+	const t = useT();
+	const { locale } = useI18n();
+	const [mode, setMode] = useState<"design" | "clone" | null>(null);
+	const [playing, setPlaying] = useState<string | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const [chosen, setChosen] = useState("");
+	const [scene, setScene] = useState<SceneVoiceQuality>("fast");
+	useEffect(() => {
+		setChosen(defaultVoice());
+		setScene(sceneVoiceQuality());
+	}, []);
+	const mine = voices.filter((voice) => voice.custom);
+	const presets = voices.filter((voice) => !voice.custom && voice.engine === "voxcpm2");
+
+	const preview = async (voice: SpeechVoice) => {
+		setPlaying(voice.id);
+		setError(null);
+		try {
+			await playTts(t("voice.previewDefault"), locale, voice.id);
+		} catch (cause) {
+			setError(t("voice.error", { reason: cause instanceof Error ? cause.message : String(cause) }));
+		} finally {
+			setPlaying(null);
+		}
+	};
+	const remove = async (voice: SpeechVoice) => {
+		if (!window.confirm(t("voice.deleteConfirm", { name: voice.name ?? voice.id }))) return;
+		await fetch(`/api/speech/voices/${voice.id}`, { method: "DELETE" });
+		if (chosen === voice.id) {
+			setDefaultVoice("");
+			setChosen("");
+		}
+		refresh();
+	};
+
+	return (
+		<SettingsGroup label={t("voice.myVoices")} testid="voice-library">
+			{mine.length === 0 ? (
+				<p className="text-sm text-muted-foreground">{t("voice.myVoices.empty")}</p>
+			) : (
+				<ul className="divide-y divide-border rounded-md border border-border">
+					{mine.map((voice) => (
+						<li key={voice.id} className="flex items-center gap-3 px-3 py-2">
+							<span className="min-w-0 flex-1">
+								<span className="block truncate text-sm font-medium">{voice.name}</span>
+								<span className="block truncate text-xs text-muted-foreground">
+									{voice.kind === "clone" ? t("voice.myVoices.clone") : t("voice.myVoices.design")}
+									{voice.description ? ` · ${voice.description}` : ""}
+								</span>
+							</span>
+							<button type="button" className={BUTTON} disabled={playing !== null} onClick={() => void preview(voice)}>
+								<PlayIcon className="size-3.5" />{t("voice.preview")}
+							</button>
+							<button type="button" aria-label={t("voice.delete")} className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-destructive"
+								onClick={() => void remove(voice)}>
+								<Trash2Icon className="size-4" />
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
+
+			<div className="flex gap-2">
+				<button type="button" className={cn(BUTTON, mode === "design" && "border-primary text-primary")} onClick={() => setMode(mode === "design" ? null : "design")}>
+					{t("voice.new.design")}
+				</button>
+				<button type="button" className={cn(BUTTON, mode === "clone" && "border-primary text-primary")} onClick={() => setMode(mode === "clone" ? null : "clone")}>
+					{t("voice.new.clone")}
+				</button>
+			</div>
+			{mode && (
+				<div className="rounded-md border border-border p-3">
+					<p className="mb-3 text-xs text-muted-foreground">{t("voice.needsVox")}</p>
+					{mode === "design" ? <DesignForm onSaved={() => { setMode(null); refresh(); }} /> : <CloneForm onSaved={() => { setMode(null); refresh(); }} />}
+				</div>
+			)}
+
+			<SettingsRow label={t("voice.defaultVoice")}>
+				<ThinSelect value={chosen} ariaLabel={t("voice.defaultVoice")} testid="voice-default" onChange={(value) => { setDefaultVoice(value); setChosen(value); }}>
+					<option value="">{t("voice.defaultVoice.auto")}</option>
+					{mine.map((voice) => <option key={voice.id} value={voice.id}>{voice.name}</option>)}
+					{presets.map((voice) => <option key={voice.id} value={voice.id}>{voice.description}</option>)}
+				</ThinSelect>
+			</SettingsRow>
+			<SettingsRow label={t("voice.sceneVoices")}>
+				<ThinSelect value={scene} ariaLabel={t("voice.sceneVoices")} testid="voice-scene" onChange={(value) => {
+					const next = value === "natural" ? "natural" : "fast";
+					setSceneVoiceQuality(next);
+					setScene(next);
+				}}>
+					<option value="fast">{t("voice.sceneVoices.fast")}</option>
+					<option value="natural">{t("voice.sceneVoices.natural")}</option>
+				</ThinSelect>
+			</SettingsRow>
+			{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+		</SettingsGroup>
+	);
+}
+
+export function VoiceSection() {
+	const [health, setHealth] = useState<Health | null | "down">(null);
+	const [voices, setVoices] = useState<SpeechVoice[]>([]);
+	const refresh = useCallback(() => {
+		void fetch("/api/speech/health", { cache: "no-store" })
+			.then(async (response) => setHealth(response.ok ? ((await response.json()) as Health) : "down"))
+			.catch(() => setHealth("down"));
+		void fetch("/api/speech/voices", { cache: "no-store" })
+			.then(async (response) => setVoices(response.ok ? ((await response.json()) as SpeechVoice[]) : []))
+			.catch(() => setVoices([]));
+	}, []);
+	useEffect(() => {
+		refresh();
+		const timer = setInterval(refresh, 15_000);
+		return () => clearInterval(timer);
+	}, [refresh]);
+	return (
+		<div data-testid="voice-section">
+			<ServiceGroup health={health} refresh={refresh} />
+			<DevicesGroup />
+			<VoicesGroup voices={voices} refresh={refresh} />
+		</div>
+	);
+}

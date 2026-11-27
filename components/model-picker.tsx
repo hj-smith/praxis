@@ -1,5 +1,7 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatSettings, ModelCatalogEntry, ModelCatalogResponse, ModelsSettings, UserSettings } from "@/src/core";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -11,7 +13,7 @@ import { Hint } from "@/components/ui/hint";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { useModelCatalog } from "@/components/model-catalog";
 export { useModelCatalog } from "@/components/model-catalog";
-import { defaultOrderLevel, populateLevel, THINKING_LABEL } from "@/components/thinking-default";
+import { defaultOrderLevel, populateLevel } from "@/components/thinking-default";
 
 /** provider:id → known contextWindow over the cached catalog, mirroring
  * the server's catalogContextLimits join. CLI aliases have no global
@@ -37,7 +39,8 @@ export function catalogLimits(catalog: Pick<ModelCatalogResponse, "models">): Ma
  * changing the new-session default. Unpicked reads "—" (the
  * no-factory-fallback language: the UI never presents a default model).
  */
-export function ModelControl({ chatId, onModelChange }: { chatId?: string; onModelChange?: (model: string | undefined) => void }) {
+export function ModelControl({ chatId, onModelChange, purpose = "teaching" }: { chatId?: string; onModelChange?: (model: string | undefined) => void; purpose?: "teaching" | "practice" | "language" }) {
+	const t = useT();
 	const { catalog, refresh } = useModelCatalog();
 	const [models, setModels] = useState<ModelsSettings | undefined>();
 	// A successful read with no settings is a legacy session; undefined
@@ -87,7 +90,8 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	// failed record read must not report a provisional global preference as
 	// this session's identity (including to the Send guard). Draft mode is
 	// the strong slot itself.
-	const strong = models?.strong;
+	const pin = !chatId ? catalog?.purposeDefaults?.[purpose] : undefined;
+ const strong = pin ? { model: {provider:pin.provider,id:pin.id},thinkingLevel:pin.thinkingLevel } : models?.strong;
 	const override: ChatSettings | undefined = chatId
 		? session ? {
 				model: session.settings?.model ?? strong?.model,
@@ -150,14 +154,15 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 		async (next: ModelsSettings) => {
 			setError(null);
 			try {
-				const res = await fetch("/api/settings/models", {
-					method: "PUT",
+				const isPurpose = Boolean(catalog?.purposeDefaults?.[purpose]);
+ const res = await fetch(isPurpose ? "/api/model-services" : "/api/settings/models", {
+					method: isPurpose ? "POST" : "PUT",
 					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify(next),
+					body: JSON.stringify(isPurpose ? { action:"defaults",defaults:{...catalog?.purposeDefaults,[purpose]:next.strong?.model ? {...next.strong.model,thinkingLevel:next.strong.thinkingLevel} : undefined} } : next),
 				});
 				if (!res.ok) {
 					const body = (await res.json().catch(() => ({}))) as { error?: string };
-					setError(body.error ?? `settings rejected (${res.status})`);
+					setError(body.error ?? t("settings.settingsRejected", { status: res.status }));
 					return;
 				}
 				// Server truth, never the request body (fix wave): a pick
@@ -170,10 +175,10 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				setOpen(null);
 				notifySettingsSaved("models");
 			} catch {
-				setError("Could not reach the server — try again.");
+				setError(t("settings.serverUnreachable"));
 			}
 		},
-		[],
+		[t, catalog?.purposeDefaults, purpose],
 	);
 
 	// The session write seam (chat mode): PUT the per-chat settings route
@@ -199,10 +204,10 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				setSession({ settings: stored?.settings ?? next });
 				setOpen(null);
 			} catch {
-				setError("Could not reach the server — try again.");
+				setError(t("settings.serverUnreachable"));
 			}
 		},
-		[chatId],
+		[chatId, t],
 	);
 
 	// One apply seam over both write paths: a pick names provider + id +
@@ -275,7 +280,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	return (
 		<div ref={containerRef} className="relative flex items-center gap-1.5" data-testid="model-control">
 			<Hint
-				label={effectiveId ? `${effectiveProvider ? `${effectiveProvider}:` : ""}${effectiveId}` : "Model selector"}
+				label={effectiveId ? `${effectiveProvider ? `${effectiveProvider}:` : ""}${effectiveId}` : t("settings.modelSelector")}
 				action="open-model-picker"
 				side="bottom"
 			>
@@ -298,7 +303,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				// "Thinking" + its real shortcut via the registry (owner interlude
 				// 2026-09-25): ⇧⇥ cycles the level, so "Thinking (⇧⇥)" —
 				// rebind-live like every Hint suffix.
-				label="Thinking"
+				label={t("settings.thinking")}
 				action="cycle-thinking"
 				side="bottom"
 			>
@@ -321,7 +326,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				{/* Just the level — the button reads like the model button reads
 				   the model name (owner, stats-control round 1). */}
 				<span className="text-card-foreground">
-					{effectiveLevel === undefined ? "—" : (THINKING_LABEL[effectiveLevel] ?? effectiveLevel)}
+					{effectiveLevel === undefined ? "—" : t(`settings.thinking.${effectiveLevel}`)}
 				</span>
 				<span aria-hidden className="text-xs text-muted-foreground">▾</span>
 			</button>
@@ -344,11 +349,11 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 						effectiveProvider={effectiveProvider}
 						onPick={pickModel}
 						footer={
-							catalog && catalog.models.length === 0
-								? "No models — add a provider key in Keys"
+							effectiveId && catalog && !entry ? t("services.unavailable") : catalog && catalog.models.length === 0
+								? t("settings.noModelsAddKey")
 								: chatId
-									? "This session's model"
-									: "Strong tier — the default for new sessions"
+									? t("settings.sessionModel")
+									: t("settings.defaultStrong")
 						}
 					/>
 				</MenuShell>
@@ -365,8 +370,8 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 						levels={catalog ? levels : []}
 						effectiveLevel={effectiveLevel}
 						onPick={(level) => apply(effectiveProvider ?? "", effectiveId ?? "", level as ThinkingLevel)}
-						empty={catalog ? (effectiveId ? `${prettyModel(effectiveId)} has no thinking levels.` : "Pick a model first.") : "Loading…"}
-						footer="Levels this model actually supports"
+						empty={catalog ? (effectiveId ? t("settings.noModelThinking", { model: prettyModel(effectiveId) }) : t("settings.pickModelFirst")) : t("settings.loading")}
+						footer={t("settings.supportedLevels")}
 					/>
 					{error && <div className="mt-1 text-destructive">{error}</div>}
 				</MenuShell>

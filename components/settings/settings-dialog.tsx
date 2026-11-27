@@ -1,4 +1,6 @@
 "use client";
+
+import { useT } from "@/lib/i18n";
 /**
  * THE SETTINGS DIALOG (settings-app wave, 2026-09-20): the thin settings
  * page graduated into the designed surface — a centered modal over
@@ -52,17 +54,21 @@ import { AppearanceSection, GraphSection } from "./appearance-section.tsx";
 import { KeyboardSection } from "./keyboard-section.tsx";
 import { ChatGPTUIProvider } from "./chatgpt-connection.tsx";
 import { NativeSubscriptionUIProvider } from "./subscription-connections.tsx";
+import { VoiceSection } from "@/components/settings/voice-section";
+import { ProfileSection } from "./profile-section"; // [review]
 
 /** Owner (2026-09-20): hints earn their place — mechanics-explaining
  *  prose is out; only the keyboard note stays (storage location is a
  *  real question users ask). */
 const SECTIONS = [
-	{ id: "keys", label: "Providers" },
-	{ id: "agent", label: "Agent" },
-	{ id: "appearance", label: "Appearance" },
-	{ id: "graph", label: "Graph" },
-	{ id: "keyboard", label: "Keyboard", hint: "Stored on this device" },
-	{ id: "general", label: "General" },
+	{ id: "keys", label: "settings.providers" },
+	{ id: "agent", label: "settings.agent" },
+	{ id: "appearance", label: "settings.appearance" },
+	{ id: "voice", label: "voice.title", hint: "Stored on this device" },
+	{ id: "profile", label: "review.profile" }, // [review]
+	{ id: "graph", label: "settings.graph" },
+	{ id: "keyboard", label: "settings.keyboard", hint: "Stored on this device" },
+	{ id: "general", label: "settings.general" },
 ] as const;
 type SectionId = (typeof SECTIONS)[number]["id"];
 
@@ -142,6 +148,7 @@ export function SettingsDialogBody({
 	 *  retargets follow it exactly like initialSection below. */
 	initialRow?: string | null;
 }) {
+	const t = useT();
 	const { onAppearanceChange } = useAppearance();
 	const [record, setRecord] = useState<UserSettings | null | undefined>(
 		undefined,
@@ -267,23 +274,23 @@ export function SettingsDialogBody({
 		<div
 			role="dialog"
 			aria-modal="true"
-			aria-label="Settings"
+			aria-label={t("settings.settings")}
 			data-testid="settings-dialog"
-			className="settings-dialog-pop flex h-[620px] max-h-[85vh] w-[920px] max-w-[90vw] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
+			className="settings-dialog-pop flex h-[620px] max-h-[85vh] w-[920px] max-w-[90vw] max-sm:h-[92dvh] max-sm:max-h-[92dvh] max-sm:max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
 			onClick={(e) => e.stopPropagation()}
 		>
 			{/* Header — the app's quiet CMU title language. */}
 			<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-5">
-				<h2 className="font-title text-2xl tracking-tight">Settings</h2>
+				<h2 className="font-title text-2xl tracking-tight">{t("settings.settings")}</h2>
 				<Hint
 						// Esc closes the dialog (its own listener) — surface it.
-						label="Close"
+						label={t("settings.close")}
 						binding="escape"
 						side="left"
 					>
 						<button
 					type="button"
-					aria-label="Close settings"
+					aria-label={t("settings.closeSettings")}
 					data-testid="settings-close"
 					className="ml-auto size-7 rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					onClick={onClose}
@@ -301,13 +308,13 @@ export function SettingsDialogBody({
 					</Hint>
 			</header>
 
-			<div className="flex min-h-0 flex-1">
+			<div className="flex min-h-0 flex-1 max-sm:flex-col">
 				{/* Left nav — text-only, the session-list mono language,
 					    active = bg-accent. */}
 				<nav
-					aria-label="Settings sections"
+					aria-label={t("settings.sections")}
 					data-testid="settings-nav"
-					className="flex w-44 shrink-0 flex-col gap-1 border-r border-border p-2"
+					className="flex w-44 shrink-0 flex-col gap-1 border-r border-border p-2 max-sm:w-full max-sm:flex-row max-sm:overflow-x-auto max-sm:border-r-0 max-sm:border-b max-sm:[&>button]:shrink-0"
 				>
 					{SECTIONS.map((s) => (
 						<button
@@ -322,7 +329,7 @@ export function SettingsDialogBody({
 							}`}
 							onClick={() => setActive(s.id)}
 						>
-							{s.label}
+							{t(s.label)}
 						</button>
 					))}
 				</nav>
@@ -349,17 +356,15 @@ export function SettingsDialogBody({
 					)}
 					{record === undefined ? (
 						<p className="px-6 py-5 text-xs text-muted-foreground/70">
-							Loading settings…
-						</p>
+							{t("settings.loadingSettings")}</p>
 					) : record === null ? (
 						<p className="px-6 py-5 text-xs text-muted-foreground/70">
-							Settings could not be loaded — refresh to retry.
-						</p>
+							{t("settings.settingsFailed")}</p>
 					) : (
 						<div>
 							{active === "general" && (
 								<SettingsSection
-									title="General"
+									title={t("settings.general")}
 									testid="section-general"
 								>
 									<UpdateSettings
@@ -371,13 +376,13 @@ export function SettingsDialogBody({
 								</SettingsSection>
 							)}
 							{active === "keys" && (
-								<SettingsSection title="Providers" testid="section-keys">
+								<SettingsSection title={t("settings.providers")} testid="section-keys">
 									<KeysSection initialRow={initialRow ?? undefined} />
 								</SettingsSection>
 							)}
 							{active === "agent" && (
 								<SettingsSection
-									title="Agent"
+									title={t("settings.agent")}
 									testid="section-agent"
 								>
 									<AgentSection
@@ -400,7 +405,7 @@ export function SettingsDialogBody({
 							)}
 							{active === "appearance" && (
 								<SettingsSection
-									title="Appearance"
+									title={t("settings.appearance")}
 									testid="section-appearance"
 								>
 									<AppearanceSection
@@ -411,9 +416,16 @@ export function SettingsDialogBody({
 									/>
 								</SettingsSection>
 							)}
+							{active === "voice" && (
+								<SettingsSection title={t("voice.title")} testid="section-voice">
+									<VoiceSection />
+								</SettingsSection>
+							)}
+							{/* [review] */}
+							{active === "profile" && <ProfileSection />}
 							{active === "graph" && (
 								<SettingsSection
-									title="Graph"
+									title={t("settings.graph")}
 									testid="section-graph"
 								>
 									<GraphSection
@@ -426,8 +438,8 @@ export function SettingsDialogBody({
 							)}
 							{active === "keyboard" && (
 								<SettingsSection
-									title="Keyboard"
-									hint="Stored on this device"
+									title={t("settings.keyboard")}
+									hint={t("settings.localStorage")}
 									testid="section-keyboard"
 								>
 									<KeyboardSection />

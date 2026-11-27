@@ -1,16 +1,34 @@
 "use client";
 
 import { ToolContentResponse } from "@/components/ai-elements/message";
+import { PracticeBridgeSteps, type PracticeProblemInput } from "@/components/practice-bridge-steps";
 import { cn } from "@/lib/utils";
 import type { ArtifactPartProps } from "@/src/core";
+import { useI18n } from "@/lib/i18n";
+import { SceneHeader } from "@/components/language/scene-header";
+import { SceneReview } from "@/components/language/scene-review";
+
+const copy = {
+	en: {
+		problem: "Problem", dismissed: "Problem dismissed.", concluded: "Concluded", modelSolution: "Model solution",
+		metadata: "Metadata", mode: "Mode", targets: "Targets", untagged: "untagged", outcome: "Outcome",
+		hintRung: "Hint rung", missClass: "Miss class", retest: "Retest", none: "none", yes: "yes", no: "no", thinking: "YOUR THINKING",
+		outcomes: { solved: "Solved", solvedWithHints: "Solved with hints", movedOn: "Moved on", surrendered: "Surrendered", dismissed: "Dismissed" },
+	},
+	"zh-CN": {
+		problem: "练习题", dismissed: "已跳过这道题。", concluded: "本题结束", modelSolution: "参考解法",
+		metadata: "详细信息", mode: "模式", targets: "目标", untagged: "未标记", outcome: "结果",
+		hintRung: "提示层级", missClass: "错误类型", retest: "再次检查", none: "无", yes: "是", no: "否", thinking: "你的思路",
+		outcomes: { solved: "已解出", solvedWithHints: "提示后解出", movedOn: "已继续", surrendered: "已查看解法", dismissed: "已跳过" },
+	},
+};
 
 /**
  * The practice transcript cards (practice sessions, owner design
  * 2026-10-04): three quiet records in the stream —
  *
- * - ProblemCard — a posed problem: the statement, compact-expandable
- *   (like every card here; the dock is the working surface, this is the
- *   record). The commitment NEVER renders — only the call's statement.
+ * - ProblemCard — a posed problem: the statement and visible scaffolding.
+ *   The modelSolution commitment never renders here.
  * - ConcludeCard — the conclusion: outcome badge + verdict + the reveal
  *   (the committed solution, shown when the problem ended). A dismissal
  *   synthesis (outcome:"dismissed") renders as one muted line.
@@ -56,29 +74,24 @@ export interface PracticeThinkingData {
 }
 
 export function ProblemCard({ part }: ArtifactPartProps) {
-	// Always open, no chevron (owner round, 2026-10-05): the record IS the
-	// statement — same container + eyebrow discipline as the answered card
-	// and the dock (which mirrors this in Slice D). The commitment never
-	// renders — only the call's statement.
-	const input = (part.input ?? {}) as { statement?: string };
+	const labels = copy[useI18n().locale];
+	const input = (part.input ?? {}) as Partial<PracticeProblemInput>;
 	const statement = typeof input.statement === "string" ? input.statement : "";
+	if (part.scene) {
+		return <div data-testid="problem-card" className="my-1 rounded-xl border bg-card p-4">
+			<SceneHeader spec={part.scene.spec} goalsDone={part.scene.goalsDone} />
+		</div>;
+	}
 	return (
 		<div data-testid="problem-card" className="lh-card-enter my-1 rounded-xl border bg-card p-4">
-			<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Problem</div>
+			<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{labels.problem}</div>
 			<div className="lh-prose text-[15px]">
 				<ToolContentResponse>{statement}</ToolContentResponse>
 			</div>
+			<PracticeBridgeSteps input={input} />
 		</div>
 	);
 }
-
-const OUTCOME_LABEL: Record<string, string> = {
-	solved: "Solved",
-	solvedWithHints: "Solved with hints",
-	movedOn: "Moved on",
-	surrendered: "Surrendered",
-	dismissed: "Dismissed",
-};
 
 /* The outcome chips (owner round 3, 2026-10-05): the EXACT register of the
  * quiz cards' correct/incorrect bubbles. Colors per outcome — solved reads
@@ -100,6 +113,8 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 	// below in the quiz-explanation register (small, muted, low-key).
 	// Nothing collapsible. Legacy inputs (pre-slim records) that carry
 	// their own solutionReveal fall back to it.
+	const labels = copy[useI18n().locale];
+	const OUTCOME_LABEL: Record<string, string> = labels.outcomes;
 	const input = (part.input ?? {}) as { outcome?: string; verdict?: string; solutionReveal?: string };
 	const outcome = typeof input.outcome === "string" ? input.outcome : "";
 	const verdict = typeof input.verdict === "string" ? input.verdict : "";
@@ -111,9 +126,12 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 	if (outcome === "dismissed") {
 		return (
 			<div data-testid="conclude-card" className="my-1 px-1 text-sm text-muted-foreground/70">
-				Problem dismissed.
+				{labels.dismissed}
 			</div>
 		);
+	}
+	if (part.scene) {
+		return <SceneReview state={part.scene} verdict={verdict} modelSolution={reveal} />;
 	}
 
 	return (
@@ -122,7 +140,7 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 			    eyebrow + the outcome in the quiz cards' EXACT chip register —
 			    no more two same-weight headings stacked. */}
 			<div className="mb-1 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-				Concluded
+				{labels.concluded}
 				{(OUTCOME_LABEL[outcome] ?? "") !== "" && outcome !== "dismissed" && (
 					<span className={cn("rounded px-1.5 py-0.5", OUTCOME_CHIP[outcome] ?? OUTCOME_CHIP.movedOn)}>
 						{OUTCOME_LABEL[outcome]}
@@ -142,7 +160,7 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 				<>
 					<div className="my-3 border-t" />
 					<div>
-						<div className="mb-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">Model solution</div>
+						<div className="mb-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">{labels.modelSolution}</div>
 						<div className="lh-prose text-[15px]">
 							<ToolContentResponse>{reveal}</ToolContentResponse>
 						</div>
@@ -177,6 +195,7 @@ function MetadataPopover({
 	concludeInput: { outcome?: string; rung?: unknown; missClass?: unknown; retest?: unknown };
 	problemInput: { mode?: unknown; target?: unknown };
 }) {
+	const labels = copy[useI18n().locale];
 	const [open, setOpen] = useState(false);
 	const triggerRef = useRef<HTMLButtonElement | null>(null);
 	const rootRef = useRef<HTMLDivElement | null>(null);
@@ -239,7 +258,7 @@ function MetadataPopover({
 				aria-expanded={open}
 				className="flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:text-foreground"
 			>
-				Metadata
+				{labels.metadata}
 			</button>
 			{open &&
 				anchor &&
@@ -256,12 +275,12 @@ function MetadataPopover({
 						className="z-50 w-80 max-w-[calc(100vw-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
 					>
 				<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
-						<dt className="text-muted-foreground">Mode</dt>
+						<dt className="text-muted-foreground">{labels.mode}</dt>
 						<dd className="font-mono">{mode || "—"}</dd>
-						<dt className="text-muted-foreground">Targets</dt>
+						<dt className="text-muted-foreground">{labels.targets}</dt>
 						<dd className="font-mono">
 							{targets.length === 0 ? (
-								"untagged"
+								labels.untagged
 							) : (
 								<span>
 									{targets.map((t, i) => (
@@ -273,14 +292,14 @@ function MetadataPopover({
 								</span>
 							)}
 						</dd>
-						<dt className="text-muted-foreground">Outcome</dt>
+						<dt className="text-muted-foreground">{labels.outcome}</dt>
 						<dd className="font-mono">{outcome || "—"}</dd>
-						<dt className="text-muted-foreground">Hint rung</dt>
-						<dd className="font-mono">{rung || "none"}</dd>
-						<dt className="text-muted-foreground">Miss class</dt>
-						<dd className="font-mono">{miss || "none"}</dd>
-						<dt className="text-muted-foreground">Retest</dt>
-						<dd className="font-mono">{retest === undefined ? "—" : retest ? "yes" : "no"}</dd>
+						<dt className="text-muted-foreground">{labels.hintRung}</dt>
+						<dd className="font-mono">{rung || labels.none}</dd>
+						<dt className="text-muted-foreground">{labels.missClass}</dt>
+						<dd className="font-mono">{miss || labels.none}</dd>
+						<dt className="text-muted-foreground">{labels.retest}</dt>
+						<dd className="font-mono">{retest === undefined ? "—" : retest ? labels.yes : labels.no}</dd>
 					</dl>
 					</div>,
 					document.body,
@@ -294,5 +313,6 @@ export function ThinkingCard({ data }: { data: PracticeThinkingData }) {
 	// 50%-italic quote block on expand. Legacy records' commit flag is
 	// deliberately unread (one lane now). A TRANSCRIPT row (owner round,
 	// 2026-10-07): full-width band + rail, arriving expanded.
-	return <ThinkingBlock testId="thinking-card" label="YOUR THINKING" text={data.text} defaultOpen />;
+	const labels = copy[useI18n().locale];
+	return <ThinkingBlock testId="thinking-card" label={labels.thinking} text={data.text} defaultOpen />;
 }

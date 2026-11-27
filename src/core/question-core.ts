@@ -19,6 +19,12 @@
 
 import { Type, type Static } from "typebox";
 import { stripModelValueDebris } from "./value-debris.ts";
+import type { ImageSnapshot } from "./contracts/chat.ts";
+import type { SpokenAnswer } from "./contracts/language.ts";
+import { spokenAnswerText } from "./speech.ts";
+
+export type AnswerType = "single" | "multi" | "numeric" | "ordering" | "matching" | "fill_blanks"
+	| "short_text" | "formula" | "code" | "sketch" | "spoken";
 
 // ─── shared types ───────────────────────────────────────────────────────────
 
@@ -109,36 +115,89 @@ export function askOptionProblems(options: Array<{ label: string; value?: string
 
 /** The full quiz authoring contract: option sanity + correctAnswer must be
  *  gradeable. Empty result = a quiz the dock can arm and grade faithfully. */
-export function quizInputProblems(input: {
-	options: Array<{ label: string; value?: string }>;
-	correctAnswer: string | string[];
-	multiSelect?: boolean;
-}): string[] {
+export function quizInputProblems(input: Partial<QuizAnswerSpec>): string[] {
+	if (input.answerType === "numeric") {
+		const problems: string[] = [];
+		if (!Number.isFinite(input.numericAnswer)) problems.push("numericAnswer is required and must be finite.");
+		if (input.absoluteTolerance === undefined && input.relativeTolerance === undefined) problems.push("Provide absoluteTolerance or relativeTolerance.");
+		for (const key of ["absoluteTolerance", "relativeTolerance"] as const) {
+			if (input[key] !== undefined && (!Number.isFinite(input[key]) || input[key]! < 0)) problems.push(`${key} must be finite and nonnegative.`);
+		}
+		if (input.numericAnswer === 0 && input.relativeTolerance !== undefined && input.absoluteTolerance === undefined) problems.push("A zero numericAnswer with relativeTolerance requires absoluteTolerance.");
+		if (input.unit !== undefined && input.unit.trim().length === 0) problems.push("unit must be nonempty when supplied.");
+		return problems;
+	}
+	if (input.answerType === "ordering") {
+		if (input.options === undefined || input.options.length < 2) return ["ordering requires at least 2 options."];
+		const { problems, keys } = optionProblems(input.options);
+		if (input.correctOrder === undefined || !sameKeys(input.correctOrder, keys)) problems.push("correctOrder must be an exact permutation of option values.");
+		return problems;
+	}
+	if (input.answerType === "matching") {
+		if (input.leftOptions === undefined || input.rightOptions === undefined || input.leftOptions.length < 2 || input.rightOptions.length < 2) return ["matching requires at least 2 leftOptions and 2 rightOptions."];
+		const left = optionProblems(input.leftOptions);
+		const right = optionProblems(input.rightOptions);
+		const problems = [...left.problems.map((p) => `leftOptions: ${p}`), ...right.problems.map((p) => `rightOptions: ${p}`)];
+		if (input.matchingPairs === undefined || !sameKeys(input.matchingPairs.map((p) => p.left), left.keys) || !sameKeys(input.matchingPairs.map((p) => p.right), right.keys)) problems.push("matchingPairs must be a bijection using every left and right option exactly once.");
+		return problems;
+	}
+	if (input.answerType === "fill_blanks") {
+		const placeholders = [...new Set([...input.question!.matchAll(/\{\{(\d+)\}\}/g)].map((m) => m[1]!))];
+		if (input.blanks === undefined || placeholders.length === 0 || !sameKeys(input.blanks.map((b) => b.id), placeholders)) return ["blanks must cover every {{number}} placeholder exactly once, with no extra ids."];
+		return input.blanks.flatMap((blank) => blank.answers.length === 0 || blank.answers.some((a) => a.trim().length === 0) ? [`blanks[${blank.id}].answers must contain nonempty accepted answers.`] : []);
+	}
+	if (input.answerType === "spoken" || input.answerType === "short_text" || input.answerType === "formula" || input.answerType === "code" || input.answerType === "sketch") {
+		return input.referenceAnswer === undefined || input.referenceAnswer.trim().length === 0 ? ["referenceAnswer is required — provide the full reference answer and grading criteria."] : [];
+	}
+	if (input.options === undefined || input.options.length < 2) return ["options is required — provide at least 2 options."];
 	const { problems, keys } = optionProblems(input.options);
+	if (input.correctAnswer === undefined) return [...problems, "correctAnswer is required."];
 
-	// Preserve exact option keys before trying copy-syntax cleanup — the
-	// same option-aware coercion runs at the display and grading seams.
-	const entries = coerceCorrectAnswer(input.correctAnswer, keys);
-	const unique = [...new Set(entries)];
-	if (unique.length === 0 || unique.some((v) => v.length === 0)) {
+	// Preserve exact option keys before trying copy-syntax cleanup, then fall
+	// back to unambiguous option-label matching — the same option-aware
+	// resolution runs at the boundary, display, and grading seams.
+	const resolvedOptions = toResolvedOptionEntries(input.options);
+	const matches = resolveCorrectAnswerEntries(input.correctAnswer, keys, resolvedOptions);
+	if (matches.length === 0 || matches.some((m) => m.kind !== "ambiguous" && m.value.length === 0)) {
 		problems.push("correctAnswer is required — provide the value (or label) of the correct option(s).");
 		return problems;
 	}
-	for (const v of unique) {
-		if (!keys.includes(v)) {
-			problems.push(
-				`correctAnswer "${v}" does not match any option value. Valid values: ${keys.map((k) => `"${k}"`).join(", ")}. ` +
-					"Copy the exact value (or label) of the intended option — never a paraphrase or slug.",
-			);
+	const seenMatched = new Set<string>();
+	const seenUnmatched = new Set<string>();
+	const seenAmbiguous = new Set<string>();
+	for (const m of matches) {
+		if (m.kind === "ambiguous") {
+			if (!seenAmbiguous.has(m.raw)) {
+				seenAmbiguous.add(m.raw);
+				problems.push(
+					`correctAnswer "${m.raw}" is ambiguous — it matches multiple option labels (${m.candidateValues.map((k) => `"${k}"`).join(", ")}). ` +
+						"Specify the intended option's unique value.",
+				);
+			}
+		} else if (m.kind === "unmatched" || !keys.includes(m.value)) {
+			if (!seenUnmatched.has(m.value)) {
+				seenUnmatched.add(m.value);
+				problems.push(
+					`correctAnswer "${m.value}" does not match any option value. Valid values: ${keys.map((k) => `"${k}"`).join(", ")}. ` +
+						"Copy the exact value (or label) of the intended option — never a paraphrase or slug.",
+				);
+			}
+		} else {
+			seenMatched.add(m.value);
 		}
 	}
-	if (unique.length > 1 && input.multiSelect !== true) {
+	const effectiveCount = seenMatched.size + seenUnmatched.size + seenAmbiguous.size;
+	if (effectiveCount > 1 && input.multiSelect !== true && input.answerType !== "multi") {
 		problems.push(
-				`correctAnswer lists ${unique.length} values but multiSelect is not true — a single-select question with several ` +
+				`correctAnswer lists ${effectiveCount} values but multiSelect is not true — a single-select question with several ` +
 					"correct answers can never be answered correctly. Set multiSelect: true, or make exactly one option correct.",
 		);
 	}
 	return problems;
+}
+
+function sameKeys(actual: readonly string[], expected: readonly string[]): boolean {
+	return actual.length === expected.length && new Set(actual).size === actual.length && actual.every((key) => expected.includes(key));
 }
 
 // The SHARED quiz authoring fields — everything except `nodeId`. The probe
@@ -160,14 +219,14 @@ export const quizInputBase = Type.Object({
 		description:
 			"The single quiz question to ask. ONE question per turn: ask, then end your turn — the answer determines the next question.",
 	}),
-	options: Type.Array(Type.Object(quizOptionProps), {
+	options: Type.Optional(Type.Array(Type.Object(quizOptionProps), {
 		minItems: 2,
 		description:
-			"REQUIRED. The answer options (2 or more) as a JSON ARRAY of option objects — never a " +
-			"JSON-encoded string. Options only — there is no free-text mode. " +
+			"Required for choice and ordering: answer options (2 or more) as a JSON ARRAY of option objects — never a " +
+			"JSON-encoded string. Omit for other answer formats. " +
 			"Give each option a stable `value`; you reference the correct one by that value in correctAnswer. " +
 			"Never add your own 'I don't know' option — that choice is added for you.",
-	}),
+	})),
 	multiSelect: Type.Optional(
 		Type.Boolean({
 			description: "Set to true when more than one option is correct and the learner must select all of them.",
@@ -179,18 +238,37 @@ export const quizInputBase = Type.Object({
 			"Use it to reinforce why the correct answer is correct. It is written BEFORE correctAnswer by design: " +
 			"reason it out first, then commit the answer the reasoning supports.",
 	}),
-	correctAnswer: Type.Union([Type.String(), Type.Array(Type.String())], {
+	correctAnswer: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())], {
 		description:
-			"REQUIRED. The correct answer as the option value(s) — the `value` field of the option you intend. " +
+			"Required for choice answers. The correct answer as the option value(s) — the `value` field of the option you intend. " +
 			'Single-select: a single string (e.g. "mercury"). Multi-select: an array of strings (e.g. ["belize", "niue"]); ' +
 			"the learner is only correct if their selection matches this set exactly. " +
 			"Always pass the value, not a position number — this is self-checking and prevents miscounting. " +
 			"A value that matches no option fails validation and the call is returned to you to fix.",
-	}),
+	})),
 	details: Type.Optional(
 		Type.String({ description: "Optional extra context or instructions shown under the question." }),
 	),
+	answerType: Type.Optional(Type.String({
+		enum: ["single", "multi", "numeric", "ordering", "matching", "fill_blanks", "short_text", "formula", "code", "sketch", "spoken"],
+		description: "Answer format. spoken requires referenceAnswer; expected is optional verbatim speech. Omit for legacy choice behavior.",
+	})),
+	expected: Type.Optional(Type.String({ description: "Target-language utterance to read aloud or shadow. Omit for open production." })),
+	numericAnswer: Type.Optional(Type.Number({ description: "Expected numeric value." })),
+	absoluteTolerance: Type.Optional(Type.Number({ minimum: 0, description: "Accepted absolute deviation." })),
+	relativeTolerance: Type.Optional(Type.Number({ minimum: 0, description: "Accepted fractional deviation: 0.02 means 2%." })),
+	unit: Type.Optional(Type.String({ description: "Required unit, compared exactly after trimming; case-sensitive, no conversion." })),
+	correctOrder: Type.Optional(Type.Array(Type.String(), { description: "Exact permutation of option values in correct order." })),
+	leftOptions: Type.Optional(Type.Array(Type.Object(quizOptionProps), { minItems: 2 })),
+	rightOptions: Type.Optional(Type.Array(Type.Object(quizOptionProps), { minItems: 2 })),
+	matchingPairs: Type.Optional(Type.Array(Type.Object({ left: Type.String(), right: Type.String() }))),
+	blanks: Type.Optional(Type.Array(Type.Object({ id: Type.String(), answers: Type.Array(Type.String(), { minItems: 1 }) }))),
+	referenceAnswer: Type.Optional(Type.String({ description: "Full reference answer and grading criteria, committed before the learner answers. Open answers are model graded." })),
+	language: Type.Optional(Type.String({ description: "Programming language for code answers." })),
+	sketchBackground: Type.Optional(Type.String({ enum: ["none", "grid", "axes"] })),
 });
+
+export type QuizAnswerSpec = Static<typeof quizInputBase>;
 
 // The TEACH-side quiz object: the shared base + the plan-position field
 // + the ROLE field (owner design 2026-10-03, "two questions per teaching
@@ -410,6 +488,8 @@ export type QuestionMode = SelectMode | "text";
 
 /** Full question data — stored in the `lh_question` custom entry. */
 export interface QuestionData {
+	answerType?: AnswerType;
+	answerSpec?: QuizAnswerSpec;
 	id: string;
 	kind: QuestionKind;
 	/** quiz only (teach phase, owner 2026-10-03): the question's role in
@@ -434,6 +514,11 @@ export interface QuestionData {
  *  NO questionId (owner, tool-result diet 2026-10-02): it was the
  *  toolCallId restated — the toolResult message already carries it. */
 export interface QuestionAnswerData {
+	spoken?: SpokenAnswer;
+	expected?: string;
+	answerType?: AnswerType;
+	response?: AnswerRequest;
+	assessment?: { score: number; maxScore: number; feedback: string[] };
 	kind: QuestionKind;
 	/** The persisted call's tool NAME (owner, 2026-10-09): probe-phase
 	 *  calls are `probe`/`recall`, teach calls `quiz`/`explain` — the
@@ -483,6 +568,13 @@ export interface ClientQuestion {
 
 /** What the server passes to the bridge when the learner answers. */
 export interface AnswerRequest {
+	spoken?: SpokenAnswer;
+	numericValue?: number;
+	unit?: string;
+	orderedValues?: string[];
+	matches?: { left: string; right: string }[];
+	blanks?: { id: string; value: string }[];
+	sketch?: ImageSnapshot;
 	dontKnow?: boolean;
 	values?: string[]; // option values
 	other?: string; // ask "Other"
@@ -514,6 +606,7 @@ export const emptyDockSelection = (): DockSelection => ({ selected: new Set(), o
 /** In-memory submission snapshot: survives the question form's optimistic
  * unmount, never written to storage. Indices use the call's stable shuffle. */
 export interface QuestionFormDraft {
+	response?: AnswerRequest;
 	selection: DockSelection;
 	thinking: string;
 	other: string;
@@ -621,50 +714,175 @@ export function shuffleOptions(options: QuizOption[], rand: () => number = Math.
 
 // ─── quiz grading ───────────────────────────────────────────────────────────
 
-/** Preserve an exact option key before trying copy-syntax cleanup: a
- *  label's final period, quotes, or backticks can be CONTENT (calculus
- *  incident, 2026-10-12), not model debris. The actual option values are
- *  required so no caller can strip a valid answer before membership.
- *  Non-matches keep the existing whitehead heal (`[":parmenides"]`) and
- *  JSON-stringified multi-select coercion. Shared by boundary, display,
- *  and grading; canonical option keys are never rewritten. */
-export function coerceCorrectAnswer(
+type ResolvedOptionEntry = { label: string; value: string };
+
+type OptionMatchResult =
+	| { kind: "matched"; value: string }
+	| { kind: "ambiguous"; raw: string; candidateValues: string[] }
+	| { kind: "unmatched"; value: string };
+
+function toResolvedOptionEntries(
+	options: readonly { label: string; value?: string }[] | undefined,
+): ResolvedOptionEntry[] {
+	if (!options) return [];
+	const out: ResolvedOptionEntry[] = [];
+	for (const option of options) {
+		const label = option.label.trim();
+		if (label.length === 0) continue;
+		out.push({ label, value: option.value?.trim() || label });
+	}
+	return out;
+}
+
+function matchByUniqueLabel(
+	candidate: string,
+	resolvedOptions: readonly ResolvedOptionEntry[],
+): { kind: "matched"; value: string } | { kind: "ambiguous"; raw: string; candidateValues: string[] } | null {
+	if (candidate.length === 0 || resolvedOptions.length === 0) return null;
+	const exact = resolvedOptions.filter((o) => o.label === candidate);
+	if (exact.length === 1) return { kind: "matched", value: exact[0]!.value };
+	if (exact.length > 1) return { kind: "ambiguous", raw: candidate, candidateValues: exact.map((o) => o.value) };
+	const lower = candidate.toLowerCase();
+	const ci = resolvedOptions.filter((o) => o.label.toLowerCase() === lower);
+	if (ci.length === 1) return { kind: "matched", value: ci[0]!.value };
+	if (ci.length > 1) return { kind: "ambiguous", raw: candidate, candidateValues: ci.map((o) => o.value) };
+	return null;
+}
+
+function matchOptionEntry(
+	raw: string,
+	optionValues: readonly string[],
+	resolvedOptions: readonly ResolvedOptionEntry[],
+): OptionMatchResult {
+	const trimmed = raw.trim();
+	if (optionValues.includes(trimmed)) return { kind: "matched", value: trimmed };
+	const stripped = stripModelValueDebris(raw);
+	if (stripped.length > 0 && optionValues.includes(stripped)) return { kind: "matched", value: stripped };
+	const directLabel = matchByUniqueLabel(trimmed, resolvedOptions);
+	if (directLabel !== null) return directLabel;
+	if (stripped !== trimmed && stripped.length > 0) {
+		const strippedLabel = matchByUniqueLabel(stripped, resolvedOptions);
+		if (strippedLabel !== null) return strippedLabel;
+	}
+	return { kind: "unmatched", value: stripped };
+}
+
+function resolveCorrectAnswerEntries(
 	correctAnswer: string | string[],
 	optionValues: readonly string[],
-): string[] {
-	const clean = (value: string): string => {
-		const trimmed = value.trim();
-		return optionValues.includes(trimmed) ? trimmed : stripModelValueDebris(value);
-	};
-	if (Array.isArray(correctAnswer)) return correctAnswer.map(clean);
+	resolvedOptions: readonly ResolvedOptionEntry[],
+): OptionMatchResult[] {
+	if (Array.isArray(correctAnswer)) {
+		return correctAnswer.map((entry) => matchOptionEntry(entry, optionValues, resolvedOptions));
+	}
 	const trimmed = correctAnswer.trim();
-	// An exact string key can itself look like a JSON array.
-	if (optionValues.includes(trimmed)) return [trimmed];
+	// An exact string key or unique exact label can itself look like a JSON array.
+	if (optionValues.includes(trimmed)) return [{ kind: "matched", value: trimmed }];
+	const exactSingleLabel = resolvedOptions.filter((o) => o.label === trimmed);
+	if (exactSingleLabel.length === 1) return [{ kind: "matched", value: exactSingleLabel[0]!.value }];
 	if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
 		try {
-			const parsed = JSON.parse(trimmed);
-			if (Array.isArray(parsed)) return parsed.map((v) => clean(String(v)));
+			const parsed: unknown = JSON.parse(trimmed);
+			if (Array.isArray(parsed)) {
+				return parsed.map((v) => matchOptionEntry(String(v), optionValues, resolvedOptions));
+			}
 		} catch {
 			// not valid JSON — treat as a single literal value
 		}
 	}
-	return [clean(correctAnswer)];
+	return [matchOptionEntry(correctAnswer, optionValues, resolvedOptions)];
 }
 
-/** Resolve author-supplied value(s) to 1-based display indices. Keying by
- *  value (not position) makes a typo a hard error instead of a silent wrong
- *  grade. Must run AFTER shuffling. */
+/** Preserve an exact option key before trying copy-syntax cleanup: a
+ *  label's final period, quotes, or backticks can be CONTENT (calculus
+ *  incident, 2026-10-12), not model debris. When an entry still matches no
+ *  option value, fall back to an UNAMBIGUOUS option label match (trimmed
+ *  exact first, then trimmed case-insensitive). Ambiguous multi-option label
+ *  collisions are never normalized. */
+export function coerceCorrectAnswer(
+	correctAnswer: string | string[],
+	optionsOrValues: readonly (string | { label: string; value?: string })[],
+	options?: readonly { label: string; value?: string }[],
+): string[] {
+	const hasOptionObjects = optionsOrValues.some((entry) => typeof entry !== "string");
+	const resolvedOptions = options
+		? toResolvedOptionEntries(options)
+		: hasOptionObjects
+			? toResolvedOptionEntries(optionsOrValues as readonly { label: string; value?: string }[])
+			: [];
+	const optionValues = hasOptionObjects
+		? resolvedOptions.map((o) => o.value)
+		: (optionsOrValues as readonly string[]);
+	return resolveCorrectAnswerEntries(correctAnswer, optionValues, resolvedOptions).map((m) =>
+		m.kind === "ambiguous" ? m.raw : m.value,
+	);
+}
+
+/** Normalize choice-question `correctAnswer` entries to canonical `option.value`
+ *  IDs at the `prepareArguments` boundary when every entry resolves unambiguously.
+ *  Well-formed, non-choice, unmatched, or ambiguous inputs pass through untouched
+ *  (same reference) so schema/refinement validation reports errors honestly. */
+export function normalizeQuizChoiceArguments(args: unknown): unknown {
+	if (typeof args !== "object" || args === null || Array.isArray(args)) return args;
+	const rec = args as Record<string, unknown>;
+	if (rec.answerType !== undefined && rec.answerType !== "single" && rec.answerType !== "multi") return args;
+	if (!Array.isArray(rec.options) || rec.options.length < 2) return args;
+	if (!rec.options.every((o) => typeof o === "object" && o !== null && typeof (o as { label?: unknown }).label === "string")) {
+		return args;
+	}
+	const typedOptions = rec.options as Array<{ label: string; value?: unknown }>;
+	if (typedOptions.some((o) => o.value !== undefined && typeof o.value !== "string")) return args;
+	const { problems, keys } = optionProblems(typedOptions as Array<{ label: string; value?: string }>);
+	if (problems.length > 0) return args;
+	const resolvedOptions = toResolvedOptionEntries(typedOptions as Array<{ label: string; value?: string }>);
+
+	const raw = rec.correctAnswer;
+	if (typeof raw === "string") {
+		const results = resolveCorrectAnswerEntries(raw, keys, resolvedOptions);
+		if (results.length === 0 || !results.every((r): r is { kind: "matched"; value: string } => r.kind === "matched")) {
+			return args;
+		}
+		if (results.length === 1) {
+			const canonical = results[0]!.value;
+			return canonical === raw ? args : { ...rec, correctAnswer: canonical };
+		}
+		if (rec.multiSelect === true || rec.answerType === "multi") {
+			return { ...rec, correctAnswer: results.map((r) => r.value) };
+		}
+		return args;
+	}
+	if (Array.isArray(raw) && raw.every((entry) => typeof entry === "string")) {
+		const results = (raw as string[]).map((entry) => matchOptionEntry(entry, keys, resolvedOptions));
+		const next = results.map((r, i) => (r.kind === "matched" ? r.value : (raw as string[])[i]!));
+		if (next.every((v, i) => v === (raw as string[])[i])) return args;
+		return { ...rec, correctAnswer: next };
+	}
+	return args;
+}
+
+/** Resolve author-supplied value(s) (or unambiguous option labels) to 1-based
+ *  display indices. Keying by value/label (not position) makes a typo or
+ *  ambiguous duplicate label a hard error instead of a silent wrong grade.
+ *  Must run AFTER shuffling. */
 export function resolveCorrect(
 	correctAnswer: string | string[] | undefined,
 	options: QuizOption[],
 ): { indices: number[]; error?: string } {
 	if (correctAnswer === undefined) return { indices: [], error: "correctAnswer is required" };
-	const arr = coerceCorrectAnswer(correctAnswer, options.map((o) => o.value));
-	if (arr.length === 0) return { indices: [], error: "correctAnswer is required" };
+	const optionValues = options.map((o) => o.value);
+	const resolvedOptions = toResolvedOptionEntries(options);
+	const matches = resolveCorrectAnswerEntries(correctAnswer, optionValues, resolvedOptions);
+	if (matches.length === 0) return { indices: [], error: "correctAnswer is required" };
 	const byValue = new Map(options.map((o, i) => [o.value, i + 1]));
 	const indices: number[] = [];
-	for (const raw of arr) {
-		const v = typeof raw === "string" ? raw.trim() : raw;
+	for (const m of matches) {
+		if (m.kind === "ambiguous") {
+			return {
+				indices: [],
+				error: `correctAnswer "${m.raw}" is ambiguous — matches multiple option labels (${m.candidateValues.map((v) => `"${v}"`).join(", ")})`,
+			};
+		}
+		const v = m.value.trim();
 		const idx = byValue.get(v);
 		if (idx === undefined) {
 			const known = options.map((o) => `"${o.value}"`).join(", ");
@@ -675,6 +893,8 @@ export function resolveCorrect(
 	return { indices: Array.from(new Set(indices)).sort((a, b) => a - b) };
 }
 
+export const resolveCorrectIndices = resolveCorrect;
+
 /** Exact-set match: same number of selections, same indices. */
 export function isCorrect(selectedIndices: number[], correctIndices: number[]): boolean {
 	if (selectedIndices.length !== correctIndices.length) return false;
@@ -684,6 +904,100 @@ export function isCorrect(selectedIndices: number[], correctIndices: number[]): 
 }
 
 // ─── arming + answering ─────────────────────────────────────────────────────
+
+/** Readiness describes learner input, independently of grading and skipping. */
+export function isAnswerReady(input: QuizAnswerSpec, response: AnswerRequest): boolean {
+	switch (input.answerType as AnswerType | undefined) {
+		case "spoken":
+			return response.spoken !== undefined && response.spoken.transcript.trim().length > 0;
+		case "numeric":
+			return Number.isFinite(response.numericValue) && (input.unit === undefined || (response.unit !== undefined && response.unit.trim().length > 0));
+		case "ordering":
+			return response.orderedValues !== undefined && sameKeys(response.orderedValues, normalizeOptions(input.options).map((o) => o.value));
+		case "matching": {
+			const left = normalizeOptions(input.leftOptions).map((o) => o.value);
+			const right = normalizeOptions(input.rightOptions).map((o) => o.value);
+			return response.matches !== undefined && sameKeys(response.matches.map((p) => p.left), left) && sameKeys(response.matches.map((p) => p.right), right);
+		}
+		case "fill_blanks":
+			return response.blanks !== undefined && sameKeys(response.blanks.map((b) => b.id), input.blanks!.map((b) => b.id)) && response.blanks.every((b) => b.value.trim().length > 0);
+		case "short_text": case "formula": case "code":
+			return response.text !== undefined && response.text.trim().length > 0;
+		case "sketch":
+			return response.sketch !== undefined && response.sketch.data.length > 0;
+		case "single": case "multi": case undefined:
+			return response.values !== undefined && response.values.length > 0;
+	}
+}
+
+function normalizedAnswer(value: string): string {
+	return value.trim().toLowerCase();
+}
+
+/** New deterministic formats retain a readable reference and item-level feedback. */
+function gradeStructuredAnswer(base: QuestionAnswerData, input: QuizAnswerSpec, req: AnswerRequest): void {
+	const feedback: string[] = [];
+	let score = 0;
+	let maxScore = 1;
+	switch (input.answerType as AnswerType) {
+		case "numeric": {
+			const expected = input.numericAnswer!;
+			const deviation = base.dontKnow || req.numericValue === undefined ? undefined : Math.abs(req.numericValue - expected);
+			const bound = Math.max(input.absoluteTolerance === undefined ? 0 : input.absoluteTolerance, input.relativeTolerance === undefined ? 0 : Math.abs(expected) * input.relativeTolerance);
+			const unitCorrect = input.unit === undefined || (req.unit !== undefined && req.unit.trim() === input.unit.trim());
+			const rounding = bound === 0 ? 0 : Number.EPSILON * Math.max(Math.abs(expected), Math.abs(req.numericValue === undefined ? 0 : req.numericValue), bound);
+			score = !base.dontKnow && deviation !== undefined && Number.isFinite(req.numericValue) && deviation <= bound + rounding && unitCorrect ? 1 : 0;
+			const percent = deviation === undefined ? "unanswered" : expected === 0 ? (deviation === 0 ? "0%" : "undefined for a zero expected value") : `${Number((deviation / Math.abs(expected) * 100).toPrecision(8))}%`;
+			const displayedDeviation = deviation === undefined ? "unanswered" : Number(deviation.toPrecision(8));
+			base.committed = `${expected}${input.unit === undefined ? "" : ` ${input.unit}`} (tolerance ±${bound})`;
+			feedback.push(`Learner: ${base.dontKnow || req.numericValue === undefined ? "unanswered" : `${req.numericValue}${req.unit === undefined ? "" : ` ${req.unit}`}`}; expected: ${expected}${input.unit === undefined ? "" : ` ${input.unit}`}. Absolute deviation: ${displayedDeviation}; percent deviation: ${percent}; allowed absolute deviation: ${bound}.`);
+			if (!unitCorrect) feedback.push(`Unit mismatch: learner "${req.unit === undefined ? "unanswered" : req.unit}"; expected "${input.unit}" (no unit conversion).`);
+			break;
+		}
+		case "ordering": {
+			const options = normalizeOptions(input.options);
+			const label = (value: string) => options.find((o) => o.value === value)!.label;
+			const expected = input.correctOrder!;
+			maxScore = expected.length;
+			expected.forEach((value, index) => {
+				const actual = base.dontKnow ? undefined : req.orderedValues?.[index];
+				if (actual === value) score++;
+				else feedback.push(`Position ${index + 1}: learner "${actual === undefined ? "unanswered" : label(actual)}"; expected "${label(value)}".`);
+			});
+			base.committed = expected.map(label).join(" → ");
+			feedback.unshift(`${maxScore - score} misplaced of ${maxScore}. Learner: ${base.dontKnow || req.orderedValues === undefined ? "unanswered" : req.orderedValues.map(label).join(" → ")}; expected: ${base.committed}.`);
+			break;
+		}
+		case "matching": {
+			const left = normalizeOptions(input.leftOptions);
+			const right = normalizeOptions(input.rightOptions);
+			const leftLabel = (value: string) => left.find((o) => o.value === value)!.label;
+			const rightLabel = (value: string) => right.find((o) => o.value === value)!.label;
+			const expected = input.matchingPairs!;
+			maxScore = expected.length;
+			expected.forEach((pair) => {
+				const actual = base.dontKnow ? undefined : req.matches?.find((p) => p.left === pair.left)?.right;
+				if (actual === pair.right) score++;
+				feedback.push(`${leftLabel(pair.left)}: learner "${actual === undefined ? "unanswered" : rightLabel(actual)}"; expected "${rightLabel(pair.right)}".${actual === pair.right ? "" : " Incorrect match."}`);
+			});
+			base.committed = expected.map((p) => `${leftLabel(p.left)} → ${rightLabel(p.right)}`).join("; ");
+			break;
+		}
+		case "fill_blanks": {
+			maxScore = input.blanks!.length;
+			input.blanks!.forEach((blank) => {
+				const actual = base.dontKnow ? undefined : req.blanks?.find((b) => b.id === blank.id)?.value;
+				const correct = actual !== undefined && blank.answers.some((a) => normalizedAnswer(a) === normalizedAnswer(actual));
+				if (correct) score++;
+				feedback.push(`Blank {{${blank.id}}}: learner "${actual === undefined ? "unanswered" : actual}"; expected ${blank.answers.map((a) => `"${a}"`).join(" or ")}.${correct ? "" : " Incorrect blank."}`);
+			});
+			base.committed = input.blanks!.map((b) => `{{${b.id}}}: ${b.answers.join(" / ")}`).join("; ");
+			break;
+		}
+	}
+	base.correct = !base.dontKnow && isAnswerReady(input, req) && score === maxScore;
+	base.assessment = { score, maxScore, feedback };
+}
 
 export function toClientQuestion(qd: QuestionData): ClientQuestion {
 	return {
@@ -718,6 +1032,26 @@ export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string)
 		readingThinking: req.readingThinking?.trim() || undefined,
 		answeredAt: new Date().toISOString(),
 	};
+	if (qd.kind === "quiz" && qd.answerType !== undefined) {
+		base.answerType = qd.answerType;
+		base.response = base.dontKnow ? undefined : req;
+	}
+	if (qd.kind === "quiz" && qd.answerType !== undefined && qd.answerType !== "single" && qd.answerType !== "multi") {
+		const input = qd.answerSpec!;
+		base.explanation = qd.explanation;
+		if (!base.dontKnow && req.confidence !== undefined) base.confidence = Math.max(0, Math.min(100, Math.round(req.confidence)));
+		if (qd.answerType === "spoken") {
+			base.committed = input.referenceAnswer;
+			base.expected = input.expected;
+			if (!base.dontKnow) base.spoken = req.spoken;
+		} else if (qd.answerType === "short_text" || qd.answerType === "formula" || qd.answerType === "code" || qd.answerType === "sketch") {
+			base.committed = input.referenceAnswer;
+			if (!base.dontKnow && req.text !== undefined) base.text = req.text;
+		} else {
+			gradeStructuredAnswer(base, input, req);
+		}
+		return base;
+	}
 	// resolve selected option values → OptionAnswer (in display order)
 	if (req.values && req.values.length > 0) {
 		const byValue = new Map(qd.options.map((o, i) => [o.value, { ...o, index: i + 1 }]));
@@ -735,6 +1069,17 @@ export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string)
 		base.correctIndices = qd.correctIndices ?? [];
 		base.explanation = qd.explanation;
 		base.correct = base.dontKnow ? false : isCorrect(base.answers.map((a) => a.index), qd.correctIndices ?? []);
+		if (qd.answerType === "multi") {
+			const expected = qd.correctIndices!;
+			const selected = new Set(base.dontKnow ? [] : base.answers.map((a) => a.index));
+			const right = [...selected].filter((index) => expected.includes(index)).length;
+			const wrong = [...selected].filter((index) => !expected.includes(index)).length;
+			const missed = expected.filter((index) => !selected.has(index));
+			base.assessment = {
+				score: Math.max(0, right - wrong), maxScore: expected.length,
+				feedback: [`Learner selected: ${base.dontKnow || base.answers.length === 0 ? "unanswered" : base.answers.map((a) => a.label).join(", ")}; expected: ${expected.map((index) => qd.options[index - 1]!.label).join(", ")}.`, ...[...selected].filter((index) => !expected.includes(index)).map((index) => `Incorrect selection: ${qd.options[index - 1]!.label}.`), ...missed.map((index) => `Missing selection: ${qd.options[index - 1]!.label}.`)],
+			};
+		}
 		// The confidence slider rides on real quiz answers only — never on
 		// "I don't know" (no answer, no probability). Clamped defensively;
 		// the dock snaps to the grid, the record accepts any integer.
@@ -779,6 +1124,19 @@ export function dismissedAnswer(kind: QuestionKind, questionText: string): Quest
 export function compactAnswerForModel(ad: QuestionAnswerData): Record<string, unknown> {
 	if (ad.dismissed) return { kind: ad.kind, dismissed: true };
 	const out: Record<string, unknown> = { kind: ad.kind };
+	if (ad.answerType !== undefined) out.answerType = ad.answerType;
+	if (ad.spoken) out.spoken = spokenAnswerText(ad.spoken, ad.expected);
+	if (ad.response) {
+		const response: Record<string, unknown> = {};
+		for (const key of ["numericValue", "unit", "orderedValues", "matches", "blanks"] as const) {
+			if (ad.response[key] !== undefined) response[key] = ad.response[key];
+		}
+		const sketch = ad.response.sketch;
+		if (sketch) response.sketch = { attachedImage: true, mimeType: sketch.mimeType, width: sketch.width, height: sketch.height };
+		if (Object.keys(response).length > 0) out.response = response;
+	}
+	if (ad.assessment) out.assessment = ad.assessment;
+	if (ad.answerType && ad.correct === undefined && !ad.dontKnow) out.grading = "Judge the learner's answer against your committed referenceAnswer and grading criteria.";
 	if (ad.dontKnow) out.dontKnow = true;
 	// Array.isArray: the seam is called with `unknown` answers (test
 	// fixtures, foreign records) — degrade to omission, never crash.

@@ -343,13 +343,24 @@ describe("pi thinking truth (pinned against pi-ai upgrades)", () => {
  *  finds a claude binary when installed is true. */
 function withClaudeInstalled(installed: boolean, fn: () => void, enabled = true): void {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-catalog-"));
-	const saved = { PATH: process.env.PATH, HOME: process.env.HOME, npm_config_prefix: process.env.npm_config_prefix };
+	const saved = {
+		PATH: process.env.PATH,
+		HOME: process.env.HOME,
+		USERPROFILE: process.env.USERPROFILE,
+		APPDATA: process.env.APPDATA,
+		npm_config_prefix: process.env.npm_config_prefix,
+	};
 	const settings = readSettings();
 	writeSettings({ ...(settings ?? { version: 1 }), claudeCode: { enabled } });
 
-	if (installed) fs.writeFileSync(path.join(dir, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+	if (installed) {
+		const binaryName = process.platform === "win32" ? "claude.exe" : "claude";
+		fs.writeFileSync(path.join(dir, binaryName), "#!/bin/sh\n", { mode: 0o755 });
+	}
 	process.env.PATH = dir;
 	process.env.HOME = dir;
+	process.env.USERPROFILE = dir;
+	process.env.APPDATA = path.join(dir, "AppData", "Roaming");
 	delete process.env.npm_config_prefix;
 
 	try {

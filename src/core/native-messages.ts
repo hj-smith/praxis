@@ -35,7 +35,7 @@
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Message, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import { QUESTION_TOOLS, type PendingQuestion } from "./pending.ts";
+import { QUESTION_TOOLS, isQuestionToolCall, isQuestionToolResult, type PendingQuestion } from "./pending.ts"; // [recall]
 import { CLAUDE_CODE_PROVIDER } from "./contracts/claude-code.ts";
 import {
 	CONCLUDE_ACK_TEXT,
@@ -46,6 +46,8 @@ import {
 import { compactAnswerForModel, type QuestionAnswerData } from "./question-core.ts";
 import { activeCompactionOf, keptIndexFor } from "./compaction.ts";
 import { parseQuestionInput } from "./tool-parts.ts";
+import type { SceneLine, SceneTurnRequest, SceneTurnResponse } from "./contracts/language.ts";
+import { acousticNotesText } from "./speech.ts";
 
 /** The hard-invariant wording for an aborted turn's unanswered calls —
  *  carried over verbatim from the pre-native era so the model's view
@@ -64,11 +66,17 @@ export const INTERRUPTED_TEXT =
  * keys rendering on customType; the flag documents intent).
  */
 export interface LhMarkerMessage {
+	/** Receipt on the learner line: committed together with the complete scene turn. */
+	sceneTurn?: { request: SceneTurnRequest; response: SceneTurnResponse };
 	/** Record identity (pi messages carry no id — see the file header). */
 	id: string;
 	role: "custom";
 	customType:
 		| "graph-context"
+		| "practice-context"
+		| "scene-line"
+		| "scene-coach"
+		| "scene-end"
 		| "probe-handoff"
 		| "subagent-steer"
 		| "subagent-abort"
@@ -188,6 +196,45 @@ export function newUserMessage(text: string): LhMessage & UserMessage {
 	};
 }
 
+export function sceneLineText(line: SceneLine): string {
+	const label = line.role === "character"
+		? `Character ${line.speaker}`
+		: line.via === "speech"
+			? "Learner / speech-recognition transcript (may contain recognition errors)"
+			: "Learner / typed (no pronunciation evidence)";
+	return [
+		`[SCENE ${line.problemCallId}; beat ${line.beat}] ${label}: ${line.text}`,
+		...(line.assessment === undefined ? [] : [acousticNotesText(line.assessment)]),
+		...(line.beatStatus === undefined ? [] : [`Beat status: ${line.beatStatus}`]),
+	].join("\n");
+}
+
+export function newSceneLineMessage(line: SceneLine): LhMarkerMessage {
+	return {
+		id: newMessageId(), role: "custom", customType: "scene-line", content: sceneLineText(line),
+		display: false, details: line, timestamp: Date.now(),
+	};
+}
+
+export function newPracticeContextMessage(text: string): LhMarkerMessage {
+	return {
+		id: newMessageId(), role: "custom", customType: "practice-context", content: `[Lesson-to-practice context]\n${text}`,
+		display: false, details: {}, timestamp: Date.now(),
+	};
+}
+
+export function newSceneControlMessage(problemCallId: string, type: "scene-coach" | "scene-end", text?: string): LhMarkerMessage {
+	const content = type === "scene-coach"
+		? `[SCENE COACH ${problemCallId}] Learner asks: ${text}\nGive exactly one hint rung, the lowest that can help, ` +
+			"in the native language. Continue from earlier hints on this scene; do not speak for a character or advance beats."
+		: `[SCENE END ${problemCallId}] The learner ends the scene. Call conclude now using the recorded dialogue and ` +
+			"highest hint rung; quote the learner's actual lines in the verdict. Do not pose a new problem.";
+	return {
+		id: newMessageId(), role: "custom", customType: type, content, display: true,
+		details: { problemCallId, ...(text === undefined ? {} : { text }) }, timestamp: Date.now(),
+	};
+}
+
 /** A steered user message (mid-turn composer steering, owner 2026-10-03):
  *  a plain user message with the CLIENT-minted steer id — the same object
  *  rides agent.steer(), the live stream's message events, and the settled
@@ -208,12 +255,16 @@ export function newAnswerResult(
 	toolName: string,
 	answer: unknown,
 ): LhMessage & ToolResultMessage {
+	const sketch = (answer as QuestionAnswerData).response?.sketch;
 	return {
 		id: newMessageId(),
 		role: "toolResult",
 		toolCallId,
 		toolName,
-		content: [{ type: "text", text: JSON.stringify(compactAnswerForModel(answer as QuestionAnswerData)) }],
+		content: [
+			{ type: "text", text: JSON.stringify(compactAnswerForModel(answer as QuestionAnswerData)) },
+			...(sketch ? [{ type: "image" as const, mimeType: sketch.mimeType, data: sketch.data }] : []),
+		],
 		// 0.87.1 narrowed ToolResultMessage.details to JsonRepresentation —
 		// our payloads are JSON-safe answer structures, so the cast is honest.
 		details: answer as ToolResultMessage["details"],
@@ -267,6 +318,7 @@ export interface GraphContextPick {
 	id: string;
 	name: string;
 	statement: string;
+	lastChannel?: "spoken" | "heard" | "typed";
 }
 
 /** The session's map context (owner, 2026-10-04): a SEPARATE custom
@@ -291,7 +343,8 @@ export function newGraphContextMessage(picks: readonly GraphContextPick[], chain
 		"[Session context] — picked from the learner's knowledge map when starting this session:",
 		"",
 		"Propositions (id — name: statement; the problem tool's target field uses these ids):",
-		...picks.map((p) => `- [${p.id}] ${p.name}: ${p.statement}`),
+		...picks.map((p) => `- [${p.id}] ${p.name}: ${p.statement}` +
+			(p.lastChannel === undefined ? "" : ` (last review channel: ${p.lastChannel})`)),
 	];
 	if (chains.length > 0) {
 		lines.push("", "Reasoning chains among them (premises → conclusion):", ...chains.map((c) => `- ${c}`));
@@ -419,7 +472,7 @@ export function concludedByDismissalPair(
  *  subject is the call, not a dangling result). */
 /** The ids of tool calls whose results are CLEAN (not errored) — the only
  *  calls that ever happened, per the honest-activation ruling. */
-function cleanToolCallIds(messages: readonly LhMessage[]): Set<string> {
+export function cleanToolCallIds(messages: readonly LhMessage[]): Set<string> {
 	const ids = new Set<string>();
 	for (const m of messages) {
 		if ((m as { role?: string }).role !== "toolResult") continue;
@@ -633,7 +686,7 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 			if (marker.customType === "compaction" && head !== null) continue;
 			out.push({
 				role: "user",
-				content: [{ type: "text", text: marker.content }],
+				content: [{ type: "text", text: marker.customType === "scene-line" ? sceneLineText(marker.details as SceneLine) : marker.content }],
 			timestamp: marker.timestamp,
 			});
 			continue;
@@ -728,7 +781,7 @@ export function questionCallsOf(messages: readonly LhMessage[]): QuestionCall[] 
 		const answered = resultIdsFrom(messages.slice(mi + 1));
 		const calls: QuestionCall[] = [];
 		for (const [contentIndex, block] of assistant.content.entries()) {
-			if (block.type !== "toolCall" || !(QUESTION_TOOLS as readonly string[]).includes(block.name) || answered.has(block.id)) continue;
+			if (block.type !== "toolCall" || !isQuestionToolCall(block.name, block.arguments) || answered.has(block.id)) continue; // [recall]
 			const status = assistant.stopReason === "error" || assistant.stopReason === "aborted" ? "failed"
 				: assistant.stopReason === "pending" ? "streaming"
 				: assistant.stopReason === "length" || block.argumentsError || !parseQuestionInput(block.name, block.arguments) ? "malformed"
@@ -846,14 +899,16 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 	if (message.role === "system" || message.role === "assistant") return "neutral";
 	if (message.role === "custom") {
 		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
-		if (["practice-thinking", "practice-next"].includes(message.customType)) return "learner";
-		return ["graph-context", "plan-block", "problem-dismissed", "compaction"].includes(message.customType) ? "neutral" : "unrecognizable";
+		if (["practice-thinking", "practice-next", "scene-coach", "scene-end"].includes(message.customType)) return "learner";
+		if (message.customType === "scene-line") return (message.details as SceneLine).role === "learner" ? "learner" : "neutral";
+		return ["graph-context", "practice-context", "plan-block", "problem-dismissed", "compaction"].includes(message.customType)
+			? "neutral" : "unrecognizable";
 	}
 	if (message.role === "toolResult") {
 		if (message.isError && (message.details as { questionRecovery?: unknown } | null)?.questionRecovery === true) {
 			return questionCallsOf(history as readonly LhMessage[]).some(call => call.status === "malformed" && call.toolCallId === message.toolCallId && call.tool === message.toolName) ? "learner" : "unrecognizable";
 		}
-		if (!(QUESTION_TOOLS as readonly string[]).includes(message.toolName) || message.isError || message.details == null || (message.details as { dismissed?: boolean }).dismissed) return "neutral";
+		if (!isQuestionToolResult(message.toolName, message.details) || message.isError || message.details == null || (message.details as { dismissed?: boolean }).dismissed) return "neutral"; // [recall]
 		const details = message.details as Partial<QuestionAnswerData>;
 		if (!["quiz", "ask", "explain"].includes(details.kind ?? "") || typeof details.questionText !== "string" || typeof details.dontKnow !== "boolean" || !Array.isArray(details.answers) || typeof details.answeredAt !== "string") return "unrecognizable";
 		const calls = history.flatMap((m) => m.role === "assistant" ? m.content.filter((b) => b.type === "toolCall" && b.id === message.toolCallId) : []);

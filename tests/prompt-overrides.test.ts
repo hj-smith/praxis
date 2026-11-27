@@ -179,12 +179,15 @@ describe("the source-derived segment list", () => {
 			[
 				"system-prompt.md",
 				"prober/10-probe-doctrine.md",
+				"shared/05-language.md", // [i18n] Shared learner-language guidance.
 				"shared/10-voice.md",
 				"shared/15-accuracy.md",
 				"shared/16-mental-model.md",
 				"shared/20-question-tools.md",
 				"shared/25-confidence.md",
 				"shared/30-learner-files.md",
+				"shared/30-learner-profile.md",
+				"shared/35-recall.md", // [recall] The new retrieval instructions compose for every agent.
 				"shared/40-formatting.md",
 			],
 		);
@@ -416,11 +419,18 @@ describe("Practice settings API and effective prompt loading", () => {
 		assert.equal(response.status, 200);
 		const view = await response.json();
 		for (const kind of ["teacher", "prober", "practice"] as const) {
-			assert.deepEqual(view[kind], effectivePromptSegments(kind, readSettingsRecord()?.agent?.prompts ?? {}));
+			const switches = readSettingsRecord()?.agent?.prompts ?? {};
+			assert.deepEqual(view[kind], [
+				...effectivePromptSegments(kind, switches),
+				...effectivePromptSegments(kind, switches, true).filter((segment) => segment.path.startsWith("language/")),
+			]);
 		}
-		assert.deepEqual(view.practice.map((s: { path: string }) => s.path), [
-			"practice/00-base.md", "practice/10-doctrine.md",
-			"shared/10-voice.md", "shared/15-accuracy.md", "shared/16-mental-model.md", "shared/40-formatting.md",
+		assert.deepEqual(view.practice.filter((s: { path: string }) => !s.path.startsWith("language/"))
+			.map((s: { path: string }) => s.path), [
+			"practice/00-base.md", "practice/10-doctrine.md", "practice/20-review-routing.md",
+			"shared/05-language.md", // [i18n] Practice explicitly includes learner-language guidance.
+			"shared/10-voice.md", "shared/15-accuracy.md", "shared/16-mental-model.md",
+			"shared/35-recall.md", "shared/40-formatting.md", // [recall]
 		]);
 		assert.ok(!view.practice.some((s: { path: string }) => s.path === "system-prompt.md"));
 	});

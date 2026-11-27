@@ -78,7 +78,6 @@ async function subagentSummarizer(prompt: string, engine: PiEngine): Promise<{ s
 		prompt,
 		engine,
 		systemPrompt: SUMMARIZER_SYSTEM_PROMPT,
-		maxTurns: 1,
 		onUsage: (u) => {
 			usage = u;
 		},

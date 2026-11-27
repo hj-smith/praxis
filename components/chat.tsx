@@ -1,5 +1,9 @@
 "use client";
 
+import { SessionLanguageProvider } from "@/components/language/language-context"; // [voice-ui]
+import { SceneSessionProvider } from "@/components/language/scene-session"; // [voice-ui]
+
+import { useI18n, useT, type Locale } from "@/lib/i18n";
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useChatSession } from "@/components/session";
 import { visibleQueuedSteers } from "@/components/session-core";
@@ -28,7 +32,7 @@ import { ChatSessionComposer } from "@/components/composer";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { dockStateKey } from "@/components/dock-state-key";
-import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
+import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt } from "@/components/opening-prompt";
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
 import { QueuedSteersBody, type QueuedSteerLine } from "@/components/queued-steers";
 import { DictationBar, finishDictation, joinDictation, useDictation } from "@/components/dictation";
@@ -49,7 +53,9 @@ import {
 	type ModelSlotName,
 } from "@/src/core";
 import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
-import { PlanMarginalia, planExists } from "@/components/plan-window";
+import { PlanWindow, planExists, usePlanProgressLabel } from "@/components/plan-window";
+
+const ROUTE_PANEL_KEY = "lh.routePanel";
 import { MermaidOverlay, SessionMermaidContext } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
 import { ArrowRightIcon, DumbbellIcon, WaypointsIcon } from "lucide-react";
@@ -58,8 +64,11 @@ import { QuestionDock } from "@/components/question-dock";
 import { SessionFind } from "@/components/session-find";
 import { SessionMessageNavigation } from "@/components/session-navigation";
 import { PracticeDock } from "@/components/practice-dock";
+import { PracticeWindow, practicePanelAvailable } from "@/components/practice-window";
+import { displayTitle } from "@/components/session-title";
 import { ThinkingCard, type PracticeThinkingData } from "@/components/practice-cards";
 import { GraphContextCard, type GraphContextData } from "@/components/graph-context-card";
+import { RecallContextCard, type RecallContextData } from "@/components/recall-context-card"; // [recall]
 import { TopBar } from "@/components/top-bar";
 import type { ArtifactPartProps, JobRecord, Phase3, QuestionAnswerData, QuestionFormDraft, TurnUsage, SessionPricing } from "@/src/core";
 import type { LhViewMessage } from "@/src/core";
@@ -70,6 +79,7 @@ import {
 	type CompactionDividerData,
 } from "@/components/compaction-divider";
 import { CoverageRing } from "@/components/extraction-coverage";
+import { PracticeBridgeButton } from "@/components/practice-bridge-button"; // [bridge]
 import { Button } from "@/components/ui/button";
 import {
 	activeProblemOf,
@@ -82,6 +92,7 @@ import {
 	phaseTimeline,
 	teachStepIndex,
 	toolQuestionKind,
+	isQuestionToolCall, // [recall]
 	questionNeedsReveal,
 } from "@/src/core";
 import { ReadingThinkingField } from "@/components/reading-thinking";
@@ -94,8 +105,33 @@ import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/th
  * deliberately narrower (~46rem centered) per the reference. Same ELEMENT,
  * same place — width polish only.
  */
-const COLUMN = "mx-auto w-full max-w-none px-6";
-const DOCK = "mx-auto w-full max-w-[46rem] px-4";
+const COLUMN = "mx-auto w-full max-w-[60rem] xl:max-w-[70rem] 2xl:max-w-[82rem] min-[1920px]:max-w-[94rem] px-6 sm:px-8";
+const DOCK = "mx-auto w-full max-w-[54rem] xl:max-w-[64rem] 2xl:max-w-[76rem] min-[1920px]:max-w-[86rem] px-4";
+
+function localizeSystemUserPrompt(raw: string, locale: Locale): string {
+	if (locale !== "zh-CN") return raw;
+	const trimmed = raw.trim();
+	if (trimmed === "Next problem") return "下一题";
+	const practiceMatch = /^Practice this lesson:\s*(.+?)\.\s*\n+(?:Lesson topics:\s*(.+?)\.\s*\n+)?(Use the attached lesson propositions in their teaching order as the scope\.|Use these lesson topics as the scope; no extracted propositions are available\.)\s*\n+Begin with a worked example[\s\S]*$/i.exec(trimmed);
+	if (practiceMatch) {
+		const lessonTitle = practiceMatch[1]!.trim();
+		const topics = practiceMatch[2]?.trim();
+		const isFallback = /no extracted propositions/i.test(practiceMatch[3]!);
+		return [
+			`开始练习本课内容：${lessonTitle}。`,
+			...(topics ? [`本课要点：${topics}。`] : []),
+			isFallback
+				? "当前尚无已提取的命题，请以以上课程要点作为练习范围。"
+				: "按教学顺序以所附本课命题与推理链作为练习范围。",
+			"先从完整拆解步骤与理由的例题开始，再过渡到步骤补全题，最后进入独立练习。",
+		].join("\n\n");
+	}
+	const reviewMatch = /^Spaced review:\s*(\d+)\s+propositions?\s+(?:is|are)\s+due\.\s*Pose one problem per proposition[\s\S]*$/i.exec(trimmed);
+	if (reviewMatch) {
+		return `间隔复习：当前有 ${reviewMatch[1]} 条命题到期。请围绕会话上下文中的命题逐一出题（变换表层情境，不直接点破命题名称），并标记目标命题以更新复习排程。`;
+	}
+	return raw;
+}
 // The DOCK container's fixed width (46rem) and the plan marginalia's
 // geometry (owner, plan-placement round): the bare diagram sits in the
 // dock band's RIGHT flank — MARGIN_GAP from the DOCK container's edge and
@@ -246,6 +282,8 @@ export function Chat({
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
 }) {
+	const t = useT();
+	const { locale } = useI18n();
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
@@ -886,6 +924,7 @@ export function Chat({
 	// (invisible, clickable) button in the bottom-right whenever a question
 	// was pending with no plan yet (owner report, UI round 2026-10-01).
 	const hasPlan = useMemo(() => planExists(messages), [messages]);
+	const hasPracticeScope = useMemo(() => !hasPlan && practicePanelAvailable(messages, kind), [hasPlan, messages, kind]);
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
 	// turn settle — the moment this session's uncovered mass changes.
 	const [coverageTick, setCoverageTick] = useState(0);
@@ -916,6 +955,17 @@ export function Chat({
 	// The session's live plan (drives the top-bar chip; the marginalia
 	// derives its own from the same transcript).
 	const planTree = useMemo(() => latestTree(messages), [messages]);
+	const planProgress = usePlanProgressLabel(messages);
+	// The wide-screen route panel is on demand (owner, 2026-11-18): closed by
+	// default, opened from the top-bar progress chip, remembered per device.
+	const [routePanelOpen, setRoutePanelOpen] = useState(false);
+	useEffect(() => {
+		try { setRoutePanelOpen(localStorage.getItem(ROUTE_PANEL_KEY) === "open"); } catch { /* per-device convenience */ }
+	}, []);
+	const toggleRoutePanel = useCallback((open: boolean) => {
+		setRoutePanelOpen(open);
+		try { localStorage.setItem(ROUTE_PANEL_KEY, open ? "open" : "closed"); } catch { /* per-device convenience */ }
+	}, []);
 
 	// ── Session usage (wave-4 stats bar) ──
 	// The money channel: the record's turns log and read-time server Pi
@@ -1264,6 +1314,10 @@ export function Chat({
 				openSetup: () => setSetupOpen(true),
 			}}
 		>
+		<SessionLanguageProvider chatId={chatId}>{/* [voice-ui] */}
+		<SceneSessionProvider chatId={chatId} messages={nativeMessages} // [voice-ui]
+			busy={status === "submitted" || status === "streaming"} // [voice-ui]
+			onTurnAccepted={resumeStream} onStateChange={syncFromServer}>{/* [voice-ui] */}
 		<SessionMermaidContext.Provider
 			value={{
 				openMermaid: setMermaidFocus,
@@ -1277,8 +1331,8 @@ export function Chat({
 		    chip) spans from the left sidebar's edge to the panel's edge. The
 		    dock overlays the column bottom (outside the scroller); a spacer in
 		    the transcript reserves its height. */}
-		<div className="flex h-dvh">
-			<div className="flex min-w-0 flex-1 flex-col">
+		<div className="lh-session-layout flex h-dvh min-w-0">
+			<div className="flex min-h-0 min-w-0 flex-1 flex-col">{/* [voice-ui] */}
 				{/* The top bar is its own block (owner, top-fade round 4): in flow
 				    above the scroller on the plain page background — no gradient. Its
 				    bottom outline (border-b border-border) matches the one that
@@ -1320,8 +1374,8 @@ export function Chat({
 								}}
 								onBlur={() => void commitRename(titleDraft)}
 								spellCheck={false}
-								aria-label="Session title"
-								title="Rename this session"
+								aria-label={t("main.sessionTitle")}
+								title={t("main.renameThis")}
 								className="lh-no-drag min-w-[8ch] max-w-[70%] shrink-0 bg-transparent font-title text-3xl tracking-tight caret-current outline-none [field-sizing:content]"
 							/>
 							{/* flex-1 spacer during rename too, so the chips stay at
@@ -1333,7 +1387,7 @@ export function Chat({
 					<>
 						<Hint
 							// F2 renames (registry) — surfaced on the hover.
-							label="Rename session"
+							label={t("main.renameSession")}
 							action="rename-session"
 							side="bottom"
 						>
@@ -1345,7 +1399,7 @@ export function Chat({
 							}}
 							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 text-left font-title text-3xl tracking-tight transition-colors hover:bg-accent"
 						>
-							{titleText}
+							{displayTitle(titleText, kind)}
 							</button>
 						</Hint>
 							{/* flex-1 spacer: keeps the chips at the right edge AND stays a
@@ -1357,18 +1411,21 @@ export function Chat({
 					    structure beside the phase chip — access to the full-DAG popup
 					    at every width; the marginalia is the wide-screen glance view. */}
 					{planTree && (
-						<Hint label="Open the full plan" side="bottom">
+						<Hint label={t(routePanelOpen ? "main.routePanelHide" : "main.routePanelShow")} side="bottom">
 <button
 							type="button"
 							data-testid="plan-chip"
+							aria-pressed={routePanelOpen}
 							onClick={(e) => {
 								blurAfterPointerClick(e);
-								setPlanOpen(true);
+								// Wide screens toggle the side panel; narrow ones open the popup.
+								if (window.matchMedia("(min-width: 80rem)").matches) toggleRoutePanel(!routePanelOpen);
+								else setPlanOpen(true);
 							}}
-							className="lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+							className={`lh-no-drag flex min-w-0 max-w-[26rem] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground ${routePanelOpen ? "border-border bg-accent text-foreground" : "border-border/80"}`}
 						>
-							<WaypointsIcon className="size-3.5 text-primary" aria-hidden />
-							Plan
+							<WaypointsIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+							<span className="truncate">{planProgress ?? t("main.plan")}</span>
 						</button>
 </Hint>
 					)}
@@ -1379,6 +1436,8 @@ export function Chat({
 					{/* Practice (owner, 2026-10-04): the coverage ring hides —
 				    practice never extracts, so an ever-filling ring with no
 				    run behind it would lie. */}
+					{/* [bridge] Teaching lessons can start scaffolded practice. */}
+					{kind !== "practice" && (phases.at(-1) ?? "probe") === "teach" && <PracticeBridgeButton key={chatId} chatId={chatId} />}
 					{kind !== "practice" && <CoverageRing chatId={chatId} refreshKey={coverageTick} />}
 					{/* Practice sessions: no phase arc — a quiet Practice tag
 					    instead of the phase chip. */}
@@ -1390,7 +1449,7 @@ export function Chat({
 							className="pointer-events-none flex shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground"
 						>
 							<DumbbellIcon className="size-3" />
-							Practice
+							{t("main.practice")}
 						</span>
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
@@ -1405,8 +1464,8 @@ export function Chat({
 						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
-									title="New session"
-									description="The teacher will open by probing what you already know."
+									title={t("main.newSession")}
+									description={t("main.teachingIntro")}
 								/>
 							)}
 
@@ -1440,6 +1499,10 @@ export function Chat({
 									{m.parts.map((part, pi) => {
 										switch (part.type) {
 											case "data-graph-context":
+												// [recall] Automatic retrieval shares the graph-context marker and projection.
+												if ("recallResults" in (part.data as object)) {
+													return <RecallContextCard key={pi} data={part.data as RecallContextData} />;
+												}
 												return <GraphContextCard key={pi} data={part.data as GraphContextData} />;
 											case "data-compaction":
 												return <CompactionMomentDivider key={pi} data={part.data as CompactionDividerData} />;
@@ -1457,7 +1520,7 @@ export function Chat({
 														className="my-4 flex items-center justify-center gap-1.5 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground"
 													>
 														<ArrowRightIcon className="size-3" />
-														Next problem
+														{t("main.nextProblem")}
 													</div>
 												);
 											default:
@@ -1516,9 +1579,9 @@ export function Chat({
 												{/* The rail GROUPS (owner round 4, 2026-10-05): the YOU heading
 												    sits INSIDE the rail, same mono-xs register and same 1ch
 												    rail as the thinking rows — one quote geometry. */}
-												<div className="font-medium uppercase tracking-wide text-muted-foreground">You</div>
+												<div className="font-medium uppercase tracking-wide text-muted-foreground">{t("main.you")}</div>
 												<div className="lh-prose whitespace-pre-wrap text-foreground">
-													<PathText text={m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n")} />
+													<PathText text={localizeSystemUserPrompt(m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n"), locale)} />
 												</div>
 											</div>
 									) : (
@@ -1549,7 +1612,7 @@ export function Chat({
 												) {
 													return (
 														<SystemLine key={`retry-${pi}`} testId="tool-retry">
-															Retrying…
+															{t("main.retrying")}
 														</SystemLine>
 													);
 												}
@@ -1564,6 +1627,10 @@ export function Chat({
 														);
 													}
 													case "reasoning":
+														// Some models (Opus 5.5 via the Claude CLI) return thinking with
+														// no readable text; an empty fold is noise — the turn-level
+														// "thinking" placeholder already shows activity.
+														if (!part.text?.trim()) return null;
 														return (
 															<Reasoning key={pi} isStreaming={status === "streaming" && isLastPart} className="mb-2">
 																<ReasoningTrigger />
@@ -1589,9 +1656,10 @@ export function Chat({
 													case "tool-ask_user_question":
 													case "tool-explain":
 													case "tool-recall": {
+														if (!isQuestionToolCall(part.type.slice(5), part.input)) return null; // [recall]
 														const malformed = !busy && malformedQuestions.find(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId);
 														if (malformed) return <MalformedQuestion key={pi} disabled={!!pending || compacting}
-															reason={pending ? "Answer or discard the remaining question first." : undefined}
+															reason={pending ? t("main.remainingQuestion") : undefined}
 															onRetry={() => {
 																draftRef.current = null;
 																void send({ type: "retry-question", messageId: malformed.messageId, contentIndex: malformed.contentIndex, toolCallId: malformed.toolCallId });
@@ -1653,25 +1721,25 @@ export function Chat({
 						    BEFORE beginTurn; the settle kick runs after endTurn). */}
 							{compacting && (
 								<span className="flex items-center gap-2 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
-									<BrailleSpinner label="Compacting context" />
-									<Shimmer duration={1}>COMPACTING CONTEXT…</Shimmer>
+									<BrailleSpinner label={t("main.compacting")} />
+									<Shimmer duration={1}>{t("main.compactingLive")}</Shimmer>
 								</span>
 							)}
 							{(status === "submitted" || turnInFlight) && (
 								<span className="flex items-center gap-2 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
-									<BrailleSpinner label="Thinking" />
+									<BrailleSpinner label={t("main.thinking")} />
 									<Shimmer duration={1}>
-										THINKING…
+										{t("main.thinkingLive")}
 									</Shimmer>
 								</span>
 							)}
-							{openingError && <p role="alert" className="text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
+							{openingError && <p role="alert" className="text-sm text-destructive">{t("main.openingFailure")}</p>}
 							{error && (
 								<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
-									<span>Something went wrong: {error.message}</span>
+									<span>{t("main.somethingWrong")} {error.message}</span>
 									{retryable && (
 										<Button variant="outline" size="xs" data-testid="retry-failed-turn" onClick={retryFailedTurn}>
-											Retry
+											{t("main.retry")}
 										</Button>
 									)}
 								</div>
@@ -1700,7 +1768,7 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={setSelectedModel}
-					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
+					plan={undefined}
 					onOpenPlan={() => setPlanOpen(true)}
 					requiresReveal={requiresReveal}
 					readingThinking={readingThinkingSeed.value}
@@ -1727,7 +1795,7 @@ export function Chat({
 										onClick={() => setSetupOpen(true)}
 										className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
 									>
-										Set up your models
+										{t("main.setupModels")}
 									</button>
 								</div>
 							)
@@ -1754,7 +1822,7 @@ export function Chat({
 							// applies.
 							nextProblem={nextReady}
 							onNext={sendNext}
-							placeholder={nextReady ? "Ask anything, or press Enter for the next one." : undefined}
+							placeholder={nextReady ? t("main.practicePlaceholder") : undefined}
 						/>
 					}
 					onSubmitAnswer={(output) => {
@@ -1794,6 +1862,15 @@ export function Chat({
 				<AbortTurnDialog mode={abortAsk} onClose={() => setAbortAsk(null)} onConfirm={confirmAbort} busy={busy} />
 				</div>
 			</div>
+			{hasPlan ? (
+				routePanelOpen && <aside className="lh-route-panel hidden min-h-0 shrink-0 xl:flex" aria-label={t("main.plan")}>
+					<PlanWindow messages={messages} onOpen={() => setPlanOpen(true)} onClose={() => toggleRoutePanel(false)} />
+				</aside>
+			) : hasPracticeScope ? (
+				<aside className="lh-route-panel hidden min-h-0 shrink-0 xl:flex" aria-label={locale === "zh-CN" ? "练习范围与进度" : "Practice scope"}>
+					<PracticeWindow messages={messages} />
+				</aside>
+			) : null}
 		</div>
 		</JobsContext.Provider>
 		</SessionMermaidContext.Provider>
@@ -1812,6 +1889,8 @@ export function Chat({
 				// the learner sends it themselves.
 			}}
 		/>
+		</SceneSessionProvider>{/* [voice-ui] */}
+		</SessionLanguageProvider>{/* [voice-ui] */}
 		</ChatActionsContext.Provider>
 	);
 }
@@ -2005,6 +2084,7 @@ function DockOverlay({
 	 *  home and /chat/new carry, above the composer while slots are unset. */
 	setupCta?: React.ReactNode;
 }) {
+	const t = useT();
 	const { isAtBottom, scrollToBottom, scrollRef } = useStickToBottomContext();
 	// Render-fresh bottom state (flicker round): the arrival block below reads
 	// it DURING RENDER — the same value the after-paint effect used to read a
@@ -2464,7 +2544,7 @@ function DockOverlay({
 				    mid-question unmount), and widening past the floor fades it
 				    back in. */}
 				{pending && plan && (
-					<Hint label="Open the full plan" side="bottom">
+					<Hint label={t("main.fullPlan")} side="bottom">
 <button
 						type="button"
 						data-testid="plan-marginalia"

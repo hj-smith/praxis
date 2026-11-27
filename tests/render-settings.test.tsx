@@ -287,12 +287,12 @@ describe("KeysSection (thin SSR)", () => {
 });
 
 describe("AppearanceSection (thin SSR)", () => {
-	it("mode is rendered DISABLED — dark-only this wave, no lying control", () => {
-		const html = renderToStaticMarkup(<AppearanceSection appearance={undefined} onSectionChange={() => {}} />);
-		assert.ok(tagOf(html, "select-mode").includes("disabled"), "mode select disabled");
-		assert.ok(html.includes("Coming soon"));
-		// The whole row dims, graph-view style (the control never adds its own).
-		assert.ok(tagOf(html, "row-mode").includes("opacity-40"), "mode row dims whole");
+	it("offers both functional themes and preserves whole-interface scale", () => {
+		const html = renderToStaticMarkup(<AppearanceSection appearance={{ mode: "light", uiScale: 130 }} onSectionChange={() => {}} />);
+		assert.ok(!tagOf(html, "select-mode").includes("disabled"));
+		assert.match(html, /<option value="light" selected="">Light<\/option>/);
+		assert.ok(html.includes('data-testid="select-ui-scale"'));
+		assert.match(html, /<option value="130" selected="">130%<\/option>/);
 	});
 
 	it("hex inputs carry the factory placeholders; prose size resolves against the factory", () => {

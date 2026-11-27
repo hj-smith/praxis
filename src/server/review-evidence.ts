@@ -1,0 +1,32 @@
+import { reconcileTeachingTickets } from "./capture.ts";
+import { applyTeachingTickets } from "../core/teaching-priorities.ts";
+import { captureStore } from "../store/capture.ts";
+/** Review reads depend only on learning records, never provider setup or teacher runs. */
+import { getGraph } from "../core/graph.ts";
+import { collectReviewEvents, reviewSnapshotFromEvents, REVIEW_DEFAULTS, type ReviewEvent } from "../core/review.ts";
+import type { LearnerProfile } from "../core/learner-profile.ts";
+import { graphStore } from "../store/graph.ts";
+import { listChatsWithRecords } from "../store/chats.ts";
+import { readLearnerProfile } from "../store/learner-profile.ts";
+import { companionReviewStore } from "../store/companion-review.ts";
+
+export function reviewEvidence() {
+	const graph = getGraph(graphStore);
+	const { summaries, chats } = listChatsWithRecords();
+	return { ...graph, summaries, chats };
+}
+export function scheduledEvidence(
+	evidence: ReturnType<typeof reviewEvidence>, nowMs: number,
+	additionalEvents: readonly ReviewEvent[] = companionReviewStore.events(), profile: LearnerProfile = readLearnerProfile(),
+) {
+	const weights = profile.fsrs.weights;
+	const snapshot = reviewSnapshotFromEvents(evidence.nodes, evidence.chats,
+		[...collectReviewEvents(evidence.nodes, evidence.chats), ...additionalEvents], nowMs, {
+			...REVIEW_DEFAULTS, requestRetention: profile.manual.requestRetention,
+			newPerDay: profile.manual.dailyNewLimit ?? profile.automatic.adaptiveDailyNewLimit,
+			...(weights === null ? {} : { weights }),
+		}, new Map(evidence.chats.filter((chat) => chat.kind !== "practice")
+			.map((chat) => [chat.id, Date.parse(chat.createdAt)] as const).filter(([, at]) => Number.isFinite(at))));
+	reconcileTeachingTickets(evidence.nodes, evidence.chats, [...collectReviewEvents(evidence.nodes, evidence.chats), ...companionReviewStore.events()], nowMs);
+	return applyTeachingTickets(snapshot, captureStore.readPriorities().needsTeaching, evidence.nodes);
+}

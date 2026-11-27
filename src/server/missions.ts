@@ -1,0 +1,598 @@
+import "./keys.ts";
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { LEDGER_FILES } from "../../config.ts";
+import { piEngineForSpec, piModels } from "../agent/models.ts";
+import type { GraphNode } from "../core/contracts/graph.ts";
+import { titleFromPrompt } from "../core/contracts/graph.ts";
+import {
+	analyzeDeliverableGrounding,
+	buildInitialDeliverableDraft,
+	isMissionDeliverableType,
+	pruneMissionFrontier,
+	type DeliverableGroundingReport,
+	type MissionDeliverableType,
+	type MissionEpistemicRecord,
+	type MissionFrontierItem,
+	type MissionFrontierReadiness,
+	type MissionOverviewData,
+	type MissionPickerSource,
+	type MissionRecord,
+	type SynthesizedMissionGapInput,
+} from "../core/mission.ts";
+import { sourceFileLabel } from "../core/source-label.ts";
+import { deleteMission, getMission, listMissions, saveMission } from "../store/missions.ts";
+import { graphView } from "./graph.ts";
+import { readLibrarySources } from "./library.ts";
+import { recall } from "./recall.ts";
+import { reviewView } from "./review.ts";
+import { effectiveSettings, stores } from "./stores.ts";
+
+export { listMissions, getMission, saveMission, deleteMission };
+export type MissionOverviewPayload = MissionOverviewData;
+
+export interface CreateMissionInput {
+	title?: string;
+	objective: string;
+	deliverableType?: MissionDeliverableType;
+	sourceIds?: string[];
+	keywords?: string[];
+	draftMarkdown?: string;
+	locale?: "en" | "zh-CN";
+	synthesizeGaps?: boolean;
+}
+
+export interface PatchMissionInput {
+	title?: string;
+	objective?: string;
+	deliverableType?: MissionDeliverableType;
+	sourceIds?: string[];
+	frontier?: MissionFrontierItem[];
+	draftMarkdown?: string;
+}
+
+function readEpistemicLedgerLines(): MissionEpistemicRecord[] {
+	const file = process.env.LH_DATA_DIR
+		? path.join(path.resolve(process.env.LH_DATA_DIR), "graph", "epistemic.jsonl")
+		: LEDGER_FILES.epistemic;
+	let raw: string;
+	try {
+		raw = fs.readFileSync(file, "utf-8");
+	} catch {
+		return [];
+	}
+	const out: MissionEpistemicRecord[] = [];
+	for (const line of raw.split("\n")) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		try {
+			const parsed = JSON.parse(trimmed) as unknown;
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+				out.push(parsed as MissionEpistemicRecord);
+			}
+		} catch {
+			// Skip malformed lines safely
+		}
+	}
+	return out;
+}
+
+export function collectMissionEpistemicStates(
+	propositions: readonly GraphNode[],
+	nowMs: number = Date.now(),
+): Record<string, MissionEpistemicRecord> {
+	const review = reviewView(nowMs);
+	const reviewById = new Map(review.scheduled.map((item) => [item.id, item]));
+	const states: Record<string, MissionEpistemicRecord> = {};
+
+	for (const node of propositions) {
+		const externalOnly =
+			node.provenance.length === 0 ||
+			node.provenance.every((p) => p.chatId.startsWith("src_"));
+		if (externalOnly) {
+			states[node.id] = {
+				nodeId: node.id,
+				status: "unverified_source",
+				stable: false,
+				verified: false,
+				note: "Imported external material [unverified source]",
+			};
+			continue;
+		}
+		const rev = reviewById.get(node.id);
+		const isDue = rev ? Date.parse(rev.due) <= nowMs : true;
+		const weakRetrievability = rev?.retrievability !== undefined && rev.retrievability < 0.75;
+		const isStable =
+			rev !== undefined &&
+			rev.reps > 0 &&
+			rev.state === "review" &&
+			rev.routing !== "teaching" &&
+			!isDue &&
+			!weakRetrievability;
+		states[node.id] = {
+			nodeId: node.id,
+			status: isStable ? "verified" : "due_or_weak",
+			stable: isStable,
+			verified: isStable,
+		};
+	}
+
+	for (const entry of readEpistemicLedgerLines()) {
+		const key = (entry.nodeId ?? entry.id ?? "").trim();
+		if (!key) continue;
+		const prev = states[key];
+		const rawKind = (entry.status ?? entry.verdict ?? entry.state ?? entry.kind ?? "")
+			.trim()
+			.toLowerCase();
+		const isDisputed =
+			entry.disputed === true ||
+			entry.contradicted === true ||
+			rawKind === "disputed" ||
+			rawKind === "contradicted" ||
+			rawKind === "conflict" ||
+			rawKind === "refuted";
+		const isPromoted =
+			!isDisputed &&
+			(entry.verified === true ||
+				rawKind === "verified" ||
+				rawKind === "promoted" ||
+				rawKind === "resolved");
+		states[key] = {
+			...prev,
+			...entry,
+			nodeId: key,
+			...(isDisputed
+				? { status: "disputed", disputed: true, stable: false, verified: false }
+				: isPromoted
+					? {
+							status: prev?.stable === false && prev.status === "due_or_weak" ? "due_or_weak" : "verified",
+							disputed: false,
+							verified: true,
+							stable: prev ? (prev.status === "unverified_source" ? true : prev.stable !== false) : true,
+					  }
+					: {}),
+		};
+	}
+
+	return states;
+}
+
+export function collectMissionPickerSources(): MissionPickerSource[] {
+	const seen = new Map<string, MissionPickerSource>();
+	for (const src of stores.graphStore.readSources()) {
+		seen.set(src.id, {
+			id: src.id,
+			filePath: src.filePath,
+			label: sourceFileLabel(src.filePath),
+			origin: "graph_notes",
+		});
+	}
+	try {
+		for (const libSrc of readLibrarySources()) {
+			if (!seen.has(libSrc.id)) {
+				seen.set(libSrc.id, {
+					id: libSrc.id,
+					filePath: libSrc.filePath,
+					label: sourceFileLabel(libSrc.filePath),
+					origin: "library",
+				});
+			}
+		}
+	} catch {
+		// Library unconfigured or inaccessible — keep graph notes sources
+	}
+	return [...seen.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
+
+async function synthesizeMissionGapsOptional(
+	objective: string,
+	existingFrontier: readonly MissionFrontierItem[],
+): Promise<SynthesizedMissionGapInput[]> {
+	// Never invoke Claude CLI automatically; use configured strong/cheap slot (e.g. Magpie group/smart-split) only when present.
+	const settings = effectiveSettings();
+	const slot = settings.models.strong ?? settings.models.cheap;
+	if (!slot || slot.provider === "claude-code") {
+		return [];
+	}
+
+	try {
+		const engine = piEngineForSpec(slot);
+		const response = await piModels().completeSimple(
+			engine.model,
+			{
+				messages: [
+					{
+						role: "system",
+						content:
+							"Identify at most 2 critical prerequisite knowledge gaps required to accomplish the user's engineering or research objective that are NOT already covered by the existing frontier checkpoints. " +
+							"Return ONLY a JSON array of objects: [{\"title\":\"short checkpoint label\",\"statement\":\"precise self-contained prerequisite proposition\"}]. Return [] if existing checkpoints already cover the foundation.",
+						timestamp: Date.now(),
+					},
+					{
+						role: "user",
+						content: JSON.stringify({
+							objective,
+							existingCheckpoints: existingFrontier.map((f) => ({
+								title: f.title,
+								statement: f.statement,
+							})),
+						}),
+						timestamp: Date.now(),
+					},
+				],
+			},
+			{ signal: AbortSignal.timeout(6_000), maxTokens: 600, reasoning: "minimal" },
+		);
+		if (response.stopReason === "error" || response.stopReason === "aborted") return [];
+		const text = response.content
+			.filter((b) => b.type === "text")
+			.map((b) => b.text)
+			.join("")
+			.trim();
+		const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+		const parsed = JSON.parse(cleaned) as unknown;
+		if (!Array.isArray(parsed)) return [];
+		return parsed
+			.filter(
+				(item): item is { title: string; statement: string } =>
+					typeof item === "object" &&
+					item !== null &&
+					typeof (item as { title?: unknown }).title === "string" &&
+					typeof (item as { statement?: unknown }).statement === "string",
+			)
+			.slice(0, 2);
+	} catch {
+		return [];
+	}
+}
+
+export function listMissionsOverview(): MissionOverviewPayload {
+	const snapshot = graphView();
+	const epistemicStates = collectMissionEpistemicStates(snapshot.propositions);
+	return {
+		missions: listMissions(),
+		availableNodes: snapshot.propositions,
+		availableSources: collectMissionPickerSources(),
+		epistemicStates,
+	};
+}
+
+export async function createMissionRecord(input: CreateMissionInput): Promise<{
+	mission: MissionRecord;
+	prunedOutCount: number;
+	matchedGoalNodeIds: string[];
+	grounding: DeliverableGroundingReport;
+}> {
+	const objective = input.objective.trim();
+	if (!objective) {
+		throw new Error("objective is required");
+	}
+	const title = (input.title?.trim() || titleFromPrompt(objective)).trim();
+	const deliverableType: MissionDeliverableType = isMissionDeliverableType(input.deliverableType)
+		? input.deliverableType
+		: "technical_memo";
+	const sourceIds = [...new Set((input.sourceIds ?? []).filter((s) => typeof s === "string" && s.trim().length > 0))];
+
+	const snapshot = graphView();
+	const review = reviewView();
+	const epistemicStates = collectMissionEpistemicStates(snapshot.propositions);
+
+	const pickerSources = collectMissionPickerSources();
+	const fileSources: Record<string, string> = { ...snapshot.fileSources };
+	for (const s of pickerSources) {
+		if (!fileSources[s.id]) fileSources[s.id] = s.filePath;
+	}
+
+	let recallHits: Awaited<ReturnType<typeof recall>> = [];
+	try {
+		recallHits = await recall(objective, { limit: 12, deep: false });
+	} catch {
+		recallHits = [];
+	}
+
+	const initialPrune = pruneMissionFrontier({
+		objective,
+		title,
+		keywords: input.keywords,
+		deliverableType,
+		nodes: snapshot.propositions,
+		chains: snapshot.chains,
+		reviewItems: review.scheduled,
+		recallHits,
+		sourceIds,
+		fileSources,
+		epistemicStates,
+	});
+
+	let finalPrune = initialPrune;
+	if (input.synthesizeGaps !== false && initialPrune.matchedGoalNodeIds.length < 2) {
+		const synthesizedGaps = await synthesizeMissionGapsOptional(objective, initialPrune.frontier);
+		if (synthesizedGaps.length > 0) {
+			finalPrune = pruneMissionFrontier({
+				objective,
+				title,
+				keywords: input.keywords,
+				deliverableType,
+				nodes: snapshot.propositions,
+				chains: snapshot.chains,
+				reviewItems: review.scheduled,
+				recallHits,
+				sourceIds,
+				fileSources,
+				epistemicStates,
+				synthesizedGaps,
+			});
+		}
+	}
+
+	const now = new Date().toISOString();
+	const draftMarkdown =
+		typeof input.draftMarkdown === "string"
+			? input.draftMarkdown
+			: buildInitialDeliverableDraft({
+					title,
+					objective,
+					deliverableType,
+					frontier: finalPrune.frontier,
+					locale: input.locale ?? "zh-CN",
+			  });
+
+	const record: MissionRecord = saveMission({
+		id: `msn_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`,
+		title,
+		objective,
+		deliverableType,
+		createdAt: now,
+		updatedAt: now,
+		sourceIds,
+		frontier: finalPrune.frontier,
+		draftMarkdown,
+		prunedOutCount: finalPrune.prunedOutCount,
+	});
+
+	const grounding = analyzeDeliverableGrounding(
+		record.draftMarkdown,
+		record.frontier,
+		snapshot.propositions,
+		epistemicStates,
+	);
+
+	return {
+		mission: record,
+		prunedOutCount: finalPrune.prunedOutCount,
+		matchedGoalNodeIds: finalPrune.matchedGoalNodeIds,
+		grounding,
+	};
+}
+
+export function getMissionDetail(id: string): {
+	mission: MissionRecord;
+	grounding: DeliverableGroundingReport;
+	availableNodes: GraphNode[];
+	epistemicStates: Record<string, MissionEpistemicRecord>;
+} | null {
+	const mission = getMission(id);
+	if (!mission) return null;
+	const snapshot = graphView();
+	const epistemicStates = collectMissionEpistemicStates(snapshot.propositions);
+	const grounding = analyzeDeliverableGrounding(
+		mission.draftMarkdown,
+		mission.frontier,
+		snapshot.propositions,
+		epistemicStates,
+	);
+	return {
+		mission,
+		grounding,
+		availableNodes: snapshot.propositions,
+		epistemicStates,
+	};
+}
+
+function sanitizeFrontierPatch(raw: unknown, fallback: MissionFrontierItem[]): MissionFrontierItem[] {
+	if (!Array.isArray(raw)) return fallback;
+	const validReadiness = (v: unknown): v is MissionFrontierReadiness =>
+		v === "verified" || v === "unverified_source" || v === "due_or_weak" || v === "missing_gap";
+	const items: MissionFrontierItem[] = [];
+	for (const entry of raw) {
+		if (!entry || typeof entry !== "object") continue;
+		const e = entry as Record<string, unknown>;
+		if (
+			typeof e.id !== "string" ||
+			typeof e.title !== "string" ||
+			typeof e.statement !== "string" ||
+			typeof e.depth !== "number" ||
+			!Array.isArray(e.dependsOn) ||
+			!validReadiness(e.readiness)
+		) {
+			continue;
+		}
+		items.push({
+			id: e.id,
+			...(typeof e.nodeId === "string" ? { nodeId: e.nodeId } : {}),
+			title: e.title,
+			statement: e.statement,
+			depth: e.depth,
+			dependsOn: e.dependsOn.filter((d): d is string => typeof d === "string"),
+			readiness: e.readiness,
+			...(e.sourceRef && typeof e.sourceRef === "object" && typeof (e.sourceRef as { label?: unknown }).label === "string"
+				? {
+						sourceRef: {
+							...(typeof (e.sourceRef as { sourceId?: unknown }).sourceId === "string"
+								? { sourceId: (e.sourceRef as { sourceId: string }).sourceId }
+								: {}),
+							...(typeof (e.sourceRef as { filePath?: unknown }).filePath === "string"
+								? { filePath: (e.sourceRef as { filePath: string }).filePath }
+								: {}),
+							...(typeof (e.sourceRef as { page?: unknown }).page === "number"
+								? { page: (e.sourceRef as { page: number }).page }
+								: {}),
+							label: (e.sourceRef as { label: string }).label,
+						},
+				  }
+				: {}),
+		});
+	}
+	return items;
+}
+
+export function patchMissionRecord(
+	id: string,
+	patch: PatchMissionInput,
+): { mission: MissionRecord; grounding: DeliverableGroundingReport } | null {
+	const existing = getMission(id);
+	if (!existing) return null;
+
+	const nextTitle =
+		typeof patch.title === "string" && patch.title.trim().length > 0
+			? patch.title.trim()
+			: existing.title;
+	const nextObjective =
+		typeof patch.objective === "string" && patch.objective.trim().length > 0
+			? patch.objective.trim()
+			: existing.objective;
+	const nextType = isMissionDeliverableType(patch.deliverableType)
+		? patch.deliverableType
+		: existing.deliverableType;
+	const nextSourceIds = Array.isArray(patch.sourceIds)
+		? [...new Set(patch.sourceIds.filter((s): s is string => typeof s === "string" && s.trim().length > 0))]
+		: existing.sourceIds;
+	const nextFrontier =
+		patch.frontier !== undefined
+			? sanitizeFrontierPatch(patch.frontier, existing.frontier)
+			: existing.frontier;
+	const nextDraft =
+		typeof patch.draftMarkdown === "string" ? patch.draftMarkdown : existing.draftMarkdown;
+
+	const updated = saveMission({
+		...existing,
+		title: nextTitle,
+		objective: nextObjective,
+		deliverableType: nextType,
+		sourceIds: nextSourceIds,
+		frontier: nextFrontier,
+		draftMarkdown: nextDraft,
+		updatedAt: new Date().toISOString(),
+	});
+
+	const snapshot = graphView();
+	const epistemicStates = collectMissionEpistemicStates(snapshot.propositions);
+	const grounding = analyzeDeliverableGrounding(
+		updated.draftMarkdown,
+		updated.frontier,
+		snapshot.propositions,
+		epistemicStates,
+	);
+
+	return { mission: updated, grounding };
+}
+
+export async function repruneMissionRecord(
+	id: string,
+	options?: { objective?: string; keywords?: string[]; sourceIds?: string[]; synthesizeGaps?: boolean },
+): Promise<{
+	mission: MissionRecord;
+	prunedOutCount: number;
+	matchedGoalNodeIds: string[];
+	grounding: DeliverableGroundingReport;
+} | null> {
+	const existing = getMission(id);
+	if (!existing) return null;
+
+	const objective =
+		typeof options?.objective === "string" && options.objective.trim().length > 0
+			? options.objective.trim()
+			: existing.objective;
+	const sourceIds = Array.isArray(options?.sourceIds)
+		? [...new Set(options.sourceIds.filter((s): s is string => typeof s === "string" && s.trim().length > 0))]
+		: existing.sourceIds;
+
+	const snapshot = graphView();
+	const review = reviewView();
+	const epistemicStates = collectMissionEpistemicStates(snapshot.propositions);
+
+	const pickerSources = collectMissionPickerSources();
+	const fileSources: Record<string, string> = { ...snapshot.fileSources };
+	for (const s of pickerSources) {
+		if (!fileSources[s.id]) fileSources[s.id] = s.filePath;
+	}
+
+	let recallHits: Awaited<ReturnType<typeof recall>> = [];
+	try {
+		recallHits = await recall(objective, { limit: 12, deep: false });
+	} catch {
+		recallHits = [];
+	}
+
+	// Preserve non-graph manual gap items if user previously added/verified them and graph still lacks them
+	const preservedManualGaps = existing.frontier.filter(
+		(f) => !f.nodeId && f.id.startsWith("frontier_gap_") && f.readiness === "verified",
+	);
+
+	let result = pruneMissionFrontier({
+		objective,
+		title: existing.title,
+		keywords: options?.keywords,
+		deliverableType: existing.deliverableType,
+		nodes: snapshot.propositions,
+		chains: snapshot.chains,
+		reviewItems: review.scheduled,
+		recallHits,
+		sourceIds,
+		fileSources,
+		epistemicStates,
+	});
+
+	if (options?.synthesizeGaps && result.matchedGoalNodeIds.length < 2) {
+		const synthesizedGaps = await synthesizeMissionGapsOptional(objective, result.frontier);
+		if (synthesizedGaps.length > 0) {
+			result = pruneMissionFrontier({
+				objective,
+				title: existing.title,
+				keywords: options?.keywords,
+				deliverableType: existing.deliverableType,
+				nodes: snapshot.propositions,
+				chains: snapshot.chains,
+				reviewItems: review.scheduled,
+				recallHits,
+				sourceIds,
+				fileSources,
+				epistemicStates,
+				synthesizedGaps,
+			});
+		}
+	}
+
+	const mergedFrontier = [...result.frontier];
+	const seenIds = new Set(mergedFrontier.map((item) => item.id));
+	for (const kept of preservedManualGaps) {
+		if (!seenIds.has(kept.id)) {
+			mergedFrontier.push(kept);
+			seenIds.add(kept.id);
+		}
+	}
+
+	const updated = saveMission({
+		...existing,
+		objective,
+		sourceIds,
+		frontier: mergedFrontier,
+		prunedOutCount: result.prunedOutCount,
+		updatedAt: new Date().toISOString(),
+	});
+
+	const grounding = analyzeDeliverableGrounding(
+		updated.draftMarkdown,
+		updated.frontier,
+		snapshot.propositions,
+		epistemicStates,
+	);
+
+	return {
+		mission: updated,
+		prunedOutCount: result.prunedOutCount,
+		matchedGoalNodeIds: result.matchedGoalNodeIds,
+		grounding,
+	};
+}

@@ -1,4 +1,6 @@
 "use client";
+
+import { useT, useI18n, type Language } from "@/lib/i18n";
 /**
  * The Appearance + Graph sections (thin settings wave).
  *
@@ -97,7 +99,9 @@ export function AppearanceSection({
 	/** PUT the whole appearance section; the page re-applies on success. */
 	onSectionChange: (next: AppearanceSettings) => void;
 }) {
+	const t = useT();
 	const { appearance: resolved } = useAppearance();
+	const { setLanguage } = useI18n();
 	const md = appearance?.mdRendering;
 
 	// The font dropdown's open state + its enumeration cache. undefined =
@@ -186,27 +190,45 @@ export function AppearanceSection({
 
 	return (
 		<>
-			<SettingsRow label="Mode" hint="Coming soon" testid="row-mode" dimmed>
-				<ThinSelect value="dark" ariaLabel="mode" onChange={() => {}} testid="select-mode" disabled>
-					<option value="dark">Dark</option>
+			<SettingsRow label={t("settings.language")} testid="row-language">
+				<ThinSelect value={appearance?.language ?? "auto"} ariaLabel={t("settings.language")} testid="select-language" onChange={(value) => {
+					const language = value as Language;
+					setLanguage(language);
+					onSectionChange({ ...appearance, language });
+				}}>
+					<option value="auto">{t("settings.automatic")}</option>
+					<option value="en">English</option>
+					<option value="zh-CN">简体中文</option>
+				</ThinSelect>
+			</SettingsRow>
+			<SettingsRow label={t("settings.mode")} testid="row-mode">
+				<ThinSelect value={appearance?.mode ?? "system"} ariaLabel={t("settings.modeAccessible")} onChange={(mode) => onSectionChange({ ...appearance, mode: mode as "dark" | "light" | "system" })} testid="select-mode">
+					<option value="system">{t("settings.automatic")}</option>
+					<option value="dark">{t("settings.dark")}</option>
+					<option value="light">{t("common.lightMode")}</option>
+				</ThinSelect>
+			</SettingsRow>
+			<SettingsRow label={t("common.interfaceScale")} testid="row-ui-scale">
+				<ThinSelect value={String(appearance?.uiScale ?? 100)} ariaLabel={t("common.interfaceScale")} testid="select-ui-scale" onChange={(value) => onSectionChange({ ...appearance, uiScale: Number(value) })}>
+					{[85, 100, 115, 130, 150].map((value) => <option key={value} value={value}>{value}%</option>)}
 				</ThinSelect>
 			</SettingsRow>
 			<SettingsRow
-				label="Background"
-				hint={`Empty = ${resolved.background ?? "#141414"}`}
+				label={t("settings.background")}
+				hint={t("settings.emptyDefault", { value: resolved.background ?? "#141414" })}
 				testid="row-background"
 			>
 				<CommitInput
 					value={appearance?.background ?? ""}
 					placeholder="#141414"
-					ariaLabel="background hex"
+					ariaLabel={t("settings.backgroundHex")}
 					testid="input-background"
 					onCommit={(v) => onSectionChange({ ...appearance, background: v === "" ? null : v })}
 				/>
 			</SettingsRow>
 			<SettingsRow
-				label="Reading font"
-				hint={`Empty = ${DEFAULT_READING_FONT}`}
+				label={t("settings.readingFont")}
+				hint={t("settings.emptyDefault", { value: DEFAULT_READING_FONT })}
 				testid="row-font"
 			>
 				<span ref={fontMenuOpen ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
@@ -220,7 +242,7 @@ export function AppearanceSection({
 						const triggerButton = (
 							<SettingsMenuTrigger
 								value={appearance?.fontFamily || DEFAULT_READING_FONT}
-								aria-label="Reading font"
+								aria-label={t("settings.readingFont")}
 								aria-expanded={fontMenuOpen}
 								data-testid="font-trigger"
 								onClick={openFontMenu}
@@ -230,7 +252,7 @@ export function AppearanceSection({
 						return fontMenuOpen ? (
 							triggerButton
 						) : (
-							<Hint label="Choose from your installed fonts" side="left">
+							<Hint label={t("settings.chooseFont")} side="left">
 								{triggerButton}
 							</Hint>
 						);
@@ -251,21 +273,21 @@ export function AppearanceSection({
 										? undefined
 										: localFonts === null
 											? enumEmpty
-												? "Common families — installed fonts could not be read"
-												: "Common families — your installed list needs the desktop app"
-											: "Your installed fonts"
+												? t("settings.commonFontsFailed")
+												: t("settings.commonFontsDesktop")
+											: t("settings.installedFonts")
 								}
 							/>
 						</MenuShell>
 					)}
 				</span>
 			</SettingsRow>
-			<SettingsRow label="Reading font size" hint={`${resolved.proseFontSize}px`} testid="row-prose-size">
+			<SettingsRow label={t("settings.readingFontSize")} hint={`${resolved.proseFontSize}px`} testid="row-prose-size">
 				<CommitInput
 					type="number"
 					value={String(appearance?.proseFontSize ?? "")}
 					placeholder="16"
-					ariaLabel="prose font size"
+					ariaLabel={t("settings.proseFontSize")}
 					testid="input-prose-size"
 					onCommit={(v) => {
 						// Empty = factory default (owner, fix wave): omit the key so the record
@@ -281,19 +303,19 @@ export function AppearanceSection({
 					}}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Session names in serif" testid="row-session-serif">
+			<SettingsRow label={t("settings.serifNames")} testid="row-session-serif">
 				<Toggle
 					checked={appearance?.sessionNameSerif ?? true}
-					label="session names serif"
+					label={t("settings.serifNamesAccessible")}
 					onChange={(on) => onSectionChange({ ...appearance, sessionNameSerif: on })}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Heading weight" hint={`${resolved.mdRendering.headingWeight}`} testid="row-heading-weight">
+			<SettingsRow label={t("settings.headingWeight")} hint={`${resolved.mdRendering.headingWeight}`} testid="row-heading-weight">
 				<CommitInput
 					type="number"
 					value={String(md?.headingWeight ?? "")}
 					placeholder="900"
-					ariaLabel="heading weight"
+					ariaLabel={t("settings.headingWeightAccessible")}
 					testid="input-heading-weight"
 					onCommit={(v) => {
 						// Empty = factory default (owner, fix wave): Number("") is 0, so
@@ -314,20 +336,20 @@ export function AppearanceSection({
 			{/* The emphasis inks default to the REGULAR TEXT COLOR now
 			    (appearance wave, 2026-09-26) — the empty-state labels say
 			    so; explicit hex overrides ride unchanged. */}
-			<SettingsRow label="Bold color" hint="Empty = same as text" testid="row-bold-color">
+			<SettingsRow label={t("settings.boldColor")} hint={t("settings.emptySameText")} testid="row-bold-color">
 				<CommitInput
 					value={md?.boldColor ?? ""}
-					placeholder="same as text"
-					ariaLabel="bold color"
+					placeholder={t("settings.sameText")}
+					ariaLabel={t("settings.boldColorAccessible")}
 					testid="input-bold-color"
 					onCommit={(v) => onSectionChange({ ...appearance, mdRendering: { ...md, boldColor: v === "" ? null : v } })}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Italic color" hint="Empty = same as text" testid="row-italic-color">
+			<SettingsRow label={t("settings.italicColor")} hint={t("settings.emptySameText")} testid="row-italic-color">
 				<CommitInput
 					value={md?.italicColor ?? ""}
-					placeholder="same as text"
-					ariaLabel="italic color"
+					placeholder={t("settings.sameText")}
+					ariaLabel={t("settings.italicColorAccessible")}
 					testid="input-italic-color"
 					onCommit={(v) => onSectionChange({ ...appearance, mdRendering: { ...md, italicColor: v === "" ? null : v } })}
 				/>
@@ -343,6 +365,7 @@ export function GraphSection({
 	graph: GraphSettings | undefined;
 	onSectionChange: (next: GraphSettings) => void;
 }) {
+	const t = useT();
 	// Wave 7 collapse (owner ruling 2026-09-23): the section is the MASTER
 	// SWITCH — the embedding/clustering/labeling rungs are gone; clustering
 	// is the free birth-session partition derived on read, labels ARE session
@@ -363,10 +386,17 @@ export function GraphSection({
 			    switch below arrived: off ≠ no graph, off = the graph stops
 			    growing. The testid keeps the old name's shape (row-enabled) so
 			    this stays one rename, not a test re-pin. */}
-			<SettingsRow label="Extraction" hint="Off = the graph stops growing" testid="graph-row-enabled">
+			<SettingsRow label={t("settings.propositionLanguage")} testid="graph-row-proposition-language">
+				<ThinSelect value={graph?.propositionLanguage ?? "source"} ariaLabel={t("settings.propositionLanguage")} testid="select-proposition-language" onChange={(value) => onSectionChange({ ...graph, propositionLanguage: value as "source" | "en" | "zh-CN" })}>
+					<option value="source">{t("settings.languageSource")}</option>
+					<option value="en">English</option>
+					<option value="zh-CN">简体中文</option>
+				</ThinSelect>
+			</SettingsRow>
+			<SettingsRow label={t("settings.extraction")} hint={t("settings.extractionHint")} testid="graph-row-enabled">
 				<Toggle
 					checked={graph?.enabled ?? true}
-					label="extraction enabled"
+					label={t("settings.extractionEnabled")}
 					onChange={(on) =>
 						// Compose, never replace-whole (the section PUT is, but the
 					// row must not drop its sibling field — fixed with the budget
@@ -379,15 +409,15 @@ export function GraphSection({
 			    round): display-only. Off = the home shows the chains view
 			    instead of the canvas. The ledgers, the pipeline, everything
 			    data keeps working — that is the extraction switch above. */}
-			<SettingsRow label="Graph rendering" hint="Off = home shows the chains view" testid="graph-row-rendering">
+			<SettingsRow label={t("settings.rendering")} hint={t("settings.renderingHint")} testid="graph-row-rendering">
 				<Toggle
 					checked={graph?.rendering ?? true}
-					label="graph rendering enabled"
+					label={t("settings.renderingEnabled")}
 					onChange={(on) => onSectionChange({ ...graph, rendering: on })}
 				/>
 			</SettingsRow>
 			<SettingsRow
-				label="Extraction chunk budget"
+				label={t("settings.extractionBudget")}
 				hint={`${resolved.extractionChunkTokens} tok`}
 				testid="graph-row-chunk-tokens"
 			>
@@ -395,7 +425,7 @@ export function GraphSection({
 					type="number"
 					value={String(graph?.extractionChunkTokens ?? "")}
 					placeholder={String(resolved.extractionChunkTokens)}
-					ariaLabel="extraction chunk budget"
+					ariaLabel={t("settings.extractionBudgetAccessible")}
 					testid="input-chunk-tokens"
 					onCommit={(v) => {
 						// Empty = factory default (the fix-wave discipline): absence is

@@ -53,6 +53,7 @@ export type SlotPins = Record<ModelSlotName, (ModelSlot & { model: { provider: s
 
 /** GET /api/models response. */
 export interface ModelCatalogResponse {
+ purposeDefaults?: import("../model-services.ts").ModelServices["defaults"];
 	models: ModelCatalogEntry[];
 	/** The conversation agents' resolved default — NULL when the
 	 *  conversation chain is empty (no factory floor; the turn gate

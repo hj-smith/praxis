@@ -32,8 +32,8 @@
  * sync fs, no framework.
  */
 
-import * as fs from "node:fs";
-import * as path from "node:path";
+import fs from "node:fs";
+import path from "node:path";
 import { LEDGER_FILES, POSITIONS_FILE, SOURCES_FILE } from "../../config.ts";
 import { assertGraphFormat, ensureGraphFormat } from "./graph-format.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
@@ -48,21 +48,49 @@ import type {
 	SessionCheckpoint,
 } from "../core/contracts.ts";
 import type { GraphStore } from "../core/ports.ts";
+import {
+	isGraphMutationRecord,
+	normalizeEpistemicRecord,
+	type EpistemicLedgerInput,
+	type EpistemicRecord,
+	type GraphMutationRecord,
+} from "../core/graph-mutations.ts";
 
-// ─── JSONL primitives ────────────────────────────────────────────────────────
+// ─── JSONL primitives + mtimeMs/size ledger memoization ─────────────────────
+
+interface RawLedgerCacheEntry {
+	mtimeMs: number;
+	size: number;
+	lines: unknown[];
+}
+
+const rawLineCache = new Map<string, RawLedgerCacheEntry>();
 
 function appendLine<T>(file: string, record: T): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	ensureGraphFormat(); // the lazy format stamp (graph-format.ts)
 	fs.appendFileSync(file, `${JSON.stringify(record)}\n`, "utf-8");
+	rawLineCache.delete(file);
 }
 
 function readRawLines(file: string): unknown[] {
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(file);
+	} catch {
+		rawLineCache.delete(file);
+		return []; // no ledger yet — nothing has ever been emitted
+	}
+	const hit = rawLineCache.get(file);
+	if (hit !== undefined && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+		return structuredClone(hit.lines);
+	}
 	let raw: string;
 	try {
 		raw = fs.readFileSync(file, "utf-8");
 	} catch {
-		return []; // no ledger yet — nothing has ever been emitted
+		rawLineCache.delete(file);
+		return [];
 	}
 	const out: unknown[] = [];
 	for (const line of raw.split("\n")) {
@@ -75,7 +103,8 @@ function readRawLines(file: string): unknown[] {
 			// append must never take the home graph down with it.
 		}
 	}
-	return out;
+	rawLineCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, lines: out });
+	return structuredClone(out);
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -163,6 +192,26 @@ export const graphStore: GraphStore = {
 		return readValid(LEDGER_FILES.coverage, isCoverageEntry);
 	},
 
+	appendMutation(mutation: GraphMutationRecord): void {
+		appendLine(LEDGER_FILES.mutations, mutation);
+	},
+	readMutations(): GraphMutationRecord[] {
+		return readValid(LEDGER_FILES.mutations, isGraphMutationRecord);
+	},
+
+	appendEpistemic(record: EpistemicLedgerInput): void {
+		appendLine(LEDGER_FILES.epistemic, record);
+	},
+	readEpistemic(): EpistemicRecord[] {
+		assertGraphFormat();
+		const out: EpistemicRecord[] = [];
+		for (const raw of readRawLines(LEDGER_FILES.epistemic)) {
+			const normalized = normalizeEpistemicRecord(raw);
+			if (normalized !== null) out.push(normalized);
+		}
+		return out;
+	},
+
 	// ── imported-notes bookkeeping (config.SOURCES_FILE — a JSON map) ──
 
 	/** Upsert: keeps the existing record's usage log when re-importing. */
@@ -214,14 +263,19 @@ export const graphStore: GraphStore = {
 		chains?: GraphChain[];
 		coverage?: CoverageEntry[];
 		checkpoints?: SessionCheckpoint[];
+		mutations?: GraphMutationRecord[];
+		epistemic?: EpistemicLedgerInput[];
 	}): void {
 		const files = {
 			nodes: LEDGER_FILES.nodes,
 			chains: LEDGER_FILES.chains,
 			coverage: LEDGER_FILES.coverage,
 			checkpoints: LEDGER_FILES.sessions,
+			mutations: LEDGER_FILES.mutations,
+			epistemic: LEDGER_FILES.epistemic,
 		} as const;
-		for (const [key, records] of Object.entries(next) as [keyof typeof files, unknown[]][]) {
+		for (const [key, records] of Object.entries(next) as [keyof typeof files, unknown[] | undefined][]) {
+			if (records === undefined) continue;
 			const file = files[key];
 			fs.mkdirSync(path.dirname(file), { recursive: true });
 			// JSONL: one record per line, trailing newline — the reader
@@ -229,6 +283,7 @@ export const graphStore: GraphStore = {
 			const body = records.map((record) => JSON.stringify(record)).join("\n") + (records.length > 0 ? "\n" : "");
 			writeFileAtomicSync(file, body);
 			removeLeftoverTemps(file); // crash leftovers would still hold the purged records
+			rawLineCache.delete(file);
 		}
 	},
 };

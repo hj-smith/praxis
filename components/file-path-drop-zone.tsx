@@ -1,16 +1,19 @@
 "use client";
+import { useT } from "@/lib/i18n";
 
 import { useEffect, useRef, useState } from "react";
 import { FileSymlinkIcon, XIcon } from "lucide-react";
 import { directoryReferencePath, quoteFilePath } from "@/src/core";
 import { appendToPrimaryInput } from "@/components/dictation";
 import { INSERT_FILE_PATHS_EVENT } from "@/components/path-input";
+import { offerHomeLibraryPaths } from "@/components/library-events"; // [recall]
 
 export const BROWSER_NOTICE = "Local file paths can only be attached in the desktop app. You can paste a full path instead.";
 
 /** The content area only: the sidebar is deliberately outside this zone.
  * Existing files stay where they are; only quoted path strings enter drafts. */
 export function FilePathDropZone({ children, className }: { children: React.ReactNode; className?: string }) {
+	const t = useT();
 	const root = useRef<HTMLElement>(null);
 	const depth = useRef(0);
 	const [dragging, setDragging] = useState(false);
@@ -60,7 +63,11 @@ export function FilePathDropZone({ children, className }: { children: React.Reac
 				event.stopPropagation();
 				clearDrag();
 				const resolve = window.lh?.getPathForFile;
-				if (!resolve) { setNotice(BROWSER_NOTICE); return; }
+				if (!resolve) {
+					if (offerHomeLibraryPaths([])) return; // [recall] Browser home opens the paste-path surface.
+					setNotice(t("graph.local.file.paths.can.only.be.attached.in.the.desktop.app.you.can.paste.a.full.path.instead"));
+					return;
+				}
 				// Inspect only the dropped item's type, never traverse its entries.
 				// Positively known directories get a durable trailing separator.
 				const entries = Array.from(event.dataTransfer.items).filter((item) => item.kind === "file");
@@ -78,17 +85,18 @@ export function FilePathDropZone({ children, className }: { children: React.Reac
 					} catch { skipped++; }
 				}
 				if (paths.length === 0) {
-					setNotice("No local file paths were available. Drop existing files or folders from your computer.");
+					setNotice(t("graph.no.local.file.paths.were.available.drop.existing.files.or.folders.from.your.computer"));
 					return;
 				}
+				if (offerHomeLibraryPaths(paths)) return; // [recall] Home offers indexing before any attachment/extraction.
 				const focused = document.activeElement?.closest<HTMLElement>("[data-file-path-input]");
 				if (focused && event.currentTarget.contains(focused)) {
 					focused.dispatchEvent(new CustomEvent(INSERT_FILE_PATHS_EVENT, { detail: paths }));
 				} else if (!appendToPrimaryInput(paths.map(quoteFilePath).join(" "))) {
-					setNotice("Open a chat to attach file paths.");
+					setNotice(t("graph.open.a.chat.to.attach.file.paths"));
 					return;
 				}
-				setNotice(skipped ? "Some dropped items had no available file path." : "");
+				setNotice(skipped ? t("graph.some.dropped.items.had.no.available.file.path") : "");
 			}}
 		>
 			{children}
@@ -96,13 +104,17 @@ export function FilePathDropZone({ children, className }: { children: React.Reac
 				<div data-testid="file-path-drop-indicator" className="pointer-events-none absolute inset-2 z-50 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-background/85 p-6 text-center backdrop-blur-sm">
 					<div className="flex max-w-md flex-col items-center gap-3">
 						<FileSymlinkIcon className="size-8 text-primary" aria-hidden />
-						<span className="font-ui text-sm">{window.lh?.getPathForFile ? "Drop to attach file paths" : BROWSER_NOTICE}</span>
+						{/* [recall] Home drops choose a library action instead of attaching to the composer. */}
+						<span className="font-ui text-sm">{root.current?.querySelector("[data-library-home]")
+							? t("recall.library.dropHint")
+							: window.lh?.getPathForFile ? t("graph.drop.to.attach.file.paths")
+								: t("graph.local.file.paths.can.only.be.attached.in.the.desktop.app.you.can.paste.a.full.path.instead")}</span>
 					</div>
 				</div>
 			)}
 			{notice && <div role="status" className="absolute bottom-2 left-1/2 z-50 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-md border bg-card px-3 py-2 font-ui text-xs shadow-sm">
 				<span>{notice}</span>
-				<button type="button" aria-label="Dismiss attachment notice" onClick={() => setNotice("")} className="shrink-0 rounded-sm p-1 hover:bg-accent"><XIcon className="size-3" aria-hidden /></button>
+				<button type="button" aria-label={t("graph.dismiss.attachment.notice")} onClick={() => setNotice("")} className="shrink-0 rounded-sm p-1 hover:bg-accent"><XIcon className="size-3" aria-hidden /></button>
 			</div>}
 		</main>
 	);

@@ -1,3 +1,7 @@
+import { serviceLevels, readModelServices } from "../core/model-services.ts";
+import { authStore } from "../store/auth.ts";
+import { currentServicePolicy, managedServiceProvider, applyServiceModel } from "./model-service-runtime.ts";
+import { gatewayRevision, liveGatewayModels } from "./gateway-models.ts";
 /**
  * The custom OpenAI-compatible endpoint: turns the user's non-secret config
  * (base URL + discovered models) into a pi-ai provider registered in
@@ -35,8 +39,10 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * cannot acquire a later endpoint's key. No file configuration source exists. */
 export function installCustomProviderSource(readAuth = customAuthState): void {
 	let fingerprint: string | undefined;
+ const originals = new Map<string, Provider<Api>>();
 	configureProviderSource({
-		isCustom: (id) => id === CUSTOM_PROVIDER.id,
+		isCustom: (id) => id === CUSTOM_PROVIDER.id || readModelServices(readSettings()).providers.some(p=>p.managed && p.id===id),
+ modelPolicy: currentServicePolicy,
 		sync(models) {
 			const cp = readSettings()?.customProvider;
 			// Validate the durable nonce/URL/mode before resolving ANY credential.
@@ -44,11 +50,18 @@ export function installCustomProviderSource(readAuth = customAuthState): void {
 			const auth = readAuth(cp?.authMode === "apiKey", cp);
 			const key = auth.key;
 			const ready = customProviderUsable(cp) && auth.readable && customBindingMatches(cp, auth.binding) && (cp.authMode === "keyless" || customKeyAuthorized(cp, auth));
-			const next = JSON.stringify([cp, auth]); // Private in-memory fingerprint, never a public revision.
+			const services = readModelServices(readSettings());
+ const next = JSON.stringify([cp, auth, services, authStore.authVars(), gatewayRevision()]); // Private in-memory fingerprint, never a public revision.
 			if (next === fingerprint) return;
-			if (ready) models.setProvider(buildOpenAiCompatibleProvider({ ...cp, baseUrl: cp.baseUrl, models: cp.models ?? [], apiKey: key }));
+			if (ready) models.setProvider(buildOpenAiCompatibleProvider({ ...cp, baseUrl: cp.baseUrl, models: liveGatewayModels(CUSTOM_PROVIDER.id) ?? cp.models ?? [], apiKey: key }));
 			else models.deleteProvider(CUSTOM_PROVIDER.id);
-			fingerprint = next;
+			for(const [id,provider] of originals)models.setProvider(provider);
+ for (const service of services.providers) {
+  if(service.managed)models.setProvider(managedServiceProvider(service, liveGatewayModels(service.id)));
+  else {const provider=models.getProvider(service.id);if(provider){if(service.id!==CUSTOM_PROVIDER.id&&!originals.has(service.id))originals.set(service.id,provider);const source=service.id===CUSTOM_PROVIDER.id?provider:originals.get(service.id)!;const available=source.getModels();const rows=available.map(model=>({...applyServiceModel(model,service.models.find(pin=>pin.id===model.id)),...(service.baseUrl?{baseUrl:service.baseUrl}:{})}));if(!liveGatewayModels(service.id))for(const pin of service.models)if(!rows.some(model=>model.id===pin.id)&&rows[0])rows.push({...applyServiceModel({...rows[0],id:pin.id,name:pin.id},pin)});models.setProvider({...source,name:service.name,baseUrl:service.baseUrl||source.baseUrl,getModels:()=>rows,getAllModels:()=>rows});}}
+ }
+ for(const provider of models.getProviders())if(provider.id.startsWith("service-")&&!services.providers.some(service=>service.id===provider.id))models.deleteProvider(provider.id);
+ fingerprint = next;
 		},
 	});
 }
@@ -70,7 +83,7 @@ function toPiModel(
 	const pin = overrides[model.id];
 	return {
 		id: model.id,
-		name: model.id,
+		name: model.name ?? model.id,
 		api: "openai-completions",
 		provider: CUSTOM_PROVIDER.id,
 		baseUrl,
@@ -79,6 +92,7 @@ function toPiModel(
 		// reasoning_effort on the wire; no thinkingLevelMap → the default
 		// off/minimal/low/medium/high set.
 		reasoning: pin?.reasoning ?? Boolean(model.reasoning),
+		...(model.levels?.length ? { thinkingLevelMap: Object.fromEntries(serviceLevels.map(level => [level, model.levels!.includes(level) ? level : null])) } : {}),
 		input: model.image ? ["text", "image"] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: pin?.context ?? model.context ?? CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW,
@@ -181,6 +195,7 @@ function detectImage(row: Record<string, unknown>): boolean {
 	const candidates = [
 		architecture?.input_modalities,
 		row.input_modalities,
+		isRecord(row.modalities) ? row.modalities.input : undefined,
 		row.modalities,
 		row.supported_modalities,
 		row.capabilities,
@@ -238,6 +253,12 @@ function extractModels(body: unknown): CustomModel[] | null {
 		}
 		if (isRecord(row) && typeof row.id === "string" && row.id.trim()) {
 			const model: CustomModel = { id: row.id };
+			if (typeof row.display_name === "string") model.name = row.display_name;
+			const efforts = row.reasoning_levels ?? row.supported_reasoning_levels;
+			if (Array.isArray(efforts)) {
+				model.levels = efforts.flatMap(e => typeof e === "string" ? [e] : isRecord(e) && typeof e.effort === "string" ? [e.effort] : []);
+				if (model.levels.length) model.reasoning = true;
+			}
 			if (detectImage(row)) model.image = true;
 			if (detectReasoning(row)) model.reasoning = true;
 			const context = firstPositive(row, CONTEXT_KEYS);

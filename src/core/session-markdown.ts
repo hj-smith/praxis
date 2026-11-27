@@ -30,6 +30,7 @@ import {
 	userFacingTextOf,
 } from "./native-messages.ts";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import { isQuestionToolResult } from "./pending.ts"; // [recall]
 
 /** The practice join context (owner-approved, 2026-10-06 export round):
  *  practice tool RESULTS are acks — the statement, outcome, and verdict
@@ -88,7 +89,7 @@ function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { hea
 		result.toolName === "quiz" ||
 		result.toolName === "probe" ||
 		result.toolName === "explain" ||
-		result.toolName === "recall"
+		(result.toolName === "recall" && isQuestionToolResult(result.toolName, result.details)) // [recall]
 	) {
 		const heading =
 			result.toolName === "quiz"

@@ -75,6 +75,14 @@ import {
 
 export type { GraphRenderSettings };
 
+import { buildTerrainBitmap, projectTerrainPoint, type TerrainBitmap, type TerrainProjection } from "./graph-terrain-layer";
+
+export interface NodeTerrainState {
+	level: number;
+	elevation: number;
+	memory: "unpracticed" | "forgotten" | "due" | "stable" | "fading";
+}
+
 // ─── Public data contract ──────────────────────────────────────────────────
 
 /** One node to draw: world-space position + the short glanceable label. */
@@ -117,6 +125,8 @@ export interface CanvasColors {
 	edge: string;
 	label: string;
 	hoverText: string;
+	/** Dark ground: region labels use a light tint; on a light ground a deep one. */
+	dark?: boolean;
 }
 
 export interface CanvasData {
@@ -151,6 +161,7 @@ export interface RendererCallbacks {
 	/** The live sim settled after a drag: commit the new rest state
 	 *  (the caller PUTs it to the positions ledger). */
 	onCommit: (positions: Record<string, Position>) => void;
+	onHover?: (nodeId: string | null, screenPos: Pt) => void;
 }
 
 // ─── Constants (ported verbatim from the sigma view) ────────────────────────
@@ -653,6 +664,17 @@ export class GraphCanvasRenderer {
 	private labelLines = new Map<string, string[]>();
 	private worldLabelFont = "";
 	private world: WorldSizes = { nodeR: 0, glowOuter: 0, labelSize: 0, labelGap: 0 };
+	private terrainEnabled = false;
+	private perspective = false;
+	private tilt = 0.96;
+	private yaw = -0.45;
+	private tiltDrag: { x: number; y: number; angle: number; yaw: number } | null = null;
+	private terrainStates = new Map<string, NodeTerrainState>();
+	private highlightedIds: ReadonlySet<string> | null = null;
+	private terrainBitmap: TerrainBitmap | null = null;
+	private terrainDirty = true;
+	private styledNodes: { id: string; path: Path2D; color: string; memory: NodeTerrainState["memory"]; level: number; elevation: number }[] = [];
+	private projection: TerrainProjection = { centerX: 0, centerY: 0, lift: 140, angle: 0, yaw: 0 };
 
 	constructor(
 		canvas: HTMLCanvasElement,
@@ -750,6 +772,7 @@ export class GraphCanvasRenderer {
 	// ── Public API ──
 
 	setData(data: CanvasData): void {
+		this.terrainDirty = true;
 		this.data = data;
 		this.nodeById = new Map(data.nodes.map((n) => [n.id, n]));
 		let minX = Infinity;
@@ -861,9 +884,81 @@ export class GraphCanvasRenderer {
 	}
 
 	setVisible(visible: ReadonlySet<string> | null): void {
+		if (visible === this.visible || (visible && this.visible && visible.size === this.visible.size
+			&& [...visible].every((id) => this.visible!.has(id)))) return;
 		this.visible = visible;
+		this.terrainDirty = true;
 		this.geoVersion++; // member visibility changes hulls + paths
 		this.markDirty();
+	}
+
+	setTerrain(enabled: boolean, perspective: boolean): void {
+		const toggled3D = this.perspective !== perspective;
+		this.terrainEnabled = enabled;
+		this.perspective = perspective;
+		this.terrainDirty = true;
+		this.geoVersion++;
+		if (toggled3D && this.hasFit) {
+			const dy = perspective ? 68 : -68;
+			const next = zoomIdentity
+				.translate(this.transform.x, this.transform.y + dy)
+				.scale(this.transform.k);
+			select(this.canvas).call(this.zoomBehavior.transform, next);
+		}
+		this.markDirty();
+	}
+
+	setHighlightedNodes(ids: ReadonlySet<string> | null): void {
+		this.highlightedIds = ids && ids.size > 0 ? ids : null;
+		this.markDirty();
+	}
+
+	rotatePerspective(deltaYaw: number, deltaTilt = 0): { tilt: number; yaw: number } {
+		this.yaw = ((this.yaw + deltaYaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+		this.tilt = Math.max(0.35, Math.min(1.22, this.tilt + deltaTilt));
+		this.terrainDirty = true;
+		this.geoVersion++;
+		this.markDirty();
+		return { tilt: this.tilt, yaw: this.yaw };
+	}
+
+	resetPerspective(): { tilt: number; yaw: number } {
+		this.tilt = 0.96;
+		this.yaw = -0.45;
+		this.terrainDirty = true;
+		this.geoVersion++;
+		this.markDirty();
+		return { tilt: this.tilt, yaw: this.yaw };
+	}
+
+	getPerspectiveAngles(): { tilt: number; yaw: number } {
+		return { tilt: this.tilt, yaw: this.yaw };
+	}
+
+	setNodeTerrain(states: Map<string, NodeTerrainState>): void {
+		if (states.size === this.terrainStates.size && [...states].every(([id, state]) => {
+			const previous = this.terrainStates.get(id);
+			return previous !== undefined && state.level === previous.level && state.elevation === previous.elevation
+				&& state.memory === previous.memory;
+		})) return;
+		this.terrainDirty ||= states.size !== this.terrainStates.size || [...states].some(([id, state]) =>
+			state.elevation !== this.terrainStates.get(id)?.elevation);
+		this.terrainStates = states;
+		this.geoVersion++;
+		this.markDirty();
+	}
+
+	setEdges(edges: CanvasEdge[]): void {
+		const data = this.data!;
+		if (edges.length === data.edges.length && edges.every((edge, i) =>
+			edge.from === data.edges[i]!.from && edge.to === data.edges[i]!.to)) return;
+		data.edges = edges;
+		this.geoVersion++;
+		this.markDirty();
+	}
+
+	private projected(node: { id: string; x: number; y: number }): Pt {
+		return projectTerrainPoint({ ...node, elevation: this.terrainStates.get(node.id)?.elevation ?? 0 }, this.projection);
 	}
 
 	/** Frame the whole graph (padding included). Keeps the camera on later
@@ -929,6 +1024,14 @@ export class GraphCanvasRenderer {
 
 	private onPointerMove = (e: PointerEvent) => {
 		const pos = this.eventPos(e);
+		if (this.tiltDrag) {
+			this.tilt = Math.max(0.35, Math.min(1.22, this.tiltDrag.angle + (pos.y - this.tiltDrag.y) * 0.006));
+			this.yaw = this.tiltDrag.yaw + (pos.x - this.tiltDrag.x) * 0.006;
+			this.terrainDirty = true;
+			this.geoVersion++;
+			this.markDirty();
+			return;
+		}
 		if (this.dragId) {
 			const n = this.simById.get(this.dragId);
 			if (n) {
@@ -952,7 +1055,10 @@ export class GraphCanvasRenderer {
 			return;
 		}
 		const node = this.pickAt(pos.x, pos.y);
-		if ((node?.id ?? null) !== this.hoverId) this.setHover(node?.id ?? null);
+		if ((node?.id ?? null) !== this.hoverId) {
+			this.setHover(node?.id ?? null);
+			this.callbacks.onHover?.(node?.id ?? null, pos);
+		}
 		this.canvas.style.cursor = node ? "pointer" : "";
 	};
 
@@ -964,6 +1070,13 @@ export class GraphCanvasRenderer {
 		if (e.button !== 0) return;
 		const pos = this.eventPos(e);
 		const node = this.pickAt(pos.x, pos.y);
+		if (this.perspective) {
+			this.downPos = pos;
+			if (!node) this.tiltDrag = { x: pos.x, y: pos.y, angle: this.tilt, yaw: this.yaw };
+			e.preventDefault();
+			this.canvas.setPointerCapture(e.pointerId);
+			return;
+		}
 		if (node && this.sim) {
 			// Node press: pin the node (at ITS OWN position — the cursor
 			// may be inside the pick pad, off-center). preventDefault kills
@@ -993,6 +1106,10 @@ export class GraphCanvasRenderer {
 
 	private onPointerUp = (e: PointerEvent) => {
 		if (e.button !== 0) return; // right-click is context-menu territory
+		if (this.perspective) {
+			this.tiltDrag = null;
+			this.canvas.releasePointerCapture(e.pointerId);
+		}
 		// Node press ending: click (no slop) → select; drag → release-and-relax.
 		if (this.dragId) {
 			const id = this.dragId;
@@ -1040,6 +1157,8 @@ export class GraphCanvasRenderer {
 	};
 
 	private onPointerLeave = () => {
+		this.callbacks.onHover?.(null, { x: 0, y: 0 });
+		if (this.tiltDrag) return;
 		if (this.dragId) return; // pointer capture keeps the drag alive
 		this.downPos = null;
 		this.setHover(null);
@@ -1061,12 +1180,13 @@ export class GraphCanvasRenderer {
 		// nodeSize is world units now (2026-09-15): the on-screen hit radius
 		// is the disc's world radius × the camera zoom, plus the constant
 		// screen pad — the whole halo stays hit-testable.
-		const maxDist = this.settings.nodeSize * k + PICKING_PAD;
+		const maxDist = this.settings.nodeSize * k * (this.terrainStates.size > 0 ? 1.45 : 1) + PICKING_PAD;
 		const projected: { id: string; x: number; y: number }[] = [];
 		for (const n of this.data.nodes) {
 			if (this.visible && !this.visible.has(n.id)) continue;
 			if (isImpNodeId(n.id)) continue; // pure geometry — never picked
-			projected.push({ id: n.id, x: n.x * k + tx, y: n.y * k + ty });
+			const p = this.projected(n);
+			projected.push({ id: n.id, x: p.x * k + tx, y: p.y * k + ty });
 		}
 		const hit = pickNearest(projected, px, py, maxDist);
 		if (!hit) return null;
@@ -1141,6 +1261,7 @@ export class GraphCanvasRenderer {
 		// Settled (drag released long ago, alpha annealed away)?
 		if (!this.dragId && this.sim.alpha() < SIM_SETTLE_ALPHA) {
 			this.simActive = false;
+			this.terrainDirty = true;
 			this.scheduleCommit();
 			return false;
 		}
@@ -1239,10 +1360,38 @@ export class GraphCanvasRenderer {
 		// Node discs: one Path2D, one fill() per frame. Implication nodes
 		// are pure geometry — never a disc, never a label, never picked.
 		const nodesPath = new Path2D();
+		this.styledNodes = [];
 		for (const n of data.nodes) {
 			if (!isVisible(n.id) || isImpNodeId(n.id)) continue;
-			nodesPath.moveTo(n.x + nodeR, n.y);
-			nodesPath.arc(n.x, n.y, nodeR, 0, Math.PI * 2);
+			const p = this.projected(n);
+			const state = this.terrainStates.get(n.id);
+			const radius = nodeR * (1 + (state?.elevation ?? 0) * 0.45);
+			if (state) {
+				const path = new Path2D();
+				if (state.memory === "forgotten") {
+					path.moveTo(p.x, p.y - radius * 1.3);
+					path.lineTo(p.x + radius * 1.3, p.y);
+					path.lineTo(p.x, p.y + radius * 1.3);
+					path.lineTo(p.x - radius * 1.3, p.y);
+					path.closePath();
+				} else {
+					path.arc(p.x, p.y, radius, 0, Math.PI * 2);
+				}
+				const colors = data.colors.dark
+					? { unpracticed: "#b2beb0", forgotten: "#f1a894", due: "#ffd966", stable: "#b4d88e", fading: "#8dc7e9" }
+					: { unpracticed: "#53614f", forgotten: "#a43c24", due: "#87610b", stable: "#42692b", fading: "#246d9c" };
+				this.styledNodes.push({
+					id: n.id,
+					path,
+					color: colors[state.memory],
+					memory: state.memory,
+					level: state.level,
+					elevation: state.elevation,
+				});
+			} else {
+				nodesPath.moveTo(p.x + radius, p.y);
+				nodesPath.arc(p.x, p.y, radius, 0, Math.PI * 2);
+			}
 		}
 		this.nodesPath = nodesPath;
 
@@ -1264,7 +1413,11 @@ export class GraphCanvasRenderer {
 			if (!a || !b) continue;
 			const intoImp = isImpNodeId(e.to);
 			const outOfImp = isImpNodeId(e.from);
-			const g = arrowGeometry(a, b, outOfImp ? 0 : nodeR, intoImp ? 0 : nodeR, arrowLen);
+			const g = arrowGeometry(
+				this.projected(a), this.projected(b),
+				outOfImp ? 0 : nodeR * (1 + (this.terrainStates.get(a.id)?.elevation ?? 0) * 0.45),
+				intoImp ? 0 : nodeR * (1 + (this.terrainStates.get(b.id)?.elevation ?? 0) * 0.45), arrowLen,
+			);
 			if (!g) continue;
 			shafts.moveTo(g.shaftFrom.x, g.shaftFrom.y);
 			if (intoImp) {
@@ -1606,6 +1759,7 @@ export class GraphCanvasRenderer {
 		const data = this.data;
 		const settings = this.settings;
 		if (!data || !settings) return;
+		performance.mark("terrain:frame-start");
 		const w = this.canvas.clientWidth;
 		const h = this.canvas.clientHeight;
 		const dpr = window.devicePixelRatio || 1;
@@ -1613,6 +1767,26 @@ export class GraphCanvasRenderer {
 
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 		ctx.clearRect(0, 0, w, h);
+
+		if (this.terrainDirty) {
+			const box = this.worldBBox!;
+			this.projection = {
+				centerX: (box.minX + box.maxX) / 2,
+				centerY: (box.minY + box.maxY) / 2,
+				lift: Math.max(box.maxX - box.minX, box.maxY - box.minY, 160) * 0.46,
+				angle: this.perspective ? this.tilt : 0,
+				yaw: this.perspective ? this.yaw : 0,
+			};
+			performance.mark("terrain:field-start");
+			this.terrainBitmap = (this.terrainEnabled || this.perspective) ? buildTerrainBitmap(
+				data.nodes.filter((n) => !isImpNodeId(n.id) && (!this.visible || this.visible.has(n.id)))
+					.map((n) => ({ ...n, elevation: this.terrainStates.get(n.id)?.elevation ?? 0 })),
+				data.colors.dark === true, this.projection,
+			) : null;
+			performance.measure("terrain:field", "terrain:field-start");
+			performance.clearMarks("terrain:field-start");
+			this.terrainDirty = false;
+		}
 
 		this.frameCount++;
 		// Regions: rebuild on stale geometry at rest; during the live sim,
@@ -1640,22 +1814,108 @@ export class GraphCanvasRenderer {
 		//    blur is the region softness; adjacent cluster tints blend
 		//    source-over where they overlap (decided: multiply is invisible
 		//    on the dark background).
-		if (this.regionCanvas && this.regionRect) {
+		if (this.terrainBitmap) {
+			const { canvas, minX, minY, w, h } = this.terrainBitmap;
+			ctx.drawImage(canvas, minX, minY, w, h);
+		} else if (!this.perspective && this.regionCanvas && this.regionRect) {
 			const { minX, minY, w, h } = this.regionRect;
 			ctx.imageSmoothingEnabled = true;
 			ctx.drawImage(this.regionCanvas, minX, minY, w, h);
 		}
 
-		// 3. Edges: shafts + arrowheads from cached paths; width constant on
+		// 3. In 3D relief mode, draw ground shadow network + elevation pillars + ground target rings first.
+		if (this.perspective) {
+			const visible = this.visible;
+			const isVisible = (id: string) => !visible || visible.has(id);
+			ctx.save();
+			// 3a. Ground-plane shadow of reasoning edges (elevation = 0)
+			ctx.strokeStyle = data.colors.dark ? "rgba(10, 16, 12, 0.36)" : "rgba(83, 97, 79, 0.18)";
+			ctx.lineWidth = Math.max(1, settings.edgeWidth * 0.85) / k;
+			ctx.setLineDash([3 / k, 3 / k]);
+			ctx.beginPath();
+			for (const e of data.edges) {
+				if (!isVisible(e.from) || !isVisible(e.to)) continue;
+				const a = this.nodeById.get(e.from);
+				const b = this.nodeById.get(e.to);
+				if (!a || !b) continue;
+				const ga = projectTerrainPoint({ x: a.x, y: a.y, elevation: 0 }, this.projection);
+				const gb = projectTerrainPoint({ x: b.x, y: b.y, elevation: 0 }, this.projection);
+				ctx.moveTo(ga.x, ga.y);
+				ctx.lineTo(gb.x, gb.y);
+			}
+			ctx.stroke();
+			ctx.setLineDash([]);
+
+			// 3b. Ground footprint rings and vertical 3D elevation pillars for every node
+			const aspectY = Math.max(0.32, Math.cos(this.projection.angle));
+			for (const n of data.nodes) {
+				if (!isVisible(n.id) || isImpNodeId(n.id)) continue;
+				const state = this.terrainStates.get(n.id);
+				const elev = state?.elevation ?? 0;
+				const level = state?.level ?? 0;
+				const ground = projectTerrainPoint({ x: n.x, y: n.y, elevation: 0 }, this.projection);
+				const topPt = this.projected(n);
+
+				// Ground footprint ellipse
+				const footR = nodeR * (elev > 0 ? 1.15 : 0.9);
+				ctx.save();
+				ctx.translate(ground.x, ground.y);
+				ctx.scale(1, aspectY);
+				ctx.beginPath();
+				ctx.arc(0, 0, footR, 0, Math.PI * 2);
+				ctx.fillStyle = data.colors.dark
+					? (elev > 0 ? "rgba(12, 20, 15, 0.55)" : "rgba(178, 190, 176, 0.16)")
+					: (elev > 0 ? "rgba(115, 82, 44, 0.24)" : "rgba(83, 97, 79, 0.14)");
+				ctx.fill();
+				if (elev > 0.01) {
+					ctx.strokeStyle = data.colors.dark ? "rgba(215, 120, 212, 0.48)" : "rgba(148, 35, 146, 0.38)";
+					ctx.lineWidth = 1.2 / k;
+					ctx.stroke();
+				}
+				ctx.restore();
+
+				// Vertical elevation stem with layer ticks
+				if (elev > 0.01) {
+					const grad = ctx.createLinearGradient(ground.x, ground.y, topPt.x, topPt.y);
+					if (data.colors.dark) {
+						grad.addColorStop(0, "rgba(200, 144, 86, 0.28)");
+						grad.addColorStop(1, "rgba(226, 140, 221, 0.88)");
+					} else {
+						grad.addColorStop(0, "rgba(181, 101, 29, 0.28)");
+						grad.addColorStop(1, "rgba(148, 35, 146, 0.82)");
+					}
+					ctx.strokeStyle = grad;
+					ctx.lineWidth = 1.8 / k;
+					ctx.beginPath();
+					ctx.moveTo(ground.x, ground.y);
+					ctx.lineTo(topPt.x, topPt.y);
+					ctx.stroke();
+
+					// Draw horizontal surveyor ticks for each reasoning layer
+					if (level > 1) {
+						ctx.strokeStyle = data.colors.dark ? "rgba(226, 140, 221, 0.65)" : "rgba(148, 35, 146, 0.55)";
+						ctx.lineWidth = 1.1 / k;
+						const tickHalf = (nodeR * 0.55);
+						ctx.beginPath();
+						for (let l = 1; l < level; l++) {
+							const frac = l / level;
+							const ty = ground.y + (topPt.y - ground.y) * frac;
+							ctx.moveTo(ground.x - tickHalf, ty);
+							ctx.lineTo(ground.x + tickHalf, ty);
+						}
+						ctx.stroke();
+					}
+				}
+			}
+			ctx.restore();
+		}
+
+		// 3c. Edges: shafts + arrowheads from cached paths; width constant on
 		// screen (÷ k), geometry in world units (scales with the graph).
-		// Supports shafts: a second, thinner stroke (owner, 2026-09-29) —
-		// heads share the one fill at full geometry (shaft-only ruling).
-		// A true 0-width stroke is undefined on canvas: the ratio's 0 end
-		// floors to a hairline (0.5px on screen — hiding is the toggle's).
 		if (settings.edgeWidth > 0) {
 			ctx.strokeStyle = data.colors.edge;
 			ctx.fillStyle = data.colors.edge;
-			ctx.lineWidth = settings.edgeWidth / k;
+			ctx.lineWidth = (this.perspective ? settings.edgeWidth * 1.15 : settings.edgeWidth) / k;
 			ctx.lineCap = "round";
 			ctx.stroke(this.shaftsPath);
 			ctx.fill(this.headsPath);
@@ -1664,6 +1924,64 @@ export class GraphCanvasRenderer {
 		// 4. Nodes: one cached Path2D, one fill.
 		ctx.fillStyle = data.colors.node;
 		ctx.fill(this.nodesPath);
+		for (const node of this.styledNodes) {
+			const isHighlighted = this.highlightedIds?.has(node.id) ?? false;
+			if (isHighlighted) {
+				const n = this.nodeById.get(node.id);
+				if (n) {
+					const p = this.projected(n);
+					const ringR = nodeR * (1 + node.elevation * 0.45) + 5 / k;
+					ctx.save();
+					ctx.beginPath();
+					ctx.arc(p.x, p.y, ringR, 0, Math.PI * 2);
+					ctx.fillStyle = data.colors.dark ? "rgba(226, 140, 221, 0.22)" : "rgba(166, 38, 164, 0.16)";
+					ctx.fill();
+					ctx.strokeStyle = data.colors.dark ? "#e28cdd" : "#942392";
+					ctx.lineWidth = 2.4 / k;
+					ctx.stroke();
+					ctx.restore();
+				}
+			}
+			ctx.fillStyle = node.memory === "unpracticed"
+				? (data.colors.dark ? "#142019" : "#ffffff") : node.color;
+			ctx.strokeStyle = isHighlighted ? (data.colors.dark ? "#f0a9eb" : "#942392") : node.color;
+			ctx.lineWidth = (node.memory === "due" || isHighlighted ? 3 : 1.75) / k;
+			ctx.setLineDash(node.memory === "unpracticed" && !isHighlighted ? [3 / k, 2 / k] : []);
+			ctx.fill(node.path);
+			ctx.stroke(node.path);
+		}
+		ctx.setLineDash([]);
+
+		// 5. In 3D relief mode, draw compact elevation layer tags + peak names next to elevated nodes
+		if (this.perspective) {
+			const visible = this.visible;
+			const isVisible = (id: string) => !visible || visible.has(id);
+			ctx.save();
+			const badgeFontPx = 11 / k;
+			ctx.textAlign = "left";
+			ctx.textBaseline = "middle";
+			for (const node of this.styledNodes) {
+				if (node.level <= 0 || !isVisible(node.id)) continue;
+				const n = this.nodeById.get(node.id);
+				if (!n) continue;
+				const p = this.projected(n);
+				const r = nodeR * (1 + node.elevation * 0.45);
+				const tag = `L${node.level}`;
+				const bx = p.x + r + 4 / k;
+				const by = p.y - r * 0.35;
+				ctx.font = `700 ${badgeFontPx}px ${data.fontFamily}`;
+				ctx.fillStyle = data.colors.dark ? "#f0a9eb" : "#8b2089";
+				ctx.fillText(tag, bx, by);
+				if (nodeAlpha <= 0.01 && n.label) {
+					const tagW = ctx.measureText(tag).width;
+					ctx.font = `500 ${10.5 / k}px ${data.fontFamily}`;
+					ctx.fillStyle = data.colors.dark ? "rgba(232, 238, 226, 0.88)" : "rgba(31, 42, 31, 0.86)";
+					const shortName = n.label.length > 10 ? `${n.label.slice(0, 10)}…` : n.label;
+					ctx.fillText(shortName, bx + tagW + 4 / k, by);
+				}
+			}
+			ctx.restore();
+		}
 
 		// 6. Node labels — one global gate, faded together. World-scaled
 		// with the graph (they grow as you zoom in, Obsidian-style).
@@ -1674,7 +1992,8 @@ export class GraphCanvasRenderer {
 			for (const [id, lines] of this.labelLines) {
 				const n = this.nodeById.get(id);
 				if (!n) continue;
-				drawNameLines(ctx, n.x, n.y, lines, this.world, data.colors.label);
+				const p = this.projected(n);
+				drawNameLines(ctx, p.x, p.y, lines, this.world, data.colors.label);
 			}
 			ctx.restore();
 		}
@@ -1688,18 +2007,19 @@ export class GraphCanvasRenderer {
 				? null // filtered out by search — no glow on hidden nodes
 				: this.hoverNode;
 			if (n) {
-				const glow = ctx.createRadialGradient(n.x, n.y, nodeR, n.x, n.y, glowOuter);
+				const p = this.projected(n);
+				const glow = ctx.createRadialGradient(p.x, p.y, nodeR, p.x, p.y, glowOuter);
 				glow.addColorStop(0, rgbaFromHex(data.colors.node, GLOW_ALPHA * this.hoverFade));
 				glow.addColorStop(1, rgbaFromHex(data.colors.node, 0));
 				ctx.fillStyle = glow;
 				ctx.beginPath();
-				ctx.arc(n.x, n.y, glowOuter, 0, Math.PI * 2);
-				ctx.arc(n.x, n.y, nodeR, 0, Math.PI * 2, true);
+				ctx.arc(p.x, p.y, glowOuter, 0, Math.PI * 2);
+				ctx.arc(p.x, p.y, nodeR, 0, Math.PI * 2, true);
 				ctx.fill("evenodd");
 				ctx.save();
 				ctx.globalAlpha = this.hoverFade;
 				ctx.font = this.worldLabelFont;
-				drawNameLines(ctx, n.x, n.y, this.labelLines.get(n.id) ?? [], this.world, data.colors.hoverText);
+				drawNameLines(ctx, p.x, p.y, this.labelLines.get(n.id) ?? [], this.world, data.colors.hoverText);
 				ctx.restore();
 			}
 		}
@@ -1725,13 +2045,19 @@ export class GraphCanvasRenderer {
 			const lineH = (settings.clusterLabelSize * REGION_LABEL_LINE_HEIGHT) / k;
 			for (const rm of this.regionMeta) {
 				if (!rm.lines) continue;
-				ctx.fillStyle = `hsla(${rm.hue}, 55%, 78%, 0.85)`;
+				ctx.fillStyle = data.colors.dark ? `hsla(${rm.hue}, 55%, 78%, 0.85)` : `hsla(${rm.hue}, 55%, 30%, 0.9)`;
 				const firstOffset = (-(rm.lines.length - 1) / 2) * lineH;
 				for (let i = 0; i < rm.lines.length; i++) {
-					ctx.fillText(rm.lines[i]!, rm.cx, rm.cy + firstOffset + i * lineH);
+					const p = projectTerrainPoint({ x: rm.cx, y: rm.cy, elevation: 0 }, this.projection);
+					const half = ctx.measureText(rm.lines[i]!).width / 2;
+					const narrow = this.canvas.clientWidth < 640;
+					const x = narrow ? Math.max((8 - tx) / k + half, Math.min(p.x, (this.canvas.clientWidth - 8 - tx) / k - half)) : p.x;
+					ctx.fillText(rm.lines[i]!, x, p.y + firstOffset + i * lineH);
 				}
 			}
 			ctx.restore();
 		}
+		performance.measure("terrain:frame", "terrain:frame-start");
+		performance.clearMarks("terrain:frame-start");
 	}
 }

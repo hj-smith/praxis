@@ -185,6 +185,6 @@ describe("the display mirror — raw records heal on read", () => {
 		// which strips the recorded wobble to the intended role.
 		assert.equal(normalizeQuizType(parsed?.type), "predict");
 		// The graded answer resolves to the option despite the recorded colon.
-		assert.deepEqual(parsed ? coerceCorrectAnswer(parsed.correctAnswer, parsed.options.map((o) => o.value ?? o.label)) : [], ["parmenides"]);
+		assert.deepEqual(parsed ? coerceCorrectAnswer(parsed.correctAnswer!, parsed.options!.map((o) => o.value ?? o.label)) : [], ["parmenides"]);
 	});
 });

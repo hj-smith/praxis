@@ -1,4 +1,5 @@
 "use client";
+import { useT, type T } from "@/lib/i18n";
 
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
@@ -27,23 +28,25 @@ import { useBackdropDismiss } from "@/components/backdrop-dismiss";
 /** What Esc is aborting — drives copy and the confirm action. */
 export type AbortMode = "turn" | "question" | "problem";
 
-const COPY: Record<AbortMode, { title: string; line: string; action: string }> = {
+function abortCopy(t: T): Record<AbortMode, { title: string; line: string; action: string }> {
+	return {
 	turn: {
-		title: "Abort this turn?",
-		line: "The partial answer stays in the transcript.",
-		action: "Abort",
+		title: t("graph.abort.this.turn"),
+		line: t("graph.the.partial.answer.stays.in.the.transcript"),
+		action: t("graph.abort"),
 	},
 	question: {
-		title: "Dismiss this question?",
-		line: "Skipped — the teacher moves on without it.",
-		action: "Dismiss",
+		title: t("graph.dismiss.this.question"),
+		line: t("graph.skipped.the.teacher.moves.on.without.it"),
+		action: t("graph.dismiss"),
 	},
 	problem: {
-		title: "Discard this problem?",
-		line: "The problem is dropped — no solution is revealed.",
-		action: "Discard",
+		title: t("graph.discard.this.problem"),
+		line: t("graph.the.problem.is.dropped.no.solution.is.revealed"),
+		action: t("graph.discard"),
 	},
-};
+	};
+}
 
 /** The dialog's pure body — exported for SSR pins (the delete-node
  * pattern). The wrapper owns effects + the portal. */
@@ -60,8 +63,9 @@ export function AbortTurnBody({
 	 * (owner, 2026-10-04): the line says so. */
 	busy?: boolean;
 }) {
+	const t = useT();
 	const backdropDismiss = useBackdropDismiss(onClose);
-	const copy = COPY[mode];
+	const copy = abortCopy(t)[mode];
 	return (
 		<div
 			role="dialog"
@@ -81,7 +85,7 @@ export function AbortTurnBody({
 				</h2>
 				<p className="mt-1.5 text-xs text-muted-foreground" data-testid="abort-turn-line">
 					{copy.line}
-					{busy && mode !== "turn" ? " The working turn stops too." : ""}
+					{busy && mode !== "turn" ? ` ${t("graph.the.working.turn.stops.too")}` : ""}
 				</p>
 				<div className="mt-4 flex justify-end gap-2">
 					<button
@@ -90,7 +94,7 @@ export function AbortTurnBody({
 						onClick={onClose}
 						className="rounded-sm px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
 					>
-						Cancel
+						{t("graph.cancel")}
 					</button>
 					<button
 						type="button"

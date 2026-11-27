@@ -40,7 +40,9 @@ const PROMPTS_DIR = path.join(PATHS.root, "src", "agent", "prompts");
  *  truth contract, and the thinking-fields doctrine are ONE law across
  *  every agent. The question/confidence/file mechanics stay out
  *  (practice has no such tools). */
-const PRACTICE_SHARED_FRAGMENTS = ["10-voice.md", "15-accuracy.md", "16-mental-model.md", "40-formatting.md"];
+const PRACTICE_SHARED_FRAGMENTS = [ // [recall]
+	"05-language.md", "10-voice.md", "15-accuracy.md", "16-mental-model.md", "35-recall.md", "40-formatting.md",
+];
 
 /** Absolute path for an override file (unchecked — validate first). */
 function overrideFileFor(segmentPath: string): string {
@@ -64,7 +66,7 @@ export function readPromptOverride(segmentPath: string): string | null {
  *  the shared/ fragments (the 2026-09-27 reorder: the agent's job and
  *  method lead; the shared tool/file/format mechanics are an appendix).
  *  The exact order composeInstructions composes them in. */
-export function listSourceSegments(agent: PromptAgent): Array<{ path: string; shared: boolean; file: string }> {
+export function listSourceSegments(agent: PromptAgent, language = false): Array<{ path: string; shared: boolean; file: string }> {
 	// PRACTICE (owner, 2026-10-04): its own directory plus a CURATED
 	// shared appendix — the teaching base and the question/confidence/
 	// file mechanics stay out (the doctrine contradicts them; 00-base.md
@@ -87,10 +89,20 @@ export function listSourceSegments(agent: PromptAgent): Array<{ path: string; sh
 		const allow = agent === "practice" ? PRACTICE_SHARED_FRAGMENTS : null;
 		const sharedFragments = fs
 			.readdirSync(sharedDir)
-			.filter((f) => FRAGMENT_RE.test(f) && (allow === null || allow.includes(f)))
+			.filter((f) => FRAGMENT_RE.test(f) && (allow === null || allow.includes(f)) && (!language || f !== "05-language.md"))
 			.sort();
 		for (const f of sharedFragments) {
 			segments.push({ path: `shared/${f}`, shared: true, file: path.join(sharedDir, f) });
+		}
+	}
+	if (language) {
+		for (const role of ["shared", agent]) {
+			const languageDir = path.join(PROMPTS_DIR, "language", role);
+			for (const fragment of fs.readdirSync(languageDir).filter((f) => FRAGMENT_RE.test(f)).sort()) {
+				segments.push({
+					path: `language/${role}/${fragment}`, shared: role === "shared", file: path.join(languageDir, fragment),
+				});
+			}
 		}
 	}
 	return segments;
@@ -105,8 +117,9 @@ export function listSourceSegments(agent: PromptAgent): Array<{ path: string; sh
 export function effectivePromptSegments(
 	agent: PromptAgent,
 	switches: Record<string, boolean>,
+	language = false,
 ): PromptSegmentInfo[] {
-	return listSourceSegments(agent).map((segment) => {
+	return listSourceSegments(agent, language).map((segment) => {
 		let sourceText: string;
 		try {
 			sourceText = fs.readFileSync(segment.file, "utf-8");
@@ -128,7 +141,7 @@ export function effectivePromptSegments(
 export function allSegmentPaths(): string[] {
 	const paths = new Set<string>();
 	for (const agent of ["prober", "teacher", "practice"] as const) {
-		for (const segment of listSourceSegments(agent)) paths.add(segment.path);
+		for (const segment of [...listSourceSegments(agent), ...listSourceSegments(agent, true)]) paths.add(segment.path);
 	}
 	return [...paths].sort();
 }

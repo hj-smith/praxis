@@ -1,0 +1,374 @@
+import { getSupportedThinkingLevels } from "../core/thinking-levels.ts";
+import { randomUUID } from "node:crypto";
+import {
+  normalizeContext,
+} from "@earendil-works/pi-ai";
+import {
+  readModelServices,
+  modelServiceSchema,
+  modelServicesSchema,
+  type ModelService,
+} from "../core/model-services.ts";
+import { normalizeBaseUrl, AUTH_PROVIDER_KEYS } from "../core/index.ts";
+import { readSettings, writeSettings } from "../store/settings.ts";
+import { authStore } from "../store/auth.ts";
+import { piModels, piEngineForSpec } from "../agent/models.ts";
+import {
+  serviceKeyName,
+  currentServicePolicy,
+} from "./model-service-runtime.ts";
+import { customAuthState } from "./custom-provider-auth.ts";
+import {
+  customProviderGet,
+  customProviderMutation,
+} from "./custom-provider-http.ts";
+import { discoverModels } from "./custom-provider.ts";
+import { keyValue, saveKey, deleteKey, keyStatuses } from "./keys.ts";
+import { modelCatalog } from "./model-catalog.ts";
+import { liveGatewayModels, refreshGatewayModels, setGatewayModels } from "./gateway-models.ts";
+import "./stores.ts";
+
+function servicesView() {
+  const stored = readModelServices(readSettings()),
+    collection = piModels(),
+    catalog = modelCatalog();
+  const ids = new Set([
+    ...catalog.providers.filter((p) => p.keyPresent).map((p) => p.id),
+    ...stored.providers.map((p) => p.id),
+  ]);
+  const providers = [...ids].map((id) => {
+    const saved = stored.providers.find((p) => p.id === id),
+      provider = collection.getProvider(id),
+      cp = id === "custom" ? readSettings()?.customProvider : undefined;
+    const rows = collection.getModels(id).length
+      ? collection.getModels(id)
+      : catalog.models
+          .filter((m) => m.provider === id)
+          .map((m) => ({
+            ...m,
+            contextWindow: m.contextWindow ?? undefined,
+            maxTokens: m.maxTokens ?? undefined,
+          }));
+    const nativeKey = AUTH_PROVIDER_KEYS.find((p) => p.id === id)?.envVar;
+    const keySource =
+      id === "custom"
+        ? customAuthState(true).source
+        : nativeKey
+          ? keyStatuses().find((s) => s.id === nativeKey)?.source
+          : undefined;
+    return {
+      id,
+      // The legacy custom endpoint is the local Magpie gateway on this machine.
+      name: saved?.name ?? (id === "custom" && /:3425(\/|$)/.test(cp?.baseUrl ?? "") ? "Magpie" : provider?.name ?? id),
+      type:
+        saved?.type ??
+        (id === "claude-code" ? "cli" : id === "custom" ? "openai" : "builtin"),
+      managed: saved?.managed ?? false,
+      enabled: saved?.enabled ?? true,
+      baseUrl: saved?.baseUrl ?? cp?.baseUrl ?? provider?.baseUrl ?? "",
+      authMode:
+        saved?.authMode ?? cp?.authMode ?? (nativeKey ? "apiKey" : "keyless"),
+      keyPresent:
+        id === "custom"
+          ? Boolean(customAuthState(true).key)
+          : Boolean(
+              keyValue(saved?.managed ? serviceKeyName(id) : (nativeKey ?? "")),
+            ),
+      keySource,
+      models: [...rows.map((model) => ({
+        id: model.id,
+        name: model.name,
+        advertisedLevels: (liveGatewayModels(id) ?? cp?.models)?.find(m => m.id === model.id)?.levels,
+        enabled: true,
+        context: id === "claude-code" ? undefined : model.contextWindow ?? undefined,
+        maxTokens: id === "claude-code" ? undefined : model.maxTokens ?? undefined,
+        image: model.input.includes("image"),
+        reasoning: model.reasoning,
+        levels:
+          "api" in model
+            ? getSupportedThinkingLevels(model)
+            : (catalog.models.find(
+                (m) => m.provider === id && m.id === model.id,
+              )?.supportedLevels ?? ["off"]),
+        ...saved?.models.find((pin) => pin.id === model.id),
+      })),
+        // Saved models the gateway no longer lists: shown, never offered.
+        ...(liveGatewayModels(id)
+          ? (saved?.models ?? []).filter((pin) => !rows.some((model) => model.id === pin.id)).map((pin) => ({ ...pin, offline: true }))
+          : []),
+      ],
+      ...(!provider && !rows.length ? { models: saved?.models ?? [] } : {}),
+    };
+  });
+  return {
+    providers,
+    defaults: stored.defaults,
+    available: catalog.models,
+    addable: AUTH_PROVIDER_KEYS.map((p) => ({
+      id: p.id,
+      name: p.label,
+    })).filter((p) => !ids.has(p.id)),
+  };
+}
+function writeServices(value: ReturnType<typeof readModelServices>) {
+  writeSettings({
+    ...(readSettings() ?? { version: 1 }),
+    modelServices: value,
+  });
+}
+function serviceCredential(service: ModelService) {
+  if (service.authMode === "keyless") return undefined;
+  if (service.id === "custom") return customAuthState(true).key;
+  return service.managed
+    ? authStore.authVars()[serviceKeyName(service.id)]
+    : keyValue(
+        AUTH_PROVIDER_KEYS.find((p) => p.id === service.id)?.envVar ?? "",
+      );
+}
+function scrub(text: string) {
+  for (const value of [...Object.values(authStore.authVars()), ...AUTH_PROVIDER_KEYS.map(provider=>keyValue(provider.envVar)).filter((key): key is string=>Boolean(key))])
+    if (value.length > 6) text = text.split(value).join("[redacted]");
+  return text
+    .replace(/(?:Bearer|sk-)[A-Za-z0-9_.\-]+/gi, "[redacted]")
+    .slice(0, 500);
+}
+export async function modelServicesRequest(request: Request) {
+  try {
+    if (request.method === "GET") {
+      await refreshGatewayModels();
+      return Response.json(servicesView(), {
+        headers: { "Cache-Control": "no-store" },
+      });
+    }
+    const body = await request.json(),
+      settings = readModelServices(readSettings());
+    if (body.action === "defaults") {
+      settings.defaults = modelServicesSchema.shape.defaults.parse(
+        body.defaults,
+      );
+      for (const pin of Object.values(settings.defaults)) {
+        if (!pin) continue;
+        if (
+          !currentServicePolicy(pin.provider, pin.id).available ||
+          !piModels().getModel(pin.provider, pin.id)
+        )
+          return Response.json({ error: "model_unavailable" }, { status: 400 });
+      }
+      writeServices(settings);
+      return Response.json(servicesView());
+    }
+    const view = servicesView(),
+      known = view.providers.find(
+        (p) => p.id === body.provider?.id || p.id === body.id,
+      );
+    if (body.action === "delete") {
+      if (!known) return Response.json({ error: "not_found" }, { status: 404 });
+      if (known.managed) {
+        settings.providers = settings.providers.filter(
+          (p) => p.id !== known.id,
+        );
+        authStore.deleteAuthVar(serviceKeyName(known.id));
+      } else {
+        settings.providers = settings.providers.filter(
+          (p) => p.id !== known.id,
+        );
+        settings.providers.push(
+          modelServiceSchema.parse({ ...known, enabled: false }),
+        );
+        if (known.id === "custom") {
+          const req = new Request(request.url, {
+            headers: {
+              "content-type": "application/json",
+              "if-match": customProviderGet(request).headers.get("etag") ?? "",
+            },
+            method: "DELETE",
+            body: "{}",
+          });
+          const r = await customProviderMutation(req);
+          if (!r.ok) return r;
+        } else {
+          const name = AUTH_PROVIDER_KEYS.find(
+            (p) => p.id === known.id,
+          )?.envVar;
+          if (name && known.keySource !== "env") deleteKey(name);
+        }
+      }
+      writeServices(settings);
+      return Response.json(servicesView());
+    }
+    if (body.action === "save") {
+      const service = modelServiceSchema.parse({
+        ...body.provider,
+        id: known?.id ?? `service-${randomUUID()}`,
+        managed: known?.managed ?? !body.builtin,
+      });
+      if (!known && body.builtin) {
+        const native = AUTH_PROVIDER_KEYS.find((p) => p.id === body.builtin);
+        if (!native)
+          return Response.json({ error: "invalid_provider" }, { status: 400 });
+        service.id = native.id;
+        service.type = "builtin";
+        service.managed = false;
+      }
+      if (known && !known.managed) {
+        service.type = known.type as ModelService["type"];
+        if(service.id !== "custom")service.authMode=known.authMode as ModelService["authMode"];
+      }
+      if (service.baseUrl && !normalizeBaseUrl(service.baseUrl))
+        return Response.json({ error: "invalid_base_url" }, { status: 400 });
+      if (service.managed && !["openai", "anthropic"].includes(service.type))
+        return Response.json(
+          { error: "unsupported_protocol" },
+          { status: 400 },
+        );
+      if (
+        service.managed &&
+        service.authMode === "apiKey" &&
+        !body.key &&
+        !serviceCredential(service)
+      )
+        return Response.json({ error: "key_required" }, { status: 400 });
+      if (
+        known &&
+        known.baseUrl !== service.baseUrl &&
+        known?.keyPresent &&
+        service.authMode === "apiKey" &&
+        !body.key
+      )
+        return Response.json({ error: "new_key_required" }, { status: 400 });
+      if (
+        service.id === "custom" &&
+        (body.key ||
+          service.baseUrl !== known?.baseUrl ||
+          service.authMode !== known?.authMode)
+      ) {
+        const headers = new Headers(request.headers);
+        headers.set("content-type", "application/json");
+        headers.set(
+          "if-match",
+          customProviderGet(request).headers.get("etag") ?? "",
+        );
+        const result = await customProviderMutation(
+          new Request(request.url, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              baseUrl: service.baseUrl,
+              authMode: service.authMode,
+              manualModels: service.models.map((m) => m.id),
+              ...(body.key ? { key: body.key } : {}),
+            }),
+          }),
+        );
+        if (!result.ok)
+          return Response.json(
+            { error: "legacy_provider_save_failed" },
+            { status: result.status },
+          );
+      } else if (body.key) {
+        if (service.managed)
+          authStore.setAuthVar(serviceKeyName(service.id), String(body.key));
+        else {
+          const name = AUTH_PROVIDER_KEYS.find(
+            (p) => p.id === service.id,
+          )?.envVar;
+          if (!name)
+            return Response.json(
+              { error: "key_not_editable" },
+              { status: 400 },
+            );
+          const saved = saveKey(name, String(body.key));
+          if (!saved.ok)
+            return Response.json(
+              { error: "key_not_editable" },
+              { status: 400 },
+            );
+        }
+      }
+      settings.providers = settings.providers
+        .filter((p) => p.id !== service.id)
+        .concat(service);
+      writeServices(settings);
+      return Response.json(servicesView());
+    }
+    if (!known)
+      return Response.json({ error: "save_provider_first" }, { status: 400 });
+    const service = modelServiceSchema.parse(known);
+    if (body.action === "discover") {
+      if (service.type === "cli")
+        return Response.json({ models: known.models });
+      const key = serviceCredential(service),
+        anthropic =
+          service.type === "anthropic" ||
+          piModels().getModels(service.id)[0]?.api === "anthropic-messages";
+      if (anthropic) {
+        const res = await fetch(
+          `${normalizeBaseUrl(service.baseUrl ?? "")}/models`,
+          {
+            headers: {
+              "x-api-key": key ?? "",
+              "anthropic-version": "2023-06-01",
+            },
+            signal: AbortSignal.timeout(15000),
+            redirect: "error",
+          },
+        );
+        if (!res.ok)
+          return Response.json(
+            { error: `HTTP ${res.status}` },
+            { status: 502 },
+          );
+        const json = await res.json();
+        return Response.json({
+          models: (json.data ?? []).map((m: { id: string }) => ({ id: m.id })),
+        });
+      }
+      const result = await discoverModels(service.baseUrl ?? "", key);
+      if (result.ok && (service.id === "custom" || service.managed)) setGatewayModels(service.id, service.id === "custom" ? readSettings()?.customProvider?.baseUrl ?? service.baseUrl ?? "" : service.baseUrl ?? "", result.models);
+      return result.ok
+        ? Response.json({ models: result.models })
+        : Response.json({ error: scrub(result.error) }, { status: 502 });
+    }
+    if (body.action === "test") {
+      if (service.type === "cli")
+        return Response.json({ error: "cli_test_disabled" }, { status: 400 });
+      const id = body.model ?? service.models.find((m) => m.enabled)?.id;
+      if (!id) return Response.json({ error: "select_model" }, { status: 400 });
+      const start = performance.now(),
+        engine = piEngineForSpec({
+          provider: service.id,
+          id,
+          thinkingLevel: "off",
+        });
+      const result = await engine
+        .streamFn(
+          engine.model,
+          normalizeContext({
+            messages: [
+              { role: "user", content: "Reply OK.", timestamp: Date.now() },
+            ],
+          }),
+          { maxTokens: 16, signal: AbortSignal.timeout(45000) },
+        )
+        .result();
+      return Response.json({
+        ok: result.stopReason === "stop",
+        latencyMs: Math.round(performance.now() - start),
+        ...(result.stopReason !== "stop"
+          ? { error: scrub(result.errorMessage ?? result.stopReason) }
+          : {}),
+      });
+    }
+    return Response.json({ error: "unknown_action" }, { status: 400 });
+  } catch (error) {
+    return Response.json(
+      {
+        error:
+          error instanceof Error && error.name === "ZodError"
+            ? "invalid_configuration"
+            : scrub(error instanceof Error ? error.message : "request_failed"),
+      },
+      { status: 400 },
+    );
+  }
+}

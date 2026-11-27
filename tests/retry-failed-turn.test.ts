@@ -29,7 +29,10 @@ fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
 
 const { SessionModel } = await import("../components/session-core.ts");
 const { createPracticeAgent, createProberAgent, createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
-const { handleChatRequest } = await import("../src/server/chat-handler.ts");
+const { handleChatRequest: realHandleChatRequest } = await import("../src/server/chat-handler.ts");
+// [recall] Retry fixtures model an empty prior-knowledge search, independently of accumulated fixture chats.
+const handleChatRequest: typeof realHandleChatRequest = (request, factory) =>
+	realHandleChatRequest(request, factory, async () => []);
 const { clearTurnFailure, rememberTurnFailure, runningTurn, turnFailure } = await import("../src/server/turn-runs.ts");
 const { isTurnRunning } = await import("../src/server/turn-liveness.ts");
 const { chatStore } = await import("../src/store/chats.ts");

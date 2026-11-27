@@ -22,9 +22,13 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
 	const switches = readSettingsRecord()?.agent?.prompts ?? {};
+	const segments = (agent: "prober" | "teacher" | "practice") => [
+		...effectivePromptSegments(agent, switches),
+		...effectivePromptSegments(agent, switches, true).filter((segment) => segment.path.startsWith("language/")),
+	];
 	return Response.json({
-		prober: effectivePromptSegments("prober", switches),
-		teacher: effectivePromptSegments("teacher", switches),
-		practice: effectivePromptSegments("practice", switches),
+		prober: segments("prober"),
+		teacher: segments("teacher"),
+		practice: segments("practice"),
 	});
 }

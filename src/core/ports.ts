@@ -28,6 +28,11 @@ import type {
 	NotesSource,
 } from "./contracts.ts";
 import type { UserSettings } from "./settings.ts";
+import type {
+	EpistemicLedgerInput,
+	EpistemicRecord,
+	GraphMutationRecord,
+} from "./graph-mutations.ts";
 
 // ─── ChatStore — the session record's home (data/chats) ─────────────────────
 
@@ -35,7 +40,7 @@ export interface ChatStore {
 	/** Create a session record (persisted immediately). */
 	/** Create a session record; kind "practice" marks a practice session
 	 *  (absent = teach, the default). */
-	createChat(title: string, kind?: "practice"): ChatRecord;
+	createChat(title: string, kind?: "practice", language?: import("./contracts/language.ts").LanguageContext): ChatRecord;
 	/** The full record, or null if unknown id / corrupt file. */
 	getChat(id: string): ChatRecord | null;
 	/** All sessions, newest activity first (the sidebar's list view). */
@@ -61,6 +66,10 @@ export interface ChatStore {
 	 * Like saveSettings: a rename is NOT conversation activity — updatedAt
 	 * stays put, so sidebar order never churns on a rename. */
 	renameChat(id: string, title: string): ChatRecord;
+	/** Automatic session naming (topic + derived progress, session-title.ts).
+	 *  Ignored once the learner renamed the session; like a rename, no
+	 *  updatedAt bump. Announces chats-changed only when the title changed. */
+	saveAutoTitle(id: string, title: string, autoTitle: { topic: string; inputs: number }): void;
 	/** Delete the session record entirely (session-deletion wave 6, owner
 	 *  2026-09-22). False when the id is unknown. The graph-ledger purge and
 	 *  job cleanup are the caller's choreography (core/graph-deletion.ts +
@@ -96,6 +105,14 @@ export interface GraphStore {
 	appendCoverage(entry: CoverageEntry): void;
 	readCoverage(): CoverageEntry[];
 
+	/** Append-only graph lifecycle mutation journal (config.LEDGER_FILES.mutations). */
+	appendMutation?(mutation: GraphMutationRecord): void;
+	readMutations?(): GraphMutationRecord[];
+
+	/** Append-only proposition epistemic trust & contradiction ledger (config.LEDGER_FILES.epistemic). */
+	appendEpistemic?(record: EpistemicLedgerInput): void;
+	readEpistemic?(): EpistemicRecord[];
+
 	/** Append one cluster-naming run's usage (graph-global money channel) —
 	 *  idempotent per startedAt. */
 
@@ -130,6 +147,8 @@ export interface GraphStore {
 		chains?: GraphChain[];
 		coverage?: CoverageEntry[];
 		checkpoints?: SessionCheckpoint[];
+		mutations?: GraphMutationRecord[];
+		epistemic?: EpistemicLedgerInput[];
 	}): void;
 }
 

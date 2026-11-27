@@ -1,3 +1,4 @@
+import type { TeachingPriorities } from "../core/capture.ts";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { invalidInputResult, questionResult, serverExecute } from "./tool-execute.ts";
@@ -139,7 +140,7 @@ export const quizExampleBody = {
 
 /** The quiz mechanics every variant shares; `delta` appends the variant's
  *  own fields (its NAME among them — the probe-phase tools self-reference
- *  as probe/recall, owner 2026-10-09). All mechanics, zero doctrine — plus
+ *  as probe/explain [recall]). All mechanics, zero doctrine — plus
  *  the one sanctioned example (above). */
 function quizDescription(delta: { name: "quiz" | "probe"; nodeId: boolean; types: boolean }): string {
 	const base =
@@ -147,11 +148,15 @@ function quizDescription(delta: { name: "quiz" | "probe"; nodeId: boolean; types
 		"Unlike ask_user_question (which collects preferences/decisions with no right answer), " +
 		delta.name +
 		" always has a " +
-		"correct answer supplied by you, marks the learner's selection right/wrong, reveals the correct answer, and " +
-		"can show an explanation. Options-only: single-select or multi-select, plus an automatic 'I don't know' " +
-		"choice so the learner can signal a genuine gap instead of guessing. An always-present optional thinking " +
+		"reference supplied by you. Set answerType: single (default), multi, numeric, ordering, matching, fill_blanks, " +
+		"short_text, formula, code, sketch, or spoken. Choice/numeric/order/match/blanks are browser-graded with exact correctness " +
+		"and partial scores. For short_text/formula/code/sketch/spoken, commit referenceAnswer with grading criteria; " +
+		"spoken optionally includes expected for read-aloud/shadowing. Its transcript and channel return for YOU to judge; " +
+		"recognition may be wrong, and uncalibrated acoustic notes are hints, never grades. " +
+		"Other open formats return text or PNG. An automatic 'I don't know' " +
+		"choice lets the learner signal a genuine gap. An always-present optional thinking " +
 		"field lets the learner attach his reasoning to ANY answer; it reaches you only when non-empty. " +
-		"No free-text answers — for non-graded questions use ask_user_question instead. " +
+		"The result includes the learner's confidence and specific grading feedback. Invalid authoring fields return an error to fix. " +
 		(delta.types
 			? "Every call declares `type` — the question's role in the teaching cycle; the field's own description says when each kind fires. "
 			: "") +
@@ -177,9 +182,8 @@ function quizDescription(delta: { name: "quiz" | "probe"; nodeId: boolean; types
 /** The explain mechanics (free-recall quizzing): the commitment rule is
  *  the GRADING CONTRACT — mechanics, not doctrine. The softer doctrine
  *  (near-miss reading, genuine gaps) lives in the shared prompt chunk.
- *  `name`: the teach tool self-references as explain, the probe variant
- *  as recall (owner 2026-10-09). */
-function explainDescription(name: "explain" | "recall", nodeId: boolean): string {
+ *  [recall] Both phases use explain, with their own schemas. */
+function explainDescription(name: "explain", nodeId: boolean): string { // [recall]
 	return (
 		"Ask the learner to EXPLAIN something in his own words — a graded check with NO options: he types a free-text " +
 		"answer. Unlike ask_user_question (no right answer), " +
@@ -241,22 +245,18 @@ export function teachExplainToolFor(
 
 /** The prober's free-recall variant (no nodeId — same pattern as the
  *  probe quiz). */
-/** The prober's free-recall variant — named `recall`, not `explain`
- *  (owner, 2026-10-09), for the same phase-boundary reason as `probe`:
- *  the teach explain adds `type` and `nodeId`; a shared name carried the
- *  probe call shape into teaching. Old probe-phase records keep the
- *  `explain` name and parse identically (the display seam accepts
- *  both). */
+/** [recall] Prober free-answer assessment uses explain; recall now retrieves saved material.
+ *  Its probe schema still omits the teacher's type and nodeId fields. */
 export const probeExplainTool: AgentTool<typeof explainInputBase> = {
-	name: "recall",
-	label: "recall",
-	description: explainDescription("recall", false),
+	name: "explain", // [recall] Reserve recall for retrieval; the free-answer schema stays unchanged.
+	label: "explain", // [recall]
+	description: explainDescription("explain", false), // [recall]
 	parameters: explainInputBase,
 	prepareArguments: prepareQuestionArguments,
 	executionMode: "sequential",
 	execute: async (_toolCallId, input) => {
 		const problems = explainInputProblems(input);
-		if (problems.length > 0) return invalidInputResult("recall", problems);
+		if (problems.length > 0) return invalidInputResult("explain", problems); // [recall]
 		return questionResult();
 	},
 };
@@ -277,6 +277,7 @@ export interface ProberToolContext extends ProbeDoneContext {
 	 *  master switch AND the agent.graphTools toggle (settings-resolution).
 	 *  Absent = the gate is closed, no map tools (tests drive this seam). */
 	graphStore?: GraphStore;
+	readTeachingPriorities?: () => TeachingPriorities;
 }
 
 /** The prober's tool set: probe quiz (no nodeId) + ask + the learner-fs
@@ -303,15 +304,14 @@ export function createProberTools(
 	// Quizzing mechanics (owner 2026-09-27): free-recall swaps the probe
 	// quiz for the probe explain — one quizzing tool at a time, whichever
 	// the settings arm. ask stays always-on. The registry keys are the
-	// PHASE names (probe/recall, owner 2026-10-09) — distinct from the
-	// teach tools so the schema boundary is visible to the model.
+	// [recall] The free-answer mechanic uses explain; recall is reserved for retrieval.
 	const mechanics = quizMechanics(enabled);
 	// The armed quizzing tool, widened to the registry's heterogeneous
 	// AgentTool record BEFORE the filter (a conditional spread of two
 	// differently-typed literals makes the whole object's type a union —
 	// unusable as Record<string, AgentTool<any>> downstream).
 	const quizzing: Record<string, AgentTool<any>> =
-		mechanics === "free" ? { recall: probeExplainTool } : { probe: probeQuizTool };
+		mechanics === "free" ? { explain: probeExplainTool } : { probe: probeQuizTool }; // [recall]
 	// healToolRecord (owner, 2026-10-09 — the whitehead generalization):
 	// the standard argument heal over the WHOLE registry — every tool,
 	// not just the one the latest wobble incident landed on.
@@ -338,7 +338,7 @@ export function createProberTools(
 				// The map reader (wave 7): present only when the settings gate
 				// opened.
 				...(ctx.graphStore
-					? proberGraphTools({ chatStore: ctx.chatStore, graphStore: ctx.graphStore })
+					? proberGraphTools({ chatStore: ctx.chatStore, graphStore: ctx.graphStore, readTeachingPriorities: ctx.readTeachingPriorities })
 					: {}),
 				...done,
 			},

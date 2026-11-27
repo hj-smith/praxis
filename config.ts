@@ -26,6 +26,12 @@ export const PATHS = {
 	/** Chat sessions (AI SDK UIMessage transcripts, one JSON file per chat). */
 	chats: path.join(DATA_ROOT, "chats"),
 	graph: path.join(DATA_ROOT, "graph"),
+	/** Mission-driven deliverable studio records (one JSON file per mission). */
+	missions: path.join(DATA_ROOT, "missions"),
+	/** Cached 2D skeletal chemical structure renders (PubChem PNG/SVG cache). */
+	chemCache: path.join(DATA_ROOT, "chem-cache"),
+	/** Generated (codex/gpt-image-2, gemini-3.1-flash-image) & retrieved educational illustrations. */
+	illustrations: path.join(DATA_ROOT, "illustrations"),
 	/** Debug artifacts (env-gated): data/debug/provider-events/<chatId>.jsonl
 	 * raw provider stream recordings (src/agent/provider-events.ts). */
 	debug: path.join(DATA_ROOT, "debug"),
@@ -67,6 +73,10 @@ export const LEDGER_FILES = {
 	 *  the checkpoint's replacement for chat extractions — notes keep
 	 *  sessions.jsonl, whole-file as they are). */
 	coverage: path.join(PATHS.graph, "coverage.jsonl"),
+	/** Append-only graph lifecycle journal (add/delete/simplify/epistemic) — never named events.jsonl. */
+	mutations: path.join(PATHS.graph, "mutations.jsonl"),
+	/** Append-only proposition epistemic verification & contradiction ledger. */
+	epistemic: path.join(PATHS.graph, "epistemic.jsonl"),
 } as const;
 
 /**

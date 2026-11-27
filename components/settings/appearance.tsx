@@ -21,11 +21,14 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { FACTORY_SETTINGS, type AppearanceSettings } from "@/src/core";
+import { useI18n } from "@/lib/i18n";
 
 /** The resolved, fully-concrete appearance view (delta + factory merged). */
 export function resolveAppearance(delta: AppearanceSettings | undefined) {
 	const f = FACTORY_SETTINGS.appearance;
 	return {
+		language: delta?.language ?? f.language,
+		uiScale: delta?.uiScale ?? 100,
 		mode: delta?.mode ?? f.mode,
 		background: delta?.background ?? f.background,
 		fontFamily: delta?.fontFamily ?? f.fontFamily,
@@ -78,7 +81,7 @@ export function appearanceVars(a: ReturnType<typeof resolveAppearance>): Record<
 	const vars: Record<string, string> = {};
 	if (a.background !== null) Object.assign(vars, derivedPalette(a.background));
 	if (a.fontFamily !== null) {
-		vars["--font-prose"] = `"${a.fontFamily}", var(--font-sans3), ui-sans-serif, system-ui, sans-serif`;
+		vars["--font-prose"] = `"${a.fontFamily}", var(--font-barlow), var(--font-noto-sc), ui-sans-serif, system-ui, sans-serif`;
 	}
 	// The ONE documented reading-size variable (typography round 4): prose,
 	// inputs, and session titles all read it, so one setProperty moves them.
@@ -123,8 +126,21 @@ export function useAppearance() {
 	return useContext(AppearanceContext);
 }
 
-export function AppearanceProvider({ children }: { children: React.ReactNode }) {
-	const [delta, setDelta] = useState<AppearanceSettings | undefined>(undefined);
+export function AppearanceProvider({ children, initialAppearance }: { children: React.ReactNode; initialAppearance?: AppearanceSettings }) {
+	const { setLanguage } = useI18n();
+	const [delta, setDelta] = useState<AppearanceSettings | undefined>(initialAppearance);
+	const { mode, uiScale } = resolveAppearance(delta);
+	useEffect(() => {
+		const root = document.documentElement;
+		// "system" follows the OS preference live; "light"/"dark" pin it.
+		const media = window.matchMedia("(prefers-color-scheme: dark)");
+		const apply = () => root.classList.toggle("dark", mode === "dark" || (mode === "system" && media.matches));
+		apply();
+		if (mode === "system") media.addEventListener("change", apply);
+		root.style.zoom = String(uiScale / 100);
+		root.style.setProperty("--lh-ui-scale", String(uiScale / 100));
+		return () => media.removeEventListener("change", apply);
+	}, [mode, uiScale]);
 	const appliedRef = useRef<string>("");
 
 	// The vars apply on every change — stringified as the change signal.
@@ -175,7 +191,8 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
 
 	const onAppearanceChange = useCallback((next: AppearanceSettings | undefined) => {
 		setDelta(next);
-	}, []);
+		setLanguage(next?.language ?? FACTORY_SETTINGS.appearance.language);
+	}, [setLanguage]);
 
 	const value = useMemo(
 		() => ({ appearance: resolveAppearance(delta), onAppearanceChange }),

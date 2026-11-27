@@ -1,4 +1,5 @@
 "use client";
+import { useT, englishT, type T } from "@/lib/i18n";
 
 import { ChevronRight } from "lucide-react";
 import type { ArtifactPartProps } from "@/src/core";
@@ -45,14 +46,14 @@ function headlineArg(tool: string, input: unknown): string {
 /** Render a tool result body: plain strings verbatim, image-bearing read
  *  results show their text + an attachment note (the image itself is the
  *  model's — the learner sees only that it happened). */
-function outputText(output: unknown): string | null {
+function outputText(output: unknown, t: T = englishT): string | null {
 	if (output == null) return null;
 	if (typeof output === "string") return output;
 	if (typeof output === "object" && "text" in (output as Record<string, unknown>)) {
 		const o = output as { text?: unknown; images?: unknown[] };
 		const text = typeof o.text === "string" ? o.text : null;
 		const n = Array.isArray(o.images) ? o.images.length : 0;
-		return n > 0 ? `${text ?? ""}\n[${n} image${n > 1 ? "s" : ""} attached to the model]`.trim() : text;
+		return n > 0 ? `${text ?? ""}\n${t("graph.images.attached", { n })}`.trim() : text;
 	}
 	try {
 		return JSON.stringify(output, null, 2);
@@ -61,11 +62,31 @@ function outputText(output: unknown): string | null {
 	}
 }
 
+/** What the agent did, in the learner's words. Unknown tools fall back to
+ *  their id with the underscores opened up. */
+export function toolLabel(tool: string, t: T): string {
+	switch (tool) {
+		case "list_sessions": return t("shell.tool.list_sessions");
+		case "list_propositions": return t("shell.tool.list_propositions");
+		case "find_candidates": return t("shell.tool.find_candidates");
+		case "read": return t("shell.tool.read");
+		case "ls": return t("shell.tool.ls");
+		case "find": return t("shell.tool.find");
+		case "grep": return t("shell.tool.grep");
+		case "web_search": return t("shell.tool.web_search");
+		case "web_fetch": return t("shell.tool.web_fetch");
+		case "micro_lab": return t("shell.tool.micro_lab");
+		case "illustrate": return t("shell.tool.illustrate");
+		default: return tool.replace(/_/g, " ");
+	}
+}
+
 export function ToolCallCard({ part }: ArtifactPartProps) {
+	const t = useT();
 	const p = part as ToolCallPart;
 	const tool = p.type.replace(/^tool-/, "");
 	const arg = headlineArg(tool, p.input);
-	const out = outputText(p.output);
+	const out = outputText(p.output, t);
 	const failed = p.state === "output-error" || typeof p.errorText === "string";
 	return (
 		<details
@@ -74,8 +95,9 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 			className="group my-1 w-full max-w-2xl select-none"
 		>
 			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
-				<span className={`font-medium uppercase tracking-wide ${failed ? "text-red-500" : ""}`}>
-					{tool}
+				<span className={failed ? "text-destructive" : ""}>
+					{toolLabel(tool, t)}
+					{failed ? ` · ${t("shell.tool.failed")}` : ""}
 				</span>
 				{arg && <span className="truncate">{arg}</span>}
 				<ChevronRight className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />
@@ -84,7 +106,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 				{p.input != null && (
 					<div>
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">
-							Input
+							{t("graph.input")}
 						</div>
 						<pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">
 							{JSON.stringify(p.input, null, 2)}
@@ -94,7 +116,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 				{typeof p.errorText === "string" ? (
 					<div>
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">
-							Error
+							{t("graph.error")}
 						</div>
 						<pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-red-500">
 							{p.errorText}
@@ -103,7 +125,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 				) : out != null ? (
 					<div>
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">
-							Output
+							{t("graph.output")}
 						</div>
 						<pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">
 							{out}
@@ -111,7 +133,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 					</div>
 				) : (
 					p.state !== "output-available" && (
-						<div className="text-muted-foreground italic">running…</div>
+						<div className="text-muted-foreground italic">{t("graph.running2")}</div>
 					)
 				)}
 			</div>

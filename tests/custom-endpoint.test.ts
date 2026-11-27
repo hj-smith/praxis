@@ -319,6 +319,7 @@ describe("discoverModels", () => {
 				data: [
 					{ id: "vision-model", architecture: { input_modalities: ["text", "image"] } },
 					{ id: "cap-model", capabilities: ["completion", "vision"] },
+					{ id: "smart-route", modalities: { input: ["text", "image"] } },
 					{ id: "text-model", architecture: { input_modalities: ["text"] } },
 				],
 			},
@@ -328,6 +329,7 @@ describe("discoverModels", () => {
 		const byId = Object.fromEntries(r.models.map((m) => [m.id, Boolean(m.image)]));
 		assert.equal(byId["vision-model"], true);
 		assert.equal(byId["cap-model"], true);
+		assert.equal(byId["smart-route"], true);
 		assert.equal(byId["text-model"], false);
 	});
 	it("detects token limits from common metadata fields", async () => {

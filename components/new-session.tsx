@@ -1,7 +1,8 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Conversation, ConversationContent, ConversationEmptyState } from "@/components/ai-elements/conversation";
 import { Composer } from "@/components/composer";
 import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
@@ -12,9 +13,9 @@ import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill 
 import { StatsBar } from "@/components/stats-bar";
 import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
-import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { SessionStarter } from "@/components/start-session";
-import type { ChatSettings, GraphSnapshot } from "@/src/core";
+import { LanguagePicker, readLanguagePreference } from "@/components/language/language-picker";
+import type { GraphSnapshot, LanguageContext } from "@/src/core";
 
 /** The draft's pick set (owner round 10): the SAME shape the home pick
  *  bar lifts — resolved nodes as the learner SAW them at pick time. */
@@ -47,6 +48,7 @@ export async function startDraftSession(
 	picks?: readonly DraftPick[],
 	starter = new SessionStarter(),
 	settingsIdentity?: string,
+	language?: LanguageContext,
 ): Promise<string | null> {
 	const t = text.trim();
 	if (!t) return null;
@@ -54,13 +56,13 @@ export async function startDraftSession(
 	// from the pick bar creates its session WITH the graph context — the
 	// same contract as the home screen's practice send (the marker with
 	// [id] name: statement lines, target validation's truth set).
-	return starter.start(
-		mode === "practice"
-			? { title: t, kind: "practice", ...(picks && picks.length > 0 ? { graphContext: { propositions: picks } } : {}) }
-			: { title: t },
-		fetchLike,
-		settingsIdentity,
-	);
+	const body = {
+		title: t,
+		...(mode === "practice" ? { kind: "practice" as const } : {}),
+		...(mode === "practice" && picks && picks.length > 0 ? { graphContext: { propositions: picks } } : {}),
+		...(language ? { language } : {}),
+	};
+	return starter.start(body, fetchLike, settingsIdentity);
 }
 
 /** The pure shell (no router) — the render-test seam: the draft view's
@@ -80,6 +82,8 @@ export function DraftShell({
 	onOpenPicker,
 	onClearPicks,
 	overlay,
+	language,
+	languageControl,
 }: {
 	busy: boolean;
 	text: string;
@@ -107,7 +111,10 @@ export function DraftShell({
 	 *  the graph view (the overlay fills its column, never the sidebar).
 	 *  Passed as a node so the pick state stays in NewSession. */
 	overlay?: ReactNode;
+	language?: LanguageContext;
+	languageControl?: ReactNode;
 }) {
+	const t = useT();
 	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the
 	// draft text (via the parent's onChange — the truth lives there); the
 	// strip lives in the stats bar's middle slot.
@@ -170,11 +177,11 @@ export function DraftShell({
 						<Conversation className="h-full min-w-0 flex-1" initial="instant">
 							<ConversationContent className="min-h-full gap-0 p-0">
 								<ConversationEmptyState
-									title={mode === "practice" ? "New practice session" : "New session"}
+									title={mode === "practice" ? t("main.newPractice") : t("main.newSession")}
 									description={
-										mode === "practice"
-											? "Pick nodes from your knowledge graph, describe what you want to practice, or bring your own problem."
-											: "The teacher will open by probing what you already know."
+										language ? t("lang.session.intro") : mode === "practice"
+											? t("main.practiceIntro")
+											: t("main.teachingIntro")
 									}
 								/>
 							</ConversationContent>
@@ -187,8 +194,9 @@ export function DraftShell({
 										<NodePickerControl count={picks.length} onOpen={onOpenPicker} onClear={onClearPicks} />
 									)}
 									setup={setupCta}
+									language={languageControl}
 								/>
-								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
+								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{t("main.openingFailure")}</p>}
 								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
 									<Composer
 										busy={busy}
@@ -204,7 +212,8 @@ export function DraftShell({
 										// input (owner refinement round, 2026-09-24) — no lesson has
 										// started yet, so the composer must not read like one is in
 										// flight.
-										placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
+										placeholder={language ? t("lang.session.prompt")
+											: mode === "practice" ? t("main.practicePrompt") : t("main.learnPrompt")}
 									/>
 								</div>
 								<StatsBar
@@ -230,8 +239,18 @@ export function DraftShell({
 }
 
 export function NewSession({ initialConfigured, mode = "teach" }: { initialConfigured: boolean; mode?: "teach" | "practice" }) {
+	const t = useT();
 	const router = useRouter();
+	const languageRequested = useSearchParams().get("language") === "1";
 	const [text, setText] = useState("");
+	const [language, setLanguage] = useState<LanguageContext>();
+	const [languageOpen, setLanguageOpen] = useState(false);
+	useEffect(() => {
+		if (languageRequested) {
+			setLanguage(readLanguagePreference(localStorage));
+			setLanguageOpen(true);
+		}
+	}, [languageRequested]);
 	/* The draft MIRROR ("nothing gets lost" round, 2026-10-01): the shell's
 	 * finish-first send calls THIS send after the dictation flush — which
 	 * landed via setState and may not have re-rendered yet. The send reads
@@ -305,8 +324,11 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 		startingRef.current = true;
 		setBusy(true);
 		setStartError(false);
-		void startDraftSession(draft, fetch, mode === "practice" ? "practice" : undefined, mode === "practice" ? picksRef.current : undefined,
-			starterRef.current, JSON.stringify(catalog?.slots.strong))
+		void startDraftSession(
+			draft, fetch, mode === "practice" ? "practice" : undefined,
+			mode === "practice" ? picksRef.current : undefined,
+			starterRef.current, JSON.stringify(catalog?.slots.strong), language,
+		)
 			.then((target) => {
 				if (target) router.push(target);
 				else { startingRef.current = false; setBusy(false); }
@@ -316,7 +338,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				setBusy(false);
 				setStartError(true);
 			});
-	}, [router, configured, zeroKeys, catalog, mode]);
+	}, [router, configured, zeroKeys, catalog, mode, language]);
 
 	return (
 		<>
@@ -327,6 +349,9 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				onChange={applyText}
 				onSend={send}
 				mode={mode}
+				language={language}
+				languageControl={<LanguagePicker value={language} onChange={setLanguage} open={languageOpen}
+					onOpenChange={setLanguageOpen} disabled={busy} />}
 				picks={picks}
 				onOpenPicker={openPicker}
 				onClearPicks={() => applyPicks([])}
@@ -366,7 +391,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 								onClick={() => setSetupOpen(true)}
 								className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
 							>
-								Set up your models
+								{t("main.setupModels")}
 							</button>
 						)
 					)

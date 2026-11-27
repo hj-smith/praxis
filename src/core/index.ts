@@ -25,6 +25,9 @@ export * from "./source-label.ts";
 export * from "./render-settings.ts";
 
 export * from "./question-core.ts";
+export * from "./question-data.ts";
+export * from "./speech.ts";
+export * from "./scene.ts";
 // The event bus (push architecture, 2026-10-02): vocabulary + emit/subscribe
 // for every layer; the browser shell consumes the types + the runtime names
 // through this barrel (shell law: pure core via @/src/core only).
@@ -84,8 +87,35 @@ export * from "./session-navigation.ts";
 export * from "./auth-keys.ts";
 // keyboard.ts: the shortcut registry + binding normalization (pure, browser-safe).
 export * from "./keyboard.ts";
-export * from "./coverage.ts";
+export type { CoverageEntry, CoverageSlot } from "./coverage.ts"; // [bridge] Coverage hashing uses node:crypto and belongs on the server.
 // session-markdown.ts (2026-09-27 engine; first consumer 2026-10-06): the
 // ONE session→markdown formatter — the extractor's view and the user-facing
 // export share it. Pure, browser-safe.
 export * from "./session-markdown.ts";
+export type { ReviewItem, ReviewSnapshot, ReviewCardState } from "./review.ts";
+export { reviewOpeningPrompt, REVIEW_DEFAULTS, diagnoseBrokenPremiseChain } from "./review.ts";
+export * from "./graph-terrain.ts";
+export * from "./learner-profile.ts";
+export type { ReviewEvent, ReviewMissClass } from "./review.ts";
+export * from "./recall.ts"; // [recall]
+export type { GraphHistoryEvent, GraphHistoryPayload } from "./graph-history.ts";
+export * from "./graph-mutations.ts";
+export * from "./graph-isomorphism.ts";
+export * from "./graph-counterfactual.ts";
+export * from "./micro-lab.ts";
+export * from "./feynman.ts";
+export * from "./arena.ts";
+export * from "./audio-walk.ts";
+export * from "./mission.ts";
+export * from "./visual-blocks.ts";
+
+export * from "./capture.ts";
+
+export { safeTeachingPriorities } from "./capture-safety.ts";
+export type { CompanionItem, RecordInput, RecordResult, ReviewEnvelope } from "./companion-review.ts";
+
+export type { DailyPlan, PlanItemStatus } from "./daily-plan.ts";
+
+export * from "./model-services.ts";
+
+export { translationChunks } from "./translation-chunks.ts";

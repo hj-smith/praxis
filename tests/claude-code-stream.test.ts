@@ -302,7 +302,7 @@ test("toClaudeArgs includes every isolation flag from Global Constraints", () =>
 		"--setting-sources",
 		"user",
 		"--settings",
-		'{"disableAllHooks":true,"outputStyle":"default","env":{"CLAUDE_CODE_DISABLE_CLAUDE_MDS":"1"}}',
+		'{"disableAllHooks":true,"outputStyle":"default","showThinkingSummaries":true,"env":{"CLAUDE_CODE_DISABLE_CLAUDE_MDS":"1"}}',
 		"--disable-slash-commands",
 		"--no-session-persistence",
 		"--permission-prompts",
@@ -752,7 +752,7 @@ test("cwd is an empty temp dir; prompt and mcp config live in a separate private
 	assert.ok(!privateDir.startsWith(call.cwd + sep));
 	assert.equal(dirname(getFlagValue(call.args, "--mcp-config")), privateDir);
 	assert.equal(call.systemPrompt, "You are a tutor.");
-	assert.equal(call.mcpConfigMode, 0o600);
+	assert.equal(call.mcpConfigMode, process.platform === "win32" ? 0o666 : 0o600);
 
 	const mcpConfig = JSON.parse(call.mcpConfig) as { mcpServers: Record<string, { url: string }> };
 	assert.match(mcpConfig.mcpServers.learnharness?.url ?? "", /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
@@ -787,6 +787,7 @@ for (const inherited of [undefined, "0", "1"]) test(`spawn pins the memory switc
 	assert.deepEqual(JSON.parse(getFlagValue(call.args, "--settings")), {
 		disableAllHooks: true,
 		outputStyle: "default",
+		showThinkingSummaries: true,
 		env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" },
 	}, "inline settings pin only the memory switch, leaving unrelated user settings available");
 });
@@ -1141,7 +1142,7 @@ test("normal completion escalates termination when the child ignores SIGTERM", a
 	const { events, calls } = await runScenario(t, [JSON.stringify({ fake: "ignore-term" }), ...readFixtureLines("text.jsonl"), HOLD]);
 	assert.equal(getLastEvent(events).type, "done");
 	await assertCleanedUp(getOnlyCall(calls));
-	assert.equal(getOnlyCall(calls).child.signalCode, "SIGKILL");
+	assert.equal(getOnlyCall(calls).child.signalCode, process.platform === "win32" ? "SIGTERM" : "SIGKILL");
 });
 
 for (const asyncVersionFailure of [false, true]) test(`${asyncVersionFailure ? "an asynchronous version-check" : "a synchronous spawn"} failure removes both temp directories and the bridge`, async () => {

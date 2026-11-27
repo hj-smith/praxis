@@ -1,3 +1,4 @@
+import { teachingPriorities } from "./capture.ts";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
 	createPracticeAgent,
@@ -33,6 +34,7 @@ import { fileAccessPolicy } from "./file-access.ts";
 import { collectToolCallIds } from "./pi/call-ids.ts";
 import { providerEventNote } from "../agent/provider-events.ts";
 import { effectiveSettings, stores } from "./stores.ts";
+import { runIllustrate } from "./illustrate.ts";
 import { searchAvailable, searchProvider } from "./search.ts";
 import { providerKeyPresent } from "./keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
@@ -64,6 +66,9 @@ import {
 } from "../core/input-events.ts";
 import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
+import { normalizeSketchAnswer } from "../agent/tools/sketch-answer.ts"; // [answers]
+import { recallContextAppends } from "./recall-context.ts"; // [recall]
+import { recall } from "./recall.ts"; // [recall]
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -121,6 +126,8 @@ const jobRunner = createJobRunner({
  *  (/api/graph/import) hit the same single-flight registry. */
 export const extraction = createExtractionPipeline({
 	...stores,
+	// [i18n] Resolve the graph language for each extraction/audit stage.
+	getPropositionLanguage: () => effectiveSettings().graph.propositionLanguage,
 	// BYOK (owner, 2026-09-22): the extraction stages resolve the chain —
 	// role override → slot → NOTHING — read FRESH per stage call; an empty
 	// chain flows through as undefined and the pipeline refuses the run
@@ -171,6 +178,7 @@ setFileAccessPolicy(fileAccessPolicy);
 export async function handleChatRequest(
 	req: Request,
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
+	appendRecall: typeof recallContextAppends = recallContextAppends, // [recall] IO seam, like the injected agent factory.
 ): Promise<Response> {
 	let body: { chatId?: unknown; input?: unknown };
 	try {
@@ -189,7 +197,7 @@ export async function handleChatRequest(
 		}
 		throw err;
 	}
-	return handleChatInput(chatId, input, buildAgent);
+	return handleChatInput(chatId, input, buildAgent, appendRecall); // [recall]
 }
 
 /**
@@ -201,6 +209,7 @@ export async function handleChatInput(
 	chatId: string,
 	input: TurnInput,
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
+	appendRecall: typeof recallContextAppends = recallContextAppends, // [recall]
 ): Promise<Response> {
 	let record = stores.chatStore.getChat(chatId);
 	if (!record) {
@@ -323,6 +332,7 @@ export async function handleChatInput(
 	// follow-up queue and never builds an input event at all.
 	let appends;
 	try {
+		if (input.type === "answer") await normalizeSketchAnswer(input.answer); // [answers]
 		appends =
 			input.type === "steers"
 				? input.steers.filter((s) => !steerDelivered(record.messages, s.id))
@@ -358,6 +368,7 @@ export async function handleChatInput(
 	// One turn per chat, ever. A second request while a turn runs means a
 	// stale/remounted client raced a live one — letting it through would
 	// double-run the teacher and clobber the first turn's persist.
+	appends.push(...await appendRecall(record, appends)); // [recall] Join the existing durable input save.
 	if (!beginTurn(chatId)) {
 		console.info(`[chat ${chatId}] turn already in flight — request rejected`);
 		return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
@@ -447,6 +458,9 @@ export async function handleChatInput(
 		restoreAutomatic: (automaticIds, retainedIds) => restoreUncommittedAutomatic(chatId, constructed, automaticIds, retainedIds),
 	});
 	const agentOpts: AgentBuildOptions = {
+		recall, // [recall] Closure injection keeps server/store imports out of agents.
+		illustrate: (input) => runIllustrate(input),
+		language: record.language,
 		engine,
 		callPurpose,
 		requestCycle,
@@ -519,7 +533,7 @@ export async function handleChatInput(
 						// The map reader (wave 7): the prober reads the learner's
 						// knowledge graph through tools when the gate opens —
 						// graph master switch AND the agent.graphTools toggle.
-						...(graphToolsEnabled(effective) ? { graphStore: stores.graphStore } : {}),
+						...(graphToolsEnabled(effective) ? { graphStore: stores.graphStore, readTeachingPriorities: teachingPriorities } : {}),
 					},
 					agentOpts,
 				);

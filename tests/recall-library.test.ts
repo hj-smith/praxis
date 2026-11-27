@@ -1,0 +1,515 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { PATHS } from "../config.ts";
+import { createLibraryService, type LibraryIndexSummary } from "../src/server/library.ts";
+import { headlessOverride } from "../src/agent/subagents/headless.ts";
+import { normalizeOcrText, ocrPdfImagePages } from "../src/server/office-ocr.ts";
+import { createRecallService } from "../src/server/recall.ts";
+import zlib from "node:zlib";
+import { createRecallStore } from "../src/store/recall.ts";
+import type { LibraryRoot } from "../src/core/recall.ts";
+import { tinyPdf } from "./helpers/tiny-pdf.ts";
+
+async function fixture() {
+	await fs.mkdir(PATHS.data, { recursive: true });
+	const directory = await fs.mkdtemp(path.join(PATHS.data, "library-"));
+	const library = path.join(directory, "materials");
+	await fs.mkdir(library);
+	const file = path.join(directory, "recall", "libraries.json");
+	const reads: string[] = [];
+	const calls: Array<{ paths: string[]; extract: boolean }> = [];
+	let allowed: string[] = [];
+	let restricted = false;
+	let beforeRead: (filePath: string) => Promise<void> = async () => {};
+	let indexer: (changed: string[], extract: boolean) => Promise<LibraryIndexSummary[]> = async () =>
+		service.readLibrarySources().map((source) => ({ filePath: source.filePath, chunks: 2, embedded: 1 }));
+	const service = createLibraryService({
+		file,
+		policy: () => ({ restricted, folders: allowed }),
+		readSource: async (filePath) => { reads.push(filePath); await beforeRead(filePath); return fs.readFile(filePath); },
+		indexer: async (paths, extract) => { calls.push({ paths, extract }); return indexer(paths, extract); },
+	});
+	async function source(name: string, text: string | Uint8Array) {
+		const filePath = path.join(library, name);
+		await fs.mkdir(path.dirname(filePath), { recursive: true });
+		await fs.writeFile(filePath, text);
+		return filePath;
+	}
+	async function roots(): Promise<LibraryRoot[]> {
+		return (JSON.parse(await fs.readFile(file, "utf8")) as { roots: LibraryRoot[] }).roots;
+	}
+	return {
+		directory, library, file, reads, calls, service, source, roots,
+		setIndexer: (value: typeof indexer) => { indexer = value; },
+		onRead: (value: typeof beforeRead) => { beforeRead = value; },
+		restrict: (folders: string[]) => { restricted = true; allowed = folders; },
+	};
+}
+
+const request = (body: object) => new Request("http://test/api/library", {
+	method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+
+describe("local library scanning", () => {
+	it("adds a directory asynchronously, keeps only metadata, and uses extraction-compatible stable source ids", async () => {
+		const f = await fixture();
+		const filePath = await f.source("notes.md", "# 交联\n交联导致收缩。全文不应写入 libraries.json。");
+		const added = f.service.add([f.library]);
+		assert.equal(added[0]!.status, "scanning");
+		assert.equal(added[0]!.lastScan, null);
+		await f.service.settled();
+		const root = (await f.roots())[0]!;
+		assert.equal(root.status, "idle");
+		assert.equal(root.changed, 1);
+		assert.equal(root.processed, 1);
+		assert.ok(root.lastScan);
+		assert.equal(root.files[0]!.chunks, 2);
+		assert.equal(root.files[0]!.embedded, 1);
+		const sources = f.service.readLibrarySources();
+		assert.deepEqual(sources, [{
+			id: `src_${createHash("sha256").update(filePath).digest("hex").slice(0, 12)}`,
+			filePath, contentFp: root.files[0]!.hash,
+		}]);
+		assert.doesNotMatch(await fs.readFile(f.file, "utf8"), /全文不应写入/);
+		assert.deepEqual(f.calls, [{ paths: [filePath], extract: false }]);
+	});
+
+	it("unchanged rescans read no content and changed=0; changing one file produces changed=1", async () => {
+		const f = await fixture();
+		const a = await f.source("a.md", "First note");
+		const b = await f.source("b.txt", "Second note");
+		const id = f.service.add([f.library])[0]!.id;
+		await f.service.settled();
+		const original = (await f.roots())[0]!.files;
+		f.service.scan(id);
+		await f.service.settled();
+		assert.equal(f.reads.length, 2);
+		assert.equal((await f.roots())[0]!.changed, 0);
+		assert.deepEqual((await f.roots())[0]!.files, original);
+		assert.deepEqual(f.calls[1], { paths: [], extract: false });
+		await fs.writeFile(a, "First note was changed and expanded.");
+		f.service.scan(id);
+		await f.service.settled();
+		assert.equal(f.reads.length, 3);
+		assert.equal((await f.roots())[0]!.changed, 1);
+		assert.deepEqual(f.calls[2], { paths: [a], extract: false });
+		assert.equal((await f.roots())[0]!.files.find((file) => file.filePath === b)!.hash, original[1]!.hash);
+	});
+
+	it("a metadata-only touch checks the hash and preserves the original counts without reporting a content change", async () => {
+		const f = await fixture();
+		const filePath = await f.source("notes.md", "Unchanged content");
+		const id = f.service.add([filePath])[0]!.id;
+		await f.service.settled();
+		const before = (await f.roots())[0]!.files[0]!;
+		const stamp = new Date(Date.now() + 3000);
+		await fs.utimes(filePath, stamp, stamp);
+		f.setIndexer(async () => []);
+		f.service.scan(id);
+		await f.service.settled();
+		const after = (await f.roots())[0]!.files[0]!;
+		assert.equal(f.reads.length, 2);
+		assert.equal(after.hash, before.hash);
+		assert.equal(after.chunks, before.chunks);
+		assert.equal(after.embedded, before.embedded);
+		assert.notEqual(after.mtimeMs, before.mtimeMs);
+		assert.deepEqual(f.calls[1]!.paths, []);
+	});
+
+	it("skips protected files, hidden directories, node_modules, large files, and unsupported formats before reading content", async () => {
+		const f = await fixture();
+		await f.source(".git/secret.md", "Do not index git internals");
+		await f.source(".hidden/private.txt", "Hidden material");
+		await f.source("node_modules/package/readme.md", "Dependency material");
+		await f.source(".env", "LIBRARY_SECRET_SENTINEL=never-read");
+		const unsupported = await f.source("picture.png", "Not a supported text source");
+		const large = await f.source("large.md", "");
+		const handle = await fs.open(large, "r+");
+		await handle.truncate(25 * 1024 * 1024 + 1);
+		await handle.close();
+		const note = await f.source("readable.html", "<h1>Readable note</h1>");
+		f.service.add([f.library]);
+		await f.service.settled();
+		assert.deepEqual(f.reads, [note]);
+		const files = (await f.roots())[0]!.files;
+		assert.equal(files.length, 4);
+		assert.match(files.find((file) => file.filePath.endsWith(".env"))!.reason!, /protected|denied/i);
+		assert.equal(files.find((file) => file.filePath === unsupported)!.reason, "Unsupported format");
+		assert.equal(files.find((file) => file.filePath === large)!.reason, "File exceeds 25 MB");
+		assert.equal(f.service.readLibrarySources().length, 1);
+		assert.throws(() => f.service.add([path.join(f.library, ".env")]), /protected|denied/i);
+	});
+
+	it("rechecks current source permissions for cached files without reading protected content", async () => {
+		const f = await fixture();
+		await f.source("notes.md", "Public learning note");
+		const id = f.service.add([f.library])[0]!.id;
+		await f.service.settled();
+		assert.equal(f.service.readLibrarySources().length, 1);
+		const other = path.join(f.directory, "other");
+		await fs.mkdir(other);
+		f.restrict([other]);
+		assert.deepEqual(f.service.readLibrarySources(), []);
+		f.service.scan(id);
+		await f.service.settled();
+		assert.equal(f.reads.length, 1);
+		assert.equal((await f.roots())[0]!.files[0]!.status, "skipped");
+	});
+
+	it("does not drop old sources midway through a rescan, then removes deleted files in the final snapshot", async () => {
+		const f = await fixture();
+		const a = await f.source("a.md", "First material");
+		const b = await f.source("b.txt", "Second material");
+		const id = f.service.add([f.library])[0]!.id;
+		await f.service.settled();
+		await fs.writeFile(a, "Expanded first material");
+		let release!: () => void;
+		let entered!: () => void;
+		const reading = new Promise<void>((resolve) => { entered = resolve; });
+		const resume = new Promise<void>((resolve) => { release = resolve; });
+		f.onRead(async () => { entered(); await resume; });
+		f.service.scan(id);
+		await reading;
+		assert.deepEqual(f.service.readLibrarySources().map((source) => source.filePath), [a, b]);
+		assert.equal((await f.roots())[0]!.status, "scanning");
+		release();
+		await f.service.settled();
+		await fs.unlink(b);
+		f.service.scan(id);
+		await f.service.settled();
+		assert.deepEqual(f.service.readLibrarySources().map((source) => source.filePath), [a]);
+		assert.equal((await f.roots())[0]!.files.length, 1);
+	});
+
+	it("records scanned-PDF skips and conversion failures, and keeps supported failed sources available for retry", async () => {
+		const f = await fixture();
+		const scan = await f.source("scan.pdf", tinyPdf([{ image: true }]));
+		const broken = await f.source("broken.pdf", "Broken PDF");
+		f.setIndexer(async () => [
+			{ filePath: scan, chunks: 0, reason: "Scanned PDF: no text layer" },
+			{ filePath: broken, chunks: 0, embedded: 0, reason: "PDF conversion failed" },
+		]);
+		const id = f.service.add([f.library])[0]!.id;
+		await f.service.settled();
+		const files = (await f.roots())[0]!.files;
+		assert.equal(files.find((file) => file.filePath === scan)!.status, "skipped");
+		assert.equal(files.find((file) => file.filePath === broken)!.status, "failed");
+		assert.equal(f.service.readLibrarySources().length, 2);
+		f.setIndexer(async () => [
+			{ filePath: scan, chunks: 1, embedded: 1 }, { filePath: broken, chunks: 1, embedded: 0 },
+		]);
+		f.service.scan(id);
+		await f.service.settled();
+		assert.equal((await f.roots())[0]!.changed, 0);
+		assert.equal(f.reads.length, 2);
+		assert.ok((await f.roots())[0]!.files.every((file) => file.status === "ready"));
+	});
+
+	it("first GET starts synchronized roots once per service process and preserves disabled roots", async () => {
+		const f = await fixture();
+		await f.source("notes.md", "Learning material");
+		f.service.add([f.library]);
+		await f.service.settled();
+		const saved = await f.roots();
+		await fs.writeFile(f.file, JSON.stringify({ roots: [saved[0], { ...saved[0], id: "disabled", sync: false }] }));
+		const calls: string[][] = [];
+		const restarted = createLibraryService({
+			file: f.file, policy: () => ({ restricted: false, folders: [] }),
+			indexer: async (paths) => { calls.push(paths); return []; },
+		});
+		assert.equal(restarted.response().status, 200);
+		await restarted.settled();
+		assert.equal(calls.length, 1);
+		restarted.response();
+		restarted.response();
+		await restarted.settled();
+		assert.equal(calls.length, 1);
+		assert.equal(restarted.list().find((root) => root.id === "disabled")!.lastScan, saved[0]!.lastScan);
+	});
+
+	it("restoring a chat through readLibrarySources starts synchronization once without visiting the library GET", async () => {
+		const f = await fixture();
+		const existing = await f.source("existing.md", "Previously indexed material");
+		f.service.add([f.library]);
+		await f.service.settled();
+		const added = await f.source("added.txt", "Added while the application was closed");
+		const reads: string[] = [];
+		const calls: string[][] = [];
+		const restarted = createLibraryService({
+			file: f.file, policy: () => ({ restricted: false, folders: [] }),
+			readSource: async (filePath) => { reads.push(filePath); return fs.readFile(filePath); },
+			indexer: async (paths) => {
+				calls.push(paths);
+				return restarted.readLibrarySources().map((source) => ({ filePath: source.filePath, chunks: 1, embedded: 0 }));
+			},
+		});
+		assert.deepEqual(restarted.readLibrarySources().map((source) => source.filePath), [existing]);
+		assert.equal(calls.length, 0);
+		await restarted.settled();
+		assert.deepEqual(reads, [added]);
+		assert.deepEqual(calls, [[added]]);
+		assert.deepEqual(restarted.readLibrarySources().map((source) => source.filePath).sort(), [existing, added].sort());
+		restarted.response();
+		restarted.readLibrarySources();
+		await restarted.settled();
+		assert.equal(calls.length, 1);
+	});
+
+	it("keeps roots unique and queues separate roots while forwarding only explicitly requested extraction", async () => {
+		const f = await fixture();
+		const a = await f.source("a.md", "A note");
+		const b = await f.source("b.txt", "B note");
+		let active = 0;
+		let maxActive = 0;
+		f.setIndexer(async () => {
+			active++;
+			maxActive = Math.max(maxActive, active);
+			await Promise.resolve();
+			active--;
+			return [];
+		});
+		f.service.add([a, b], true);
+		f.service.add([a]);
+		await f.service.settled();
+		assert.equal((await f.roots()).length, 2);
+		assert.equal(maxActive, 1);
+		assert.equal(f.calls.length, 2);
+		assert.ok(f.calls.every((call) => call.extract));
+	});
+
+	it("indexer errors are visible and a later rescan can finish", async () => {
+		const f = await fixture();
+		await f.source("notes.md", "Note");
+		f.setIndexer(async () => { throw new Error("Indexer unavailable"); });
+		const id = f.service.add([f.library])[0]!.id;
+		await f.service.settled();
+		assert.equal((await f.roots())[0]!.status, "failed");
+		assert.equal((await f.roots())[0]!.error, "Indexer unavailable");
+		f.setIndexer(async () => []);
+		f.service.scan(id);
+		await f.service.settled();
+		assert.equal((await f.roots())[0]!.status, "idle", (await f.roots())[0]!.error);
+		assert.equal((await f.roots())[0]!.error, undefined);
+	});
+
+	it("removing a root refreshes the index and preserves all original files", async () => {
+		const f = await fixture();
+		const filePath = await f.source("notes.md", "Preserve this original");
+		const id = f.service.add([f.library])[0]!.id;
+		await f.service.settled();
+		await f.service.remove(id);
+		assert.deepEqual(await f.roots(), []);
+		assert.deepEqual(f.service.readLibrarySources(), []);
+		assert.deepEqual(f.calls.at(-1), { paths: [], extract: false });
+		assert.equal(await fs.readFile(filePath, "utf8"), "Preserve this original");
+	});
+
+	it("removing a root during indexing cannot recreate its metadata when the pending scan settles", async () => {
+		const f = await fixture();
+		const filePath = await f.source("notes.md", "Keep the original file");
+		let release!: () => void;
+		let entered!: () => void;
+		const indexing = new Promise<void>((resolve) => { entered = resolve; });
+		const pause = new Promise<void>((resolve) => { release = resolve; });
+		f.setIndexer(async () => { entered(); await pause; return [{ filePath, chunks: 1, embedded: 1 }]; });
+		const id = f.service.add([f.library])[0]!.id;
+		await indexing;
+		const removing = f.service.remove(id);
+		assert.deepEqual(f.service.readLibrarySources(), []);
+		release();
+		await removing;
+		assert.deepEqual(await f.roots(), []);
+		assert.equal(await fs.readFile(filePath, "utf8"), "Keep the original file");
+		assert.deepEqual(f.calls.at(-1), { paths: [], extract: false });
+	});
+});
+
+describe("library API and real lexical conversion", () => {
+	it("POST and scan return 202 before indexing settles, GET exposes embedding progress, DELETE returns 200", async () => {
+		const f = await fixture();
+		const filePath = await f.source("notes.md", "Learner notes");
+		let release!: () => void;
+		let entered!: () => void;
+		const enteredIndexer = new Promise<void>((resolve) => { entered = resolve; });
+		const pause = new Promise<void>((resolve) => { release = resolve; });
+		f.setIndexer(async () => { entered(); await pause; return [{ filePath, chunks: 1, embedded: 1 }]; });
+		const post = await f.service.addResponse(request({ paths: [f.library] }));
+		assert.equal(post.status, 202);
+		const { roots } = await post.json() as { roots: LibraryRoot[] };
+		await enteredIndexer;
+		const current = await f.service.response().json() as { roots: LibraryRoot[] };
+		assert.equal(current.roots[0]!.status, "embedding");
+		assert.equal(current.roots[0]!.files.length, 1);
+		release();
+		await f.service.settled();
+		const scan = await f.service.scanResponse(request({ id: roots[0]!.id }));
+		assert.equal(scan.status, 202);
+		await f.service.settled();
+		const removed = await f.service.removeResponse(new Request(`http://test/api/library?id=${roots[0]!.id}`, { method: "DELETE" }));
+		assert.equal(removed.status, 200);
+		assert.deepEqual(await f.service.response().json(), { roots: [] });
+	});
+
+	it("indexes actual md/html/text PDFs, reports a scanned PDF, and removes deleted source chunks", async () => {
+		const f = await fixture();
+		const markdown = await f.source("notes.md", "# Crosslinking\nCrosslinking causes epoxy shrinkage.");
+		const html = await f.source("notes.html", "<h1>Glass transition</h1><p>Tg constrains segmental mobility.</p>");
+		const pdf = await f.source("text.pdf", tinyPdf([{ runs: [{ text: "Gelation creates a spanning network", x: 30, y: 700 }] }]));
+		const scanned = await f.source("scan.pdf", tinyPdf([{ image: true }]));
+		const recall = createRecallService({
+			chatStore: { listChats: () => [], getChat: () => null },
+			graphStore: { readNodes: () => [], readChains: () => [], readSources: () => [] },
+			cache: createRecallStore(path.join(f.directory, "index")),
+			policy: () => ({ restricted: false, folders: [] }), readSource: (filePath) => fs.readFile(filePath),
+			librarySources: () => f.service.readLibrarySources(),
+		});
+		f.setIndexer(async () => {
+			const index = await recall.index(false, false);
+			return f.service.readLibrarySources().map((source) => {
+				const documents = index.documents.filter((document) => document.location && "filePath" in document.location &&
+					document.location.filePath === source.filePath);
+				return {
+					filePath: source.filePath, chunks: documents.length, embedded: 0,
+					...(source.filePath === scanned ? { reason: "Scanned PDF: no text layer" } : {}),
+				};
+			});
+		});
+		const id = f.service.add([f.library])[0]!.id;
+		await f.service.settled();
+		assert.equal((await f.roots())[0]!.status, "idle", (await f.roots())[0]!.error);
+		for (const [query, filePath] of [["crosslinking shrinkage", markdown], ["Tg mobility", html], ["Gelation spanning network", pdf]]) {
+			const results = await recall.recall(query!);
+			assert.ok(results.some((result) => result.location && "filePath" in result.location && result.location.filePath === filePath));
+		}
+		assert.equal((await f.roots())[0]!.files.find((file) => file.filePath === scanned)!.status, "skipped");
+		await fs.unlink(markdown);
+		f.service.scan(id);
+		await f.service.settled();
+		assert.ok(!(await recall.index(false, false)).documents.some((document) => document.location &&
+			"filePath" in document.location && document.location.filePath === markdown));
+	});
+
+	it("indexes docx, pptx with slide numbers, and scanned PDFs via OCR fallback", async () => {
+		function makeZip(files: Record<string, string>): Buffer {
+			const locals: Buffer[] = [];
+			const centrals: Buffer[] = [];
+			let offset = 0;
+			const names = Object.keys(files);
+			for (const name of names) {
+				const nameBuf = Buffer.from(name, "utf8");
+				const raw = Buffer.from(files[name]!, "utf8");
+				const compressed = zlib.deflateRawSync(raw);
+				const local = Buffer.alloc(30 + nameBuf.length);
+				local.writeUInt32LE(0x04034b50, 0);
+				local.writeUInt16LE(20, 4);
+				local.writeUInt16LE(8, 8);
+				local.writeUInt32LE(compressed.length, 18);
+				local.writeUInt32LE(raw.length, 22);
+				local.writeUInt16LE(nameBuf.length, 26);
+				nameBuf.copy(local, 30);
+				locals.push(local, compressed);
+
+				const central = Buffer.alloc(46 + nameBuf.length);
+				central.writeUInt32LE(0x02014b50, 0);
+				central.writeUInt16LE(20, 4);
+				central.writeUInt16LE(20, 6);
+				central.writeUInt16LE(8, 10);
+				central.writeUInt32LE(compressed.length, 20);
+				central.writeUInt32LE(raw.length, 24);
+				central.writeUInt16LE(nameBuf.length, 28);
+				central.writeUInt32LE(offset, 42);
+				nameBuf.copy(central, 46);
+				centrals.push(central);
+				offset += local.length + compressed.length;
+			}
+			const cd = Buffer.concat(centrals);
+			const eocd = Buffer.alloc(22);
+			eocd.writeUInt32LE(0x06054b50, 0);
+			eocd.writeUInt16LE(names.length, 8);
+			eocd.writeUInt16LE(names.length, 10);
+			eocd.writeUInt32LE(cd.length, 12);
+			eocd.writeUInt32LE(offset, 16);
+			return Buffer.concat([...locals, cd, eocd]);
+		}
+
+		assert.equal(
+			normalizeOcrText("环 氧 树 脂 在 凝 胶 点 之 后 产 生 内 应 力 。"),
+			"环氧树脂在凝胶点之后产生内应力。",
+		);
+
+		const f = await fixture();
+		const docx = await f.source("handbook.docx", makeZip({
+			"word/document.xml":
+				`<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Curing kinetics</w:t></w:r></w:p>` +
+				`<w:p><w:r><w:t>Vitrification slows autocatalytic epoxy curing reactions.</w:t></w:r></w:p></w:body></w:document>`,
+		}));
+		const pptx = await f.source("slides.pptx", makeZip({
+			"ppt/slides/slide1.xml": `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Overview slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+			"ppt/slides/slide2.xml": `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Viscoelastic relaxation governs post-gel stress buildup.</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+		}));
+		const scanned = await f.source("scanned-handout.pdf", tinyPdf([{ image: true }]));
+		const recall = createRecallService({
+			chatStore: { listChats: () => [], getChat: () => null },
+			graphStore: { readNodes: () => [], readChains: () => [], readSources: () => [] },
+			cache: createRecallStore(path.join(f.directory, "index")),
+			policy: () => ({ restricted: false, folders: [] }),
+			readSource: (filePath) => fs.readFile(filePath),
+			librarySources: () => f.service.readLibrarySources(),
+			ocrPdfPages: async (_pdfPath, pages) => new Map(pages.map((p) => [p, "Scanned handout: rubber toughening cavitate particles."])),
+		});
+		f.setIndexer(async () => {
+			const index = await recall.index(false, false);
+			return f.service.readLibrarySources().map((source) => {
+				const documents = index.documents.filter((document) => document.location && "filePath" in document.location &&
+					document.location.filePath === source.filePath);
+				return { filePath: source.filePath, chunks: documents.length, embedded: 0 };
+			});
+		});
+		f.service.add([f.library]);
+		await f.service.settled();
+		const docxHits = await recall.recall("Vitrification autocatalytic");
+		assert.ok(docxHits.some((hit) => hit.location && "filePath" in hit.location && hit.location.filePath === docx && hit.location.heading === "Curing kinetics"));
+		const pptxHits = await recall.recall("Viscoelastic relaxation");
+		assert.ok(pptxHits.some((hit) => hit.location && "filePath" in hit.location && hit.location.filePath === pptx && hit.location.page === 2));
+		const scanHits = await recall.recall("rubber toughening cavitate");
+		assert.ok(scanHits.some((hit) => hit.location && "filePath" in hit.location && hit.location.filePath === scanned && hit.location.page === 1));
+	});
+
+	it("two-tier OCR upgrades formula pages with vision transcription while keeping plain text on RapidOCR", async () => {
+		const bigPng = Buffer.alloc(3000, 1);
+		let visionCalls = 0;
+		const originalFetch = globalThis.fetch;
+		headlessOverride.current = {
+			available: () => true,
+			unavailableReason: () => null,
+			runDemo: async () => ({ consoleErrors: [], pageErrors: [], failedRequests: [], ok: true }),
+			renderSvg: async () => bigPng,
+			renderPdfPages: async (_p, pages) => pages.map((page) => ({ page, png: bigPng })),
+		};
+		globalThis.fetch = (async () => Response.json({
+			pages: [
+				{ page: 1, text: "环氧树脂固化收缩机理。", confidence: 0.99, boxCount: 1, needsVision: false },
+				{ page: 2, text: "∫ E(T) dT", confidence: 0.89, boxCount: 3, needsVision: true },
+			],
+		})) as unknown as typeof fetch;
+		try {
+			const out = await ocrPdfImagePages("formula.pdf", [1, 2], {
+				speechBaseUrl: "http://127.0.0.1:8765",
+				visionTranscriber: async (_png, hint) => {
+					visionCalls++;
+					assert.equal(hint, "∫ E(T) dT");
+					return "$$\\sigma(T) = \\int E(T)\\,dT$$";
+				},
+			});
+			assert.equal(visionCalls, 1);
+			assert.equal(out.get(1), "环氧树脂固化收缩机理。");
+			assert.equal(out.get(2), "$$\\sigma(T) = \\int E(T)\\,dT$$");
+		} finally {
+			globalThis.fetch = originalFetch;
+			headlessOverride.current = undefined;
+		}
+	});
+});

@@ -1,0 +1,774 @@
+import "./keys.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { Agent } from "@earendil-works/pi-agent-core";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { APP_IDENTITY, piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import {
+	buildDeterministicWalkEpisode,
+	evaluateCheckpointDeterministically,
+	normalizeWalkSegments,
+	planWalkCandidates,
+	WALK_HOSTS,
+	type WalkCheckpointEvaluation,
+	type WalkCheckpointSegment,
+	type WalkEpisode,
+	type WalkLocale,
+	type WalkOverview,
+	type WalkSegment,
+	type WalkStopCandidate,
+} from "../core/audio-walk.ts";
+import { CONCLUDE_ACK_TEXT } from "../core/contracts/chat.ts";
+import { emit } from "../core/events.ts";
+import { getGraph } from "../core/graph.ts";
+import {
+	newGraphContextMessage,
+	newMessageId,
+	newSceneLineMessage,
+	PRACTICE_CONCLUDE_TOOL,
+	PRACTICE_PROBLEM_TOOL,
+	type LhMessage,
+} from "../core/native-messages.ts";
+import type { ChatStore, GraphStore, SettingsStore } from "../core/ports.ts";
+import type { RecallDocument } from "../core/recall.ts";
+import { reviewSnapshot, REVIEW_DEFAULTS, type ReviewSnapshot } from "../core/review.ts";
+import { resolveSlot } from "../core/settings-resolution.ts";
+import { recallStore } from "../store/recall.ts";
+import { readLibrarySources } from "./library.ts";
+import { reviewView } from "./review.ts";
+import { stores } from "./stores.ts";
+
+export interface WalkCheckpointRespondRequest {
+	action: "respond";
+	episodeTitle?: string;
+	locale?: WalkLocale;
+	chatId?: string | null;
+	checkpoint: WalkCheckpointSegment;
+	replyText: string;
+	via: "speech" | "typed";
+	attempt?: number;
+	forceReveal?: boolean;
+}
+
+export interface WalkPlanRequest {
+	action?: "plan";
+	locale?: WalkLocale;
+	maxStops?: number;
+	fast?: boolean;
+}
+
+export type WalkApiPostRequest = WalkPlanRequest | WalkCheckpointRespondRequest;
+
+export interface WalkCheckpointRespondResult {
+	evaluation: WalkCheckpointEvaluation;
+	chatId: string | null;
+	loggedNodeIds: string[];
+	grade: number | null;
+	outcome: WalkCheckpointEvaluation["outcome"];
+}
+
+export interface AudioWalkServiceDeps {
+	chatStore: Pick<ChatStore, "createChat" | "getChat" | "listChats" | "saveMessages">;
+	graphStore: Pick<GraphStore, "readNodes" | "readChains" | "readSources">;
+	settingsStore: Pick<SettingsStore, "readSettings">;
+	getReviewSnapshot?: (nowMs?: number) => ReviewSnapshot;
+	readLibraryDocs?: () => RecallDocument[];
+	generateEpisodeWithModel?: (input: {
+		candidates: readonly WalkStopCandidate[];
+		locale: WalkLocale;
+		fallback: WalkEpisode;
+	}) => Promise<WalkEpisode | null>;
+	evaluateReplyWithModel?: (input: {
+		checkpoint: WalkCheckpointSegment;
+		replyText: string;
+		attempt: number;
+		locale: WalkLocale;
+	}) => Promise<WalkCheckpointEvaluation | null>;
+	now?: () => number;
+}
+
+const modelDialogueTurnSchema = Type.Object({
+	speaker: Type.Union([Type.Literal("hostA"), Type.Literal("hostB")]),
+	text: Type.String({ minLength: 1 }),
+});
+
+const modelStopScriptSchema = Type.Object({
+	stopId: Type.String({ minLength: 1 }),
+	dialogue: Type.Array(modelDialogueTurnSchema, { minItems: 2, maxItems: 3 }),
+	question: Type.String({ minLength: 1 }),
+	scaffoldHint: Type.String({ minLength: 1 }),
+});
+
+const modelEpisodePayloadSchema = Type.Object({
+	title: Type.Optional(Type.String({ minLength: 1 })),
+	stops: Type.Array(modelStopScriptSchema, { minItems: 1 }),
+	outro: Type.Optional(Type.String({ minLength: 1 })),
+});
+
+const modelEvalPayloadSchema = Type.Object({
+	verdict: Type.Union([
+		Type.Literal("solid"),
+		Type.Literal("scaffold"),
+		Type.Literal("advance_with_reveal"),
+	]),
+	hostSpeaker: Type.Union([Type.Literal("hostA"), Type.Literal("hostB")]),
+	hostReply: Type.String({ minLength: 1 }),
+});
+
+function extractJsonObject(raw: string): unknown {
+	const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+	try {
+		return JSON.parse(trimmed);
+	} catch {
+		const start = trimmed.indexOf("{");
+		const end = trimmed.lastIndexOf("}");
+		if (start >= 0 && end > start) {
+			return JSON.parse(trimmed.slice(start, end + 1));
+		}
+		throw new Error("Response contained no valid JSON object");
+	}
+}
+
+async function promptSingleJsonTurn(engine: PiEngine, systemPrompt: string, userPrompt: string): Promise<unknown> {
+	const agent = new Agent({
+		identity: APP_IDENTITY,
+		initialState: {
+			systemPrompt,
+			model: engine.model,
+			thinkingLevel: engine.level,
+			tools: [],
+			messages: [],
+		},
+		streamFn: engine.streamFn,
+		finishTurn: () => ({ action: "end" }),
+	});
+	await agent.prompt({
+		role: "user",
+		timestamp: Date.now(),
+		content: userPrompt,
+	});
+	const last = agent.state.messages.findLast((m) => m.role === "assistant");
+	if (!last || last.role !== "assistant") throw new Error("Model returned no assistant message");
+	if (last.stopReason === "error" || last.stopReason === "aborted") {
+		throw new Error(last.errorMessage || "Model generation aborted");
+	}
+	const text = last.content.filter((part) => part.type === "text").map((part) => part.text).join("");
+	return extractJsonObject(text);
+}
+
+function defaultReadLibraryDocs(graphStore: Pick<GraphStore, "readSources">): RecallDocument[] {
+	const docs: RecallDocument[] = [];
+	const seenFiles = new Set<string>();
+
+	try {
+		const cached = recallStore.readIndex();
+		if (cached) {
+			for (const doc of cached.documents) {
+				if (doc.kind !== "source") continue;
+				docs.push(doc);
+				if (doc.location && "filePath" in doc.location) {
+					seenFiles.add(doc.location.filePath);
+				}
+			}
+		}
+	} catch {
+		// Ignore corrupt/missing recall cache and fall back to direct source metadata.
+	}
+
+	try {
+		for (const libSource of readLibrarySources()) {
+			if (seenFiles.has(libSource.filePath)) continue;
+			const ext = path.extname(libSource.filePath).toLowerCase();
+			if (ext === ".md" || ext === ".txt") {
+				try {
+					const raw = fs.readFileSync(libSource.filePath, "utf8").trim();
+					if (raw) {
+						seenFiles.add(libSource.filePath);
+						docs.push({
+							kind: "source",
+							id: libSource.id,
+							title: path.basename(libSource.filePath, ext),
+							text: raw.slice(0, 600),
+							location: { filePath: libSource.filePath },
+						});
+					}
+				} catch {
+					// Unreadable file skipped gracefully.
+				}
+			}
+		}
+	} catch {
+		// Library root unconfigured or inaccessible.
+	}
+
+	for (const note of graphStore.readSources()) {
+		if (seenFiles.has(note.filePath)) continue;
+		const ext = path.extname(note.filePath).toLowerCase();
+		if (ext === ".md" || ext === ".txt") {
+			try {
+				const raw = fs.readFileSync(note.filePath, "utf8").trim();
+				if (raw) {
+					seenFiles.add(note.filePath);
+					docs.push({
+						kind: "source",
+						id: note.id,
+						title: path.basename(note.filePath, ext),
+						text: raw.slice(0, 600),
+						location: { filePath: note.filePath },
+					});
+				}
+			} catch {
+				// Source file moved since import; skip gracefully.
+			}
+		}
+	}
+
+	return docs;
+}
+
+function practicedSourceSet(
+	graphStore: Pick<GraphStore, "readNodes" | "readSources">,
+	review: ReviewSnapshot,
+): Set<string> {
+	const practicedNodeIds = new Set(review.events.map((e) => e.nodeId));
+	const sourceById = new Map(graphStore.readSources().map((s) => [s.id, s.filePath]));
+	const paths = new Set<string>();
+	for (const node of graphStore.readNodes()) {
+		if (!practicedNodeIds.has(node.id)) continue;
+		for (const p of node.provenance) {
+			const fp = sourceById.get(p.chatId);
+			if (fp) paths.add(fp);
+		}
+	}
+	return paths;
+}
+
+function syntheticStamps() {
+	return {
+		api: "faux",
+		provider: "synthetic",
+		model: "audio-walk",
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "toolUse",
+	} as const;
+}
+
+export function createAudioWalkService(deps: AudioWalkServiceDeps) {
+	const nowFn = deps.now ?? (() => Date.now());
+
+	const computeReview = (nowMs: number): ReviewSnapshot => {
+		if (deps.getReviewSnapshot) return deps.getReviewSnapshot(nowMs);
+		const { nodes } = getGraph(deps.graphStore as GraphStore);
+		const summaries = deps.chatStore.listChats();
+		const teachStarts = new Map(
+			summaries
+				.filter((s) => s.kind !== "practice")
+				.map((s) => [s.id, Date.parse(s.createdAt)] as const)
+				.filter(([, t]) => Number.isFinite(t)),
+		);
+		const chats = summaries.flatMap((s) => {
+			const rec = deps.chatStore.getChat(s.id);
+			return rec ? [rec] : [];
+		});
+		return reviewSnapshot(nodes, chats, nowMs, REVIEW_DEFAULTS, teachStarts);
+	};
+
+	const selectCheapOrStrongEngine = (): PiEngine | null => {
+		const settings = deps.settingsStore.readSettings();
+		const spec = resolveSlot(settings?.models?.cheap) ?? resolveSlot(settings?.models?.strong);
+		if (!spec) return null;
+		return piEngineForSpec(
+			spec,
+			false,
+			undefined,
+			() => deps.settingsStore.readSettings()?.models?.cheap?.cacheRetention,
+		);
+	};
+
+	const defaultGenerateWithModel: NonNullable<AudioWalkServiceDeps["generateEpisodeWithModel"]> = async ({
+		candidates,
+		locale,
+		fallback,
+	}) => {
+		if (candidates.length === 0) return null;
+		const engine = selectCheapOrStrongEngine();
+		if (!engine) return null;
+
+		const zh = locale === "zh-CN";
+		const systemPrompt = [
+			"You write brisk, natural two-host audio-walk study dialogues for a walking learner.",
+			zh
+				? "Speak natural Simplified Chinese. Host A (hostA) is 主讲领航员 (clear route framing); Host B (hostB) is 追问搭档 (curious mechanism prober)."
+				: "Speak natural concise English. Host A (hostA) is Route Navigator; Host B (hostB) is Probing Co-Host.",
+			"For EVERY stop in the input, produce 2 or 3 short conversational dialogue turns (1-2 sentences each, easy to listen to eyes-free), followed by one concrete reasoning `question` and one Socratic `scaffoldHint`.",
+			"Whenever a stop has `unverified: true` (library source), explicitly treat it as an unverified external source (`外部资料·待核验` / `[unverified source]`) whose hidden premises must be checked.",
+			'Return ONLY valid JSON matching: {"title":"...","stops":[{"stopId":"...","dialogue":[{"speaker":"hostA"|"hostB","text":"..."}],"question":"...","scaffoldHint":"..."}],"outro":"..."}',
+		].join("\n\n");
+
+		const raw = await promptSingleJsonTurn(
+			engine,
+			systemPrompt,
+			JSON.stringify({
+				locale,
+				stops: candidates.map((c) => ({
+					stopId: c.id,
+					kind: c.kind,
+					conclusion: c.conclusion,
+					premises: c.premises,
+					source: c.source,
+				})),
+			}),
+		);
+
+		if (!Value.Check(modelEpisodePayloadSchema, raw)) return null;
+		const byStopId = new Map(raw.stops.map((s) => [s.stopId, s]));
+		const mergedSegments: WalkSegment[] = [];
+
+		candidates.forEach((cand, index) => {
+			const scripted = byStopId.get(cand.id);
+			const fallbackDial = fallback.segments.filter((s) => s.stopId === cand.id && s.kind === "dialogue");
+			const fallbackChk = fallback.segments.find(
+				(s): s is WalkCheckpointSegment => s.stopId === cand.id && s.kind === "checkpoint",
+			);
+			if (!fallbackChk) return;
+
+			if (scripted) {
+				scripted.dialogue.forEach((turn, tIdx) => {
+					mergedSegments.push({
+						id: `${fallback.id}_${index + 1}_m${tIdx + 1}`,
+						kind: "dialogue",
+						speaker: turn.speaker,
+						text: turn.text.trim(),
+						stopId: cand.id,
+						lang: fallbackChk.lang,
+						...(cand.kind === "library" ? { unverifiedSource: true } : {}),
+					});
+				});
+				mergedSegments.push({
+					...fallbackChk,
+					question: scripted.question.trim(),
+					scaffoldHint: scripted.scaffoldHint.trim(),
+				});
+			} else {
+				mergedSegments.push(...fallbackDial, fallbackChk);
+			}
+		});
+
+		const fallbackOutro = fallback.segments.at(-1);
+		if (raw.outro?.trim()) {
+			mergedSegments.push({
+				id: `${fallback.id}_outro`,
+				kind: "dialogue",
+				speaker: "hostA",
+				stopId: "stop_outro",
+				lang: fallback.speechLang,
+				text: raw.outro.trim(),
+			});
+		} else if (fallbackOutro && fallbackOutro.kind === "dialogue") {
+			mergedSegments.push(fallbackOutro);
+		}
+
+		return {
+			...fallback,
+			title: raw.title?.trim() || fallback.title,
+			generatedBy: "model",
+			segments: normalizeWalkSegments(mergedSegments, locale),
+		};
+	};
+
+	const defaultEvaluateWithModel: NonNullable<AudioWalkServiceDeps["evaluateReplyWithModel"]> = async ({
+		checkpoint,
+		replyText,
+		attempt,
+		locale,
+	}) => {
+		const engine = selectCheapOrStrongEngine();
+		if (!engine) return null;
+
+		const zh = locale === "zh-CN" || checkpoint.lang === "zh";
+		const systemPrompt = [
+			"You are evaluating a walking learner's spoken/typed reasoning at an interactive Audio Walk checkpoint.",
+			zh ? "Respond in natural Simplified Chinese (1-3 spoken sentences)." : "Respond in natural concise English (1-3 spoken sentences).",
+			"Be forgiving of speech-to-text homophones, disfluencies, and informal phrasing; judge conceptual causal reasoning.",
+			attempt <= 1
+				? 'If the learner captures the core causal link, set verdict="solid". If incomplete or stuck, set verdict="scaffold" and give a brief Socratic hint without giving away the full answer.'
+				: 'This is attempt 2+ after a scaffold. If they now connect the core idea, set verdict="solid". Otherwise set verdict="advance_with_reveal" and clearly explain the missing link so they can keep walking.',
+			'Return ONLY valid JSON: {"verdict":"solid"|"scaffold"|"advance_with_reveal","hostSpeaker":"hostA"|"hostB","hostReply":"..."}',
+		].join("\n\n");
+
+		const raw = await promptSingleJsonTurn(
+			engine,
+			systemPrompt,
+			JSON.stringify({
+				question: checkpoint.question,
+				expectedKeyPoints: checkpoint.expectedKeyPoints,
+				scaffoldHint: checkpoint.scaffoldHint,
+				modelExplanation: checkpoint.modelExplanation,
+				attempt,
+				learnerReply: replyText,
+			}),
+		);
+
+		if (!Value.Check(modelEvalPayloadSchema, raw)) return null;
+		const deterministic = evaluateCheckpointDeterministically({ checkpoint, replyText, attempt, locale });
+
+		if (raw.verdict === "solid") {
+			const usedScaffold = attempt >= 2;
+			return {
+				verdict: "solid",
+				shouldAdvance: true,
+				hostSpeaker: raw.hostSpeaker,
+				hostReply: raw.hostReply.trim(),
+				matchedKeyPoints: deterministic.matchedKeyPoints,
+				missingKeyPoints: deterministic.missingKeyPoints,
+				outcome: usedScaffold ? "solvedWithHints" : "solved",
+				rung: usedScaffold ? "R1" : null,
+				missClass: usedScaffold ? "cue" : null,
+				grade: usedScaffold ? 2 : 3,
+			};
+		}
+		if (raw.verdict === "scaffold" && attempt <= 1) {
+			return {
+				verdict: "scaffold",
+				shouldAdvance: false,
+				hostSpeaker: raw.hostSpeaker,
+				hostReply: raw.hostReply.trim(),
+				matchedKeyPoints: deterministic.matchedKeyPoints,
+				missingKeyPoints: deterministic.missingKeyPoints,
+				outcome: null,
+				rung: null,
+				missClass: null,
+				grade: null,
+			};
+		}
+		return {
+			verdict: "advance_with_reveal",
+			shouldAdvance: true,
+			hostSpeaker: raw.hostSpeaker,
+			hostReply: raw.hostReply.trim(),
+			matchedKeyPoints: deterministic.matchedKeyPoints,
+			missingKeyPoints: deterministic.missingKeyPoints,
+			outcome: "movedOn",
+			rung: "R3",
+			missClass: "structural",
+			grade: 1,
+		};
+	};
+
+	function getOverview(maxStops = 3): WalkOverview {
+		const nowMs = nowFn();
+		const graph = getGraph(deps.graphStore as GraphStore);
+		const review = computeReview(nowMs);
+		const libraryDocuments = (deps.readLibraryDocs ?? (() => defaultReadLibraryDocs(deps.graphStore)))();
+		const practicedPaths = practicedSourceSet(deps.graphStore, review);
+		const { candidates, stats } = planWalkCandidates({
+			propositions: graph.nodes,
+			chains: graph.chains,
+			review,
+			libraryDocuments,
+			practicedSourcePaths: practicedPaths,
+			maxStops,
+		});
+		const settings = deps.settingsStore.readSettings();
+		const hasConfiguredModel = Boolean(
+			resolveSlot(settings?.models?.cheap) ?? resolveSlot(settings?.models?.strong),
+		);
+		return {
+			stats,
+			candidates,
+			hosts: WALK_HOSTS,
+			hasConfiguredModel,
+		};
+	}
+
+	async function planEpisode(request: WalkPlanRequest = {}): Promise<WalkEpisode> {
+		const locale: WalkLocale = request.locale === "en" ? "en" : "zh-CN";
+		const maxStops = Math.max(1, Math.min(5, request.maxStops ?? 3));
+		const nowMs = nowFn();
+		const overview = getOverview(maxStops);
+		const fallback = buildDeterministicWalkEpisode({
+			candidates: overview.candidates,
+			locale,
+			episodeId: `walk_${nowMs.toString(36)}`,
+			nowIso: new Date(nowMs).toISOString(),
+		});
+
+		if (request.fast) return fallback;
+		const generator = deps.generateEpisodeWithModel ?? defaultGenerateWithModel;
+		try {
+			const enriched = await generator({
+				candidates: overview.candidates,
+				locale,
+				fallback,
+			});
+			if (enriched) return enriched;
+		} catch {
+			// Fall back cleanly to deterministic episode over real graph nodes & library sources.
+		}
+		return fallback;
+	}
+
+	async function respondToCheckpoint(request: WalkCheckpointRespondRequest): Promise<WalkCheckpointRespondResult> {
+		const locale: WalkLocale = request.locale === "en" ? "en" : "zh-CN";
+		const attempt = Math.max(1, Math.trunc(request.attempt ?? 1));
+		const replyText = (request.replyText ?? "").trim();
+
+		let evaluation: WalkCheckpointEvaluation | null = null;
+		if (!request.forceReveal && replyText) {
+			const evaluator = deps.evaluateReplyWithModel ?? defaultEvaluateWithModel;
+			try {
+				evaluation = await evaluator({
+					checkpoint: request.checkpoint,
+					replyText,
+					attempt,
+					locale,
+				});
+			} catch {
+				evaluation = null;
+			}
+		}
+		if (!evaluation) {
+			evaluation = evaluateCheckpointDeterministically({
+				checkpoint: request.checkpoint,
+				replyText,
+				attempt,
+				locale,
+				forceReveal: request.forceReveal,
+			});
+		}
+
+		// Only log durable practice review evidence once the checkpoint concludes on real graph nodes.
+		const graph = getGraph(deps.graphStore as GraphStore);
+		const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+		const validNodeIds = (request.checkpoint.targetNodeIds ?? []).filter((id) => nodeById.has(id));
+
+		if (evaluation.outcome === null || validNodeIds.length === 0) {
+			return {
+				evaluation,
+				chatId: request.chatId ?? null,
+				loggedNodeIds: [],
+				grade: evaluation.grade,
+				outcome: evaluation.outcome,
+			};
+		}
+
+		const nowMs = nowFn();
+		let chatRecord = request.chatId ? deps.chatStore.getChat(request.chatId) : null;
+		let createdNewChat = false;
+		if (!chatRecord || chatRecord.kind !== "practice") {
+			const title = request.episodeTitle?.trim() || (locale === "zh-CN" ? "漫步伴学电台" : "Audio Walk");
+			chatRecord = deps.chatStore.createChat(title, "practice");
+			createdNewChat = true;
+		}
+
+		const messages: LhMessage[] = [...chatRecord.messages];
+		if (messages.length === 0) {
+			const picks = validNodeIds
+				.map((id) => nodeById.get(id))
+				.filter((n): n is NonNullable<typeof n> => n !== undefined)
+				.map((n) => ({ id: n.id, name: n.name, statement: n.statement }));
+			messages.push(newGraphContextMessage(picks, []));
+		}
+
+		const problemCallId = `walk_prob_${newMessageId()}`;
+		const concludeCallId = `walk_conc_${newMessageId()}`;
+		const stamps = syntheticStamps();
+
+		const poseMessage: LhMessage = {
+			id: newMessageId(),
+			role: "assistant",
+			content: [
+				{
+					type: "toolCall",
+					id: problemCallId,
+					name: PRACTICE_PROBLEM_TOOL,
+					arguments: {
+						mode: request.via === "speech" ? "spoken" : "short_text",
+						target: validNodeIds,
+						statement: request.checkpoint.question,
+						modelSolution: request.checkpoint.modelExplanation,
+						scene: {
+							setting: chatRecord.title,
+							learnerRole: "Walker",
+							cast: [
+								{ id: "hostA", name: WALK_HOSTS[0].label[locale], persona: "Route Navigator" },
+								{ id: "hostB", name: WALK_HOSTS[1].label[locale], persona: "Probing Co-Host" },
+							],
+							beats: [
+								{
+									id: request.checkpoint.id,
+									speaker: "hostB",
+									goal: request.checkpoint.question,
+									target: validNodeIds,
+								},
+							],
+						},
+					},
+				},
+			],
+			timestamp: nowMs - 1,
+			...stamps,
+		};
+
+		const poseAck: LhMessage = {
+			id: newMessageId(),
+			role: "toolResult",
+			toolCallId: problemCallId,
+			toolName: PRACTICE_PROBLEM_TOOL,
+			content: [{ type: "text", text: "Checkpoint posed." }],
+			isError: false,
+			timestamp: nowMs - 1,
+		};
+
+		const learnerLine = newSceneLineMessage({
+			problemCallId,
+			role: "learner",
+			text: replyText || (locale === "zh-CN" ? "（请求直接解析）" : "(Requested explanation)"),
+			via: request.via,
+			beat: request.checkpoint.id,
+		});
+
+		const concludeMessage: LhMessage = {
+			id: newMessageId(),
+			role: "assistant",
+			content: [
+				{
+					type: "toolCall",
+					id: concludeCallId,
+					name: PRACTICE_CONCLUDE_TOOL,
+					arguments: {
+						outcome: evaluation.outcome,
+						rung: evaluation.rung,
+						missClass: evaluation.missClass,
+					},
+				},
+				{
+					type: "text",
+					text: evaluation.hostReply,
+				},
+			],
+			timestamp: nowMs,
+			...stamps,
+		};
+
+		const concludeAck: LhMessage = {
+			id: newMessageId(),
+			role: "toolResult",
+			toolCallId: concludeCallId,
+			toolName: PRACTICE_CONCLUDE_TOOL,
+			content: [{ type: "text", text: CONCLUDE_ACK_TEXT }],
+			details: { outcome: evaluation.outcome, problemCallId },
+			isError: false,
+			timestamp: nowMs,
+		};
+
+		messages.push(poseMessage, poseAck, learnerLine, concludeMessage, concludeAck);
+		deps.chatStore.saveMessages(chatRecord.id, messages);
+		if (createdNewChat) emit("chats-changed", {});
+		emit("record-changed", { chatId: chatRecord.id });
+		emit("turn-settled", { chatId: chatRecord.id });
+
+		return {
+			evaluation,
+			chatId: chatRecord.id,
+			loggedNodeIds: validNodeIds,
+			grade: evaluation.grade,
+			outcome: evaluation.outcome,
+		};
+	}
+
+	return {
+		getOverview,
+		planEpisode,
+		respondToCheckpoint,
+	};
+}
+
+export const defaultAudioWalkService = createAudioWalkService({
+	chatStore: stores.chatStore,
+	graphStore: stores.graphStore,
+	settingsStore: stores.settingsStore,
+	getReviewSnapshot: reviewView,
+});
+
+export async function audioWalkOverviewResponse(
+	req: Request,
+	service: ReturnType<typeof createAudioWalkService> = defaultAudioWalkService,
+): Promise<Response> {
+	const url = new URL(req.url);
+	const rawMax = Number(url.searchParams.get("maxStops") ?? "3");
+	const maxStops = Number.isFinite(rawMax) ? Math.max(1, Math.min(5, Math.trunc(rawMax))) : 3;
+	return Response.json(service.getOverview(maxStops), {
+		headers: { "Cache-Control": "no-store" },
+	});
+}
+
+export async function audioWalkPostResponse(
+	req: Request,
+	service: ReturnType<typeof createAudioWalkService> = defaultAudioWalkService,
+): Promise<Response> {
+	let body: unknown;
+	try {
+		body = await req.json();
+	} catch {
+		return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+	}
+	if (typeof body !== "object" || body === null) {
+		return Response.json({ error: "Request body must be an object" }, { status: 400 });
+	}
+
+	const payload = body as Record<string, unknown>;
+	const action = payload.action ?? "plan";
+
+	if (action === "plan") {
+		const locale: WalkLocale = payload.locale === "en" ? "en" : "zh-CN";
+		const maxStops = typeof payload.maxStops === "number" && Number.isFinite(payload.maxStops)
+			? Math.max(1, Math.min(5, Math.trunc(payload.maxStops)))
+			: 3;
+		const episode = await service.planEpisode({
+			action: "plan",
+			locale,
+			maxStops,
+			fast: payload.fast === true,
+		});
+		return Response.json({ episode }, { headers: { "Cache-Control": "no-store" } });
+	}
+
+	if (action === "respond") {
+		const checkpoint = payload.checkpoint as WalkCheckpointSegment | undefined;
+		if (!checkpoint || typeof checkpoint !== "object" || typeof checkpoint.id !== "string" || typeof checkpoint.question !== "string") {
+			return Response.json({ error: "Checkpoint payload is required" }, { status: 400 });
+		}
+		const via = payload.via === "speech" ? "speech" : payload.via === "typed" ? "typed" : null;
+		if (!via) {
+			return Response.json({ error: "via must be 'speech' or 'typed'" }, { status: 400 });
+		}
+		const replyText = typeof payload.replyText === "string" ? payload.replyText : "";
+		const forceReveal = Boolean(payload.forceReveal);
+		if (!forceReveal && !replyText.trim()) {
+			return Response.json({ error: "replyText must be non-empty unless forceReveal is true" }, { status: 400 });
+		}
+		const result = await service.respondToCheckpoint({
+			action: "respond",
+			episodeTitle: typeof payload.episodeTitle === "string" ? payload.episodeTitle : undefined,
+			locale: payload.locale === "en" ? "en" : "zh-CN",
+			chatId: typeof payload.chatId === "string" ? payload.chatId : null,
+			checkpoint,
+			replyText,
+			via,
+			attempt: typeof payload.attempt === "number" ? payload.attempt : 1,
+			forceReveal,
+		});
+		return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+	}
+
+	return Response.json({ error: `Unknown action: ${String(action)}` }, { status: 400 });
+}

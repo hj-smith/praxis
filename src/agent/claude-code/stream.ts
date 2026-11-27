@@ -110,7 +110,8 @@ export function toClaudeArgs(input: ClaudeArgsInput): string[] {
 		"--setting-sources",
 		"user",
 		"--settings",
-		JSON.stringify({ disableAllHooks: true, outputStyle: "default", env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" } }),
+		// showThinkingSummaries: newer models omit thinking text unless asked.
+		JSON.stringify({ disableAllHooks: true, outputStyle: "default", showThinkingSummaries: true, env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" } }),
 		"--disable-slash-commands",
 		"--no-session-persistence",
 		"--permission-prompts",

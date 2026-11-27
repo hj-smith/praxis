@@ -1,4 +1,7 @@
 import { Agent } from "@earendil-works/pi-agent-core";
+import { existsSync, readFileSync } from "node:fs"; // [review]
+import path from "node:path"; // [review]
+import { learnerProfileSummary, type LearnerProfile } from "../core/learner-profile.ts"; // [review]
 import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { invalidInputResult, questionResult } from "./tool-execute.ts";
 import { providerEventObserver } from "./provider-events.ts";
@@ -20,10 +23,14 @@ import { sendToUserApplies, sendToUserTool } from "./tools/send-to-user.ts";
 import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE } from "./narration-guard.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
-import { QUESTION_TOOLS, type EnabledTools } from "../core/pending.ts";
+import { isQuestionToolCall, type EnabledTools } from "../core/pending.ts"; // [recall]
 import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/native-messages.ts";
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
+import type { LanguageContext } from "../core/contracts/language.ts";
+import { createRecallTool, type RecallSearch } from "./tools/recall.ts"; // [recall]
+import { microLabTool } from "./tools/micro-lab.ts";
+import { createIllustrateTool, type RunIllustrate } from "./tools/illustrate.ts";
 
 /**
  * The two teaching-side agents (docs/archive/probe-teach-split.md): the PROBER and
@@ -74,13 +81,21 @@ export type AgentKind = "prober" | "teacher" | "practice";
  *  tests/prompt-overrides.test.ts). Overrides are a static-file read
  *  through config paths, not request state — the store import carries no
  *  chat/job machinery. */
-export function composeInstructions(kind: AgentKind, switches?: Record<string, boolean>): string {
-	const segments = effectivePromptSegments(kind, switches ?? {});
-	return segments
+export function composeInstructions(kind: AgentKind, switches?: Record<string, boolean>, language?: LanguageContext): string {
+	const segments = effectivePromptSegments(kind, switches ?? {}, language !== undefined);
+	const instructions = segments
 		.map((s) => (s.enabled ? s.overrideText! : s.sourceText))
 		.map((t) => t.trim())
 		.filter(Boolean)
 		.join("\n\n---\n\n");
+	if (language === undefined) return instructions;
+	const names = new Intl.DisplayNames(["en"], { type: "language" });
+	return [
+		`[LANGUAGE SESSION] Target language: ${language.target} (${names.of(language.target)}). ` +
+		`Learner's native language: ${language.native} (${names.of(language.native)}). ` +
+		"Use the target language for examples and character dialogue; the native language for explanations and coaching.",
+		instructions,
+	].join("\n\n---\n\n");
 }
 
 // The switch-free source composition, cached per kind (module-load once).
@@ -100,6 +115,9 @@ export type StepUsageCollector = (usage: Usage) => void;
 
 /** Per-request construction options (the handler wires all of these). */
 export interface AgentBuildOptions {
+	recall?: RecallSearch; // [recall] Server-owned search is injected into every agent kind.
+	illustrate?: RunIllustrate;
+	language?: LanguageContext;
 	/** Model + stream function — tests inject a scripted faux engine. */
 	engine?: PiEngine;
 	callPurpose?: { background: boolean };
@@ -156,13 +174,13 @@ export interface AgentBuildOptions {
  */
 function makeQuestionStopper(kind: AgentKind) {
 	return (context: {
-		message: { content: Array<{ type: string; id?: string; name?: string }> };
+		message: { content: Array<{ type: string; id?: string; name?: string; arguments?: unknown }> }; // [recall]
 		toolResults: Array<{ toolCallId: string; isError?: boolean }>;
 	}): boolean => {
 		const called = new Set(
 			context.message.content
 				.filter((c) => c.type === "toolCall" && c.name !== undefined && (
-					(QUESTION_TOOLS as readonly string[]).includes(c.name) ||
+					isQuestionToolCall(c.name, c.arguments) || // [recall]
 					(kind === "practice" && c.name === PRACTICE_PROBLEM_TOOL)
 				))
 				.map((c) => c.id!),
@@ -184,10 +202,14 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const engine = opts.engine ?? piEngineFor(kind as "prober" | "teacher");
 	const stopper = makeQuestionStopper(kind);
 	const narrationGuard = narrationGuardApplies(kind, engine.model, opts.tools !== undefined);
-	const composedPrompt = opts.promptSwitches
-		? composeInstructions(kind, opts.promptSwitches)
+	const composedPrompt = opts.promptSwitches || opts.language
+		? composeInstructions(kind, opts.promptSwitches, opts.language)
 		: composedInstructions[kind]!;
-	const systemPrompt = narrationGuard ? `${composedPrompt}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : composedPrompt;
+	const profileFile = path.join(PATHS.data, "profile.json"); // [review]
+	const profileSummary = existsSync(profileFile) // [review]
+		? learnerProfileSummary(JSON.parse(readFileSync(profileFile, "utf8")) as LearnerProfile) : ""; // [review]
+	const profiledPrompt = profileSummary ? `${composedPrompt}\n\n---\n\n${profileSummary}` : composedPrompt; // [review]
+	const systemPrompt = narrationGuard ? `${profiledPrompt}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : profiledPrompt; // [review]
 	// Debug recorder (owner, 2026-10-04): raw provider events when
 	// LH_PROVIDER_EVENTS=1 and the caller handed a chatId; undefined is
 	// the normal no-observer path (tests, env-off).
@@ -211,6 +233,8 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 				...(sendToUserApplies(kind, engine.model, opts.tools !== undefined)
 					? [withArgumentHeal(sendToUserTool)]
 					: []),
+				...(opts.recall ? [withArgumentHeal(createRecallTool(opts.recall))] : []), // [recall]
+				...(opts.illustrate && opts.tools === undefined ? [createIllustrateTool(opts.illustrate)] : []),
 			],
 			messages: opts.messages ?? [],
 		},
@@ -297,7 +321,14 @@ export function createTeacherAgent(
 	ctx?: TeacherToolContext,
 	opts: AgentBuildOptions = {},
 ) {
-	const tools = opts.tools ?? (ctx ? createTeacherTools(ctx, opts.toolToggles) : bareQuestionTools());
+	const tools = opts.tools ?? (ctx
+		? {
+			...createTeacherTools(ctx, opts.toolToggles),
+			...((opts.toolToggles as Record<string, boolean | undefined> | undefined)?.micro_lab === false
+				? {}
+				: { micro_lab: microLabTool() }),
+		}
+		: bareQuestionTools());
 	return baseAgentOptions("teacher", opts, Object.values(tools));
 }
 

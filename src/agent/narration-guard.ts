@@ -1,6 +1,6 @@
 import type { ToolCallHooks } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { QUESTION_TOOLS } from "../core/pending.ts";
+import { isQuestionToolCall } from "../core/pending.ts"; // [recall]
 import { SEND_TO_USER_TOOL, sendToUserText } from "../core/native-messages.ts";
 import { sendToUserApplies } from "./tools/send-to-user.ts";
 
@@ -33,8 +33,10 @@ export function isNarrationBlock(block: { type: string; thinkingSignature?: stri
 	}
 }
 
-export function questionLacksDeliveredProse(message: AssistantMessage, toolName: string, delivered = false): boolean {
-	if (!(QUESTION_TOOLS as readonly string[]).includes(toolName)) return false;
+export function questionLacksDeliveredProse( // [recall]
+	message: AssistantMessage, toolName: string, delivered = false, input?: unknown,
+): boolean {
+	if (!isQuestionToolCall(toolName, input)) return false; // [recall]
 	if (!message.content.some(isNarrationBlock as (b: AssistantMessage["content"][number]) => boolean)) return false;
 	return !delivered && !message.content.some((b) => b.type === "text" && b.text.trim().length > 0);
 }
@@ -48,7 +50,7 @@ export function makeNarrationGuard(): ToolCallHooks {
 	return {
 		beforeToolCall: async ({ assistantMessage, toolCall }) => {
 			if (blocked >= NARRATION_GUARD_MAX_BLOCKS) return undefined;
-			if (!questionLacksDeliveredProse(assistantMessage, toolCall.name, delivered.has(assistantMessage))) return undefined;
+			if (!questionLacksDeliveredProse(assistantMessage, toolCall.name, delivered.has(assistantMessage), toolCall.arguments)) return undefined; // [recall]
 			blocked++;
 			return { block: true, reason: NARRATION_BLOCK_REASON };
 		},

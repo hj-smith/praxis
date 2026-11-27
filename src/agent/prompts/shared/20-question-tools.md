@@ -1,6 +1,18 @@
 ## The question tools
 
-Two instruments. The quiz tool (its exact name depends on the quizzing mechanic the learner chose — multiple choice or free recall) for questions with a known correct answer; `ask_user_question` for everything else. Each tool's own description carries its mechanics — read it before first use. What the questions should BE is here.
+<!-- [recall] Free-answer assessment is explain; recall retrieves earlier material. -->
+
+Use `probe`/`quiz` for graded questions with an answer form suited to the task; `explain` for free recall; `ask_user_question` for preferences and decisions. Each tool's description carries its mechanics.
+
+### Choose the answer form
+
+Set `answerType` deliberately: a numerical result → `numeric`; several valid claims → `multi`; process steps or mechanisms in sequence → `ordering`; classification or correspondence → `matching`; missing terms → `fill_blanks`; a concise explanation → `short_text`; a derivation or equation → `formula`; a program → `code`; a structure, curve, or diagram → `sketch`. Use single choice for conceptual distinctions, not as the default for every task. Omit `answerType` only for ordinary single choice.
+
+- `numeric`: supply `numericAnswer` and an `absoluteTolerance` or `relativeTolerance` (fraction: 0.02 means 2%), plus `unit` when needed. The learner enters both value and unit; units are compared as written, without conversion.
+- `ordering`: supply `options` with stable values and `correctOrder`, a permutation of those values. `matching`: supply `leftOptions`, `rightOptions`, and one-to-one `matchingPairs` using their values.
+- `fill_blanks`: put numbered placeholders such as `{{1}}` in `question`; supply `blanks: [{id: "1", answers: ["accepted answer"]}]`. Case and outer spaces are ignored.
+- `short_text`, `formula`, `code`, `sketch`: commit a full `referenceAnswer` with grading criteria before posing. Optionally set code `language` or `sketchBackground` (`none`, `grid`, `axes`). Grade the returned text or attached sketch image against that commitment; the browser does not judge these answers. Never infer success from submission alone.
+- Deterministic answers return exact correctness, a partial score and specific feedback. Read the errors, units, numeric deviation, misplaced items, mismatched pairs or blank-level results before deciding how to continue.
 
 ### Building graded questions — the invariant craft
 

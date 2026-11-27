@@ -1,0 +1,204 @@
+"use client";
+
+/**
+ * TODAY — the home's answer to "what do I do now?".
+ *
+ * The home is the knowledge map; a map alone does not say where to go next.
+ * This panel floats over its top-left corner and names the three things a
+ * returning learner needs: what is due for review, which session is waiting
+ * for them, and where to start something new. It collapses to a single chip
+ * so the map stays usable, and remembers that choice on this device.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { ArrowRightIcon, ChevronDownIcon, ChevronUpIcon, DumbbellIcon, LanguagesIcon, PlusIcon } from "lucide-react";
+import type { ChatListItem, ReviewSnapshot } from "@/src/core";
+import { ReviewButton } from "@/components/review-button";
+import { displayTitle } from "@/components/session-title";
+import { useServerEvent } from "@/components/server-events";
+import { useI18n, useT } from "@/lib/i18n";
+import { RecallSuggestions } from "@/components/recall-suggestions"; // [recall]
+import { openLibrary } from "@/components/library-events"; // [recall]
+
+const COLLAPSED_KEY = "lh.today.collapsed";
+
+/** Pure: the soonest future due time among scheduled items, if any. */
+export function nextReviewTime(snapshot: ReviewSnapshot | null): Date | null {
+	if (!snapshot) return null;
+	const now = Date.parse(snapshot.now);
+	let soonest: number | null = null;
+	for (const item of snapshot.scheduled) {
+		const due = Date.parse(item.due);
+		if (due > now && (soonest === null || due < soonest)) soonest = due;
+	}
+	return soonest === null ? null : new Date(soonest);
+}
+
+/** Pure: the session most worth returning to — one waiting on the learner
+ *  first, otherwise the most recently active unfinished one. */
+export function sessionToContinue(chats: readonly ChatListItem[]): ChatListItem | null {
+	const waiting = chats.find((chat) => chat.pendingQuestion || chat.pendingProblem);
+	return waiting ?? chats.find((chat) => chat.messageCount > 0) ?? null;
+}
+
+function whenLabel(date: Date, locale: string): string {
+	const sameDay = date.toDateString() === new Date().toDateString();
+	const time = date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+	if (sameDay) return time;
+	const day = date.toLocaleDateString(locale, { month: "short", day: "numeric", weekday: "short" });
+	return `${day} ${time}`;
+}
+
+export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
+	const t = useT();
+	const { locale } = useI18n();
+	const [collapsed, setCollapsed] = useState(false);
+	const [review, setReview] = useState<ReviewSnapshot | null>(null);
+	const [chats, setChats] = useState<ChatListItem[] | null>(null);
+
+	useEffect(() => {
+		try {
+			setCollapsed(window.localStorage.getItem(COLLAPSED_KEY) === "1");
+		} catch {
+			/* private windows: the panel simply starts open */
+		}
+	}, []);
+	const toggle = () => {
+		setCollapsed((value) => {
+			try {
+				window.localStorage.setItem(COLLAPSED_KEY, value ? "0" : "1");
+			} catch {
+				/* not persisted; still toggles for this visit */
+			}
+			return !value;
+		});
+	};
+
+	const latest = useRef(0);
+	const refresh = useCallback(async () => {
+		const ticket = ++latest.current;
+		try {
+			const [reviewBody, chatsBody] = await Promise.all([
+				fetch("/api/review", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
+				fetch("/api/chats", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
+			]);
+			if (ticket !== latest.current) return;
+			if (reviewBody) setReview(reviewBody as ReviewSnapshot);
+			if (chatsBody) setChats((chatsBody as { chats: ChatListItem[] }).chats);
+		} catch {
+			/* advisory surface: a failed refresh keeps what it had */
+		}
+	}, []);
+	useEffect(() => {
+		void refresh();
+	}, [refresh]);
+	useServerEvent("turn-settled", () => void refresh());
+	useServerEvent("chats-changed", () => void refresh());
+
+	const due = review ? review.dueReviews.length + review.dueNew.length : 0;
+	const next = nextReviewTime(review);
+	const resume = chats ? sessionToContinue(chats) : null;
+
+	if (collapsed) {
+		return (
+			<button
+				type="button"
+				data-testid="today-expand"
+				onClick={toggle}
+				className="flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-sm text-foreground shadow-sm transition-colors hover:bg-accent"
+			>
+				{t("shell.today.expand")}
+				{due > 0 && <span className="rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground tabular-nums">{due}</span>}
+				<ChevronDownIcon className="size-3.5 text-muted-foreground" />
+			</button>
+		);
+	}
+
+	return (
+		<section
+			data-testid="today-panel"
+			aria-label={t("shell.today")}
+			// [recall] Keep longer recommendations scrollable above the home composer.
+			className="max-h-[calc(100dvh-13rem)] w-[20rem] max-sm:w-full max-sm:max-h-[55dvh] max-w-[calc(100vw-2rem)] overflow-y-auto
+				rounded-xl border border-border bg-card p-4 shadow-sm"
+		>
+			<div className="flex items-center justify-between">
+				<h2 className="text-base font-semibold text-foreground">{t("shell.today")}</h2>
+				<button
+					type="button"
+					data-testid="today-collapse"
+					aria-label={t("shell.today.collapse")}
+					onClick={toggle}
+					className="rounded-md p-1 max-sm:min-h-11 max-sm:min-w-11 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+				>
+					<ChevronUpIcon className="size-4" />
+				</button>
+			</div>
+
+			<div className="mt-3">
+				{due > 0 ? (
+					<p className="text-sm font-medium text-foreground">{t("shell.today.reviewDue", { n: due })}</p>
+				) : (
+					<p className="text-sm text-muted-foreground">
+						{next
+							? t("shell.today.reviewNext", { when: whenLabel(next, locale) })
+							: review && review.stats.scheduled === 0
+								? t("shell.today.reviewEmpty")
+								: t("shell.today.reviewNone")}
+					</p>
+				)}
+				{due > 0 && (
+					<div className="mt-1.5 -mx-2">
+						<ReviewButton />
+					</div>
+				)}
+			</div>
+
+			{resume && (
+				<div className="mt-4 border-t border-border pt-3">
+					<p className="text-xs font-medium text-muted-foreground">{t("shell.today.continue")}</p>
+					<Link
+						href={`/chat/${resume.id}`}
+						data-testid="today-continue"
+						className="group mt-1 flex items-start gap-2 rounded-md px-2 py-1.5 -mx-2 transition-colors hover:bg-accent"
+					>
+						<span className="min-w-0 flex-1">
+							<span className="line-clamp-2 text-sm font-medium text-foreground">{displayTitle(resume.title, resume.kind)}</span>
+							<span className="mt-0.5 block text-xs text-muted-foreground">
+								{resume.pendingQuestion || resume.pendingProblem ? t("shell.today.waitingAnswer") : t("shell.today.inProgress")}
+							</span>
+						</span>
+						<ArrowRightIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+					</Link>
+				</div>
+			)}
+
+			<RecallSuggestions /> {/* [recall] */}
+
+			<div className="mt-4 border-t border-border pt-3">
+				<p className="text-xs font-medium text-muted-foreground">{t("shell.today.start")}</p>
+				<div className="mt-1.5 flex flex-wrap gap-1.5">
+					<button type="button" onClick={onStartLesson} className={START}>
+						<PlusIcon className="size-3.5" />
+						{t("shell.today.startLesson")}
+					</button>
+					<Link href="/chat/new?mode=practice" className={START}>
+						<DumbbellIcon className="size-3.5" />
+						{t("shell.today.startPractice")}
+					</Link>
+					<Link href="/chat/new?language=1" className={START}>
+						<LanguagesIcon className="size-3.5" />
+						{t("shell.today.startLanguage")}
+					</Link>
+					<button type="button" onClick={openLibrary} className={START} data-testid="library-open">
+						{t("recall.library.open")}
+					</button>
+				</div>
+			</div>
+		</section>
+	);
+}
+
+const START =
+	"flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm text-foreground transition-colors hover:bg-accent";

@@ -1,4 +1,4 @@
-import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode } from "@/src/server";
+import { moveChat, compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode } from "@/src/server";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
@@ -99,3 +99,12 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
 	});
 }
 
+
+/** Reversible organization; permanent deletion remains the explicit DELETE route. */
+export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+	const { id } = await params;
+	const { action } = await req.json();
+	if (!["archive", "unarchive", "trash", "restore"].includes(action)) return Response.json({ error: "Unknown action" }, { status: 400 });
+	const record = moveChat(id, action);
+	return record ? Response.json({ ok: true, archivedAt: record.archivedAt, trashedAt: record.trashedAt }) : Response.json({ error: "Not found" }, { status: 404 });
+}

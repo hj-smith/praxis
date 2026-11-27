@@ -8,6 +8,7 @@ export * from "./chat-handler.ts";
 export * from "./events-stream.ts";
 export * from "./chats.ts";
 export * from "./graph.ts";
+export * from "./review.ts";
 export * from "./source-organization.ts";
 export * from "./source-deletion.ts";
 export { NotesImportError } from "../agent/subagents/extraction.ts";
@@ -48,6 +49,7 @@ export * from "./compaction.ts";
 export { runPiTurn, piTurnResponse, type PiTurnHandle, type PiTurnSpec } from "./pi/ui-stream.ts";
 export * from "./observability.ts";
 export * from "./model-catalog.ts";
+export { refreshGatewayModels } from "./gateway-models.ts";
 export { subscriptionControlsResponse, subscriptionBrowserResponse } from "./web-subscription-http.ts";
 export { sessionCost } from "./pricing.ts";
 export { claudeCodeInstallationResponse } from "./claude-code.ts";
@@ -55,3 +57,38 @@ export { claudeCodeInstallationResponse } from "./claude-code.ts";
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
+// [bridge] Lesson-to-practice transport surface.
+export { practiceBridgeResponse, startPracticeBridge } from "./practice-bridge.ts";
+export { proxySpeech } from "./speech.ts";
+export { sceneTurnResponse } from "./scene.ts";
+export * from "./learner-profile.ts";
+
+export { recall, recallSuggestions, recordRecallFeedback, reindexRecall } from "./recall.ts";
+export { recallStatus } from "./recall.ts";
+export { readLibrarySources, libraryResponse, addLibrary, scanLibrary, removeLibrary } from "./library.ts";
+export * from "./hypergraph-intel.ts";
+export * from "./library-preview.ts";
+export * from "./micro-lab.ts";
+export * from "./feynman.ts";
+export * from "./arena.ts";
+export * from "./audio-walk.ts";
+export * from "./missions.ts";
+export * from "./translate-thinking.ts";
+export * from "./chem-render.ts";
+export * from "./illustrate.ts";
+export { backfillSessionTitles, requestSessionTitle, sessionProgress } from "./session-title.ts";
+export { companionReviewResponse } from "./companion-review.ts";
+
+export { captureRequest, teachingPriorities } from "./capture.ts";
+
+export { organizeInbox, startInboxOrganizer } from "./inbox-organizer.ts";
+export { researchInbox, scheduleInboxResearch, researchRequest, learningCardsResponse } from "./inbox-research.ts";
+
+export { dailyPlanResponse, runPlanRequest, updatePlanItemRequest } from "./daily-plan.ts";
+
+export { dailyWrapupResponse, weeklyReviewResponse } from "./routines.ts";
+
+export { gradeWebReview } from "./web-review.ts";
+export { modelServicesRequest } from "./model-services.ts";
+
+export { purposeDefault } from "./model-service-runtime.ts";

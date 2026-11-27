@@ -1,0 +1,18 @@
+﻿appId: com.learnharness.remote
+productName: LearnHarness
+extraMetadata:
+  remoteOnly: true
+directories:
+  output: dist/web-v1
+files:
+  - '!**/*'
+  - electron/**/*
+  - package.json
+win:
+  icon: build/icon.ico
+  target:
+    - target: zip
+      arch: [x64]
+  signExecutable: false
+  artifactName: LearnHarness-Web-0.5.0-win-x64.${ext}
+publish: null

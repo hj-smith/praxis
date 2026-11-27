@@ -19,3 +19,95 @@ xai-credentials.json*
 
 # dev-fresh launcher scratch (fresh-user sim): disposable per launch
 .fresh-data/
+# Generated evaluation transcripts may contain private learning material.
+eval/out/
+.scratch/
+
+# --- p0-baseline hardening: secrets, personal data, and bulk artifacts ---
+# Environment / credential files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+providers.json
+logins.json
+secrets.json
+*.token
+*token*.json
+
+# Databases / personal data stores
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+
+# Logs
+logs/
+
+# Audio / video captures
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.opus
+*.webm
+
+# Model weights
+*.bin
+*.safetensors
+*.onnx
+*.pt
+*.gguf
+*.ckpt
+
+# Python / tool caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.cache/
+.turbo/
+.eslintcache
+/coverage/
+
+# Build outputs (repo-root build/ holds tracked Electron icons, so it is not ignored)
+out/
+
+# Machine-local MCP launcher environment
+/mcp/start-mcp.local.cmd
+
+# Internal documents and records
+/.impeccable/mocks/decision/
+/.impeccable/review/
+/.impeccable/surfaces/graph-view-tsx.md
+/CLAUDE.md
+/HANDOFF.md
+/HANDOVER_IMAGING_UPGRADE.md
+/PRODUCT.md
+/docs/lh-speech/asr-paraformer.md
+/docs/model-services.md
+/docs/p1-integration.md
+/docs/p1-integration-smoke.json
+/docs/p1.5-daily-planner-design.md
+/docs/p[23]-copy-[v]erification.md
+/docs/p2-xueban-routines-design.md
+/docs/p3-language-design.md
+/docs/p4-offline-design.md
+/docs/web-access.md
+/docs/知\行_*
+/eval/HANDOFF.md
+/eval/README.md
+/eval/scenarios/epoxy-shrinkage-zh.json
+/eval/scene-smoke-evidence.json
+/mcp/AUTH.md
+/mcp/TOOL-DISCOVERY-ACCEPTANCE.md
+/mcp/VOICE-ACCEPTANCE.md
+/mcp/VOICE-RESUME-ACCEPTANCE.md
+/mcp/VOICE.md
+/internal/

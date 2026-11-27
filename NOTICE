@@ -1,0 +1,8 @@
+Praxis
+
+Praxis 基于 Amos Blomqvist 的 LearnHarness。
+上游项目 https://github.com/amosblomqvist/learnharness
+Praxis 及其所基于的 LearnHarness 源码遵循 GNU Affero General Public License v3.0（AGPL-3.0），协议全文见 LICENSE。
+
+Praxis 在其基础上的修改
+扩展教学流程、知识复习和学伴例行计划，加入语言练习与语音交互，完善网页和远程 MCP 接口，以及模型服务和模型设置。Praxis 采用自己的可见品牌，并将机器专用配置移出公开源码。

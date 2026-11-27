@@ -58,9 +58,67 @@ import type {
 	CoverageEntry,
 	GraphChain,
 	GraphNode,
+	ProvenancePoint,
 	SessionCheckpoint,
 } from "./contracts.ts";
+import { newGraphMutationId } from "./graph-mutations.ts";
 import type { GraphStore } from "./ports.ts";
+
+function samePoint(a: ProvenancePoint, b: ProvenancePoint): boolean {
+	return a.chatId === b.chatId && a.messageId === b.messageId;
+}
+
+function mergeNodeSnapshot(lines: readonly GraphNode[]): GraphNode {
+	const head = lines[0]!;
+	const merged: GraphNode = {
+		...head,
+		aliases: [...head.aliases],
+		provenance: [...head.provenance],
+	};
+	for (let i = 1; i < lines.length; i++) {
+		const line = lines[i]!;
+		for (const phrasing of [line.statement, ...line.aliases]) {
+			if (phrasing.length > 0 && !merged.aliases.includes(phrasing)) {
+				merged.aliases.push(phrasing);
+			}
+		}
+		for (const pt of line.provenance) {
+			if (!merged.provenance.some((q) => samePoint(q, pt))) {
+				merged.provenance.push(pt);
+			}
+		}
+	}
+	return merged;
+}
+
+function chainKeyOf(premises: readonly string[], conclusion: string): string {
+	return `${[...premises].sort().join("+")}>${conclusion}`;
+}
+
+function mergeChainSnapshots(lines: readonly GraphChain[]): GraphChain[] {
+	const byKey = new Map<string, GraphChain>();
+	const out: GraphChain[] = [];
+	for (const line of lines) {
+		const key = chainKeyOf(line.premises, line.conclusion);
+		const existing = byKey.get(key);
+		if (existing) {
+			for (const pt of line.provenance) {
+				if (!existing.provenance.some((q) => samePoint(q, pt))) {
+					existing.provenance.push(pt);
+				}
+			}
+		} else {
+			const clone: GraphChain = {
+				...line,
+				premises: [...line.premises],
+				provenance: [...line.provenance],
+			};
+			byKey.set(key, clone);
+			out.push(clone);
+		}
+	}
+	return out;
+}
 
 /** The two deletion modes (owner-locked 2026-09-22). Machine-checkable on
  *  the API as the required `mode` query param — no default, so no
@@ -219,6 +277,29 @@ export function deleteSourcesTraces(graphStore: GraphStore, sourceIds: ReadonlyS
 		checkpoints,
 	});
 
+	// Record append-only lifecycle mutation preserving deleted nodes & chains
+	const deletedNodes: GraphNode[] = [];
+	for (const deadId of deadNodes) {
+		const deadLines = nodeLines.filter((line) => line.id === deadId);
+		if (deadLines.length > 0) deletedNodes.push(mergeNodeSnapshot(deadLines));
+	}
+	const survivingChainKeys = new Set(outChains.map((c) => chainKeyOf(c.premises, c.conclusion)));
+	const fullyDeadChainLines = chainLines.filter(
+		(c) => !survivingChainKeys.has(chainKeyOf(c.premises, c.conclusion)),
+	);
+	const deletedChains = mergeChainSnapshots(fullyDeadChainLines);
+	if (deletedNodes.length > 0 || deletedChains.length > 0) {
+		const singleSourceId = sourceIds.size === 1 ? [...sourceIds][0] : undefined;
+		graphStore.appendMutation?.({
+			id: newGraphMutationId(),
+			kind: "delete-session",
+			at: new Date().toISOString(),
+			...(singleSourceId ? { sourceId: singleSourceId } : {}),
+			...(deletedNodes.length > 0 ? { deletedNodes } : {}),
+			...(deletedChains.length > 0 ? { deletedChains } : {}),
+		});
+	}
+
 	// 4. Positions: prune dead nodes AND dead chains (an argument's derived
 	//    implication node carries the chain's arg_ id — stale resting spots
 	//    would pin nothing; pruning keeps the ledger honest and the
@@ -303,7 +384,16 @@ export function deleteNodeTraces(graphStore: GraphStore, nodeId: string): NodeDe
 	if (nodeId.startsWith("arg_")) {
 		const outChains = chainLines.filter((line) => line.id !== nodeId);
 		if (outChains.length === chainLines.length) return null; // unknown argument
+		const removedChains = mergeChainSnapshots(chainLines.filter((line) => line.id === nodeId));
 		graphStore.rewriteLedgers({ chains: outChains });
+		if (removedChains.length > 0) {
+			graphStore.appendMutation?.({
+				id: newGraphMutationId(),
+				kind: "delete-chain",
+				at: new Date().toISOString(),
+				deletedChains: removedChains,
+			});
+		}
 		const positions = graphStore.readPositions();
 		if (positions[nodeId] !== undefined) {
 			const { [nodeId]: _dead, ...rest } = positions;
@@ -322,9 +412,18 @@ export function deleteNodeTraces(graphStore: GraphStore, nodeId: string): NodeDe
 	// Only the touched ledgers: the node's own lines always die (its file
 	// must move), everything else rewrites only when rows actually drop.
 	const outNodes = graphStore.readNodes().filter((line) => line.id !== nodeId);
+	const deletedNode = mergeNodeSnapshot(nodeLines);
+	const deletedChains = mergeChainSnapshots(chainLines.filter((line) => !outChains.includes(line)));
 	graphStore.rewriteLedgers({
 		nodes: outNodes,
 		...(outChains.length !== chainLines.length ? { chains: outChains } : {}),
+	});
+	graphStore.appendMutation?.({
+		id: newGraphMutationId(),
+		kind: "delete-node",
+		at: new Date().toISOString(),
+		deletedNodes: [deletedNode],
+		...(deletedChains.length > 0 ? { deletedChains } : {}),
 	});
 
 	// The resting positions die with the node and every dead chain.
@@ -341,3 +440,6 @@ export function deleteNodeTraces(graphStore: GraphStore, nodeId: string): NodeDe
 		chainsRemoved: chainLines.length - outChains.length,
 	};
 }
+
+export const deleteSessionFromGraph = deleteChatTraces;
+export const deleteGraphNode = deleteNodeTraces;
