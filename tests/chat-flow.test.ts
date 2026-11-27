@@ -44,9 +44,9 @@ import type { LhMessage } from "../src/core/native-messages.ts";
 
 // [recall] These offline lesson fixtures explicitly have no earlier knowledge or source passages.
 const handleChatRequest: typeof realHandleChatRequest = (request, factory) =>
-	realHandleChatRequest(request, factory, async () => []);
+	realHandleChatRequest(request, factory, undefined, async () => []);
 const handleChatInput: typeof realHandleChatInput = (chatId, input, factory) =>
-	realHandleChatInput(chatId, input, factory, async () => []);
+	realHandleChatInput(chatId, input, factory, undefined, async () => []);
 
 // Route-level pin (the chat-birth-stamp pattern): the dismiss route's
 // handler, driven directly. Env is the runner's (the same the static

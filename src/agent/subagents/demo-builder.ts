@@ -34,6 +34,8 @@ export interface DemoBuilderOptions {
 	/** Test seam: scripted engine; production uses the demoBuilder role. */
 	engine?: PiEngine;
 	headless?: HeadlessApi;
+	/** Optional assistant-turn cap; omitted = no turn-count limit. */
+	maxSteps?: number;
 	/** Live activity-line callback (updates the job record). */
 	onActivity?: (line: string) => void;
 	/** Kills the run mid-model-call (2026-09 real-kill abort semantics). */
@@ -207,6 +209,7 @@ export async function runDemoBuilder(input: DemoBuilderInput, opts: DemoBuilderO
 			engine: opts.engine,
 			systemPrompt: INSTRUCTIONS,
 			prompt,
+			maxTurns: opts.maxSteps,
 			abortSignal: opts.abortSignal,
 			onUsage: (usage) => opts.onUsage?.(usage),
 			onToolStart: (toolName) => opts.onActivity?.(toolName),

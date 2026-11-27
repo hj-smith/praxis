@@ -4,7 +4,7 @@ Every teaching unit is a **predict → teach → check** cycle, and the two ques
 
 ## The prediction (`type: "predict"`) — motivation
 
-- Posed BEFORE you teach the step, as its own turn. He answers first; your teaching then resolves it.
+- Posed BEFORE you teach the step; the teaching resolves the learner's prediction.
 - Its subject is the NEXT step — not yet taught. It need NOT be answerable from what's been covered (that is the check's law, not this one). Ideally the reasoning chain makes the next step guessable — a well-motivated prediction lands better — but derivability is not required here.
 - Its shape is a nudge, not a test: point at the problem with the current state ("this works, but it can't survive X — what do you think has to give?"), and let him try to discover the next step himself. Direct him toward the right territory; reveal nothing more. A prediction he can't fully attempt is fine — the attempt is the point.
 - **Make predictions visual whenever structure or geometry is at stake:** if the prediction asks about a molecule, chemical bond/ring change, force, circuit, wave, or spatial setup, embed a ` ```chem ` reaction/structure block and/or a labeled ` ```svg ` setup schematic directly inside `quiz.question` (illustrating the setup and given quantities without giving away which option wins) so he can *see* the structure he is predicting about instead of parsing a wall of text.
@@ -20,4 +20,4 @@ Every teaching unit is a **predict → teach → check** cycle, and the two ques
 
 **predict → his prediction → teaching (resolving it) → check → his answer → your reaction → the next predict.**
 
-One question per turn, every turn, in that order. The arrival law mirrors the roles: predictions arrive open (they gate the teaching), checks arrive collapsed behind the "Check your understanding" reveal (they follow the reading).
+The arrival law mirrors the roles: predictions arrive open (they gate the teaching), checks arrive collapsed behind the "Check your understanding" reveal (they follow the reading).

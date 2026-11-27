@@ -1,9 +1,17 @@
 "use client";
 
 import { useId, useMemo, useState } from "react";
-import { ArrowUpRight, Check, Circle, Route, X } from "lucide-react";
 import { derivedNodeStatus, derivePlanStatuses, type PlanNodeStatus } from "@/src/core";
-import { latestTree, type PopupMessage } from "@/components/plan-block";
+import {
+	PlanDiagram,
+	PlanLayoutProbe,
+	GRAPH_PAD,
+	latestTree,
+	usePlanLayout,
+	type PopupMessage,
+} from "@/components/plan-block";
+import { useAppearance } from "@/components/settings/appearance";
+import { ArrowUpRight, Check, Circle, Route, X } from "lucide-react";
 import { layoutRoute, RouteTerrain } from "@/components/route-terrain";
 import { useI18n } from "@/lib/i18n";
 
@@ -81,12 +89,35 @@ export function usePlanProgressLabel(messages: readonly PopupMessage[]): string 
 	return `${labels.position(number, tree.nodes.length)} · ${node.title}`;
 }
 
-/** Backwards-compatible dock preview; its parent remains the click target. */
+const MARGIN_PAD = GRAPH_PAD + 16;
+
 export function PlanMarginalia({ messages }: { messages: readonly PopupMessage[] }) {
-	const { locale } = useI18n();
-	const { tree, statusOf } = useRoute(messages);
-	if (!tree || tree.nodes.length === 0) return null;
-	return <RouteTerrain nodes={tree.nodes} edges={tree.edges} statusOf={statusOf} label={copy[locale].map} className="lh-route-marginalia" fit />;
+	const markerId = useId();
+	const tree = useMemo(() => latestTree(messages), [messages]);
+	const statuses = useMemo(
+		() => (tree ? derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1]) : null),
+		[tree, messages],
+	);
+	const plan = usePlanLayout(tree);
+	const { appearance } = useAppearance();
+	if (!tree || tree.nodes.length === 0) return null; // no plan yet: nothing in the margin
+	const statusOf = (id: string) => (statuses ? derivedNodeStatus(statuses, id) : "upcoming");
+	return (
+		<>
+			<PlanDiagram
+				layout={plan.layout}
+				nodes={tree.nodes}
+				edges={tree.edges}
+				statusOf={statusOf}
+				glowId={statuses?.current ?? null}
+				markerId={markerId}
+				pad={MARGIN_PAD}
+				textCap={appearance.proseFontSize}
+				fill
+			/>
+			<PlanLayoutProbe probe={plan.probe} />
+		</>
+	);
 }
 
 export interface PlanWindowProps {

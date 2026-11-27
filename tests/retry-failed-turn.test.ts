@@ -32,7 +32,7 @@ const { createPracticeAgent, createProberAgent, createTeacherAgent } = await imp
 const { handleChatRequest: realHandleChatRequest } = await import("../src/server/chat-handler.ts");
 // [recall] Retry fixtures model an empty prior-knowledge search, independently of accumulated fixture chats.
 const handleChatRequest: typeof realHandleChatRequest = (request, factory) =>
-	realHandleChatRequest(request, factory, async () => []);
+	realHandleChatRequest(request, factory, undefined, async () => []);
 const { clearTurnFailure, rememberTurnFailure, runningTurn, turnFailure } = await import("../src/server/turn-runs.ts");
 const { isTurnRunning } = await import("../src/server/turn-liveness.ts");
 const { chatStore } = await import("../src/store/chats.ts");

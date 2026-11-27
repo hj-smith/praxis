@@ -1,8 +1,7 @@
 /**
- * LANGUAGE LEARNING — THE SHARED CONTRACT (fork, 2026-11-09).
+ * Shared language-session contract.
  *
- * Language learning is NOT a separate product inside LearnHarness. A
- * language session is an ordinary teaching or practice session that
+ * A Praxis language session is a teaching or practice session that
  * carries a LanguageContext; the same prober → teacher → practitioner
  * agents run it under additional language doctrine
  * (src/agent/prompts/language/), and voice is added to the surfaces that

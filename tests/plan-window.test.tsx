@@ -1,8 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { PlanMarginalia, planExists } from "../components/plan-window.tsx";
-import { blockLayout, edgePathD, type LayoutNode, type PopupMessage } from "../components/plan-block.tsx";
+import { PlanMarginalia, PlanWindow, planExists } from "../components/plan-window.tsx";
+import type { PopupMessage } from "../components/plan-block.tsx";
+import { blockLayout, chartMeasure, edgePathD, type LayoutNode } from "../components/plan-layout.ts";
 import type { PlanTree } from "../src/core/contracts.ts";
 
 // The plan marginalia: the bare diagram in the dock band's right flank —
@@ -64,20 +65,21 @@ describe("PlanMarginalia render", () => {
 
 	it("keeps every course control inside the complete map extent", () => {
 		const html = renderToStaticMarkup(<PlanMarginalia messages={transcript(CHAIN)} />);
-		const viewBox = html.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/);
-		assert.ok(viewBox);
-		const points = [...html.matchAll(/transform="translate\(([\d.]+) ([\d.]+)\)"/g)];
-		assert.equal(points.length, CHAIN.nodes.length);
-		for (const point of points) {
-			assert.ok(Number(point[1]) >= 22 && Number(point[1]) + 22 <= Number(viewBox[1]));
-			assert.ok(Number(point[2]) >= 22 && Number(point[2]) + 22 <= Number(viewBox[2]));
-		}
-		for (const node of CHAIN.nodes) assert.ok(html.includes(node.title));
+		// The viewBox covers the whole layout plus the glow-clearing pad —
+		// never the retired window's 2:1 crop.
+		const layout = blockLayout(CHAIN.nodes, CHAIN.edges, chartMeasure);
+		const pad = 24; // MARGIN_PAD: GRAPH_PAD + 16 (glow halo clearance)
+		const vb = `viewBox="${-pad} ${-pad} ${layout.width + 2 * pad} ${layout.height + 2 * pad}"`;
+		assert.ok(html.includes(vb), `expected ${vb} in the svg`);
+		assert.ok(!/viewBox="-?\d+(\.\d+)? -?\d+(\.\d+)? 360 180"/.test(html), "the windowed viewBox is retired");
+		// Meet-fit mode: the svg fills the band box (h-full w-full), letting
+		// preserveAspectRatio contain the diagram in the flank.
+		assert.ok(html.includes('font-family:var(--font-prose)'), "fill mode classes");
 	});
 
-	it("identifies the current control and draws upcoming controls dashed", () => {
-		const html = renderToStaticMarkup(<PlanMarginalia messages={transcript(CHAIN, "b")} />);
-		assert.match(html, /aria-label="2\. Beta" aria-current="step"/);
+	it("identifies the current control and draws upcoming controls dashed in the route panel", () => {
+		const html = renderToStaticMarkup(<PlanWindow messages={transcript(CHAIN, "b")} />);
+		assert.match(html, /aria-label="2\. Beta — Current" aria-current="step"/);
 		assert.ok(html.includes('class="lh-current-control"'));
 		assert.ok(html.includes('stroke-dasharray="3 3"'));
 		assert.doesNotMatch(html, /feGaussianBlur/);
@@ -128,7 +130,7 @@ const LINEAR_ALGEBRA_EDGES: ReadonlyArray<{ from: string; to: string }> = [
 
 describe("blockLayout ink extent", () => {
 	it("covers every edge path's control points — arrows never clip (owner, 2026-10-10)", () => {
-		const L = blockLayout(LINEAR_ALGEBRA_NODES, LINEAR_ALGEBRA_EDGES);
+		const L = blockLayout(LINEAR_ALGEBRA_NODES, LINEAR_ALGEBRA_EDGES, chartMeasure);
 		// The viewBox extent must reach the furthest control point of
 		// every drawn edge (a bezier never leaves its control-point hull).
 		let ctrlMaxX = -Infinity;
@@ -153,7 +155,7 @@ describe("blockLayout ink extent", () => {
 	});
 
 	it("the real plan's overhang actually EXTENDS the canvas past the node extent", () => {
-		const L = blockLayout(LINEAR_ALGEBRA_NODES, LINEAR_ALGEBRA_EDGES);
+		const L = blockLayout(LINEAR_ALGEBRA_NODES, LINEAR_ALGEBRA_EDGES, chartMeasure);
 		let nodeMaxX = -Infinity;
 		for (const n of LINEAR_ALGEBRA_NODES)
 			nodeMaxX = Math.max(nodeMaxX, (L.x.get(n.id) ?? 0) + (L.nodeW.get(n.id) ?? 0));

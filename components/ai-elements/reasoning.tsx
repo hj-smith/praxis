@@ -25,7 +25,7 @@ import {
 import { Streamdown } from "streamdown";
 
 import { translationChunks, transformMathDelimiters } from "@/src/core";
-import { streamdownPlugins, streamdownRemend } from "./message";
+import { streamdownPlugins, streamdownRehypePlugins, streamdownRemend } from "./message";
 import { mdComponents } from "@/components/md-blocks";
 import { Shimmer } from "./shimmer";
 
@@ -318,7 +318,7 @@ export const ReasoningContent = memo(
             </> : null}
           </div>
         )}
-        <Streamdown components={mdComponents} plugins={streamdownPlugins} remend={streamdownRemend}>
+        <Streamdown components={mdComponents} plugins={streamdownPlugins} rehypePlugins={streamdownRehypePlugins} remend={streamdownRemend}>
           {transformMathDelimiters(displayBody)}
         </Streamdown>
       </CollapsibleContent>

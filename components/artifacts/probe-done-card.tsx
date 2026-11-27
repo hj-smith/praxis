@@ -1,7 +1,8 @@
 "use client";
 import { useI18n, useT } from "@/lib/i18n";
 
-import { ClipboardCheckIcon } from "lucide-react";
+import { ChevronRightIcon, ClipboardCheckIcon } from "lucide-react";
+import { ToolContentResponse } from "@/components/ai-elements/message";
 import { parseProbeDoneInput, type ProbeDoneResult } from "@/src/core";
 
 const HANDOFF_LABELS = {
@@ -19,8 +20,9 @@ const HANDOFF_LABELS = {
  * The probe conclusion card (docs/archive/probe-teach-split.md §2): renders the
  * prober's probe_done call. The INPUT is the learner assessment — strand by
  * strand, where his edge sits — and it belongs to the learner as much as to
- * the transcript: it streams live while the prober writes it and stays as
- * the handoff artifact. The OUTPUT is the seam's ack (ok) or the refusal
+ * the transcript. The completed assessment is a collapsed handoff artifact;
+ * expanding it reveals the full formatted input. The live-tool row while
+ * writing is owned by chat.tsx. The OUTPUT is the seam's ack (ok) or the refusal
  * the prober retried on (rendered quiet and small — it is model-facing
  * bookkeeping, kept only for transcript honesty).
  *
@@ -30,8 +32,8 @@ const HANDOFF_LABELS = {
  * REJECTED by validation and can be any shape (live crash: the model
  * stringified `assessment`); never render it.
  *
- * Deliberately plain v1: the proper assessment viewer design is deferred to
- * the UI wave; this card just guarantees the data is never invisible.
+ * Native disclosure state is local to this mounted card, not persisted.
+ * Refusals, malformed calls and the writing fallback remain visible/plain.
  */
 export function ProbeDoneCard({ part }: { part: { input?: unknown; output?: unknown; state?: unknown } }) {
 	const t = useT();
@@ -56,57 +58,58 @@ export function ProbeDoneCard({ part }: { part: { input?: unknown; output?: unkn
 	const misconceptions = (assessment?.misconceptionsDetected ?? []).map((item) => item.trim()).filter(Boolean);
 	const assumptions = (assessment?.assumptionsToVerify ?? []).map((item) => item.trim()).filter(Boolean);
 
-	return (
+	const heading = <>
+		<ClipboardCheckIcon className="size-3.5 text-primary" />
+		<span className="min-w-0 truncate">{t("graph.probe.concluded.your.assessment")}</span>
+	</>;
+	const note = output && !output.ok ? <>
+		{t("graph.the.prober.retried")} {output.error}
+	</> : state === "output-error" ? t("graph.the.assessment.was.malformed.the.prober.retried.with.a.corrected.one")
+		: !strands ? t("graph.writing.the.assessment") : null;
+
+	if (note || !strands) return (
 		<div data-testid="probe-done-card" className="my-3 rounded-xl border bg-card/60 p-3">
 			<div className="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-				<ClipboardCheckIcon className="size-3.5 text-primary" />
-				{t("graph.probe.concluded.your.assessment")}
+				{heading}
 			</div>
-			{output && !output.ok ? (
-				<p className="text-sm text-muted-foreground">{t("graph.the.prober.retried")} {output.error}</p>
-			) : state === "output-error" ? (
-				<p className="text-sm text-muted-foreground">
-					{t("graph.the.assessment.was.malformed.the.prober.retried.with.a.corrected.one")}
-				</p>
-			) : strands ? (
-				<div className="space-y-2">
-					{strands.map((s, i) => (
-						<div key={i} className="rounded-lg bg-background/60 px-3 py-2">
-							<div className="text-sm font-medium">{s.strand}</div>
-							<div className="mt-0.5 text-sm text-muted-foreground">{s.assessment}</div>
-						</div>
-					))}
-					{misconceptions.length > 0 && (
-						<div data-testid="probe-done-misconceptions" className="border-t border-border/70 px-1 pt-2">
-							<div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-								{copy.misconceptions}
-							</div>
-							<ul className="mt-1 list-disc space-y-1 pl-4 text-sm text-foreground">
-								{misconceptions.map((item, i) => (
-									<li key={i}>{item}</li>
-								))}
-							</ul>
-						</div>
-					)}
-					{assumptions.length > 0 && (
-						<div data-testid="probe-done-assumptions" className="border-t border-border/70 px-1 pt-2">
-							<div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-								{copy.assumptions}
-							</div>
-							<ul className="mt-1 list-disc space-y-1 pl-4 text-sm text-muted-foreground">
-								{assumptions.map((item, i) => (
-									<li key={i}>{item}</li>
-								))}
-							</ul>
-						</div>
-					)}
-					{assessment?.summary && (
-						<p className="px-1 text-sm text-muted-foreground">{assessment.summary}</p>
-					)}
-				</div>
-			) : (
-				<p className="text-sm text-muted-foreground">{t("graph.writing.the.assessment")}</p>
-			)}
+			<p className="text-sm text-muted-foreground">{note}</p>
 		</div>
+	);
+
+	return (
+		<details data-testid="probe-done-card" className="group my-3 overflow-hidden rounded-xl border bg-card/60">
+			<summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl p-3 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:bg-accent/40 group-open:rounded-b-none group-open:border-b [&::-webkit-details-marker]:hidden">
+				{heading}
+				<span className="ml-auto shrink-0 font-normal normal-case tracking-normal text-muted-foreground/70">
+					{strands.length} strand{strands.length === 1 ? "" : "s"}
+				</span>
+				<ChevronRightIcon className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />
+			</summary>
+			<div className="divide-y">
+				{strands.map((s, i) => (
+					<div key={i} className="px-3 py-2">
+						<ToolContentResponse className="text-sm font-medium">{s.strand}</ToolContentResponse>
+						<ToolContentResponse className="mt-0.5 text-sm text-muted-foreground">{s.assessment}</ToolContentResponse>
+					</div>
+				))}
+				{misconceptions.length > 0 && (
+					<div data-testid="probe-done-misconceptions" className="px-3 py-2">
+						<div className="text-xs font-semibold uppercase text-muted-foreground">{copy.misconceptions}</div>
+						{misconceptions.map((item, i) => <ToolContentResponse key={i} className="text-sm">{item}</ToolContentResponse>)}
+					</div>
+				)}
+				{assumptions.length > 0 && (
+					<div data-testid="probe-done-assumptions" className="px-3 py-2">
+						<div className="text-xs font-semibold uppercase text-muted-foreground">{copy.assumptions}</div>
+						{assumptions.map((item, i) => <ToolContentResponse key={i} className="text-sm">{item}</ToolContentResponse>)}
+					</div>
+				)}
+				{assessment?.summary && (
+					<div className="px-3 py-2">
+						<ToolContentResponse className="text-sm text-muted-foreground">{assessment.summary}</ToolContentResponse>
+					</div>
+				)}
+			</div>
+		</details>
 	);
 }

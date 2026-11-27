@@ -20,12 +20,19 @@ import { BrailleSpinner } from "@/components/braille-spinner";
  *                 itself arrives in the steer message right below, so the
  *                 box must not duplicate it.
  */
+const KIND_LABEL: Record<JobKind, string> = {
+	research: "Research agent",
+	demo: "Demo agent",
+	visual: "Figure agent",
+	pdf: "PDF reader",
+	plugin: "Plugin worker",
+};
 
 export function DispatchCard({ toolCallId, kind }: { toolCallId: string; kind: JobKind }) {
 	const t = useT();
 	const jobs = useContext(JobsContext);
 	const job = jobs.find((j) => j.toolCallId === toolCallId) ?? null;
-	const label = t(({ research: "graph.research.agent", demo: "graph.demo.agent", visual: "graph.figure.agent", pdf: "graph.pdf.reader" } as const)[kind]);
+	const label = kind === "plugin" ? job?.plugin?.label || job?.plugin?.toolName || KIND_LABEL.plugin : t(({ research: "graph.research.agent", demo: "graph.demo.agent", visual: "graph.figure.agent", pdf: "graph.pdf.reader" } as const)[kind]);
 
 	if (!job || job.status === "running") {
 		return <DispatchActivityCard job={job} label={label} />;
@@ -48,7 +55,7 @@ export function DispatchCard({ toolCallId, kind }: { toolCallId: string; kind: J
 			className="flex items-center gap-2 text-xs text-muted-foreground"
 			data-testid="dispatch-settled"
 		>
-			{failed ? <XIcon className="size-3.5 text-red-500" /> : <CheckIcon className="size-3.5" />}
+			{failed ? <XIcon className="size-3.5 text-error" /> : <CheckIcon className="size-3.5" />}
 			<span className="font-medium uppercase tracking-wide">{label}</span>
 			<span>{failed ? t("graph.failed") : t("graph.finished")}</span>
 		</div>

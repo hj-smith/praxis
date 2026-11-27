@@ -1,6 +1,6 @@
 import { toolQuestionKind } from "./pending.ts";
 import {
-	normalizeOptions, normalizeQuizType, resolveCorrect, seededRandom, shuffleOptions,
+	normalizeOptions, normalizeQuizType, questionDisplayOptions, resolveCorrect,
 	type AskToolInput, type ExplainToolInput, type QuestionData, type QuestionMode, type QuizToolInput,
 } from "./question-core.ts";
 
@@ -21,10 +21,8 @@ export function questionDataFor(toolCallId: string, toolName: string, input: { q
 			: askInput?.options?.length
 				? multi ? "multi-select" : "single-select"
 				: "text";
-	const options = normalizeOptions(
-		(quizInput?.options ?? askInput?.options ?? []) as { label: string; value?: string }[],
-	);
-	const ordered = kind === "quiz" && options.length > 0 ? shuffleOptions(options, seededRandom(toolCallId)) : options;
+	const rawOptions = quizInput?.options ?? askInput?.options ?? [];
+	const displayed = richInput ? { options: normalizeOptions(rawOptions) } : questionDisplayOptions(rawOptions, kind, multi, toolCallId);
 	const q: QuestionData = {
 		id: toolCallId,
 		kind,
@@ -36,12 +34,12 @@ export function questionDataFor(toolCallId: string, toolName: string, input: { q
 		mode,
 		answerType: quizInput?.answerType as QuestionData["answerType"],
 		answerSpec: quizInput ?? undefined,
-		options: ordered,
+		...displayed,
 		createdAt: new Date().toISOString(),
 	};
 	if (quizInput) {
 		if (!richInput) {
-			const resolved = resolveCorrect(quizInput.correctAnswer, ordered);
+			const resolved = resolveCorrect(quizInput.correctAnswer, q.options);
 			if (resolved.error) console.error("[quiz] correctAnswer did not resolve:", resolved.error);
 			q.correctIndices = resolved.indices;
 		}

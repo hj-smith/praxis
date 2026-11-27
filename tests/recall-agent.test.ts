@@ -225,6 +225,7 @@ describe("automatic recall context", () => {
 			(opts) => createProberAgent({ chatId: chat.id, chatStore, jobStore, spawn: () => {}, deliver: () => {} }, {
 				...opts, engine: { model: faux.getModel(), streamFn: faux.streamSimple }, recall: fauxPorts.search,
 			}),
+			undefined,
 			(saved, appends) => recallContextAppends(saved, appends, fauxPorts),
 		);
 		assert.equal(response.status, 200);

@@ -29,7 +29,7 @@ export function ThemeToggle() {
 		setBusy(true);
 		try {
 			const current = (await fetch("/api/settings", { cache: "no-store" }).then((r) => r.json())) as { settings?: { appearance?: AppearanceSettings } };
-			const next: AppearanceSettings = { ...(current.settings?.appearance ?? {}), mode: NEXT[mode] };
+			const next: AppearanceSettings = { ...(current.settings?.appearance ?? {}), theme: undefined, mode: NEXT[mode] };
 			onAppearanceChange(next); // instant; the write below persists it
 			await fetch("/api/settings/appearance", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next) });
 		} catch {

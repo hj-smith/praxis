@@ -188,6 +188,7 @@ describe("the source-derived segment list", () => {
 				"shared/30-learner-files.md",
 				"shared/30-learner-profile.md",
 				"shared/35-recall.md", // [recall] The new retrieval instructions compose for every agent.
+				"shared/35-side-conversations.md",
 				"shared/40-formatting.md",
 			],
 		);
@@ -430,7 +431,7 @@ describe("Practice settings API and effective prompt loading", () => {
 			"practice/00-base.md", "practice/10-doctrine.md", "practice/20-review-routing.md",
 			"shared/05-language.md", // [i18n] Practice explicitly includes learner-language guidance.
 			"shared/10-voice.md", "shared/15-accuracy.md", "shared/16-mental-model.md",
-			"shared/35-recall.md", "shared/40-formatting.md", // [recall]
+			"shared/35-recall.md", "shared/35-side-conversations.md", "shared/40-formatting.md",
 		]);
 		assert.ok(!view.practice.some((s: { path: string }) => s.path === "system-prompt.md"));
 	});

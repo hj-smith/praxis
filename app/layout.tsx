@@ -2,6 +2,7 @@ import { MobileViewport } from "@/components/mobile-viewport";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { Barlow, Barlow_Condensed, JetBrains_Mono, Noto_Sans_SC, Source_Sans_3 } from "next/font/google";
+import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
 import { AppShell, SidebarProvider } from "@/components/sidebar";
@@ -10,7 +11,8 @@ import { ServerEventsProvider } from "@/components/server-events";
 import { AppearanceProvider } from "@/components/settings/appearance";
 import UpdateBanner from "@/components/update-banner";
 import { I18nProvider, resolveLocale } from "@/lib/i18n";
-import { readSettingsRecord } from "@/src/server";
+import { PluginsProvider } from "@/components/plugins";
+import { readThemeBoot } from "@/src/server";
 
 // Course-map typography is self-hosted by Next; mono is reserved for code.
 const ui = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains" });
@@ -26,31 +28,35 @@ export const metadata: Metadata = {
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-	const appearance = readSettingsRecord()?.appearance;
-	const language = appearance?.language ?? "auto";
-	const theme = appearance?.mode ?? "system";
+	// The theme is server-rendered — its class AND its color variables —
+	// so no first frame ever shows the wrong theme. connection(): the
+	// record and the theme files are per-machine disk state — without it a
+	// prerendered route (settings) would bake the BUILD machine's record.
+	await connection();
+	const { appearance, theme, vars } = readThemeBoot();
 	const acceptLanguage = (await headers()).get("accept-language") ?? "en";
-	const locale = resolveLocale(language, acceptLanguage.split(",")[0]!.split(";")[0]!.trim());
+	const locale = resolveLocale(appearance?.language ?? "auto", acceptLanguage.split(",")[0]!.split(";")[0]!.trim());
 	return (
-		<html lang={locale} suppressHydrationWarning className={`${theme === "dark" ? "dark" : ""} ${ui.variable} ${prose.variable} ${body.variable} ${labels.variable} ${cjk.variable}`}>
-			<head>
-				{/* "system" theme: pick the class before first paint, so there is no flash. */}
-				{theme === "system" && (
-					<script dangerouslySetInnerHTML={{ __html: 'try{if(matchMedia("(prefers-color-scheme: dark)").matches)document.documentElement.classList.add("dark")}catch(e){}' }} />
-				)}
-			</head>
+		<html
+			lang={locale}
+			className={`${theme.mode} ${ui.variable} ${prose.variable} ${body.variable} ${labels.variable} ${cjk.variable}`}
+			style={vars as React.CSSProperties}
+			suppressHydrationWarning
+		>
 			<body className="min-h-dvh antialiased">
 			<MobileViewport /><I18nProvider initialLocale={locale}>
 			{/* The notification channel rides OUTSIDE everything: sidebar, dock,
 				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
 			<ServerEventsProvider>
-				<AppearanceProvider initialAppearance={appearance}>
-					<SidebarProvider>
-						<ActivityProvider>
-							<AppShell>{children}</AppShell>
-						</ActivityProvider>
-					</SidebarProvider>
-				</AppearanceProvider>
+				<PluginsProvider>
+					<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
+						<SidebarProvider>
+							<ActivityProvider>
+								<AppShell>{children}</AppShell>
+							</ActivityProvider>
+						</SidebarProvider>
+					</AppearanceProvider>
+				</PluginsProvider>
 			</ServerEventsProvider>
 			{/* Auto-update banner (Wave C): fixed card, Electron-only pushes. */}
 			<UpdateBanner />

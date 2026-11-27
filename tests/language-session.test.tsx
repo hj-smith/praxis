@@ -11,6 +11,7 @@ import { DraftShell, startDraftSession } from "../components/new-session.tsx";
 import { SessionStarter } from "../components/start-session.ts";
 import { ComposerActions } from "../components/composer-actions.tsx";
 import { I18nProvider, createT } from "../lib/i18n/index.ts";
+import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { enSession, zhSession } from "../components/language/copy-session.ts";
 import type { LanguageContext } from "../src/core/index.ts";
 
@@ -75,8 +76,8 @@ describe("session language selection", () => {
 
 	for (const mode of ["teach", "practice"] as const) {
 		it(`${mode}: asks for a real situation rather than a level`, () => {
-			const html = renderToStaticMarkup(<DraftShell busy={false} text="" onChange={() => {}}
-				onSend={() => {}} language={language} mode={mode} />);
+			const html = renderToStaticMarkup(<InteractionLayersProvider><DraftShell busy={false} text="" onChange={() => {}}
+				onSend={() => {}} language={language} mode={mode} /></InteractionLayersProvider>);
 			assert.ok(html.includes(enSession["lang.session.prompt"]));
 			assert.ok(html.includes(enSession["lang.session.intro"]));
 			assert.doesNotMatch(html, /CEFR|A1|B2|self-rating/);

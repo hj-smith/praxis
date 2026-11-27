@@ -95,7 +95,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 			className="group my-1 w-full max-w-2xl select-none"
 		>
 			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
-				<span className={failed ? "text-destructive" : ""}>
+				<span className={`font-medium uppercase tracking-wide ${failed ? "text-error" : ""}`}>
 					{toolLabel(tool, t)}
 					{failed ? ` · ${t("shell.tool.failed")}` : ""}
 				</span>
@@ -118,7 +118,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">
 							{t("graph.error")}
 						</div>
-						<pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-red-500">
+						<pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-error">
 							{p.errorText}
 						</pre>
 					</div>
