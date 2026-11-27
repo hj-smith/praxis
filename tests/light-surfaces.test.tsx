@@ -38,11 +38,11 @@ describe("graph clusters", () => {
 	});
 });
 
-describe("LH mark", () => {
-	it("the ring follows the strong line ink; the spiral gray stays", () => {
+describe("Praxis mark", () => {
+	it("the ring and bearing use the course accent; the letter inherits the surrounding ink", () => {
 		const html = renderToStaticMarkup(<LhMark />);
-		assert.equal((html.match(/fill:var\(--lh-line-strong\)/g) ?? []).length, 2);
-		assert.ok(!html.includes("#fff"));
-		assert.ok(html.includes("rgb(148,148,148)"));
+		assert.match(html, /viewBox="0 0 32 32"/);
+		assert.equal((html.match(/stroke="var\(--lh-course\)"/g) ?? []).length, 2);
+		assert.match(html, /stroke="currentColor"/);
 	});
 });

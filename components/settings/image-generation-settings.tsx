@@ -20,7 +20,7 @@ export function ImageGenerationSettings() {
         </div>
         <div>
           <label className="block text-sm font-medium">{t("imageSettings.status")}</label>
-          <div className="text-sm text-green-600 font-mono">{status}</div>
+          <div className="text-sm text-success font-mono">{status}</div>
         </div>
         <p className="text-xs text-gray-500 italic">{t("imageSettings.note")}</p>
       </div>

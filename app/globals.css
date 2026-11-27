@@ -143,8 +143,9 @@
 }
 
 @theme inline {
-	/* Code keeps its mono face; interface and prose use the runtime font tokens. */
-	--font-mono: var(--font-jetbrains, "JetBrains Mono"), ui-monospace, SFMono-Regular, monospace;
+	/* Chrome and code use the bundled mono face. Reading text follows Appearance. */
+	--font-ui: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+	--font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
 	--font-sans: var(--font-prose);
 	/* rem-based type scales with the complete interface. Font families stay
 	   in the non-inline @theme so appearance overrides remain live. */
@@ -268,7 +269,7 @@ body {
 	min-width: 0;
 	font-family: var(--font-title);
 	font-size: 1.125rem;
-	font-weight: 600;
+	font-weight: 900;
 	line-height: 1.35;
 	letter-spacing: 0;
 }
@@ -297,7 +298,7 @@ body {
    font takes it, and CMU (a single 700 face) snaps to its nearest
    available weight — the same rendering it already had. */
 .font-title {
-	font-weight: 600;
+	font-weight: 900;
 }
 
 .lh-prose :where(strong, b) {
@@ -777,10 +778,9 @@ body {
    independently, whether titles use serif or the reading family. Non-inline
    utilities read these vars; Source Sans 3 remains the default/loading face. */
 @theme {
-	--font-ui: var(--font-barlow, "Barlow"), var(--font-noto-sc, "Noto Sans SC"), ui-sans-serif, system-ui, sans-serif;
-	--font-prose: var(--font-barlow, "Barlow"), var(--font-noto-sc, "Noto Sans SC"), ui-sans-serif, system-ui, sans-serif;
-	--font-title: var(--font-barlow, "Barlow"), var(--font-noto-sc, "Noto Sans SC"), ui-sans-serif, system-ui, sans-serif;
-	--font-label: var(--font-barlow-condensed, "Barlow Condensed"), var(--font-barlow, "Barlow"), var(--font-noto-sc, "Noto Sans SC"), sans-serif;
+	--font-prose: var(--font-sans3), ui-sans-serif, system-ui, sans-serif;
+	--font-title: "lh-cmu", serif;
+	--font-label: var(--font-ui);
 }
 
 /* Card enter (owner round, 2026-10-05): the transcript cards' one-shot

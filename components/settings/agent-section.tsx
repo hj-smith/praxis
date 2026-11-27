@@ -643,7 +643,7 @@ export function AgentSection({
 							label={slotMeta(t)[slot].label}
 							hint={gone ? <>
 								{slotMeta(t)[slot].roster}
-								<span role="status" data-testid={`slot-gone-${slot}`} className="mt-1 block text-amber-700 dark:text-amber-400">
+								<span role="status" data-testid={`slot-gone-${slot}`} className="mt-1 block text-warning">
 									{t("settings.modelGone", { model: prettyModel(gone.id) })}
 									{successor && <>{" "}<button type="button" className="underline underline-offset-2" onClick={() => onModelsChange(composeSlotModel(models, slot, successor.provider, successor.id, populateLevel(thinking || undefined, successor.supportedLevels)))}>{t("settings.useSuccessor", { model: prettyModel(successor.id) })}</button></>}
 								</span>

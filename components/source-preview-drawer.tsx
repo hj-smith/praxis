@@ -235,7 +235,7 @@ export function SourcePreviewDrawer({
 							</h2>
 							<span
 								data-testid="source-preview-unverified"
-								className="inline-flex shrink-0 items-center rounded-sm border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-200"
+								className="inline-flex shrink-0 items-center rounded-sm border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning"
 							>
 								{copy.unverifiedBadge}
 							</span>

@@ -43,7 +43,7 @@ export function RecallSource({ result }: { result: RecallResult }) {
 					{location.page !== undefined && <span>{t("recall.page", { n: location.page })}</span>}
 					{location.heading && <span className="break-words">{location.heading}</span>}
 					{result.kind === "source" && (
-						<span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-xs text-amber-800 dark:text-amber-200">
+						<span className="rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-xs text-warning">
 							{t("recall.unverifiedSource")}
 						</span>
 					)}
