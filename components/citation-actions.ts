@@ -1,4 +1,5 @@
 import { Quote } from "lucide-react";
+import { englishT, type T } from "@/lib/i18n";
 import { CITATION_MAX_TEXT_LENGTH, serializeCitation, type TutorCitation } from "@/src/core";
 import { INSERT_CITATION_EVENT, type CitationInsertedRange, type InsertCitationDetail } from "./path-input";
 import type { SelectionAction } from "./selection-toolbar";
@@ -22,13 +23,13 @@ export function createCiteAction({ chatId, composer, openEditor }: {
 	/** The intended editable root: composer or the active thinking field. */
 	composer: () => HTMLElement | null;
 	openEditor: (target: CitationEditTarget) => void;
-}): SelectionAction {
+}, t: T = englishT): SelectionAction {
 	return {
 		id: "cite",
-		label: "Cite",
-		ariaLabel: "Cite selection in your input",
+		label: t("upstream.citationAction"),
+		ariaLabel: t("upstream.citationActionHint"),
 		icon: Quote,
-		disabledLabel: (capture) => (capture.selector.text.length > CITATION_MAX_TEXT_LENGTH ? "Shorten selection" : null),
+		disabledLabel: (capture) => (capture.selector.text.length > CITATION_MAX_TEXT_LENGTH ? t("upstream.selectionShorten") : null),
 		visible: () => composer() !== null,
 		onSelect: (capture) => {
 			const root = composer();

@@ -1,3 +1,4 @@
+import { pluginText } from './i18n.ts';
 import type { PluginFrontendContext, PluginSettingsSchema, PluginWidgetHandle } from "learnharness-plugin-api";
 import { FAMILIES, LABELS, LANGUAGES, parseSettings, type Family, type Settings } from "./contract.ts";
 import { RenderService } from "./render.ts";
@@ -11,7 +12,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
   let disposed = false;
   let resync: Promise<void> = Promise.resolve();
   const rows = (settings: Settings): PluginSettingsSchema["rows"] => FAMILIES.map(family => ({
-    key: family, type: "toggle" as const, label: LABELS[family], value: settings[family],
+    key: family, type: "toggle" as const, label: pluginText(LABELS[family]), value: settings[family],
     async onChange(enabled: boolean) {
       const accepted = await ctx.call("set-family", { family, enabled });
       if (!disposed && !ctx.signal.aborted) apply(accepted);
@@ -56,7 +57,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     if (event.topic === "settings-changed") apply(event.data);
   }));
   subscriptions.push(ctx.onResync(() => {
-    void refresh().catch(error => { if (!disposed) console.error("Rich code blocks settings resync failed; retaining the last accepted settings.", error); });
+    void refresh().catch(error => { if (!disposed) console.error(pluginText("Rich code blocks settings resync failed; retaining the last accepted settings."), error); });
   }));
   try { await refresh(); }
   catch (error) { dispose(); throw error; }

@@ -1,4 +1,6 @@
 "use client";
+import { useT } from "@/lib/i18n";
+
 
 import type { LhViewPart, PluginBackgroundMeta, PluginBackgroundResult } from "@/src/core";
 import { PluginToolRenderer } from "@/components/plugin-renderers";
@@ -23,6 +25,7 @@ export function pluginBackgroundPart(result: PluginBackgroundResult, toolCallId:
 /** Persisted presentation remains readable without any installed/enabled plugin.
  * Only the body is extensible: identity/status and formatter errors remain host-owned. */
 export function PluginWorkerCard({ result, toolCallId }: { result: PluginBackgroundResult; toolCallId: string }) {
+	const t = useT();
 	const { snapshot } = usePlugins();
 	const registration = snapshot.toolRenderers.find(entry => entry.renderer.toolName === result.toolName);
 	const presentation = registration?.renderer.backgroundPresentation ?? "collapsed";
@@ -31,7 +34,7 @@ export function PluginWorkerCard({ result, toolCallId }: { result: PluginBackgro
 		<div data-testid="plugin-worker-fallback" className="space-y-2 text-sm">
 			<div className="[&_p:first-child]:mt-0 [&_p:last-child]:mb-0"><MessageResponse>{result.text}</MessageResponse></div>
 			<details className="text-xs text-muted-foreground">
-				<summary className="cursor-pointer">Task details</summary>
+				<summary className="cursor-pointer">{t("upstream.pluginTaskDetails")}</summary>
 				<pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono">{JSON.stringify({
 					input: result.input,
 					outcome: result.outcome,
@@ -42,7 +45,7 @@ export function PluginWorkerCard({ result, toolCallId }: { result: PluginBackgro
 	);
 	return (
 		<section data-testid="plugin-worker-card" className="space-y-2">
-			{result.formatError && <p role="alert" className="text-xs text-destructive">Result formatting failed: {result.formatError}</p>}
+			{result.formatError && <p role="alert" className="text-xs text-destructive">{t("upstream.pluginResultFormatError")} {result.formatError}</p>}
 			<PluginWorkerResultSurface label={result.toolName} status={result.outcome.status} text={result.text} presentation={presentation}>
 				<PluginToolRenderer part={part} fallback={fallback} />
 			</PluginWorkerResultSurface>

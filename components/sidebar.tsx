@@ -926,7 +926,7 @@ function SessionsSidebar() {
 					<button
 						type="button"
 						data-testid="new-session"
-						title="Teaching"
+						title={t("upstream.sidebarTeaching")}
 						onClick={() => void newSession()}
 						className={DOOR}
 					>
@@ -937,7 +937,7 @@ function SessionsSidebar() {
 					<button
 						type="button"
 						data-testid="new-session-practice"
-						title="Practice"
+						title={t("upstream.sidebarPractice")}
 						onClick={() => router.push("/chat/new?mode=practice")}
 						className={DOOR}
 					>
@@ -1019,10 +1019,10 @@ function SessionsSidebar() {
 					</span>
 					</Hint>
 					{organization && (
-						<Hint label="Add folder" side="bottom">
+						<Hint label={t("upstream.sidebarAddFolder")} side="bottom">
 							<button
 								type="button"
-								aria-label="Add folder"
+								aria-label={t("upstream.sidebarAddFolder")}
 								data-testid="sidebar-add-folder"
 								onClick={() => setCreatingFolder({ parentId: null })}
 								className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -1074,7 +1074,7 @@ function SessionsSidebar() {
 				{folderFailure && (
 					<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-2 flex items-start gap-2 text-xs text-error">
 						<span className="min-w-0 flex-1">{folderFailure}</span>
-						<button type="button" onClick={clearFolderFailure} className="shrink-0 text-muted-foreground hover:text-foreground">Dismiss</button>
+						<button type="button" onClick={clearFolderFailure} className="shrink-0 text-muted-foreground hover:text-foreground">{t("upstream.sidebarDismiss")}</button>
 					</div>
 				)}
 
@@ -1099,7 +1099,7 @@ function SessionsSidebar() {
 					)}
 					{/* Empty space below the list: drop here to move out of all folders. */}
 					{organization && (
-						<div data-testid="sidebar-root-drop" aria-label="Move outside folders" data-drop-active={folderDrop.dropTarget === null}
+						<div data-testid="sidebar-root-drop" aria-label={t("upstream.sidebarMoveRoot")} data-drop-active={folderDrop.dropTarget === null}
 							className={cn("min-h-16 flex-1 transition-colors", folderDrop.dropTarget === null && "bg-accent/30")}
 							{...folderDrop.dropProps(null)} />
 					)}
@@ -1220,7 +1220,7 @@ function SessionsSidebar() {
 							onClick={() => { setRenamingFolderId(ctxFolderId); setCtxFolderId(null); }}
 							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
-							Rename
+							{t("upstream.sidebarRename")}
 						</button>
 						<button
 							type="button"
@@ -1234,7 +1234,7 @@ function SessionsSidebar() {
 							}}
 							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
-							New subfolder
+							{t("upstream.sidebarSubfolder")}
 						</button>
 						<button
 							type="button"
@@ -1242,7 +1242,7 @@ function SessionsSidebar() {
 							onClick={() => deleteFolder(ctxFolderId)}
 							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
 						>
-							Delete
+							{t("upstream.sidebarDelete")}
 						</button>
 					</MenuShell>
 				)}

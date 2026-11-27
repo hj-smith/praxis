@@ -1,6 +1,6 @@
 "use client";
 
-import { useT, useI18n, englishT, type T } from "@/lib/i18n";
+import { useT, useI18n, englishT, type T, type TranslationKey } from "@/lib/i18n";
 /**
  * The Agent section (settings-app wave): the THREE MODEL SLOTS, the tool
  * toggles + the search-engine preference, and the prompt override
@@ -98,15 +98,16 @@ function slotMeta(t: T): Record<ModelSlotName, { label: string; roster: string }
  *  changing — the Teacher stream settled this 2026-09-19). */
 export const TOGGLE_TOOLS = ["research", "demo", "visual", "pdf"] as const;
 
-const CATALOG_REFRESH_MESSAGES: Record<ModelCatalogRefreshOutcome | "pending" | "failed", string> = {
-	pending: "Refreshing…",
-	updated: "Model catalog updated.",
-	unchanged: "No catalog changes found.",
-	"no-providers": "No configured providers support catalog refresh.",
-	failed: "Could not refresh. Your current catalog is still available.",
+const CATALOG_REFRESH_MESSAGES: Record<ModelCatalogRefreshOutcome | "pending" | "failed", TranslationKey> = {
+	pending: "upstream.agentRefreshing",
+	updated: "upstream.agentCatalogUpdated",
+	unchanged: "upstream.agentCatalogCurrent",
+	"no-providers": "upstream.agentCatalogUnsupported",
+	failed: "upstream.agentCatalogRefreshError",
 };
 
 function ModelCatalogRefreshRow() {
+	const t = useT();
 	const [state, setState] = useState<keyof typeof CATALOG_REFRESH_MESSAGES>();
 	const pending = state === "pending";
 	async function refresh() {
@@ -114,12 +115,12 @@ function ModelCatalogRefreshRow() {
 		try { setState(await refreshRemoteModelCatalog()); }
 		catch { setState("failed"); }
 	}
-	return <SettingsRow label="Model catalog" testid="model-catalog-refresh-row" hint={
+	return <SettingsRow label={t("upstream.agentModelCatalog")} testid="model-catalog-refresh-row" hint={
 		<span role="status" className={state === "failed" ? "text-destructive" : undefined}>
-			{state ? CATALOG_REFRESH_MESSAGES[state] : "Check Pi for new models"}
+			{state ? t(CATALOG_REFRESH_MESSAGES[state]) : t("upstream.agentCheckPi")}
 		</span>
 	}>
-		<Button type="button" variant="outline" size="icon-sm" aria-label="Refresh model catalog" title="Refresh model catalog" aria-busy={pending}
+		<Button type="button" variant="outline" size="icon-sm" aria-label={t("upstream.agentRefreshCatalog")} title={t("upstream.agentRefreshCatalog")} aria-busy={pending}
 			disabled={pending} onClick={() => void refresh()}>
 			<RefreshCw aria-hidden="true" className={pending ? "animate-spin" : undefined} />
 		</Button>
@@ -756,8 +757,8 @@ export function AgentSection({
 				})}
 				<ModelCatalogRefreshRow />
 				<SettingsRow
-					label="Concurrent worker requests"
-					hint="Maximum simultaneous background-worker model requests. Direct conversations are not limited."
+					label={t("upstream.agentConcurrentWorkers")}
+					hint={t("upstream.agentConcurrentHint")}
 					testid="worker-request-concurrency-row"
 				>
 					<div
@@ -768,7 +769,7 @@ export function AgentSection({
 							// as an empty value. It is INVALID, not a blank reset.
 							if (event.target instanceof HTMLInputElement && event.target.validity.badInput) {
 								event.stopPropagation();
-								setWorkerConcurrencyError("Enter a positive, safely representable whole number.");
+								setWorkerConcurrencyError(t("upstream.agentConcurrencyError"));
 							}
 						}}
 					>
@@ -778,7 +779,7 @@ export function AgentSection({
 							step={1}
 							value={String(agent?.workerRequestConcurrency ?? "")}
 							placeholder={String(resolvedAgent.workerRequestConcurrency)}
-							ariaLabel="Concurrent worker requests"
+							ariaLabel={t("upstream.agentConcurrentWorkers")}
 							testid="input-worker-request-concurrency"
 							onCommit={(value) => {
 								const next = composeWorkerRequestConcurrency(agent, value);
@@ -973,12 +974,12 @@ export function AgentSection({
 					/>
 				</SettingsRow>
 				<SettingsRow
-					label="Include reasoning in token estimates (OpenAI Responses only)"
+					label={t("upstream.agentReasoningEstimate")}
 					hint="Use saved output-token usage to account for replayed reasoning on matching OpenAI Responses models. Off uses the original text-based estimate."
 					testid="compaction-row-reasoning"
 				>
 					<Toggle
-						label="Include reasoning in token estimates (OpenAI Responses only)"
+						label={t("upstream.agentReasoningEstimate")}
 						checked={resolvedCompaction.includeReasoning}
 						onChange={(includeReasoning) => onCompactionChange({ ...compaction, includeReasoning })}
 					/>
@@ -986,10 +987,10 @@ export function AgentSection({
 			</SettingsGroup>
 
 			<SettingsGroup label={t("settings.systemPrompts")} testid="group-prompts">
-				<p className="text-xs text-muted-foreground">Use the switch to choose between the default and your saved override.</p>
+				<p className="text-xs text-muted-foreground">{t("upstream.agentPromptVersion")}</p>
 				{promptListStatus !== "ready" && <div className="flex items-center gap-2">
-					{promptListStatus === "failed" ? <p role="alert" className="text-xs text-error">Couldn't load prompt segments.</p> :
-						<p role="status" className="text-xs text-muted-foreground">{prompts ? "Refreshing prompt segments…" : t("settings.loadingPrompts")}</p>}
+					{promptListStatus === "failed" ? <p role="alert" className="text-xs text-error">{t("upstream.agentPromptLoadError")}</p> :
+						<p role="status" className="text-xs text-muted-foreground">{prompts ? t("upstream.agentPromptRefreshing") : t("settings.loadingPrompts")}</p>}
 					<Button type="button" size="xs" variant="outline" onClick={() => void readPrompts()}>{t("settings.retry")}</Button>
 				</div>}
 				{prompts && (
@@ -1003,7 +1004,7 @@ export function AgentSection({
 								</p>
 								{section.segments.map((info) => <PromptSegmentRow key={info.path}
 									path={info.path} usageHint={info.usageHint} hasOverride={info.overrideText !== null} enabled={info.enabled}
-									busy={promptListStatus !== "ready"} switching={switchPending} error={switchError === info.path ? "Couldn't switch prompt versions." : undefined}
+									busy={promptListStatus !== "ready"} switching={switchPending} error={switchError === info.path ? t("upstream.agentPromptSwitchError") : undefined}
 									onView={row => setOpenSegment({ info, mode: "view", row })}
 									onEdit={row => setOpenSegment({ info, mode: "edit", row })}
 									onToggle={(on) => void switchSegment(info.path, on)}

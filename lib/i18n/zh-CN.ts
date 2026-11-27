@@ -9,8 +9,10 @@ import { zhLanguage } from "./language";
 import { zh as zhTerrain } from "./terrain";
 import { zh as zhReview } from "./review";
 import { zh as zhRecall } from "./recall";
+import { zhUpstream } from "./upstream";
 
 export const zhCN: Dictionary = {
+ ...zhUpstream,
  ...zhModelServices,
   "companion.scheduled": "已排复习的知识点 {n} 个",
   "companion.entry": "学伴",

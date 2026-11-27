@@ -1,4 +1,6 @@
 "use client";
+import { useT } from "@/lib/i18n";
+
 
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import type { ExtraProps } from "streamdown";
@@ -10,6 +12,7 @@ import { cn } from "@/lib/utils";
  * controls setting. Keep its image styling and passive error fallback here,
  * without changing the image component used by ordinary transcripts. */
 function StaticMarkdownImage({ className, src, alt, node, onLoad, onError, ...props }: ComponentProps<"img"> & ExtraProps) {
+	const t = useT();
 	const image = useRef<HTMLImageElement>(null);
 	const [failed, setFailed] = useState(false);
 	useEffect(() => {
@@ -31,7 +34,7 @@ function StaticMarkdownImage({ className, src, alt, node, onLoad, onError, ...pr
 				src={src}
 				{...props}
 			/>
-			{fallback && <span className="text-muted-foreground text-xs italic" data-streamdown="image-fallback">Image not available</span>}
+			{fallback && <span className="text-muted-foreground text-xs italic" data-streamdown="image-fallback">{t("upstream.imageUnavailable")}</span>}
 			<div className="pointer-events-none absolute inset-0 hidden rounded-lg bg-black/10 group-hover:block" />
 		</div>
 	);

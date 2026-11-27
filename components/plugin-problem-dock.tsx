@@ -1,4 +1,6 @@
 "use client";
+import { useT } from "@/lib/i18n";
+
 
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { clonePluginQuestionJson, freezePluginQuestionValue, pluginQuestionOccurrenceKey,
@@ -34,6 +36,7 @@ export function PluginProblemDock(props: PluginProblemDockProps) {
 }
 /** Native practice chrome with one alternative editor; no second problem lifecycle. */
 export function PluginProblemDockContent(props: PluginProblemDockProps & { registration?: ProblemRendererRegistration }) {
+	const t = useT();
   const { snapshot, occurrence, chatId, draft, expanded, ready, available, reconciliation, registration } = props;
   const controller = useOptionalInteractionLayers();
   const root = useRef<HTMLDivElement>(null), editor = useRef<HTMLDivElement>(null);
@@ -86,7 +89,7 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
     let captured = "", revision = 0;
     const capture = (): Extract<ChatInput, { type: "plugin-problem-submission" }> => {
       const now = current.current;
-      if (!valid() || now.draft.submission.status !== "ready") throw new Error("Problem is no longer ready");
+      if (!valid() || now.draft.submission.status !== "ready") throw new Error(t("upstream.pluginProblemNotReady"));
       captured = readThinking ? readThinking() : now.draft.thinking; revision = thinkingRevision.current;
       return { type: "plugin-problem-submission", problemId: now.snapshot.problemId, occurrence: now.occurrence, submission: now.draft.submission.value, thinking: captured };
     };
@@ -122,8 +125,8 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
       onSubmit={() => {}} preparing={props.preparing || submitting || !ready} compactionRunning={props.compactionRunning} onEscape={props.onEscape}
       customInput={{ thinking: draft.thinking, onThinkingChange(value) { draft.thinking = value; thinkingRevision.current++; render(); }, ready: canSubmit,
         editor: <div className="px-4 py-2">
-          {reconciliation === "syncing" && <p role="status" className="text-sm text-muted-foreground">Preparing problem…</p>}
-          {unavailable && <p role="status" className="text-sm text-muted-foreground">Problem unavailable</p>}
+          {reconciliation === "syncing" && <p role="status" className="text-sm text-muted-foreground">{t("upstream.pluginProblemPreparing")}</p>}
+          {unavailable && <p role="status" className="text-sm text-muted-foreground">{t("upstream.pluginProblemUnavailable")}</p>}
           <div ref={editor} hidden={unavailable || failed} />
         </div>,
         prepare: (captureThinking, clearThinking) => { void latestSubmit.current(captureThinking, clearThinking); },

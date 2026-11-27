@@ -1,4 +1,6 @@
 "use client";
+import { useT } from "@/lib/i18n";
+
 /**
  * THE THEME PICKER (theme wave, 2026-11-04): a grid of theme cards — the
  * presets, then the imported customs, then the dashed "Import JSON" card —
@@ -34,6 +36,7 @@ function Dot({ color, edge }: { color: string; edge?: string }) {
 
 /** The literal-color miniature: never reads the page tokens. */
 function Preview({ theme }: { theme: Theme }) {
+	const t = useT();
 	const c = theme.colors;
 	return (
 		<span
@@ -42,7 +45,7 @@ function Preview({ theme }: { theme: Theme }) {
 			style={{ background: c.background, borderColor: c.border }}
 		>
 			<span className="font-prose text-xl font-semibold" style={{ color: c.text }}>
-				Aa <i className="font-normal" style={{ color: c.accent }}>ai</i>
+				{t("upstream.themePreviewAa")} <i className="font-normal" style={{ color: c.accent }}>{t("upstream.themePreviewAi")}</i>
 			</span>
 			<span className="flex gap-1.5">
 				<Dot color={c.surface} edge={c.border} />
@@ -85,6 +88,15 @@ export function ThemeCards({
 	/** After a successful import (the catalog must be re-read). */
 	onImported: (theme: Theme) => void;
 }) {
+	const t = useT();
+	const modeLabel = (mode: Theme["mode"]) => t(mode === "light" ? "upstream.themeLight" : "upstream.themeDark");
+	const themeName = (theme: Theme) => {
+		if (!theme.builtin) return theme.name;
+		if (theme.id === "default") return t("upstream.themePresetDefault");
+		if (theme.id === "ivory") return t("upstream.themePresetIvory");
+		if (theme.id === "pastel") return t("upstream.themePresetPastel");
+		return theme.name;
+	};
 	const fileRef = useRef<HTMLInputElement>(null);
 	const [importError, setImportError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -95,7 +107,7 @@ export function ThemeCards({
 		try {
 			body = JSON.parse(await file.text());
 		} catch {
-			setImportError(`${file.name} is not valid JSON`);
+			setImportError(t("upstream.themeInvalid", { value1: file.name }));
 			return;
 		}
 		setBusy(true);
@@ -107,12 +119,12 @@ export function ThemeCards({
 			});
 			const out = (await res.json().catch(() => ({}))) as { theme?: Theme; error?: string };
 			if (!res.ok || !out.theme) {
-				setImportError(out.error ?? `import failed (${res.status})`);
+				setImportError(out.error ?? t("upstream.themeImportStatus", { value1: res.status }));
 				return;
 			}
 			onImported(out.theme);
 		} catch {
-			setImportError("import failed (network)");
+			setImportError(t("upstream.themeImportNetwork"));
 		} finally {
 			setBusy(false);
 		}
@@ -127,9 +139,9 @@ export function ThemeCards({
 		<div data-testid="row-theme" className="flex flex-col gap-3 py-1">
 			<div className="flex items-end justify-between gap-4">
 				<span className="min-w-0">
-					<span className="block font-prose text-(length:--lh-prose-size)">Theme</span>
+					<span className="block font-prose text-(length:--lh-prose-size)">{t("upstream.theme")}</span>
 					<span data-testid="theme-hint" className="block text-xs text-muted-foreground/70">
-						{active.name} · {active.mode} · sets every color below
+						{t("upstream.themeHint", { name: themeName(active), mode: modeLabel(active.mode) })}
 					</span>
 				</span>
 				<button
@@ -139,7 +151,7 @@ export function ThemeCards({
 					className="flex h-7 shrink-0 items-center gap-2 rounded-sm border border-border bg-background px-2 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
 				>
 					<DownloadIcon className="size-3.5" />
-					Export JSON
+					{t("upstream.themeExport")}
 				</button>
 			</div>
 			<div className="grid grid-cols-3 gap-3">
@@ -161,17 +173,17 @@ export function ThemeCards({
 								<span className={cn("flex items-center justify-between gap-2", !theme.builtin && "pr-6")}>
 									<span className="flex min-w-0 items-center gap-1.5 font-prose text-base">
 										{selected && <CheckIcon className="size-3.5 shrink-0" strokeWidth={2.5} />}
-										<span className="truncate">{theme.name}</span>
+										<span className="truncate">{themeName(theme)}</span>
 									</span>
 									<span className="shrink-0 rounded-sm border border-border px-1.5 font-ui text-xs uppercase tracking-wider text-muted-foreground">
-										{theme.builtin ? theme.mode : "custom"}
+										{theme.builtin ? modeLabel(theme.mode) : t("upstream.themeCustom")}
 									</span>
 								</span>
 							</button>
 							{!theme.builtin && (
 								<button
 									type="button"
-									aria-label={`Remove ${theme.name}`}
+									aria-label={t("upstream.themeRemove", { value1: theme.name })}
 									data-testid={`theme-remove-${theme.id}`}
 									onClick={() => void remove(theme)}
 									className="absolute right-3 bottom-3 flex size-5 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-error"
@@ -190,11 +202,11 @@ export function ThemeCards({
 					className="flex min-h-27 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-muted-foreground/50 p-3 text-center font-ui text-xs text-muted-foreground transition-colors hover:text-foreground"
 				>
 					<UploadIcon className="size-4" />
-					<span>Import JSON</span>
+					<span>{t("upstream.themeImport")}</span>
 					{importError ? (
 						<span data-testid="theme-import-error" className="text-error">{importError}</span>
 					) : (
-						<span className="text-muted-foreground/70">name · mode · colors</span>
+						<span className="text-muted-foreground/70">{t("upstream.themeFields")}</span>
 					)}
 				</button>
 				<input

@@ -8,8 +8,10 @@ import { enLanguage } from "./language";
 import { en as enTerrain } from "./terrain";
 import { en as enReview } from "./review";
 import { en as enRecall } from "./recall";
+import { enUpstream } from "./upstream";
 
 export const en = {
+ ...enUpstream,
  ...enModelServices,
   "companion.scheduled": "{n} knowledge points scheduled for review",
   "companion.entry": "Companion",

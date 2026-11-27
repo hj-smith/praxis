@@ -1,3 +1,4 @@
+import { pluginText } from './i18n.ts';
 import type { PluginFrontendContext, PluginProblemRenderer, PluginQuestionRenderer } from "learnharness-plugin-api";
 import { QUESTION_TYPE_ID, PROBLEM_TYPE_ID, type CodingPayload, type CodingQuestionPayload } from "./contract.ts";
 import { mountAnswered, mountAnswerEditor, mountSubmissionEditor } from "./editor.ts";
@@ -10,7 +11,7 @@ function mountRecordedTests(container: HTMLElement, ctx: PluginFrontendContext, 
   const result = "result" in outcome ? readTestResult(outcome.result) : null;
   const failure: CodingTestResult = {
     status: "error", exitCode: null, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false,
-    message: "error" in outcome ? outcome.error : "Saved test result is unavailable.",
+    message: "error" in outcome ? outcome.error : pluginText("Saved test result is unavailable."),
   };
   return mountTestResult(container, ctx.ui, result ?? failure, signal, headerContainer);
 }
