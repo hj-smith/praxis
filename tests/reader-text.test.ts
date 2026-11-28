@@ -45,3 +45,11 @@ it("a page number never glues onto the title, and a two-line title is one headin
 	assert.ok(paragraphs[1]!.startsWith("J. E. McGRATH"));
 	assert.ok(!paragraphs.some((p) => /^13\b/.test(p)));
 });
+
+it("number-only content lines (publication codes, table rows) are kept; only bare page numbers go", () => {
+	const paragraphs = readerParagraphs(["Molecular weight is controlled by disiloxane end groups.", "0097-6156/83/0212-0145$08.00/0", "12.5 13.2 14.1", "7"].join("\n\n"), "pdf");
+	const text = paragraphs.join("\n");
+	assert.match(text, /0097-6156\/83\/0212-0145\$08\.00\/0/);
+	assert.match(text, /12\.5 13\.2 14\.1/);
+	assert.doesNotMatch(text, /(^|\s)7$/);
+});

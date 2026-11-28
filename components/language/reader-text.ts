@@ -25,8 +25,9 @@ function splitLong(block: string): string[] {
 }
 
 export function reflowPdfLines(text: string): string[] {
-	// Lines without a letter (page numbers, rules) are dropped: they would glue onto a title.
-	const lines = text.split(/\n/).map((line) => line.trim()).filter((line) => /\p{L}/u.test(line));
+	// A bare page number is dropped (it would glue onto a title); other lines without letters —
+	// table rows, publication codes, equations — are content and stay.
+	const lines = text.split(/\n/).map((line) => line.trim()).filter((line) => line && !/^\d{1,4}$/.test(line));
 	if (lines.length === 0) return [];
 	const sorted = lines.map((line) => line.length).sort((a, b) => a - b);
 	const full = sorted[Math.floor(sorted.length * 0.8)]!;
