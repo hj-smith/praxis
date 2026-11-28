@@ -1,3 +1,5 @@
+import { edgeVoices, synthesizeEdge } from "./edge-tts.ts";
+
 /** Upstream path below the speech service root: "tts", "voices/design", "engines/voxcpm2/load", … */
 export type SpeechEndpoint = string;
 
@@ -18,6 +20,11 @@ function unavailable(timedOut: boolean, detail?: string): Response {
 	);
 }
 
+async function edgePlayback(input: Parameters<typeof synthesizeEdge>[0]): Promise<Response> {
+	const { audio, contentType } = await synthesizeEdge(input);
+	return new Response(audio, { headers: { "Content-Type": contentType, "X-Engine": "edge", "Cache-Control": "no-store" } });
+}
+
 /** HTTP-facing service; routes own transport and this module owns the upstream boundary. */
 export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 	return async function speechProxy(request: Request, endpoint: SpeechEndpoint): Promise<Response> {
@@ -34,17 +41,24 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 		});
 
 		const forward = async () => {
-			const base = options.url ?? process.env.LH_SPEECH_URL ?? "http://127.0.0.1:8765";
-			const url = new URL(`${base.replace(/\/$/, "")}/${endpoint}`);
-			url.search = new URL(request.url).search;
 			const headers = new Headers();
 			const contentType = request.headers.get("content-type");
 			if (contentType) headers.set("Content-Type", contentType);
 			const method = endpoint === "health" || endpoint === "voices" ? "GET" : request.method === "DELETE" ? "DELETE" : "POST";
 			let body: BodyInit | undefined;
+			let tts: (Parameters<typeof synthesizeEdge>[0] & { engine?: string }) | undefined;
 			let transcriptContext = "", transcriptLang = "", enhance = false;
 			const recognition = endpoint === "stt" || endpoint === "analyze";
-			if (method === "POST" && recognition && contentType?.includes("multipart/form-data")) {
+			if (method === "POST" && endpoint === "tts") {
+				const json = await request.text();
+				try {
+					tts = JSON.parse(json);
+				} catch {
+					// Let the local service report malformed JSON as before.
+				}
+				if (tts?.engine === "edge" || tts?.voice?.startsWith("edge:")) return edgePlayback(tts);
+				body = new TextEncoder().encode(json).buffer;
+			} else if (method === "POST" && recognition && contentType?.includes("multipart/form-data")) {
 				// The question on screen becomes recognition hints; the reply is cleaned up below.
 				const form = await request.formData();
 				transcriptContext = String(form.get("context") ?? "").slice(0, 2000);
@@ -60,13 +74,24 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 				body = form;
 				headers.delete("Content-Type");
 			} else body = method === "POST" ? await request.arrayBuffer() : undefined;
-			const upstream = await (options.fetch ?? globalThis.fetch)(url, {
-				method,
-				headers,
-				body,
-				cache: "no-store",
-				signal: AbortSignal.any([request.signal, controller.signal]),
-			});
+			const base = options.url ?? process.env.LH_SPEECH_URL ?? "http://127.0.0.1:8765";
+			const url = new URL(`${base.replace(/\/$/, "")}/${endpoint}`);
+			url.search = new URL(request.url).search;
+			const signal = AbortSignal.any([request.signal, controller.signal]);
+			let upstream: Response;
+			try {
+				upstream = await (options.fetch ?? globalThis.fetch)(url, { method, headers, body, cache: "no-store", signal });
+			} catch (error) {
+				// Only a network failure before the local service responds can switch engines.
+				if (signal.aborted || !(error instanceof TypeError)) throw error;
+				if (endpoint === "voices") {
+					return Response.json(edgeVoices(), { headers: { "Cache-Control": "no-store" } });
+				}
+				if (tts && (!tts.engine || tts.engine === "auto")) {
+					return edgePlayback({ text: tts.text, lang: tts.lang, speed: tts.speed });
+				}
+				throw error;
+			}
 			if (upstream.status >= 500) {
 				// Keep the service's own reason (e.g. "only 900 MiB free VRAM") for the settings panel.
 				const detail = await upstream.json().then((body: { detail?: unknown }) => body.detail, () => undefined);
@@ -79,6 +104,10 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 				if (value) responseHeaders.set(name, value);
 			}
 			// Read inside the deadline: a stalled WAV/JSON body must also become a friendly 503.
+			if (endpoint === "voices" && upstream.status === 200) {
+				const voices = await upstream.json() as unknown[];
+				return Response.json([...voices, ...edgeVoices()], { status: upstream.status, headers: responseHeaders });
+			}
 			const bytes = await upstream.arrayBuffer();
 			if (upstream.ok && enhance && recognition) {
 				const data = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;

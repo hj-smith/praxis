@@ -3,7 +3,7 @@ export interface SpeechOptions {
 	voice?: string;
 	voiceDesign?: string;
 	speed?: number;
-	engine?: "auto" | "voxcpm2" | "kokoro";
+	engine?: "auto" | "voxcpm2" | "kokoro" | "edge";
 }
 
 export interface SpeechPlaybackResult {
