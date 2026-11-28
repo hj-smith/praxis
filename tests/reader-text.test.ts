@@ -16,6 +16,10 @@ const page = [
 	"molecular weight linear polymers or oligomers of controlled molecular weight.",
 	"The equilibrium nature of these reactions is discussed in terms of the ring-chain",
 	"distribution and the role of the catalyst.",
+	"These monomers yield high molecular weight polyorganosiloxane polymers. The ring open",
+	"ing reaction can be initiated through the use of suitable basic or acidic",
+	"catalysts. The transforma",
+	"tion of the cyclosiloxanes into linear chains is an equilibrium process.",
 	"3",
 ].join("\n\n");
 
@@ -24,6 +28,10 @@ it("PDF lines are reflowed into paragraphs; broken words are mended", () => {
 	assert.ok(paragraphs.includes("A review of the polymerization of cycloorganosiloxanes is provided. Cycloorganosiloxanes such as octamethylcyclotetrasiloxane can be polymerized by either anionic or cationic catalysts to produce high molecular weight linear polymers or oligomers of controlled molecular weight. The equilibrium nature of these reactions is discussed in terms of the ring-chain distribution and the role of the catalyst."), paragraphs.join("\n---\n"));
 	assert.ok(paragraphs.some((p) => p.endsWith("Department of Chemistry and Laboratory, Blacksburg, VA 24061")), "an affiliation and its address read as one block, apart from the abstract");
 	assert.ok(!paragraphs.includes("3"), "a bare page number is dropped");
+	const mended = paragraphs.find((p) => p.startsWith("These monomers"))!;
+	assert.match(mended, /The ring opening reaction can be initiated/);
+	assert.match(mended, /The transformation of the cyclosiloxanes/);
+	assert.match(mended, /through the use of suitable basic or acidic catalysts\./, "ordinary words across a line break keep their space");
 	assert.ok(paragraphs.length <= 8, `${paragraphs.length} blocks`);
 });
 
