@@ -7,10 +7,12 @@ import {
 	LoaderCircleIcon,
 	TriangleAlertIcon,
 	XIcon,
+	LanguagesIcon,
 } from "lucide-react";
 import { filePathLabel } from "@/src/core";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { FilePathChip } from "@/components/file-path-chip";
+import Link from "next/link";
 import { useI18n } from "@/lib/i18n";
 
 export interface SourcePreviewFigure {
@@ -51,6 +53,7 @@ function drawerCopy(locale: string) {
 	const zh = locale.startsWith("zh");
 	return {
 		fallbackTitle: zh ? "资料原页预览" : "Source page preview",
+		bilingual: zh ? "双语对照阅读" : "Read bilingually",
 		unverifiedBadge: zh ? "外部资料·待核验" : "Unverified source",
 		close: zh ? "关闭原页预览" : "Close source preview",
 		prevPage: zh ? "上一页" : "Previous page",
@@ -241,8 +244,12 @@ export function SourcePreviewDrawer({
 							</span>
 						</div>
 						{displayPath && (
-							<div className="mt-1.5 flex min-w-0 items-center">
+							<div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-2">
 								<FilePathChip path={displayPath} className="text-xs" />
+								<Link href={`/read?filePath=${encodeURIComponent(displayPath)}&page=${currentPage}`} data-testid="source-preview-bilingual"
+									className="inline-flex items-center gap-1 text-xs text-primary underline underline-offset-4">
+									<LanguagesIcon aria-hidden="true" className="size-3.5" />{copy.bilingual}
+								</Link>
 							</div>
 						)}
 					</div>

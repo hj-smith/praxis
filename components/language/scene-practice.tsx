@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SelectionToolbar } from "@/components/selection-toolbar";
+import { createWordActions } from "./word-tools";
 import { LoaderCircleIcon } from "lucide-react";
 import type { SceneLine, SceneState, SceneTurnRequest, SceneTurnResponse, SpokenAnswer } from "@/src/core";
 import { Button } from "@/components/ui/button";
@@ -60,6 +62,8 @@ function ScenePracticeSession({
 	const heardCount = useRef(Math.max(0, state.lines.length - 1));
 	const playbackRevision = useRef(0);
 	const scrollRef = useRef<HTMLDivElement>(null);
+	const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
+	const wordActions = useMemo(() => createWordActions(t), [t]);
 	const hasConclusion = conclusion !== undefined;
 
 	useEffect(() => {
@@ -174,6 +178,7 @@ function ScenePracticeSession({
 
 	return (
 		<SceneVoicesProvider cast={scene.spec.cast} voices={voices}>
+			<SelectionToolbar viewport={scrollElement} actions={wordActions} />
 			<section
 				data-testid="scene-practice"
 				data-problem={scene.problemCallId}
@@ -196,7 +201,7 @@ function ScenePracticeSession({
 								className="size-4 accent-primary" />{t("lang.scene.listenOnly")}
 						</label>
 				</div>}
-				<div ref={scrollRef} data-dock-scroll-area="" data-testid="scene-scroll"
+				<div ref={(element) => { scrollRef.current = element; setScrollElement(element); }} data-dock-scroll-area="" data-testid="scene-scroll"
 					className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
 					{conclusion ? <SceneRecap {...conclusion}
 						learnerLines={scene.lines.filter((line) => line.role === "learner").map((line) => line.text)} /> : <>

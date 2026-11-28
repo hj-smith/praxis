@@ -7,7 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, FolderPlusIcon, LanguagesIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, TrendingUpIcon } from "lucide-react";
+import { BookOpenTextIcon, DumbbellIcon, FolderPlusIcon, LanguagesIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, TrendingUpIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { ReviewButton } from "@/components/review-button";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -954,6 +954,10 @@ function SessionsSidebar() {
 					<Link href="/chat/new?language=1" data-testid="new-session-language" className={DOOR}>
 						<LanguagesIcon className="size-4" />
 						{t("common.languageLearning")}
+					</Link>
+					<Link href="/read" data-testid="reader-entry" className={DOOR}>
+						<BookOpenTextIcon className="size-4" />
+						{t("read.entry")}
 					</Link>
 				</PluginSidebarActions>
 
