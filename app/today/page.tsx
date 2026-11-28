@@ -7,6 +7,7 @@ import Link from "next/link";
 import type { DailyPlan } from "@/src/core";
 import { companionAPI } from "@/components/companion/api";
 import { PlanList } from "@/components/companion/plan-list";
+import { WordsEntry } from "@/components/companion/words-entry";
 import {
   WrapupCards,
   type Wrapup,
@@ -81,6 +82,7 @@ export default function TodayPage() {
           </p>
         )}
         <ReviewRound onRecorded={() => void refresh()} />
+        <WordsEntry />
         <WrapupCards wrapup={wrapup} weekly={weekly} />
         <PlanList
           plan={plan?.data}

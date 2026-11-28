@@ -1,3 +1,4 @@
+import { enWords } from "./words";
 import { enModelServices } from "./model-services";
 import { enMain } from "./main";
 import { enSettings } from "./settings";
@@ -12,6 +13,7 @@ import { enUpstream } from "./upstream";
 
 export const en = {
  ...enUpstream,
+ ...enWords,
  ...enModelServices,
   "companion.scheduled": "{n} knowledge points scheduled for review",
   "companion.entry": "Companion",

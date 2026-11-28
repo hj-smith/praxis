@@ -16,6 +16,7 @@ import { reviewEvidence, scheduledEvidence } from "./review-evidence.ts";
 import { reconcileTeachingTickets } from "./capture.ts";
 import { collectReviewEvents } from "../core/review.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
+import { notebookEntry } from "./language-notebook.ts";
 
 type Evidence = ReturnType<typeof reviewEvidence>;
 const facet = (item: ReviewItem): CompanionItem["facet"] => item.lastChannel === "heard" ? "listen"
@@ -83,7 +84,22 @@ function spokenLabel(text: string, limit = 100) {
 	return text.replace(/```[\s\S]*?```|\$\$[\s\S]*?\$\$|\$[^$]*\$|\\\([\s\S]*?\\\)/g, "这个知识点")
 		.replace(/[#*_`|<>\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, limit) || "这个知识点";
 }
+/** A notebook word (ZX-07): ask its meaning, in its own sentence when saved with one. */
+function wordItem(card: ReviewItem, word: NonNullable<ReturnType<typeof notebookEntry>>, input: QueueInput): CompanionItem {
+	const prompt = word.sentence ? `“${word.word}”在这句话里是什么意思？
+${word.sentence}` : `“${word.word}”是什么意思？`;
+	const content = {
+		prop_ids: [word.id], facet: (input.modality === "text" ? "recall" : "speak") as CompanionItem["facet"],
+		prompt_spoken: `“${word.word}”是什么意思？`, prompt_text: prompt, expected: word.meaning, rubric: [word.meaning],
+		hints: { R1: word.sentence ? "回到原句，看它前后在说什么。" : "回想你是在哪里遇到这个词的。", R2: "先想它在句子里是什么词性，再说意思。", R3: `参考答案：${word.meaning}` },
+		confusion_with: [] as string[],
+	};
+	const item_id = "ri_" + createHash("sha256").update(JSON.stringify(content)).digest("hex").slice(0, 32);
+	return { item_id, ...content, due: card.due, retrievability: card.retrievability ?? null, speak: { text: word.word, lang: word.lang } };
+}
 function makeItem(card: ReviewItem, node: GraphNode, partner: GraphNode | undefined, input: QueueInput, problems: ReturnType<typeof recordedProblems>, nodes: ReadonlyMap<string, GraphNode>): CompanionItem {
+	const word = partner ? undefined : notebookEntry(node.id);
+	if (word) return wordItem(card, word, input);
 	const problem = partner ? undefined : problems.get(node.id);
 	const label = node.name === node.statement ? "这个知识点" : spokenLabel(node.name);
 	const prompt = partner ? `请解释${label}与${spokenLabel(partner.name)}的区别。` : `请用自己的话解释${label}，并举一个例子。`;

@@ -1,3 +1,4 @@
+import { zhWords } from "./words";
 import { zhModelServices } from "./model-services";
 import type { Dictionary } from "./en";
 import { zhMain } from "./main";
@@ -13,6 +14,7 @@ import { zhUpstream } from "./upstream";
 
 export const zhCN: Dictionary = {
  ...zhUpstream,
+ ...zhWords,
  ...zhModelServices,
   "companion.scheduled": "已排复习的知识点 {n} 个",
   "companion.entry": "学伴",
