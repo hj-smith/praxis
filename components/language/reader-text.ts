@@ -25,7 +25,8 @@ function splitLong(block: string): string[] {
 }
 
 export function reflowPdfLines(text: string): string[] {
-	const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+	// Lines without a letter (page numbers, rules) are dropped: they would glue onto a title.
+	const lines = text.split(/\n/).map((line) => line.trim()).filter((line) => /\p{L}/u.test(line));
 	if (lines.length === 0) return [];
 	const sorted = lines.map((line) => line.length).sort((a, b) => a - b);
 	const full = sorted[Math.floor(sorted.length * 0.8)]!;
@@ -33,7 +34,15 @@ export function reflowPdfLines(text: string): string[] {
 	const paragraphs: string[] = [];
 	let current = lines[0]!;
 	let last = lines[0]!;
+	const isHeading = (line: string) => /^#{1,6}\s/.test(line);
 	for (const line of lines.slice(1)) {
+		// Headings never merge with body text; a title printed over two lines becomes one heading.
+		if (isHeading(line) || isHeading(current)) {
+			if (isHeading(line) && isHeading(current)) current += " " + line.replace(/^#{1,6}\s+/, "");
+			else { paragraphs.push(current); current = line; }
+			last = line;
+			continue;
+		}
 		const endsSentence = /[.!?。！？:：]["”’)\]]?$/u.test(last);
 		const newCapital = /^[\p{Lu}\d"“(\[]/u.test(line);
 		if (short(last) && (endsSentence || newCapital)) {
