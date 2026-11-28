@@ -1,18 +1,33 @@
-﻿appId: com.learnharness.remote
-productName: LearnHarness
+# Praxis desktop client for Windows: a window onto the always-on Praxis
+# service (no embedded server, one data store for every device).
+# Build: npm run desktop:client  →  dist/desktop-client/Praxis-<version>-win-x64-setup.exe
+# The installer puts Praxis in the Start menu and on the desktop. Window and
+# address settings stay in %APPDATA%\LearnHarness\remote-window.json
+# (electron/main.cjs keeps that app name), so earlier clients carry over.
+appId: com.hjsmith.praxis.desktop
+productName: Praxis
 extraMetadata:
   remoteOnly: true
+  version: 1.0.0
 directories:
-  output: dist/web-v1
+  output: dist/desktop-client
 files:
   - '!**/*'
   - electron/**/*
   - package.json
 win:
-  icon: build/icon.ico
+  icon: electron/remote-icon.ico
   target:
-    - target: zip
+    - target: nsis
       arch: [x64]
   signExecutable: false
-  artifactName: LearnHarness-Web-0.5.0-win-x64.${ext}
+  artifactName: Praxis-${version}-win-x64-setup.${ext}
+nsis:
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: Praxis
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
 publish: null

@@ -233,10 +233,15 @@
         ? {
             setup: "Connect to your learning space",
             loading: "Opening your learning space",
+            starting: "Starting the Praxis service",
+            startingMessage:
+              "The service was not running, so it is being started. This usually takes under a minute.",
             error: "Unable to connect",
             message:
               "Connect to Praxis to continue your courses and reviews.",
-            retry: "Check the address and network, then try again.",
+            retry:
+              "Check the address and network. Retrying every 10 seconds.",
+            invalid: "Enter a full address starting with http:// or https://.",
             label: "Praxis service address",
             connect: "Connect",
             note: "All learning records stay on the same service.",
@@ -248,9 +253,12 @@
         : {
             setup: "连接你的学习空间",
             loading: "正在打开学习空间",
+            starting: "正在启动 Praxis 服务",
+            startingMessage: "服务刚才没在运行，正在把它启动起来，一般不到一分钟。",
             error: "暂时连接不上",
             message: "连接 Praxis 服务，在这里继续你的课程和复习。",
-            retry: "请检查地址和网络，然后重试。",
+            retry: "请检查地址和网络。每 10 秒会自动重试一次。",
+            invalid: "请输入完整的地址，以 http:// 或 https:// 开头。",
             label: "Praxis 服务地址",
             connect: "连接",
             note: "所有学习记录保存在同一个服务中。",
@@ -280,10 +288,17 @@
         $("address").textContent = state.url || copy.address;
         $("heading").textContent = copy[state.status] || copy.setup;
         $("message").textContent =
-          state.status === "error" ? copy.retry : copy.message;
+          state.status === "error"
+            ? copy.retry
+            : state.status === "starting"
+              ? copy.startingMessage
+              : state.invalid
+                ? copy.invalid
+                : copy.message;
         $("url").value = state.url || "";
-        $("spinner").hidden = state.status !== "loading";
-        $("form").hidden = state.status === "loading";
+        const busy = state.status === "loading" || state.status === "starting";
+        $("spinner").hidden = !busy;
+        $("form").hidden = busy;
         $("main").hidden = state.status === "ready";
       }
       window.desktopShell?.onState(render);
