@@ -11,7 +11,7 @@ const { saveWord, updateWord, deleteWord, restoreWord, notebookView, readNoteboo
 const { getReviewQueue } = await import("../src/server/companion-review.ts");
 const { reviewView } = await import("../src/server/review.ts");
 const { chatStore } = await import("../src/store/chats.ts");
-const { matchGlossary } = await import("../src/server/language-translate.ts");
+const { matchGlossary, spacingOnly } = await import("../src/server/language-translate.ts");
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const later = Date.now() + 2 * 86400000;
@@ -46,4 +46,10 @@ test("only glossary terms present in the text are matched; Latin terms as whole 
 	const terms = [{ source: "cure", target: "固化" }, { source: "latent", target: "潜伏性的" }, { source: "环氧", target: "epoxy" }];
 	assert.deepEqual(matchGlossary("The CURE schedule of the 环氧 resin", terms).map((t) => t.source), ["cure", "环氧"]);
 	assert.deepEqual(matchGlossary("secure latently", terms), []);
+});
+
+test("a cleaned original from the reader is accepted only when nothing but spaces changed", () => {
+	assert.equal(spacingOnly("The transforma tion is pre dominantly fast.", "The transformation is predominantly fast."), true);
+	assert.equal(spacingOnly("The transforma tion is pre dominantly fast.", "The transformation is mostly fast."), false);
+	assert.equal(spacingOnly("12-15% of cyclic oligomers", "12–15% of cyclic oligomers"), false);
 });

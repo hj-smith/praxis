@@ -104,13 +104,15 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 	const [preview, setPreview] = useState<Preview>();
 	const [bilingual, setBilingual] = useState(() => stored("lh.read.bilingual") !== "0");
 	const [translations, setTranslations] = useState<Record<number, string | null>>({});
+	// Originals with words split by PDF line breaks rejoined, as the translation call returns them.
+	const [sources, setSources] = useState<Record<number, string>>({});
 	const [articleElement, setArticleElement] = useState<HTMLElement | null>(null);
 	const scroller = useRef<HTMLElement>(null);
 	const wordActions = useMemo(() => createWordActions(t), [t]);
 
 	useEffect(() => {
 		localStorage.setItem(storageKey, String(page));
-		setPreview(undefined); setTranslations({});
+		setPreview(undefined); setTranslations({}); setSources({});
 		void fetch(`/api/library/preview?filePath=${encodeURIComponent(filePath)}&page=${page}`).then((r) => r.json()).then((body: Preview) => {
 			setPreview(body); scroller.current?.scrollTo({ top: 0 });
 		});
@@ -132,8 +134,9 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 			method: "POST", headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ paragraphs: indexes.map((i) => paragraphs[i]), title: preview?.title, target }),
 		}).catch(() => null);
-		const body = response?.ok ? await response.json() as { paragraphs: string[] } : null;
+		const body = response?.ok ? await response.json() as { paragraphs: string[]; source: string[] } : null;
 		if (liveParagraphs.current !== paragraphs) return;
+		if (body) setSources((prev) => { const next = { ...prev }; indexes.forEach((i, k) => { next[i] = body.source[k]!; }); return next; });
 		setTranslations((prev) => { const next = { ...prev }; indexes.forEach((i, k) => { next[i] = body ? body.paragraphs[k]! : null; }); return next; });
 	}, [paragraphs, preview?.title, target]);
 
@@ -172,7 +175,7 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 				{preview && paragraphs.length > 0 && <p className="mb-4 text-xs text-muted-foreground">{t("read.hint")}</p>}
 				{paragraphs.map((text, i) => (
 					<section key={`${page}:${i}`} className="mb-5">
-						<div data-source-message-id={`read-${page}-${i}`} data-word-block><MessageResponse>{text}</MessageResponse></div>
+						<div data-source-message-id={`read-${page}-${i}`} data-word-block><MessageResponse>{sources[i] ?? text}</MessageResponse></div>
 						{bilingual && (
 							<div className="mt-1.5 border-l-2 border-primary/40 pl-3 text-muted-foreground" data-testid="reader-translation">
 								{translations[i] === undefined

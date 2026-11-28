@@ -11,7 +11,7 @@
 const MAX_PARAGRAPH = 1500;
 /** Word endings that never stand alone: a line starting with one continues the word before it, even
  *  when the PDF lost the hyphen ("ring open" / "ing", "transforma" / "tion"). */
-const BROKEN_TAIL = /^(?:ing|ings|tion|tions|sion|sions|ment|ments|ness|ity|ities|ous|ive|ives|able|ably|ible|ated|ating|ation|ations|ence|ences|ance|ances|ization|izations|ized|izing|ical|ically|ial|ular|eous|ious|ient|ients|ism|isms)(?=$|[\s.,;:)\]])/;
+const BROKEN_TAIL = /^(?:ing|ings|tion|tions|sion|sions|ment|ments|ness|ity|ities|ous|ive|ives|able|ably|ible|ated|ating|ation|ations|ence|ences|ance|ances|ization|izations|zation|zations|ized|izing|ical|ically|ial|ular|eous|ious|ient|ients|ism|isms)(?=$|[\s.,;:)\]])/;
 
 function splitLong(block: string): string[] {
 	if (block.length <= MAX_PARAGRAPH) return [block];

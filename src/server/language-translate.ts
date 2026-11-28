@@ -108,20 +108,29 @@ export async function translateSelection(input: { text: string; context?: string
 	}).then(({ value, cached: hit }) => ({ ...value, cached: hit }));
 }
 
-/** Paragraph-by-paragraph translation for the bilingual reader (one call per batch). */
+/** A cleaned original is accepted only when it differs from the original in spacing alone. */
+export function spacingOnly(original: string, cleaned: string): boolean {
+	return original.replace(/\s+/g, "") === cleaned.replace(/\s+/g, "");
+}
+
+/** Paragraph-by-paragraph translation for the bilingual reader (one call per batch). The same
+ *  call returns each original with words that a PDF line break split in two rejoined
+ *  ("transforma tion", "pre dominantly"), kept only when nothing but spaces changed. */
 export async function translateParagraphs(input: { paragraphs: string[]; title?: string; target?: string }) {
 	const target = input.target ?? "zh-CN";
 	const terms = matchGlossary(input.paragraphs.join("\n"));
-	return cached({ v: 1, paragraphs: input.paragraphs, title: input.title ?? "", target, terms }, async (): Promise<string[]> => {
+	return cached({ v: 2, paragraphs: input.paragraphs, title: input.title ?? "", target, terms }, async (): Promise<{ paragraphs: string[]; source: string[] }> => {
 		const system = [
 			`Translate each numbered paragraph of a document into natural ${targetLabel(target)} for a reader who studies it closely.`,
 			`Keep Markdown, formulas ($...$), numbers, units, citations and chemical names intact. Paragraphs already in the target language are returned unchanged.`,
-			`Return strict JSON only: {"paragraphs": ["<translation of 1>", "<translation of 2>", ...]} with exactly ${input.paragraphs.length} items, in order.${glossaryBlock(terms)}`,
+			`The text was extracted from a PDF, so some words are split in two by a stray space where a line broke ("transforma tion", "pre dominantly", "polymeri zation"). Translate the words as meant.`,
+			`Return strict JSON only: {"source": ["<paragraph 1 exactly as given, with only those split words rejoined>", ...], "paragraphs": ["<translation of 1>", ...]}, each list with exactly ${input.paragraphs.length} items, in order. In "source" change nothing but those spaces: no spelling, punctuation or wording.${glossaryBlock(terms)}`,
 		].join("\n");
 		const user = [input.title ? `DOCUMENT TITLE: ${input.title}` : "", ...input.paragraphs.map((p, i) => `[${i + 1}]\n${p}`)].filter(Boolean).join("\n\n");
 		const out = jsonObject(await runModel(system, user, 120_000));
 		const list = Array.isArray(out.paragraphs) ? out.paragraphs.map(String) : [];
 		if (list.length !== input.paragraphs.length) throw new Error("Translation came back with a different paragraph count; please retry");
-		return list;
-	}).then(({ value, cached: hit }) => ({ paragraphs: value, cached: hit }));
+		const cleaned = Array.isArray(out.source) ? out.source.map(String) : [];
+		return { paragraphs: list, source: input.paragraphs.map((p, i) => cleaned[i] !== undefined && spacingOnly(p, cleaned[i]!) ? cleaned[i]! : p) };
+	}).then(({ value, cached: hit }) => ({ ...value, cached: hit }));
 }
