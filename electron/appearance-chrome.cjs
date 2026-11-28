@@ -6,6 +6,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PRESET_APPEARANCE = {
+	praxis: { mode: "light", background: "#ffffff" },
+	"praxis-dark": { mode: "dark", background: "#142019" },
 	default: { mode: "dark", background: "#141414" },
 	"catppuccin-latte": { mode: "light", background: "#eff1f5" },
 	"catppuccin-frappe": { mode: "dark", background: "#303446" },
