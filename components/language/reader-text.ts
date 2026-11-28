@@ -1,0 +1,52 @@
+/**
+ * Paragraphs for the bilingual reader (ZX-07). Markdown sources keep their
+ * blank-line paragraphs. PDF text arrives one printed line per block, so it
+ * is reflowed first: a line joins the paragraph before it unless that
+ * paragraph ended a sentence on a short line (the last line of a printed
+ * paragraph), or ended on a short line without punctuation and the next line
+ * starts a new capitalised one (titles, authors, addresses). A line-end
+ * hyphen before a lower-case continuation is a broken word and is mended.
+ */
+const MAX_PARAGRAPH = 1500;
+
+function splitLong(block: string): string[] {
+	if (block.length <= MAX_PARAGRAPH) return [block];
+	const parts: string[] = []; let current = "";
+	for (const sentence of block.split(/(?<=[.!?。！？])\s+/u)) {
+		if (current && current.length + sentence.length > 900) { parts.push(current); current = ""; }
+		current += (current ? " " : "") + sentence;
+	}
+	if (current) parts.push(current);
+	return parts;
+}
+
+export function reflowPdfLines(text: string): string[] {
+	const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+	if (lines.length === 0) return [];
+	const sorted = lines.map((line) => line.length).sort((a, b) => a - b);
+	const full = sorted[Math.floor(sorted.length * 0.8)]!;
+	const short = (line: string) => line.length < full * 0.75;
+	const paragraphs: string[] = [];
+	let current = lines[0]!;
+	let last = lines[0]!;
+	for (const line of lines.slice(1)) {
+		const endsSentence = /[.!?。！？:：]["”’)\]]?$/u.test(last);
+		const newCapital = /^[\p{Lu}\d"“(\[]/u.test(line);
+		if (short(last) && (endsSentence || newCapital)) {
+			paragraphs.push(current);
+			current = line;
+		} else if (/[A-Za-z]-$/.test(current) && /^\p{Ll}/u.test(line)) {
+			current = current.slice(0, -1) + line;
+		} else {
+			current += (/[一-鿿]$/u.test(current) && /^[一-鿿]/u.test(line) ? "" : " ") + line;
+		}
+		last = line;
+	}
+	paragraphs.push(current);
+	return paragraphs.flatMap(splitLong);
+}
+
+export function readerParagraphs(markdown: string, kind?: string): string[] {
+	const blocks = kind === "pdf" ? reflowPdfLines(markdown) : markdown.split(/\n\s*\n/).map((b) => b.trim()).flatMap(splitLong);
+	return blocks.filter((block) => /\p{L}/u.test(block));
+}
