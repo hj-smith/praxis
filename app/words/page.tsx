@@ -182,9 +182,11 @@ function Glossary() {
 	const fileRef = useRef<HTMLInputElement>(null);
 	useEffect(() => { void fetch("/api/language/glossary").then((r) => r.json()).then((b: { terms: Term[] }) => setTerms(b.terms)); }, []);
 	const persist = async (next: Term[]) => {
-		// Rows still being typed (no translation yet) stay on screen; the server keeps only complete ones.
+		// The screen takes the list first: a save that returns later must not overwrite what was typed
+		// meanwhile. Rows still being typed (no translation yet) stay; the server keeps only complete ones.
+		setTerms(next);
 		await fetch("/api/language/glossary", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ terms: next }) });
-		setTerms(next); setSaved(true); setTimeout(() => setSaved(false), 1500);
+		setSaved(true); setTimeout(() => setSaved(false), 1500);
 	};
 	const edit = (i: number, patch: Partial<Term>) => setTerms((list) => list!.map((term, j) => j === i ? { ...term, ...patch } : term));
 	const importCsv = async (file: File) => {
