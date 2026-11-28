@@ -38,3 +38,10 @@ it("PDF lines are reflowed into paragraphs; broken words are mended", () => {
 it("markdown sources keep their own paragraphs", () => {
 	assert.deepEqual(readerParagraphs("# Title\n\nFirst line\nsame paragraph.\n\nSecond.", "text"), ["# Title", "First line\nsame paragraph.", "Second."]);
 });
+
+it("a page number never glues onto the title, and a two-line title is one heading", () => {
+	const paragraphs = readerParagraphs(["13", "### An Overview of the Polymerization of", "## Cyclosiloxanes", "J. E. McGRATH and G. L. WILKES", "Virginia Polytechnic Institute"].join("\n\n"), "pdf");
+	assert.equal(paragraphs[0], "### An Overview of the Polymerization of Cyclosiloxanes");
+	assert.ok(paragraphs[1]!.startsWith("J. E. McGRATH"));
+	assert.ok(!paragraphs.some((p) => /^13\b/.test(p)));
+});
