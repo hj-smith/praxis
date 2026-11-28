@@ -80,14 +80,14 @@ export default function TodayPage() {
             {error}
           </p>
         )}
+        <ReviewRound onRecorded={() => void refresh()} />
+        <WrapupCards wrapup={wrapup} weekly={weekly} />
         <PlanList
           plan={plan?.data}
           spoken={plan?.spoken}
           busy={busy}
           act={(job) => void act(job)}
         />
-        <ReviewRound onRecorded={() => void refresh()} />
-        <WrapupCards wrapup={wrapup} weekly={weekly} />
         <nav className="flex flex-wrap gap-4 border-t py-6">
           <Link
             href="/progress"

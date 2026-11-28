@@ -32,11 +32,12 @@ import {
 	useState,
 } from "react";
 import {
+	activeThemeVars,
 	BUILTIN_THEMES,
 	effectiveColors,
 	FACTORY_SETTINGS,
+	modeThemeId,
 	resolveTheme,
-	themeVars,
 	type AppearanceSettings,
 	type RenderedMode,
 	type Theme,
@@ -75,6 +76,7 @@ export function resolveAppearance(delta: AppearanceSettings | undefined) {
  *  one fills in otherwise. Exported for the font menu and tests. */
 export const BUNDLED_READING_FONTS: Readonly<Record<string, string>> = {
 	"JetBrains Mono": "var(--font-jetbrains)",
+	"Source Sans 3": "var(--font-sans3)",
 };
 
 /** THE mapping: resolved appearance + active theme → the CSS variables to
@@ -85,10 +87,10 @@ export function appearanceVars(
 	a: ReturnType<typeof resolveAppearance>,
 	theme: Theme,
 ): Record<string, string> {
-	const vars: Record<string, string> = themeVars(effectiveColors(theme, a), theme.mode);
+	const vars: Record<string, string> = activeThemeVars(theme, a);
 	if (a.fontFamily !== null) {
 		const bundled = BUNDLED_READING_FONTS[a.fontFamily];
-		vars["--font-prose"] = `"${a.fontFamily}", ${bundled ? `${bundled}, ` : ""}var(--font-sans3), ui-sans-serif, system-ui, sans-serif`;
+		vars["--font-prose"] = `"${a.fontFamily}", ${bundled ? `${bundled}, ` : ""}var(--font-barlow), var(--font-noto-sc), ui-sans-serif, system-ui, sans-serif`;
 	}
 	// The ONE documented reading-size variable (typography round 4): prose,
 	// inputs, and session titles all read it, so one setProperty moves them.
@@ -97,10 +99,10 @@ export function appearanceVars(
 	// Code surfaces opt in to this token; never change prose or UI shaping.
 	// "normal" permits the font's behavior rather than forcing glyph joining.
 	vars["--lh-code-ligatures"] = a.codeLigatures ? "normal" : "none";
-	// Session names: CMU Serif by default; the toggle swaps the title font
-	// to the prose family — covers chat.tsx + new-session.tsx titles with
+	// Session names follow the reading family by default; the toggle swaps
+	// them to CMU Serif — covers chat.tsx + new-session.tsx titles with
 	// zero component edits (they use the .font-title utility).
-	if (!a.sessionNameSerif) vars["--font-title"] = "var(--font-prose)";
+	if (a.sessionNameSerif) vars["--font-title"] = '"lh-cmu", serif';
 	// The session transcript's maximum width (rem). Absent = Full: the
 	// stylesheet's `none` returns, exactly today's full-width column.
 	if (a.transcriptMaxWidth !== null) vars["--lh-transcript-max"] = `${a.transcriptMaxWidth}rem`;
@@ -184,7 +186,7 @@ export function AppearanceProvider({
 		media.addEventListener("change", update);
 		return () => media.removeEventListener("change", update);
 	}, []);
-	const themeId = delta?.theme ?? (appearance.mode === "light" || (appearance.mode === "system" && !systemDark) ? "ivory" : "default");
+	const themeId = modeThemeId(delta, systemDark);
 	const activeTheme = useMemo(
 		() => resolveTheme(themeId, themes.filter((t) => !t.builtin)),
 		[themeId, themes],
@@ -208,7 +210,7 @@ export function AppearanceProvider({
 	// A refreshed server layout can rewrite <html>'s class/style while the
 	// mounted provider retains a newer local save. Reapply that live state
 	// when the server-rendered palette changes, even within the same mode.
-	const serverKey = JSON.stringify(themeVars(effectiveColors(initialTheme, initialAppearance), initialTheme.mode));
+	const serverKey = JSON.stringify(activeThemeVars(initialTheme, initialAppearance));
 	const key = useMemo(() => JSON.stringify([vars, serverKey]), [vars, serverKey]);
 	// REMOVAL is half the job (owner repro, fix wave): a later write that
 	// OMITS a var (empty font = factory, serif toggle back on) must clear

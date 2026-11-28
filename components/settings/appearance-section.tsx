@@ -108,7 +108,7 @@ function TranscriptWidthSlider({ value, onCommit }: { value: number | null; onCo
 
 /** The factory reading family — the DEFAULT row's identity (unset =
  *  this). Exported for tests. */
-export const DEFAULT_READING_FONT = "Source Sans 3";
+export const DEFAULT_READING_FONT = "Barlow";
 
 /** The dev-browser fallback list (queryLocalFonts is absent there):
  *  the app's own knowns plus a handful of ubiquitous macOS families,
@@ -356,7 +356,7 @@ export function AppearanceSection({
 				</ThinSelect>
 			</SettingsRow>
 			<SettingsRow label={t("settings.mode")} testid="row-mode">
-				<ThinSelect value={appearance?.mode ?? "system"} ariaLabel={t("settings.modeAccessible")} onChange={(mode) => onSectionChange({ ...appearance, theme: undefined, mode: mode as "dark" | "light" | "system" })} testid="select-mode">
+				<ThinSelect value={resolved.mode} ariaLabel={t("settings.modeAccessible")} onChange={(mode) => onSectionChange({ ...appearance, theme: undefined, mode: mode as "dark" | "light" | "system" })} testid="select-mode">
 					<option value="system">{t("settings.automatic")}</option>
 					<option value="dark">{t("settings.dark")}</option>
 					<option value="light">{t("common.lightMode")}</option>
@@ -377,7 +377,7 @@ export function AppearanceSection({
 					void refreshThemes();
 					// The server already fell back to Default; the write keeps the
 					// dialog's record mirror and the live vars in step with it.
-					if (removed.id === activeTheme.id) onSectionChange({ ...appearance, theme: "default" });
+					if (removed.id === activeTheme.id) onSectionChange({ ...appearance, theme: undefined });
 				}}
 			/>
 			<div data-testid="group-colors" className="mt-5 flex flex-col gap-2">
@@ -497,7 +497,7 @@ export function AppearanceSection({
 			</SettingsRow>
 			<SettingsRow label={t("settings.serifNames")} testid="row-session-serif">
 				<Toggle
-					checked={appearance?.sessionNameSerif ?? true}
+					checked={resolved.sessionNameSerif}
 					label={t("settings.serifNamesAccessible")}
 					onChange={(on) => onSectionChange({ ...appearance, sessionNameSerif: on })}
 				/>
@@ -545,6 +545,16 @@ export function AppearanceSection({
 					onChange={(on) => onSectionChange({ ...appearance, adaptiveQuestions: on })}
 				/>
 			</SettingsRow>
+			<div className="mt-6 flex justify-end">
+				<button
+					type="button"
+					data-testid="appearance-reset"
+					onClick={() => onSectionChange({ language: appearance?.language })}
+					className="lh-button"
+				>
+					{t("upstream.resetAppearance")}
+				</button>
+			</div>
 		</>
 	);
 }

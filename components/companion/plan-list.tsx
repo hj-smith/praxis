@@ -17,7 +17,7 @@ export function PlanList({
   const { locale } = useI18n();
 
   return (
-    <section className="space-y-4 py-6">
+    <section className="space-y-4 border-t py-6">
       <h2 className="text-lg font-semibold">{t("companion.copy007")}</h2>
       <p className="text-sm text-muted-foreground">
         {(locale === "zh-CN" ? spoken : undefined) ?? t("companion.copy007")}

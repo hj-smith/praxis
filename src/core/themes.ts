@@ -72,10 +72,26 @@ export interface ThemeFile {
 export interface Theme extends ThemeFile {
 	id: string;
 	builtin: boolean;
+	/** Extra CSS variables a preset pins beyond what the twelve colors
+	 *  derive (the Praxis presets: purple primary buttons, white popovers). */
+	vars?: Record<string, string>;
 }
 
 /** The theme a record without `appearance.theme` renders. */
 export const DEFAULT_THEME_ID = "default";
+/** The Praxis presets: what "light" / "dark" / "system" mode shows when no
+ *  theme is picked. */
+export const PRAXIS_LIGHT_THEME_ID = "praxis";
+export const PRAXIS_DARK_THEME_ID = "praxis-dark";
+
+/** The theme a record shows: its picked theme, else the Praxis preset for
+ *  its mode (factory light; "system" follows the OS when known, the server
+ *  renders dark). */
+export function modeThemeId(appearance: Pick<AppearanceSettings, "theme" | "mode"> | undefined, systemDark = true): string {
+	if (appearance?.theme) return appearance.theme;
+	const mode = appearance?.mode ?? "light"; // FACTORY_SETTINGS.appearance.mode
+	return mode === "light" || (mode === "system" && !systemDark) ? PRAXIS_LIGHT_THEME_ID : PRAXIS_DARK_THEME_ID;
+}
 
 /** #rgb / #rrggbb (case-insensitive). Mirrors settings.isHexColor without
  *  importing it (settings.ts imports this module's types). */
@@ -142,6 +158,38 @@ function builtin(name: string, mode: ThemeMode, c: ThemeColors): Theme {
  *  page with soft green, purple and orange inks. NvChad Onedark: base46's
  *  onedark. */
 export const BUILTIN_THEMES: readonly Theme[] = [
+	// Praxis (the look before the upstream merge): white page, ink-green
+	// text, purple primary; its dark twin is the deep green one.
+	{
+		id: PRAXIS_LIGHT_THEME_ID,
+		name: "Praxis",
+		mode: "light",
+		builtin: true,
+		colors: {
+			background: "#ffffff", surface: "#f6f7f1", border: "#d9ddd0", text: "#1f2a1f", textMuted: "#53614f",
+			accent: "#942392", bold: "#1f2a1f", italic: "#1f2a1f", code: "#1f2a1f",
+			error: "#b33428", success: "#42692b", warning: "#765710",
+		},
+		vars: {
+			"--primary": "#942392", "--primary-foreground": "#ffffff", "--popover": "#ffffff",
+			"--secondary": "#edf0e6", "--accent": "#ecefe3", "--input": "#899582", "--ring": "#2a7ab0",
+		},
+	},
+	{
+		id: PRAXIS_DARK_THEME_ID,
+		name: "Praxis Dark",
+		mode: "dark",
+		builtin: true,
+		colors: {
+			background: "#142019", surface: "#1b2a20", border: "#3b4c3b", text: "#e8eee2", textMuted: "#a8b7a1",
+			accent: "#d778d4", bold: "#e8eee2", italic: "#e8eee2", code: "#e8eee2",
+			error: "#f18f81", success: "#a2ce85", warning: "#ead174",
+		},
+		vars: {
+			"--primary": "#d778d4", "--primary-foreground": "#241326", "--popover": "#203025",
+			"--secondary": "#26382a", "--accent": "#2c3f2c", "--input": "#70836b", "--ring": "#7dbce2",
+		},
+	},
 	{
 		id: DEFAULT_THEME_ID,
 		name: "Default",
@@ -206,7 +254,7 @@ export const BUILTIN_THEMES: readonly Theme[] = [
 ];
 
 /** The app's original dark palette, and the fallback for a missing id. */
-export const DEFAULT_THEME: Theme = BUILTIN_THEMES[0]!;
+export const DEFAULT_THEME: Theme = BUILTIN_THEMES.find((t) => t.id === DEFAULT_THEME_ID)!;
 
 /** Preset ids are reserved: imports never take them, DELETE refuses them. */
 export function isBuiltinThemeId(id: string): boolean {
@@ -284,6 +332,15 @@ export function themeVars(c: ThemeColors, mode: ThemeMode): Record<string, strin
 		"--lh-success": c.success,
 		"--lh-warning": c.warning,
 	};
+}
+
+/** Everything the active theme puts on <html>: the derived variables plus
+ *  the preset's pinned extras. */
+export function activeThemeVars(
+	theme: Theme,
+	appearance: Pick<AppearanceSettings, "background" | "colors" | "mdRendering"> | undefined,
+): Record<string, string> {
+	return { ...themeVars(effectiveColors(theme, appearance), theme.mode), ...theme.vars };
 }
 
 /** Export: the active theme with every override applied — importing the
