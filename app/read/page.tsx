@@ -9,12 +9,15 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronLeft, ChevronRight, FileText, LoaderCircle } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, FolderPlus, LoaderCircle } from "lucide-react";
 import { useI18n, useT } from "@/lib/i18n";
 import { TopBar } from "@/components/top-bar";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { SelectionToolbar } from "@/components/selection-toolbar";
 import { createWordActions, WordTools } from "@/components/language/word-tools";
+import { readerParagraphs } from "@/components/language/reader-text";
+import { LibraryHost } from "@/components/library-host";
+import { openLibrary } from "@/components/library-events";
 
 export default function ReadPage() {
 	return <Suspense><ReadRoute /></Suspense>;
@@ -40,9 +43,13 @@ function FilePicker() {
 	const router = useRouter();
 	const [files, setFiles] = useState<LibraryFile[]>();
 	const [query, setQuery] = useState("");
+	// Re-read every few seconds: a folder added from here appears as soon as it is scanned.
 	useEffect(() => {
-		void fetch("/api/library").then((r) => r.json()).then((body: { roots: { files: LibraryFile[] }[] }) =>
+		const load = () => void fetch("/api/library").then((r) => r.json()).then((body: { roots: { files: LibraryFile[] }[] }) =>
 			setFiles(body.roots.flatMap((root) => root.files).filter((f) => f.status === "ready").sort((a, b) => b.mtimeMs - a.mtimeMs)));
+		load();
+		const timer = setInterval(load, 5000);
+		return () => clearInterval(timer);
 	}, []);
 	const shown = useMemo(() => {
 		const q = query.trim().toLocaleLowerCase();
@@ -50,7 +57,11 @@ function FilePicker() {
 	}, [files, query]);
 	return (
 		<main className="mx-auto min-h-0 w-full max-w-3xl flex-1 overflow-y-auto px-5 py-6">
-			<h1 className="text-xl font-semibold">{t("read.pick")}</h1>
+			<div className="flex flex-wrap items-center justify-between gap-3">
+				<h1 className="text-xl font-semibold">{t("read.pick")}</h1>
+				<button type="button" className="lh-button inline-flex items-center gap-1" data-testid="reader-add-folder" onClick={() => openLibrary()}><FolderPlus className="size-4" />{t("read.addFolder")}</button>
+			</div>
+			<LibraryHost />
 			<input className="mt-4 h-9 w-full rounded-md border bg-transparent px-3 text-sm" placeholder={t("read.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
 			{files && files.length === 0 && <p className="mt-6 text-muted-foreground">{t("read.noFiles")}</p>}
 			<ul className="mt-4 divide-y rounded-lg border">
@@ -71,22 +82,7 @@ function FilePicker() {
 	);
 }
 
-interface Preview { title: string; page: number; totalPages: number; textMarkdown?: string; pageImageDataUrl?: string }
-
-/** Paragraphs of a page: blank-line blocks; an overlong block (PDF text without blank lines) is cut at line ends. */
-function pageParagraphs(markdown: string): string[] {
-	const blocks = markdown.split(/\n\s*\n/).map((b) => b.trim()).filter((b) => /\p{L}/u.test(b));
-	return blocks.flatMap((block) => {
-		if (block.length <= 1500) return [block];
-		const parts: string[] = []; let current = "";
-		for (const line of block.split("\n")) {
-			if (current.length + line.length > 900 && current) { parts.push(current.trim()); current = ""; }
-			current += (current ? "\n" : "") + line;
-		}
-		if (current.trim()) parts.push(current.trim());
-		return parts;
-	});
-}
+interface Preview { title: string; page: number; totalPages: number; kind?: string; textMarkdown?: string; pageImageDataUrl?: string }
 
 /** Batches of at most 8 paragraphs and about 4000 characters. */
 function batches(paragraphs: string[]): number[][] {
@@ -120,7 +116,7 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 		});
 	}, [filePath, page, storageKey]);
 
-	const paragraphs = useMemo(() => pageParagraphs(preview?.textMarkdown ?? ""), [preview]);
+	const paragraphs = useMemo(() => readerParagraphs(preview?.textMarkdown ?? "", preview?.kind), [preview]);
 	// Foreign text is read in the interface language; Chinese text gets English, for writing practice.
 	const target = useMemo(() => {
 		const text = paragraphs.join("");

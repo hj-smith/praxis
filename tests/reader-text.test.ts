@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { readerParagraphs } from "../components/language/reader-text.ts";
+
+// The shape of the polymer paper the ZX-07 check opened: one printed line per block.
+const page = [
+	"An Overview of the Polymerization of",
+	"Cyclosiloxanes",
+	"J. E. McGRATH, J. S. RIFFLE, A. K. BANTHIA, I. YILGOR, and",
+	"G. L. WILKES",
+	"Virginia Polytechnic Institute and State University, Department of Chemistry and",
+	"Laboratory, Blacksburg, VA 24061",
+	"A review of the polymerization of cycloorgano-",
+	"siloxanes is provided. Cycloorganosiloxanes such as octamethylcyclotetrasiloxane",
+	"can be polymerized by either anionic or cationic catalysts to produce high",
+	"molecular weight linear polymers or oligomers of controlled molecular weight.",
+	"The equilibrium nature of these reactions is discussed in terms of the ring-chain",
+	"distribution and the role of the catalyst.",
+	"3",
+].join("\n\n");
+
+it("PDF lines are reflowed into paragraphs; broken words are mended", () => {
+	const paragraphs = readerParagraphs(page, "pdf");
+	assert.ok(paragraphs.includes("A review of the polymerization of cycloorganosiloxanes is provided. Cycloorganosiloxanes such as octamethylcyclotetrasiloxane can be polymerized by either anionic or cationic catalysts to produce high molecular weight linear polymers or oligomers of controlled molecular weight. The equilibrium nature of these reactions is discussed in terms of the ring-chain distribution and the role of the catalyst."), paragraphs.join("\n---\n"));
+	assert.ok(paragraphs.some((p) => p.endsWith("Department of Chemistry and Laboratory, Blacksburg, VA 24061")), "an affiliation and its address read as one block, apart from the abstract");
+	assert.ok(!paragraphs.includes("3"), "a bare page number is dropped");
+	assert.ok(paragraphs.length <= 8, `${paragraphs.length} blocks`);
+});
+
+it("markdown sources keep their own paragraphs", () => {
+	assert.deepEqual(readerParagraphs("# Title\n\nFirst line\nsame paragraph.\n\nSecond.", "text"), ["# Title", "First line\nsame paragraph.", "Second."]);
+});
