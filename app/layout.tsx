@@ -23,7 +23,7 @@ const cjk = Noto_Sans_SC({ weight: ["400", "500", "600", "700"], variable: "--fo
 
 export const metadata: Metadata = {
 	title: "Praxis",
-	icons: { apple: "/icons/apple-touch-icon.png" },
+	icons: { icon: "/icons/icon-192.png", apple: "/icons/apple-touch-icon.png" },
 	description: "A teacher agent with a memory — sessions, quizzes, and a knowledge graph of what you know.",
 };
 

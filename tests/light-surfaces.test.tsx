@@ -39,10 +39,11 @@ describe("graph clusters", () => {
 });
 
 describe("Praxis mark", () => {
-	it("the ring and bearing use the course accent; the letter inherits the surrounding ink", () => {
+	it("the tile follows the theme surface; the P inherits the ink; the seal uses the theme accent", () => {
 		const html = renderToStaticMarkup(<LhMark />);
 		assert.match(html, /viewBox="0 0 32 32"/);
-		assert.equal((html.match(/stroke="var\(--lh-course\)"/g) ?? []).length, 2);
-		assert.match(html, /stroke="currentColor"/);
+		assert.match(html, /fill="var\(--card\)"/);
+		assert.match(html, /fill="currentColor"/);
+		assert.match(html, /fill="var\(--lh-accent\)"/);
 	});
 });
