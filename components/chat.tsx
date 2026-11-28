@@ -1,6 +1,7 @@
 "use client";
 
 import { SessionLanguageProvider } from "@/components/language/language-context"; // [voice-ui]
+import { createWordActions, WordTools } from "@/components/language/word-tools";
 import { SceneSessionProvider } from "@/components/language/scene-session"; // [voice-ui]
 
 import { useI18n, useT, type Locale } from "@/lib/i18n";
@@ -1101,7 +1102,8 @@ export function Chat({
 	}, [toggleQuestionThread]);
 	// Advancing the lesson does not close or disable an old conversation.
 	const sideActions = useMemo(() => createSideQuestionActions({ open: openSideThread }, t), [openSideThread, t]);
-	const selectionActions = useMemo(() => [citeAction, ...sideActions], [citeAction, sideActions]);
+	const wordActions = useMemo(() => createWordActions(t), [t]);
+	const selectionActions = useMemo(() => [citeAction, ...sideActions, ...wordActions], [citeAction, sideActions, wordActions]);
 	const router = useRouter();
 	const transcriptElementRef = useRef<HTMLElement | null>(null);
 	transcriptElementRef.current = transcriptElement;
@@ -2289,6 +2291,7 @@ export function Chat({
 				)}
 				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
+				<WordTools source={{ chatId }} />
 				{citationEdit && (
 					<CitationCommentPopover
 						key={`${citationEdit.start}:${citationEdit.link}`}

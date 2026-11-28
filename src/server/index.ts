@@ -59,6 +59,8 @@ export { refreshGatewayModels } from "./gateway-models.ts";
 export { audioResponse, queueAudio } from "./language-audio.ts";
 export { getLanguageDrill } from "./language-drill.ts";
 export { getComprehensibleStory } from "./language-story.ts";
+export { saveWord, updateWord, deleteWord, restoreWord, notebookView, type NotebookEntry } from "./language-notebook.ts";
+export { translateSelection, translateParagraphs, readGlossary, writeGlossary, type GlossaryTerm } from "./language-translate.ts";
 export { refreshModelCatalog } from "./remote-model-catalog.ts";
 export { subscriptionControlsResponse, subscriptionBrowserResponse } from "./web-subscription-http.ts";
 export { sessionCost } from "./pricing.ts";

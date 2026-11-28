@@ -43,6 +43,8 @@ export interface CompanionItem {
 	prompt_spoken: string; prompt_text: string; expected: string; rubric: string[];
 	hints: { R1: string; R2: string; R3: string }; confusion_with: string[];
 	due: string; retrievability: number | null; audio_url?: string; kind?: "chunk_say" | "chunk_listen" | "shadow"; audio_status?: string; record_url?: string; job_id?: string;
+	/** A notebook word: read it aloud in its own language (ZX-07). */
+	speak?: { text: string; lang: string };
 }
 export interface RecordResult { next_due: string; routing: "recall" | "confusion" | "needsTeaching"; duplicate_item?: true }
 export class ReviewError extends Error {

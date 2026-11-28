@@ -8,6 +8,8 @@ import type {
   ReviewEnvelope,
 } from "@/src/core";
 import { MicrophoneInput } from "@/components/speech/microphone-input";
+import { useSpeech } from "@/components/speech/use-speech";
+import { Volume2 } from "lucide-react";
 import { ReviewButton } from "@/components/review-button";
 import { companionAPI } from "./api";
 type Assessment = {
@@ -19,6 +21,7 @@ type Assessment = {
 export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
   const t = useT();
   const { locale } = useI18n();
+  const speech = useSpeech();
   const grades = {
     again: t("companion.copy019"),
     hard: t("companion.copy020"),
@@ -156,6 +159,16 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
           </p>
           <p className="whitespace-pre-wrap break-words text-base">
             {item.prompt_text}
+            {item.speak && (
+              <button
+                type="button"
+                className="ml-2 inline-flex translate-y-0.5 rounded p-1 text-muted-foreground hover:bg-accent"
+                aria-label={t("words.listen")}
+                onClick={() => void speech.speak(item.speak!.text, { lang: item.speak!.lang })}
+              >
+                <Volume2 className="size-4" />
+              </button>
+            )}
           </p>
           {Array.from({ length: hints }, (_, i) => (
             <p key={i} className="text-sm">
