@@ -64,5 +64,5 @@ export function reflowPdfLines(text: string): string[] {
 
 export function readerParagraphs(markdown: string, kind?: string): string[] {
 	const blocks = kind === "pdf" ? reflowPdfLines(markdown) : markdown.split(/\n\s*\n/).map((b) => b.trim()).flatMap(splitLong);
-	return blocks.filter((block) => /\p{L}/u.test(block));
+	return blocks.filter((block) => block && !/^\d{1,4}$/.test(block));
 }
