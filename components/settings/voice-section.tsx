@@ -45,7 +45,7 @@ async function errorText(response: Response): Promise<string> {
 	}
 }
 
-/** Fetch a WAV for `text` and play it on the chosen output. */
+/** Fetch speech audio for `text` and play it on the chosen output. */
 async function playTts(text: string, lang: string, voice?: string): Promise<void> {
 	const response = await fetch("/api/speech/tts", {
 		method: "POST",
@@ -453,6 +453,7 @@ function VoicesGroup({ voices, refresh }: { voices: SpeechVoice[]; refresh: () =
 	}, []);
 	const mine = voices.filter((voice) => voice.custom);
 	const presets = voices.filter((voice) => !voice.custom && voice.engine === "voxcpm2");
+	const online = voices.filter((voice) => voice.engine === "edge");
 
 	const preview = async (voice: SpeechVoice) => {
 		setPlaying(voice.id);
@@ -522,6 +523,9 @@ function VoicesGroup({ voices, refresh }: { voices: SpeechVoice[]; refresh: () =
 					<option value="">{t("voice.defaultVoice.auto")}</option>
 					{mine.map((voice) => <option key={voice.id} value={voice.id}>{voice.name}</option>)}
 					{presets.map((voice) => <option key={voice.id} value={voice.id}>{voice.description}</option>)}
+					{online.length > 0 && <optgroup label={t("voice.engine.edge")}>
+						{online.map((voice) => <option key={voice.id} value={voice.id}>{voice.description}</option>)}
+					</optgroup>}
 				</ThinSelect>
 			</SettingsRow>
 			<SettingsRow label={t("voice.sceneVoices")}>
