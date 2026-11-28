@@ -698,10 +698,14 @@ async function main() {
 	await app.whenReady();
 	const remoteOnly = require("../package.json").remoteOnly;
 	let remoteUrl = process.argv.find(arg => arg.startsWith("--lh-url="))?.slice(9) ?? process.env.LH_REMOTE_URL;
-	if (!remoteUrl && !process.env.LH_DEV_URL) {
-		try { const response = await fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(1500) }); if (response.ok) remoteUrl = "http://127.0.0.1:3000/today"; } catch { /* no shared host running */ }
+	const remoteConfig = fs.existsSync(path.join(app.getPath("userData"), "remote-window.json"));
+	// First run only: adopt a Praxis service already running on this machine.
+	// A saved address always wins, and the health body must be Praxis's own
+	// ({ ok: true }) — other local apps also answer on :3000/api/health.
+	if (!remoteUrl && !remoteConfig && !process.env.LH_DEV_URL) {
+		try { const response = await fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(1500) }); if (response.ok && (await response.json()).ok === true) remoteUrl = "http://127.0.0.1:3000/today"; } catch { /* no shared host running */ }
 	}
-	if (remoteOnly || remoteUrl || fs.existsSync(path.join(app.getPath("userData"), "remote-window.json"))) {
+	if (remoteOnly || remoteUrl || remoteConfig) {
 		await require("./remote-shell.cjs")(remoteUrl);
 		return;
 	}

@@ -1,4 +1,12 @@
-﻿const {
+﻿// Praxis desktop client: a window onto an always-on Praxis service, so every
+// device shares one data store. Per-machine settings live in
+// userData/remote-window.json:
+//   url           service address (saved on every connect)
+//   startCommand  optional shell command that starts the local service when a
+//                 127.0.0.1/localhost address does not answer
+//                 (same command the machine's startup entry runs)
+//   bounds, maximized, zoom, trayHintShown — window state
+const {
   app,
   BrowserWindow,
   WebContentsView,
@@ -9,9 +17,33 @@
   screen,
   shell,
 } = require("electron");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+
+const RETRY_MS = 10000;
+const START_WAIT_MS = 120000;
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const isLocal = (href) => LOCAL_HOSTS.has(new URL(href).hostname);
+const answers = async (href) => {
+  try {
+    const response = await fetch(href, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(3000),
+    });
+    return response.status < 500;
+  } catch {
+    return false;
+  }
+};
+
 module.exports = async function remoteShell(initialUrl) {
+  const zh = app.getLocale().startsWith("zh");
+  const text = (cn, en) => (zh ? cn : en);
+  const hidden = process.argv.includes("--hidden");
   const configFile = path.join(app.getPath("userData"), "remote-window.json");
   let config = {};
   try {
@@ -60,7 +92,10 @@ module.exports = async function remoteShell(initialUrl) {
   let current = "",
     connected = false,
     quitting = false,
-    connection = 0;
+    revealed = false,
+    connection = 0,
+    retryTimer = null,
+    lastStart = 0;
   const send = (state) =>
     win.webContents.send("remote:state", {
       ...state,
@@ -84,15 +119,47 @@ module.exports = async function remoteShell(initialUrl) {
     layout();
   };
   const save = () => {
+    config = {
+      ...config,
+      url: current,
+      bounds: win.getNormalBounds(),
+      maximized: win.isMaximized(),
+    };
     fs.mkdirSync(path.dirname(configFile), { recursive: true });
-    fs.writeFileSync(
-      configFile,
-      JSON.stringify({
-        url: current,
-        bounds: win.getNormalBounds(),
-        maximized: win.isMaximized(),
-      }),
-    );
+    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  };
+  const reveal = () => {
+    if (!revealed) {
+      revealed = true;
+      if (config.maximized) win.maximize();
+    }
+    win.show();
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  };
+  // Stop whatever attempt is running (and its pending retry).
+  const cancel = () => {
+    connection++;
+    clearTimeout(retryTimer);
+  };
+  const fail = (generation) => {
+    if (generation !== connection) return;
+    detach();
+    send({ status: "error", url: current });
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      if (generation === connection && current) void connect(current);
+    }, RETRY_MS);
+  };
+  const startService = () => {
+    if (Date.now() - lastStart < START_WAIT_MS) return;
+    lastStart = Date.now();
+    spawn(config.startCommand, {
+      shell: true,
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    }).unref();
   };
   const connect = async (raw) => {
     let url;
@@ -105,55 +172,61 @@ module.exports = async function remoteShell(initialUrl) {
       )
         throw Error();
     } catch {
-      send({
-        status: "error",
-        message: "请输入完整的 http:// 或 https:// 地址。",
-        url: raw,
-      });
+      send({ status: "setup", url: raw, invalid: true });
       return;
     }
-    const generation = ++connection;
+    cancel();
+    const generation = connection;
     current = url.href;
     detach();
     send({ status: "loading", url: current });
     save();
+    if (config.startCommand && isLocal(current) && !(await answers(current))) {
+      if (generation !== connection) return;
+      send({ status: "starting", url: current });
+      // Right after boot the machine's own startup entry is usually still
+      // bringing the service up: give it a minute before starting another.
+      const startAt = Date.now() + (os.uptime() < 300 ? 60000 : 0);
+      const deadline = startAt + START_WAIT_MS;
+      while (Date.now() < deadline && !(await answers(current))) {
+        if (generation !== connection) return;
+        if (Date.now() >= startAt) startService();
+        await sleep(2000);
+      }
+      if (generation !== connection) return;
+      send({ status: "loading", url: current });
+    }
     let loaded = false;
-    const ready = () => { if(generation !== connection)return; loaded = true; clearTimeout(timer); attach(); send({ status: "ready", url: current }); };
+    const ready = () => {
+      if (generation !== connection || loaded) return;
+      loaded = true;
+      clearTimeout(timer);
+      view.webContents.setZoomLevel(config.zoom ?? 0);
+      attach();
+      send({ status: "ready", url: current });
+    };
     view.webContents.once("dom-ready", ready);
     const timer = setTimeout(() => {
       if (generation === connection && !loaded) {
         view.webContents.stop();
-        detach();
-        send({ status: "error", url: current });
+        fail(generation);
       }
     }, 20000);
     try {
       await view.webContents.loadURL(current);
-      if (generation !== connection) return;
       ready();
     } catch {
-      if (generation === connection) {
-        detach();
-        send({ status: "error", url: current });
-      }
+      fail(generation);
     } finally {
       clearTimeout(timer);
       view.webContents.removeListener("dom-ready", ready);
     }
   };
-  view.webContents.on(
-    "did-fail-load",
-    (_e, code, description, url, isMainFrame) => {
-      if (isMainFrame && code !== -3) {
-        detach();
-        send({
-          status: "error",
-          url: current,
-          message: "页面加载失败，请检查服务后重试。",
-        });
-      }
-    },
-  );
+  // A main-frame failure after the page is up (service restarted, network
+  // dropped) shows the reconnect screen and retries on its own.
+  view.webContents.on("did-fail-load", (_e, code, _d, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3) fail(connection);
+  });
   view.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
     return { action: "deny" };
@@ -171,65 +244,111 @@ module.exports = async function remoteShell(initialUrl) {
           ["media", "clipboard-sanitized-write"].includes(permission),
       ),
   );
+  // No browser chrome here, so the usual browser keys act on the page.
+  const zoom = (step) => {
+    const level = step === null ? 0 : view.webContents.getZoomLevel() + step;
+    config.zoom = Math.max(-3, Math.min(4, level));
+    view.webContents.setZoomLevel(config.zoom);
+    save();
+  };
+  view.webContents.on("zoom-changed", (_e, direction) =>
+    zoom(direction === "in" ? 0.5 : -0.5),
+  );
+  view.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown") return;
+    const key = input.key.toLowerCase();
+    const mod = input.control || input.meta;
+    const history = view.webContents.navigationHistory;
+    if (key === "f5" || (mod && key === "r")) {
+      if (input.shift) view.webContents.reloadIgnoringCache();
+      else view.webContents.reload();
+    } else if (input.alt && key === "arrowleft") {
+      if (history.canGoBack()) history.goBack();
+    } else if (input.alt && key === "arrowright") {
+      if (history.canGoForward()) history.goForward();
+    } else if (mod && (key === "=" || key === "+")) zoom(0.5);
+    else if (mod && key === "-") zoom(-0.5);
+    else if (mod && key === "0") zoom(null);
+    else return;
+    event.preventDefault();
+  });
   ipcMain.on("remote:connect", (event, url) => {
     if (event.sender === win.webContents && typeof url === "string")
       void connect(url);
   });
+  const showAddress = () => {
+    cancel();
+    reveal();
+    detach();
+    send({ status: "setup", url: current });
+  };
   ipcMain.on("remote:control", (event, action) => {
     if (event.sender !== win.webContents) return;
     if (action === "minimize") win.minimize();
     if (action === "maximize")
       win.isMaximized() ? win.unmaximize() : win.maximize();
     if (action === "close") win.close();
-    if (action === "address") {
-      detach();
-      send({ status: "setup", url: current });
-    }
+    if (action === "address") showAddress();
   });
   win.on("resize", layout);
+  const tray = new Tray(icon);
   win.on("close", (event) => {
     save();
-    if (!quitting) {
-      event.preventDefault();
-      win.hide();
+    if (quitting) return;
+    event.preventDefault();
+    win.hide();
+    if (!config.trayHintShown) {
+      config.trayHintShown = true;
+      save();
+      tray.displayBalloon({
+        iconType: "info",
+        title: "Praxis",
+        content: text(
+          "Praxis 还在右下角托盘里，单击图标就能打开。要彻底退出，右键图标选“退出”。",
+          "Praxis is still in the tray. Click the icon to open it; right-click → Quit to exit.",
+        ),
+      });
     }
   });
-  const tray = new Tray(icon);
-  const chinese = app.getLocale().startsWith("zh");
-  tray.setToolTip("Praxis");
-  tray.setContextMenu(
+  const atLogin = { args: ["--hidden"] };
+  const trayMenu = () =>
     Menu.buildFromTemplate([
+      { label: text("打开 Praxis", "Open Praxis"), click: reveal },
       {
-        label: chinese ? "打开 Praxis" : "Open Praxis",
+        label: text("重新加载", "Reload"),
         click: () => {
-          win.show();
-          win.focus();
+          reveal();
+          if (connected) view.webContents.reload();
+          else if (current) void connect(current);
         },
       },
+      { label: text("更改服务地址", "Change service address"), click: showAddress },
+      { type: "separator" },
       {
-        label: "更改服务地址",
-        click: () => {
-          win.show();
-          detach();
-          send({ status: "setup", url: current });
-        },
+        label: text("开机时启动（在托盘待命）", "Start at login (in the tray)"),
+        type: "checkbox",
+        checked: app.getLoginItemSettings(atLogin).openAtLogin,
+        click: (item) =>
+          app.setLoginItemSettings({ ...atLogin, openAtLogin: item.checked }),
       },
       { type: "separator" },
       {
-        label: "退出",
+        label: text("退出", "Quit"),
         click: () => {
           quitting = true;
           app.quit();
         },
       },
-    ]),
-  );
-  tray.on("double-click", () => {
-    win.show();
-    win.focus();
-  });
+    ]);
+  tray.setToolTip("Praxis");
+  tray.setContextMenu(trayMenu());
+  tray.on("right-click", () => tray.setContextMenu(trayMenu()));
+  tray.on("click", reveal);
+  app.on("second-instance", reveal);
+  app.on("activate", reveal);
   app.on("before-quit", () => {
     quitting = true;
+    cancel();
     save();
     tray.destroy();
     view.webContents.close();
@@ -238,10 +357,8 @@ module.exports = async function remoteShell(initialUrl) {
     send({ status: connected ? "ready" : "setup", url: current }),
   );
   await win.loadFile(path.join(__dirname, "remote-shell.html"));
-  if (config.maximized) win.maximize();
-  win.show();
+  if (!hidden) reveal();
   current = initialUrl ?? config.url ?? "";
   if (current) void connect(current);
   else send({ status: "setup", url: "" });
-  app.on("activate", () => win.show());
 };
