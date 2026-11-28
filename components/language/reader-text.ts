@@ -4,10 +4,14 @@
  * is reflowed first: a line joins the paragraph before it unless that
  * paragraph ended a sentence on a short line (the last line of a printed
  * paragraph), or ended on a short line without punctuation and the next line
- * starts a new capitalised one (titles, authors, addresses). A line-end
- * hyphen before a lower-case continuation is a broken word and is mended.
+ * starts a new capitalised one (titles, authors, addresses). A word broken
+ * across lines is mended: a line-end hyphen before a lower-case continuation,
+ * or a next line that starts with an ending that is never a word (BROKEN_TAIL).
  */
 const MAX_PARAGRAPH = 1500;
+/** Word endings that never stand alone: a line starting with one continues the word before it, even
+ *  when the PDF lost the hyphen ("ring open" / "ing", "transforma" / "tion"). */
+const BROKEN_TAIL = /^(?:ing|ings|tion|tions|sion|sions|ment|ments|ness|ity|ities|ous|ive|ives|able|ably|ible|ated|ating|ation|ations|ence|ences|ance|ances|ization|izations|ized|izing|ical|ically|ial|ular|eous|ious|ient|ients|ism|isms)(?=$|[\s.,;:)\]])/;
 
 function splitLong(block: string): string[] {
 	if (block.length <= MAX_PARAGRAPH) return [block];
@@ -37,6 +41,8 @@ export function reflowPdfLines(text: string): string[] {
 			current = line;
 		} else if (/[A-Za-z]-$/.test(current) && /^\p{Ll}/u.test(line)) {
 			current = current.slice(0, -1) + line;
+		} else if (/[a-z]$/.test(current) && BROKEN_TAIL.test(line)) {
+			current += line;
 		} else {
 			current += (/[一-鿿]$/u.test(current) && /^[一-鿿]/u.test(line) ? "" : " ") + line;
 		}
