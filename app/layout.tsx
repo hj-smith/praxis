@@ -1,7 +1,7 @@
 import { MobileViewport } from "@/components/mobile-viewport";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
-import { JetBrains_Mono, Source_Sans_3 } from "next/font/google";
+import { Barlow, Barlow_Condensed, JetBrains_Mono, Noto_Sans_SC, Source_Sans_3 } from "next/font/google";
 import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
@@ -14,9 +14,12 @@ import { I18nProvider, resolveLocale } from "@/lib/i18n";
 import { PluginsProvider } from "@/components/plugins";
 import { readThemeBoot } from "@/src/server";
 
-// Chrome and reading text load their own bundled faces.
+// Course-map typography is self-hosted by Next; mono is reserved for code.
 const ui = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains" });
 const prose = Source_Sans_3({ subsets: ["latin"], variable: "--font-sans3" });
+const body = Barlow({ subsets: ["latin"], weight: ["400", "500", "600", "700"], variable: "--font-barlow" });
+const labels = Barlow_Condensed({ subsets: ["latin"], weight: ["500", "600", "700"], variable: "--font-barlow-condensed" });
+const cjk = Noto_Sans_SC({ weight: ["400", "500", "600", "700"], variable: "--font-noto-sc", preload: false });
 
 export const metadata: Metadata = {
 	title: "Praxis",
@@ -36,7 +39,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	return (
 		<html
 			lang={locale}
-			className={`${theme.mode} ${ui.variable} ${prose.variable}`}
+			className={`${theme.mode} ${ui.variable} ${prose.variable} ${body.variable} ${labels.variable} ${cjk.variable}`}
 			style={vars as React.CSSProperties}
 			suppressHydrationWarning
 		>

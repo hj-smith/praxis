@@ -94,6 +94,7 @@ export function ThemeCards({
 		if (!theme.builtin) return theme.name;
 		if (theme.id === "default") return t("upstream.themePresetDefault");
 		if (theme.id === "ivory") return t("upstream.themePresetIvory");
+		if (theme.id === "praxis-dark") return t("upstream.themePresetPraxisDark");
 		if (theme.id === "pastel") return t("upstream.themePresetPastel");
 		return theme.name;
 	};

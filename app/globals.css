@@ -41,7 +41,7 @@
 :root,
 .dark {
 	color-scheme: dark;
-	--radius: 8px;
+	--radius: 0.375rem;
 	--background: #141414;
 	--foreground: #e6e6e6;
 	--card: #1c1c1c;
@@ -80,7 +80,7 @@
 	   change one, change both. (owner, typography round 4: snapped from
 	   the reskin's hand-tuned 16.5 to the ladder's 16.) */
 	--lh-prose-size: 16px;
-	--lh-prose-leading: 1.5;
+	--lh-prose-leading: 1.75;
 	/* Markdown heading weight (appearance settings; 900 = the Black cut). */
 	--lh-heading-weight: 900;
 }
@@ -143,9 +143,8 @@
 }
 
 @theme inline {
-	/* Chrome and code use the bundled mono face. Reading text follows Appearance. */
-	--font-ui: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
-	--font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+	/* Code keeps its mono face; interface and prose use the runtime font tokens. */
+	--font-mono: var(--font-jetbrains, "JetBrains Mono"), ui-monospace, SFMono-Regular, monospace;
 	--font-sans: var(--font-prose);
 	/* rem-based type scales with the complete interface. Font families stay
 	   in the non-inline @theme so appearance overrides remain live. */
@@ -269,7 +268,7 @@ body {
 	min-width: 0;
 	font-family: var(--font-title);
 	font-size: 1.125rem;
-	font-weight: 900;
+	font-weight: 600;
 	line-height: 1.35;
 	letter-spacing: 0;
 }
@@ -298,7 +297,7 @@ body {
    font takes it, and CMU (a single 700 face) snaps to its nearest
    available weight — the same rendering it already had. */
 .font-title {
-	font-weight: 900;
+	font-weight: 600;
 }
 
 .lh-prose :where(strong, b) {
@@ -778,9 +777,10 @@ body {
    independently, whether titles use serif or the reading family. Non-inline
    utilities read these vars; Source Sans 3 remains the default/loading face. */
 @theme {
-	--font-prose: var(--font-sans3), ui-sans-serif, system-ui, sans-serif;
-	--font-title: "lh-cmu", serif;
-	--font-label: var(--font-ui);
+	--font-ui: var(--font-barlow, "Barlow"), var(--font-noto-sc, "Noto Sans SC"), ui-sans-serif, system-ui, sans-serif;
+	--font-prose: var(--font-barlow, "Barlow"), var(--font-noto-sc, "Noto Sans SC"), ui-sans-serif, system-ui, sans-serif;
+	--font-title: var(--font-barlow, "Barlow"), var(--font-noto-sc, "Noto Sans SC"), ui-sans-serif, system-ui, sans-serif;
+	--font-label: var(--font-barlow-condensed, "Barlow Condensed"), var(--font-barlow, "Barlow"), var(--font-noto-sc, "Noto Sans SC"), sans-serif;
 }
 
 /* Card enter (owner round, 2026-10-05): the transcript cards' one-shot

@@ -586,14 +586,14 @@ export const FACTORY_SETTINGS: FactorySettings = {
 	dictation: { language: "en" },
 	appearance: {
 		language: "auto",
-		mode: "system",
+		mode: "light", // the Praxis look; "system" flashes dark on first paint
 		theme: "default",
 		background: null, // null = the active theme's background
 		colors: {}, // no overrides: every color is the theme's
-		fontFamily: null, // Source Sans 3
+		fontFamily: null, // Barlow + Noto Sans SC
 		proseFontSize: 16,
 		codeLigatures: false,
-		sessionNameSerif: true,
+		sessionNameSerif: false,
 		compactSessionList: false,
 		transcriptMaxWidth: null, // Full
 		adaptiveQuestions: true,
