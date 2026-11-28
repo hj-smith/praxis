@@ -7,6 +7,9 @@
 appId: com.hjsmith.praxis.desktop
 productName: Praxis
 extraMetadata:
+  # Package name sets the install folder (%LOCALAPPDATA%\Programs\praxis);
+  # it must differ from the full LearnHarness app's folder.
+  name: praxis
   remoteOnly: true
   version: 1.0.0
 directories:
