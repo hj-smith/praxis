@@ -16,8 +16,10 @@ import { MessageResponse } from "@/components/ai-elements/message";
 import { SelectionToolbar } from "@/components/selection-toolbar";
 import { createWordActions, WordTools } from "@/components/language/word-tools";
 import { readerParagraphs } from "@/components/language/reader-text";
+import { LIBRARY_ADDED_EVENT, LIBRARY_CLOSED_EVENT } from "@/components/library-dialog";
 import { LibraryHost } from "@/components/library-host";
 import { openLibrary } from "@/components/library-events";
+import type { LibraryRoot } from "@/src/core";
 
 export default function ReadPage() {
 	return <Suspense><ReadRoute /></Suspense>;
@@ -35,49 +37,139 @@ function ReadRoute() {
 	);
 }
 
-interface LibraryFile { filePath: string; mtimeMs: number; status: string }
 const baseName = (p: string) => p.split(/[\\/]/).at(-1) ?? p;
+const FILES_PER_PAGE = 50;
+type LibraryListing = { roots: LibraryRoot[] };
+
+async function readerJson<T>(url: string, options: RequestInit): Promise<T> {
+	const response = await fetch(url, options);
+	if (!response.ok) {
+		const text = await response.text();
+		let reason = text;
+		if (response.headers.get("content-type")?.includes("application/json")) {
+			const body = JSON.parse(text) as { error?: string };
+			reason = body.error ?? text;
+		}
+		throw new Error(reason || `HTTP ${response.status}`);
+	}
+	return await response.json() as T;
+}
 
 function FilePicker() {
 	const t = useT();
 	const router = useRouter();
-	const [files, setFiles] = useState<LibraryFile[]>();
+	const [roots, setRoots] = useState<LibraryRoot[]>();
 	const [query, setQuery] = useState("");
-	// Re-read every few seconds: a folder added from here appears as soon as it is scanned.
+	const [page, setPage] = useState(1);
+	const [failure, setFailure] = useState("");
+	const [loading, setLoading] = useState(false);
+	const [libraryOpen, setLibraryOpen] = useState(false);
 	useEffect(() => {
-		const load = () => void fetch("/api/library").then((r) => r.json()).then((body: { roots: { files: LibraryFile[] }[] }) =>
-			setFiles(body.roots.flatMap((root) => root.files).filter((f) => f.status === "ready").sort((a, b) => b.mtimeMs - a.mtimeMs)));
-		load();
-		const timer = setInterval(load, 5000);
-		return () => clearInterval(timer);
+		if (!libraryOpen) return;
+		const close = () => setLibraryOpen(false);
+		window.addEventListener(LIBRARY_CLOSED_EVENT, close);
+		openLibrary();
+		return () => window.removeEventListener(LIBRARY_CLOSED_EVENT, close);
+	}, [libraryOpen]);
+	const refresh = useRef<AbortController>(null);
+	const load = useCallback(async () => {
+		refresh.current?.abort();
+		const controller = new AbortController();
+		refresh.current = controller;
+		setLoading(true); setFailure("");
+		try {
+			const result = await readerJson<LibraryListing>("/api/library", { cache: "no-store", signal: controller.signal });
+			if (!controller.signal.aborted) setRoots(result.roots);
+		} catch (error) {
+			if (!controller.signal.aborted) setFailure((error as Error).message);
+		} finally {
+			if (!controller.signal.aborted) setLoading(false);
+		}
 	}, []);
-	const shown = useMemo(() => {
+	useEffect(() => {
+		let scan: AbortController | undefined;
+		void load();
+		const updateListing = (result: LibraryListing) => {
+			refresh.current?.abort();
+			setLoading(false);
+			setFailure("");
+			setRoots(result.roots);
+		};
+		const onAdded = async (event: Event) => {
+			updateListing((event as CustomEvent<LibraryListing>).detail);
+			scan?.abort();
+			const controller = new AbortController();
+			scan = controller;
+			try {
+				const result = await readerJson<LibraryListing>("/api/library?afterScan", { cache: "no-store", signal: controller.signal });
+				if (!controller.signal.aborted) updateListing(result);
+			} catch (error) {
+				if (!controller.signal.aborted) setFailure((error as Error).message);
+			}
+		};
+		window.addEventListener(LIBRARY_ADDED_EVENT, onAdded);
+		return () => {
+			window.removeEventListener(LIBRARY_ADDED_EVENT, onAdded);
+			refresh.current?.abort();
+			scan?.abort();
+		};
+	}, [load]);
+	const files = useMemo(() => {
+		const byPath = new Map<string, { file: LibraryRoot["files"][number]; processing: boolean }>();
+		for (const root of roots ?? []) {
+			for (const file of root.files) {
+				const entry = { file, processing: root.status === "scanning" || root.status === "embedding" };
+				const existing = byPath.get(file.filePath);
+				if (!existing || existing.file.mtimeMs < file.mtimeMs || (existing.processing && !entry.processing)) byPath.set(file.filePath, entry);
+			}
+		}
+		return [...byPath.values()].sort((a, b) => b.file.mtimeMs - a.file.mtimeMs);
+	}, [roots]);
+	const matching = useMemo(() => {
 		const q = query.trim().toLocaleLowerCase();
-		return (files ?? []).filter((f) => !q || f.filePath.toLocaleLowerCase().includes(q)).slice(0, 200);
+		return files.filter(({ file }) => file.filePath.toLocaleLowerCase().includes(q));
 	}, [files, query]);
+	const total = Math.max(1, Math.ceil(matching.length / FILES_PER_PAGE));
+	const current = Math.min(page, total);
+	const shown = matching.slice((current - 1) * FILES_PER_PAGE, current * FILES_PER_PAGE);
+	const processing = roots?.some((root) => root.status === "scanning" || root.status === "embedding");
 	return (
 		<main className="mx-auto min-h-0 w-full max-w-3xl flex-1 overflow-y-auto px-5 py-6">
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<h1 className="text-xl font-semibold">{t("read.pick")}</h1>
-				<button type="button" className="lh-button inline-flex items-center gap-1" data-testid="reader-add-folder" onClick={() => openLibrary()}><FolderPlus className="size-4" />{t("read.addFolder")}</button>
+				<div className="flex gap-2">
+					<button type="button" className="lh-button" disabled={loading} onClick={() => void load()}>{t("read.refresh")}</button>
+					<button type="button" className="lh-button inline-flex items-center gap-1" data-testid="reader-add-folder" onClick={() => setLibraryOpen(true)}><FolderPlus className="size-4" />{t("read.addFolder")}</button>
+				</div>
 			</div>
-			<LibraryHost />
-			<input className="mt-4 h-9 w-full rounded-md border bg-transparent px-3 text-sm" placeholder={t("read.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
-			{files && files.length === 0 && <p className="mt-6 text-muted-foreground">{t("read.noFiles")}</p>}
-			<ul className="mt-4 divide-y rounded-lg border">
-				{shown.map((file) => (
+			{libraryOpen && <LibraryHost />}
+			<input className="mt-4 h-9 w-full rounded-md border bg-transparent px-3 text-sm" placeholder={t("read.search")} value={query}
+				onChange={(e) => { setQuery(e.target.value); setPage(1); }} />
+			{failure && <p role="alert" className="mt-3 text-sm text-destructive">{t("read.loadFailed", { reason: failure })}</p>}
+			{!roots && loading && <p role="status" className="mt-6 text-muted-foreground">{t("read.loading")}</p>}
+			{roots && files.length === 0 && <p role="status" className="mt-6 text-muted-foreground">{t(processing ? "read.processing" : "read.noFiles")}</p>}
+			{files.length > 0 && matching.length === 0 && <p className="mt-6 text-muted-foreground">{t("read.noMatch")}</p>}
+			{shown.length > 0 && <ul className="mt-4 divide-y rounded-lg border">
+				{shown.map(({ file, processing }) => (
 					<li key={file.filePath}>
 						<button type="button" className="flex w-full items-start gap-3 px-4 py-2.5 text-left hover:bg-accent" data-testid="reader-file"
 							onClick={() => router.push(`/read?filePath=${encodeURIComponent(file.filePath)}`)}>
 							<FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-							<span className="min-w-0">
+							<span className="min-w-0 flex-1">
 								<span className="block truncate font-medium">{baseName(file.filePath)}</span>
 								<span className="block truncate text-xs text-muted-foreground">{file.filePath}</span>
 							</span>
+							{file.status === "ready" ? processing && <span className="shrink-0 text-xs text-muted-foreground">{t("read.processing")}</span>
+								: <span className="shrink-0 text-xs text-muted-foreground" title={file.reason}>{t(`recall.library.${file.status}`)}</span>}
 						</button>
 					</li>
 				))}
-			</ul>
+			</ul>}
+			{total > 1 && <nav className="mt-4 flex items-center justify-between text-sm">
+				<button type="button" className="lh-button" disabled={current === 1} onClick={() => setPage(current - 1)}>{t("read.prev")}</button>
+				<span className="text-muted-foreground">{t("read.pageOf", { page: current, total })}</span>
+				<button type="button" className="lh-button" disabled={current === total} onClick={() => setPage(current + 1)}>{t("read.next")}</button>
+			</nav>}
 		</main>
 	);
 }
@@ -102,6 +194,8 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 	const stored = (key: string) => typeof window === "undefined" ? null : localStorage.getItem(key);
 	const [page, setPage] = useState(() => initialPage ?? (Number(stored(storageKey)) || 1));
 	const [preview, setPreview] = useState<Preview>();
+	const [previewError, setPreviewError] = useState("");
+	const [retry, setRetry] = useState(0);
 	const [bilingual, setBilingual] = useState(() => stored("lh.read.bilingual") !== "0");
 	const [translations, setTranslations] = useState<Record<number, string | null>>({});
 	// Originals with words split by PDF line breaks rejoined, as the translation call returns them.
@@ -111,12 +205,19 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 	const wordActions = useMemo(() => createWordActions(t), [t]);
 
 	useEffect(() => {
-		localStorage.setItem(storageKey, String(page));
-		setPreview(undefined); setTranslations({}); setSources({});
-		void fetch(`/api/library/preview?filePath=${encodeURIComponent(filePath)}&page=${page}`).then((r) => r.json()).then((body: Preview) => {
+		const controller = new AbortController();
+		const offline = () => { controller.abort(); setPreviewError(t("read.offline")); };
+		window.addEventListener("offline", offline, { once: true });
+		setPreview(undefined); setPreviewError(""); setTranslations({}); setSources({});
+		void readerJson<Preview>(`/api/library/preview?filePath=${encodeURIComponent(filePath)}&page=${page}`, { signal: controller.signal }).then((body) => {
+			if (controller.signal.aborted) return;
+			localStorage.setItem(storageKey, String(body.page));
 			setPreview(body); scroller.current?.scrollTo({ top: 0 });
-		});
-	}, [filePath, page, storageKey]);
+		}).catch((error: Error) => {
+			if (!controller.signal.aborted) setPreviewError(error.message);
+		}).finally(() => window.removeEventListener("offline", offline));
+		return () => { controller.abort(); window.removeEventListener("offline", offline); };
+	}, [filePath, page, retry, storageKey, t]);
 
 	const paragraphs = useMemo(() => readerParagraphs(preview?.textMarkdown ?? "", preview?.kind), [preview]);
 	// Foreign text is read in the interface language; Chinese text gets English, for writing practice.
@@ -130,11 +231,10 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 	liveParagraphs.current = paragraphs;
 	const translateBatch = useCallback(async (indexes: number[]) => {
 		setTranslations((prev) => { const next = { ...prev }; for (const i of indexes) delete next[i]; return next; });
-		const response = await fetch("/api/language/translate-batch", {
+		const body = await readerJson<{ paragraphs: string[]; source: string[] }>("/api/language/translate-batch", {
 			method: "POST", headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ paragraphs: indexes.map((i) => paragraphs[i]), title: preview?.title, target }),
 		}).catch(() => null);
-		const body = response?.ok ? await response.json() as { paragraphs: string[]; source: string[] } : null;
 		if (liveParagraphs.current !== paragraphs) return;
 		if (body) setSources((prev) => { const next = { ...prev }; indexes.forEach((i, k) => { next[i] = body.source[k]!; }); return next; });
 		setTranslations((prev) => { const next = { ...prev }; indexes.forEach((i, k) => { next[i] = body ? body.paragraphs[k]! : null; }); return next; });
@@ -149,6 +249,7 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 
 	const toggle = (on: boolean) => { setBilingual(on); localStorage.setItem("lh.read.bilingual", on ? "1" : "0"); };
 	const total = preview?.totalPages ?? page;
+	const current = preview?.page ?? page;
 	const batchOf = (i: number) => batches(paragraphs).find((b) => b.includes(i))!;
 
 	return (
@@ -165,7 +266,11 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 				</div>
 			</div>
 			<article ref={setArticleElement} className="lh-prose mx-auto max-w-3xl px-5 py-6" data-testid="reader-article">
-				{!preview && <p className="flex items-center gap-2 text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />{t("read.loading")}</p>}
+				{!preview && !previewError && <p role="status" className="flex items-center gap-2 text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />{t("read.loading")}</p>}
+				{previewError && <p role="alert" className="text-destructive">
+					{t("read.loadFailed", { reason: previewError })}{" "}
+					<button type="button" className="underline" onClick={() => setRetry((count) => count + 1)}>{t("read.retry")}</button>
+				</p>}
 				{preview && paragraphs.length === 0 && (
 					<>
 						<p className="text-muted-foreground">{t("read.noText")}</p>
@@ -189,9 +294,9 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 				))}
 				{preview && (
 					<nav className="mt-8 flex items-center justify-between border-t pt-4 text-sm">
-						<button type="button" className="lh-button inline-flex items-center gap-1" disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft className="size-4" />{t("read.prev")}</button>
-						<span className="text-muted-foreground">{t("read.pageOf", { page, total })}</span>
-						<button type="button" className="lh-button inline-flex items-center gap-1" disabled={page >= total} onClick={() => setPage(page + 1)}>{t("read.next")}<ChevronRight className="size-4" /></button>
+						<button type="button" className="lh-button inline-flex items-center gap-1" disabled={current <= 1} onClick={() => setPage(current - 1)}><ChevronLeft className="size-4" />{t("read.prev")}</button>
+						<span className="text-muted-foreground">{t("read.pageOf", { page: current, total })}</span>
+						<button type="button" className="lh-button inline-flex items-center gap-1" disabled={current >= total} onClick={() => setPage(current + 1)}>{t("read.next")}<ChevronRight className="size-4" /></button>
 					</nav>
 				)}
 			</article>

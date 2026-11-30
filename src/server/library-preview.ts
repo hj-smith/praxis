@@ -52,7 +52,6 @@ export interface LibraryPreviewDependencies {
 	renderPdfPage: (filePath: string, pageNumber: number, options?: RenderPdfPagePreviewOptions) => Promise<PdfPagePreviewResult>;
 }
 
-const MAX_PREVIEW_BYTES = 25 * 1024 * 1024;
 const OFFICE_PREVIEW_EXTENSIONS = new Set([".docx", ".pptx", ".epub", ".xlsx"]);
 
 function canonicalKey(filePath: string): string {
@@ -205,13 +204,10 @@ export function createLibraryPreviewService(options: Partial<LibraryPreviewDepen
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
 				return Response.json({ ok: false, error: "Source file not found on disk" }, { status: 404 });
 			}
-			return Response.json({ ok: false, error: "Unable to inspect source file" }, { status: 500 });
+			return Response.json({ ok: false, error: (error as Error).message }, { status: 500 });
 		}
 		if (!stat.isFile()) {
 			return Response.json({ ok: false, error: "Forbidden: target is not a regular file" }, { status: 403 });
-		}
-		if (stat.size > MAX_PREVIEW_BYTES) {
-			return Response.json({ ok: false, error: "Source file exceeds 25 MB preview limit" }, { status: 413 });
 		}
 
 		const parsedPage = Number.parseInt(rawPage, 10);

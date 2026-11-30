@@ -73,7 +73,7 @@ interface RecallDependencies {
 	libraryExclusions?: () => string[];
 	embedding?: { embedder: Embedder; model: string; url: string; available: () => Promise<boolean> };
 	judge?: RecallJudge;
-	ocrPdfPages?: (pdfPath: string, pages: number[]) => Promise<Map<number, string>>;
+	ocrPdfPages?: typeof ocrPdfImagePages;
 }
 
 export function createOllamaEmbedder(
@@ -239,14 +239,26 @@ export function createRecallService(deps: RecallDependencies) {
 					const converted = await convertPdf(new Uint8Array(data), Infinity);
 					if (converted.kind !== "converted") throw new Error(`PDF conversion: ${converted.kind}`);
 					const imageOnlyPages = converted.pages.filter((page) => page.kind === "image-only").map((page) => page.number);
-					const ocrTexts = imageOnlyPages.length > 0
-						? await (deps.ocrPdfPages ?? ocrPdfImagePages)(absolute, imageOnlyPages)
-						: new Map<number, string>();
+					const pageFailures = new Map<number, string>();
+					let ocrTexts = new Map<number, string>();
+					if (imageOnlyPages.length > 0) {
+						try {
+							ocrTexts = await (deps.ocrPdfPages ?? ocrPdfImagePages)(absolute, imageOnlyPages, {
+								onPageFailure: (message) => {
+									const colon = message.indexOf(":");
+									pageFailures.set(Number(message.slice(5, colon)), message.slice(colon + 2));
+								},
+							});
+						} catch (error) {
+							for (const page of imageOnlyPages) if (!pageFailures.has(page)) pageFailures.set(page, (error as Error).message);
+						}
+					}
 					pages = converted.pages.flatMap((page) => {
 						if (page.kind === "text") return [{ text: page.markdown, page: page.number }];
 						const ocrText = ocrTexts.get(page.number)?.trim();
 						if (ocrText) return [{ text: ocrText, page: page.number }];
-						sourceSkipped.push({ filePath: source.filePath, reason: `Page ${page.number}: image-only` });
+						const failure = pageFailures.get(page.number);
+						sourceSkipped.push({ filePath: source.filePath, reason: `Page ${page.number}: image-only${failure ? ` · ${failure}` : ""}` });
 						return [];
 					});
 				} else if (ext === ".docx" || ext === ".pptx" || ext === ".epub" || ext === ".xlsx") {
