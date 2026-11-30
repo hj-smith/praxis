@@ -1812,6 +1812,19 @@ describe("stale-job recovery sweep (liveness-gated)", () => {
 // ─── BYOK: the unresolvable-engine refusal (owner, 2026-09-22) ──────────────
 
 describe("BYOK job refusal (no factory floor)", () => {
+	for (const kind of ["visual", "pdf"] as const) it(`explains the missing vision model when running a ${kind} job`, async () => {
+		const chat = chatStore.createChat("Test: vision not configured");
+		trackChat(chat.id);
+		const job = jobStore.createJob({ kind, chatId: chat.id, toolCallId: `call-${kind}-missing-model` });
+		trackJob(job.id);
+		const delivery = fakeDeliver();
+		const runner = createJobRunner({ chatStore, jobStore, deliver: delivery.deliver });
+		await runner.runJob(job.id);
+		assert.equal(jobStore.getJob(job.id)?.status, "error");
+		const message = /看图需要先在 设置 · 模型 里选一个能看图的模型/;
+		assert.match(jobStore.getJob(job.id)?.error ?? "", message);
+		assert.match(delivery.steers[0]?.content ?? "", message);
+	});
 	it("runJob with NO resolvable engine lands the job as error — the envelope wording, no phantom run", async () => {
 		const chat = chatStore.createChat("Test: unconfigured spawn");
 		trackChat(chat.id);

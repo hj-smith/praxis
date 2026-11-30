@@ -14,6 +14,7 @@ import { SidebarToggle } from "@/components/sidebar";
 import { SetupDialog } from "@/components/setup-dialog";
 import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill } from "@/components/setup-cta";
 import { StatsBar } from "@/components/stats-bar";
+import { readPickerJson } from "@/components/model-catalog";
 import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { SessionStarter } from "@/components/start-session";
@@ -79,6 +80,7 @@ export function DraftShell({
 	onChange,
 	onSend,
 	startError = false,
+	pickerError,
 	setupCta,
 	mode = "teach",
 	picks = [],
@@ -93,6 +95,7 @@ export function DraftShell({
 	onChange: (v: string) => void;
 	onSend: () => void;
 	startError?: boolean;
+	pickerError?: string | null;
 	/** The practice draft (owner, 2026-10-04): ?mode=practice — the
 	 *  created session carries kind:"practice" and the copy changes
 	 *  (the practice agent opens; no probing). */
@@ -204,6 +207,7 @@ export function DraftShell({
 									setup={setupCta}
 									language={languageControl}
 								/>
+								{pickerError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{t("main.pickNodesReadError", { reason: pickerError })}</p>}
 								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{t("main.openingFailure")}</p>}
 								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
 									<Composer
@@ -285,27 +289,23 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 	};
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const [snapshot, setSnapshot] = useState<GraphSnapshot | null>(null);
+	const [pickerError, setPickerError] = useState<string | null>(null);
 	const openPicker = () => {
 		if (snapshot) {
 			setPickerOpen(true);
 			return;
 		}
-		void fetch("/api/graph")
-			.then((r) => r.json() as Promise<GraphSnapshot>)
+		void fetch("/api/graph", { headers: { Accept: "application/json" } })
+			.then(readPickerJson<GraphSnapshot>)
 			.then((snap) => {
 				setSnapshot(snap);
 				setPickerOpen(true);
+				setPickerError(null);
 			})
-			.catch(() => {
-				/* an unreachable graph leaves the draft usable — pickless */
-			});
+			.catch((error: Error) => setPickerError(error.message));
 	};
 
-	// First-run gate (model-slots wave, owner 2026-09-20): the send
-	// INTERCEPTS into the setup flow while unconfigured — no defaults for
-	// 33 providers, chats cannot start. The draft stays in the textarea;
-	// Save stores the slots and never sends (owner ruling 2026-10-09) —
-	// the learner sends the draft themselves.
+	// Sending without a main model opens setup and leaves the draft in place.
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const [setupOpen, setSetupOpen] = useState(false);
 
@@ -355,6 +355,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 			<DraftShell
 				busy={busy}
 				startError={startError}
+				pickerError={pickerError}
 				text={text}
 				onChange={applyText}
 				onSend={send}

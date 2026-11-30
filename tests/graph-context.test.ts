@@ -19,6 +19,7 @@ import fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
+import { createFauxCore, fauxAssistantMessage } from "@earendil-works/pi-ai";
 
 // ── the seam, BEFORE any config-loading import ──────────────────────────────
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-graph-context-"));
@@ -32,6 +33,15 @@ const { POST } = await import("../app/api/chats/route.ts");
 const { initialPromptOwed } = await import("../components/chat.tsx");
 const { chatStore } = await import("../src/store/chats.ts");
 const { graphStore } = await import("../src/store/graph.ts");
+const { fitGraphContext, handleChatRequest } = await import("../src/server/chat-handler.ts");
+const { createPracticeAgent } = await import("../src/agent/teacher-agent.ts");
+const { runningTurn, settledTurnResponse } = await import("../src/server/turn-runs.ts");
+const { PUT: saveSettings } = await import("../app/api/settings/[section]/route.ts");
+const { resolveRoleSpec } = await import("../src/core/settings-resolution.ts");
+const { settingsStore } = await import("../src/store/settings.ts");
+const { sourceOrganizationStore } = await import("../src/store/source-organization.ts");
+const { SOURCE_ORGANIZATION_FILE } = await import("../config.ts");
+const { GET: readKnowledgePoints } = await import("../app/api/graph/route.ts");
 
 after(() => {
 	fs.rmSync(TMP_DATA, { recursive: true, force: true });
@@ -41,6 +51,26 @@ const PICKS = [
 	{ id: "n_a", name: "Modus ponens", statement: "If P implies Q and P holds, Q holds." },
 	{ id: "n_b", name: "Soundness", statement: "A valid argument from true premises has a true conclusion." },
 ];
+
+it("GET /api/graph carries the original read error and leaves the source file intact", async () => {
+	const corrupt = "{\"placements\":]";
+	fs.mkdirSync(path.dirname(SOURCE_ORGANIZATION_FILE), { recursive: true });
+	fs.writeFileSync(SOURCE_ORGANIZATION_FILE, corrupt);
+	try {
+		let reason = "";
+		assert.throws(() => sourceOrganizationStore.read(), (error: Error) => { reason = error.message; return true; });
+		const url = "http://test/api/graph";
+		const res = await readKnowledgePoints(new Request(url, { headers: { Accept: "application/json" } }));
+		assert.equal(res.status, 500);
+		assert.deepEqual(await res.json(), { error: reason });
+		const legacy = await readKnowledgePoints(new Request(url));
+		assert.equal(legacy.status, 500);
+		assert.equal(await legacy.text(), reason);
+		assert.equal(fs.readFileSync(SOURCE_ORGANIZATION_FILE, "utf8"), corrupt);
+	} finally {
+		fs.rmSync(SOURCE_ORGANIZATION_FILE);
+	}
+});
 
 // ── the pure marker ─────────────────────────────────────────────────────────
 
@@ -138,6 +168,60 @@ describe("POST /api/chats — graphContext becomes message[0]", () => {
 		assert.ok(m.content.includes("- [n_a] Modus ponens: If P implies Q and P holds, Q holds."));
 		// the chain AMONG the picks rides the marker (formatChainLine shape — names)
 		assert.ok(m.content.includes("- Modus ponens → Soundness"));
+	});
+
+	it("stores all 100 picks and only shortens the model copy when the turn window needs room", async () => {
+		const picks = Array.from({ length: 100 }, (_, i) => ({ id: `n_${i}`, name: `Point ${i}`, statement: "A complete statement." }));
+		const res = await POST(new Request("http://test/api/chats", {
+			method: "POST", body: JSON.stringify({ graphContext: { propositions: picks } }),
+		}));
+		assert.equal(res.status, 200);
+		const { id } = await res.json() as { id: string };
+		const messages = chatStore.getChat(id)!.messages;
+		const marker = messages[0]!;
+		assert.ok(marker.role === "custom" && marker.customType === "graph-context");
+		assert.deepEqual(marker.details, { propositions: picks, chains: [] });
+		assert.equal(fitGraphContext(messages, 8192, 200), messages);
+		const [bounded] = fitGraphContext(messages, 384, 200);
+		assert.ok(bounded?.role === "custom");
+		assert.match(bounded.content, /\[n_0\] Point 0/);
+		assert.doesNotMatch(bounded.content, /\[n_99\]/);
+		assert.ok(Math.ceil(bounded.content.length / 4) + 200 <= 384);
+		assert.match(marker.content, /\[n_99\] Point 99/);
+		assert.deepEqual(chatStore.getChat(id)!.messages, messages);
+	});
+
+	it("saves only the main model, opens a chat and answers without requiring either optional slot", async (t) => {
+		const savedKey = process.env.OPENAI_API_KEY;
+		process.env.OPENAI_API_KEY = "fixture-main-model";
+		t.after(() => {
+			if (savedKey === undefined) delete process.env.OPENAI_API_KEY;
+			else process.env.OPENAI_API_KEY = savedKey;
+		});
+		const strong = { model: { provider: "openai", id: "gpt-4" } };
+		const saved = await saveSettings(new Request("http://test/api/settings/models", {
+			method: "PUT", body: JSON.stringify({ strong }),
+		}), { params: Promise.resolve({ section: "models" }) });
+		assert.equal(saved.status, 200, await saved.text());
+		const settings = settingsStore.readSettings();
+		assert.deepEqual(settings?.models, { strong });
+		assert.equal(resolveRoleSpec("extractor", settings)?.id, strong.model.id);
+		const res = await POST(new Request("http://test/api/chats", {
+			method: "POST", body: JSON.stringify({ title: "Main model only", kind: "practice" }),
+		}));
+		assert.equal(res.status, 200);
+		const { id } = await res.json() as { id: string };
+		assert.deepEqual(chatStore.getChat(id)?.settings?.model, strong.model);
+		const faux = createFauxCore({});
+		faux.setResponses([fauxAssistantMessage("Main model replied.")]);
+		const turn = await handleChatRequest(new Request("http://test/api/chat", {
+			method: "POST", body: JSON.stringify({ chatId: id, input: { type: "text", text: "Begin." } }),
+		}), (opts) => createPracticeAgent({ chatId: id, chatStore, graphNodes: () => [] }, { ...opts, engine: { model: faux.getModel(), streamFn: faux.streamSimple } }), undefined, async () => []);
+		assert.equal(turn.status, 200);
+		const running = runningTurn(id);
+		await (running ? new Response(running.subscribe()) : settledTurnResponse(id)).text();
+		const answer = chatStore.getChat(id)?.messages.find((message) => message.role === "assistant");
+		assert.ok(answer?.content.some((block) => block.type === "text" && block.text === "Main model replied."));
 	});
 
 	it("no picks (or malformed) → no marker, an empty record as before", async () => {

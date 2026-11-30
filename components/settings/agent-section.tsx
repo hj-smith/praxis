@@ -398,7 +398,7 @@ export function AgentSection({
 }) {
 	const t = useT();
 	const { locale } = useI18n();
-	const { catalog: body, failed: catalogFailed, refresh: refreshCatalog } = useModelCatalog();
+	const { catalog: body, error: catalogError, refresh: refreshCatalog } = useModelCatalog();
 	const catalog = body?.models;
 	const slots = body?.slots;
 	/** The live search state (/api/search) — the row's reason line. */
@@ -615,7 +615,7 @@ export function AgentSection({
 					onClick={() => { setAdvancedModels(!advancedModels); setOpenMenu(null); }}
 					className="mb-1 self-start text-xs text-muted-foreground hover:text-foreground"
 				>{advancedModels ? t("settings.hideAdvanced") : t("settings.showAdvanced")}</button>
-				{catalogFailed && <p role="alert" className="text-xs text-error">{t("settings.catalogFailed")}{" "}<button type="button" className="underline" onClick={refreshCatalog}>{t("settings.retry")}</button></p>}
+				{catalogError && <p role="alert" className="text-xs text-error">{t("settings.catalogFailed", { reason: catalogError })}{" "}<button type="button" className="underline" onClick={refreshCatalog}>{t("settings.retry")}</button></p>}
 				{MODEL_SLOTS.map((slot) => {
 					const override = models?.[slot];
 					const modelId = override?.model?.id ?? "";
@@ -661,7 +661,7 @@ export function AgentSection({
 								<MenuTrigger
 									value={modelId ? prettyModel(modelId) : ""}
 									hint={modelId ? `${provider}:${modelId}` : undefined}
-									emptyLabel="—"
+									emptyLabel={slot === "cheap" ? t("settings.cheapUsesStrong") : "—"}
 									ariaLabel={t("settings.modelLabel", { tier: slotMeta(t)[slot].label })}
 									testid={`slot-model-${slot}`}
 									open={thisMenuOpen === "model"}

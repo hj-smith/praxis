@@ -8,6 +8,15 @@ import { graphView } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-	return Response.json(graphView());
+export async function GET(request: Request) {
+	try {
+		return Response.json(graphView());
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		const init = { status: 500, headers: { Vary: "Accept" } };
+		// Legacy graph views parse every JSON body as a graph snapshot.
+		return request.headers.get("accept")?.includes("application/json")
+			? Response.json({ error: reason }, init)
+			: new Response(reason, init);
+	}
 }

@@ -5,6 +5,7 @@ import { renderWithInteractionLayers as renderToStaticMarkup } from "./interacti
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DraftShell, startDraftSession } from "../components/new-session.tsx";
+import { readPickerJson } from "../components/model-catalog.ts";
 import { clearOpeningPrompt, readOpeningPrompt, OPENING_PROMPT_FAILURE } from "../components/opening-prompt.ts";
 
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
@@ -96,6 +97,14 @@ describe("startDraftSession — the create-on-send contract", () => {
 });
 
 describe("DraftShell — the sessionless surface", () => {
+	it("reports the original knowledge-point read error beside the editable draft and picker", async () => {
+		const response = Response.json({ error: "fixture graph read failed" }, { status: 500 });
+		await assert.rejects(readPickerJson(response), /fixture graph read failed/);
+		const html = renderToStaticMarkup(<DraftShell busy={false} text="keep the draft" onChange={() => {}} onSend={() => {}} mode="practice" pickerError="fixture graph read failed" />);
+		assert.match(html, /role="alert"[^>]*>Could not load knowledge points: fixture graph read failed/);
+		assert.match(html, />keep the draft<\/div>/);
+		assert.match(html, />Pick nodes<\/button>/);
+	});
 	it("storage failure leaves the full draft editable beside the approved error", () => {
 		const html = renderToStaticMarkup(<DraftShell busy={false} text="keep all my text" onChange={() => {}} onSend={() => {}} startError />);
 		assert.ok(html.includes('role="alert"'));
