@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { learningCardSchema, type LearningCard } from "../core/learning-card.ts";
@@ -42,14 +42,6 @@ export function createLearningCardStore(dataDir: string) {
 			const index: Record<string, Array<{ cluster_id: string; cluster_version: string }>> = Object.create(null);
 			for (const card of cards) for (const node of card.linked_node_ids) (index[node] ??= []).push({ cluster_id: card.cluster_id, cluster_version: card.cluster_version });
 			write("node-index.json", index, fence);
-		},
-		reserve(limit: number, fence: () => void, now: number) {
-			fence(); const target = file("usage.json"), day = new Date(now).toISOString().slice(0, 10);
-			const previous = existsSync(target) ? JSON.parse(readFileSync(target, "utf8")) as { day: string; calls: number } : undefined;
-			const calls = previous?.day === day ? previous.calls : 0;
-			if (!Number.isSafeInteger(calls) || calls < 0) throw new Error("Invalid research budget");
-			if (calls >= limit) return false;
-			write("usage.json", { day, calls: calls + 1 }, fence); return true;
 		},
 	};
 }
