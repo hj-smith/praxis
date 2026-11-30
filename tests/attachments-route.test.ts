@@ -43,6 +43,9 @@ it("stores original bytes under the Beijing date and returns ordered absolute pa
 	assert.ok(part?.kind === "path");
 	assert.equal((await readTool.execute!("uploaded-attachment", { path: part.path })).details, "课上笔记");
 
+	const odd = await upload(new File(["odd"], "a:b?.txt"));
+	assert.deepEqual(await odd.json(), { paths: [path.join(day, "a_b_.txt")] });
+
 	t.mock.timers.setTime(Date.parse("2026-12-01T17:00:00Z"));
 	const blocked = path.join(root, "attachments", "2026-12-02");
 	await writeFile(blocked, "not a directory");
