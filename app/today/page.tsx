@@ -5,6 +5,7 @@ import { ReviewRound } from "@/components/companion/review-round";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { PURGED_PLAN_ITEM, type DailyPlan, type PlanItem } from "@/src/core/daily-plan";
+import type { InboxOrganizationErrors } from "@/src/core/capture";
 import { requestTodayData } from "@/components/today-panel";
 import { Input } from "@/components/ui/input";
 import { WordsEntry } from "@/components/companion/words-entry";
@@ -13,10 +14,12 @@ import {
   type Wrapup,
   type Weekly,
 } from "@/components/companion/wrapup-cards";
+type PlanView = DailyPlan & { organization_errors?: InboxOrganizationErrors };
+
 export default function TodayPage() {
   const t = useT();
 
-  const [plan, setPlan] = useState<{ spoken: string; data: DailyPlan }>(),
+  const [plan, setPlan] = useState<{ spoken: string; data: PlanView }>(),
     [wrapup, setWrapup] = useState<Wrapup>(),
     [weekly, setWeekly] = useState<Weekly>();
   const [error, setError] = useState(""),
@@ -26,7 +29,7 @@ export default function TodayPage() {
   const refresh = useCallback(async () => {
     const ticket = ++latestRefresh.current;
     const results = await Promise.allSettled([
-      requestTodayData<{ spoken: string; data: DailyPlan }>("/api/plan?include_trashed=1"),
+      requestTodayData<{ spoken: string; data: PlanView }>("/api/plan?include_trashed=1"),
       requestTodayData<Wrapup>("/api/plan/wrapup"),
       requestTodayData<Weekly>("/api/review/weekly"),
       requestTodayData<{ stats: { scheduled: number } }>("/api/review"),
@@ -119,7 +122,7 @@ type PlanAction = { action: "create" | "edit"; title: string }
   | { status: PlanItem["status"] };
 
 function PlanList({ plan, spoken, busy, act }: {
-  plan?: DailyPlan;
+  plan?: PlanView;
   spoken?: string;
   busy: boolean;
   act: (job: () => Promise<unknown>) => Promise<boolean>;
@@ -143,6 +146,8 @@ function PlanList({ plan, spoken, busy, act }: {
       <h2 className="text-lg font-semibold">{t("companion.copy007")}</h2>
       {locale === "zh-CN" && spoken && <p className="text-sm text-muted-foreground">{spoken}</p>}
       {plan?.error && <p role="alert" className="break-words text-sm text-destructive">{t("companion.planFailed", { reason: plan.error })}</p>}
+      {plan?.organization_errors?.embed && <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">{t("companion.inboxEmbedFailed", { reason: plan.organization_errors.embed })}</p>}
+      {plan?.organization_errors?.recall && <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">{t("companion.inboxRecallFailed", { reason: plan.organization_errors.recall })}</p>}
       {active.length ? (
         <ol className="divide-y">
           {active.map(item => (

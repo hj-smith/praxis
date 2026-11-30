@@ -55,7 +55,8 @@ test("invalid capture environment overrides warn and use defaults", t => {
   const store = createCaptureStore(fixture(t), { NODE_ENV: "test", LH_CAPTURE_BLOB_MAX_BYTES: value, LH_CAPTURE_MIN_FREE_BYTES: value, LH_CAPTURE_LOCK_STALE_SECONDS: value, LH_CAPTURE_EVENT_TTL_DAYS: value, LH_CAPTURE_TICKET_TTL_DAYS: value, LH_CAPTURE_MAX_ACTIVE_TICKETS: value, LH_CAPTURE_MAX_TOKEN_TICKETS: value });
   assert.ok(store.capture(note).inbox_id);
  }
- assert.equal(warning.mock.callCount(), 56);
+ assert.equal(warning.mock.callCount(), 35);
+ assert.ok(warning.mock.calls.every(call => !String(call.arguments[0]).match(/LH_CAPTURE_(TICKET_TTL_DAYS|MAX_ACTIVE_TICKETS|MAX_TOKEN_TICKETS)/)));
  assert.equal(positiveCaptureSetting({ NODE_ENV: "test" }, "LH_CAPTURE_DAILY_BYTES", 12), 12);
  assert.equal(positiveCaptureSetting({ NODE_ENV: "test", LH_CAPTURE_DAILY_BYTES: "8" }, "LH_CAPTURE_DAILY_BYTES", 12), 8);
 });

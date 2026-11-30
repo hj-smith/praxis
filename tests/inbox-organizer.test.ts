@@ -78,15 +78,58 @@ test("fake embeddings cluster related notes, recall links graph nodes and summar
 	const mechanics = result.organization.clusters.find(item => item.item_ids.includes("force"))!;
 	assert.equal(mechanics.item_count, 2); assert.deepEqual(mechanics.linked_node_ids, ["p1"]); assert.match(mechanics.summary, /Mechanics/);
 });
-test("organized views bound clusters and summaries; raw items require cluster_id and are truncated", () => {
+test("organized views keep full summaries and return every item of an addressed group", () => {
 	const inbox = Array.from({ length: 40 }, (_, i) => note(String(i), "x".repeat(2000), { context: "y".repeat(2000) }));
 	const clusters = Array.from({ length: 30 }, (_, i) => cluster(`c${i}`, i === 0 ? inbox.map(item => item.inbox_id) : [], "z".repeat(1000)));
 	clusters.push({ ...cluster("closed", [], "secret"), status: "resolved" });
 	const view = safeTeachingPriorities({ inbox, needsTeaching: [], clusters });
-	assert.equal(view.clusters!.length, 20); assert.ok(view.clusters!.every(item => item.summary.length <= 300)); assert.equal(view.items, undefined);
+	assert.ok("clusters" in view);
+	assert.equal(view.clusters!.length, 30);
+	assert.equal(view.more, undefined);
+	assert.equal(view.clusters![0]!.summary, `[BEGIN LEARNER CONTENT]\n${"z".repeat(1000)}\n[END LEARNER CONTENT]`);
+	assert.equal(view.items, undefined);
 	const raw = safeTeachingPriorities({ inbox, needsTeaching: [], clusters }, "c0");
-	assert.equal(raw.items!.length, 20); assert.ok(raw.items!.every(item => item.text.length < 560)); assert.match(raw.items![0]!.text, /^\[BEGIN LEARNER CONTENT\]/);
+	assert.equal(raw.items!.length, 40);
+	assert.equal(raw.items![0]!.text, `[BEGIN LEARNER CONTENT]\n${inbox[0]!.text}\n[END LEARNER CONTENT]`);
+	assert.ok(raw.items!.every(item => "context" in item && item.context!.includes(inbox[0]!.context!)));
 	assert.equal(safeTeachingPriorities({ inbox, needsTeaching: [], clusters }, "unknown").items!.length, 0);
+});
+
+test("an oversized newest group stays addressable and its detail includes the full note", () => {
+	const inbox = [note("long", "字".repeat(50_000), { created_at: "2026-11-12T00:00:00Z" }), note("older", "short")];
+	const priorities = { inbox, needsTeaching: [] };
+	const overview = safeTeachingPriorities(priorities);
+	assert.ok("clusters" in overview);
+	assert.equal(overview.clusters![0]!.cluster_id, "pending-long");
+	assert.match(overview.clusters![0]!.summary, /cluster_id/);
+	assert.equal(overview.more, 1);
+	assert.ok(JSON.stringify(overview).length <= 40_000);
+	assert.equal(safeTeachingPriorities(priorities, "pending-long").items![0]!.text, `[BEGIN LEARNER CONTENT]\n${inbox[0]!.text}\n[END LEARNER CONTENT]`);
+});
+
+test("organizer writes exact vector and recall failures, groups by text, and clears the errors on retry", async t => {
+	const { store, dir } = fixture(t);
+	const capture = { kind: "question" as const, text: "Force per area", title: "" };
+	store.capture(capture);
+	store.capture({ ...capture, text: "FORCE per area!" });
+	const file = path.join(dir, "capture", "organization.json");
+	writeFileSync(file, JSON.stringify({ clusters: [], vectors: {}, links: {} }));
+	assert.equal(store.readOrganization().errors, undefined);
+	let offline = true;
+	const worker = createInboxOrganizer({ store,
+		embed: async () => { if (offline) throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED 127.0.0.1:11434") }); return [[1, 0]]; },
+		recall: async () => { if (offline) throw new Error("corrupt source map"); return []; },
+	}, { NODE_ENV: "test" });
+	t.after(worker.stop);
+	assert.equal((await worker.organize()).status, "done");
+	const saved = createCaptureStore(dir).readOrganization();
+	assert.deepEqual(saved.errors, { embed: "fetch failed（connect ECONNREFUSED 127.0.0.1:11434）", recall: "corrupt source map" });
+	assert.equal(saved.clusters[0]!.item_count, 2);
+	assert.equal(saved.clusters[0]!.unique_count, 1);
+	offline = false;
+	assert.equal((await worker.organize()).status, "done");
+	assert.equal(createCaptureStore(dir).readOrganization().errors, undefined);
+	assert.ok(store.readPriorities().inbox.every(item => item.processed_at));
 });
 test("debounce and in-process/cross-process single-flight process once, with stale organizer recovery", async t => {
 	const { store } = fixture(t); store.capture({ kind: "question", text: "One topic", title: "" });

@@ -99,6 +99,23 @@ test("organizer failures reach plan.error and do not roll back edits made while 
  assert.equal((await dailyPlanResponse(planRequest(date)).json()).data.error, "Error: inbox locked");
 });
 
+test("today returns current organizer errors alongside an existing plan, and clears them after recovery", async t => {
+ const date = "2026-11-16";
+ const manual: PlanItem = { item_id: "manual:keep", kind: "teach", title: "保留课程", reason: "", order: 1, status: "open", refs: {}, manual: true };
+ const original = await runDailyPlan(date, "manual", { skip_triage: true });
+ disk.write({ ...original, items: [manual] });
+ const errors = { embed: "connect ECONNREFUSED 127.0.0.1:11434", recall: "source index is unreadable" };
+ let broken = true;
+ t.mock.method(captureStore, "readOrganization", () => ({ clusters: [], ...(broken ? { errors } : {}) }));
+ const first = (await dailyPlanResponse(planRequest(date)).json()).data;
+ assert.deepEqual(first.organization_errors, errors);
+ assert.deepEqual(first.items, [manual]);
+ broken = false;
+ const second = (await dailyPlanResponse(planRequest(date)).json()).data;
+ assert.equal(second.organization_errors, undefined);
+ assert.deepEqual(second.items, [manual]);
+});
+
 test("unreadable plan reaches the page as a read error and is preserved by both write paths", async () => {
  const date = "2026-11-15", root = join(PATHS.data, "plan"), file = join(root, `${date}.json`);
  const original = 'private body that must stay in the original file';

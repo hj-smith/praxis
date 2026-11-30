@@ -142,12 +142,13 @@ export function dailyPlanResponse(req: Request) {
   const plan = planStore.read(date), failure = worker.failures?.get(date);
   const includeTrashed = new URL(req.url).searchParams.get("include_trashed") === "1";
   if (failure && !plan) return Response.json({ error: failure, data: { date, status: "failed", error: failure } }, { status: 500 });
+  const organization_errors = captureStore.readOrganization().errors;
   if (!plan) {
    schedule(date, "catch_up");
-   return Response.json({ spoken: "今天的计划正在准备，一分钟后再问我", data: { date, status: "building" } });
+   return Response.json({ spoken: "今天的计划正在准备，一分钟后再问我", data: { date, status: "building", organization_errors } });
   }
   if (failure || plan.status === "failed") {
-   return Response.json({ spoken: "计划暂时没准备好，可以让我重新排计划", data: { ...plan, status: "failed", error: failure ?? plan.error, items: visibleItems(plan, includeTrashed) } });
+   return Response.json({ spoken: "计划暂时没准备好，可以让我重新排计划", data: { ...plan, status: "failed", error: failure ?? plan.error, items: visibleItems(plan, includeTrashed), organization_errors } });
   }
   const review = reviewView(), priorities = teachingPriorities(), cards = currentCards(priorities);
   const merged = mergeLiveStatus(plan, { review, priorities, cards });
@@ -159,7 +160,7 @@ export function dailyPlanResponse(req: Request) {
    && !plan.items.some(i => i.kind === "teach" && i.refs.cluster_id === c.cluster_id && (i.trashedAt || i.refs.cluster_version === c.cluster_version)),
   ).slice(0, 2).map(c => ({ cluster_id: c.cluster_id, cluster_version: c.cluster_version, title: priorities.clusters.find(x => x.cluster_id === c.cluster_id)?.summary }));
   return Response.json({ spoken, data: {
-   ...merged, items: visibleItems(merged, includeTrashed),
+   ...merged, items: visibleItems(merged, includeTrashed), organization_errors,
    live: { due_now: review.dueReviews.length + review.dueNew.length, new_ready_cards: newReadyCards },
   } }, { headers: { "Cache-Control": "no-store" } });
  } catch (error) { return planFailure(error, 500, date); }

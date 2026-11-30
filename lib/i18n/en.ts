@@ -60,6 +60,8 @@ export const en = {
   "companion.planSave": "Save",
   "companion.planCancel": "Cancel",
   "companion.planFailed": "Plan failed: {reason}",
+  "companion.inboxEmbedFailed": "Inbox organization could not reach the embedding service: {reason}",
+  "companion.inboxRecallFailed": "Inbox recall failed: {reason}",
   "companion.copy019": "Forgot",
   "companion.copy020": "Hard",
   "companion.copy021": "Remembered",
