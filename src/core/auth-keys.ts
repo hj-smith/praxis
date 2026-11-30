@@ -1,22 +1,5 @@
-/**
- * The curated auth-key catalog + shape rules (auth-keys wave, 2026-09-19).
- * PURE, browser-safe — no fs, no env. The catalog drives the auth page's
- * key list (label, description, where-to-get docs link) and the write-side
- * shape validation (owner decision: SHAPE-ONLY validation, no live pings —
- * a revoked key looks fine until a real call fails; that trade was chosen
- * over phoning providers).
- *
- * The store itself is the long-standing flat {VAR: value} auth.json map
- * (see config.AUTH_FILE): keys are identified BY their environment-variable
- * name — the same name consumers read today (OPENROUTER_API_KEY, …), so the
- * catalog id IS the file key and the env var, one name everywhere.
- *
- * Unknown vars found in the file (outside the catalog) are PRESERVED
- * verbatim and surfaced as generic entries — forward-compat for future
- * entries (e.g. a plans-login token) without a schema change — but they
- * are not hand-writable through the curated API (only the catalog's keys
- * have shapes worth checking and docs worth showing).
- */
+/** Browser-safe catalog shared by key settings and server-side credential lookup.
+ *  Key IDs match the names in auth.json and the process environment. */
 
 /** One curated key entry. `id` is the env-var/file key name. */
 export interface AuthKeyInfo {
@@ -164,82 +147,26 @@ export function isProviderEnvVar(envVar: string): boolean {
 	return AUTH_PROVIDER_ENV_VARS.has(envVar);
 }
 
-/** Shape-check result: ok, or a 400-ready message naming the expectation. */
-export type KeyShapeResult = { ok: true } | { ok: false; error: string };
-
-/**
- * The write-side shape gate (owner decision: reject bad pastes with 400 —
- * a truncated or wrong-family key can never land in the store). Values are
- * TRIMMED first (paste hygiene); empty-after-trim always fails.
- *
- * CURATED keys carry family rules (Tavily's tvly-… and Firecrawl's fc-…
- * prefixes; Brave, Exa, Ollama and Deepgram use length floors + paste hygiene only).
- * MODEL-PROVIDER keys use genericProviderKeyGuard below instead (families
- * vary by provider — only paste hygiene applies; owner spec: min length
- * ~12, no whitespace). OPENROUTER_API_KEY moved to the generic guard with
- * the provider-keys interlude — no sk-or family check anymore.
- */
-export function validateKeyShape(id: string, rawValue: string): KeyShapeResult {
-	const value = rawValue.trim();
-	const nonEmpty = (min: number) =>
-		value.length >= min && !/\s/.test(value)
-			? { ok: true as const }
-			: { ok: false as const, error: `${id} must be at least ${min} characters with no whitespace` };
-	switch (id) {
-		case "TAVILY_API_KEY":
-			return value.startsWith("tvly-")
-				? nonEmpty(20)
-				: { ok: false, error: `${id} must start with "tvly-" (Tavily's key format)` };
-		case "BRAVE_API_KEY":
-			// No public format — a length floor + paste hygiene only.
-			return nonEmpty(20);
-		case "EXA_API_KEY":
-		case "OLLAMA_API_KEY":
-			// No documented key prefix: use the provider-key paste guard.
-			return nonEmpty(12);
-		case "FIRECRAWL_API_KEY":
-			return value.startsWith("fc-")
-				? nonEmpty(20)
-				: { ok: false, error: `${id} must start with "fc-" (Firecrawl's key format)` };
-		case "DEEPGRAM_API_KEY":
-			// No public format — the length floor only catches truncated pastes.
-			return nonEmpty(20);
-		default:
-			return { ok: false, error: `unknown key "${id}" (supported: ${[...AUTH_KEY_IDS].join(", ")})` };
-	}
-}
-
-/** The generic truncation guard for MODEL-PROVIDER keys (families vary —
- *  only paste hygiene applies; owner spec: trim, no whitespace, min 12). */
-export function genericProviderKeyGuard(id: string, rawValue: string): KeyShapeResult {
-	const value = rawValue.trim();
-	if (value.length >= 12 && !/\s/.test(value)) return { ok: true };
-	return { ok: false, error: `${id} must be at least 12 characters with no whitespace` };
-}
-
 /** A masked key never leaves the server as plaintext (owner decision:
  *  last 4 chars + length — enough to identify which key is stored after
  *  rotating between several, and to spot a mis-pasted family). */
 export function maskKey(value: string): string {
 	const v = value.trim();
-	if (v.length <= 4) return `…${v}`; // degenerate paste — still never the whole value
+	if (v.length <= 4) return "••••";
 	return `…${v.slice(-4)}`;
 }
 
 /** One key's status row for the GET view (never carries plaintext). */
 export interface AuthKeyStatus {
 	id: string;
-	/** Catalog metadata when the key is curated; null for unknown-file-var
-	 *  entries (preserved + surfaced, but no curated form to edit through). */
+	/** Catalog metadata when the key is curated. */
 	info: AuthKeyInfo | null;
-	/** A key is present when EITHER the environment or the file has it. */
 	present: boolean;
-	/** Ordinary masked tail + count, e.g. "…ab12 (64 chars)"; custom keys
-	 * use full redaction, with no credential characters at any length. */
+	/** A masked tail and count, or full redaction for short or custom keys. */
 	masked: string | null;
-	/** Where the live value comes from, given env-wins precedence. */
 	source: "env" | "file" | "none";
-	/** True when the file holds a value that the environment shadows — the
-	 *  settings page explains why a saved key is not the live one. */
+	/** The ordinary file key takes precedence over an original environment value. */
+	overridesEnv?: boolean;
+	/** The address-bound custom endpoint still applies its own auth policy. */
 	shadowedByEnv: boolean;
 }
