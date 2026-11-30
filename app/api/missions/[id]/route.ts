@@ -1,16 +1,19 @@
 import { isMissionDeliverableType, type MissionFrontierItem } from "@/src/core";
 import { deleteMission, getMissionDetail, patchMissionRecord, purgeMission } from "@/src/server";
+import { missionErrorResponse } from "@/src/server/missions";
 
 export async function GET(
 	_req: Request,
 	{ params }: { params: Promise<{ id: string }> },
 ) {
 	const { id } = await params;
-	const detail = getMissionDetail(id);
-	if (!detail) {
-		return Response.json({ error: "Mission not found", code: "not_found" }, { status: 404 });
-	}
-	return Response.json(detail);
+	try {
+		const detail = getMissionDetail(id);
+		if (!detail) {
+			return Response.json({ error: "Mission not found", code: "not_found" }, { status: 404 });
+		}
+		return Response.json(detail);
+	} catch (error) { return missionErrorResponse(error); }
 }
 
 export async function PATCH(
@@ -38,22 +41,23 @@ export async function PATCH(
 		);
 	}
 
-	const updated = patchMissionRecord(id, {
-		...(typeof body.title === "string" ? { title: body.title } : {}),
-		...(typeof body.objective === "string" ? { objective: body.objective } : {}),
-		...(isMissionDeliverableType(body.deliverableType) ? { deliverableType: body.deliverableType } : {}),
-		...(Array.isArray(body.sourceIds)
-			? { sourceIds: body.sourceIds.filter((s): s is string => typeof s === "string") }
-			: {}),
-		...(Array.isArray(body.frontier) ? { frontier: body.frontier as MissionFrontierItem[] } : {}),
-		...(typeof body.draftMarkdown === "string" ? { draftMarkdown: body.draftMarkdown } : {}),
-	});
+	try {
+		const updated = patchMissionRecord(id, {
+			...(typeof body.title === "string" ? { title: body.title } : {}),
+			...(typeof body.objective === "string" ? { objective: body.objective } : {}),
+			...(isMissionDeliverableType(body.deliverableType) ? { deliverableType: body.deliverableType } : {}),
+			...(Array.isArray(body.sourceIds)
+				? { sourceIds: body.sourceIds.filter((s): s is string => typeof s === "string") }
+				: {}),
+			...(Array.isArray(body.frontier) ? { frontier: body.frontier as MissionFrontierItem[] } : {}),
+			...(typeof body.draftMarkdown === "string" ? { draftMarkdown: body.draftMarkdown } : {}),
+		});
 
-	if (!updated) {
-		return Response.json({ error: "Mission not found", code: "not_found" }, { status: 404 });
-	}
-
-	return Response.json(updated);
+		if (!updated) {
+			return Response.json({ error: "Mission not found", code: "not_found" }, { status: 404 });
+		}
+		return Response.json(updated);
+	} catch (error) { return missionErrorResponse(error); }
 }
 
 export async function DELETE(
