@@ -41,8 +41,10 @@ test('converted sources use UUID-only private paths and never embed Markdown in 
   assert.deepEqual(store.get(), before); assert.equal(fs.existsSync(path.join(dir, 'flashcards.json')), false);
   assert.equal(store.readSource(id), markdown);
   assert.deepEqual(fs.readdirSync(path.join(dir, 'sources')), [`${id}.md`]);
-  assert.equal(fs.statSync(path.join(dir, 'sources', `${id}.md`)).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(path.join(dir, 'sources')).mode & 0o777, 0o700);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(path.join(dir, 'sources', `${id}.md`)).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(dir, 'sources')).mode & 0o777, 0o700);
+  }
   for (const unsafe of ['../outside', '/tmp/outside', 'notes.md', '', null]) {
     assert.throws(() => store.writeSource(unsafe, markdown), /Invalid file source ID/);
     assert.throws(() => store.readSource(unsafe), /Invalid file source ID/);
@@ -63,7 +65,7 @@ test('failed source replacement retains accepted bytes and removes temporary fil
   assert.deepEqual(fs.readdirSync(path.join(dir, 'sources')), [`${id}.md`]);
 });
 
-test('legacy cleanup is atomic, retains live manual cues and text-free receipts, and removes only deleted card text and review snapshots', t => {
+test('legacy cleanup is atomic, retains review snapshots and removes old tombstones and receipts', t => {
   const dir = directory(t), file = path.join(dir, 'flashcards.json'), original = openStore(dir);
   original.change(s => {
     s.decks.push({ id: 'd', name: 'Kept container', propositionIds: ['p'], newLimit: 20 });
@@ -80,8 +82,8 @@ test('legacy cleanup is atomic, retains live manual cues and text-free receipts,
   const migrated = openStore(dir).get(); assert.equal(migrated.revision, original.get().revision + 1);
   assert.deepEqual(migrated.propositions.p.cues, [{ id: 'kept', question: 'Kept question', answer: 'Kept answer' }]);
   assert.equal(migrated.propositions.p.learningCueId, null); assert.equal(migrated.propositions.p.version, 2);
-  assert.deepEqual(migrated.reviews, [{ id: 'r', propositionId: 'p', cueId: 'gone', rating: 3, at: 123 }]);
-  assert.deepEqual(migrated.creationReceipts.map(r => r.requestId), ['create-kept', 'create-gone']);
+  assert.deepEqual(migrated.reviews, original.get().reviews);
+  assert.equal(migrated.creationReceipts, undefined);
   assert.deepEqual(openStore(dir).get(), migrated);
 });
 

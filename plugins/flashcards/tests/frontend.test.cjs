@@ -87,7 +87,7 @@ function sharedCards(h) {
   h.state.revision++; h.notify();
 }
 
-test('manual creation uses icon-only plus controls directly left of deck and active-target gears, never cue or archive rows', async () => {
+test('manual creation uses icon-only plus controls directly left of deck and target gears', async () => {
   const h = await setup();
   try {
     openAll(h);
@@ -102,7 +102,7 @@ test('manual creation uses icon-only plus controls directly left of deck and act
     }
     h.state.propositions[0].archived = true; h.state.revision++; h.notify(); await flush(); openAll(h);
     const archived = rowNode(h, 'archive:p:p1');
-    assert.ok(!archived.querySelector('.fc-tree-more'), 'archived targets have neither creation controls nor gears');
+    assert.deepEqual([...archived.querySelectorAll('.fc-tree-more button')].map(b => b.getAttribute('aria-label')), ['Add cue', 'Proposition actions']);
   } finally { h.dispose(); }
 });
 
@@ -119,7 +119,7 @@ test('deck plus creates a named target and first cue together using the existing
     click(h, 'Save', dialog); await flush();
     assert.ok(!document.querySelector('[role=dialog]'));
     const input = operationCalls(h, 'create-card')[0][1];
-    assert.equal(input.deckId, 'd2'); assert.equal(input.name, 'My handwritten target'); assert.equal(input.question, 'A **question**?'); assert.equal(input.answer, '$x=1$'); assert.ok(input.requestId);
+    assert.deepEqual(input, { deckId: 'd2', name: 'My handwritten target', question: 'A **question**?', answer: '$x=1$' });
     const p = h.state.propositions.find(p => p.origin === 'manual'); assert.ok(p);
     assert.ok(row(h, 'deck:d2').disclosure.expanded); assert.ok(row(h, `deck:d2:p:${p.id}`).disclosure.expanded);
     assert.ok(rowNode(h, `deck:d2:p:${p.id}:cue:${p.cues[0].id}`));
@@ -141,44 +141,27 @@ test('target plus adds only a question and answer, preserving the target and sho
     assert.deepEqual([...dialog.querySelectorAll('.fc-label')].map(node => node.textContent), ['Question (Markdown)', 'Answer (Markdown)']);
     const [question, answer] = dialog.querySelectorAll('textarea'); change(question, 'Another question'); change(answer, 'Another answer');
     click(h, 'Save', dialog); await flush();
-    const input = operationCalls(h, 'create-cue')[0][1]; assert.equal(input.propositionId, 'p1'); assert.equal(input.name, undefined); assert.ok(input.requestId);
+    assert.deepEqual(operationCalls(h, 'create-cue')[0][1], { propositionId: 'p1', question: 'Another question', answer: 'Another answer' });
     const p = h.state.propositions[0]; assert.equal(p.cues.length, before.cues.length + 1);
     for (const key of ['id', 'name', 'memberships', 'schedule']) assert.deepEqual(p[key], before[key]);
     for (const deck of ['d1', 'd2']) assert.ok(rowNode(h, `deck:${deck}:p:p1:cue:${p.cues.at(-1).id}`));
   } finally { h.dispose(); }
 });
 
-test('manual editor cancellation creates nothing and rejected blank saves retain editable fields', async () => {
+test('empty deck names display Untitled and a blank card saves as a draft', async () => {
   const h = await setup();
   try {
-    click(h, 'Create card', rowNode(h, 'deck:d2')); let dialog = document.querySelector('[role=dialog]');
-    click(h, 'Cancel', dialog); await flush(); assert.equal(operationCalls(h, 'create-card').length, 0);
-    click(h, 'Create card', rowNode(h, 'deck:d2')); dialog = document.querySelector('[role=dialog]');
-    const fields = [...dialog.querySelectorAll('.fc-input')]; change(fields[0], 'Keep my draft');
+    click(h, 'Create deck');
+    click(h, 'Create', document.querySelector('[role=dialog]')); await flush();
+    assert.equal(h.state.decks[2].name, '');
+    assert.ok(rowNode(h, 'deck:d3').textContent.includes('Untitled'));
+    click(h, 'Create card', rowNode(h, 'deck:d3'));
+    const dialog = document.querySelector('[role=dialog]');
     click(h, 'Save', dialog); await flush();
-    assert.ok(dialog.querySelector('[role=alert]').textContent.includes('blank')); assert.equal(fields[0].value, 'Keep my draft');
-    assert.equal(h.state.propositions.length, 1); assert.equal(h.state.decks[1].propositionIds.length, 0);
-    change(fields[1], 'Question'); change(fields[2], 'Answer'); click(h, 'Save', dialog); await flush();
-    assert.equal(h.state.propositions.length, 2); assert.ok(!document.querySelector('[role=dialog]'));
-  } finally { h.dispose(); }
-});
-
-test('manual save retries reuse their request ID after a lost accepted response and create only one target', async () => {
-  const h = await setup();
-  try {
-    const call = h.ctx.call; let loseResponse = true;
-    h.ctx.call = async (operation, input) => {
-      const result = await call(operation, input);
-      if (operation === 'create-card' && loseResponse) { loseResponse = false; throw new Error('Synthetic lost response'); }
-      return result;
-    };
-    click(h, 'Create card', rowNode(h, 'deck:d2')); const dialog = document.querySelector('[role=dialog]');
-    const fields = [...dialog.querySelectorAll('.fc-input')]; ['Target', 'Question', 'Answer'].forEach((value, i) => change(fields[i], value));
-    click(h, 'Save', dialog); await flush();
-    assert.equal(h.state.propositions.length, 2); assert.equal(fields[1].value, 'Question'); assert.ok(dialog.querySelector('[role=alert]').textContent.includes('lost response'));
-    click(h, 'Save', dialog); await flush();
-    const calls = operationCalls(h, 'create-card'); assert.equal(calls.length, 2); assert.equal(calls[0][1].requestId, calls[1][1].requestId);
-    assert.equal(h.state.propositions.length, 2); assert.ok(!document.querySelector('[role=dialog]'));
+    assert.equal(document.querySelector('[role=dialog]'), null);
+    assert.deepEqual(operationCalls(h, 'create-card')[0][1], { deckId: 'd3', name: '', question: '', answer: '' });
+    assert.ok(rowNode(h, 'deck:d3').textContent.includes('Untitled'));
+    assert.ok(h.app.textContent.includes('Draft'));
   } finally { h.dispose(); }
 });
 
@@ -241,7 +224,7 @@ test('deck panel groups search, Create deck, selection and tree separately from 
     assert.equal(toolbar.querySelector('input[type=search]'), null);
     const deckToolbar = panel.querySelector('.fc-deck-toolbar'); assert.ok(deckToolbar);
     assert.equal(deckToolbar.querySelector('input[type=search]'), h.app.querySelector('input[type=search]'));
-    assert.deepEqual([...deckToolbar.querySelectorAll('button')].map(button => button.textContent), ['Create deck']);
+    assert.deepEqual([...deckToolbar.querySelectorAll('button')].map(button => button.textContent), ['Create deck', 'Trash']);
     assert.ok(panel.contains(h.app.querySelector('.fc-selection-actions')));
     assert.ok(panel.contains(tree(h).container));
     assert.equal(panel.contains(toolbar), false);
@@ -344,19 +327,18 @@ test('cancelled file confirmation performs no generation and permits selecting t
   } finally { h.dispose(); }
 });
 
-test('duplicate files reopen and reveal the existing deck, clearing search without confirmation or regeneration', async () => {
-  const h = await setup(h => {
-    Object.assign(h.state.decks[1], { sourceId: 'file-source', name: 'Lecture.pdf', propositionIds: ['p1'] });
-    h.state.propositions[0].memberships.push('d2');
-    h.overrides['preflight-file'] = async () => ({ existingSourceId: 'file-source', name: 'Lecture.pdf' });
-  });
+test('a long text upload reaches preflight with replacement characters and keeps the full document', async () => {
+  const h = await setup();
   try {
-    const search = h.app.querySelector('input[type=search]'); change(search, 'No matching deck');
-    chooseFiles(h, [uploadedFile()]); await flush();
-    assert.deepEqual(operationCalls(h, 'open-file-deck').map(([, input]) => input), [{ sourceId: 'file-source' }]);
-    assert.equal(search.value, ''); assert.equal(row(h, 'deck:d2').disclosure.expanded, true);
-    assert.ok(rowNode(h, 'deck:d2:p:p1'));
-    assert.equal(operationCalls(h, 'start-generation').length, 0); assert.equal(document.querySelector('[role=dialog]'), null);
+    const body = '# Notes\n\n'.repeat(250000);
+    const file = new File([body, new Uint8Array([0xFF])], 'Notes.md');
+    assert.ok(file.size > 2 * 1024 * 1024);
+    chooseFiles(h, [file]);
+    await flush(); await flush();
+    const [[, input]] = operationCalls(h, 'preflight-file');
+    assert.deepEqual(input, { name: 'Notes.md', markdown: body + '\uFFFD' });
+    assert.equal(h.conversions.length, 0);
+    assert.equal(document.querySelector('[role=dialog]').getAttribute('aria-label'), 'Generate flashcards');
   } finally { h.dispose(); }
 });
 
@@ -580,6 +562,9 @@ test('successful generation clears its banner while active progress, cancellatio
     const publishBatch = async value => { h.state.batch = value; h.state.revision++; h.notify(); await flush(); };
     await publishBatch(batch);
     assert.equal(h.app.querySelector('.fc-batch'), null, 'successful completed batch has no banner');
+    await publishBatch({ ...batch, chunks: [{ ...batch.chunks[0], duplicates: ['Existing question'] }] });
+    assert.ok(h.app.querySelector('.fc-batch').textContent.includes('Duplicates skipped'));
+    assert.equal(h.app.querySelector('.fc-batch li').textContent, 'Existing question');
     for (const status of ['running', 'pending', 'queued', 'cancelling']) {
       await publishBatch({ ...batch, status, completed: 0, chunks: [{ ...batch.chunks[0], status: 'running' }] });
       const panel = h.app.querySelector('.fc-batch'); assert.ok(panel);
@@ -681,7 +666,7 @@ test('outlined deck Review keeps QA separate from controls and bottom counts; ra
     assert.equal(footer.querySelector('.fc-review-remaining'), null);
     const reveal = h.handles.findLast(handle => handle.kind === 'button' && !handle.disposed && handle.props.label === 'Reveal answer');
     assert.equal(reveal.props.variant, 'outline');
-    assert.deepEqual([...footer.querySelectorAll('.fc-shortcut')].map(node => node.textContent), ['Space']);
+    assert.deepEqual([...footer.querySelectorAll('.fc-shortcut')].map(node => node.textContent), ['Space', '1', '2', '3', '4']);
     assert.equal(card.contains(title), false); assert.equal(card.querySelector('button, [role=alert], h2'), null);
     assert.equal(card.textContent, 'Question **one**?');
     assert.ok(stage.textContent.includes('1 ready')); assert.equal(card.textContent.includes('ready'), false);
@@ -757,16 +742,17 @@ test('host surface close blocks late reveal and next-card responses', async () =
   } finally { h.dispose(); }
 });
 
-test('cue menu editor retains failed drafts and sends version; preview and Archive stay distinct', async () => {
+test('cue editor preserves failed drafts and archived cards can be selected, edited and deleted', async () => {
   const h = await setup();
   try {
     openAll(h); click(h, 'Edit', menu(h, 'deck:d1:p:p1:cue:c1'));
     const dialog = document.querySelector('[role=dialog]');
     const question = dialog.querySelector('textarea'); question.value = 'Edited draft';
-    h.overrides['save-cue'] = async () => { throw new Error('Version conflict'); };
+    h.overrides['save-cue'] = async () => { throw new Error('Save unavailable'); };
     click(h, 'Save', dialog); await flush();
-    assert.equal(question.value, 'Edited draft'); assert.ok(dialog.textContent.includes('Version conflict'));
-    assert.equal(h.calls.find(([op]) => op === 'save-cue')[1].version, 1);
+    assert.equal(question.value, 'Edited draft'); assert.ok(dialog.textContent.includes('Save unavailable'));
+    assert.equal(h.calls.find(([op]) => op === 'save-cue')[1].version, undefined);
+    delete h.overrides['save-cue'];
     click(h, 'Cancel', dialog);
     click(h, 'Question **one**?', rowNode(h, 'deck:d1:p:p1:cue:c1'));
     let preview = document.querySelector('[role=dialog]');
@@ -786,119 +772,36 @@ test('cue menu editor retains failed drafts and sends version; preview and Archi
     preview = document.querySelector('[role=dialog]'); assertPreview(preview); click(h, 'Close', preview);
     h.state.propositions[0].archived = true; h.state.revision++; h.notify(); await flush(); openAll(h);
     assert.ok(h.app.textContent.includes('Archive'));
-    assert.equal(row(h, 'archive:p:p1:cue:c1').selection, undefined);
-    assert.equal(rowNode(h, 'archive:p:p1:cue:c1').querySelector('button[title="Cue actions"]'), null);
+    select(h, 'archive:p:p1:cue:c1');
+    assert.ok(h.app.textContent.includes('1 selected'));
     click(h, 'Question **one**?', rowNode(h, 'archive:p:p1:cue:c1'));
     preview = document.querySelector('[role=dialog]'); assertPreview(preview);
-    assert.equal([...preview.querySelectorAll('button')].some(button => ['Edit', 'Delete'].includes(button.textContent)), false);
+    click(h, 'Edit', preview);
+    const edit = document.querySelector('[role=dialog]');
+    change(edit.querySelector('textarea'), 'Archived edit'); click(h, 'Save', edit); await flush();
+    assert.equal(h.state.propositions[0].cues[0].question, 'Archived edit');
+    click(h, 'Delete selected'); await flush();
+    assert.equal(document.querySelector('[role=dialog]'), null);
+    assert.equal(h.state.trash.cards[0].question, 'Archived edit');
   } finally { h.dispose(); }
 });
 
-test('Delete selected is an icon-only trash control right of Review/Practice, visible only with selection, with cancellable checked cleanup', async () => {
+test('Delete selected during generation trashes each shared cue once without a confirmation', async () => {
   const h = await setup();
   try {
     assert.equal(h.app.querySelector('[aria-label="Delete selected"]'), null);
-    select(h, 'deck:d1');
-    const actions = h.app.querySelector('.fc-scope-actions'), controls = [...actions.querySelectorAll('button')];
+    sharedCards(h);
+    h.state.batch = { id: 'running', status: 'running', chunks: [], completed: 0, total: 1, added: 0 };
+    await flush(); select(h, 'deck:d1'); select(h, 'deck:d2');
+    const controls = [...h.app.querySelectorAll('.fc-scope-actions button')];
     assert.deepEqual(controls.map(b => b.getAttribute('aria-label') || b.textContent), ['Review selected', 'Practice selected', 'Delete selected']);
     assert.ok(controls[2].querySelector('svg')); assert.equal(controls[2].textContent, '');
-    click(h, 'Delete selected');
-    const confirmation = document.querySelector('[role=dialog]');
-    assert.equal(confirmation.getAttribute('aria-label'), 'Delete flashcards?');
-    assert.equal(confirmation.querySelector('input[type=checkbox]').checked, true);
-    assert.ok(confirmation.textContent.includes('Delete empty decks too'));
-    assert.ok(confirmation.querySelector('.fc-delete-description.fc-muted .fc-markdown'));
-    click(h, 'Cancel', confirmation); assert.equal(h.calls.some(([op]) => op === 'delete-content'), false);
-    click(h, 'Clear'); assert.equal(h.app.querySelector('[aria-label="Delete selected"]'), null);
-  } finally { h.dispose(); }
-});
-
-test('bulk deletion deduplicates shared content and removes only affected empty decks by default, or preserves them when unchecked', async () => {
-  for (const cleanup of [true, false]) {
-    const h = await setup();
-    try {
-      sharedCards(h); h.state.decks.push({ id: 'untouched', name: 'Unrelated empty', propositionIds: [], newLimit: 20, newToday: 0, due: 0 });
-      h.state.revision++; h.notify(); await flush(); select(h, 'deck:d1'); select(h, 'deck:d2');
-      click(h, 'Delete selected'); const confirmation = document.querySelector('[role=dialog]');
-      assert.ok(confirmation.textContent.includes('2 cues will be deleted'));
-      confirmation.querySelector('input[type=checkbox]').checked = cleanup;
-      click(h, 'Delete', confirmation); await flush();
-      const input = h.calls.findLast(([op]) => op === 'delete-content')[1];
-      assert.deepEqual(input.cueIds, ['c1', 'c2']); assert.equal(input.deleteEmptyDecks, cleanup);
-      assert.equal(h.state.propositions.length, 0);
-      assert.deepEqual(h.state.decks.map(d => d.id), cleanup ? ['untouched'] : ['d1', 'd2', 'untouched']);
-      assert.equal(confirmation.isConnected, false); assert.equal(h.app.querySelector('[aria-label="Delete selected"]'), null);
-    } finally { h.dispose(); }
-  }
-});
-
-test('deletion keeps the confirmed selection frozen and supports deleting an explicitly selected empty deck', async () => {
-  const h = await setup();
-  try {
-    sharedCards(h); await flush(); openAll(h); select(h, 'deck:d1:p:p1:cue:c1');
-    click(h, 'Delete selected'); const confirmation = document.querySelector('[role=dialog]');
-    click(h, 'Clear'); select(h, 'deck:d1:p:p1:cue:c2');
-    click(h, 'Delete', confirmation); await flush();
-    assert.deepEqual(h.calls.findLast(([op]) => op === 'delete-content')[1].cueIds, ['c1']);
-    assert.deepEqual(h.state.propositions[0].cues.map(c => c.id), ['c2']);
-    click(h, 'Clear'); h.state.decks.push({ id: 'empty', name: 'Empty', propositionIds: [], newLimit: 20, newToday: 0, due: 0 });
-    h.state.revision++; h.notify(); await flush(); select(h, 'deck:empty'); click(h, 'Delete selected');
-    const empty = document.querySelector('[role=dialog]'); click(h, 'Delete', empty); await flush();
-    assert.deepEqual(h.calls.findLast(([op]) => op === 'delete-content')[1].deckIds, ['empty']);
-    assert.equal(h.state.decks.some(d => d.id === 'empty'), false); assert.equal(h.state.propositions[0].cues.length, 1);
-  } finally { h.dispose(); }
-});
-
-test('deletion lost-response retries reuse the accepted request and options without affecting a newer dialog', async () => {
-  const h = await setup();
-  try {
-    let first = true;
-    h.overrides['delete-content'] = async input => {
-      delete h.overrides['delete-content']; const value = await h.ctx.call('delete-content', input);
-      if (first) { first = false; throw new Error('Response lost'); } return value;
-    };
-    select(h, 'deck:d1'); click(h, 'Delete selected'); const confirmation = document.querySelector('[role=dialog]');
-    const checkbox = confirmation.querySelector('input[type=checkbox]'); click(h, 'Delete', confirmation); await flush();
-    assert.ok(confirmation.textContent.includes('Response lost')); assert.equal(checkbox.disabled, true);
-    const firstInput = h.calls.find(([op]) => op === 'delete-content')[1];
-    click(h, 'Delete', confirmation); await flush();
-    assert.deepEqual(h.calls.findLast(([op]) => op === 'delete-content')[1], firstInput);
-    assert.equal(h.state.propositions.length, 0); assert.equal(confirmation.isConnected, false);
-    select(h, 'deck:d2'); click(h, 'Delete selected'); const old = document.querySelector('[role=dialog]'), pending = deferred();
-    h.overrides['delete-content'] = () => pending.promise; click(h, 'Delete', old); click(h, 'Cancel', old);
-    click(h, 'Create deck'); const newer = document.querySelector('[role=dialog]'); pending.resolve(structuredClone(h.state)); await flush();
-    assert.equal(newer.isConnected, true); assert.equal(newer.getAttribute('aria-label'), 'Create deck');
-  } finally { h.dispose(); }
-});
-
-test('active generation disables deletion in the toolbar, cue menu, preview, deck settings and an already open confirmation', async () => {
-  const h = await setup();
-  try {
-    openAll(h); select(h, 'deck:d1'); click(h, 'Delete selected'); const confirmation = document.querySelector('[role=dialog]');
-    h.state.batch = { id: 'running', status: 'running', chunks: [], completed: 0, total: 1, added: 0 }; h.state.revision++; h.notify(); await flush();
-    const deletion = [...confirmation.querySelectorAll('button')].find(b => b.textContent === 'Delete');
-    assert.equal(deletion.disabled, true); assert.ok(confirmation.textContent.includes('Wait for generation to finish or cancel'));
-    click(h, 'Cancel', confirmation);
-    assert.equal(h.app.querySelector('[aria-label="Delete selected"]').disabled, true);
-    const items = menu(h, 'deck:d1:p:p1:cue:c1'); assert.equal([...items.querySelectorAll('button')].find(b => b.textContent === 'Delete').disabled, true);
-    h.handles.findLast(handle => handle.kind === 'menu').dispose();
-    click(h, 'Question **one**?', rowNode(h, 'deck:d1:p:p1:cue:c1'));
-    const preview = document.querySelector('[role=dialog]'); assert.equal([...preview.querySelectorAll('button')].find(b => b.textContent === 'Delete').disabled, true);
-    click(h, 'Close', preview); click(h, 'Deck settings', menu(h, 'deck:d1'));
-    const settings = document.querySelector('[role=dialog]'); assert.equal([...settings.querySelectorAll('button')].find(b => b.textContent === 'Delete deck…').disabled, true);
-    assert.equal(h.calls.some(([op]) => op === 'delete-content'), false);
-  } finally { h.dispose(); }
-});
-
-test('stale deletion confirmation retains its error and never deletes content added after confirmation', async () => {
-  const h = await setup();
-  try {
-    select(h, 'deck:d1'); click(h, 'Delete selected'); const confirmation = document.querySelector('[role=dialog]');
-    h.state.propositions[0].cues.push({ id: 'later', question: 'Added later', answer: 'Later answer' }); h.state.revision++; h.notify(); await flush();
-    click(h, 'Delete', confirmation); await flush();
-    assert.ok(confirmation.textContent.includes('The library changed'));
-    assert.equal(confirmation.isConnected, true); assert.deepEqual(h.state.propositions[0].cues.map(c => c.id), ['c1', 'later']);
-    click(h, 'Cancel', confirmation);
+    click(h, 'Delete selected'); await flush();
+    assert.equal(document.querySelector('[role=dialog]'), null);
+    assert.deepEqual(operationCalls(h, 'delete-content')[0][1], { cueIds: ['c1', 'c2'], propositionIds: [], deckIds: [] });
+    assert.equal(h.state.propositions.length, 0);
+    assert.deepEqual(h.state.decks.map(d => d.id), ['d1', 'd2']);
+    assert.deepEqual(h.state.trash.cards.map(c => c.id), ['c1', 'c2']);
   } finally { h.dispose(); }
 });
 
@@ -912,31 +815,35 @@ test('pending source-cleanup errors surface in the library and clear when recove
   } finally { h.dispose(); }
 });
 
-test('preview Delete is destructive but only the explicit confirmation deletes a cue', async () => {
+test('preview deletion goes to the Trash, where restore is immediate and only purge confirms', async () => {
   const h = await setup();
   try {
-    openAll(h);
-    const openPreview = () => { click(h, 'Question **one**?', rowNode(h, 'deck:d1:p:p1:cue:c1')); return document.querySelector('[role=dialog]'); };
-    const before = JSON.stringify(h.state), mutations = () => h.calls.filter(([op]) => op === 'delete-content');
-    let preview = openPreview(); assertPreview(preview);
-    const deletion = h.handles.findLast(handle => handle.kind === 'button' && !handle.disposed && preview.contains(handle.container) && handle.props.label === 'Delete');
-    assert.equal(deletion.props.variant, 'destructive');
-    click(h, 'Delete', preview);
-    assert.equal(preview.isConnected, false);
-    let confirmation = document.querySelector('[role=dialog]'); assert.equal(confirmation.getAttribute('aria-label'), 'Delete flashcards?');
-    assert.ok(confirmation.textContent.includes('Past review statistics are kept'));
-    assert.equal(mutations().length, 0); assert.equal(JSON.stringify(h.state), before);
-    click(h, 'Cancel', confirmation); assert.equal(mutations().length, 0); assert.equal(JSON.stringify(h.state), before);
-    preview = openPreview(); click(h, 'Delete', preview);
-    confirmation = document.querySelector('[role=dialog]'); assert.equal(mutations().length, 0);
-    const confirmButton = h.handles.findLast(handle => handle.kind === 'button' && !handle.disposed && confirmation.contains(handle.container) && handle.props.label === 'Delete');
-    assert.equal(confirmButton.props.variant, 'destructive');
-    click(h, 'Delete', confirmation); await flush();
-    assert.equal(mutations().length, 1);
-    assert.deepEqual(mutations()[0][1].cueIds, ['c1']); assert.equal(mutations()[0][1].deleteEmptyDecks, true);
-    assert.equal(h.state.propositions.length, 0); assert.deepEqual(h.state.decks.map(d => d.id), ['d2']);
-    assert.equal(confirmation.isConnected, false);
-    assert.equal(h.calls.some(([op]) => ['rate-review', 'reveal-review'].includes(op)), false);
+    const trashCard = async () => {
+      openAll(h);
+      click(h, 'Question **one**?', rowNode(h, 'deck:d1:p:p1:cue:c1'));
+      const preview = document.querySelector('[role=dialog]'); assertPreview(preview);
+      click(h, 'Delete', preview); await flush();
+      assert.equal(document.querySelector('[role=dialog]'), null);
+      assert.equal(h.state.propositions.length, 0);
+      click(h, 'Trash');
+      assert.ok(h.app.textContent.includes('Question **one**?'));
+    };
+    await trashCard();
+    click(h, 'Restore'); await flush();
+    assert.ok(h.app.textContent.includes('Trash is empty.'));
+    click(h, 'Back to library');
+    await trashCard();
+    click(h, 'Permanently delete');
+    let confirmation = document.querySelector('[role=dialog]');
+    assert.equal(confirmation.getAttribute('aria-label'), 'Permanently delete?');
+    assert.equal(operationCalls(h, 'purge-content').length, 0);
+    click(h, 'Cancel', confirmation); await flush();
+    click(h, 'Permanently delete');
+    confirmation = document.querySelector('[role=dialog]');
+    click(h, 'Permanently delete', confirmation); await flush();
+    assert.deepEqual(operationCalls(h, 'purge-content')[0][1], { cueIds: ['c1'] });
+    assert.ok(h.app.textContent.includes('Trash is empty.'));
+    assert.equal(document.querySelector('[role=dialog]'), null);
   } finally { h.dispose(); }
 });
 
@@ -971,7 +878,10 @@ test('settings parse minutes/hours, retain failed drafts and use acknowledged va
     await find('learningSteps').onChange('1m, 1h');
     assert.deepEqual(h.calls.find(([op]) => op === 'save-settings')[1].learningSteps, [1, 60]);
     assert.equal(find('learningSteps').value, '1m 60m');
-    await find('retention').onChange(95); assert.equal(h.state.settings.retention, .95);
+    const { type, min, max, step } = find('retention');
+    assert.deepEqual({ type, min, max, step }, { type: 'slider', min: 70, max: 99, step: 1 });
+    await find('retention').onChange(min); assert.equal(h.state.settings.retention, .7);
+    await find('retention').onChange(max); assert.equal(h.state.settings.retention, .99);
     const before = h.calls.filter(([op]) => op === 'save-settings').length;
     await assert.rejects(find('learningSteps').onChange('10m 1m'), /increasing/);
     assert.equal(h.calls.filter(([op]) => op === 'save-settings').length, before);
@@ -1266,25 +1176,23 @@ test('every row menu uses an accessible icon-only gear with explicit icon geomet
   } finally { h.dispose(); }
 });
 
-test('memberships require one deck; deck deletion uses the shared content confirmation without replacement', async () => {
+test('removing the last membership shows the card under Ungrouped and deleting a deck needs no confirmation', async () => {
   const h = await setup();
   try {
     openAll(h); click(h, 'Decks…', menu(h, 'deck:d1:p:p1'));
     const dialog = document.querySelector('[role=dialog]');
-    const checkboxes = [...dialog.querySelectorAll('input')]; checkboxes.forEach(input => { input.checked = false; });
+    for (const input of dialog.querySelectorAll('input')) input.checked = false;
     click(h, 'Save memberships', dialog); await flush();
-    assert.ok(dialog.textContent.includes('Choose at least one deck'));
-    assert.equal(h.calls.some(([op]) => op === 'set-memberships'), false);
-    click(h, 'Cancel', dialog);
-    click(h, 'Deck settings', menu(h, 'deck:d1')); click(h, 'Delete deck…', document.querySelector('[role=dialog]'));
-    const deletion = [...document.querySelectorAll('[role=dialog]')].at(-1);
-    assert.equal(document.querySelectorAll('[role=dialog]').length, 1, 'settings is replaced by one confirmation');
-    assert.equal(deletion.getAttribute('aria-label'), 'Delete flashcards?'); assert.equal(deletion.querySelector('select'), null);
-    assert.equal(deletion.querySelector('input[type=checkbox]').checked, true);
-    assert.ok(deletion.querySelector('.fc-delete-description.fc-muted .fc-markdown'), 'explanation uses muted rendered body text');
-    click(h, 'Delete', deletion); await flush();
-    assert.deepEqual(h.calls.findLast(([op]) => op === 'delete-content')[1].deckIds, ['d1']);
-    assert.equal(h.state.propositions.length, 0); assert.deepEqual(h.state.decks.map(d => d.id), ['d2']);
+    assert.deepEqual(operationCalls(h, 'set-memberships')[0][1].deckIds, []);
+    openAll(h);
+    assert.ok(rowNode(h, 'ungrouped:p:p1:cue:c1'));
+    click(h, 'Deck settings', menu(h, 'deck:d1'));
+    click(h, 'Delete deck', document.querySelector('[role=dialog]')); await flush();
+    assert.equal(document.querySelector('[role=dialog]'), null);
+    assert.deepEqual(operationCalls(h, 'delete-content')[0][1], { deckIds: ['d1'] });
+    click(h, 'Trash'); assert.ok(h.app.textContent.includes('Notes'));
+    click(h, 'Restore'); await flush();
+    assert.ok(h.app.textContent.includes('Trash is empty.'));
   } finally { h.dispose(); }
 });
 
