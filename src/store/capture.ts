@@ -97,13 +97,6 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
  return {
   organizerLockPath() { mkdirSync(inside("capture"), { recursive: true }); return inside("capture", "organizer.lock"); },
   readOrganization: organization,
-  reserveSummaryCall(limit: number, assertLease: () => void, now = clock()) {
-   return transaction(() => { assertLease(); const value = organization(), day = new Date(now).toISOString().slice(0, 10);
-    const usage = value.summary_usage?.day === day ? value.summary_usage : { day, calls: 0 };
-    if (usage.calls >= limit) return false;
-    saveOrganization({ ...value, summary_usage: { day, calls: usage.calls + 1 } }); return true;
-   });
-  },
   commitOrganization(value: InboxOrganization, processed: Set<string>, duplicates: Map<string, string>, assertLease: () => void) {
    transaction(() => { assertLease(); const latest = organization(); saveOrganization({ ...value, summary_usage: latest.summary_usage });
     const membership = new Map(value.clusters.flatMap(cluster => cluster.item_ids.map(id => [id, cluster.cluster_id] as const)));

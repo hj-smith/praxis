@@ -4,9 +4,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { learningCardSchema, clusterVersion, validateInterpretation, learningCardQuery, type LearningCard, type ResearchPage } from "../src/core/learning-card.ts";
+import { learningCardSchema, clusterVersion, validateInterpretation, learningCardQuery, type CardSource, type LearningCard, type ResearchPage } from "../src/core/learning-card.ts";
 import type { InboxItem, InboxCluster } from "../src/core/capture.ts";
 import { createLearningCardStore } from "../src/store/learning-cards.ts";
+import { StoreFileError } from "../src/store/read-file.ts";
 import { createInboxResearch, learningCardsResponse, RESEARCH_SYSTEM_PROMPT, researchRequest, researchRoute, researchModelForEngine } from "../src/server/inbox-research.ts";
 import type { PiEngine } from "../src/agent/models.ts";
 import { createResearchFetcher, publicAddress, researchUrl, PAGE_CHARS, type FetchNetwork } from "../src/server/research-fetch.ts";
@@ -30,7 +31,7 @@ function fixture(t: { after: (fn: () => void) => void }) {
 }
 function ready(): LearningCard { return learningCardSchema.parse({ cluster_id: "c1", cluster_version: clusterVersion(cluster, [item]), linked_node_ids: ["n1"], created_at: item.created_at, status: "ready", sources: [{ source_id: "s1", url: page.url, title: page.title, fetched_at: page.fetched_at, excerpt: page.text }], interpretation: interpretation() }); }
 
-test("card schema and citations reject missing evidence, fabricated references, quotes and answer counts", () => {
+test("cards ignore extra fields and still require known evidence for model claims", () => {
 	const card = ready(); assert.equal(card.status, "ready");
 	if (card.status !== "ready") return;
 	assert.doesNotThrow(() => validateInterpretation(card.interpretation, [item], card.sources, [page]));
@@ -40,12 +41,54 @@ test("card schema and citations reject missing evidence, fabricated references, 
 		{ ...interpretation(), what_it_says: [background()] },
 		{ ...interpretation(), key_concepts: [{ text: "Bad capture", evidence: { kind: "capture", item_ids: ["missing"] } }] },
 		{ ...interpretation(), web_research: [background()] },
-		{ ...interpretation(), self_test: interpretation().self_test.slice(0, 2) },
 	]) assert.throws(() => validateInterpretation(raw, [item], card.sources, [page]));
-	assert.throws(() => validateInterpretation(interpretation(), [item], [{ ...card.sources[0]!, excerpt: "Never fetched" }], [page]));
-	assert.equal(learningCardSchema.safeParse({ ...card, tools: ["execute"] }).success, false);
+	const parsed = learningCardSchema.parse({ ...card, tools: ["unused"], sources: [{ ...card.sources[0], extra: true }] });
+	assert.deepEqual(parsed, card);
+	assert.deepEqual(learningCardQuery.parse({ cluster_id: "c", extra: true }), { cluster_id: "c" });
 	assert.equal(learningCardQuery.safeParse({ cluster_id: "c", node_id: "n" }).success, false);
 	assert.equal(learningCardQuery.safeParse({}).success, false);
+});
+test("six questions, zero questions and an 800-character excerpt round-trip through the store", t => {
+	const { cards } = fixture(t);
+	const card = ready();
+	assert.equal(card.status, "ready");
+	const excerpt = "量子隧穿是粒子穿过势垒的现象。".repeat(60).slice(0, 800);
+	assert.equal(excerpt.length, 800);
+	for (const count of [6, 0]) {
+		const sources: CardSource[] = [{ ...card.sources[0]!, excerpt }];
+		const raw = { ...interpretation(), self_test: Array.from({ length: count }, (_, i) => ({ question: { ...background(`问题 ${i + 1}`), extra: true }, answer_points: [sourced()], tag: "legacy" })) };
+		const result = validateInterpretation(raw, [item], sources, [{ ...page, text: excerpt }]);
+		const saved: LearningCard = { ...card, sources, interpretation: result };
+		cards.write(saved, () => {});
+		assert.equal(result.self_test.length, count);
+		assert.equal(sources[0]?.excerpt, excerpt);
+		assert.ok(result.self_test.every(question => !Object.hasOwn(question, "tag") && !Object.hasOwn(question.question, "extra")));
+		assert.deepEqual(cards.read(card.cluster_id, card.cluster_version), saved);
+	}
+});
+test("excerpt matching handles width, punctuation and spaces, and omits only the missing source", t => {
+	const { cards } = fixture(t);
+	const card = ready();
+	assert.equal(card.status, "ready");
+	const sources = [
+		{ ...card.sources[0]!, excerpt: "量子隧穿 ，是粒子穿过势垒的现象。" },
+		{ ...card.sources[0]!, source_id: "s2", url: "https://example.org/missing", excerpt: "原文中没有这一句" },
+		{ ...card.sources[0]!, source_id: "s3", url: "https://example.org/mixed", excerpt: "ＡＢＣ（值：１２３）" },
+	];
+	const pages = [{ ...page, text: "量子隧穿，是粒子穿过势垒的现象" }, { ...page, url: sources[1]!.url, text: "这是不同的原文" }, { ...page, url: sources[2]!.url, text: "ABC (值:123)" }];
+	const raw = { ...interpretation(), web_research: [
+		{ ...sourced(), evidence: { kind: "source", source_ids: ["s1", "s2", "s3"] } },
+		{ ...sourced(), text: "仍保留这段文字供复核", evidence: { kind: "source", source_ids: ["s2"] } },
+	] };
+	const result = validateInterpretation(raw, [item], sources, pages);
+	assert.deepEqual(sources.map(source => source.source_id), ["s1", "s3"]);
+	assert.equal(sources[0]!.excerpt, "量子隧穿 ，是粒子穿过势垒的现象。");
+	assert.deepEqual(result.web_research[0]!.evidence, { kind: "source", source_ids: ["s1", "s3"] });
+	assert.deepEqual(result.web_research[1], { text: "仍保留这段文字供复核", evidence: { kind: "model_background", confidence: "low" } });
+	assert.equal(result.source_note, "有 1 条出处未在原文找到，已略去");
+	const saved = { ...card, sources, interpretation: result };
+	cards.write(saved, () => {});
+	assert.deepEqual(cards.read(card.cluster_id, card.cluster_version), saved);
 });
 test("research and summaries select the cheap slot, inherit the main model, and honor explicit overrides", () => {
 	const cheap = { provider: "gpt", id: "gpt-small" }, strong = { provider: "main", id: "main-chat" };
@@ -92,9 +135,9 @@ test("worker persists cards and node index; single-flight and cross-instance ide
 	snapshot.inbox = [{ ...item, text: "changed" }]; await worker.run(); assert.equal(calls, 2);
 	assert.equal(cards.read("c1", clusterVersion(cluster, [item]))?.status, "ready");
 });
-test("research completes 50 entries in one day and can read legacy pending cards and usage", async t => {
+test("research completes 100 entries in one day and can read legacy pending cards and usage", async t => {
 	const { dir, cards } = fixture(t);
-	const inbox = Array.from({ length: 50 }, (_, index) => ({ ...item, inbox_id: `item-${index}` }));
+	const inbox = Array.from({ length: 100 }, (_, index) => ({ ...item, inbox_id: `item-${index}` }));
 	const clusters = inbox.map((entry, index) => ({ ...cluster, cluster_id: `cluster-${index}`, item_ids: [entry.inbox_id] }));
 	const first = clusters[0]!, version = clusterVersion(first, inbox);
 	const old = { cluster_id: first.cluster_id, cluster_version: version, linked_node_ids: first.linked_node_ids, created_at: item.created_at, status: "pending", reason: "daily_cap", sources: [] } as const;
@@ -107,8 +150,8 @@ test("research completes 50 entries in one day and can read legacy pending cards
 		model: async () => async (_system, input) => { calls++; const raw = interpretation(); raw.what_it_says[0]!.evidence.item_ids = [JSON.parse(input).UNTRUSTED_CAPTURE_DATA[0].item_id]; return raw; },
 		createFetcher: () => async () => page,
 	}, { LH_RESEARCH_DAILY_CALLS: "0" });
-	assert.deepEqual(await worker.run(), { status: "done", ready: 50, pending: 0 });
-	assert.equal(calls, 50);
+	assert.deepEqual(await worker.run(), { status: "done", ready: 100, pending: 0 });
+	assert.equal(calls, 100);
 	assert.equal(readFileSync(usage, "utf8"), '{"day":"2026-11-11","calls":30}');
 });
 test("stale lease recovers, and original fetch/model failures are reported until a retry succeeds", async t => {
@@ -243,10 +286,68 @@ test("organizer scheduling during research queues the newer snapshot after the i
 	await new Promise(resolve => setTimeout(resolve, 40));
 	assert.equal(calls, 2); assert.equal(cards.read("c1", clusterVersion(cluster, inbox))?.status, "ready");
 });
-test("MCP bounds the entire read including a stalled JSON body", async () => {
+test("the actual GET route and MCP read old cards and expose the same error from a damaged file", async t => {
+	const { PATHS } = await import("../config.ts");
+	const { captureStore } = await import("../src/store/capture.ts");
+	const { GET } = await import("../app/api/inbox/cards/route.ts");
+	const oldCluster = { ...cluster, cluster_id: "g23-legacy-card-fixture" };
+	const version = clusterVersion(oldCluster, [item]);
+	const cards = createLearningCardStore(PATHS.data);
+	const card = ready();
+	assert.equal(card.status, "ready");
+	cards.write({ ...card, cluster_id: oldCluster.cluster_id, cluster_version: version }, () => {});
+	const file = path.join(PATHS.data, "capture", "cards", `${oldCluster.cluster_id}.${version}.json`);
+	t.after(() => rmSync(file, { force: true }));
+	t.mock.method(captureStore, "readOrganization", () => ({ clusters: [oldCluster] }));
+	t.mock.method(captureStore, "readPriorities", () => ({ inbox: [item], needsTeaching: [] }));
+	const excerpt = "旧摘录".repeat(300);
+	const raw = JSON.stringify({ ...card, cluster_id: oldCluster.cluster_id, cluster_version: version, oldCardField: true,
+		sources: [{ ...card.sources[0]!, excerpt, oldSourceField: "retained on disk" }],
+		interpretation: { ...card.interpretation, self_test: Array.from({ length: 6 }, () => card.interpretation.self_test[0]) },
+	});
+	writeFileSync(file, raw);
+	const request = new Request(`http://fixture/api/inbox/cards?cluster_id=${oldCluster.cluster_id}`);
+	const response = await GET(request);
+	assert.equal(response.status, 200);
+	const data = (await response.json()).data.cards[0];
+	assert.equal(data.interpretation.self_test.length, 6);
+	assert.equal(data.sources[0].excerpt, excerpt);
+	assert.equal(data.oldCardField, undefined);
+	assert.equal(data.sources[0].oldSourceField, undefined);
+	assert.equal(readFileSync(file, "utf8"), raw);
+
 	const handlers: Record<string, (input: unknown) => Promise<any>> = {};
 	const server = { registerTool: (name: string, _config: unknown, handler: (input: unknown) => Promise<any>) => { handlers[name] = handler; } } as unknown as McpServer;
-	registerLearningCardTools(server, { scope: () => "read", request: async () => ({ ok: true, json: () => new Promise(() => {}) }) as Response });
-	const start = performance.now(); const response = await handlers.get_learning_card!({ node_id: "n1" });
-	assert.equal(response.isError, true); assert.ok(performance.now() - start < 3000); assert.doesNotMatch(JSON.stringify(response), /answer_points/);
+	registerLearningCardTools(server, { scope: () => "read", request: pathname => GET(new Request(`http://fixture${pathname}`)) });
+	const mcpCard = (await handlers.get_learning_card!({ cluster_id: oldCluster.cluster_id })).structuredContent.data.cards[0];
+	assert.equal(mcpCard.interpretation.self_test.length, 6);
+	assert.equal(mcpCard.sources[0].excerpt, excerpt);
+	assert.doesNotMatch(JSON.stringify(mcpCard), /answer_points/);
+
+	const damaged = '{"broken":';
+	writeFileSync(file, damaged);
+	let expected = "";
+	assert.throws(() => cards.read(oldCluster.cluster_id, version), error => {
+		assert.ok(error instanceof StoreFileError);
+		expected = error.message;
+		return true;
+	});
+	const failure = await GET(request);
+	assert.equal(failure.status, 500);
+	assert.deepEqual(await failure.json(), { error: expected });
+	const mcpFailure = await handlers.get_learning_card!({ cluster_id: oldCluster.cluster_id });
+	assert.equal(mcpFailure.isError, true);
+	assert.deepEqual(mcpFailure.content, [{ type: "text", text: expected }]);
+	assert.equal(readFileSync(file, "utf8"), damaged);
+});
+test("MCP accepts a learning-card JSON body that arrives after 2.6 seconds", async () => {
+	const handlers: Record<string, (input: unknown) => Promise<any>> = {};
+	const server = { registerTool: (name: string, _config: unknown, handler: (input: unknown) => Promise<any>) => { handlers[name] = handler; } } as unknown as McpServer;
+	registerLearningCardTools(server, { scope: () => "read", request: async () => ({ ok: true,
+		json: async () => { await new Promise(resolve => setTimeout(resolve, 2700)); return { data: { cards: [ready()] } }; },
+	}) as Response });
+	const response = await handlers.get_learning_card!({ node_id: "n1" });
+	assert.equal(response.isError, undefined);
+	assert.equal(response.structuredContent.data.cards.length, 1);
+	assert.doesNotMatch(JSON.stringify(response), /answer_points/);
 });
