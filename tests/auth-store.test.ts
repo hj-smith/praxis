@@ -73,7 +73,7 @@ describe("AuthStore adapter", () => {
 			const original = Buffer.from(fixture);
 			fs.writeFileSync(AUTH_FILE, original);
 			const expected = (error: unknown) => error instanceof StoreFileError && error.file === AUTH_FILE && error.reason.startsWith(reason);
-			assert.throws(() => authStore.authVars(), expected);
+			assert.deepEqual(authStore.authVars(), {}, "for use: no keys from a broken file, and no crash");
 			assert.throws(() => authStore.setAuthVar("TAVILY_API_KEY", "tvly-2"), expected);
 			assert.throws(() => authStore.deleteAuthVar("OPENAI_API_KEY"), expected);
 			assert.deepEqual(fs.readFileSync(AUTH_FILE), original);
