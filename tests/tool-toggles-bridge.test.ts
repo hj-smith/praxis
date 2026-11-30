@@ -2,7 +2,7 @@
  * The P2 tool-toggle bridge (2026-09-19): AgentBuildOptions.toolToggles is
  * first-class — the agent constructors thread it to the factories' enabled?
  * param (an explicit opts.tools registry is never filtered), and the
- * settings write side rejects unknown tool keys against TOGGLEABLE_TOOLS
+ * settings write side ignores unknown tool keys against TOGGLEABLE_TOOLS
  * (the definitive adjudicated list — a persisted `quiz: false` would
  * genuinely drop the quiz once the bridge honors the delta).
  *
@@ -87,13 +87,10 @@ describe("parseAgentSettingsBody: tool keys validate at write time", () => {
 		assert.deepEqual(r.ok && r.settings.tools, { explain: true });
 	});
 
-	it("unknown keys are rejected with the supported list (the quiz wedge never persists)", () => {
-		const r = parse({ quiz: false });
-		assert.equal(r.ok, false);
-		assert.match(!r.ok && r.error, /unknown tool "quiz" \(supported: research, demo, visual, pdf, explain\)/);
-		const typo = parse({ reasearch: false });
-		assert.equal(typo.ok, false);
-		assert.match(!typo.ok && typo.error, /unknown tool "reasearch"/);
+	it("unknown keys are ignored without rejecting known overrides", () => {
+		assert.deepEqual(parse({ quiz: false, reasearch: true, research: false }), {
+			ok: true, settings: { tools: { research: false } },
+		});
 	});
 
 	it("absent tools field is fine (absent = enabled everywhere)", () => {

@@ -404,7 +404,7 @@ export interface MdRenderingSettings {
 /** Appearance settings — theme, color overrides, type, markdown emphasis. */
 export interface AppearanceSettings {
 	language?: "auto" | "en" | "zh-CN";
-	/** Whole-interface scale in percent, 85–150 (default 100). */
+	/** Whole-interface scale in percent (default 100). */
 	uiScale?: number;
 	/** "system" follows the OS preference (the default); "light" and "dark" pin it. */
 	mode?: "dark" | "light" | "system";
@@ -424,7 +424,7 @@ export interface AppearanceSettings {
 	/** The main reading font (everything that is Source Sans 3 today), by
 	 *  name — user-chosen from installed fonts. null = Source Sans 3. */
 	fontFamily?: string | null;
-	/** Reading font size in px (12–24, default 16). Headings render as
+	/** Reading font size in px (default 16). Headings render as
 	 *  multiples of this, so one knob scales the document coherently. */
 	proseFontSize?: number;
 	/** Permit normal font ligatures in code (including inline code and code editors). Default false; prose is unaffected. */
@@ -433,8 +433,7 @@ export interface AppearanceSettings {
 	sessionNameSerif?: boolean;
 	/** Single-line monospace rows in the session sidebar. Default false. */
 	compactSessionList?: boolean;
-	/** Session transcript maximum width in rem (TRANSCRIPT_WIDTH_MIN_REM–
-	 *  TRANSCRIPT_WIDTH_MAX_REM, even steps). Absent = Full (no cap). Caps
+	/** Session transcript maximum width in whole rem. Absent = Full (no cap). Caps
 	 *  everything in the transcript, centered; narrow windows keep the
 	 *  column's own margins. It is also the adapted question card's limit. */
 	transcriptMaxWidth?: number;
@@ -444,22 +443,10 @@ export interface AppearanceSettings {
 	mdRendering?: MdRenderingSettings;
 }
 
-/** Transcript width bounds (rem). The minimum is the default composer
- *  width; the slider's top step before Full is the maximum. */
-export const TRANSCRIPT_WIDTH_MIN_REM = 46;
-export const TRANSCRIPT_WIDTH_MAX_REM = 120;
-export const TRANSCRIPT_WIDTH_STEP_REM = 2;
-
-/** A valid stored transcript width: an even integer rem inside the bounds. */
-export function isTranscriptMaxWidth(value: unknown): value is number {
-	return (
-		typeof value === "number" &&
-		Number.isInteger(value) &&
-		value >= TRANSCRIPT_WIDTH_MIN_REM &&
-		value <= TRANSCRIPT_WIDTH_MAX_REM &&
-		(value - TRANSCRIPT_WIDTH_MIN_REM) % TRANSCRIPT_WIDTH_STEP_REM === 0
-	);
-}
+export const UI_SCALE_RANGE = [50, 200] as const;
+export const PROSE_FONT_RANGE = [10, 32] as const;
+export const HEADING_WEIGHT_RANGE = [100, 900] as const;
+export const TRANSCRIPT_WIDTH_RANGE = [30, 200] as const;
 
 /** Knowledge-graph settings — a strict dependency ladder (owner decision
  *  2026-09-19): graph → embedding → clustering → labeling, each rung only
@@ -500,8 +487,8 @@ export interface GraphSettings {
 	 *  per the owner's dispatch): every run pays the graph-carrying
 	 *  prompt overhead out of the write channel's money — a budget below
 	 *  ~500 tokens would fire penny-batches that cost more per extracted
-	 *  token than the content is worth, so the sanitizer clamps and the
-	 *  PUT rejects below it. NO CEILING on purpose: a large budget just
+	 *  token than the content is worth, so values below it clamp to the floor.
+	 *  NO CEILING on purpose: a large budget just
 	 *  delays extraction — the user's stated cost/thoroughness tradeoff,
 	 *  not a misconfiguration to police. */
 	extractionChunkTokens?: number;
@@ -606,17 +593,12 @@ export const FACTORY_SETTINGS: FactorySettings = {
 	compaction: { thresholdTokens: 150_000, includeReasoning: false },
 };
 
-/** The chunk budget's validated floor (GraphSettings.extractionChunkTokens
- *  — see its doc for the penny-batch rationale; the settings PUT names this
- *  in its rejection, the sanitizer clamps to it). */
 export const EXTRACTION_CHUNK_TOKENS_FLOOR = 500;
+export const COMPACTION_THRESHOLD_FLOOR = 32_000;
+
+export const clamp = (value: number, min: number, max = Infinity) => Math.min(Math.max(value, min), max);
 
 // ─── Sanitizer ─────────────────────────────────────────────────────────────
-
-const PROSE_FONT_MIN = 12;
-const PROSE_FONT_MAX = 24;
-
-const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), max);
 
 /** #rgb / #rrggbb (case-insensitive) — the only color format we accept. */
 export function isHexColor(value: string): boolean {
@@ -823,7 +805,7 @@ function sanitizeMdRendering(raw: unknown): MdRenderingSettings {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return out;
 	const r = raw as Record<string, unknown>;
 	if (typeof r.headingWeight === "number" && Number.isFinite(r.headingWeight)) {
-		out.headingWeight = clamp(Math.round(r.headingWeight), 100, 900);
+		out.headingWeight = clamp(Math.round(r.headingWeight), ...HEADING_WEIGHT_RANGE);
 	}
 	if (r.boldColor !== undefined) out.boldColor = sanitizeHexOrNull(r.boldColor);
 	if (r.italicColor !== undefined) out.italicColor = sanitizeHexOrNull(r.italicColor);
@@ -834,7 +816,7 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	const out: AppearanceSettings = sanitizeBuiltinThemeSettings(raw);
 	if (raw.language === "auto" || raw.language === "en" || raw.language === "zh-CN") out.language = raw.language;
 	if (raw.mode === "dark" || raw.mode === "light" || raw.mode === "system") out.mode = raw.mode;
-	if (typeof raw.uiScale === "number" && Number.isFinite(raw.uiScale)) out.uiScale = clamp(Math.round(raw.uiScale), 85, 150);
+	if (typeof raw.uiScale === "number" && Number.isFinite(raw.uiScale)) out.uiScale = clamp(Math.round(raw.uiScale), ...UI_SCALE_RANGE);
 	if (isThemeId(raw.theme)) out.theme = raw.theme;
 	if (raw.background !== undefined) out.background = sanitizeHexOrNull(raw.background);
 	if (raw.colors !== null && typeof raw.colors === "object" && !Array.isArray(raw.colors)) {
@@ -849,7 +831,7 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 		out.fontFamily = typeof raw.fontFamily === "string" && raw.fontFamily.trim() ? raw.fontFamily : null;
 	}
 	if (typeof raw.proseFontSize === "number" && Number.isFinite(raw.proseFontSize)) {
-		out.proseFontSize = clamp(Math.round(raw.proseFontSize), PROSE_FONT_MIN, PROSE_FONT_MAX);
+		out.proseFontSize = clamp(Math.round(raw.proseFontSize), ...PROSE_FONT_RANGE);
 	}
 	const codeLigatures = boolOrDrop(raw.codeLigatures);
 	if (codeLigatures !== undefined) out.codeLigatures = codeLigatures;
@@ -857,8 +839,9 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	if (sessionNameSerif !== undefined) out.sessionNameSerif = sessionNameSerif;
 	const compactSessionList = boolOrDrop(raw.compactSessionList);
 	if (compactSessionList !== undefined) out.compactSessionList = compactSessionList;
-	// Invalid widths drop on read (= Full); the PUT parser rejects them.
-	if (isTranscriptMaxWidth(raw.transcriptMaxWidth)) out.transcriptMaxWidth = raw.transcriptMaxWidth;
+	if (typeof raw.transcriptMaxWidth === "number" && Number.isFinite(raw.transcriptMaxWidth)) {
+		out.transcriptMaxWidth = clamp(Math.round(raw.transcriptMaxWidth), ...TRANSCRIPT_WIDTH_RANGE);
+	}
 	const adaptiveQuestions = boolOrDrop(raw.adaptiveQuestions);
 	if (adaptiveQuestions !== undefined) out.adaptiveQuestions = adaptiveQuestions;
 	if (raw.mdRendering !== undefined) out.mdRendering = sanitizeMdRendering(raw.mdRendering);
@@ -889,16 +872,10 @@ function sanitizeGraph(raw: Record<string, unknown>): GraphSettings {
 	if (rendering !== undefined) out.rendering = rendering;
 	const rawTokens = raw.extractionChunkTokens;
 	if (typeof rawTokens === "number" && Number.isFinite(rawTokens) && rawTokens > 0) {
-		out.extractionChunkTokens = Math.max(EXTRACTION_CHUNK_TOKENS_FLOOR, Math.floor(rawTokens));
+		out.extractionChunkTokens = clamp(Math.floor(rawTokens), EXTRACTION_CHUNK_TOKENS_FLOOR);
 	}
 	return out;
 }
-
-/** clamp-never-reject (the sanitizer's discipline): a finite positive
- *  number floors to COMPACTION_THRESHOLD_FLOOR, anything else drops (the
- *  factory default resolves at read time). Exported for the PUT parser's
- *  reject-with-rationale (the graph chunk-budget precedent). */
-export const COMPACTION_THRESHOLD_FLOOR = 32_000;
 
 function sanitizeCompaction(raw: Record<string, unknown>): CompactionSettings {
 	const out: CompactionSettings = {};
@@ -906,7 +883,7 @@ function sanitizeCompaction(raw: Record<string, unknown>): CompactionSettings {
 	if (includeReasoning !== undefined) out.includeReasoning = includeReasoning;
 	const rawTokens = raw.thresholdTokens;
 	if (typeof rawTokens === "number" && Number.isFinite(rawTokens) && rawTokens > 0) {
-		out.thresholdTokens = Math.max(COMPACTION_THRESHOLD_FLOOR, Math.floor(rawTokens));
+		out.thresholdTokens = clamp(Math.floor(rawTokens), COMPACTION_THRESHOLD_FLOOR);
 	}
 	return out;
 }
