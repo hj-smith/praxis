@@ -88,6 +88,8 @@ test("renderer controls have no lease or general token bridge, and require the t
 	const BrowserWindow = { fromWebContents: (value: unknown) => value === contents ? win : null };
 	assert(trustedSender({ sender: contents, senderFrame: mainFrame }, origin, BrowserWindow));
 	assert(!trustedSender({ sender: contents, senderFrame: { url: mainFrame.url } }, origin, BrowserWindow));
+	mainFrame.url = "not a URL";
+	assert.throws(() => trustedSender({ sender: contents, senderFrame: mainFrame }, origin, BrowserWindow), /Invalid URL/);
 	mainFrame.url = "https://thirdparty.invalid/";
 	assert(!trustedSender({ sender: contents, senderFrame: mainFrame }, origin, BrowserWindow));
 	assert.equal(browserServiceSpawnEnv({ LH_DESKTOP_API_SECRET: secret, LH_DESKTOP_SERVER: "1" }).LH_DESKTOP_API_SECRET, undefined);

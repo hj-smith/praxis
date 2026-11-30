@@ -239,94 +239,90 @@ describe("status observation never controls the updater", () => {
 	});
 });
 
-describe("startup, timer, trusted IPC and menu wiring", () => {
-	it("starts and retains the 24h timer without any Settings subscription, checking current preference each time", async () => {
-		const f = fixture(); f.setSettings({ general: { autoUpdate: false } });
-		await f.run("main()");
-		assert.equal(f.updater.checks, 0);
-		assert.equal(f.intervals.length, 1); assert.equal(f.intervals[0]!.delay, 24 * 60 * 60 * 1000);
-		f.setSettings({ general: { autoUpdate: true } }); f.intervals[0]!.callback(); await Promise.resolve();
-		assert.equal(f.updater.checks, 1);
-		f.windows.length = 0; f.intervals[0]!.callback(); await Promise.resolve();
-		assert.equal(f.updater.checks, 2, "checks also work with every window closed");
+it("packaged Praxis boots and opens another window without starting the updater or fetching announcements", async () => {
+	const url = "http://127.0.0.1:9000";
+	const windows: FakeWindow[] = [];
+	const handles = new Map<string, (event: unknown) => unknown>();
+	const listeners = new Map<string, (...args: never[]) => void>();
+	const modules: string[] = [], requests: string[] = [], writes: string[] = [];
+	const alerts: string[] = [], exits: number[] = [], errors: string[] = [];
+	const intervals: number[] = [];
+	const processStub = Object.assign(new EventEmitter(), { argv: [], env: {}, platform: "win32", resourcesPath: "/fixture" });
+	class FakeWindow extends EventEmitter {
+		static getAllWindows() { return windows; }
+		static fromWebContents(sender: unknown) { return windows.find(win => win.webContents === sender); }
+		webContents = Object.assign(new EventEmitter(), { mainFrame: { url }, setWindowOpenHandler() {} });
+		constructor(readonly options: { minWidth?: number; minHeight?: number }) { super(); windows.push(this); }
+		loadURL(target: string) { assert.equal(target, url); }
+	}
+	const app = Object.assign(new EventEmitter(), {
+		isPackaged: true, setName() {}, getPath: () => "/fixture/user-data",
+		requestSingleInstanceLock: () => true, whenReady: async () => {},
+		quit: () => assert.fail("the original process must keep running"),
+		exit: (code: number) => exits.push(code),
 	});
-
-	it("ON/default boot checks immediately and status never disables the scheduled check", async () => {
-		const f = fixture(); f.setSettings({ version: 1 }); await f.run("main()");
-		assert.equal(f.updater.checks, 1);
-		f.run('reportUpdateStatus("downloading", "0.3.8")'); f.intervals[0]!.callback(); await Promise.resolve();
-		assert.equal(f.updater.checks, 2);
-	});
-
-	it("snapshot/manual IPC accepts only an owned main frame and snapshot reads never check", async () => {
-		const f = fixture(); f.setSettings({ general: { autoUpdate: false } }); await f.run("main()");
-		const sender = f.windows[0]!.webContents;
-		const event = { sender, senderFrame: sender.mainFrame };
-		const get = f.handles.get("lh:update:get")!; const check = f.handles.get("lh:update:check")!;
-		assert.equal((get(event) as { status: string }).status, "idle"); assert.equal(f.updater.checks, 0);
-		check(event); assert.equal(f.updater.checks, 1);
-		for (const bad of [
-			{ sender: {}, senderFrame: sender.mainFrame },
-			{ sender, senderFrame: { url: sender.mainFrame.url } },
-		]) {
-			assert.throws(() => get(bad), /Untrusted/); assert.throws(() => check(bad), /Untrusted/);
+	let menu: unknown;
+	let checkPermission!: (_wc: unknown, permission: string, origin: string) => boolean;
+	let requestPermission!: (_wc: unknown, permission: string, callback: (allowed: boolean) => void, details: { requestingUrl: string }) => void;
+	const electron = {
+		app, BrowserWindow: FakeWindow, nativeTheme: {},
+		Menu: { buildFromTemplate: (value: unknown) => value, setApplicationMenu: (value: unknown) => { menu = value; } },
+		ipcMain: { handle: handles.set.bind(handles), on: listeners.set.bind(listeners) },
+		dialog: { showErrorBox: (_title: string, message: string) => alerts.push(message) },
+		session: { defaultSession: {
+			webRequest: { onBeforeSendHeaders() {} },
+			setPermissionCheckHandler: (fn: typeof checkPermission) => { checkPermission = fn; },
+			setPermissionRequestHandler: (fn: typeof requestPermission) => { requestPermission = fn; },
+		} },
+	};
+	const context = {
+		require(id: string) {
+			modules.push(id);
+			if (id === "electron") return electron;
+			if (id === "node:fs") return { statSync: () => undefined, existsSync: () => false, readFileSync: () => "{}",
+				writeFileSync: (file: string) => writes.push(file), appendFileSync: (file: string) => writes.push(file), mkdirSync() {} };
+			if (id === "./subscriptions.cjs") return { createSubscriptions: () => ({ ready: Promise.resolve() }) };
+			if (id === "./chatgpt.cjs") return { createChatGPT: () => ({}), fileStore() {} };
+			if (id === "node:net") return { createServer: () => ({ address: () => ({ port: 9000 }), listen: (_port: number, _host: string, ready: () => void) => ready(), close: (ready: () => void) => ready(), on() {} }) };
+			if (id === "node:http") return { get: (_url: string, ready: (response: unknown) => void) => { ready({ statusCode: 200, resume() {} }); return { on() {} }; } };
+			if (id === "node:child_process") return { spawn: () => Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() }) };
+			if (id === "electron-updater") return { autoUpdater: { on() {}, checkForUpdates() { requests.push("updater"); return Promise.resolve(null); } } };
+			if (id === "./startup-messages.cjs") return { dismissalStore() {}, startMessages() { requests.push("https://learnharness.ai/startup-messages.json"); } };
+			return mainRequire(id);
+		},
+		__dirname: path.dirname(mainFile), process: processStub, URL, AbortSignal,
+		fetch: async (target: string) => { requests.push(target); return { ok: false }; },
+		console: { log() {}, error: (...parts: string[]) => errors.push(parts.join(" ")) },
+		setInterval: (_fn: unknown, ms: number) => intervals.push(ms),
+	};
+	runInContext(mainSource, createContext(context), { filename: mainFile });
+	// A second launch can arrive while the first one is still starting the server.
+	await app.listeners("second-instance")[0]!();
+	assert.equal(windows.length, 2);
+	for (const win of windows) {
+		assert.equal(win.options.minWidth, undefined);
+		assert.equal(win.options.minHeight, undefined);
+		const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
+		assert.equal((handles.get("lh:update:get")!(event) as { status: string }).status, "disabled");
+		assert.equal(handles.get("lh:startup-message:take")!(event), null);
+		assert.equal(handles.get("lh:startup-message:dismiss")!(event), false);
+		for (const permission of ["clipboard-read", "notifications"]) {
+			assert.equal(checkPermission(win.webContents, permission, url), true);
+			assert.equal(checkPermission(win.webContents, permission, "https://other.example"), false);
+			requestPermission(win.webContents, permission, result => assert.equal(result, true), { requestingUrl: url });
 		}
-		sender.mainFrame.url = "https://untrusted.invalid/";
-		assert.throws(() => check(event), /Untrusted/);
-		assert.equal(f.updater.checks, 1);
-	});
+	}
+	assert.deepEqual(requests, ["http://127.0.0.1:3000/api/health"]);
+	assert.equal(modules.includes("electron-updater"), false);
+	assert.equal(modules.includes("./startup-messages.cjs"), false);
+	assert.deepEqual(intervals, []);
+	assert.equal(listeners.has("lh:update-install"), false);
+	assert.equal(handles.has("lh:update:check"), false);
+	assert.doesNotMatch(JSON.stringify(menu), /Check for Updates/);
+	assert.equal(writes.some(file => file.endsWith("main.log")), false);
 
-	it("restart-to-install IPC accepts only a live owned main frame at the exact app origin", async () => {
-		const f = fixture(); await f.run("main()");
-		const win = f.windows[0]!;
-		const sender = win.webContents;
-		const install = f.listeners.get("lh:update-install")!;
-		const foreign = f.window().webContents; // Same URL, but not registered by createWindow.
-		f.run("serverProcess = fixtureChild");
-		for (const bad of [
-			{ sender: {}, senderFrame: sender.mainFrame },
-			{ sender, senderFrame: { url: sender.mainFrame.url } },
-			{ sender, senderFrame: undefined },
-			{ sender: foreign, senderFrame: foreign.mainFrame },
-		]) install(bad);
-		const ownUrl = sender.mainFrame.url;
-		for (const url of ["https://untrusted.invalid/", "http://127.0.0.1:9001/", "not a URL"]) {
-			sender.mainFrame.url = url; // Navigation changes the current frame's URL, not its identity.
-			install({ sender, senderFrame: sender.mainFrame });
-		}
-		assert.deepEqual(f.order, [], "untrusted requests neither kill the server nor reach quit-and-install");
-		sender.mainFrame.url = ownUrl;
-		install({ sender, senderFrame: sender.mainFrame });
-		assert.deepEqual(f.order, ["SIGTERM", "install"], "legitimate Restart still stops the server before installation");
-		win.emit("closed");
-		install({ sender, senderFrame: sender.mainFrame });
-		assert.deepEqual(f.order, ["SIGTERM", "install"], "closing the window revokes its membership");
-	});
-
-	it("menu restores/focuses a minimized window, opens General, and manually checks while OFF", async () => {
-		const f = fixture(); f.setSettings({ general: { autoUpdate: false } }); await f.run("main()");
-		const win = f.windows[0]!; win.webContents.loading = false; win.minimized = true;
-		f.menuCheck();
-		assert.equal(win.minimized, false); assert.equal(win.focused, true);
-		assert.ok(win.webContents.messages.some(message => message.channel === "lh:open-settings" && message.value === "general"));
-		assert.equal(f.updater.checks, 1);
-	});
-
-	it("menu reopens a window and delivers General after load; loading existing windows are covered too", async () => {
-		const f = fixture(); f.setSettings({ general: { autoUpdate: false } }); await f.run("main()");
-		f.windows.length = 0; f.menuCheck();
-		assert.equal(f.windows.length, 1); assert.equal(f.updater.checks, 1);
-		const win = f.windows[0]!;
-		assert.ok(!win.webContents.messages.some(message => message.channel === "lh:open-settings"));
-		win.webContents.emit("did-finish-load");
-		assert.ok(win.webContents.messages.some(message => message.channel === "lh:open-settings"));
-		f.menuCheck(); win.webContents.emit("did-finish-load");
-		assert.equal(win.webContents.messages.filter(message => message.channel === "lh:open-settings").length, 2);
-	});
-
-	it("menu navigation failure does not prevent its manual check", async () => {
-		const f = fixture(); f.setSettings({ general: { autoUpdate: false } }); await f.run("main()");
-		f.windows[0]!.webContents.fails = true; f.windows[0]!.webContents.loading = false;
-		f.menuCheck(); assert.equal(f.updater.checks, 1);
-	});
+	processStub.emit("uncaughtException", new TypeError("fixture callback failed"));
+	assert.deepEqual(alerts, ["fixture callback failed"]);
+	assert.deepEqual(exits, [1]);
+	assert.match(errors[0]!, /TypeError.*\bat /s);
 });
