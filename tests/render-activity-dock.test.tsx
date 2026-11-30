@@ -334,7 +334,7 @@ describe("activity section render", () => {
 			assert.equal(url, "/api/activity/abort");
 			assert.equal(init?.method, "POST");
 			calls.push(JSON.parse(String(init?.body)));
-			return pending;
+			return calls.length === 1 ? pending : Response.json({ ok: true });
 		});
 		const root = createRoot(dom.document.querySelector("#root")!);
 		try {
@@ -351,7 +351,13 @@ describe("activity section render", () => {
 			assert.equal(face.getAttribute("aria-expanded"), "true", "stop must not collapse the disclosure");
 			assert.equal(stop.hasAttribute("disabled"), true, "pending cancellation disables duplicate clicks");
 			assert.match(dom.document.querySelector("[data-testid='activity-blob-detail']")!.textContent!, /Stopping…/);
-			await act(async () => { finish(Response.json({ ok: true })); });
+			await act(async () => { finish(Response.json({ error: "Worker could not receive cancellation" }, { status: 500 })); });
+			assert.equal(stop.hasAttribute("disabled"), false, "a failed cancellation can be retried");
+			assert.match(dom.document.querySelector('[role="alert"]')!.textContent!, /Could not stop: Worker could not receive cancellation/);
+			await act(async () => { stop.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+			assert.deepEqual(calls, [request, request]);
+			assert.equal(stop.hasAttribute("disabled"), false, "a completed request releases the button immediately");
+			assert.equal(dom.document.querySelector('[role="alert"]'), null);
 			await act(async () => { root.render(<ActivitySection feed={{ jobs: [], extractions: [] }} />); });
 			assert.equal(dom.document.querySelector("[data-testid='activity-abort']"), null, "settled feed removes the control");
 		} finally {

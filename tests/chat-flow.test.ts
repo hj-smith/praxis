@@ -1028,11 +1028,13 @@ describe("renameChat (the header's click-to-edit title)", () => {
 		);
 	});
 
-	it("falls back to Untitled session on an all-whitespace title (the honest floor)", () => {
+	it("persists an all-whitespace rename as an empty title", () => {
 		const chat = chatStore.createChat("keep me");
 		createdChats.push(chat.id);
 		const renamed = chatStore.renameChat(chat.id, "   ");
-		assert.equal(renamed.title, "Untitled session");
+		assert.equal(renamed.title, "");
+		assert.equal(chatStore.getChat(chat.id)!.title, "");
+		assert.equal(chatStore.getChat(chat.id)!.titleSource, "user");
 	});
 });
 

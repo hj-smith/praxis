@@ -1,4 +1,4 @@
-import { moveChat, compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
+import { moveChat, compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
 import { pendingPluginQuestionOf, activeProblemOf } from "@/src/core";
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -51,82 +51,62 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	});
 }
 
-/**
- * Rename (2026-09-17): the header's click-to-edit title commits here.
- * Validation is a single rule — a non-empty string after trim (the store's
- * "Untitled session" floor is never reached from this route). updatedAt is
- * deliberately NOT bumped: a rename must not reorder the sidebar (same
- * rule as the settings PUT).
- */
+/** A rename leaves updatedAt alone to preserve sidebar order. */
+function renameSession(id: string, title: unknown): Response {
+	if (typeof title !== "string") return Response.json({ error: "title must be a string" }, { status: 400 });
+	try {
+		if (!getChat(id)) return Response.json({ error: "Not found" }, { status: 404 });
+		return Response.json({ title: stores.chatStore.renameChat(id, title).title });
+	} catch (error) {
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+	}
+}
+
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
-	if (!getChat(id)) return Response.json({ error: "Not found" }, { status: 404 });
-	const body = (await req.json().catch(() => null)) as { title?: unknown } | null;
-	if (typeof body?.title !== "string" || body.title.trim() === "") {
-		return Response.json({ error: "title must be a non-empty string" }, { status: 400 });
+	try {
+		const body = await req.json();
+		return renameSession(id, body?.title);
+	} catch (error) {
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 });
 	}
-	const title = body.title.trim();
-	const record = stores.chatStore.renameChat(id, title);
-	return Response.json({ title: record.title });
 }
 
 /**
  * DELETE /api/chats/[id]?mode=preserve-graph|delete-nodes — session deletion
- * (wave 6, owner rulings 2026-09-22/23). The mode is REQUIRED and explicit:
- * no default, because the two differ in destructiveness —
- *
- *   preserve-graph  the session record, its jobs, and its extraction
- *                   bookkeeping (coverage/checkpoint rows) die; the graph
- *                   keeps every contribution the session merged.
- *   delete-nodes    "this session never happened": every ledger trace of
- *                   the session goes too — provenance, link lines,
- *                   events, mappings — and orphaned nodes die entirely
- *                   (shared nodes survive automatically, their other
- *                   sessions' content intact).
- *
- * Gates are the server orchestration's (server/chats.ts deleteChatSession):
- * 409 while a turn or background job is running, 503 while the session's
- * extraction is winding down after its abort — both retryable. The
- * response carries what was removed plus the new graphRevision (the
- * version stamp the UI polls to refetch clusters/layout).
+ * The default preserve-graph mode drops the record, jobs and extraction
+ * bookkeeping while keeping graph contributions. The explicit delete-nodes
+ * mode also removes those contributions and any orphaned nodes.
  */
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
-	const mode = new URL(req.url).searchParams.get("mode");
+	const mode = new URL(req.url).searchParams.get("mode") ?? "preserve-graph";
 	if (mode !== "preserve-graph" && mode !== "delete-nodes") {
 		return Response.json(
 			{
-				error: 'mode is required and must be "preserve-graph" or "delete-nodes"',
+				error: 'mode must be "preserve-graph" or "delete-nodes"',
 				code: "bad_mode",
 			},
 			{ status: 400 },
 		);
 	}
-	const outcome = await deleteChatSession(id, mode as ChatDeleteMode);
-	if (!outcome.ok) {
-		return Response.json(
-			{
-				error: outcome.error,
-				code: outcome.code,
-				...("jobIds" in outcome ? { jobIds: outcome.jobIds } : {}),
-		},
-			{ status: outcome.status },
-		);
+	try {
+		const outcome = deleteChatSession(id, mode);
+		if (!outcome.ok) {
+			return Response.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
+		}
+		return Response.json(outcome);
+	} catch (error) {
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
 	}
-	return Response.json({
-		ok: true,
-		mode: outcome.mode,
-		stats: outcome.stats,
-		jobsRemoved: outcome.jobsRemoved,
-		graphRevision: outcome.graphRevision,
-	});
 }
 
 
-/** Reversible organization; permanent deletion remains the explicit DELETE route. */
+/** Rename or change reversible organization. */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
-	const { action } = await req.json();
+	const { action, title } = await req.json();
+	if (action === undefined && title !== undefined) return renameSession(id, title);
 	if (!["archive", "unarchive", "trash", "restore"].includes(action)) return Response.json({ error: "Unknown action" }, { status: 400 });
 	const record = moveChat(id, action);
 	return record ? Response.json({ ok: true, archivedAt: record.archivedAt, trashedAt: record.trashedAt }) : Response.json({ error: "Not found" }, { status: 404 });

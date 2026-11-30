@@ -371,7 +371,7 @@ export function SessionRow({
 		>
 			<SessionStatus busy={chat.busy || chat.compacting} />
 			<span className="min-w-0 flex-1">
-				<span className={cn("block truncate", sidebarNameFont(compact))}>{displayTitle(chat.title, chat.kind)}</span>
+				<span className={cn("block truncate", sidebarNameFont(compact))}>{displayTitle(chat.title, chat.kind) || t("main.untitledSession")}</span>
 				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat, t)}</span>}
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —
@@ -449,12 +449,23 @@ export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false
 export type SessionKindFilter = "teach" | "all" | "practice";
 const KIND_FILTER_KEY = "lh:session-kind-filter";
 
+async function readSessionResponse<T>(response: Response): Promise<T> {
+	if (!response.ok) {
+		const text = await response.text();
+		const body = response.headers.get("content-type")?.includes("application/json") ? JSON.parse(text) : null;
+		throw new Error(body?.error ?? (text || String(response.status)));
+	}
+	return response.json();
+}
+
 function SessionsSidebar() {
 	const t = useT();
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
 	const { open, toggle } = useSidebar();
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
+	const [loadError, setLoadError] = useState<string | null>(null);
+	const [renameError, setRenameError] = useState<string | null>(null);
 	const [query, setQuery] = useState("");
 	const [sessionLocation, setSessionLocation] = useState<"active" | "archived" | "trash">("active");
 	const [moveError, setMoveError] = useState("");
@@ -538,11 +549,11 @@ function SessionsSidebar() {
 		refreshInFlightRef.current = true;
 		try {
 			const res = await fetch("/api/chats?scope=all", { cache: "no-store" });
-			const d = (await res.json()) as { chats: ChatListItem[] };
-			setChats(d.chats);
-		} catch {
-			// a transient failure keeps the last snapshot
-			setChats((prev) => prev ?? []);
+			const { chats } = await readSessionResponse<{ chats: ChatListItem[] }>(res);
+			setChats(chats);
+			setLoadError(null);
+		} catch (error) {
+			setLoadError(error instanceof Error ? error.message : String(error));
 		} finally {
 			refreshInFlightRef.current = false;
 		}
@@ -690,21 +701,20 @@ function SessionsSidebar() {
 	// commit rides the SAME plumbing as the header rename — PUT the title,
 	// then lh:chat-renamed patches every listener (this sidebar's own
 	// listener patches the snapshot instantly; an open chat header hears
-	// it too). Esc discards; empty commit discards (the header's rules).
+	// it too). Esc discards the edit.
 	const commitRename = useCallback(async (id: string, next: string) => {
 		setRenamingId(null);
-		const t = next.trim();
-		if (t === "") return;
+		setRenameError(null);
 		try {
 			const res = await fetch(`/api/chats/${id}`, {
 				method: "PUT",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ title: t }),
+				body: JSON.stringify({ title: next.trim() }),
 			});
-			if (!res.ok) throw new Error(`rename failed: ${res.status}`);
-			window.dispatchEvent(new CustomEvent("lh:chat-renamed", { detail: { id, title: t } }));
-		} catch (err) {
-			console.error("rename failed:", err); // keep the old title
+			const { title } = await readSessionResponse<{ title: string }>(res);
+			window.dispatchEvent(new CustomEvent("lh:chat-renamed", { detail: { id, title } }));
+		} catch (error) {
+			setRenameError(error instanceof Error ? error.message : String(error));
 		}
 	}, []);
 
@@ -751,7 +761,7 @@ function SessionsSidebar() {
 
 	/* ── Folders (approved plan): drag to move, right-click a folder for
 	   Rename / New subfolder / Delete. ── */
-	const folderDrop = useSidebarDrop(sessionLocation === "trash" ? undefined : treeOrganization, changeFolders);
+	const folderDrop = useSidebarDrop(sessionLocation === "trash" ? undefined : treeOrganization, changeFolders, reportFolderFailure);
 	const [creatingFolder, setCreatingFolder] = useState<{ parentId: string | null } | null>(null);
 	const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
 	const [ctxFolderId, setCtxFolderId] = useState<string | null>(null);
@@ -1070,6 +1080,8 @@ function SessionsSidebar() {
 					</button>)}
 				</div>
 				{sessionLocation === "trash" && <p className="mx-3 mt-2 text-xs text-muted-foreground">{t("main.trashHint")}</p>}
+				{loadError !== null && <p role="alert" className="mx-3 mt-2 break-words text-xs text-destructive">{t("main.sessionsLoadFailed", { reason: loadError })}</p>}
+				{renameError !== null && <p role="alert" className="mx-3 mt-2 break-words text-xs text-destructive">{t("main.renameSessionFailed", { reason: renameError })}</p>}
 				{moveError && <p role="alert" className="mx-3 text-xs text-destructive">{moveError}</p>}
 
 				{folderFailure && (
@@ -1092,7 +1104,7 @@ function SessionsSidebar() {
 						</div>
 					)}
 					{rows === null ? (
-						<div className="px-4 py-4 text-xs text-muted-foreground">{t("main.loading")}</div>
+						loadError === null && <div className="px-4 py-4 text-xs text-muted-foreground">{t("main.loading")}</div>
 					) : rows.length === 0 && (
 						<div className="px-4 py-4 text-xs text-muted-foreground">
 							{query.trim() ? t("main.noMatches") : t("main.noSessions")}

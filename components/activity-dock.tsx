@@ -319,8 +319,7 @@ const KIND_ICON: Record<JobKind, typeof SearchIcon> = {
 	plugin: BotIcon,
 };
 
-/** Abort states per blob id: pending (fired) / failed (backend absent). */
-type AbortState = "pending" | "failed";
+type AbortState = { pending: true } | { pending: false; error: string };
 
 export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
 	const t = useT();
@@ -331,9 +330,6 @@ export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
 	const [openBlob, setOpenBlob] = useState<string | null>(null); // detail, inline-expanded
 	const [abortStates, setAbortStates] = useState<Record<string, AbortState>>({});
 	const now = useNow(blobs.length > 0);
-	// Refs for stable abort handlers (no re-created closures per tick).
-	const abortRef = useRef({ blobs, refresh, setAbortStates });
-	abortRef.current = { blobs, refresh, setAbortStates };
 
 	const totalCost = useMemo(() => {
 		const priced = blobs.map((b) => b.cost).filter((c): c is number => c !== null);
@@ -341,8 +337,7 @@ export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
 	}, [blobs]);
 
 	const abort = useCallback(async (blob: ActivityBlob) => {
-		const { setAbortStates: set } = abortRef.current;
-		set((s) => ({ ...s, [blob.id]: "pending" }));
+		setAbortStates((states) => ({ ...states, [blob.id]: { pending: true } }));
 		try {
 			const res = await fetch("/api/activity/abort", {
 				method: "POST",
@@ -355,23 +350,19 @@ export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
 				}),
 			});
 			if (!res.ok) {
-				// 404 not_found / 409 not_running: the process is already gone —
-				// the desired end state. Refresh and clear; nothing to report.
-				if (res.status === 404 || res.status === 409) {
-					abortRef.current.refresh();
-					set((s) => {
-						const { [blob.id]: _drop, ...rest } = s;
-						return rest;
-					});
-					return;
-				}
-				throw new Error(String(res.status));
+				const text = await res.text();
+				const body = res.headers.get("content-type")?.includes("application/json") ? JSON.parse(text) : null;
+				throw new Error(body?.error ?? body?.reason ?? (text || String(res.status)));
 			}
-			abortRef.current.refresh();
-		} catch {
-			set((s) => ({ ...s, [blob.id]: "failed" }));
+			refresh();
+			setAbortStates((states) => {
+				const { [blob.id]: _drop, ...rest } = states;
+				return rest;
+			});
+		} catch (error) {
+			setAbortStates((states) => ({ ...states, [blob.id]: { pending: false, error: error instanceof Error ? error.message : String(error) } }));
 		}
-	}, []);
+	}, [refresh]);
 
 	// Sidebar-native skin (owner, sidebar round): part of the sidebar's
 	// surface, not a floating card — the border-t separator matches the
@@ -475,21 +466,24 @@ function ActivityBlobRow({
 						<span data-testid="activity-blob-elapsed">{formatElapsed(now - blob.startedAt, t)}</span>
 					</span>
 				</button>
-				{/* The explicit END always on the blob's face (SCOPE) — the popover
-				    is for DETAIL, not the control. A failed abort locks the button and
-				    says why; a succeeded one just makes the blob vanish on refresh. */}
+				{/* Keep the stop button on the face even when the details are open. */}
 				<button
 					type="button"
 					data-testid="activity-abort"
 					onClick={onAbort}
-					disabled={abortState !== undefined}
-					title={abortState === "failed" ? t("main.abortFailed") : t("main.endProcess")}
+					disabled={abortState?.pending}
+					title={t("main.endProcess")}
 					aria-label={t("main.endNamedProcess", { label, title: blob.title })}
 					className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
 				>
 					<SquareIcon className="size-3" />
 				</button>
 			</div>
+			{abortState?.pending === false && (
+				<div role="alert" className="mt-1 break-words text-destructive">
+					{t("main.abortFailed", { reason: abortState.error })}
+				</div>
+			)}
 
 			{detailOpen && (
 				<div
@@ -537,10 +531,7 @@ function ActivityBlobRow({
 							</a>
 						)}
 					</div>
-					<div className="mt-2 text-muted-foreground/80">
-					{abortState === "failed" && t("main.abortFailed")}
-					{abortState === "pending" && t("main.stopping")}
-				</div>
+					{abortState?.pending && <div className="mt-2 text-muted-foreground/80">{t("main.stopping")}</div>}
 				</div>
 			)}
 		</div>
