@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSpeechLabels } from "./labels";
 import type { SpeechOptions, SpeechPlaybackResult } from "./types";
-import { openMicrophone, routeToSpeaker } from "./audio-devices";
-import { defaultVoice } from "./voice-preferences";
+import { openMicrophone } from "./audio-devices";
+import { SpeechPrefetchQueue, stopActiveSpeech } from "./prefetch-queue";
 
 function cancelled(): DOMException {
 	return new DOMException("Speech operation cancelled", "AbortError");
@@ -25,8 +25,6 @@ export function isSpeechCancelled(error: unknown): boolean {
 	return error instanceof Error && error.name === "AbortError";
 }
 
-let activePlaybackStop: (() => void) | null = null;
-
 interface RecordingSession {
 	promise: Promise<Blob>;
 	resolve: (blob: Blob) => void;
@@ -40,111 +38,36 @@ interface RecordingSession {
 export function useSpeech() {
 	const speechLabels = useSpeechLabels();
 	const [playback, setPlayback] = useState<"idle" | "loading" | "playing">("idle");
-	const [fallback, setFallback] = useState(false);
 	const [isRecording, setIsRecording] = useState(false);
 	const [isStartingRecording, setIsStartingRecording] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const mounted = useRef(true);
 	const playbackId = useRef(0);
-	const fetchController = useRef<AbortController | null>(null);
-	const cancelPlayback = useRef<(() => void) | null>(null);
+	const queue = useRef<SpeechPrefetchQueue | null>(null);
 	const recording = useRef<RecordingSession | null>(null);
 
 	const stopSpeaking = useCallback(() => {
-		if (activePlaybackStop === stopSpeaking) activePlaybackStop = null;
 		playbackId.current++;
-		fetchController.current?.abort();
-		fetchController.current = null;
-		cancelPlayback.current?.();
-		cancelPlayback.current = null;
-		if (mounted.current) setPlayback("idle");
+		queue.current?.stop();
 	}, []);
 
 	const speak = useCallback(async (text: string, options: SpeechOptions = {}): Promise<SpeechPlaybackResult> => {
-		activePlaybackStop?.();
-		stopSpeaking();
-		activePlaybackStop = stopSpeaking;
-		setFallback(false);
-		const ticket = playbackId.current;
-		if (!text.trim()) return { engine: "none", cache: null, fallback: false };
+		stopActiveSpeech();
+		const ticket = ++playbackId.current;
 		setError(null);
-		setPlayback("loading");
-		const controller = new AbortController();
-		// The service requires lang; the browser locale is the default for speak(text).
-		const lang = options.lang || navigator.language;
-		fetchController.current = controller;
-		const current = () => mounted.current && ticket === playbackId.current;
+		queue.current ??= new SpeechPrefetchQueue();
 		try {
-			try {
-				const response = await fetch("/api/speech/tts", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ text, ...options, voice: options.voice ?? (defaultVoice() || undefined), lang }),
-					signal: controller.signal,
-				});
-				if (!response.ok) throw new Error(speechLabels.playbackFailed);
-				const blob = await response.blob();
-				if (!current()) throw cancelled();
-				const objectUrl = URL.createObjectURL(blob);
-				await new Promise<void>((resolve, reject) => {
-					const audio = new Audio(objectUrl);
-					const clean = () => {
-						audio.onended = null;
-						audio.onerror = null;
-						audio.pause();
-						audio.removeAttribute("src");
-						URL.revokeObjectURL(objectUrl);
-						if (current()) cancelPlayback.current = null;
-					};
-					cancelPlayback.current = () => { clean(); reject(cancelled()); };
-					audio.onended = () => { clean(); resolve(); };
-					audio.onerror = () => { clean(); reject(new Error(speechLabels.playbackFailed)); };
-					setPlayback("playing");
-					void routeToSpeaker(audio)
-						.then(() => audio.play())
-						.catch((cause: unknown) => { clean(); reject(cause); });
-				});
-				return { engine: response.headers.get("X-Engine") ?? "local", cache: response.headers.get("X-Cache"), fallback: false };
-			} catch (cause) {
-				if (!current() || controller.signal.aborted || isSpeechCancelled(cause)) throw cancelled();
-				if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
-					throw new Error(speechLabels.speechUnsupported);
-				}
-				setFallback(true);
-				await new Promise<void>((resolve, reject) => {
-					const utterance = new SpeechSynthesisUtterance(text);
-					utterance.lang = lang;
-					utterance.rate = options.speed ?? 1;
-					const voices = window.speechSynthesis.getVoices();
-					const voice = voices.find((candidate) => candidate.name === options.voice || candidate.voiceURI === options.voice)
-						?? voices.find((candidate) => candidate.lang.toLowerCase() === lang.toLowerCase());
-					if (voice) utterance.voice = voice;
-					const clean = () => {
-						utterance.onend = null;
-						utterance.onerror = null;
-						if (current()) cancelPlayback.current = null;
-					};
-					cancelPlayback.current = () => { clean(); window.speechSynthesis.cancel(); reject(cancelled()); };
-					utterance.onend = () => { clean(); resolve(); };
-					utterance.onerror = () => { clean(); reject(new Error(speechLabels.playbackFailed)); };
-					setPlayback("playing");
-					window.speechSynthesis.speak(utterance);
-				});
-				return { engine: "browser", cache: null, fallback: true };
-			}
+			return await queue.current.speakSentences([text], {
+				...options,
+				onStateChange: (state) => { if (mounted.current) setPlayback(state); },
+			});
 		} catch (cause) {
-			if (current() && !isSpeechCancelled(cause)) {
-				setError(cause instanceof Error ? cause.message : speechLabels.playbackFailed);
+			if (mounted.current && ticket === playbackId.current && !isSpeechCancelled(cause)) {
+				setError(cause instanceof Error ? cause.message : String(cause));
 			}
 			throw cause;
-		} finally {
-			if (current()) {
-				fetchController.current = null;
-				setPlayback("idle");
-				if (activePlaybackStop === stopSpeaking) activePlaybackStop = null;
-			}
 		}
-	}, [stopSpeaking, speechLabels]);
+	}, []);
 
 	const cancelRecording = useCallback(() => {
 		const session = recording.current;
@@ -165,8 +88,7 @@ export function useSpeech() {
 			setError(speechLabels.microphoneUnsupported);
 			return Promise.reject(microphoneUnavailable(speechLabels.microphoneUnsupported));
 		}
-		activePlaybackStop?.();
-		stopSpeaking();
+		stopActiveSpeech();
 		setError(null);
 		setIsStartingRecording(true);
 		let resolve!: (blob: Blob) => void;
@@ -227,7 +149,7 @@ export function useSpeech() {
 			}
 		})();
 		return promise;
-	}, [stopSpeaking, speechLabels]);
+	}, [speechLabels]);
 
 	const stopRecording = useCallback((): Promise<Blob> | undefined => {
 		const session = recording.current;
@@ -247,5 +169,5 @@ export function useSpeech() {
 	}, [stopSpeaking, cancelRecording]);
 
 	const clearError = useCallback(() => setError(null), []);
-	return { speak, stopSpeaking, record, stopRecording, cancelRecording, playback, isSpeaking: playback !== "idle", isRecording, isStartingRecording, error, clearError, fallback };
+	return { speak, stopSpeaking, record, stopRecording, cancelRecording, playback, isSpeaking: playback !== "idle", isRecording, isStartingRecording, error, clearError, fallback: false };
 }

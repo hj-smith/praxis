@@ -150,6 +150,43 @@ describe("SpeechPrefetchQueue", () => {
 		assert.deepEqual(revokedUrls, ["blob:mock-1", "blob:mock-2", "blob:mock-3"]);
 	});
 
+	it("plays each chunk of a long selection in order and stops on the original service error", async () => {
+		const text = "abcdefghij".repeat(500);
+		const fetched: string[] = [];
+		const played: string[] = [];
+		let failAt = 0;
+		const queue = new SpeechPrefetchQueue({
+			fetchImpl: async (_url, init) => {
+				const { text: chunk } = JSON.parse(String(init?.body));
+				assert.ok(Array.from(chunk).length <= 240);
+				fetched.push(chunk);
+				if (fetched.length === failAt) return Response.json({ detail: "VoxCPM2: generation failed" }, { status: 503 });
+				return new Response(chunk, { headers: { "X-Engine": "voxcpm2" } });
+			},
+			createObjectUrl: () => `blob:${played.length}`,
+			revokeObjectUrl: () => {},
+			routeAudio: async () => {},
+			AudioImpl: class {
+				onended: (() => void) | null = null;
+				constructor(private readonly src: string) {}
+				async play() { played.push(this.src); this.onended?.(); }
+				pause() {}
+				removeAttribute() {}
+			} as unknown as new (src?: string) => HTMLMediaElement,
+		});
+		const result = await queue.speakSentences([text], { lang: "en" });
+		assert.equal(fetched.join(""), text);
+		assert.equal(played.length, fetched.length);
+		assert.equal(result.engine, "voxcpm2");
+
+		fetched.length = 0;
+		played.length = 0;
+		failAt = 2;
+		await assert.rejects(queue.speakSentences([text], { lang: "en" }), /VoxCPM2: generation failed/);
+		assert.equal(played.length, 1);
+		assert.equal(fetched.length, 2);
+	});
+
 	it("aborts all in-flight AbortControllers and revokes Object URLs when stopped mid-stream", async () => {
 		const abortedSignals: boolean[] = [];
 		const revokedUrls: string[] = [];

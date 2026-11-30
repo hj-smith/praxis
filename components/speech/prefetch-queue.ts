@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { routeToSpeaker } from "./audio-devices";
-import { isSpeechCancelled } from "./use-speech";
 import { defaultVoice } from "./voice-preferences";
 import type { SpeechOptions, SpeechPlaybackResult } from "./types";
 
@@ -96,6 +95,42 @@ export function splitIntoSpeakableSentences(text: string, _lang?: string): strin
 	return results;
 }
 
+export async function speechResponseError(response: Response): Promise<Error> {
+	const text = await response.text();
+	if (response.headers.get("content-type")?.includes("application/json")) {
+		const { detail, error } = JSON.parse(text);
+		const reason = detail ?? error;
+		if (reason) return new Error(typeof reason === "string" ? reason : JSON.stringify(reason));
+	}
+	return new Error(text || `TTS HTTP ${response.status}`);
+}
+
+// Keep VoxCPM2 requests short enough for one generation. Kokoro additionally
+// splits by phoneme count, and the Edge backend splits by escaped SSML bytes.
+export const LOCAL_SPEECH_CHUNK_CHARS = 240;
+
+function speechChunks(text: string, options: SpeechOptions): string[] {
+	const limit = options.engine === "edge" || options.voice?.startsWith("edge:") ? 1800 : LOCAL_SPEECH_CHUNK_CHARS;
+	if (text.length <= limit) return [text];
+	const sentences = splitIntoSpeakableSentences(text);
+	return (sentences.length ? sentences : [text]).flatMap((sentence) => {
+		const chars = Array.from(sentence);
+		const clips = [];
+		for (let start = 0; start < chars.length;) {
+			let end = Math.min(start + limit, chars.length);
+			if (end < chars.length) {
+				for (let i = end - 1; i >= start + limit / 2; i--) {
+					if (/\s/u.test(chars[i]!)) { end = i + 1; break; }
+				}
+			}
+			const clip = chars.slice(start, end).join("").trim();
+			if (clip) clips.push(clip);
+			start = end;
+		}
+		return clips;
+	});
+}
+
 export interface PrefetchedClip {
 	blob: Blob;
 	engine: string;
@@ -120,6 +155,8 @@ export interface SpeechPrefetchPlayOptions extends SpeechOptions {
 
 let activeQueueStop: (() => void) | null = null;
 
+export function stopActiveSpeech() { activeQueueStop?.(); }
+
 /**
  * Sentence-level TTS prefetch queue: synthesizes sentence `i + 1` in the
  * background via `/api/speech/tts` while sentence `i` plays, routing audio
@@ -139,6 +176,7 @@ export class SpeechPrefetchQueue {
 	private controllers = new Set<AbortController>();
 	private objectUrls = new Set<string>();
 	private cancelCurrentAudio: (() => void) | null = null;
+	private onIdle: (() => void) | undefined;
 	private warmCache = new Map<string, Promise<PrefetchedClip>>();
 	private warmControllers = new Map<string, AbortController>();
 
@@ -159,16 +197,16 @@ export class SpeechPrefetchQueue {
 
 	/** Optional warm-ahead fetch for an upcoming sentence (e.g. next podcast segment). */
 	prefetch(sentence: string, options: SpeechOptions = {}): Promise<PrefetchedClip> | null {
-		const clean = sentence.trim();
-		if (!clean) return null;
+		if (!sentence.trim()) return null;
 		const lang = options.lang || this.getDefaultLang();
+		const voice = options.voice ?? (this.getDefaultVoice() || undefined);
+		const clean = speechChunks(sentence.trim(), { ...options, voice })[0]!;
 		const key = this.cacheKey(clean, lang, options);
 		const existing = this.warmCache.get(key);
 		if (existing) return existing;
 
 		const controller = new AbortController();
 		this.warmControllers.set(key, controller);
-		const voice = options.voice ?? (this.getDefaultVoice() || undefined);
 		const promise = this.fetchImpl("/api/speech/tts", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -182,9 +220,9 @@ export class SpeechPrefetchQueue {
 			}),
 			signal: controller.signal,
 		}).then(async (response) => {
-			this.warmControllers.delete(key);
-			if (!response.ok) throw new Error(`TTS HTTP ${response.status}`);
+			if (!response.ok) throw await speechResponseError(response);
 			const blob = await response.blob();
+			this.warmControllers.delete(key);
 			return {
 				blob,
 				engine: response.headers.get("X-Engine") ?? "local",
@@ -224,6 +262,8 @@ export class SpeechPrefetchQueue {
 			try { this.revokeObjectUrl(url); } catch { /* ignore */ }
 		}
 		this.objectUrls.clear();
+		this.onIdle?.();
+		this.onIdle = undefined;
 	}
 
 	private readonly boundStop = () => this.stop();
@@ -242,6 +282,7 @@ export class SpeechPrefetchQueue {
 		activeQueueStop?.();
 		this.stop();
 		activeQueueStop = this.boundStop;
+		this.onIdle = () => options.onStateChange?.("idle");
 
 		const ticket = this.runTicket;
 		const isCurrent = () => ticket === this.runTicket && !options.signal?.aborted;
@@ -250,12 +291,14 @@ export class SpeechPrefetchQueue {
 
 		const lang = options.lang || this.getDefaultLang();
 		const voice = options.voice ?? (this.getDefaultVoice() || undefined);
+		const clips = cleanSentences.flatMap((sentence, index) => speechChunks(sentence, { ...options, voice })
+			.map((text, part) => ({ text, index, first: part === 0 })));
 		const inFlight = new Map<number, Promise<PrefetchedClip>>();
 
 		const startFetch = (index: number): Promise<PrefetchedClip> => {
 			const existing = inFlight.get(index);
 			if (existing) return existing;
-			const sentence = cleanSentences[index]!;
+			const sentence = clips[index]!.text;
 			const warmKey = this.cacheKey(sentence, lang, options);
 			const warm = this.warmCache.get(warmKey);
 			if (warm) {
@@ -280,9 +323,9 @@ export class SpeechPrefetchQueue {
 				}),
 				signal: controller.signal,
 			}).then(async (response) => {
-				this.controllers.delete(controller);
-				if (!response.ok) throw new Error(`TTS HTTP ${response.status}`);
+				if (!response.ok) throw await speechResponseError(response);
 				const blob = await response.blob();
+				this.controllers.delete(controller);
 				if (!isCurrent()) throw cancelledError();
 				return {
 					blob,
@@ -325,8 +368,9 @@ export class SpeechPrefetchQueue {
 					resolve();
 				};
 				audio.onerror = () => {
+					const error = audio.error;
 					cleanup();
-					reject(new Error("Audio playback failed"));
+					reject(new Error(error?.message || `Audio playback failed${error ? ` (${error.code})` : ""}`));
 				};
 				options.onStateChange?.("playing");
 				void this.routeAudio(audio)
@@ -338,82 +382,31 @@ export class SpeechPrefetchQueue {
 			});
 		};
 
-		const playBrowserFallback = async (remainingText: string): Promise<SpeechPlaybackResult> => {
-			if (typeof window === "undefined" || !("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
-				throw new Error("Local speech synthesis is unavailable");
-			}
-			await new Promise<void>((resolve, reject) => {
-				const utterance = new SpeechSynthesisUtterance(remainingText);
-				utterance.lang = lang;
-				utterance.rate = options.speed ?? 1;
-				const voices = window.speechSynthesis.getVoices();
-				const match = voices.find((v) => v.name === voice || v.voiceURI === voice)
-					?? voices.find((v) => v.lang.toLowerCase() === lang.toLowerCase());
-				if (match) utterance.voice = match;
-				const cleanup = () => {
-					utterance.onend = null;
-					utterance.onerror = null;
-					if (isCurrent()) this.cancelCurrentAudio = null;
-				};
-				this.cancelCurrentAudio = () => {
-					cleanup();
-					window.speechSynthesis.cancel();
-					reject(cancelledError());
-				};
-				utterance.onend = () => {
-					cleanup();
-					resolve();
-				};
-				utterance.onerror = () => {
-					cleanup();
-					reject(new Error("Browser speech playback failed"));
-				};
-				options.onStateChange?.("playing");
-				window.speechSynthesis.speak(utterance);
-			});
-			return { engine: "browser", cache: null, fallback: true };
-		};
-
 		try {
-			options.onStateChange?.("loading");
 			let lastEngine = "local";
 			let lastCache: string | null = null;
 
-			// Kick off sentence 0 immediately.
-			startFetch(0);
-
-			for (let i = 0; i < cleanSentences.length; i++) {
+			for (const [i, part] of clips.entries()) {
 				if (!isCurrent()) throw cancelledError();
-				let clip: PrefetchedClip;
-				try {
-					options.onStateChange?.("loading");
-					clip = await startFetch(i);
-				} catch (cause) {
-					if (!isCurrent() || isSpeechCancelled(cause)) throw cancelledError();
-					// Abort any remaining prefetches and speak remaining sentences via browser speechSynthesis.
-					for (const controller of this.controllers) controller.abort();
-					this.controllers.clear();
-					return await playBrowserFallback(cleanSentences.slice(i).join(" "));
-				}
-
+				options.onStateChange?.("loading");
+				const clip = await startFetch(i);
+				inFlight.delete(i);
 				if (!isCurrent()) throw cancelledError();
-				// Prefetch sentence i + 1 BEFORE awaiting playback of sentence i!
-				if (i + 1 < cleanSentences.length) {
-					startFetch(i + 1);
-				}
+				// Prefetch the next clip while the current one plays.
+				if (i + 1 < clips.length) startFetch(i + 1);
 				lastEngine = clip.engine;
 				lastCache = clip.cache;
-				options.onSentenceStart?.(i, cleanSentences[i]!, cleanSentences.length);
+				if (part.first) options.onSentenceStart?.(part.index, cleanSentences[part.index]!, cleanSentences.length);
 				await playClip(clip);
 			}
 
 			return { engine: lastEngine, cache: lastCache, fallback: false };
+		} catch (error) {
+			if (!isCurrent()) throw cancelledError();
+			throw error;
 		} finally {
 			options.signal?.removeEventListener("abort", onExternalAbort);
-			if (ticket === this.runTicket) {
-				options.onStateChange?.("idle");
-				if (activeQueueStop === this.boundStop) activeQueueStop = null;
-			}
+			if (ticket === this.runTicket) this.stop();
 		}
 	}
 }
@@ -424,7 +417,6 @@ export function usePrefetchSpeech() {
 		queueRef.current = new SpeechPrefetchQueue();
 	}
 	const [playback, setPlayback] = useState<"idle" | "loading" | "playing">("idle");
-	const [fallback, setFallback] = useState(false);
 	const [sentenceIndex, setSentenceIndex] = useState<number>(0);
 	const mountedRef = useRef(true);
 
@@ -437,9 +429,8 @@ export function usePrefetchSpeech() {
 	}, []);
 
 	const speak = useCallback(async (text: string, options: SpeechOptions = {}): Promise<SpeechPlaybackResult> => {
-		setFallback(false);
 		setSentenceIndex(0);
-		const result = await queueRef.current!.speak(text, {
+		return queueRef.current!.speak(text, {
 			...options,
 			onStateChange: (state) => {
 				if (mountedRef.current) setPlayback(state);
@@ -448,10 +439,6 @@ export function usePrefetchSpeech() {
 				if (mountedRef.current) setSentenceIndex(idx);
 			},
 		});
-		if (mountedRef.current && result.fallback) {
-			setFallback(true);
-		}
-		return result;
 	}, []);
 
 	const prefetch = useCallback((sentence: string, options: SpeechOptions = {}) => {
@@ -472,7 +459,7 @@ export function usePrefetchSpeech() {
 		prefetch,
 		playback,
 		isSpeaking: playback !== "idle",
-		fallback,
+		fallback: false,
 		sentenceIndex,
 	};
 }

@@ -3,9 +3,8 @@
  * joins the companion review (FSRS), the review groups, drills and stories
  * with no second scheduler. Its provenance is one archived "notebook" chat
  * per target language: review reads that chat's `language`, which makes the
- * node a language item. The notebook file keeps what the node cannot change
- * after creation — the editable meaning and example sentence, the source,
- * and the recycle bin — so editing never touches the graph ledgers.
+ * node a language item. The notebook file keeps the editable entry, source
+ * and recycle bin. Edits to a live node keep its identity and review history.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +13,7 @@ import { PATHS } from "../../config.ts";
 import type { GraphNode } from "../core/contracts.ts";
 import { chatStore, moveChat } from "../store/chats.ts";
 import { graphStore } from "../store/graph.ts";
+import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { deleteGraphNode } from "./graph.ts";
 import { reviewView } from "./review.ts";
 
@@ -43,8 +43,19 @@ export function readNotebook(): NotebookFile {
 }
 function writeNotebook(data: NotebookFile) {
 	fs.mkdirSync(path.dirname(file()), { recursive: true });
-	fs.writeFileSync(file(), JSON.stringify(data, null, 1), "utf8");
+	writeFileAtomicSync(file(), JSON.stringify(data, null, 1));
 	cache = undefined;
+}
+
+/** A failed notebook write must leave the graph alone. If the graph write fails,
+ *  put back the previous notebook contents before reporting the error. */
+function writeWordChange(data: NotebookFile, previous: NotebookFile, writeGraph: () => void) {
+	writeNotebook(data);
+	try { writeGraph(); }
+	catch (error) {
+		writeNotebook(previous);
+		throw error;
+	}
 }
 
 /** The live (not deleted) entry behind a graph node, if it is a saved word. */
@@ -68,78 +79,92 @@ function notebookChat(data: NotebookFile, lang: string, native: string): string 
 
 function nodeFor(entry: NotebookEntry, chatId: string): GraphNode {
 	return {
-		id: entry.id, name: entry.word, statement: `${entry.word}：${entry.meaning}`, aliases: [],
+		id: entry.id, name: entry.word || "未命名", statement: `${entry.word}：${entry.meaning}`, aliases: [],
 		createdAt: entry.createdAt, provenance: [{ chatId, messageId: "" }],
 	};
 }
 
-const sameWord = (a: string, b: string) => a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
+export interface SaveWordInput { word: string; lang: string; meaning?: string; sentence?: string; source?: NotebookSource; native?: string }
 
-export interface SaveWordInput { word: string; lang: string; meaning: string; sentence?: string; source?: NotebookSource; native?: string }
-
-/** Save a word; the same word in the same language updates the existing entry
- *  (and brings it back from the recycle bin with its review history). */
+/** Each save creates a separate node, even for a word already in the notebook or bin. */
 export function saveWord(input: SaveWordInput): NotebookEntry {
 	if (input.source?.chatId && !input.source.title) input = { ...input, source: { ...input.source, title: chatStore.getChat(input.source.chatId)?.title } };
-	const data = structuredClone(readNotebook());
+	const previous = readNotebook();
+	const data = structuredClone(previous);
 	const now = new Date().toISOString();
 	const word = input.word.trim();
-	const existing = data.entries.find((e) => e.lang === input.lang && sameWord(e.word, word));
-	if (existing) {
-		Object.assign(existing, { meaning: input.meaning.trim() || existing.meaning, updatedAt: now },
-			input.sentence ? { sentence: input.sentence } : {}, input.source ? { source: input.source } : {});
-		if (existing.deletedAt) {
-			delete existing.deletedAt;
-			graphStore.appendNode(nodeFor(existing, notebookChat(data, existing.lang, input.native ?? "zh-CN")));
-		}
-		writeNotebook(data);
-		return existing;
-	}
 	const entry: NotebookEntry = {
-		id: `n_${randomBytes(6).toString("hex")}`, word, lang: input.lang, meaning: input.meaning.trim(),
+		id: `n_${randomBytes(6).toString("hex")}`, word, lang: input.lang.trim(), meaning: input.meaning?.trim() ?? "",
 		...(input.sentence ? { sentence: input.sentence } : {}), ...(input.source ? { source: input.source } : {}),
 		createdAt: now, updatedAt: now,
 	};
-	graphStore.appendNode(nodeFor(entry, notebookChat(data, entry.lang, input.native ?? "zh-CN")));
+	const node = nodeFor(entry, notebookChat(data, entry.lang, input.native ?? "zh-CN"));
 	data.entries.push(entry);
-	writeNotebook(data);
+	writeWordChange(data, previous, () => graphStore.appendNode(node));
 	return entry;
 }
 
-export function updateWord(id: string, patch: { meaning?: string; sentence?: string }): NotebookEntry | null {
-	const data = structuredClone(readNotebook());
+export function updateWord(id: string, patch: Pick<Partial<SaveWordInput>, "word" | "lang" | "meaning" | "sentence">): NotebookEntry | null {
+	const previous = readNotebook();
+	const data = structuredClone(previous);
 	const entry = data.entries.find((e) => e.id === id);
 	if (!entry) return null;
+	const previousWord = entry.word;
+	const previousLang = entry.lang;
+	if (patch.word !== undefined) entry.word = patch.word.trim();
+	if (patch.lang !== undefined) entry.lang = patch.lang.trim();
 	if (patch.meaning !== undefined) entry.meaning = patch.meaning.trim();
 	if (patch.sentence !== undefined) entry.sentence = patch.sentence.trim();
 	entry.updatedAt = new Date().toISOString();
+	if (!entry.deletedAt && (entry.word !== previousWord || entry.lang !== previousLang)) {
+		const previousChat = data.chats[previousLang];
+		const native = previousChat ? chatStore.getChat(previousChat)?.language?.native : undefined;
+		const updated = nodeFor(entry, notebookChat(data, entry.lang, native ?? "zh-CN"));
+		// The first ledger line defines the node; later link lines carry other provenance.
+		const nodes = graphStore.readNodes();
+		const index = nodes.findIndex((node) => node.id === id);
+		if (index !== -1) {
+			const node = nodes[index]!;
+			nodes[index] = {
+				...node, name: updated.name, statement: updated.statement,
+				provenance: [...updated.provenance, ...node.provenance.filter((point) => point.chatId !== previousChat)],
+			};
+			writeWordChange(data, previous, () => graphStore.rewriteLedgers({ nodes }));
+			return entry;
+		}
+	}
 	writeNotebook(data);
 	return entry;
 }
 
 /** To the recycle bin: the node leaves the graph (and so the review queue). */
 export function deleteWord(id: string): { ok: true } | { ok: false; status: number; error: string } {
-	const data = structuredClone(readNotebook());
+	const previous = readNotebook();
+	const data = structuredClone(previous);
 	const entry = data.entries.find((e) => e.id === id);
 	if (!entry) return { ok: false, status: 404, error: "No such word" };
-	const removed = deleteGraphNode(id);
-	if (!removed.ok && removed.status !== 404) return { ok: false, status: removed.status, error: removed.error };
 	entry.deletedAt = new Date().toISOString();
-	writeNotebook(data);
+	// An already-absent graph node does not prevent moving the notebook entry.
+	writeWordChange(data, previous, () => { deleteGraphNode(id); });
 	return { ok: true };
 }
 
 /** Back from the recycle bin: the same node id returns, so its review history replays. */
 export function restoreWord(id: string, native = "zh-CN"): NotebookEntry | null {
-	const data = structuredClone(readNotebook());
+	const previous = readNotebook();
+	const data = structuredClone(previous);
 	const entry = data.entries.find((e) => e.id === id);
 	if (!entry) return null;
 	if (entry.deletedAt) {
 		delete entry.deletedAt;
-		graphStore.appendNode(nodeFor(entry, notebookChat(data, entry.lang, native)));
+		const node = nodeFor(entry, notebookChat(data, entry.lang, native));
+		writeWordChange(data, previous, () => graphStore.appendNode(node));
 	}
-	writeNotebook(data);
 	return entry;
+}
+
+export function notebookFailure(error: unknown): Response {
+	return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
 }
 
 /** The notebook page: every entry with its next review time (live ones). */

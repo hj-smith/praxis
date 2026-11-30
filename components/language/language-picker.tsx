@@ -102,6 +102,7 @@ function TargetLanguages({ value, onChange }: { value: string; onChange: (code: 
 				<div className="space-y-1.5">
 					<Input value={query} onChange={(event) => setQuery(event.target.value)} autoFocus
 						aria-label={t("lang.session.search")} placeholder={t("lang.session.search")} autoComplete="off" spellCheck={false} />
+					<p className="text-xs text-muted-foreground">{t("lang.sessionCodeExamples")}</p>
 					<div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
 						{results.map(({ code, name }) => (
 							<button key={code} type="button" lang={code} aria-pressed={value === code} className={chip}
@@ -115,9 +116,6 @@ function TargetLanguages({ value, onChange }: { value: string; onChange: (code: 
 							</button>
 						)}
 					</div>
-					{results.length === 0 && typed && !LANGUAGE_TAG.test(typed) && (
-						<p className="text-xs text-muted-foreground">{t("lang.session.codeHint")}</p>
-					)}
 				</div>
 			)}
 		</section>

@@ -63,7 +63,7 @@ test("speech requests preserve audio and expected text; summaries exclude aggreg
 	} finally { globalThis.fetch = previous; }
 });
 
-test("failed local TTS uses browser voice; a second line stops the first; listen reveal is explicit", async () => {
+test("local TTS failure shows an error without browser voice, and listen reveal is explicit", async () => {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	const utterances: Utterance[] = [];
 	const calls: Array<{ text: string; lang: string; speed: number }> = [];
@@ -104,11 +104,12 @@ test("failed local TTS uses browser voice; a second line stops the first; listen
 	</LanguageProvider></I18nProvider>));
 	const rows = host.querySelectorAll('[data-testid="say-line"]');
 	await act(async () => (rows[0]!.querySelector("button") as HTMLButtonElement).click());
-	assert.match(host.textContent!, /browser’s voice/);
-	assert.equal(utterances[0]!.lang, "es");
+	assert.match(host.textContent!, /Audio could not play/);
+	assert.equal(calls[0]!.lang, "es");
+	assert.equal(utterances.length, 0);
 	await act(async () => (rows[1]!.querySelectorAll("button")[1] as HTMLButtonElement).click());
-	assert.equal(cancelled, 1);
-	assert.equal(calls[1]!.speed, 0.75);
+	assert.equal(cancelled, 0);
+	assert.ok(calls.some((call) => call.text === "Adiós" && call.speed === 0.75));
 	assert.equal(rows[0]!.querySelector("button")!.getAttribute("aria-pressed"), "false");
 	assert.ok(!host.textContent!.includes("Secret phrase"));
 	await act(async () => (rows[2]!.querySelectorAll("button")[2] as HTMLButtonElement).click());

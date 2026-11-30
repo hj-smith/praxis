@@ -1,11 +1,21 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 import type { LanguageContext } from "@/src/core";
 
 const SessionLanguageContext = createContext<LanguageContext | undefined>(undefined);
 const LanguageReadyContext = createContext(true);
+
+export async function languageJson<T>(url: string, init?: RequestInit): Promise<T> {
+	const response = await fetch(url, init);
+	if (!response.ok) {
+		const text = await response.text();
+		const reason = response.headers.get("content-type")?.includes("application/json") ? JSON.parse(text).error ?? text : text;
+		throw new Error(reason || `HTTP ${response.status}`);
+	}
+	return response.json() as Promise<T>;
+}
 
 export function LanguageProvider({ value, children }: { value?: LanguageContext; children: ReactNode }) {
 	return <SessionLanguageContext.Provider value={value}>{children}</SessionLanguageContext.Provider>;
@@ -20,24 +30,23 @@ export function useLanguageReady() {
 }
 
 export function SessionLanguageProvider({ chatId, children }: { chatId: string; children: ReactNode }) {
-	const [language, setLanguage] = useState<LanguageContext>();
-	const [ready, setReady] = useState(false);
+	const t = useT();
+	const [session, setSession] = useState<{ chatId: string; language?: LanguageContext; error?: string }>();
+	const current = session?.chatId === chatId ? session : undefined;
 	useEffect(() => {
 		const controller = new AbortController();
-		void fetch(`/api/chats/${chatId}`, { signal: controller.signal }).then(async (response) => {
-			if (!response.ok) throw new Error(`Session ${response.status}`);
-			const record = await response.json() as { language?: LanguageContext };
-			setLanguage(record.language);
-			setReady(true);
+		void languageJson<{ language?: LanguageContext }>(`/api/chats/${chatId}`, { signal: controller.signal }).then((record) => {
+			if (!controller.signal.aborted) setSession({ chatId, language: record.language });
 		}).catch((error: unknown) => {
-			if (error instanceof Error && error.name === "AbortError") return;
-			setLanguage(undefined);
-			setReady(true);
+			if (!controller.signal.aborted) setSession({ chatId, error: error instanceof Error ? error.message : String(error) });
 		});
 		return () => controller.abort();
 	}, [chatId]);
-	return <LanguageReadyContext.Provider value={ready}>
-		<LanguageProvider value={language}>{children}</LanguageProvider>
+	return <LanguageReadyContext.Provider value={current !== undefined && current.error === undefined}>
+		<LanguageProvider value={current?.language}>
+			{current?.error && <p role="alert" className="px-3 py-2 text-sm text-destructive">{t("lang.sessionLoadFailed", { reason: current.error })}</p>}
+			{children}
+		</LanguageProvider>
 	</LanguageReadyContext.Provider>;
 }
 
