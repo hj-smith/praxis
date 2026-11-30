@@ -44,6 +44,19 @@ interface CheckpointProgress {
 	grade: number | null;
 }
 
+async function readWalkResponse<T>(response: Response): Promise<T> {
+	const text = await response.text();
+	if (!response.ok) {
+		let reason = text || `HTTP ${response.status}`;
+		try {
+			const payload = JSON.parse(text) as { error?: string };
+			if (payload.error) reason = payload.error;
+		} catch { /* Preserve a plain-text HTTP error. */ }
+		throw new Error(reason);
+	}
+	return JSON.parse(text) as T;
+}
+
 const COPY = {
 	"zh-CN": {
 		pageTitle: "边听边答",
@@ -279,8 +292,7 @@ export function AudioWalkView() {
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ action: "plan", locale: targetLocale, maxStops: 3, ...(fast ? { fast: true } : {}) }),
 			});
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			const payload = (await res.json()) as { episode: WalkEpisode };
+			const payload = await readWalkResponse<{ episode: WalkEpisode }>(res);
 			setEpisode(payload.episode);
 			setCurrentIndex(0);
 			setVisitedIds(new Set());
@@ -289,8 +301,8 @@ export function AudioWalkView() {
 			setChatId(null);
 			setTypedDraft("");
 			setSttNotice(false);
-		} catch {
-			setLoadError(COPY[targetLocale].loadFailed);
+		} catch (error) {
+			setLoadError(error instanceof Error ? error.message : String(error));
 		} finally {
 			setLoading(false);
 		}
@@ -332,6 +344,7 @@ export function AudioWalkView() {
 		const existing = checkpointMap[checkpoint.id];
 		const attempt = existing ? existing.attempt : 1;
 		setIsEvaluating(true);
+		setLoadError(null);
 		setSttNotice(false);
 		const token = ++runTokenRef.current;
 
@@ -351,13 +364,12 @@ export function AudioWalkView() {
 					forceReveal,
 				}),
 			});
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			const result = (await res.json()) as {
+			const result = await readWalkResponse<{
 				evaluation: WalkCheckpointEvaluation;
 				chatId: string | null;
 				loggedNodeIds: string[];
 				grade: number | null;
-			};
+			}>(res);
 			if (result.chatId) setChatId(result.chatId);
 			if (result.loggedNodeIds.length > 0 && (result.grade ?? 0) >= 2) {
 				setLitNodeIds((prev) => {
@@ -405,7 +417,8 @@ export function AudioWalkView() {
 				// Open mic again for attempt 2 after speaking the Socratic scaffold!
 				void startHandsFreeRef.current(checkpoint);
 			}
-		} catch {
+		} catch (error) {
+			if (token === runTokenRef.current) setLoadError(error instanceof Error ? error.message : String(error));
 			setIsEvaluating(false);
 		}
 	}, [chatId, checkpointMap, episode, hostVoices, prefetchSpeech, speed, walkLocale]);
@@ -590,6 +603,10 @@ export function AudioWalkView() {
 				</div>
 			</TopBar>
 
+			{loadError && episode && currentSegment && (
+				<p role="alert" className="border-b border-border px-5 py-2 text-sm text-destructive">{loadError}</p>
+			)}
+
 			{loading ? (
 				<div className="flex flex-1 items-center justify-center p-6">
 					<p role="status" className="inline-flex items-center gap-2.5 text-sm text-muted-foreground">
@@ -597,7 +614,7 @@ export function AudioWalkView() {
 						<span>{copy.loadingRoute}</span>
 					</p>
 				</div>
-			) : loadError || !episode || !currentSegment ? (
+			) : !episode || !currentSegment ? (
 				<div className="mx-auto flex max-w-xl flex-1 flex-col items-start justify-center gap-4 px-5 py-8">
 					<p role="alert" className="text-sm leading-relaxed text-destructive">{loadError ?? copy.loadFailed}</p>
 					<button type="button" className="lh-button min-h-12 px-5" onClick={() => void loadEpisode(walkLocale)}>

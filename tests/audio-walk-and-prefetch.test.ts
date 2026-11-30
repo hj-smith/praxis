@@ -506,7 +506,7 @@ describe("Audio Walk episode planning, voice assignment, and checkpoint review l
 			now: () => env.nowMs,
 		});
 
-		const episode = await service.planEpisode({ locale: "zh-CN", maxStops: 3 });
+		const episode = await service.planEpisode({ locale: "zh-CN", maxStops: 3, fast: true });
 		assert.equal(episode.generatedBy, "deterministic");
 		assert.ok(episode.dueChainCount >= 1);
 		assert.equal(episode.unverifiedSourceCount, 1);
@@ -537,10 +537,11 @@ describe("Audio Walk episode planning, voice assignment, and checkpoint review l
 			graphStore: env.graphStore,
 			settingsStore: env.settingsStore,
 			readLibraryDocs: () => [],
+			evaluateReplyWithModel: async input => evaluateCheckpointDeterministically(input),
 			now: () => env.nowMs,
 		});
 
-		const episode = await service.planEpisode({ locale: "zh-CN", maxStops: 2 });
+		const episode = await service.planEpisode({ locale: "zh-CN", maxStops: 2, fast: true });
 		const firstCheckpoint = episode.segments.find(
 			(s): s is WalkCheckpointSegment => s.kind === "checkpoint" && s.targetNodeIds.includes("n_stress"),
 		);
@@ -630,6 +631,28 @@ describe("Audio Walk episode planning, voice assignment, and checkpoint review l
 		);
 	});
 
+	it("reports failed model planning and evaluation without replacing the episode or committing a review", async () => {
+		const env = makeInMemoryWalkDeps();
+		const service = createAudioWalkService({
+			chatStore: env.chatStore, graphStore: env.graphStore, settingsStore: env.settingsStore,
+			readLibraryDocs: () => [],
+			generateEpisodeWithModel: async () => { throw Object.assign(new Error("connect ECONNREFUSED fixture-model"), { status: 502 }); },
+			evaluateReplyWithModel: async () => { throw new Error("fixture evaluation network lost"); },
+		});
+		const post = (body: object) => audioWalkPostResponse(new Request("http://fixture/api/walk", { method: "POST", body: JSON.stringify(body) }), service);
+		const failed = await post({ action: "plan", locale: "en" });
+		assert.equal(failed.status, 502);
+		assert.deepEqual(await failed.json(), { error: "connect ECONNREFUSED fixture-model" });
+		const preview = await service.planEpisode({ fast: true });
+		const checkpoint = preview.segments.find(segment => segment.kind === "checkpoint");
+		assert.ok(checkpoint);
+		const count = env.chats.size;
+		const reply = await post({ action: "respond", checkpoint, replyText: "answer", via: "typed" });
+		assert.equal(reply.status, 500);
+		assert.deepEqual(await reply.json(), { error: "fixture evaluation network lost" });
+		assert.equal(env.chats.size, count);
+	});
+
 	it("exposes GET and POST handlers on app/api/walk/route.ts", async () => {
 		const getRes = await walkGet(new Request("http://localhost/api/walk?maxStops=2"));
 		assert.equal(getRes.status, 200);
@@ -641,7 +664,7 @@ describe("Audio Walk episode planning, voice assignment, and checkpoint review l
 			new Request("http://localhost/api/walk", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ action: "plan", locale: "en", maxStops: 2 }),
+				body: JSON.stringify({ action: "plan", locale: "en", maxStops: 2, fast: true }),
 			}),
 		);
 		assert.equal(postRes.status, 200);
@@ -754,9 +777,10 @@ describe("AudioWalkView and SayBlock UI", () => {
 			graphStore: env.graphStore,
 			settingsStore: env.settingsStore,
 			readLibraryDocs: () => [],
+			evaluateReplyWithModel: async input => evaluateCheckpointDeterministically(input),
 			now: () => env.nowMs,
 		});
-		const episode = await service.planEpisode({ locale: "zh-CN", maxStops: 1 });
+		const episode = await service.planEpisode({ locale: "zh-CN", maxStops: 1, fast: true });
 
 		const mockFetch: typeof fetch = async (input, init) => {
 			const url = String(input);
@@ -767,9 +791,9 @@ describe("AudioWalkView and SayBlock UI", () => {
 				]);
 			}
 			if (url.endsWith("/api/walk") && init?.method === "POST") {
-				const body = JSON.parse(String(init.body)) as { action?: string };
+				const body = JSON.parse(String(init.body)) as { action?: string; fast?: boolean };
 				if (body.action === "plan") {
-					return Response.json({ episode });
+					return body.fast ? Response.json({ episode }) : Response.json({ error: "fixture model disconnected on rebuild" }, { status: 502 });
 				}
 				return audioWalkPostResponse(
 					new Request("http://localhost/api/walk", {
@@ -832,6 +856,9 @@ describe("AudioWalkView and SayBlock UI", () => {
 
 		const textarea = doc.querySelector('[data-testid="walk-typed-input"]') as HTMLTextAreaElement;
 		assert.ok(textarea, "Seamless typed fallback input must be rendered");
+		await act(async () => { (doc.querySelector('[data-testid="walk-rebuild-button"]') as HTMLButtonElement).click(); });
+		assert.match(doc.querySelector('[role="alert"]')?.textContent ?? "", /fixture model disconnected on rebuild/);
+		assert.equal(doc.querySelector('[data-testid="walk-episode-title"]')?.textContent, episode.title);
 	});
 
 	it("renders multi-sentence SayBlock lines cleanly with prefetch integration", async () => {
