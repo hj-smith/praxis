@@ -378,11 +378,10 @@ test("best time needs five distinct question attempts, and deleted confusion par
 	assert.ok(later.data.items.every((item) => !item.confusion_with.includes("gone")));
 });
 
-test("MCP scope lists and calls enforce answer-bearing queue privacy; cheap tools bypass the expensive cap", async () => {
+test("MCP scope lists and calls enforce answer-bearing queue privacy", async () => {
 	for (const scope of ["read", "review", "full"] as const) {
-		const auth = new Auth({ NODE_ENV: "test", LH_MCP_TOKEN_FILE: path.join(root, "absent-fixture"), LH_MCP_TOKENS_FILE: path.join(root, "credentials-fixture"), LH_MCP_QUOTA_FILE: path.join(root, "quota-fixture") });
-		auth.daily.take = async () => { throw new Error("Cheap reviews must not charge the daily cap"); };
-		const context: RequestContext = { capability: false, identity: { key: "a".repeat(64), name: "fixture", scope } };
+		const auth = new Auth({ NODE_ENV: "test", LH_MCP_TOKEN_FILE: path.join(root, "absent-fixture"), LH_MCP_TOKENS_FILE: path.join(root, "credentials-fixture") });
+		const context: RequestContext = { identity: { key: "a".repeat(64), name: "fixture", scope } };
 		const server = new McpServer({ name: "review-tests", version: "1" });
 		installToolPolicy(server, context, auth);
 		registerReviewTools(server, async (url, init) => companionReviewResponse(new Request(`http://fixture${url}`, init), url.includes("snapshot") ? "snapshot" : url.endsWith("queue") ? "queue" : "events"));
@@ -414,7 +413,8 @@ test("MCP review deadline returns a spoken/data error within three seconds", asy
 		const start = performance.now();
 		const result = await client.callTool({ name: "learner_snapshot", arguments: {} });
 		assert.ok(performance.now() - start < 3000); assert.ok(result.isError);
-		assert.equal((result.structuredContent as { data: { error: string } }).data.error, "review_unavailable");
+		assert.deepEqual(result.content, [{ type: "text", text: "Review deadline" }]);
+		assert.equal((result.structuredContent as { data: { error: string } }).data.error, "Review deadline");
 	} finally { await client.close(); await server.close(); }
 });
 

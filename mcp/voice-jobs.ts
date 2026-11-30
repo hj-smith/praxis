@@ -269,9 +269,10 @@ export type VoiceService = Pick<VoiceJobs, "preparePractice" | "prepare" | "subm
 /** Voice storage failures must not take down the seven unrelated MCP tools. */
 export function startVoiceJobs(dir: string, deps: VoiceDeps, report: (message: string) => void = console.error, options: { practiceDir?: string } = {}): VoiceService {
 	try { return new VoiceJobs(dir, deps, Date.now, options); }
-	catch {
-		report("Voice initialization failed; voice is disabled. Check the private voice data directory. Other MCP tools remain available.");
-		const unavailable = (): never => { throw new VoiceError("voice_unavailable", "Voice is disabled; check the voice data directory and restart the MCP when convenient.", 503); };
+	catch (error) {
+		report(`MCP startVoiceJobs ${error instanceof Error ? error.constructor.name : typeof error}`);
+		const message = error instanceof Error ? error.message : String(error);
+		const unavailable = (): never => { throw new VoiceError("voice_unavailable", message, 503); };
 		return { preparePractice: async () => unavailable(), prepare: async () => unavailable(), submit: async () => unavailable(), status: unavailable, get: unavailable, verifyCapability: () => false, capability: unavailable, upload: async () => unavailable(), uploadChunk: async () => unavailable(), close: async () => {} };
 	}
 }
