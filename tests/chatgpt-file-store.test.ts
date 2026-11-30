@@ -59,7 +59,7 @@ test("new store ignores experimental encrypted files and never alters the separa
 });
 
 for (const bytes of ["{broken-json", "null", "[]", '{"version":1,"encrypted":"ZXhwZXJpbWVudA=="}']) {
-	test(`invalid JSON/record fails closed without overwriting it: ${bytes}`, async () => {
+	test(`invalid JSON/record needs sign-in again and leaves the original intact: ${bytes}`, async () => {
 		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lh-chatgpt-invalid-"));
 		const file = path.join(dir, "chatgpt-credentials.json");
 		let connection;
@@ -67,10 +67,10 @@ for (const bytes of ["{broken-json", "null", "[]", '{"version":1,"encrypted":"ZX
 			await fs.writeFile(file, bytes);
 			connection = service(fileStore(file));
 			const status = await connection.status();
-			assert.equal(status.available, false); assert.equal(status.activeId, null);
-			assert.match(status.error, /could not be read or saved/);
+			assert.equal(status.available, true); assert.equal(status.activeId, null);
+			assert.match(status.error, /Sign in again.*(?:SyntaxError|Invalid ChatGPT credential format)/);
 			assert.deepEqual((await connection.models()).models, []);
-			await assert.rejects(connection.login(), /storage/);
+			await assert.rejects(connection.consent(false), /storage/);
 			assert.equal(await fs.readFile(file, "utf8"), bytes);
 		} finally { connection?.close(); await fs.rm(dir, { recursive: true, force: true }); }
 	});
@@ -93,27 +93,27 @@ for (const phase of ["sync", "rename"] as const) {
 					return handle;
 				});
 			}
-			await assert.rejects(store.write({ ...initial(), allowBackgroundUse: false }), /^Error: storage$/);
+			await assert.rejects(store.write({ ...initial(), allowBackgroundUse: false }), /^Error: storage: Error$/);
 			assert.equal(await fs.readFile(file, "utf8"), before);
 			assert.deepEqual(await fs.readdir(dir), ["chatgpt-credentials.json"]);
 		} finally { await fs.rm(dir, { recursive: true, force: true }); }
 	});
 }
 
-test("file read/write failures are sanitized and cannot leak credential or path details", async () => {
+test("file read/write failures expose system causes without credential or path details", async () => {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lh-chatgpt-io-"));
 	try {
 		// Reading a directory and writing beneath a regular file both fail on all supported platforms.
-		await assert.rejects(fileStore(dir).read(), /^Error: storage$/);
+		await assert.rejects(fileStore(dir).read(), /^Error: storage: (?:EISDIR|EPERM):/);
 		const blocker = path.join(dir, "scratch-private-path"); await fs.writeFile(blocker, "blocker");
-		const connection = service(fileStore(path.join(blocker, "chatgpt-credentials.json")));
+		const connection = service(fileStore(dir));
 		try {
 			const status = await connection.status();
-			assert.equal(status.available, false);
-			assert.doesNotMatch(status.error, /scratch-private-path|ENOTDIR|EISDIR/);
-			await assert.rejects(connection.login(), /^Error: storage$/);
+			assert.equal(status.available, true);
+			assert.match(status.error, /Sign in again.*(?:EISDIR|EPERM)/);
+			assert.doesNotMatch(status.error, /scratch-private-path/);
 		} finally { connection.close(); }
-		await assert.rejects(fileStore(path.join(blocker, "credentials.json")).write({ ...initial(), secret: "scratch-token" }), /^Error: storage$/);
+		await assert.rejects(fileStore(path.join(blocker, "credentials.json")).write({ ...initial(), secret: "scratch-token" }), (error: Error) => /^storage: /.test(error.message) && !/scratch-private-path|scratch-token/.test(error.message));
 	} finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
