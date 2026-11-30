@@ -4,7 +4,7 @@ import { useT, englishT, type T } from "@/lib/i18n";
 
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, CornerDownLeft, GripVertical, MessageCircleQuestion, Mic, Pin, PinOff, Square, X } from "lucide-react";
-import { actionForBinding, collectCitations, eventBinding, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type TextSelector, type TutorCitation } from "@/src/core";
+import { actionForBinding, collectCitations, eventBinding, type TextSelector, type TutorCitation } from "@/src/core";
 import { rmsToMeter, type DictationPhase } from "./dictation";
 import { CitationActionsContext } from "./citation-chip";
 import { MessageResponse } from "./ai-elements/message";
@@ -22,7 +22,6 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
 export function createSideQuestionActions({ open }: { open: (args: SideThreadOpenArgs) => void }, t: T = englishT): SelectionAction[] {
 	return [{
 		id: "side-ask", label: t("upstream.sideAsk"), ariaLabel: t("upstream.sideAskSelection"), icon: MessageCircleQuestion, visible: () => true,
-		disabledLabel: (capture) => capture.selector.text.length > SIDE_QUOTE_MAX_CHARS ? t("upstream.selectionShorten") : null,
 		onSelect: (capture) => {
 			const { text, start, end, prefix, suffix } = capture.selector;
 			open({ anchor: { kind: "range", range: capture.range.cloneRange() }, passage: {
@@ -157,7 +156,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				<div className="flex items-end gap-1.5">
 					<div data-testid="side-composer-surface" className="relative min-w-0 flex-1 rounded-[10px] border bg-card focus-within:border-primary/50">
 					<Textarea ref={inputRef} aria-label={t("upstream.sideQuestion")} data-testid="side-thread-input" className="min-h-9 resize-none border-0 bg-transparent pr-14 font-prose text-sm shadow-none focus-visible:ring-0 dark:bg-transparent" rows={1}
-						value={question} maxLength={SIDE_QUESTION_MAX_CHARS} placeholder={sideThreadPlaceholder(state, t)} onChange={(event) => changeDraft(event.target.value)}
+						value={question} placeholder={sideThreadPlaceholder(state, t)} onChange={(event) => changeDraft(event.target.value)}
 						onKeyDown={(event) => {
 							if (event.nativeEvent.isComposing || !isInteractionScopeEligible(inputRef.current, controller)) return;
 							if (event.key === "Enter" && (!event.shiftKey || event.metaKey || event.ctrlKey)) { event.preventDefault(); event.stopPropagation(); void submit(); }

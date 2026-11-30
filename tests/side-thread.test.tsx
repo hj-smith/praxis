@@ -29,6 +29,13 @@ describe("floating/docked raw side conversation", () => {
 		assert.equal(doc.querySelector('[data-testid="side-note"]'), null);
 		assert.doesNotMatch(doc.body.textContent!, /Tell tutor|Send to tutor|Delete/);
 	});
+	it("line-clamps the seven quote previews while keeping the underlying text intact", () => {
+		const quotes = Array.from({ length: 7 }, (_, i) => `${i}${"引".repeat(4_999)}`);
+		const doc = render({ ...state, messages: [{ ...state.messages[0]!, quotes }] });
+		const previews = Array.from(doc.querySelectorAll("blockquote"));
+		assert.deepEqual(previews.map((preview) => preview.textContent), quotes);
+		assert.ok(previews.every((preview) => preview.classList.contains("line-clamp-3")));
+	});
 	it("keeps an old conversation editable without adding a context-status line", () => {
 		const doc = render(state, undefined, () => {});
 		assert.equal(doc.querySelector('[data-testid="side-context-status"]'), null);
@@ -69,9 +76,16 @@ describe("floating/docked raw side conversation", () => {
 });
 
 describe("side entry points", () => {
-	it("has one quiet selection Ask action, independent of whether a companion is already open", () => {
-		const actions = createSideQuestionActions({ open() {} });
+	it("offers Ask for a long selection and passes on the whole passage", () => {
+		let opened: string | undefined;
+		const actions = createSideQuestionActions({ open(args) { opened = args.passage?.text; } });
 		assert.deepEqual(actions.map((action) => action.label), ["Ask"]);
-		assert.equal(actions[0]!.visible({ messageId: "lesson", range: render().createRange(), selector: { text: "Words", start: 0, end: 5, prefix: "", suffix: "" } }), true);
+		const text = "选".repeat(10_000);
+		const capture = { messageId: "lesson", range: render().createRange(), selector: { text, start: 0, end: text.length, prefix: "", suffix: "" } };
+		const action = actions[0]!;
+		assert.equal(action.visible(capture), true);
+		assert.equal(action.disabledLabel?.(capture) ?? null, null);
+		assert.equal(action.onSelect(capture), true);
+		assert.equal(opened, text);
 	});
 });

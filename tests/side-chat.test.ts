@@ -88,11 +88,9 @@ function answeredQuiz(): QuestionAnswerData {
 describe("side ask input", () => {
 	const anchor: SideChatAnchor = { messageId: "msg_1", partId: "msg_1-t0", blockIndex: 2, blockText: "A paragraph." };
 
-	it("accepts a first question with an anchor and trims/clips", () => {
-		const input = parseSideAskInput({ anchor, text: "  why?  ", quotes: ["  q1 ", ""] });
-		assert.equal(input.text, "why?");
-		assert.deepEqual(input.quotes, ["q1"]);
-		assert.equal(input.anchor?.blockIndex, 2);
+	it("keeps the exact question, passages and anchor text", () => {
+		const request = { anchor: { ...anchor, blockText: "段".repeat(5_000) }, text: "  why?  ", quotes: ["  q1 ", ""] };
+		assert.deepEqual(parseSideAskInput(request), request);
 	});
 
 	it("accepts a follow-up and a retry by thread id", () => {
@@ -110,9 +108,7 @@ describe("side ask input", () => {
 			{ text: "q", anchor: { ...anchor, partId: "other-t0" } },
 			{ text: "q", anchor: { ...anchor, blockIndex: -1 } },
 			{ text: "q", anchor, quotes: "nope" },
-			{ text: "q", anchor, quotes: ["1", "2", "3", "4", "5", "6"] },
 			{ retry: true },
-			{ text: "x".repeat(8_001), anchor },
 		]) {
 			assert.throws(() => parseSideAskInput(bad), SideChatInputError, JSON.stringify(bad)?.slice(0, 60));
 		}
@@ -368,9 +364,10 @@ async function readAll(res: Response): Promise<Ndjson[]> {
 		.map((l) => JSON.parse(l) as Ndjson);
 }
 
-function setup(opts: { tokensPerSecond?: number } = {}) {
+function setup(opts: { tokensPerSecond?: number; contextWindow?: number } = {}) {
 	const faux = createFauxCore({ tokensPerSecond: opts.tokensPerSecond });
-	const engine: PiEngine = { model: faux.getModel(), streamFn: faux.streamSimple };
+	const model = faux.getModel();
+	const engine: PiEngine = { model: { ...model, contextWindow: opts.contextWindow ?? model.contextWindow }, streamFn: faux.streamSimple };
 	const contexts: TranscriptContext[] = [];
 	let refusal: Response | null = null;
 	const service = createSideChatService({
@@ -435,6 +432,40 @@ describe("side chat service", () => {
 		assert.equal(service.list(chatId)!.threads.length, 1);
 	});
 
+	it("sends and reopens seven full quotes along with a long question and working", async () => {
+		const { service, chatId, anchor, answer, contexts } = setup();
+		const quotes = Array.from({ length: 7 }, (_, i) => ` ${String(i).repeat(4_998)} `);
+		const question = "问".repeat(9_000);
+		const working = `  ${"解".repeat(9_000)}\n`;
+		const prose = "段".repeat(9_001);
+		chatStore.saveMessages(chatId, [{ ...assistant([text(prose)]), id: anchor.messageId }]);
+		answer("Full question received.");
+		const response = await service.ask(chatId, parseSideAskInput({ anchor, text: question, quotes, working }));
+		assert.equal(response.status, 200);
+		const thread = (await readAll(response)).at(-1)!.thread!;
+		assert.equal(thread.anchor.blockText, prose);
+		assert.deepEqual(thread.messages[0], {
+			id: thread.messages[0]!.id, role: "user", at: thread.messages[0]!.at, text: question, quotes, working,
+		});
+		assert.deepEqual(service.list(chatId)!.threads, [thread]);
+		assert.deepEqual((await readAll(service.watch(chatId, thread.id))).at(-1)!.thread, thread);
+		const sent = contexts[0]!.messages.find((message) => message.role === "user")!.content;
+		assert.ok(typeof sent === "string");
+		assert.ok(sent.includes(`Side question: ${question}`));
+		assert.ok(sent.includes(`Learner's current working (not submitted):\n${working}`));
+		for (const quote of quotes) assert.ok(sent.includes(`<quote>\n${quote}\n</quote>`));
+	});
+
+	it("reopens an old record with a clipped anchor and no citation metadata", async () => {
+		const { service, chatId, anchor } = setup();
+		const old: SideChatThread = { id: "side_legacy", anchor: { ...anchor, blockText: "Old passage…" }, open: false, createdAt: "2026-11-02", messages: [
+			{ id: "old_q", role: "user", text: "Old question", quotes: ["Old quote…"], at: "2026-11-02" },
+			{ id: "old_a", role: "assistant", text: "Old answer", at: "2026-11-02" },
+		] };
+		chatStore.updateSideChats(chatId, () => [old]);
+		assert.deepEqual((await readAll(service.watch(chatId, old.id))).at(-1)!.thread, old);
+	});
+
 	it("two selections and follow-ups in the same teaching segment share one conversation", async () => {
 		const { service, chatId, anchor, answer, contexts } = setup();
 		answer("one");
@@ -496,17 +527,21 @@ describe("side chat service", () => {
 		await reader.cancel();
 	});
 
-	it("saves a failed answer and retry re-answers the same question", async () => {
-		const { service, chatId, anchor, answer } = setup();
-		answer(fauxAssistantMessage("", { stopReason: "error", errorMessage: "upstream 500" }));
-		await readAll(await service.ask(chatId, { anchor, text: "q", quotes: [] }));
+	it("keeps the provider's original context error and retry re-answers the same question", async () => {
+		const { service, chatId, anchor, answer, contexts } = setup({ contextWindow: 16 });
+		const providerError = "context_length_exceeded: 3,001 input tokens exceed the model window";
+		answer(fauxAssistantMessage("", { stopReason: "error", errorMessage: providerError }));
+		const response = await service.ask(chatId, { anchor, text: "q", quotes: [] });
+		assert.equal(response.status, 200);
+		assert.equal((await readAll(response)).at(-1)!.thread!.messages.at(-1)!.error, providerError);
+		assert.equal(contexts.length, 1);
 		let thread = chatStore.getChat(chatId)!.sideChats![0]!;
-		assert.equal(thread.messages.at(-1)!.error, "upstream 500");
+		assert.equal(thread.messages.at(-1)!.error, providerError);
 
 		answer("recovered");
 		await readAll(await service.ask(chatId, { threadId: thread.id, text: "", quotes: [], retry: true }));
 		thread = chatStore.getChat(chatId)!.sideChats![0]!;
-		assert.deepEqual(thread.messages.map((m) => [m.role, m.text, m.error]), [["user", "q", undefined], ["assistant", "", "upstream 500"], ["assistant", "recovered", undefined]]);
+		assert.deepEqual(thread.messages.map((m) => [m.role, m.text, m.error]), [["user", "q", undefined], ["assistant", "", providerError], ["assistant", "recovered", undefined]]);
 		assert.equal((await service.ask(chatId, { threadId: thread.id, text: "", quotes: [], retry: true })).status, 409, "nothing to retry");
 	});
 

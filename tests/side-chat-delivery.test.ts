@@ -305,18 +305,20 @@ describe("append-only main-request delivery", () => {
 		const f = fixture(); const record = chatStore.getChat(f.chatId)!;
 		chatStore.saveMessages(f.chatId, [record.messages[0]!, { ...fauxAssistantMessage([fauxToolCall("read", { path: "synthetic.md" }, { id: "read_work" })], { stopReason: "toolUse" }), id: "work" },
 			{ id: "read_result", role: "toolResult", toolCallId: "read_work", toolName: "read", content: [{ type: "text", text: "Synthetic" }], isError: false, timestamp: 1 }, ...record.messages.slice(1)]);
-		const link = serializeCitation({ version: 1, chatId: f.chatId, messageId: "explanation", text: "Selected prose", start: 0, end: 14, prefix: "", suffix: "" });
-		const input = parseSideAskInput({ anchor: f.anchor, text: "Clarify", quotes: ["Selected prose"], quoteCitations: [link] });
+		const link = serializeCitation({ version: 1, chatId: f.chatId, messageId: "explanation", text: "Explanation about continuity.", start: 0, end: 29, prefix: "", suffix: "" });
+		const quote = "Explanation about continuity!";
+		const input = parseSideAskInput({ anchor: f.anchor, text: "Clarify", quotes: [quote], quoteCitations: [link] });
 		const response = await f.service.ask(f.chatId, input); const reader = await seenPartial(response);
 		const thread = chatStore.getChat(f.chatId)!.sideChats![0]!;
 		assert.equal(thread.id, "side_work");
+		assert.deepEqual(thread.messages[0]!.quotes, [quote]);
+		assert.ok(JSON.stringify(f.contexts[0]).includes(quote));
 		assert.equal(collectCitations(thread.messages[0]!.quoteCitations![0]!)[0]!.citation.messageId, "explanation");
 		f.finish(); await f.service.settled(f.chatId, thread.id); await reader.cancel();
 		for (const messageId of ["missing", record.messages[0]!.id]) {
 			const wrong = serializeCitation({ version: 1, chatId: f.chatId, messageId, text: "Selected prose", start: 0, end: 14, prefix: "", suffix: "" });
 			assert.equal((await f.service.ask(f.chatId, { ...input, threadId: thread.id, quoteCitations: [wrong] })).status, 400);
 		}
-		assert.throws(() => parseSideAskInput({ anchor: f.anchor, text: "Clarify", quotes: ["Different prose"], quoteCitations: [link] }), SideChatInputError);
 		assert.throws(() => parseSideAskInput({ anchor: f.anchor, text: "Clarify", quotes: [], quoteCitations: [link] }), SideChatInputError);
 	});
 
