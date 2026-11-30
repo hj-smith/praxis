@@ -1,5 +1,5 @@
 // No Electron import: the shipping helper's readiness contract is testable
-// without a display. Never announce CDP until its exact loopback endpoint works.
+// without a display. Announce CDP once its loopback endpoint reports a WebSocket URL.
 const http = require("node:http");
 
 /**
@@ -60,24 +60,14 @@ function waitForBrowserService(port, {
 				res.on("error", (error) => complete(error));
 				if (res.statusCode !== 200) return complete(new Error(`CDP HTTP status ${res.statusCode}`));
 				const chunks = [];
-				let bytes = 0;
-				res.on("data", (chunk) => {
-					if (done || settled) return;
-					bytes += chunk.length;
-					if (bytes > 16 * 1024) return complete(new Error("CDP response exceeds 16 KiB"));
-					chunks.push(chunk);
-				});
+				res.on("data", (chunk) => chunks.push(chunk));
 				res.on("end", () => {
 					try {
-						const info = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-						const endpoint = new URL(info.webSocketDebuggerUrl);
-						if (endpoint.protocol !== "ws:" || endpoint.hostname !== "127.0.0.1" || endpoint.port !== String(port) ||
-							endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
-							endpoint.href !== `ws://127.0.0.1:${port}${endpoint.pathname}` ||
-							!/^\/devtools\/browser\/[A-Za-z0-9-]+$/.test(endpoint.pathname)) {
-							throw new Error("CDP response has an invalid browser WebSocket endpoint");
+						const { webSocketDebuggerUrl } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+						if (typeof webSocketDebuggerUrl !== "string" || !webSocketDebuggerUrl) {
+							throw new Error("CDP response is missing webSocketDebuggerUrl");
 						}
-						complete(null, endpoint.href);
+						complete(null, webSocketDebuggerUrl);
 					} catch (error) { complete(error); }
 				});
 			});

@@ -106,7 +106,7 @@ describe("General update rows", () => {
 		assert.ok(!html.includes(MANUAL_UPDATE_HINT)); assert.ok(!html.includes("update-status"));
 	});
 
-	it("unpackaged/unavailable updater shows the version-only surface", async () => {
+	it("Praxis's disabled updater shows only the version and makes no update check", async () => {
 		const b = bridge(state({ status: "disabled" })); const host = await mount(<UpdateSettings {...props} />);
 		assert.ok(q(host, "row-version")); assert.equal(q(host, "update-check"), null);
 		assert.equal(q(host, "row-auto-update"), null); assert.equal(b.calls.check, 0);

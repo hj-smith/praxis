@@ -38,6 +38,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
+const { URL } = require("node:url");
 
 // Mirrors SIDEBAR_AUTOCLOSE in components/sidebar.tsx — keep in sync (the
 // renderer owns the number; this is the IPC widen target).
@@ -138,14 +139,14 @@ if (process.argv.includes("--browser-service")) {
 	if (!app.requestSingleInstanceLock()) {
 		app.quit();
 	} else {
-		app.on("second-instance", () => {
-			const win = BrowserWindow.getAllWindows()[0];
-			if (win) {
-				if (win.isMinimized()) win.restore();
-				win.focus();
-			}
+		// A stray error after startup is shown, not fatal: the windows stay open.
+		process.on("uncaughtException", (error) => reportMainError("Praxis 主进程出错", error));
+		process.on("unhandledRejection", (error) => reportMainError("Praxis 主进程出错", error));
+		const boot = main().catch(fatalMainError);
+		app.on("second-instance", async () => {
+			const openWindow = await boot;
+			await openWindow?.();
 		});
-		main();
 	}
 }
 
@@ -157,19 +158,18 @@ let subscriptions = null;
 let subscriptionChild = null;
 // Per-launch request capability, never OAuth tokens and never renderer state.
 let desktopAPISecret = null;
-let reopenWindow = null;
 const trustedAppWindows = new Set();
 
-// A GUI shell must never die to a stray exception (EPIPE dialogs, a race
-// in an event handler): the window + child server are the product, and
-// anything main-side is recoverable by logging it. Log-and-continue.
-process.on("uncaughtException", (err) => {
-	try {
-		log(`uncaught: ${err?.stack ?? err}`);
-	} catch {
-		/* nothing left to write to */
-	}
-});
+function reportMainError(title, error) {
+	const frames = error?.stack?.split("\n").filter(line => /^\s+at /.test(line));
+	console.error(title, error?.name ?? "Error", ...(frames ?? []));
+	dialog.showErrorBox(title, error?.message ?? String(error));
+}
+
+function fatalMainError(error) {
+	reportMainError("Praxis 主进程出错", error);
+	app.exit(1);
+}
 
 /** A free TCP port (listen(0) → the kernel assigns one). The close→spawn
  *  race is theoretical; localhost ports are rarely contended, and a failed
@@ -193,25 +193,7 @@ function freePort() {
  *  still win over the file inside the child (its documented rule). */
 
 function log(line) {
-	const stamp = new Date().toISOString();
-	// The stdout write is guarded (EPIPE hardening, 2026-10-10): a packaged
-	// app launched with a consumer-owned pipe (a launcher that exits, a
-	// piped run) must not die on its next log line when the pipe breaks.
-	// The file below stays the durable channel.
-	try {
-		console.log(`[lh ${stamp}] ${line}`);
-	} catch {
-		/* stdout gone — userData/logs/main.log still carries it */
-	}
-	// Belt and braces: also append to userData/logs so a misbehaving child
-	// can be diagnosed after the window is gone. Best effort only.
-	try {
-		const dir = path.join(app.getPath("userData"), "logs");
-		fs.mkdirSync(dir, { recursive: true });
-		fs.appendFileSync(path.join(dir, "main.log"), `[${stamp}] ${line}\n`);
-	} catch {
-		/* best effort */
-	}
+	console.log(`[lh ${new Date().toISOString()}] ${line}`);
 }
 
 function startServer(port) {
@@ -310,11 +292,9 @@ function killServer() {
 	}, 3000);
 }
 
-/** Links leaving the app window may open only in a browser or mail client:
- *  the same schemes chat markdown makes clickable. Other schemes (smb:,
- *  file:, search-ms:, any app's custom handler) are dropped, and only the
- *  scheme is logged. */
-const EXTERNAL_LINK_SCHEMES = new Set(["http:", "https:", "mailto:"]);
+// Hand browser, mail, note and reference links to the OS. File links stay blocked.
+const EXTERNAL_LINK_SCHEMES = new Set(["http:", "https:", "mailto:", "zotero:", "obsidian:"]);
+const ALLOWED_PERMISSIONS = new Set(["media", "clipboard-sanitized-write", "clipboard-read", "notifications", "local-fonts"]);
 function openExternalLink(target) {
 	let scheme = "unparseable";
 	try {
@@ -327,15 +307,8 @@ function openExternalLink(target) {
 	log(`external link blocked (scheme ${scheme.slice(0, 40)})`);
 }
 
-/** Security posture (all defaults asserted explicitly; the guards are the
- *  checklist's own recommendations for localhost-app shells):
- *  - deny-by-default permission handler allowing only our loopback origin
- *    (groundwork for the mic/STT milestone — Electron auto-approves by
- *    default, we do not);
- *  - will-navigate pinned to the app origin; window.open always denied —
- *    external links go to the real browser via shell.openExternal, for
- *    http, https and mailto only (openExternalLink). */
-function createWindow(url, beforeLoad) {
+/** Keep navigation in-app, with outside links handled by the OS. */
+function createWindow(url) {
 	const win = new BrowserWindow({
 		width: 1440,
 		height: 900,
@@ -378,40 +351,14 @@ function createWindow(url, beforeLoad) {
 		// actually rendered.
 		backgroundColor: chromeColors(appearance).color,
 		show: false,
-		// Narrow-window behavior (owner, 2026-09-17): 640px is the floor —
-		// below it even a wrapped chrome row gets cramped and the chat header
-		// (lights gutter 92 + toggle + title) runs out of room. The sidebar
-		// auto-closes below 928 = 640 + 288 (sidebar) in the renderer
-		// (components/sidebar.tsx, SIDEBAR_AUTOCLOSE); its "lh:expand-window"
-		// IPC widens the window back to that threshold.
-		minWidth: 640,
-		minHeight: 600,
 	});
 
 	trustedAppWindows.add(win);
 	win.once("closed", () => trustedAppWindows.delete(win));
-	const allowedOrigin = () => new URL(url).origin;
-	// Deny-by-default; the ONLY grants are media (mic/STT groundwork) and
-	// clipboard-sanitized-write — the copy affordances in the transcript
-	// (md-blocks copy corners) call navigator.clipboard.writeText(), which
-	// Chromium only honors with that permission (chrome-melt tweaks wave,
-	// 2026-09-19; before this grant every copy silently rejected). Still
-	// loopback-origin only — Electron's default is auto-approve-everything,
-	// and we do not ship that.
-	// "local-fonts": the appearance section's reading-font picker (2026-09-26).
-	const allowedPermissions = new Set(["media", "clipboard-sanitized-write", "local-fonts"]);
-	const fromOwnOrigin = (origin, permission) =>
-		origin === allowedOrigin() && allowedPermissions.has(permission);
-	session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
-		const requestOrigin = details.requestingUrl ? new URL(details.requestingUrl).origin : null;
-		callback(fromOwnOrigin(requestOrigin, permission));
-	});
-	session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) => {
-		return fromOwnOrigin(origin, permission);
-	});
+	const allowedOrigin = new URL(url).origin;
 
 	win.webContents.on("will-navigate", (event, target) => {
-		if (new URL(target).origin !== allowedOrigin()) {
+		if (new URL(target).origin !== allowedOrigin) {
 			event.preventDefault();
 			openExternalLink(target);
 		}
@@ -421,7 +368,6 @@ function createWindow(url, beforeLoad) {
 		return { action: "deny" };
 	});
 
-	beforeLoad?.(win);
 	void win.loadURL(url);
 	// Zoom truth reaches the renderer for EVERY load (reload, nav): the
 	// renderer's --lh-zoom must never go stale. The fallback catcher below
@@ -461,6 +407,7 @@ function createWindow(url, beforeLoad) {
  * lights, is impossible without rebuilding the window). */
 const ZOOM_LADDER = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
+// The upstream implementation stays for merges. Praxis leaves the updater disconnected.
 /* ── Auto-update (Wave C, owner 2026-10-10: silent download + restart ─────
  * banner; checks at startup + every 24h) ─────────────────────────────────
  *
@@ -574,12 +521,11 @@ function setupAutoUpdater() {
 	}
 	autoUpdater.autoDownload = true;
 	autoUpdater.autoInstallOnAppQuit = true;
-	// Route every updater log line through the shell's own log (userData/
-	// logs/main.log) — feed failures must be diagnosable after the fact.
+	// Route the updater's output through the shell's log.
 	autoUpdater.logger = {
 		info: (m) => log(`updater: ${m}`),
 		warn: (m) => log(`updater warn: ${m}`),
-		debug: (m) => {}, // too chatty for the persistent log
+		debug: () => {},
 		error: (m) => log(`updater error: ${m}`),
 	};
 	autoUpdater.on("checking-for-update", () => reportUpdateStatus("checking"));
@@ -599,7 +545,7 @@ function setupAutoUpdater() {
  * request until React subscribes, including when all macOS windows closed. */
 function checkForUpdatesFromMenu() {
 	try {
-		const win = BrowserWindow.getAllWindows()[0] ?? reopenWindow?.();
+		const win = BrowserWindow.getAllWindows()[0];
 		if (win) {
 			if (win.isMinimized()) win.restore();
 			win.focus();
@@ -638,8 +584,6 @@ function installMenu() {
 			label: app.name,
 			submenu: [
 				{ role: "about" },
-				// Manual checks report their result in Settings → General.
-				{ label: "Check for Updates…", click: () => checkForUpdatesFromMenu() },
 				{ type: "separator" },
 				{ role: "hide" },
 				{ role: "hideOthers" },
@@ -661,17 +605,17 @@ function installMenu() {
 				{
 					label: "Actual Size",
 					accelerator: "CommandOrControl+0",
-					click: () => applyZoom(BrowserWindow.getAllWindows()[0], 1),
+					click: (_item, win) => { if (win) applyZoom(win, 1); },
 				},
 				{
 					label: "Zoom In",
 					accelerator: "CommandOrControl+Plus",
-					click: () => zoomStep(BrowserWindow.getAllWindows()[0], +1),
+					click: (_item, win) => { if (win) zoomStep(win, +1); },
 				},
 				{
 					label: "Zoom Out",
 					accelerator: "CommandOrControl+-",
-					click: () => zoomStep(BrowserWindow.getAllWindows()[0], -1),
+					click: (_item, win) => { if (win) zoomStep(win, -1); },
 				},
 				{ type: "separator" },
 				{ role: "togglefullscreen" },
@@ -698,7 +642,7 @@ async function main() {
 	await app.whenReady();
 	const remoteOnly = require("../package.json").remoteOnly;
 	let remoteUrl = process.argv.find(arg => arg.startsWith("--lh-url="))?.slice(9) ?? process.env.LH_REMOTE_URL;
-	const remoteConfig = fs.existsSync(path.join(app.getPath("userData"), "remote-window.json"));
+	const remoteConfig = !remoteUrl && fs.statSync(path.join(app.getPath("userData"), "remote-window.json"), { throwIfNoEntry: false });
 	// First run only: adopt a Praxis service already running on this machine.
 	// A saved address always wins, and the health body must be Praxis's own
 	// ({ ok: true }) — other local apps also answer on :3000/api/health.
@@ -706,8 +650,7 @@ async function main() {
 		try { const response = await fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(1500) }); if (response.ok && (await response.json()).ok === true) remoteUrl = "http://127.0.0.1:3000/today"; } catch { /* no shared host running */ }
 	}
 	if (remoteOnly || remoteUrl || remoteConfig) {
-		await require("./remote-shell.cjs")(remoteUrl);
-		return;
+		return require("./remote-shell.cjs")(remoteUrl, { openExternalLink, allowedPermissions: ALLOWED_PERMISSIONS });
 	}
 
 	// Read the same record/custom theme the server uses before constructing
@@ -746,6 +689,7 @@ async function main() {
 				subscriptionChild?.send(snapshot);
 				for (const win of BrowserWindow.getAllWindows()) win.webContents.send("lh:subscriptions:changed");
 			},
+			onChangeError: (error) => reportMainError("Praxis 订阅状态通知失败", error),
 		});
 		await subscriptions.ready;
 		log(`starting server: ${serverEntry()}`);
@@ -803,29 +747,28 @@ async function main() {
 		BrowserWindow, dialog, trustedAppWindows, origin: new URL(url).origin,
 	}));
 
+	const ownedOrigin = new URL(url).origin;
+	const fromOwnOrigin = (origin, permission) => origin === ownedOrigin && ALLOWED_PERMISSIONS.has(permission);
+	session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+		const requestOrigin = details.requestingUrl ? new URL(details.requestingUrl).origin : null;
+		callback(fromOwnOrigin(requestOrigin, permission));
+	});
+	session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) => fromOwnOrigin(origin, permission));
 	installMenu();
 
-	// Auto-update (Wave C): wire the updater before the window so the
-	// banner channel is live from first paint; the first check and the 24h
-	// interval fire after it below. setupAutoUpdater's contract: failures
-	// are log lines — this can never block boot.
-	setupAutoUpdater();
-	// Same sender rule as lh:update:get/check. ipcMain.on has no reply channel,
-	// so an untrusted request is dropped and logged.
-	ipcMain.on("lh:update-install", (event) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) {
-			log("auto-update: ignored install request from an untrusted sender");
-			return;
-		}
-		installUpdateNow();
-	});
+	// Keep the upstream renderer's snapshot calls available with no upstream services.
+	const fromApp = event => trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) && trustedSender(event, ownedOrigin, BrowserWindow);
 	ipcMain.handle("lh:update:get", (event) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
-		return updateState;
+		if (!fromApp(event)) throw new Error("Untrusted desktop request.");
+		return { status: "disabled", version: null, revision: 0 };
 	});
-	ipcMain.handle("lh:update:check", (event) => {
-		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
-		checkForUpdates({ manual: true });
+	ipcMain.handle("lh:startup-message:take", (event) => {
+		if (!fromApp(event)) throw new Error("Untrusted desktop request.");
+		return null;
+	});
+	ipcMain.handle("lh:startup-message:dismiss", (event) => {
+		if (!fromApp(event)) throw new Error("Untrusted desktop request.");
+		return false;
 	});
 
 	// Sidebar-at-narrow-window (owner, 2026-09-17): the renderer auto-closes
@@ -851,26 +794,17 @@ async function main() {
 		nativeTheme.themeSource = themeSourceFor(appearance.mode);
 		for (const win of BrowserWindow.getAllWindows()) applyChrome(win);
 	});
-	reopenWindow = () => { chatgpt?.resume(); subscriptions?.resume(); return createWindow(url); };
+	const reopenWindow = () => {
+		if (BrowserWindow.getAllWindows().length === 0) {
+			chatgpt?.resume();
+			subscriptions?.resume();
+		}
+		return createWindow(url);
+	};
 	app.on("activate", () => {
 		if (BrowserWindow.getAllWindows().length === 0) reopenWindow();
 	});
-	createWindow(url, firstWindow => {
-		const fromFirstWindow = event => !firstWindow.isDestroyed() && event.sender === firstWindow.webContents &&
-			trustedSender(event, new URL(url).origin, BrowserWindow);
-		let messages;
-		if (app.isPackaged && !devUrl) {
-			const { dismissalStore, startMessages } = require("./startup-messages.cjs");
-			messages = startMessages(firstWindow, dismissalStore(app.getPath("userData")));
-		}
-		ipcMain.handle("lh:startup-message:take", event => messages && fromFirstWindow(event) ? messages.take() : null);
-		ipcMain.handle("lh:startup-message:dismiss", (event, id) => !!messages && fromFirstWindow(event) && messages.dismiss(id));
-	});
+	createWindow(url);
 	log(`window open: ${url}`);
-	// Startup + 24h checks stay main-owned and read the current preference.
-	// No renderer subscription is required; late loads retrieve the snapshot.
-	if (autoUpdater) {
-		checkForUpdates();
-		setInterval(() => checkForUpdates(), UPDATE_CHECK_INTERVAL_MS);
-	}
+	return reopenWindow;
 }
