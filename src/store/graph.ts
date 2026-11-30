@@ -37,6 +37,7 @@ import path from "node:path";
 import { LEDGER_FILES, POSITIONS_FILE, SOURCES_FILE } from "../../config.ts";
 import { assertGraphFormat, ensureGraphFormat } from "./graph-format.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
+import { readJsonIfExists, readTextIfExists, StoreFileError } from "./read-file.ts";
 import type {
 	GraphChain,
 	GraphNode,
@@ -62,6 +63,7 @@ interface RawLedgerCacheEntry {
 	mtimeMs: number;
 	size: number;
 	lines: unknown[];
+	invalidLines: string[];
 }
 
 const rawLineCache = new Map<string, RawLedgerCacheEntry>();
@@ -73,37 +75,38 @@ function appendLine<T>(file: string, record: T): void {
 	rawLineCache.delete(file);
 }
 
-function readRawLines(file: string): unknown[] {
+function readRawLines(file: string, invalidLines?: string[]): unknown[] {
 	let stat: fs.Stats;
 	try {
 		stat = fs.statSync(file);
-	} catch {
+	} catch (error) {
 		rawLineCache.delete(file);
-		return []; // no ledger yet — nothing has ever been emitted
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw new StoreFileError(file, error instanceof Error ? error.message : String(error));
 	}
 	const hit = rawLineCache.get(file);
 	if (hit !== undefined && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+		for (const line of hit.invalidLines) invalidLines?.push(line);
 		return structuredClone(hit.lines);
 	}
-	let raw: string;
-	try {
-		raw = fs.readFileSync(file, "utf-8");
-	} catch {
+	const raw = readTextIfExists(file);
+	if (raw === undefined) {
 		rawLineCache.delete(file);
 		return [];
 	}
 	const out: unknown[] = [];
+	const unparsed: string[] = [];
 	for (const line of raw.split("\n")) {
 		const trimmed = line.trim();
 		if (trimmed.length === 0) continue;
 		try {
 			out.push(JSON.parse(trimmed));
 		} catch {
-			// Corrupt line: skip rather than fail the whole read — a torn
-			// append must never take the home graph down with it.
+			unparsed.push(line);
+			invalidLines?.push(line);
 		}
 	}
-	rawLineCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, lines: out });
+	rawLineCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, lines: out, invalidLines: unparsed });
 	return structuredClone(out);
 }
 
@@ -278,9 +281,10 @@ export const graphStore: GraphStore = {
 			if (records === undefined) continue;
 			const file = files[key];
 			fs.mkdirSync(path.dirname(file), { recursive: true });
-			// JSONL: one record per line, trailing newline — the reader
-			// must see exactly what appendLine would have written.
-			const body = records.map((record) => JSON.stringify(record)).join("\n") + (records.length > 0 ? "\n" : "");
+			const invalidLines: string[] = [];
+			readRawLines(file, invalidLines);
+			const lines = records.map((record) => JSON.stringify(record));
+			const body = lines.concat(invalidLines).map((line) => `${line}\n`).join("");
 			writeFileAtomicSync(file, body);
 			removeLeftoverTemps(file); // crash leftovers would still hold the purged records
 			rawLineCache.delete(file);
@@ -294,23 +298,14 @@ export const graphStore: GraphStore = {
  *  handling (a browser commit must be able to detect "the graph changed
  *  underneath me"); reads just return the map. */
 function readPositionMap(): Record<string, Position> {
-	let raw: string;
-	try {
-		raw = fs.readFileSync(POSITIONS_FILE, "utf-8");
-	} catch {
-		return {}; // no ledger yet — nothing has ever settled
+	const parsed = readJsonIfExists(POSITIONS_FILE);
+	if (parsed === undefined) return {};
+	if (!isRecord(parsed) || !isRecord(parsed.positions)) throw new StoreFileError(POSITIONS_FILE, "内容格式不对");
+	const out: Record<string, Position> = {};
+	for (const [id, value] of Object.entries(parsed.positions)) {
+		if (isPosition(value)) out[id] = { x: value.x, y: value.y };
 	}
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		if (!isRecord(parsed) || !isRecord(parsed.positions)) return {};
-		const out: Record<string, Position> = {};
-		for (const [id, value] of Object.entries(parsed.positions)) {
-			if (isPosition(value)) out[id] = { x: value.x, y: value.y };
-		}
-		return out;
-	} catch {
-		return {};
-	}
+	return out;
 }
 
 function writePositionMap(positions: Record<string, Position>): void {
@@ -325,23 +320,14 @@ const isPosition = (v: unknown): v is Position =>
  *  the usage log lives inside the record (like a chat's JSON file). */
 function readSourceMap(): Record<string, NotesSource> {
 	assertGraphFormat(); // honest refusal on a newer-stamped data dir
-	let raw: string;
-	try {
-		raw = fs.readFileSync(SOURCES_FILE, "utf-8");
-	} catch {
-		return {};
+	const parsed = readJsonIfExists(SOURCES_FILE);
+	if (parsed === undefined) return {};
+	if (!isRecord(parsed)) throw new StoreFileError(SOURCES_FILE, "内容格式不对");
+	const out: Record<string, NotesSource> = {};
+	for (const [id, value] of Object.entries(parsed)) {
+		if (isNotesSource(value)) out[id] = value;
 	}
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		if (!isRecord(parsed)) return {};
-		const out: Record<string, NotesSource> = {};
-		for (const [id, value] of Object.entries(parsed)) {
-			if (isNotesSource(value)) out[id] = value;
-		}
-		return out;
-	} catch {
-		return {};
-	}
+	return out;
 }
 
 function writeSourceMap(map: Record<string, NotesSource>): void {

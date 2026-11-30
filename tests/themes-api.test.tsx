@@ -94,21 +94,32 @@ describe("picking a preset recolors the app and keeps my overrides", () => {
 		assert.equal(vars["--lh-success"], latte.colors.success);
 	});
 
-	for (const missing of ["deleted", "malformed"]) {
-		it(`an active ${missing} custom theme heals to Default while other appearance edits save`, async () => {
-			await post(ayu);
-			await put("appearance", { theme: "my-ayu", background: "#123456", codeLigatures: true });
-			if (missing === "deleted") fs.unlinkSync(path.join(THEMES_DIR, "my-ayu.json"));
-			else fs.writeFileSync(path.join(THEMES_DIR, "my-ayu.json"), "{truncated");
-			assert.equal(readThemeBoot().theme.id, "default");
-			const res = await put("appearance", { ...readSettingsRecord()!.appearance, proseFontSize: 20 });
-			assert.equal(res.status, 200);
-			assert.deepEqual(readSettingsRecord()!.appearance, {
-				theme: "default", background: "#123456", codeLigatures: true, proseFontSize: 20,
-			});
-			assert.equal((await put("appearance", { theme: "another-missing" })).status, 400, "new unknown selections still fail");
+	it("an active deleted custom theme heals to Default while other appearance edits save", async () => {
+		await post(ayu);
+		await put("appearance", { theme: "my-ayu", background: "#123456", codeLigatures: true });
+		fs.unlinkSync(path.join(THEMES_DIR, "my-ayu.json"));
+		assert.equal(readThemeBoot().theme.id, "default");
+		const res = await put("appearance", { ...readSettingsRecord()!.appearance, proseFontSize: 20 });
+		assert.equal(res.status, 200);
+		assert.deepEqual(readSettingsRecord()!.appearance, {
+			theme: "default", background: "#123456", codeLigatures: true, proseFontSize: 20,
 		});
-	}
+		assert.equal((await put("appearance", { theme: "another-missing" })).status, 400, "new unknown selections still fail");
+	});
+
+	it("an active malformed custom theme reports the read error and keeps the saved selection", async () => {
+		await post(ayu);
+		await put("appearance", { theme: "my-ayu", background: "#123456", codeLigatures: true });
+		fs.writeFileSync(path.join(THEMES_DIR, "my-ayu.json"), "{truncated");
+		assert.throws(() => readThemeBoot(), /读不了 .*my-ayu\.json/);
+		const res = await put("appearance", { ...readSettingsRecord()!.appearance, proseFontSize: 20 });
+		assert.equal(res.status, 500);
+		assert.match(((await res.json()) as { error: string }).error, /读不了 .*my-ayu\.json/);
+		assert.deepEqual(readSettingsRecord()!.appearance, {
+			theme: "my-ayu", background: "#123456", codeLigatures: true,
+		});
+		assert.equal((await put("appearance", { theme: "another-missing" })).status, 400, "new unknown selections still fail");
+	});
 
 	it("an unknown theme id is refused and the record is untouched", async () => {
 		const res = await put("appearance", { theme: "no-such-theme" });

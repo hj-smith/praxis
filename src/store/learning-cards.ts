@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { learningCardSchema, type LearningCard } from "../core/learning-card.ts";
+import { readJsonIfExists, StoreFileError } from "./read-file.ts";
 
 export function createLearningCardStore(dataDir: string) {
 	const root = path.resolve(dataDir);
@@ -27,9 +28,14 @@ export function createLearningCardStore(dataDir: string) {
 	return {
 		lockPath: () => file("research.lock"),
 		read(id: string, version: string): LearningCard | undefined {
-			const target = file(name(id, version)); if (!existsSync(target)) return undefined;
-			const parsed = learningCardSchema.safeParse(JSON.parse(readFileSync(target, "utf8")));
-			return parsed.success && parsed.data.cluster_id === id && parsed.data.cluster_version === version ? parsed.data : undefined;
+			const target = file(name(id, version));
+			const raw = readJsonIfExists(target);
+			if (raw === undefined) return undefined;
+			const parsed = learningCardSchema.safeParse(raw);
+			if (!parsed.success || parsed.data.cluster_id !== id || parsed.data.cluster_version !== version) {
+				throw new StoreFileError(target, "内容格式不对");
+			}
+			return parsed.data;
 		},
 		write(card: LearningCard, fence: () => void) { write(name(card.cluster_id, card.cluster_version), learningCardSchema.parse(card), fence); },
 		writeIndex(cards: LearningCard[], fence: () => void) {
