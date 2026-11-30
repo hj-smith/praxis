@@ -596,6 +596,8 @@ export const FACTORY_SETTINGS: FactorySettings = {
 
 export const EXTRACTION_CHUNK_TOKENS_FLOOR = 500;
 export const COMPACTION_THRESHOLD_FLOOR = 32_000;
+export const DAILY_NEW_LIMIT_MIN = 0;
+export const REQUEST_RETENTION_RANGE = [0.7, 0.99] as const;
 
 export const clamp = (value: number, min: number, max = Infinity) => Math.min(Math.max(value, min), max);
 
