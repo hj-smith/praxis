@@ -216,6 +216,17 @@ export const ChatActionsContext = createContext<{
 	openSetup: () => void;
 } | null>(null);
 
+function syncErrorText(error: unknown): string {
+	const text = error instanceof Error ? error.message : String(error);
+	if (text.startsWith("{")) {
+		try {
+			const body = JSON.parse(text) as { error?: unknown };
+			if (typeof body.error === "string") return body.error;
+		} catch { return text; } // A plain response body can start with a brace.
+	}
+	return text;
+}
+
 /** The BYOK refusal envelope from the transport's error text: the
  *  DefaultChatTransport throws the 503 body VERBATIM as the error message,
  *  so the machine-readable {code, missing} shape survives to here. Real
@@ -373,6 +384,19 @@ export function Chat({
 	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === `/chat/${encodeURIComponent(chatId)}`, viewKey: chatId, bodyRef: sessionFindScopeRef });
 	const { manager: pluginManager } = usePlugins();
 	const [, submissionChanged] = useState(0);
+	const [recordSyncError, setRecordSyncError] = useState<string>();
+	const [statsSyncError, setStatsSyncError] = useState<string>();
+	const [jobsSyncError, setJobsSyncError] = useState<string>();
+	const syncRecord = useCallback(async (options?: Parameters<typeof readRecord>[0]) => {
+		try {
+			const record = await readRecord(options);
+			if (record) setRecordSyncError(undefined);
+			return record;
+		} catch (error) {
+			if (!options?.signal?.aborted && options?.isCurrent?.() !== false) setRecordSyncError(syncErrorText(error));
+			return undefined;
+		}
+	}, [readRecord]);
 	const [preparationError, setPreparationError] = useState<string>();
 	const [submissionRunner] = useState(() => new PluginSubmissionRunner(() => submissionChanged(n => n + 1)));
 	const [submissionModel] = useState(() => new SubmissionModelEpoch());
@@ -928,8 +952,7 @@ export function Chat({
 		// record refetch (the honest truth minus the refused send).
 		let cancelled = false;
 		void (async () => {
-			try { await readRecord({ isCurrent: () => !cancelled }); }
-			catch { /* refusal handling still restores the draft on a failed read */ }
+			await syncRecord({ isCurrent: () => !cancelled });
 			if (cancelled) return;
 			if (draftRef.current !== null) {
 				if (!textRef.current) applyText(draftRef.current);
@@ -942,9 +965,9 @@ export function Chat({
 		return () => {
 			cancelled = true;
 		};
-		// (readRecord/clearError are stable per useChat instance — the
+		// (syncRecord/clearError are stable per useChat instance — the
 		//  dep pair [error, chatId] is what the flow actually keys on.)
-	}, [error, chatId, readRecord]);
+	}, [error, chatId, syncRecord]);
 	// Voice dictation (STT wave, 2026-09-17): finals append at the end of
 	// the current text (the page owns the separator, dictate-flush style);
 	// interims ghost in the stats bar's middle slot next to the meter.
@@ -1167,10 +1190,11 @@ export function Chat({
 	useEnterSubmits(sendNext, sessionFindScopeRef);
 
 	const syncFromServer = useCallback(async () => {
-		const record = await readRecord().catch(() => undefined);
+		const record = await syncRecord();
 		if (!record) return;
 		if (Array.isArray(record.turns)) setTurns(record.turns);
 		setPricing(record.pricing);
+		setStatsSyncError(undefined);
 		// The continuation seam (contracts.ts protocol §4): a job result
 		// landing in the record leaves the agent owing a continuation — the
 		// record ENDS on un-consumed results, the dock owns no question, and
@@ -1179,7 +1203,7 @@ export function Chat({
 		// Current model truth also guards retained/live failures: canonical
 		// sync must never automatically replace a reply that failed to save.
 		continueIfOwed(record.messages);
-	}, [readRecord, continueIfOwed]);
+	}, [syncRecord, continueIfOwed]);
 
 	// The settled terminal's other half (stream-reattach wave): the
 	// transport resolved turn-settled — no turn running, the record is
@@ -1202,12 +1226,8 @@ export function Chat({
 	// order, never rewrite a local one, keep the in-flight tail last. The
 	// full syncFromServer stays the net at idle (reorder, plan blocks, turns).
 	const adoptAppendOnly = useCallback(async () => {
-		try {
-			await readRecord({ adoption: "append" });
-		} catch {
-			/* transient — the idle full sync is the net */
-		}
-	}, [readRecord]);
+		await syncRecord({ adoption: "append" });
+	}, [syncRecord]);
 
 	// Turn-start window: the server inserts claimed steers right after our
 	// outgoing message, BEFORE the stream produces anything — so a bounded,
@@ -1329,8 +1349,9 @@ export function Chat({
 			if (!stats || request.signal.aborted) return;
 			if (Array.isArray(stats.turns)) setTurns(stats.turns);
 			setPricing(stats.pricing);
-		} catch {
-			// transient blip: stats stay on the last known figures
+			setStatsSyncError(undefined);
+		} catch (error) {
+			if (!request.signal.aborted) setStatsSyncError(syncErrorText(error));
 		} finally {
 			if (statsRequest.current === request) statsRequest.current = null;
 		}
@@ -1396,19 +1417,15 @@ export function Chat({
 		if (was === "error" || status !== "error") return;
 		let cancelled = false;
 		void (async () => {
-			try {
-				const record = await readRecord({ adoption: "none", isCurrent: () => !cancelled });
-				if (!record) return;
-				if (record.turnInFlight === true) setTurnInFlight(true);
-				else void syncFromServer();
-			} catch {
-				/* transient — the banner stands; the next send's merge-retry heals */
-			}
+			const record = await syncRecord({ adoption: "none", isCurrent: () => !cancelled });
+			if (!record) return;
+			if (record.turnInFlight === true) setTurnInFlight(true);
+			else void syncFromServer();
 		})();
 		return () => {
 			cancelled = true;
 		};
-	}, [status, readRecord, syncFromServer]);
+	}, [status, syncRecord, syncFromServer]);
 
 	// ── Central job observability (contracts.ts "THE ASYNC PROTOCOL" §4) ──
 	// ONE fetch of /api/jobs drives every job surface (transcript dispatch
@@ -1448,7 +1465,7 @@ export function Chat({
 	const fetchJobs = useCallback(async () => {
 		try {
 			const res = await fetch(`/api/jobs?chatId=${encodeURIComponent(chatId)}`);
-			if (!res.ok) return;
+			if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
 			const data = (await res.json()) as { jobs?: JobRecord[]; turnInFlight?: boolean };
 			const list = data.jobs ?? [];
 			for (const j of list) {
@@ -1481,12 +1498,13 @@ export function Chat({
 				void syncFromServer();
 			}
 			setJobs(list);
+			setJobsSyncError(undefined);
 			// (Wake-turn adoption that lived here — the turnInFlight attach
 			// line — died at S3: turn-started on the events channel owns
 			// discovery now. turnInFlight is STILL READ above: the settle
 			// logic's idle check needs it.)
-		} catch {
-			/* transient fetch failure — the next jobs-changed announcement re-fetches */
+		} catch (error) {
+			setJobsSyncError(syncErrorText(error));
 		}
 	}, [chatId, syncFromServer, adoptAppendOnly]);
 	fetchJobsRef.current = () => void fetchJobs();
@@ -2066,6 +2084,9 @@ export function Chat({
 							{(status === "submitted" || turnInFlight || streamingShowsNothing(status, messages)) && (
 								<PendingTurnIndicator evaluating={evaluating} />
 							)}
+							{recordSyncError && <p role="alert" className="break-words text-xs text-destructive">{t("main.recordSyncFailed", { reason: recordSyncError })}</p>}
+							{statsSyncError && <p role="alert" className="break-words text-xs text-destructive">{t("main.statsSyncFailed", { reason: statsSyncError })}</p>}
+							{jobsSyncError && <p role="alert" className="break-words text-xs text-destructive">{t("main.jobsSyncFailed", { reason: jobsSyncError })}</p>}
 							{openingError && <p role="alert" className="text-sm text-destructive">{t("main.openingFailure")}</p>}
 							{error && (
 								<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">

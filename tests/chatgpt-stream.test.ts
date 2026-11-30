@@ -102,14 +102,16 @@ test("mixed history never blanket-relabels API providers or reuses foreign reaso
 	assert.equal(native.content.length, 1, "source history must not be mutated");
 });
 
-test("no terminal completed is never success; late quota/incomplete streams are actionable/redacted", async () => {
+test("no terminal completed is never success; late quota/incomplete streams show the provider reason", async () => {
 	const engine = piEngineForSpec({ provider: "chatgpt", id: model.id }, false);
 	for (const events of [[{ type: "response.created", response: { id: "resp_partial" } }], [{ type: "response.incomplete", response: { status: "incomplete", output: [], incomplete_details: { reason: "max_output_tokens" }, usage } }], [{ type: "error", code: "subscription_sharing_usage_limit_exceeded", message: "secret scratch provider diagnostic" }]]) {
 		responseEvents = events;
 		const result = await engine.streamFn(engine.model, context()).result();
 		assert.equal(result.stopReason, "error"); assert.equal(result.provider, "chatgpt");
-		assert(!result.errorMessage?.includes("secret scratch provider diagnostic"));
-		if (JSON.stringify(events).includes("usage_limit")) assert(result.errorMessage?.includes("https://chatgpt.com/settings/usage"));
+		if (JSON.stringify(events).includes("usage_limit")) {
+			assert.match(result.errorMessage ?? "", /https:\/\/chatgpt\.com\/settings\/usage/);
+			assert.match(result.errorMessage ?? "", /（原始错误：.*secret scratch provider diagnostic/s);
+		}
 	}
 });
 
@@ -162,7 +164,7 @@ test("native identity/session/cache/fetch and awaited caller observers survive e
 	const failed = engine.streamFn(engine.model, context(), { onProviderStreamEvent: async () => { throw new Error("private observer detail"); } });
 	const failedEvents = []; for await (const event of failed) failedEvents.push(event);
 	assert.equal(failedEvents.filter((e) => e.type === "error").length, 1); assert.equal(failedEvents.filter((e) => e.type === "done").length, 0);
-	assert(!(await failed.result()).errorMessage?.includes("private observer detail"));
+	assert.equal((await failed.result()).errorMessage, "private observer detail");
 });
 
 test("background capture matches final ChatGPT transport body without changing awaited callbacks or foreground", async (t) => {

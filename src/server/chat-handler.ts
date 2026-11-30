@@ -57,6 +57,8 @@ import { sideChats, type SideChatService } from "./side-chat.ts";
 import { SIDE_CONTEXT_BUDGET_ERROR, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
 import { registerTurn, rememberTurnFailure, unregisterTurn } from "./turn-runs.ts";
 import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-service.ts";
+import { storeFileErrorResponse } from "../store/read-file.ts";
+import { isPluginHostError } from "./plugin-host.ts";
 import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQuestionCallsOf, questionCallsOf } from "../core/native-messages.ts";
 import { samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { composeInstructions } from "../agent/teacher-agent.ts";
@@ -111,7 +113,16 @@ function connectionBackgroundAllowed(provider: string): boolean {
 }
 
 function settlementErrorText(error: unknown): string {
-	return error instanceof TurnPersistenceError ? error.message : "An error occurred.";
+	if (error instanceof TurnPersistenceError && error.cause !== undefined) {
+		return `${error.message}（原始错误：${settlementErrorText(error.cause)}）`;
+	}
+	return error instanceof Error ? error.message : String(error);
+}
+
+function turnErrorResponse(error: unknown, status = 500, message = settlementErrorText(error)): Response {
+	return storeFileErrorResponse(error) ?? Response.json({ error: message }, {
+		status: isPluginHostError(error) ? error.status : status,
+	});
 }
 
 const jobRunner = createJobRunner({
@@ -225,7 +236,7 @@ export async function handleChatRequest(
 		}
 		throw err;
 	}
-	return handleChatInput(chatId, input, buildAgent, sideContext, appendRecall);
+	return handleChatInput(chatId, input, buildAgent, sideContext, appendRecall).catch((error) => turnErrorResponse(error));
 }
 
 /**
@@ -273,13 +284,13 @@ export async function handleChatInput(
 		try {
 			const host = await getPluginHost();
 			problemResolver = (pluginId, typeId, version) => host.resolveProblemType(pluginId, typeId, version);
-		} catch { return Response.json({ error: "Problem unavailable" }, { status: 400 }); }
+		} catch (error) { return turnErrorResponse(error); }
 	}
 	if (input.type === "plugin-question-answer") {
 		try {
 			const host = await getPluginHost();
 			questionResolver = (pluginId, typeId, version) => host.resolveQuestionType(pluginId, typeId, version);
-		} catch { return Response.json({ error: "Question unavailable" }, { status: 400 }); }
+		} catch (error) { return turnErrorResponse(error); }
 	}
 
 	// Refuse an ineligible Retry before catalog refresh, compaction, or any
@@ -327,7 +338,11 @@ export async function handleChatInput(
 	// path. The affected tier is strong — the conversation chain's own tier
 	// (a chat.model override still resolves through it).
 	if (isSubscriptionProvider(conversation.provider)) {
-		await refreshConnectionCatalog(conversation.provider);
+		try { await refreshConnectionCatalog(conversation.provider); }
+		catch (error) {
+			const message = settlementErrorText(error);
+			return turnErrorResponse(error, 503, conversation.provider === "chatgpt" ? chatGPTStreamError(message) : nativeSubscriptionError(conversation.provider, message));
+		}
 		if (input.type === "steers" && !connectionBackgroundAllowed(conversation.provider)) {
 			return Response.json({ error: "Background use is off for this connection. Automatic follow-up remains deferred in its queue." }, { status: 403 });
 		}
@@ -364,7 +379,11 @@ export async function handleChatInput(
 		conversationEngine = piEngineForSpec(conversation, () => callPurpose.background, lifecycle, retentionForSlot("strong"));
 		compactionEngine = piEngineForSpec(conversation, true, undefined, retentionForSlot("strong"));
 	}
-	catch { return Response.json({ error: conversation.provider === "chatgpt" ? chatGPTStreamError("model catalog") : isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, "model catalog") : "The selected model is unavailable." }, { status: 503 }); }
+	catch (error) {
+		const message = settlementErrorText(error);
+		return turnErrorResponse(error, 503, conversation.provider === "chatgpt" ? chatGPTStreamError(message)
+			: isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, message) : message);
+	}
 	const capturedPolicy = submissionImagePolicyKey(conversationEngine);
 	const capturedConversation = JSON.stringify(conversation);
 	try {
@@ -579,8 +598,8 @@ export async function handleChatInput(
 		const merged = [...record.messages, ...appends];
 		try { stores.chatStore.saveMessages(chatId, merged); inputSaved = true; }
 		catch (err) {
-			console.error(`[chat ${chatId}] write-ahead persist failed:`, err);
-			return new Response("Your input could not be saved. Please try again.", { status: 500 });
+			console.error(`[chat ${chatId}] write-ahead persist failed:`, err instanceof Error ? err.name : typeof err);
+			return turnErrorResponse(err);
 		}
 		emit("record-changed", { chatId });
 		return settledTurnResponse(); // the cheap terminal — no beginTurn, no turn
@@ -637,8 +656,8 @@ export async function handleChatInput(
 			inputSaved = true;
 		}
 	} catch (err) {
-		console.error(`[chat ${chatId}] write-ahead persist failed:`, err);
-		return new Response("Your input could not be saved. Please try again.", { status: 500 });
+		console.error(`[chat ${chatId}] write-ahead persist failed:`, err instanceof Error ? err.name : typeof err);
+		return turnErrorResponse(err);
 	}
 	// Visibility bookkeeping is not the canonical save. Its failure must
 	// neither misreport a saved input as lost nor prevent the turn running.
@@ -865,15 +884,13 @@ export async function handleChatInput(
 			// turn's calls at the wire boundary, on the wire, in the record,
 			// and in the next turn's context alike.
 			usedToolCallIds: new Set(collectToolCallIds(merged)),
-			// Stream-level failures are provider/transport internals — masked,
-			// like the SDK defaults. Tool-input validation messages never
-			// route through here: they ride the error-result path and reach the
-			// transcript directly (the retry context the model saw).
+			// Provider stream errors already ride the assistant message. This
+			// callback reports exceptions thrown by the turn loop itself.
 			onError: (error) => {
-				if (conversation.provider === "chatgpt") return chatGPTStreamError(String(error));
-				if (isSubscriptionProvider(conversation.provider)) return nativeSubscriptionError(conversation.provider, String(error));
-				console.error(`[chat ${chatId}] turn error:`, error);
-				return "An error occurred.";
+				const message = settlementErrorText(error);
+				if (conversation.provider === "chatgpt") return chatGPTStreamError(message);
+				if (isSubscriptionProvider(conversation.provider)) return nativeSubscriptionError(conversation.provider, message);
+				return message;
 			},
 			onSettleError: settlementErrorText,
 			onSettleFailure: (error, reportedErrorText) => {
@@ -1003,19 +1020,19 @@ export async function handleChatInput(
 		if (stagedAutomatic && requestCycle && !(await requestCycle.admission)) return Response.json({ error: "Automatic follow-up remains deferred in its queue." }, { status: 403 });
 		return Response.json({ ok: true });
 	} catch (err) {
-		console.error(`[chat ${chatId}] turn failed to start:`, err);
+		console.error(`[chat ${chatId}] turn failed to start:`, err instanceof Error ? err.name : typeof err);
 		if (preparation && inputSaved) {
 			// The answer and outcome are already durable. Report the later
 			// teacher failure through the existing retained stream notice.
-			rememberTurnFailure(chatId, "Failed to start the turn");
+			rememberTurnFailure(chatId, settlementErrorText(err));
 			return Response.json({ ok: true });
 		}
-		return Response.json({ error: "Failed to start the turn" }, { status: 500 });
+		return turnErrorResponse(err);
 	}
 	} catch (err) {
 		if (preparation && inputSaved) {
-			console.error(`[chat ${chatId}] accepted answer continuation failed:`, err);
-			rememberTurnFailure(chatId, "Failed to start the turn");
+			console.error(`[chat ${chatId}] accepted answer continuation failed:`, err instanceof Error ? err.name : typeof err);
+			rememberTurnFailure(chatId, settlementErrorText(err));
 			return Response.json({ ok: true });
 		}
 		if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
@@ -1023,8 +1040,8 @@ export async function handleChatInput(
 			return Response.json({ error: preparation.signal.reason instanceof Error ? preparation.signal.reason.message : "Question unavailable" }, { status: 409 });
 		}
 		if (turnClaimed) {
-			console.error(`[chat ${chatId}] turn failed to start:`, err);
-			return Response.json({ error: "Failed to start the turn" }, { status: 500 });
+			console.error(`[chat ${chatId}] turn failed to start:`, err instanceof Error ? err.name : typeof err);
+			return turnErrorResponse(err);
 		}
 		throw err;
 	} finally {

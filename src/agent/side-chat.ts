@@ -18,7 +18,6 @@
  * after the shared appendix; neither side-specific fragment is editable.
  */
 
-import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { normalizeContext, type AssistantMessage, type Message, type Usage } from "@earendil-works/pi-ai";
@@ -28,7 +27,7 @@ import { providerEventObserver } from "./provider-events.ts";
 import { PATHS } from "../../config.ts";
 import type { SideModelTurn } from "../core/side-chat.ts";
 import type { PiEngine } from "./models.ts";
-import { readPromptOverride } from "./prompt-segments.ts";
+import { readOptionalPrompt, readPromptOverride } from "./prompt-segments.ts";
 
 const PROMPTS_DIR = path.join(PATHS.root, "src", "agent", "prompts");
 const SIDE_BASE = path.join(PROMPTS_DIR, "side-chat", "00-base.md");
@@ -37,11 +36,7 @@ const SIDE_STYLE = path.join(PROMPTS_DIR, "side-chat", "90-style.md");
 const SIDE_SHARED_FRAGMENTS = ["shared/10-voice.md", "shared/15-accuracy.md", "shared/40-formatting.md"];
 
 function readSource(file: string): string {
-	try {
-		return fs.readFileSync(file, "utf-8");
-	} catch {
-		return "";
-	}
+	return readOptionalPrompt(file) ?? "";
 }
 
 /** The side model's system prompt, composed fresh per call (an override

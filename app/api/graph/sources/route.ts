@@ -1,19 +1,19 @@
 import { deleteSources, readOrganizationAction, readSourceDeletionDirectory, sourceDirectory, SourceDeletionError, SourceOrganizationInputError } from "@/src/server";
 import { emit } from "@/src/core";
+import { storeFileErrorResponse } from "@/src/store/read-file";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
 	try { return Response.json(readSourceDeletionDirectory()); }
-	catch { return Response.json({ error: "Could not read source organization." }, { status: 500 }); }
+	catch (error) { return organizationError(error); }
 }
 
 export async function DELETE(request: Request) {
 	try { return Response.json(deleteSources(await readOrganizationAction(request))); }
 	catch (error) {
 		if (error instanceof SourceDeletionError) return Response.json({ error: error.message, code: error.code }, { status: error.status });
-		if (error instanceof SourceOrganizationInputError) return Response.json({ error: error.message }, { status: 400 });
-		return Response.json({ error: "Could not finish source deletion. Some entries may already have been removed; refresh or retry." }, { status: 500 });
+		return organizationError(error);
 	} finally {
 		emit("sources-changed", {}); emit("chats-changed", {}); emit("activity-changed", {});
 	}
@@ -21,8 +21,11 @@ export async function DELETE(request: Request) {
 
 export async function POST(request: Request) {
 	try { return Response.json(sourceDirectory.change(await readOrganizationAction(request))); }
-	catch (error) {
-		const input = error instanceof SourceOrganizationInputError;
-		return Response.json({ error: input ? error.message : "Could not save source organization." }, { status: input ? 400 : 500 });
-	}
+	catch (error) { return organizationError(error); }
+}
+
+function organizationError(error: unknown): Response {
+	return storeFileErrorResponse(error) ?? Response.json({ error: error instanceof Error ? error.message : String(error) }, {
+		status: error instanceof SourceOrganizationInputError ? 400 : 500,
+	});
 }

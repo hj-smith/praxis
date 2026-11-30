@@ -855,6 +855,43 @@ describe("chat store", () => {
 });
 
 describe("canonical persistence failures", () => {
+	it("shows the model's 401 in a reopened session without rewriting the provider error", async () => {
+		const { engine } = scriptedTeacher(() => [() => fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 invalid api key" })]);
+		const chat = createConfiguredChat("Test: provider failure");
+		createdChats.push(chat.id);
+		const wire = await drainTurn(post(chat.id, { type: "text", text: "Start" }), agentFactory(engine));
+		assert.match(wire, /401 invalid api key/);
+		const record = await (await recordRoute.GET(new Request("http://test/record"), { params: Promise.resolve({ id: chat.id }) })).json();
+		const client = new SessionModel({ chatId: chat.id, initialMessages: record.messages });
+		assert.equal(client.getState().error?.message, "401 invalid api key");
+	});
+	it("reports the original error when the turn cannot construct its agent", async () => {
+		const chat = createConfiguredChat("Test: model startup failure");
+		createdChats.push(chat.id);
+		const response = await handleChatRequest(post(chat.id, { type: "text", text: "Start" }), () => {
+			throw new Error("401 invalid api key");
+		});
+		assert.equal(response.status, 500);
+		assert.deepEqual(await response.json(), { error: "401 invalid api key" });
+	});
+
+	it("returns the store error when syncing or updating a damaged session", async () => {
+		const chat = createConfiguredChat("Test: damaged session");
+		createdChats.push(chat.id);
+		const file = path.join(PATHS.chats, `${chat.id}.json`);
+		const damaged = '{"title":';
+		fs.writeFileSync(file, damaged);
+		const context = { params: Promise.resolve({ id: chat.id }) };
+		for (const view of ["", "?view=stats"]) {
+			const res = await recordRoute.GET(new Request(`http://test/record${view}`), context);
+			assert.equal(res.status, 500);
+			assert.equal((await res.json()).error, `读不了 ${file}：不是有效的 JSON`);
+		}
+		const res = await recordRoute.PATCH(new Request("http://test/record", { method: "PATCH", body: '{"action":"archive"}' }), context);
+		assert.equal(res.status, 500);
+		assert.equal((await res.json()).error, `读不了 ${file}：不是有效的 JSON`);
+		assert.equal(fs.readFileSync(file, "utf8"), damaged);
+	});
 	it("refuses a failed input save without building an agent or leaving a live turn", async () => {
 		const { engine } = scriptedTeacher(defaultLesson);
 		const chat = createConfiguredChat("Test: failed answer write-ahead");
@@ -874,8 +911,8 @@ describe("canonical persistence failures", () => {
 			assert.equal(res.status, 500);
 			const client = new SessionModel({ chatId: chat.id, initialMessages: before, fetch: async () => res.clone() });
 			await client.submitAnswer("quiz", "call-1", gradedAnswer(QUIZ_INPUT, ["Mercury"]));
-			assert.equal(client.getState().error?.message, "Your input could not be saved. Please try again.");
-			assert.equal(await res.text(), "Your input could not be saved. Please try again.");
+			assert.match(client.getState().error?.message ?? "", /synthetic write-ahead failure/);
+			assert.deepEqual(await res.json(), { error: "synthetic write-ahead failure" });
 			assert.equal(builds, 0);
 			assert.equal(isTurnRunning(chat.id), false);
 			assert.equal(runningTurn(chat.id), undefined);
@@ -898,7 +935,7 @@ describe("canonical persistence failures", () => {
 			const body = await drainTurn(post(chat.id, { type: "answer", toolCallId: "call-1", answer: gradedAnswer(QUIZ_INPUT, ["Mercury"]) }), agentFactory(engine));
 			const errors = eventsOf(body).filter(e => e.type === "error");
 			assert.equal(errors.length, 1);
-			assert.equal(errors[0]!.errorText, "The reply could not be saved.");
+			assert.equal(errors[0]!.errorText, "The reply could not be saved.（原始错误：synthetic reply save failure）");
 			assert.ok(body.indexOf("The reply could not be saved.") < body.indexOf("[DONE]"));
 			assert.equal(isTurnRunning(chat.id), false);
 			assert.equal(runningTurn(chat.id), undefined);
@@ -906,7 +943,7 @@ describe("canonical persistence failures", () => {
 			// The normal submitter may not reach GET /stream until AFTER the
 			// failing turn has left the live registry. It must still see it.
 			const late = await streamRoute.GET(new Request("http://test/stream"), { params: Promise.resolve({ id: chat.id }) });
-			assert.equal(eventsOf(await late.text()).find(e => e.type === "error")?.errorText, "The reply could not be saved.");
+			assert.equal(eventsOf(await late.text()).find(e => e.type === "error")?.errorText, "The reply could not be saved.（原始错误：synthetic reply save failure）");
 			// An already-open idle view can miss both the start and the wire
 			// error, then learn of settlement only via a record synchronization.
 			const snapshot = await (await recordRoute.GET(new Request("http://test/record"), { params: Promise.resolve({ id: chat.id }) })).json();
@@ -919,7 +956,7 @@ describe("canonical persistence failures", () => {
 			missedView.setMessages(snapshot.messages, snapshot.turnError);
 			await missedView.continueIfOwed(snapshot.messages);
 			assert.equal(automaticPosts, 0, "the record notice must block replacement even without a stream attachment");
-			assert.equal(missedView.getState().error?.message, "The reply could not be saved.");
+			assert.equal(missedView.getState().error?.message, "The reply could not be saved.（原始错误：synthetic reply save failure）");
 		} finally { chatStore.saveMessages = save; }
 	});
 
@@ -938,7 +975,7 @@ describe("canonical persistence failures", () => {
 				});
 				return agent;
 			});
-			assert.equal(eventsOf(body).find(e => e.type === "error")?.errorText, "An error occurred.");
+			assert.equal(eventsOf(body).find(e => e.type === "error")?.errorText, "synthetic usage write failure");
 			assert.ok(chatStore.getChat(chat.id)!.messages.some(m => m.id === steer.id), "the steer was saved before bookkeeping failed");
 			const delivered: LhMessage[] = [];
 			const next = { steer: (message: LhMessage) => delivered.push(message), state: { model: { provider: "faux" } } } as unknown as Parameters<typeof registerLiveAgent>[1];

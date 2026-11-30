@@ -172,7 +172,7 @@ it("partial I/O failure is honest and retry cleans stale placement without touch
 	try {
 		stores.sourceOrganizationStore.write = () => { throw new Error("synthetic disk failure"); };
 		const response = await remove(["a"], ["outer", "inner", "empty"]); assert.equal(response.status, 500);
-		assert.match((await response.json()).error, /Some entries may already/);
+		assert.deepEqual(await response.json(), { error: "synthetic disk failure" });
 	} finally { stores.sourceOrganizationStore.write = write; }
 	assert.deepEqual(stores.graphStore.readSources().map((s) => s.id), ["b"]);
 	assert.equal((await remove(["a"], ["outer", "inner", "empty"])).status, 200);

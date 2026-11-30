@@ -49,16 +49,22 @@ function overrideFileFor(segmentPath: string): string {
 	return path.join(PROMPTS_OVERRIDE_DIR, ...segmentPath.split("/"));
 }
 
+export function readOptionalPrompt(file: string): string | null {
+	try {
+		return fs.readFileSync(file, "utf-8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		// Some system errors (e.g. EISDIR on Windows) omit the filename.
+		throw new Error(`${file}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+	}
+}
+
 /** Read one override file, or null when absent/invalid — the composition
  *  side's reader (the store's readOverride is the same mirror layout,
  *  kept separate because the layers may not import each other). */
 export function readPromptOverride(segmentPath: string): string | null {
 	if (!isValidSegmentPath(segmentPath)) return null;
-	try {
-		return fs.readFileSync(overrideFileFor(segmentPath), "utf-8");
-	} catch {
-		return null;
-	}
+	return readOptionalPrompt(overrideFileFor(segmentPath));
 }
 
 /** List the SOURCE segments for one agent, in composition order — the
@@ -120,12 +126,9 @@ export function effectivePromptSegments(
 	language = false,
 ): PromptSegmentInfo[] {
 	return listSourceSegments(agent, language).map((segment) => {
-		let sourceText: string;
-		try {
-			sourceText = fs.readFileSync(segment.file, "utf-8");
-		} catch {
-			sourceText = ""; // source unreadable — the agent loader would crash anyway
-		}
+		const sourceText = segment.path === "system-prompt.md"
+			? fs.readFileSync(segment.file, "utf-8")
+			: readOptionalPrompt(segment.file) ?? "";
 		const overrideText = readPromptOverride(segment.path);
 		return {
 			path: segment.path,

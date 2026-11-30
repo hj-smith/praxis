@@ -37,7 +37,8 @@ process.env.LH_DATA_DIR = TMP_DATA;
 
 const { PROMPTS_OVERRIDE_DIR } = await import("../config.ts");
 const teacherAgent = await import("../src/agent/teacher-agent.ts");
-const { allSegmentPaths, effectivePromptSegments } = await import("../src/agent/prompt-segments.ts");
+const { allSegmentPaths, effectivePromptSegments, readPromptOverride } = await import("../src/agent/prompt-segments.ts");
+const { composeSideChatInstructions } = await import("../src/agent/side-chat.ts");
 const { isValidSegmentPath } = await import("../src/core/prompt-segments.ts");
 const { promptOverrides } = await import("../src/store/prompt-overrides.ts");
 // Route-level pins drive the actual app/api handlers (framework-free
@@ -236,6 +237,21 @@ describe("the source-derived segment list", () => {
 		assert.ok(planning);
 		assert.equal(planning.enabled, false);
 		assert.equal(planning.overrideText, null);
+	});
+
+	it("optional overrides distinguish a missing file from an unreadable file", () => {
+		const segment = "shared/10-voice.md";
+		const file = path.join(PROMPTS_OVERRIDE_DIR, segment);
+		const switches = { [segment]: true };
+		assert.equal(readPromptOverride(segment), null);
+		assert.doesNotThrow(() => composeSideChatInstructions(switches));
+		fs.mkdirSync(file, { recursive: true });
+		try {
+			for (const read of [() => readPromptOverride(segment), () => effectivePromptSegments("teacher", switches), () => composeSideChatInstructions(switches)]) {
+				assert.throws(read, (error: Error) => error.message.includes(file) && (error.cause as NodeJS.ErrnoException).code === "EISDIR");
+			}
+			assert.ok(fs.statSync(file).isDirectory());
+		} finally { fs.rmdirSync(file); }
 	});
 
 	it("adapts to source changes by construction: the list is computed, not stored", () => {
