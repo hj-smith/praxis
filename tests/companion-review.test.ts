@@ -16,6 +16,8 @@ import { defaultLearnerProfile } from "../src/core/learner-profile.ts";
 import { registerReviewTools, REVIEW_TOOL_SCOPES } from "../mcp/review-tools.ts";
 import { Auth, canCall, installToolPolicy, type RequestContext } from "../mcp/auth.ts";
 import type { RecordInput } from "../src/core/companion-review.ts";
+import { acquireLease, LeaseBusy } from "../src/store/lease-lock.ts";
+import { setTimeout as delay } from "node:timers/promises";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-companion-tests-"));
 process.env.LH_DATA_DIR = path.join(root, "data");
@@ -194,8 +196,8 @@ test("a dead writer lock recovers, and a failed ledger commit can be retried exa
 	const input = answer();
 	const exited = spawn(process.execPath, ["-e", "process.exit(0)"], { windowsHide: true, stdio: "ignore" });
 	await once(exited, "exit");
-	const lock = path.join(data, "review", "events.lock");
-	fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, "pid"), String(exited.pid));
+	const lock = path.join(data, "review", "events.lease");
+	fs.writeFileSync(lock, JSON.stringify({ pid: exited.pid, timestamp: Date.now(), nonce: "dead-writer" }));
 	const original = fs.renameSync;
 	fs.renameSync = (from, to) => {
 		if (String(to) === path.join(data, "review", "events.json")) throw Object.assign(new Error("Fixture commit failure"), { code: "EIO" });
@@ -278,6 +280,16 @@ test("different concurrent event IDs for one queue item return its first result 
 	assert.equal(JSON.parse(fs.readFileSync(path.join(data, "review", "responses", responses[0]!), "utf8")).response_text, input.response_text);
 });
 
+test("two concurrent distinct review answers persist in commit order with their own due dates", async () => {
+	const first = answer();
+	const second = { ...first, event_id: "second", item_id: companionReviewStore.queue(first.queue_token).item_ids[1]!, occurred_at: new Date(now + 1000).toISOString() };
+	const results = await Promise.all([recordReview(first, now), recordReview(second, now + 1000)]);
+	const entries = companionReviewStore.entries();
+	assert.deepEqual(entries.map(entry => entry.event_id), [first.event_id, second.event_id]);
+	assert.deepEqual(entries.map(entry => entry.result.data.next_due), results.map(result => result.data.next_due));
+	assert.deepEqual(companionReviewStore.events().map(event => event.at), [now, now + 1000]);
+});
+
 test("a round can be resumed 30 hours later and opening a new round keeps it on disk", async () => {
 	const input = answer(), later = now + 30 * 3600000;
 	await recordReview(input, now);
@@ -296,44 +308,56 @@ test("a round can be resumed 30 hours later and opening a new round keeps it on 
 	assert.ok(oldItems.every(file => fs.existsSync(path.join(reviewDir, "items", file))));
 });
 
-test("stale live-PID locks and stale recovery directories both recover by mtime", async () => {
+test("the review lease takes over a stale live PID and ignores old lock directories", async () => {
 	const input = answer();
-	const lock = path.join(data, "review", "events.lock"), recovery = `${lock}.recovery`;
-	for (const dir of [lock, recovery]) {
-		fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, "pid"), String(process.pid));
-		fs.utimesSync(dir, new Date(Date.now() - REVIEW_LOCK_STALE_MS - 1000), new Date(Date.now() - REVIEW_LOCK_STALE_MS - 1000));
+	const legacy = path.join(data, "review", "events.lock"), recovery = `${legacy}.recovery`;
+	for (const directory of [legacy, recovery]) {
+		fs.mkdirSync(directory);
+		fs.writeFileSync(path.join(directory, "pid"), String(process.pid));
 	}
+	const active = path.join(data, "review", "events.lease"), stale = Date.now() - REVIEW_LOCK_STALE_MS - 1000;
+	fs.writeFileSync(active, JSON.stringify({ pid: process.pid, timestamp: Date.now(), nonce: "reused-pid" }));
+	fs.utimesSync(active, stale / 1000, stale / 1000);
 	await recordReview(input, now);
-	assert.equal(fs.existsSync(lock), false); assert.equal(fs.existsSync(recovery), false);
+	assert.equal(fs.existsSync(active), false);
+	assert.ok(fs.statSync(legacy).isDirectory());
+	assert.ok(fs.statSync(recovery).isDirectory());
 	assert.equal(companionReviewStore.events().length, 1);
 });
 
 test("a replaced lock owner cannot commit or release the replacement writer's lock", async () => {
 	const input = answer(); await recordReview(input, now);
-	const lock = path.join(data, "review", "events.lock");
+	const lock = path.join(data, "review", "events.lease");
 	try {
 		await assert.rejects(companionReviewStore.record("lost-owner", (entries) => {
-			fs.writeFileSync(path.join(lock, "owner"), "replacement");
+			fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, timestamp: Date.now(), nonce: "replacement" }));
 			return { ...entries[0]!, event_id: "lost-owner" };
-		}), { code: "busy", status: 503 });
+		}), LeaseBusy);
 		assert.equal(companionReviewStore.entries().length, 1);
-		assert.equal(fs.readFileSync(path.join(lock, "owner"), "utf8"), "replacement");
-	} finally { fs.unlinkSync(path.join(lock, "pid")); fs.unlinkSync(path.join(lock, "owner")); fs.rmdirSync(lock); }
+		assert.equal(JSON.parse(fs.readFileSync(lock, "utf8")).nonce, "replacement");
+	} finally { fs.rmSync(lock, { force: true }); }
 });
 
-test("HTTP errors distinguish unknown items, malformed time and retryable busy", async () => {
+test("review HTTP distinguishes invalid input and waits for another writer to release its lease", async () => {
 	const input = answer();
 	const request = (body: unknown) => companionReviewResponse(new Request("http://fixture/api/review/events", { method: "POST", body: JSON.stringify(body) }), "events");
 	for (const [body, status, code] of [
 		[{ ...input, item_id: "missing" }, 404, "unknown_item"],
 		[{ ...input, occurred_at: "yesterday" }, 422, "invalid_time"],
 	] as const) { const response = await request(body); assert.equal(response.status, status); assert.equal((await response.json()).data.error, code); }
-	const lock = path.join(data, "review", "events.lock"); fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, "pid"), String(process.pid));
+	const lock = path.join(data, "review", "events.lease");
+	const lease = await acquireLease(lock, REVIEW_LOCK_STALE_MS);
+	let finished = false;
+	const waiting = request(input).then(response => { finished = true; return response; });
 	try {
-		const busy = await request(input);
-		assert.equal(busy.status, 503); assert.equal(busy.headers.get("Retry-After"), "1");
-		assert.deepEqual((await busy.json()).data, { error: "busy", retryable: true });
-	} finally { fs.unlinkSync(path.join(lock, "pid")); fs.rmdirSync(lock); }
+		await delay(130);
+		assert.equal(finished, false);
+		assert.equal(companionReviewStore.entries().length, 0);
+	} finally { lease.release(); }
+	const saved = await waiting;
+	assert.equal(saved.status, 200);
+	assert.ok((await saved.json()).data.next_due);
+	assert.equal(companionReviewStore.entries().length, 1);
 });
 
 test("review HTTP routes expose the cause of a read failure without writing to the ledger", async () => {
