@@ -1,4 +1,4 @@
-import { addLibrary, libraryResponse, removeLibrary, renameLibrary } from "@/src/server/library";
+import { addLibrary, libraryResponse, removeLibrary, renameLibrary, settledLibraryResponse } from "@/src/server/library";
 import { sourceOrganizationStore } from "@/src/store/source-organization";
 
 export const runtime = "nodejs";
@@ -10,9 +10,11 @@ function respond(handler: (request: Request) => Response | Promise<Response>) {
 	};
 }
 
-export const GET = respond((request) => new URL(request.url).searchParams.has("organization")
-	? Response.json({ unreadableCount: sourceOrganizationStore.read().unreadableCount ?? 0 })
-	: libraryResponse());
+export const GET = respond((request) => {
+	const params = new URL(request.url).searchParams;
+	if (params.has("organization")) return Response.json({ unreadableCount: sourceOrganizationStore.read().unreadableCount ?? 0 });
+	return params.has("afterScan") ? settledLibraryResponse() : libraryResponse();
+});
 export const POST = respond(addLibrary);
 export const PATCH = respond(renameLibrary);
 export const DELETE = respond(removeLibrary);

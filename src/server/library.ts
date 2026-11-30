@@ -279,6 +279,10 @@ const service = createLibraryService();
 export const readLibrarySources = service.readLibrarySources;
 export const libraryExclusions = service.exclusions;
 export const libraryResponse = service.response;
+export async function settledLibraryResponse(): Promise<Response> {
+	await service.settled();
+	return service.response();
+}
 export const addLibrary = service.addResponse;
 export const renameLibrary = service.renameResponse;
 export const scanLibrary = service.scanResponse;

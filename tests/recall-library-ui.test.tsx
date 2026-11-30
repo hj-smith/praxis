@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Root } from "react-dom/client";
+import { AppRouterContext, type AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
+import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime.js";
+import ReadPage from "../app/read/page.tsx";
 import { LibraryHost } from "../components/library-host.tsx";
 import { LibraryPanel } from "../components/library-panel.tsx";
 import { LibraryChoice } from "../components/library-choice.tsx";
@@ -22,6 +25,7 @@ const { window, document } = parseHTML("<html><body></body></html>");
 let active: Element = document.body;
 Object.defineProperty(document, "activeElement", { get: () => active });
 window.HTMLElement.prototype.focus = function () { active = this; };
+window.HTMLElement.prototype.scrollTo = () => {};
 Object.assign(globalThis, {
 	window, document, self: window, Node: window.Node, Element: window.Element,
 	HTMLElement: window.HTMLElement, Event: window.Event, CustomEvent: window.CustomEvent,
@@ -53,6 +57,15 @@ let duplicates: string[];
 let mounted: { root: Root; host: HTMLElement }[] = [];
 let requests: Array<{ url: string; method: string; body: unknown }>;
 let failAction: boolean;
+let afterScan: () => Promise<Response>;
+let preview: (signal?: AbortSignal | null) => Promise<Response>;
+const router: AppRouterInstance = { bfcacheId: "reader", back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} };
+
+function readPage(search = "") {
+	return <AppRouterContext.Provider value={router}><SearchParamsContext.Provider value={new URLSearchParams(search)}>
+		<ReadPage />
+	</SearchParamsContext.Provider></AppRouterContext.Provider>;
+}
 
 function wrap(children: React.ReactNode, locale: Locale = "zh-CN") {
 	return <I18nProvider initialLocale={locale}>{children}</I18nProvider>;
@@ -103,6 +116,10 @@ beforeEach(() => {
 	duplicates = [];
 	requests = [];
 	failAction = false;
+	afterScan = async () => Response.json({ roots });
+	preview = async () => Response.json({ ok: true, title: "Documents", page: 1, totalPages: 1, kind: "pdf" });
+	const storage = new Map<string, string>();
+	Object.assign(globalThis, { localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) } });
 	Object.defineProperty(window, "lh", { configurable: true, value: undefined });
 	globalThis.fetch = async (input, init) => {
 		const url = String(input);
@@ -110,6 +127,8 @@ beforeEach(() => {
 		requests.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
 		if (method === "GET" && url === "/api/library") return Response.json({ roots });
 		if (method === "GET" && url === "/api/library?organization") return Response.json({ unreadableCount });
+		if (method === "GET" && url === "/api/library?afterScan") return afterScan();
+		if (method === "GET" && url.startsWith("/api/library/preview?")) return preview(init?.signal);
 		if (failAction) return Response.json({ error: "EACCES: permission denied" }, { status: 500 });
 		if (method === "DELETE") { roots = []; return Response.json({ ok: true }); }
 		if (method === "POST" && url === "/api/library") {
@@ -293,6 +312,73 @@ describe("material library UI", () => {
 		assert.equal(requests.length, 3);
 		await act(async () => { context.mock.timers.tick(9000); });
 		assert.equal(requests.length, 3);
+	});
+});
+
+describe("/read library picker and preview", () => {
+	it("paginates all 250 files, labels processing and skipped files, and refreshes only on demand while idle", async (context) => {
+		context.mock.timers.enable({ apis: ["setInterval"] });
+		const files = Array.from({ length: 250 }, (_, i) => ({ ...library.files[i === 0 ? 1 : 0]!, filePath: `G:\\library\\${i}.pdf`, mtimeMs: 250 - i }));
+		roots = [{ ...library, status: "idle", files: files.slice(0, 249) }, { ...library, id: "scanning", status: "embedding", files: files.slice(249) }];
+		await mount(readPage());
+		assert.match(document.body.textContent!, /已跳过/);
+		const names = new Set<string>();
+		for (let page = 1; page <= 5; page++) {
+			const rows = document.querySelectorAll('[data-testid="reader-file"]');
+			assert.equal(rows.length, 50);
+			for (const row of rows) names.add(row.textContent!);
+			if (page < 5) await click("main nav button:last-child");
+		}
+		assert.equal(names.size, 250);
+		assert.match(document.querySelectorAll('[data-testid="reader-file"]')[49]!.textContent!, /249\.pdf.*处理中/);
+		roots[1] = { ...roots[1]!, status: "idle" };
+		const requestsBefore = requests.length;
+		await act(async () => { context.mock.timers.tick(5000); });
+		assert.equal(requests.length, requestsBefore);
+		assert.match(document.querySelectorAll('[data-testid="reader-file"]')[49]!.textContent!, /处理中/);
+		const refresh = [...document.querySelectorAll<HTMLButtonElement>("main button")].find((item) => item.textContent === "刷新")!;
+		await act(async () => { refresh.click(); });
+		assert.doesNotMatch(document.querySelectorAll('[data-testid="reader-file"]')[49]!.textContent!, /处理中/);
+		const settledRequests = requests.length;
+		await act(async () => { context.mock.timers.tick(10_000); });
+		assert.equal(requests.length, settledRequests);
+	});
+
+	it("refreshes automatically after adding and finishing a scan", async () => {
+		roots = [];
+		let finishScan!: (result: Response) => void;
+		afterScan = () => new Promise((resolve) => { finishScan = resolve; });
+		await mount(readPage());
+		await click('[data-testid="reader-add-folder"]');
+		await act(async () => { offerLibraryPaths([library.path]); });
+		roots = [{ ...library, status: "scanning", files: [] }];
+		await submitChoice();
+		assert.match(document.querySelector("main")!.textContent!, /处理中/);
+		await click('[aria-label="关闭资料库"]');
+		await act(async () => { finishScan(Response.json({ roots: [library] })); });
+		assert.equal(document.querySelectorAll('[data-testid="reader-file"]').length, 2);
+		assert.equal(requests.filter((entry) => entry.url === "/api/library?afterScan").length, 1);
+	});
+
+	it("shows a preview’s 500 reason and distinguishes an actual empty page after retry", async () => {
+		preview = async () => Response.json({ ok: false, error: "PDF parse failed on page 7" }, { status: 500 });
+		await mount(readPage("filePath=chapter.pdf"));
+		const article = document.querySelector('[data-testid="reader-article"]')!;
+		assert.match(article.querySelector('[role="alert"]')!.textContent!, /加载失败：PDF parse failed on page 7/);
+		assert.doesNotMatch(article.textContent!, /没有可选的文字|正在打开/);
+		preview = async () => Response.json({ ok: true, title: "Chapter", page: 1, totalPages: 1, kind: "pdf" });
+		await click('[role="alert"] button');
+		assert.match(article.textContent!, /这一页没有可选的文字/);
+		assert.equal(article.querySelector('[role="alert"]'), null);
+	});
+
+	it("leaves the loading state when offline even if the preview request is still pending", async () => {
+		preview = (signal) => new Promise((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
+		await mount(readPage("filePath=chapter.pdf"));
+		assert.match(document.querySelector('[role="status"]')!.textContent!, /正在打开/);
+		await act(async () => { window.dispatchEvent(new window.Event("offline")); });
+		assert.match(document.querySelector('[role="alert"]')!.textContent!, /网络连接已断开/);
+		assert.equal(document.querySelector('[role="status"]'), null);
 	});
 });
 
