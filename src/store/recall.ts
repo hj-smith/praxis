@@ -1,5 +1,11 @@
 import fs from "node:fs";
+import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { StringDecoder } from "node:string_decoder";
 import { PATHS } from "../../config.ts";
 import type { RecallDocument, RecallFeedback, RecallIndex } from "../core/recall.ts";
 
@@ -16,21 +22,141 @@ export interface RecallCache extends RecallIndex {
 	embeddings?: { identity: string; vectors: Record<string, number[]> };
 }
 
+const FORMAT = "recall-index-jsonl-v1";
+const PREFIX = Buffer.from(`[${JSON.stringify(FORMAT)},`);
+type IndexHeader = [typeof FORMAT, string, RecallCache["chains"], RecallCache["skipped"], string | null];
+type IndexRow = IndexHeader | ["shard", string, Omit<RecallShard, "documents">] | ["document", RecallDocument] | ["vector", string, number[]];
+
+/** Keep one document per row and use the same name for legacy and new snapshots. */
+function* encodeIndex(index: RecallCache): IterableIterator<string> {
+	yield JSON.stringify([FORMAT, index.builtAt, index.chains, index.skipped, index.embeddings?.identity ?? null]) + "\n";
+	for (const [key, shard] of Object.entries(index.shards)) {
+		yield JSON.stringify(["shard", key, { fingerprint: shard.fingerprint, skipped: shard.skipped }]) + "\n";
+		for (const document of shard.documents) yield JSON.stringify(["document", document]) + "\n";
+	}
+	if (index.embeddings) {
+		for (const [key, vector] of Object.entries(index.embeddings.vectors)) yield JSON.stringify(["vector", key, vector]) + "\n";
+	}
+}
+
+class IndexDecoder {
+	private shard?: RecallShard;
+	index!: RecallCache;
+
+	append(line: string): void {
+		if (!line) return;
+		const row = JSON.parse(line) as IndexRow;
+		switch (row[0]) {
+			case FORMAT:
+				this.index = { builtAt: row[1], chains: row[2], skipped: row[3], documents: [], shards: {} };
+				if (row[4] !== null) this.index.embeddings = { identity: row[4], vectors: {} };
+				break;
+			case "shard":
+				this.shard = { ...row[2], documents: [] };
+				this.index.shards[row[1]] = this.shard;
+				break;
+			case "document":
+				this.shard!.documents.push(row[1]);
+				this.index.documents.push(row[1]);
+				break;
+			case "vector":
+				this.index.embeddings!.vectors[row[1]] = row[2];
+				break;
+		}
+	}
+}
+
+function decodeLegacy(text: string): RecallCache {
+	return JSON.parse(text) as RecallCache;
+}
+
+function readSnapshot(file: string): RecallCache {
+	const descriptor = fs.openSync(file, "r");
+	try {
+		const header = Buffer.alloc(PREFIX.length);
+		fs.readSync(descriptor, header, 0, header.length, 0);
+		if (!header.equals(PREFIX)) return decodeLegacy(fs.readFileSync(descriptor, "utf8"));
+		const buffer = Buffer.allocUnsafe(64 * 1024);
+		const text = new StringDecoder("utf8");
+		const decoder = new IndexDecoder();
+		let pending = "";
+		for (;;) {
+			const bytes = fs.readSync(descriptor, buffer, 0, buffer.length, null);
+			if (!bytes) break;
+			const lines = (pending + text.write(buffer.subarray(0, bytes))).split("\n");
+			pending = lines.pop()!;
+			for (const line of lines) decoder.append(line);
+		}
+		decoder.append(pending + text.end());
+		return decoder.index;
+	} finally {
+		fs.closeSync(descriptor);
+	}
+}
+
+async function readSnapshotAsync(file: string): Promise<RecallCache> {
+	const handle = await open(file, "r");
+	try {
+		const header = Buffer.alloc(PREFIX.length);
+		await handle.read(header, 0, header.length, 0);
+		if (!header.equals(PREFIX)) return decodeLegacy(await handle.readFile("utf8"));
+		const decoder = new IndexDecoder();
+		const input = handle.createReadStream({ autoClose: false });
+		const lines = createInterface({ input, crlfDelay: Infinity });
+		try {
+			for await (const line of lines) decoder.append(line);
+			return decoder.index;
+		} finally {
+			lines.close();
+			input.destroy();
+		}
+	} finally {
+		await handle.close();
+	}
+}
+
 export function createRecallStore(directory = path.join(PATHS.data, "recall")) {
 	const indexFile = path.join(directory, "index.json");
 	const feedbackFile = path.join(directory, "feedback.jsonl");
+	const stamp = (file: fs.Stats) => `${file.ino}:${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
+	let current: { stamp: string; index: RecallCache } | undefined;
 	return {
+		committedIndex: () => current?.index,
 		readIndex(): RecallCache | null {
 			try {
-				return JSON.parse(fs.readFileSync(indexFile, "utf8")) as RecallCache;
+				const before = stamp(fs.statSync(indexFile));
+				if (current?.stamp === before) return current.index;
+				const index = readSnapshot(indexFile);
+				current = { stamp: before, index };
+				return index;
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
 				throw error;
 			}
 		},
-		writeIndex(index: RecallCache): void {
-			fs.mkdirSync(directory, { recursive: true });
-			fs.writeFileSync(indexFile, JSON.stringify(index) + "\n");
+		async readIndexAsync(): Promise<RecallCache | null> {
+			try {
+				const before = stamp(await stat(indexFile));
+				if (current?.stamp === before) return current.index;
+				const index = await readSnapshotAsync(indexFile);
+				current = { stamp: before, index };
+				return index;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+				throw error;
+			}
+		},
+		async writeIndex(index: RecallCache): Promise<void> {
+			await mkdir(directory, { recursive: true });
+			const temp = `${indexFile}.tmp-${randomUUID()}`;
+			try {
+				await pipeline(Readable.from(encodeIndex(index)), fs.createWriteStream(temp, { flags: "wx" }));
+				await rename(temp, indexFile);
+				current = { stamp: stamp(fs.statSync(indexFile)), index };
+			} catch (error) {
+				await unlink(temp).catch(() => {});
+				throw error;
+			}
 		},
 		readFeedback(): RecallFeedback[] {
 			let text: string;
