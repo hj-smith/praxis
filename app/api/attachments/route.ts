@@ -12,11 +12,9 @@ function attachmentDate(): string {
 }
 
 async function saveAttachment(directory: string, file: File): Promise<string> {
-	const name = file.name;
-	// Multipart supplies a filename, not a path (including a Windows NTFS stream).
-	if (path.basename(name) !== name || name === "." || name === ".." || (process.platform === "win32" && name.includes(":"))) {
-		throw new Error(`Expected an attachment filename: ${name}`);
-	}
+	// Keep only the last name segment; characters Windows cannot store become "_".
+	const cleaned = (file.name.split(/[\\/]/).pop() ?? "").replace(/[<>:"|?*\u0000-\u001f]/g, "_").trim();
+	const name = cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "附件";
 	const extension = path.extname(name);
 	const stem = path.basename(name, extension);
 	const bytes = new Uint8Array(await file.arrayBuffer());
