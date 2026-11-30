@@ -62,19 +62,19 @@ import {
 	BookIcon,
 	BookOpenIcon,
 	FolderPlusIcon,
-	Trash2Icon,
 	ListTreeIcon,
 	SearchIcon,
 	XIcon,
 } from "lucide-react";
 import { chainsForSelection, chainSourceDirectory, folderEntryCheck, toggleSourceEntries, formatChainLine, fuzzyScore, sourceFileLabel } from "@/src/core";
-import type { GraphChain, GraphNode, SourceDirectory, SourceEntry, SourceFolder, SourceEntrySelection } from "@/src/core";
+import type { GraphChain, GraphNode, SourceDirectory, SourceEntrySelection } from "@/src/core";
+import type { SourceTrashEntry } from "@/src/core/source-trash";
 import { EditableSourceName, SourceDragRow, sourceNameMatches, SourceFolderTree, type OrganizationChange } from "./source-folder-tree";
 import { chainRow, useChainNavigation } from "./chain-navigation";
 import { useServerEvent, useServerResync } from "./server-events";
 import { TopBar } from "@/components/top-bar";
 import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers";
-import { DeleteSourceDialog } from "@/components/delete-source-dialog";
+import { DeleteSourceActions } from "@/components/delete-source-dialog";
 import { LatexGlyph } from "@/components/latex-glyph";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { TreeCell, TreeCheckbox, TreeDisclosure, TreeGuide, TreeHeader, TreeSelectionSpacer, TreeSeparator, treeBranchLayout, treeColumnLayout, treeRowLayout } from "./tree-presentation";
@@ -119,6 +119,9 @@ export function ChainTableBody({
 	onToggleNodes,
 	onClear,
 	onDelete,
+	deleting,
+	sourceTrash,
+	onSourceTrashChange,
 	onClose,
 	selectMode,
 	onSelect,
@@ -158,8 +161,10 @@ export function ChainTableBody({
 	 *  proposition checks all reduce to this. */
 	onToggleNodes: (ids: string[], next: boolean) => void;
 	onClear: () => void;
-	/** Opens the full-death confirm dialog (owner, 2026-09-29 night). */
-	onDelete: () => void;
+	onDelete: (deleteSessions: boolean) => void;
+	deleting?: boolean;
+	sourceTrash?: SourceTrashEntry[];
+	onSourceTrashChange?: (id: string, restore: boolean) => Promise<void>;
 	onClose: () => void;
 	/** PRACTICE SELECT (2026-10-04): the floating bar's confirm becomes
 	 *  "Practice these" — no delete fence; the caller owns what the
@@ -402,6 +407,7 @@ export function ChainTableBody({
 				)}
 
 				<SourceFolderTree groups={groups} directory={directory} query={query} sort={sort} onAction={onOrganizationChange}
+					sourceTrash={sourceTrash} onSourceTrashChange={onSourceTrashChange}
 					sourceSelection={selectMode ? undefined : { sources: selectedSources, folders: selectedFolders }}
 					expanded={expandedClusters} collapsedForSearch={foldedClusters} onToggleExpanded={toggleCluster} selection={selection} selectedFolders={selectedFolders}
 					onToggleNodes={onToggleNodes} onToggleFolder={onToggleFolder} allowEmptySelection={!selectMode} allSourceNodes={allSourceNodes}
@@ -583,7 +589,7 @@ export function ChainTableBody({
 				<div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center pb-4">
 					<div
 						data-testid="chain-selection-bar"
-						className="pointer-events-auto flex items-center gap-3 rounded-full border bg-card py-2 pl-4 pr-2 shadow-lg"
+						className="pointer-events-auto mx-2 flex max-w-full flex-wrap items-center gap-2 rounded-2xl border bg-card px-3 py-2 shadow-lg sm:gap-3 sm:rounded-full"
 					>
 						<span data-testid="chain-selected-summary" className="text-xs font-medium">
 							{selectMode ? <>{t("graph.count.nodes", { n: selection.size })} → {t("graph.count.chains", { n: derived.length })}</>
@@ -608,23 +614,7 @@ export function ChainTableBody({
 								{t("graph.done")}
 							</button>
 						) : (
-							<>
-							{/* The danger fence (owner ruling): a divider quarantines
-								    the destructive action at the bar's right end — the
-								    safe actions and the kill switch never blend. The
-								    full-death confirm dialog catches the misclick. */}
-							<span data-testid="chain-danger-divider" aria-hidden="true" className="h-4 w-px bg-border/70" />
-							<button
-								type="button"
-								data-testid="chain-delete"
-								onClick={onDelete}
-								aria-label={t("graph.delete.selected.sources.and.folders")}
-								className="flex items-center gap-1.5 rounded-full border border-destructive/50 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/20"
-							>
-								<Trash2Icon aria-hidden="true" className="size-3.5" />
-								{t("graph.delete")}
-							</button>
-							</>
+							<DeleteSourceActions onDelete={onDelete} busy={deleting} />
 						)}
 					</div>
 				</div>
@@ -709,8 +699,9 @@ export function ChainTableOverlay({
 	const [internalSelection, setInternalSelection] = useState<ReadonlySet<string>>(() => new Set());
 	const [expandedClusters, setExpandedClusters] = useState<ReadonlySet<string>>(() => new Set());
 	const [expandedChains, setExpandedChains] = useState<ReadonlySet<string>>(() => new Set());
-	const [deletion, setDeletion] = useState<{ sources: SourceEntry[]; folders: SourceFolder[] } | null>(null);
-	const deleteOpen = deletion !== null;
+	const [deleting, setDeleting] = useState(false);
+	const [deleteFailure, setDeleteFailure] = useState("");
+	const [sourceTrash, setSourceTrash] = useState<SourceTrashEntry[]>([]);
 	const [directory, setDirectory] = useState<SourceDirectory>();
 	const [directoryPending, setDirectoryPending] = useState(true);
 	const visibleDirectory = useMemo(() => directory && chainSourceDirectory(directory), [directory]);
@@ -736,8 +727,10 @@ export function ChainTableOverlay({
 		try {
 			const response = await fetch("/api/graph/sources", { cache: "no-store", signal: request.signal });
 			if (!response.ok) throw new Error(t("graph.could.not.read.source.organization"));
-			const body = await response.json() as SourceDirectory;
-			if (!request.signal.aborted && version === requestVersion.current) { setDirectory(body); setDirectoryPending(false); setDirectoryFailure(""); }
+			const body = await response.json() as SourceDirectory & { sourceTrash?: SourceTrashEntry[] };
+			if (!request.signal.aborted && version === requestVersion.current) {
+				setDirectory(body); setSourceTrash(body.sourceTrash ?? []); setDirectoryPending(false); setDirectoryFailure("");
+			}
 		} catch (error) { if (!request.signal.aborted && version === requestVersion.current) setDirectoryFailure(error instanceof Error ? error.message : String(error)); }
 	}, [t]);
 	useEffect(() => {
@@ -783,6 +776,41 @@ export function ChainTableOverlay({
 		if (visibleDirectory) setEntrySelection((previous) => toggleSourceEntries(visibleDirectory, previous, kind, id, checked));
 	};
 
+	const changeSources = (url: string, init: RequestInit, clearSelection = false) => {
+		const opening = directoryOpening.current;
+		const operation = mutationTail.current.catch(() => {}).then(async () => {
+			let graphRevision: number | undefined;
+			try {
+				const response = await fetch(url, init);
+				const body = await response.json();
+				if (!response.ok) throw new Error(body.error ?? t("graph.could.not.delete.sources"));
+				graphRevision = body.graphRevision;
+				if (opening === directoryOpening.current) {
+					requestVersion.current++;
+					setDirectory(body); setSourceTrash(body.sourceTrash ?? []); setDirectoryPending(false); setDirectoryFailure("");
+					if (clearSelection) setEntrySelection({ sources: new Set(), folders: new Set() });
+				}
+			} finally {
+				// Even a failed response can follow partial writes.
+				void readDirectory();
+				window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { graphRevision } }));
+			}
+		});
+		mutationTail.current = operation;
+		return operation;
+	};
+	const deleteSelected = async (deleteSessions: boolean) => {
+		setDeleting(true);
+		setDeleteFailure("");
+		try {
+			await changeSources("/api/graph/sources", {
+				method: "DELETE", headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ sourceIds: [...selectedSources], folderIds: [...fullySelectedFolders], deleteSessions }),
+			}, true);
+		} catch (error) { setDeleteFailure(error instanceof Error ? error.message : String(error)); }
+		finally { setDeleting(false); }
+	};
+
 	// Controlled when the caller lifts the selection (the practice pick
 	// set); internal (uncontrolled) otherwise — the delete flow's own.
 	const selection = controlledSelection ?? internalSelection;
@@ -824,9 +852,15 @@ export function ChainTableOverlay({
 				style={registerInteraction ? { zIndex: 100 + layer.order } : undefined}
 			>
 				{directoryFailure && <p role="alert" className="px-3 py-1 text-xs text-error">{directoryFailure}</p>}
+				{deleteFailure && <p role="alert" data-testid="source-delete-failure" className="px-3 py-1 text-xs text-error">{deleteFailure}</p>}
 				<ChainTableBody
 					pickerChrome={pickerChrome}
-					keyboardActive={keyboardActive && !deleteOpen}
+					keyboardActive={keyboardActive}
+					sourceTrash={selectMode ? undefined : sourceTrash}
+					onSourceTrashChange={selectMode ? undefined : (id, restore) => changeSources(
+						`/api/graph/sources/trash/${encodeURIComponent(id)}${restore ? "/restore" : ""}`,
+						{ method: restore ? "POST" : "DELETE" },
+					)}
 					directory={directory}
 					onOrganizationChange={directory ? changeOrganization : undefined}
 					selectedFolders={selectedFolders}
@@ -855,43 +889,13 @@ export function ChainTableOverlay({
 					onToggleChain={(id) => setExpandedChains((prev) => toggleIn(prev, id))}
 					onToggleNodes={toggleNodes}
 					onClear={() => { if (selectMode) applySelection(new Set()); else setEntrySelection({ sources: new Set(), folders: new Set() }); }}
-					onDelete={() => setDeletion({
-						sources: directory?.sources.filter((s) => selectedSources.has(s.id)) ?? [],
-						folders: directory?.organization.folders.filter((f) => fullySelectedFolders.has(f.id)) ?? [],
-					})}
+					onDelete={(deleteSessions) => void deleteSelected(deleteSessions)}
+					deleting={deleting}
 					onClose={onClose}
 					selectMode={selectMode}
 					onSelect={onClose}
 				/>
 			</div>
-			{!selectMode && <DeleteSourceDialog open={deleteOpen}
-				sources={deletion?.sources ?? []}
-				folders={deletion?.folders ?? []}
-				onClose={() => setDeletion(null)}
-				onDelete={(deleteSessions) => {
-					const opening = directoryOpening.current;
-					const operation = mutationTail.current.catch(() => {}).then(async () => {
-						let graphRevision: number | undefined;
-						try {
-							const response = await fetch("/api/graph/sources", { method: "DELETE", headers: { "Content-Type": "application/json" },
-								body: JSON.stringify({ sourceIds: deletion?.sources.map((s) => s.id) ?? [], folderIds: deletion?.folders.map((f) => f.id) ?? [], deleteSessions }) });
-							const body = await response.json();
-							if (!response.ok) throw new Error(typeof body.error === "string" ? body.error : t("graph.could.not.delete.sources"));
-							graphRevision = body.graphRevision;
-							if (opening === directoryOpening.current) {
-								requestVersion.current++; setDirectory(body as SourceDirectory); setDirectoryPending(false); setDirectoryFailure("");
-							}
-							setEntrySelection({ sources: new Set(), folders: new Set() });
-						} finally {
-							// A failed response can still follow partial disk writes.
-							// Refresh graph content as well as the directory, in both home modes.
-							void readDirectory();
-							window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { graphRevision } }));
-						}
-					});
-					mutationTail.current = operation; return operation;
-				}}
-			/>}
 		</InteractionLayerOwner.Provider>
 	);
 }

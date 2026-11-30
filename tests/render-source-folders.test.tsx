@@ -5,7 +5,7 @@ import { it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { ChainTableBody } from "../components/chain-table.tsx";
-import { DeleteSourceBody } from "../components/delete-source-dialog.tsx";
+import { DeleteSourceActions } from "../components/delete-source-dialog.tsx";
 import { sourceNameMatches } from "../components/source-folder-tree.tsx";
 import type { GraphNode, SourceDirectory } from "../src/core/index.ts";
 const directory: SourceDirectory = {
@@ -171,9 +171,9 @@ it("empty names and book icons use stronger matching dimming in both trees and e
 	assert.match(readOnly.querySelector('[data-testid="cluster-checkbox-chat"]')!.closest('[data-chain-nav-row]')!.innerHTML, /text-sm font-medium text-muted-foreground\/60/);
 });
 
-it("source confirmation explains shared-node survival and makes conversation deletion an unchecked opt-in", () => {
-	const html = renderToStaticMarkup(<DeleteSourceBody sources={directory.sources} folders={[]} deleteSessions={false} onDeleteSessions={() => {}} busy={false} failure="" onClose={() => {}} onRun={() => {}} />);
-	assert.match(html, /Knowledge supported by other sources survives/); assert.match(html, /can be extracted again/);
-	assert.match(html, /graph contributions and extraction coverage are cleared/); assert.match(html, /Also delete the 1 selected session/);
-	assert.doesNotMatch(html.match(/<input[^>]+>/)?.[0] ?? "", /checked/);
+it("source deletion offers two direct actions with distinct scopes", () => {
+	const html = renderToStaticMarkup(<DeleteSourceActions onDelete={() => {}} />);
+	assert.match(html, /Delete graph knowledge only \(keep sessions\)/);
+	assert.match(html, /Delete with sessions/);
+	assert.doesNotMatch(html, /role="dialog"|<input/);
 });
