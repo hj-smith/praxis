@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { BEARER_AUDIO_UPLOAD_ROUTE, CAPABILITY_AUTH_ROUTES, MAX_BYTES, VoiceError } from "./voice-capability.ts";
+import { BEARER_AUDIO_UPLOAD_ROUTE, CAPABILITY_AUTH_ROUTES, VoiceError } from "./voice-capability.ts";
 import type { VoiceService } from "./voice-jobs.ts";
 import { recordingPage } from "./voice-page.ts";
 
@@ -18,17 +18,15 @@ export async function handleVoiceRequest(req: IncomingMessage, res: ServerRespon
 		const value = bearerRoute ? bearerRoute[1]! : route!.pattern.exec(pathname)![1]!;
 		if (req.method === "GET") {
 			const job = jobs.capability(value);
-			if (pathname.endsWith("/status")) json(200, jobs.status(job.id));
+			if (pathname.endsWith("/status")) json(200, jobs.linkStatus(job));
 			else {
 				const page = recordingPage(job);
 				res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": page.csp }).end(page.html);
 			}
 		} else {
-			const job = bearerRoute ? jobs.get(value) : jobs.capability(value, true);
+			const job = bearerRoute ? jobs.get(value) : jobs.capability(value);
 			if ((req.headers["content-type"] ?? "").startsWith("multipart/")) throw new VoiceError("raw_body_required", "Send the audio file as the raw request body.", 415);
-			if (Number(req.headers["content-length"]) > MAX_BYTES) throw new VoiceError("too_large", "音频不能超过 25 MB。", 413);
-			// IncomingMessage streams with backpressure; upload enforces actual bytes independently.
-			req.setTimeout(options.uploadTimeoutMs ?? 30_000, () => req.destroy(new VoiceError("upload_timeout", "上传超时，请向学伴获取新的录音链接。", 408)));
+			req.setTimeout(options.uploadTimeoutMs ?? 30_000, () => req.destroy(new VoiceError("upload_timeout", "上传超时，可以用同一链接重试。", 408)));
 			let result;
 			try {
 				result = req.headers["upload-offset"] !== undefined
@@ -39,7 +37,7 @@ export async function handleVoiceRequest(req: IncomingMessage, res: ServerRespon
 			json(202, result);
 		}
 	} catch (e) {
-		const error = e instanceof VoiceError ? e : new VoiceError("upload_failed", "上传失败，请重新获取录音链接。", 400);
+		const error = e instanceof VoiceError ? e : new VoiceError("upload_failed", e instanceof Error ? e.message : String(e), 500);
 		if (req.method === "POST" && !req.complete) { res.setHeader("Connection", "close"); req.resume(); }
 		if (!res.headersSent && !res.destroyed) json(error.httpStatus, { error: { code: error.code, message: error.message } });
 	}
