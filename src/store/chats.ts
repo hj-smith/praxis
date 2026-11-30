@@ -78,7 +78,7 @@ function getChat(id: string): ChatRecord | null {
 	return parsed as ChatRecord;
 }
 
-function listChats(loadedRecords?: ChatRecord[]): ChatSummary[] {
+function summarizeChats(loadedRecords: ChatRecord[] | undefined, includeUnreadable: boolean): ChatSummary[] {
 	let names: string[];
 	try {
 		names = fs.readdirSync(/* turbopackIgnore: true */ PATHS.chats);
@@ -105,6 +105,7 @@ function listChats(loadedRecords?: ChatRecord[]): ChatSummary[] {
 				loadedRecords?.push(record);
 				return [result];
 			} catch (error) {
+				if (!includeUnreadable) return [];
 				const file = path.join(PATHS.chats, filename);
 				const stat = fs.statSync(file, { throwIfNoEntry: false });
 				if (stat === undefined) return [];
@@ -124,6 +125,17 @@ function listChats(loadedRecords?: ChatRecord[]): ChatSummary[] {
 			}
 		})
 		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/** Readable sessions only: every aggregate (graph, recall, review) reads
+ *  these records again, and one broken file must not take those views down. */
+function listChats(loadedRecords?: ChatRecord[]): ChatSummary[] {
+	return summarizeChats(loadedRecords, false);
+}
+
+/** The sidebar's list: unreadable session files appear as "打不开：…" rows. */
+export function listChatsWithUnreadable(): ChatSummary[] {
+	return summarizeChats(undefined, true);
 }
 
 /** Reuse exactly the valid records parsed for the summaries, in summary order. */

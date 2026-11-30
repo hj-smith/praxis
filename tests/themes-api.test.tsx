@@ -107,11 +107,11 @@ describe("picking a preset recolors the app and keeps my overrides", () => {
 		assert.equal((await put("appearance", { theme: "another-missing" })).status, 400, "new unknown selections still fail");
 	});
 
-	it("an active malformed custom theme reports the read error and keeps the saved selection", async () => {
+	it("an active malformed custom theme paints the factory look, reports the read error on save and keeps the saved selection", async () => {
 		await post(ayu);
 		await put("appearance", { theme: "my-ayu", background: "#123456", codeLigatures: true });
 		fs.writeFileSync(path.join(THEMES_DIR, "my-ayu.json"), "{truncated");
-		assert.throws(() => readThemeBoot(), /读不了 .*my-ayu\.json/);
+		assert.notEqual(readThemeBoot().theme.id, "my-ayu", "first paint falls back to the factory look");
 		const res = await put("appearance", { ...readSettingsRecord()!.appearance, proseFontSize: 20 });
 		assert.equal(res.status, 500);
 		assert.match(((await res.json()) as { error: string }).error, /读不了 .*my-ayu\.json/);

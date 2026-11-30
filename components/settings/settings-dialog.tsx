@@ -304,9 +304,10 @@ export function SettingsDialogBody({
 			.then((r) =>
 				r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`)),
 			)
-			.then((body: { settings: UserSettings | null; fileAccessError?: string }) =>
-				applyLoaded(body.settings ?? { version: CURRENT_SETTINGS_VERSION }, body.fileAccessError ?? null),
-			)
+			.then((body: { settings: UserSettings | null; fileAccessError?: string; settingsNotice?: string }) => {
+				applyLoaded(body.settings ?? { version: CURRENT_SETTINGS_VERSION }, body.fileAccessError ?? null);
+				if (body.settingsNotice) setError(body.settingsNotice);
+			})
 			.catch(() => applyLoaded(null));
 		return () => { alive = false; };
 	}, [writeOrder]);

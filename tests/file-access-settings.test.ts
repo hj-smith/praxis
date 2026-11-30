@@ -29,7 +29,13 @@ const { GET } = await import("../app/api/settings/route.ts");
 const { PUT } = await import("../app/api/settings/[section]/route.ts");
 const stored = async (value: unknown) => fs.writeFile(SETTINGS_FILE, JSON.stringify(value));
 const put = (section: string, value: unknown) => PUT(new Request(`http://localhost/api/settings/${section}`, { method: "PUT", body: JSON.stringify(value), headers: { "Content-Type": "application/json" } }), { params: Promise.resolve({ section }) });
-beforeEach(async () => { await fs.rm(SETTINGS_FILE, { recursive: true, force: true }); setFileAccessPolicy(fileAccessPolicy); });
+beforeEach(async () => {
+	await fs.rm(SETTINGS_FILE, { recursive: true, force: true });
+	for (const name of await fs.readdir(path.dirname(SETTINGS_FILE)).catch(() => [] as string[])) {
+		if (name.startsWith("settings.坏-")) await fs.rm(path.join(path.dirname(SETTINGS_FILE), name));
+	}
+	setFileAccessPolicy(fileAccessPolicy);
+});
 after(async () => {
 	setFileAccessPolicy(() => ({ restricted: false, folders: [] }));
 	for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
@@ -72,14 +78,26 @@ describe("strict persisted file-access policy", () => {
 		assert.equal(resolveSourcePath("Study/notes.md"), path.join(a, "notes.md"));
 	});
 	it("malformed records and policies fail CLOSED with a safe actionable diagnostic", async () => {
-		for (const value of [null, [], 5, { agent: null }, { agent: [] }, { agent: { fileAccess: null } }, { agent: { fileAccess: { restricted: "yes", folders: [a] } } }, { agent: { fileAccess: { folders: [a, "relative"] } } }]) {
+		for (const value of [{ agent: null }, { agent: [] }, { agent: { fileAccess: null } }, { agent: { fileAccess: { restricted: "yes", folders: [a] } } }, { agent: { fileAccess: { folders: [a, "relative"] } } }]) {
 			await stored(value);
 			assert.equal(readFileAccessSettings().ok, false);
 			assert.throws(() => resolveSourcePath(path.join(a, "notes.md")), blocked);
 		}
-		await fs.writeFile(SETTINGS_FILE, '{"SYNTHETIC_PRIVATE_PAYLOAD":');
-		await unreadable(GET());
-		assert.match(fileAccessConfigurationError() ?? "", blocked);
+	});
+	it("a settings file whose content is not a JSON object is copied aside and the app runs on factory settings", async () => {
+		for (const text of ["null", "[]", "5", '{"SYNTHETIC_PRIVATE_PAYLOAD":']) {
+			await fs.writeFile(SETTINGS_FILE, text);
+			const res = await GET();
+			assert.equal(res.status, 200);
+			const body = await res.json() as { settings: unknown; settingsNotice?: string };
+			assert.equal(body.settings, null);
+			assert.match(body.settingsNotice ?? "", /^读不了 .*原文件已原样另存为 /);
+			assert.doesNotMatch(body.settingsNotice ?? "", /SYNTHETIC_PRIVATE_PAYLOAD/);
+			const copy = /另存为 (.+?\.json)/.exec(body.settingsNotice ?? "")![1]!;
+			assert.equal(await fs.readFile(copy, "utf8"), text);
+			assert.equal(await fs.readFile(SETTINGS_FILE, "utf8"), text, "the original stays where it is until the next save");
+			assert.equal(readFileAccessSettings().ok, true);
+		}
 	});
 	it("an unreadable existing file fails closed (synthetic EACCES, not chmod assumptions)", async (t) => {
 		await stored({ version: 1 });
@@ -137,13 +155,14 @@ describe("settings HTTP and safe repair", () => {
 		assert.deepEqual(readSettings()?.agent?.tools, { pdf: false });
 		assert.throws(() => resolveSourcePath(path.join(a, "notes.md")), blocked);
 	});
-	it("appearance and File access writes reject entirely corrupt settings without changing any bytes", async () => {
+	it("saving over corrupt settings keeps a byte-for-byte copy of the original", async () => {
 		const original = Buffer.from('{"version":1,');
 		await fs.writeFile(SETTINGS_FILE, original);
-		await unreadable(put("appearance", { theme: "catppuccin-mocha" }));
-		await unreadable(put("agent", { fileAccess: { restricted: true, folders: [a] } }));
-		assert.throws(() => writeSettings({ version: 1, agent: { fileAccess: { restricted: false, folders: [a] } } }), StoreFileError);
-		assert.deepEqual(await fs.readFile(SETTINGS_FILE), original);
+		assert.equal((await put("appearance", { theme: "catppuccin-mocha" })).status, 200);
+		const copies = (await fs.readdir(path.dirname(SETTINGS_FILE))).filter((name) => name.startsWith("settings.坏-"));
+		assert.equal(copies.length, 1);
+		assert.deepEqual(await fs.readFile(path.join(path.dirname(SETTINGS_FILE), copies[0]!)), original);
+		assert.equal(readSettings()?.appearance?.theme, "catppuccin-mocha");
 	});
 	it("an explicit valid File access edit repairs a malformed policy and clears the UI diagnostic", async () => {
 		await stored({ version: 1, agent: { fileAccess: { restricted: "wrong" } } });
