@@ -113,7 +113,7 @@ function servicesView() {
 function writeServices(value: ReturnType<typeof readModelServices>) {
   writeSettings({
     ...(readSettings() ?? { version: 1 }),
-    modelServices: value,
+    modelServices: { providers: [...value.providers, ...(value.invalid ?? [])], defaults: value.defaults },
   });
 }
 function serviceCredential(service: ModelService) {

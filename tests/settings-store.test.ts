@@ -24,6 +24,8 @@ fs.mkdirSync(process.env.LH_DATA_DIR, { recursive: true });
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
 const { SETTINGS_FILE } = await import("../config.ts");
 const { readSettings, writeSettings } = await import("../src/store/settings.ts");
+const { StoreFileError } = await import("../src/store/read-file.ts");
+const { readModelServices } = await import("../src/core/model-services.ts");
 const { resolveSettings } = await import("../src/core/settings-resolution.ts");
 const { parseCompactionSettingsBody, parseAppearanceSettingsBody } = await import("../src/server/settings-body.ts");
 
@@ -125,9 +127,28 @@ describe("the settings store", () => {
 		assert.deepEqual(out.graph, { enabled: true }); // siblings survive
 	});
 
-	it("corrupt settings.json → null (first-boot semantics), never throws", () => {
-		fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
-		fs.writeFileSync(SETTINGS_FILE, "{not json", "utf-8");
-		assert.equal(readSettings(), null);
+	it("rejects corrupt settings without changing the file", () => {
+		const original = Buffer.from('{"version":1,');
+		fs.writeFileSync(SETTINGS_FILE, original);
+		const expected = (error: unknown) => error instanceof StoreFileError && error.file === SETTINGS_FILE && error.reason.startsWith("不是有效的 JSON：");
+		assert.throws(() => readSettings(), expected);
+		assert.throws(() => writeSettings({ version: 1, appearance: { uiScale: 110 } }), expected);
+		assert.deepEqual(fs.readFileSync(SETTINGS_FILE), original);
+	});
+
+	it("reads valid model providers independently and preserves the invalid entries during unrelated writes", () => {
+		const valid = { id: "demo", name: "Demo", type: "openai", models: [{ id: "demo-model" }] };
+		const invalid = { id: "broken", name: "Broken", type: "openai", models: "wrong shape" };
+		const defaults = { teaching: { provider: "demo", id: 123 } };
+		const modelServices = { providers: [invalid, valid], defaults };
+		fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ version: 1, modelServices }));
+		const record = readSettings();
+		const services = readModelServices(record);
+		assert.deepEqual(services.providers.map((provider) => provider.id), ["demo"]);
+		assert.deepEqual(services.invalid, [invalid]);
+		assert.deepEqual(services.defaults, {});
+		assert.deepEqual(services.invalidDefaults, defaults);
+		writeSettings({ ...record, appearance: { uiScale: 110 } });
+		assert.deepEqual(JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8")).modelServices, modelServices);
 	});
 });

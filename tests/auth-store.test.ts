@@ -5,8 +5,8 @@
  * import (the seam is module-load-bound — data-dir-seam precedent), so no
  * hand-edited dev/desktop auth.json is ever touched.
  *
- * Pinning: absent/corrupt = {} ("no keys yet"); set/delete round-trip with
- * unknown vars preserved verbatim; the file is ALWAYS mode 0600 (secrets);
+ * Pinning: only an absent file means no keys yet. Set/delete preserve
+ * unrelated values verbatim; the file is ALWAYS mode 0600 (secrets);
  * writes are atomic (tmp+rename — no partial JSON state).
  */
 
@@ -22,6 +22,7 @@ process.env.LH_AUTH_FILE = path.join(TMP, "auth.json");
 // Import AFTER the env redirect — module-load-bound seam.
 const { authStore } = await import("../src/store/auth.ts");
 const { AUTH_FILE } = await import("../config.ts");
+const { StoreFileError } = await import("../src/store/read-file.ts");
 const { isSensitivePath, resolveSourcePath } = await import("../src/agent/tools/fs-shared.ts");
 
 after(() => {
@@ -57,13 +58,25 @@ describe("AuthStore adapter", () => {
 		assert.equal(vars.OPENROUTER_API_KEY, "sk-or-v1-new");
 	});
 
-	it("corrupt/non-object file = {} — never throws, looks like first boot", () => {
-		fs.writeFileSync(AUTH_FILE, "{not json");
-		assert.deepEqual(authStore.authVars(), {});
-		fs.writeFileSync(AUTH_FILE, JSON.stringify(["an", "array"]));
-		assert.deepEqual(authStore.authVars(), {});
-		fs.writeFileSync(AUTH_FILE, JSON.stringify({ OK: "fine", bad: 42 }));
-		assert.deepEqual(authStore.authVars(), { OK: "fine" }, "non-string values drop");
+	it("only string values are exposed; set and delete preserve unrelated raw values", () => {
+		fs.writeFileSync(AUTH_FILE, '{"A":"x","B":{"n":1}}');
+		assert.deepEqual(authStore.authVars(), { A: "x" });
+		authStore.setAuthVar("C", "y");
+		assert.deepEqual(JSON.parse(fs.readFileSync(AUTH_FILE, "utf8")), { A: "x", B: { n: 1 }, C: "y" });
+		authStore.deleteAuthVar("A");
+		assert.deepEqual(JSON.parse(fs.readFileSync(AUTH_FILE, "utf8")), { B: { n: 1 }, C: "y" });
+	});
+
+	it("rejects broken JSON and non-objects without changing the file", () => {
+		for (const [fixture, reason] of [['{"OPENAI_API_KEY":"sk-1",', "不是有效的 JSON："], ['["an","array"]', "不是 JSON 对象"]]) {
+			const original = Buffer.from(fixture);
+			fs.writeFileSync(AUTH_FILE, original);
+			const expected = (error: unknown) => error instanceof StoreFileError && error.file === AUTH_FILE && error.reason.startsWith(reason);
+			assert.throws(() => authStore.authVars(), expected);
+			assert.throws(() => authStore.setAuthVar("TAVILY_API_KEY", "tvly-2"), expected);
+			assert.throws(() => authStore.deleteAuthVar("OPENAI_API_KEY"), expected);
+			assert.deepEqual(fs.readFileSync(AUTH_FILE), original);
+		}
 	});
 
 	it("delete removes just that var; absent delete = silent no-op", () => {

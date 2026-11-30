@@ -808,12 +808,9 @@ function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
 		if (enabled === undefined) out.graphTools = {};
 		else if (typeof enabled === "boolean") out.graphTools = { enabled };
 	}
-	// Never drop a malformed access policy into the unrestricted default.
-	// The strict store reader separately reports its configuration error;
-	// this safe view also preserves the boundary during unrelated UI writes.
 	if (raw.fileAccess !== undefined) {
 		const parsed = parseFileAccessSettings(raw.fileAccess);
-		out.fileAccess = parsed.ok ? parsed.settings : { restricted: true, folders: [] };
+		if (parsed.ok) out.fileAccess = parsed.settings;
 	}
 	return out;
 }

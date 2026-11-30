@@ -62,12 +62,30 @@ export const modelServicesSchema = z.object({
 });
 export type ServiceModel = z.infer<typeof serviceModelSchema>;
 export type ModelService = z.infer<typeof modelServiceSchema>;
-export type ModelServices = z.infer<typeof modelServicesSchema>;
+export type ModelServices = z.infer<typeof modelServicesSchema> & {
+  invalid?: unknown[];
+  invalidDefaults?: unknown;
+};
 export function readModelServices(
   record: { modelServices?: unknown } | null | undefined,
 ): ModelServices {
-  const parsed = modelServicesSchema.safeParse(record?.modelServices ?? {});
-  return parsed.success ? parsed.data : { providers: [], defaults: {} };
+  const raw = record?.modelServices as { providers?: unknown; defaults?: unknown } | null | undefined;
+  const providers: ModelService[] = [];
+  const invalid: unknown[] = [];
+  if (Array.isArray(raw?.providers)) {
+    for (const provider of raw.providers) {
+      const parsed = modelServiceSchema.safeParse(provider);
+      if (parsed.success) providers.push(parsed.data);
+      else invalid.push(provider);
+    }
+  }
+  const defaults = modelServicesSchema.shape.defaults.safeParse(raw?.defaults);
+  return {
+    providers,
+    defaults: defaults.success ? defaults.data : {},
+    ...(invalid.length ? { invalid } : {}),
+    ...(!defaults.success ? { invalidDefaults: raw?.defaults } : {}),
+  };
 }
 export function serviceModelPolicy(
   settings: ModelServices,
