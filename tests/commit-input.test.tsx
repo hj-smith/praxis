@@ -268,6 +268,57 @@ it("worker/compaction adapters acknowledge invalid, accepted and unset outcomes"
 	await f.type(threshold, ""); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, undefined);
 }));
 
+it("invalid background text stays in the field and reports a reason until corrected", async () => fixture(async f => {
+	const writes: AppearanceSettings[] = [];
+	function Panel() {
+		const [appearance, setAppearance] = React.useState<AppearanceSettings>({ background: "#141414" });
+		return <AppearanceSection appearance={appearance} onSectionChange={next => { writes.push(next); setAppearance(next); return true; }} />;
+	}
+	await f.render(<Panel />);
+	const input = f.input('[data-testid="input-background"]');
+	await f.type(input, "blu");
+	await f.blur(input);
+	assert.equal(input.value, "blu");
+	assert.equal(document.querySelector('[data-testid="row-color-background"] [role="alert"]')?.textContent, "Unrecognized color");
+	assert.equal(writes.length, 0);
+	await f.type(input, "#abc");
+	await f.blur(input);
+	assert.equal(writes.at(-1)?.background, "#abc");
+	assert.equal(document.querySelector('[data-testid="row-color-background"] [role="alert"]'), null);
+}));
+
+it("a failed theme deletion keeps the card and shows the original reason", async () => fixture(async f => {
+	const { ThemeCards } = await import("../components/settings/theme-cards.tsx");
+	let refreshes = 0;
+	f.setFetch(async () => new Response("ENOSPC: no space left on device", { status: 500 }));
+	await f.render(<ThemeCards themes={[DEFAULT_THEME]} trashed={[]} active={DEFAULT_THEME} appearance={{ theme: DEFAULT_THEME.id }}
+		onSelect={() => {}} onImported={async () => { refreshes++; }} />);
+	const button = document.querySelector<HTMLButtonElement>(`[data-testid="theme-remove-${DEFAULT_THEME.id}"]`)!;
+	await act(async () => { button.click(); });
+	assert.equal(document.querySelector('[data-testid="row-theme"] [role="alert"]')?.textContent, "ENOSPC: no space left on device");
+	assert.equal(document.querySelector(`[data-testid="theme-remove-${DEFAULT_THEME.id}"]`), button);
+	assert.equal(refreshes, 0);
+}));
+
+it("a failed one-click theme switch exposes the cause and waits for a successful save before applying", async () => fixture(async f => {
+	const { ThemeToggle } = await import("../components/theme-toggle.tsx");
+	const { AppearanceProvider } = await import("../components/settings/appearance.tsx");
+	let reject = true;
+	f.setFetch(async (_url, init) => init?.method === "PUT"
+		? reject ? Response.json({ error: "EPERM: settings write denied" }, { status: 500 }) : Response.json({ settings: { appearance: { mode: "dark" } } })
+		: Response.json({ settings: { appearance: { mode: "light" } } }));
+	await f.render(<AppearanceProvider initialAppearance={{ mode: "light" }} initialTheme={BUILTIN_THEMES.find(theme => theme.id === "praxis")!}><ThemeToggle /></AppearanceProvider>);
+	const toggle = document.querySelector<HTMLButtonElement>('[data-testid="theme-toggle"]')!;
+	assert.match(toggle.getAttribute("aria-label")!, /Light/);
+	await act(async () => { toggle.click(); });
+	assert.equal(document.querySelector('[role="alert"]')?.textContent, "EPERM: settings write denied");
+	assert.match(toggle.getAttribute("aria-label")!, /Light/);
+	reject = false;
+	await act(async () => { toggle.click(); });
+	assert.equal(document.querySelector('[role="alert"]'), null);
+	assert.match(toggle.getAttribute("aria-label")!, /Dark/);
+}));
+
 for (const failure of ["http", "network", "missing", "malformed"] as const) {
 	it(`Settings writer keeps draft after ${failure} failure, reports inline, and retries through canonical ACK`, async () => fixture(async f => {
 		const initial: UserSettings = { version: 1, appearance: { background: "#141414" } };

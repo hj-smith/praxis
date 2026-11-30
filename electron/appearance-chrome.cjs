@@ -1,27 +1,11 @@
 "use strict";
-/** Native appearance must be ready before creating a window, independently
- * of the renderer's first report. Keep the small preset boot projection
- * pinned to core's full catalog in appearance-chrome.test.ts. */
+/** Native appearance must be ready before the renderer's first report. */
 const fs = require("node:fs");
 const path = require("node:path");
+const { BUILTIN_THEMES, parseThemeFile, THEME_COLOR_KEYS } = require("../src/core/themes.ts");
 
-const PRESET_APPEARANCE = {
-	praxis: { mode: "light", background: "#ffffff" },
-	"praxis-dark": { mode: "dark", background: "#142019" },
-	default: { mode: "dark", background: "#141414" },
-	"catppuccin-latte": { mode: "light", background: "#eff1f5" },
-	"catppuccin-frappe": { mode: "dark", background: "#303446" },
-	"catppuccin-macchiato": { mode: "dark", background: "#24273a" },
-	"catppuccin-mocha": { mode: "dark", background: "#1e1e2e" },
-	"rose-pine": { mode: "dark", background: "#191724" },
-	"rose-pine-dawn": { mode: "light", background: "#faf4ed" },
-	"gruvbox-dark": { mode: "dark", background: "#282828" },
-	ivory: { mode: "light", background: "#faf9f5" },
-	pastel: { mode: "light", background: "#f2f0e8" },
-	"nvchad-onedark": { mode: "dark", background: "#1e222a" },
-};
+const PRESET_APPEARANCE = Object.fromEntries(BUILTIN_THEMES.map(theme => [theme.id, { mode: theme.mode, background: theme.colors.background }]));
 const HEX = /^#[0-9a-f]{3}([0-9a-f]{3})?$/i;
-const COLOR_KEYS = ["background", "surface", "border", "text", "textMuted", "accent", "bold", "italic", "code", "error", "success", "warning"];
 
 function normalizeAppearance(a) {
 	return {
@@ -52,13 +36,8 @@ function readAppearance(dataDir) {
 	if (typeof id === "string" && id.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && !Object.hasOwn(PRESET_APPEARANCE, id)) {
 		try {
 			const custom = JSON.parse(fs.readFileSync(path.join(dataDir, "themes", `${id}.json`), "utf8"));
-			// Match the data-only core parser: malformed files render Default,
-			// including files with a valid background but an invalid other ink.
-			if (typeof custom?.name === "string" && custom.name.trim() && /[a-z0-9]/i.test(custom.name.normalize("NFD")) &&
-				(custom.mode === "dark" || custom.mode === "light") && custom.colors && !Array.isArray(custom.colors) &&
-				COLOR_KEYS.every(key => typeof custom.colors[key] === "string" && HEX.test(custom.colors[key]))) {
-				theme = { mode: custom.mode, background: custom.colors.background };
-			}
+			const parsed = parseThemeFile(custom);
+			if (parsed.ok) theme = { mode: parsed.theme.mode, background: parsed.theme.colors.background };
 		} catch { /* missing/invalid selected file = Default */ }
 	}
 	return { mode: theme.mode, background: normalizeAppearance(a).background ?? theme.background };
@@ -81,4 +60,4 @@ function chromeColors(appearance) {
 	return { color, symbolColor: contrast("#e5e5e5") > contrast("#1a1a1a") ? "#e5e5e5" : "#1a1a1a" };
 }
 
-module.exports = { PRESET_APPEARANCE, COLOR_KEYS, normalizeAppearance, themeSourceFor, serverDataDir, readAppearance, chromeColors };
+module.exports = { PRESET_APPEARANCE, COLOR_KEYS: THEME_COLOR_KEYS, normalizeAppearance, themeSourceFor, serverDataDir, readAppearance, chromeColors };

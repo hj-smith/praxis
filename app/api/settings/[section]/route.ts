@@ -165,7 +165,15 @@ async function putSection(request: Request, ctx: { params: Promise<{ section: st
 	// Read-modify-write ONE section of the record; everything else rides
 	// along untouched (other sections, unknown keys — sanitize preserves).
 	const next = { ...record, [section]: sectionOut };
-	const stored = writeSettingsRecord(next);
+	let stored: ReturnType<typeof writeSettingsRecord>;
+	try {
+		stored = writeSettingsRecord(next);
+	} catch (error) {
+		if (section === "appearance") {
+			return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+		}
+		throw error;
+	}
 	// Only a successful durable write changes admission. Increasing the
 	// limit immediately drains queued requests; decreasing never cancels active work.
 	refreshWorkerRequestAdmission();
