@@ -295,7 +295,7 @@ const INSTRUCTIONS = [
 	"Rules: show the tutor's content to the learner in full for text rendering. For render=voice, read structuredContent.spoken aloud; full content remains in structuredContent.data. Pass the learner's own words to send_message unchanged; never answer for them, never grade, hint or correct them yourself — the LearnHarness tutor does that. If they say they don't know, use dont_know=true; to skip a question, skip=true.",
 	"When a result ends with 【等学习者作答】 it shows exactly how to answer (an option number, a value with unit, etc.). If a result says the tutor is still writing, call get_session for the rest.",
 	"Content is mostly Chinese; reply to the learner in their language.",
-	"For spoken questions: call prepare_audio_upload, give record_url and say 收到后约 20 秒出结果. Chat voice notes are not audio files. Poll get_spoken_result every 5 seconds for up to 90 seconds, then read spoken_summary and data.next aloud. If still processing, report that and resume polling later. Always offer both the recording link and direct speech or typing via send_message; both are equally valid. Agents with actual audio can use submit_spoken_answer.",
+	"For spoken questions: call prepare_audio_upload and give record_url. The same link accepts multiple recordings for that question, with a separate transcription for each upload. Say 收到后通常约 20 秒出结果，录音越长出结果越久. Chat voice notes are not audio files. Poll get_spoken_result every 5 seconds for up to 90 seconds, then read spoken_summary and data.next aloud. If still processing, report that and resume polling later. Always offer both the recording link and direct speech or typing via send_message; both are equally valid. Agents with actual audio can use submit_spoken_answer.",
 ].join("\n");
 
 const run = <A>(fn: (args: A) => Promise<Content[] | ToolPayload>) => async (args: A) => {
@@ -331,13 +331,13 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 	const jsonContent = (value: unknown): Content[] => [{ type: "text", text: JSON.stringify(value) }];
 	server.registerTool("prepare_audio_upload", {
 		title: "Prepare a mobile spoken answer",
-		description: "Review scope. Create a single-question, single-use audio upload link (60 min, 25 MB, 600 s; recording page supports resumable chunks). Give record_url to the learner; say 收到后约 20 秒出结果. Upload auto-enqueues analysis and desktop teacher grading. Poll get_spoken_result every 5 s up to 90 s, then speak spoken_summary. Never put Bearer credentials in a URL.",
+		description: "Review scope. Create a reusable recording link for one question. The page supports resumable chunks and each completed upload queues its own analysis and transcription. Give record_url to the learner and explain that results usually take about 20 seconds after upload and longer recordings take longer. Poll get_spoken_result every 5 s up to 90 s, then speak spoken_summary. Never put Bearer credentials in a URL.",
 		inputSchema: { session_id: z.string(), prompt_text: z.string().max(10000).optional(), expected_text: z.string().max(10000).optional(), lang: z.string().max(32).default("en") },
 	}, run(async args => jsonContent(await voiceJobs.prepare(args, publicBaseUrl(requestHost)))));
 	server.registerTool("submit_spoken_answer", {
 		title: "Submit an agent-supplied spoken answer",
-		description: "Review scope. Supply exactly one of audio_ref (job_id from prepare_audio_upload) or audio_base64 (encoded string under 1 MB, no data prefix). Phone uploads already enqueue automatically. Repeated submissions reuse the job. client_transcript is reference only; service recognition supplies the graded transcript. wait defaults false; true waits up to 90 s. Prefer the recording link when chat voice notes have no audio file.",
-		inputSchema: { session_id: z.string(), audio_ref: z.string().optional(), audio_base64: z.string().max(1024 * 1024 - 1).optional(), expected_text: z.string().max(10000).optional(), stated_confidence: z.number().min(0).max(100).optional(), client_transcript: z.string().max(10000).optional(), wait: z.boolean().default(false) },
+		description: "Review scope. Supply exactly one of audio_ref (an existing voice job ID) or audio_base64 (base64 without a data URL prefix). Each audio_base64 submission queues a separate recording. Phone page uploads queue automatically. client_transcript is reference only; service recognition supplies the graded transcript. wait defaults false; true waits up to 90 s. Prefer the reusable recording link when chat voice notes have no audio file.",
+		inputSchema: { session_id: z.string(), audio_ref: z.string().optional(), audio_base64: z.string().optional(), expected_text: z.string().max(10000).optional(), stated_confidence: z.number().min(0).max(100).optional(), client_transcript: z.string().max(10000).optional(), wait: z.boolean().default(false) },
 	}, run(async args => jsonContent(await voiceJobs.submit(args, publicBaseUrl(requestHost)))));
 	server.registerTool("get_spoken_result", {
 		title: "Get spoken answer status and result",

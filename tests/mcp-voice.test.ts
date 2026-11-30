@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
@@ -194,7 +194,7 @@ test("voice: recording feature detection handles Opus, Safari MP4, unsupported b
 			start() { this.state = "recording"; }
 			stop() { this.state = "inactive"; this.onstop?.(); }
 		}
-		const context = { document: { getElementById: element }, location: { pathname: "/r/test.token" }, navigator: { mediaDevices: { getUserMedia: async () => { gestures.push("microphone"); if (mode === "denied") throw Object.assign(new Error("denied"), {name: "NotAllowedError"}); return { getTracks: () => [{ stop: () => { stopped = true; } }] }; } } }, window: { AudioContext: AudioContextMock, addEventListener() {} }, MediaRecorder: mode === "unsupported" ? undefined : Recorder, performance, Blob, URL, fetch: async () => ({ ok: true, json: async () => ({status: "waiting_for_audio", upload_used: false}) }), setTimeout: () => 1, setInterval: () => 1, clearInterval() {}, cancelAnimationFrame() {} };
+		const context = { document: { getElementById: element }, location: { pathname: "/r/test.token" }, navigator: { mediaDevices: { getUserMedia: async () => { gestures.push("microphone"); if (mode === "denied") throw Object.assign(new Error("denied"), {name: "NotAllowedError"}); return { getTracks: () => [{ stop: () => { stopped = true; } }] }; } } }, window: { AudioContext: AudioContextMock, addEventListener() {} }, MediaRecorder: mode === "unsupported" ? undefined : Recorder, performance, Blob, URL, fetch: async () => ({ ok: true, json: async () => ({status: "waiting_for_audio", upload_used: false}) }), setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, cancelAnimationFrame() {} };
 		runInNewContext(RECORDING_SCRIPT, context); await tick();
 		await element("record").listeners.click!();
 		if (mode === "unsupported") assert.match(element("status").textContent, /不支持直接录音/);
@@ -202,6 +202,118 @@ test("voice: recording feature detection handles Opus, Safari MP4, unsupported b
 		else { assert.equal(chosen, mode === "mp4" ? "audio/mp4" : "audio/webm;codecs=opus"); assert.equal(element("record").textContent, "停止"); await element("record").listeners.click!(); assert.equal(stopped, true); }
 		if (mode !== "unsupported") assert.deepEqual(gestures.slice(0,3),["context","resume","microphone"],"AudioContext is unlocked synchronously and resume is not awaited");
 	}
+});
+
+test("voice page: a 15-minute recording and a 60 MiB file upload through one old link, with interruption recovery", async t => {
+	let now = 1000;
+	const byteCounts: number[] = [];
+	const { jobs } = fixture(t, { transcode: async (input, output) => { byteCounts.push(statSync(input).size); writeFileSync(output, wav); } }, () => now);
+	const server = createServer((req, res) => { void handleVoiceRequest(req, res, new URL(req.url!, base).pathname, jobs, () => false); });
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	t.after(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
+	const local = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+	const link = await jobs.prepare({ session_id: "phone-page" }, local);
+	now += 30 * 86_400_000;
+	const page = await fetch(link.record_url);
+	assert.equal(page.status, 200);
+	const html = await page.text();
+	assert.match(html, /收到后通常约 20 秒出结果。录音越长，出结果越久。/);
+	assert.doesNotMatch(html, /最长 600 秒|最大 25 MB/);
+	const script = html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)![1]!;
+	const pathname = new URL(link.record_url).pathname;
+	const status = async () => (await fetch(link.record_url + "/status")).json();
+	const dropped: number[] = [];
+	let stored: unknown, interrupted = false;
+
+	async function openPage() {
+		let elapsed = 0, onTimer: (() => void) | undefined, afterInitialPoll!: () => void;
+		let instance: Recorder;
+		const initialPoll = new Promise<void>(resolve => { afterInitialPoll = resolve; });
+		const elements = new Map<string, { textContent: string; disabled: boolean; hidden: boolean; value: string; files?: Blob[]; listeners: Record<string, () => Promise<void>>; removeAttribute: () => void; addEventListener: (name: string, fn: () => Promise<void>) => void; focus: () => void }>();
+		function element(id: string) {
+			if (!elements.has(id)) elements.set(id, { textContent: "", disabled: false, hidden: false, value: "", listeners: {}, removeAttribute() {}, addEventListener(name, fn) { this.listeners[name] = fn; }, focus() {} });
+			return elements.get(id)!;
+		}
+		class Recorder {
+			state = "inactive";
+			mimeType = "audio/mp4";
+			ondataavailable?: (event: { data: Blob }) => void;
+			onstop?: () => void;
+			constructor() { instance = this; }
+			start() { this.state = "recording"; }
+			stop() { this.state = "inactive"; this.onstop?.(); }
+		}
+		const indexedDB = { open() {
+			const request = { onsuccess() {}, result: { transaction() {
+				const tx = { oncomplete() {}, objectStore: () => ({
+					get: () => ({ result: stored }),
+					put(value: unknown) { stored = value; return {}; },
+					delete() { stored = undefined; return {}; },
+				}) };
+				queueMicrotask(() => tx.oncomplete());
+				return tx;
+			} } };
+			queueMicrotask(() => request.onsuccess());
+			return request;
+		} };
+		runInNewContext(script, {
+			document: { getElementById: element }, location: { pathname }, indexedDB,
+			navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } }, window: { addEventListener() {} },
+			MediaRecorder: Recorder, performance: { now: () => elapsed }, Blob, URL,
+			setTimeout: () => 1, clearTimeout() {}, setInterval: (fn: () => void) => { onTimer = fn; return 1; }, clearInterval() {}, cancelAnimationFrame() {},
+			fetch: async (route: string, init: RequestInit) => {
+				const response = await fetch(local + route, init);
+				if (route.endsWith("/status")) afterInitialPoll();
+				if (interrupted && init.method === "POST") {
+					dropped.push((await response.json()).upload_offset);
+					interrupted = false;
+					throw new Error("connection reset after the server received the first chunk");
+				}
+				return response;
+			},
+		});
+		await initialPoll;
+		return { element, recorder: () => instance, elapse(ms: number) { elapsed = ms; onTimer!(); } };
+	}
+
+	let browser = await openPage();
+	await browser.element("record").listeners.click!();
+	const recorder = browser.recorder();
+	const captured = new Blob([Buffer.alloc(26 * 1024 * 1024)]);
+	recorder.ondataavailable!({ data: captured });
+	browser.elapse(15 * 60_000);
+	assert.equal(browser.element("timer").textContent, "15:00");
+	assert.equal(recorder.state, "recording");
+	await browser.element("record").listeners.click!();
+	assert.equal(browser.element("send").disabled, false);
+	await browser.element("send").listeners.click!();
+	const first = await status();
+	assert.equal(first.upload_total, captured.size);
+	assert.equal((await terminal(jobs, first.job_id)).result?.transcript, analysis.transcript);
+	assert.equal(browser.element("record").disabled, false);
+	assert.equal(browser.element("file").disabled, false);
+
+	const second = new Blob([Buffer.alloc(60 * 1024 * 1024)], { type: "audio/mpeg" });
+	browser.element("file").files = [second];
+	await browser.element("file").listeners.change!();
+	assert.equal(browser.element("send").disabled, false);
+	interrupted = true;
+	await browser.element("send").listeners.click!();
+	assert.deepEqual(dropped, [256 * 1024]);
+	const partial = await status();
+	assert.notEqual(partial.job_id, first.job_id);
+	assert.equal(partial.upload_used, false);
+	assert.ok(stored);
+	browser = await openPage();
+	await browser.element("send").listeners.click!();
+	const latest = await status();
+	assert.equal(latest.job_id, partial.job_id);
+	assert.equal(latest.upload_total, second.size);
+	assert.equal((await terminal(jobs, latest.job_id)).result?.transcript, analysis.transcript);
+	assert.deepEqual(byteCounts, [captured.size, second.size]);
+	assert.equal(stored, undefined);
+	assert.equal(browser.element("record").disabled, false);
 });
 
 test("voice: queued raw audio resumes after restart and offline LearnHarness fails clearly", async t => {
