@@ -42,6 +42,39 @@ export function VisualCard({ part }: ArtifactPartProps) {
 	return <DispatchCard toolCallId={part.toolCallId} kind="visual" />;
 }
 
+/** Apply a persisted toggle only after the server confirms the save. */
+export function useArtifactInversion(initialInverted: boolean, messageId?: string) {
+	const { chatId } = useContext(ChatActionsContext) ?? {};
+	const [inverted, setInverted] = useState(initialInverted);
+	const [saving, setSaving] = useState(false);
+	const [saveError, setSaveError] = useState<string>();
+
+	async function toggleInverted(next: boolean) {
+		if (!chatId || !messageId) { setInverted(next); return; }
+		setSaving(true);
+		try {
+			const response = await fetch(`/api/chats/${chatId}/artifact-ui`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ input: { messageId, inverted: next } }),
+			});
+			if (!response.ok) {
+				const text = await response.text();
+				const body = response.headers.get("content-type")?.includes("application/json") ? JSON.parse(text) : null;
+				throw new Error(body?.error ?? (text || `HTTP ${response.status}`));
+			}
+			setInverted(next);
+			setSaveError(undefined);
+		} catch (error) {
+			setSaveError(error instanceof Error ? error.message : String(error));
+		} finally {
+			setSaving(false);
+		}
+	}
+
+	return { inverted, saving, saveError, toggleInverted };
+}
+
 /** The figure itself — exported: the steer card renders the delivered artifact. */
 export function VisualOutputCard({
 	output,
@@ -57,22 +90,7 @@ export function VisualOutputCard({
 	const snapshot = useImageSnapshot(result?.image?.snapshotId);
 	const svg = result?.image && snapshot.image ? embedLearnerImage(result.svg, snapshot.image) : result?.svg ?? "";
 	const overlay = useSessionMermaid();
-	const actions = useContext(ChatActionsContext);
-	// Brightness inversion (owner, 2026-10-07): the switch state PERSISTS on
-	// the steer record (details.ui.inverted) — seeded here, written through
-	// the silent artifact-ui route on toggle; without a chat page (tests,
-	// previews) it stays local-only. The toggled state also feeds the
-	// fullscreen overlay (openFigure).
-	const [inverted, setInverted] = useState(initialInverted);
-	const toggleInverted = (next: boolean) => {
-		setInverted(next);
-		if (!actions?.chatId || !messageId) return;
-		void fetch(`/api/chats/${actions.chatId}/artifact-ui`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ input: { messageId, inverted: next } }),
-		}).catch(() => {});
-	};
+	const { inverted, saving, saveError, toggleInverted } = useArtifactInversion(initialInverted, messageId);
 	const natural = result && typeof result.svg === "string" ? svgNaturalWidth(result.svg) : null;
 	if (!result || typeof result.svg !== "string") {
 		return (
@@ -149,6 +167,7 @@ export function VisualOutputCard({
 					{invertible && (
 						<Toggle
 							checked={inverted}
+							disabled={saving}
 							onChange={toggleInverted}
 							label={t("graph.invert.figure.brightness")}
 							title={t("graph.invert.colors")}
@@ -179,6 +198,7 @@ export function VisualOutputCard({
 					)}
 				</div>
 			</div>
+			{saveError && <p role="alert" className="mt-1 break-words text-xs text-error">{t("graph.invert.saveFailed", { reason: saveError })}</p>}
 		</div>
 	);
 }

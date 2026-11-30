@@ -8,15 +8,16 @@ import { capturePreparedBackgroundPayload } from "./background-capture.ts";
 
 const USAGE = "https://chatgpt.com/settings/usage";
 export function chatGPTStreamError(message: string): string {
-	if (/subscription_sharing_usage_limit_exceeded|quota|429/.test(message)) return `ChatGPT plan usage limit reached. Manage usage at ${USAGE}. No API-key fallback was used.`;
-	if (/scope|authorization_context|permission/.test(message)) return "ChatGPT plan permission is missing. Reconnect in Providers and authorize plan use. No API-key fallback was used.";
-	if (/expired|invalid_grant|401|invalid_user/.test(message)) return "Your ChatGPT session expired. Reconnect in Providers. No API-key fallback was used.";
-	if (/background|Background/.test(message)) return "ChatGPT background use is off in this app. Enable Allow background use for all ChatGPT accounts in Providers to run this work. No API-key fallback was used.";
-	if (/eligible|403/.test(message)) return "This ChatGPT account or workspace does not permit this request. Check ChatGPT settings; reconnecting may not change eligibility.";
-	if (/cancel|abort|closed|disconnect/i.test(message)) return "ChatGPT request cancelled or connection closed. No API-key fallback was used.";
-	if (/catalog|model/.test(message)) return "The selected model is unavailable for this ChatGPT account. Refresh Providers and explicitly choose an available model. No API-key fallback was used.";
-	if (/incomplete|terminal|interrupted|stop reason/.test(message)) return "ChatGPT returned an incomplete response. Retry when ready; no API-key fallback was used.";
-	return "ChatGPT request failed. Check your connection and ChatGPT usage, then retry. No API-key fallback was used.";
+	let hint: string | undefined;
+	if (/subscription_sharing_usage_limit_exceeded|quota|429/.test(message)) hint = `ChatGPT plan usage limit reached. Manage usage at ${USAGE}. No API-key fallback was used.`;
+	else if (/scope|authorization_context|permission/.test(message)) hint = "ChatGPT plan permission is missing. Reconnect in Providers and authorize plan use. No API-key fallback was used.";
+	else if (/expired|invalid_grant|401|invalid_user/.test(message)) hint = "Your ChatGPT session expired. Reconnect in Providers. No API-key fallback was used.";
+	else if (/background|Background/.test(message)) hint = "ChatGPT background use is off in this app. Enable Allow background use for all ChatGPT accounts in Providers to run this work. No API-key fallback was used.";
+	else if (/eligible|403/.test(message)) hint = "This ChatGPT account or workspace does not permit this request. Check ChatGPT settings; reconnecting may not change eligibility.";
+	else if (/cancel|abort|closed|disconnect/i.test(message)) hint = "ChatGPT request cancelled or connection closed. No API-key fallback was used.";
+	else if (/catalog|model/.test(message)) hint = "The selected model is unavailable for this ChatGPT account. Refresh Providers and explicitly choose an available model. No API-key fallback was used.";
+	else if (/incomplete|terminal|interrupted|stop reason/.test(message)) hint = "ChatGPT returned an incomplete response. Retry when ready; no API-key fallback was used.";
+	return hint ? `${hint}（原始错误：${message}）` : message;
 }
 
 /** Restrict the body at the final payload seam, even if caller samplingParams add fields. */
@@ -105,13 +106,22 @@ export function chatGPTStream(background: () => boolean, lifecycle?: ChatGPTDisp
 						terminal = true;
 						output.push({ ...event, message: partial });
 					} else if (event.type === "error") {
-						throw new Error(failure || event.error.errorMessage || "ChatGPT stream error");
+						throw new Error(event.error.errorMessage || failure || "ChatGPT stream error");
 					} else output.push({ ...event, partial });
 				}
 			} catch (err) {
 				if (terminal) return;
-				if (!committed) lifecycle?.noDispatch(await chatGPTDenial(scope, controller, options?.signal?.aborted === true, purpose));
-				partial = { ...partial, stopReason: signal.aborted ? "aborted" : "error", errorMessage: chatGPTStreamError(err instanceof Error ? err.message : "") };
+				let message = err instanceof Error ? err.message : String(err);
+				if (!committed && lifecycle) {
+					let denial: Awaited<ReturnType<typeof chatGPTDenial>>;
+					try { denial = await chatGPTDenial(scope, controller, options?.signal?.aborted === true, purpose); }
+					catch (error) {
+						denial = "other";
+						message += `\n${error instanceof Error ? error.message : String(error)}`;
+					}
+					lifecycle.noDispatch(denial);
+				}
+				partial = { ...partial, stopReason: signal.aborted ? "aborted" : "error", errorMessage: chatGPTStreamError(message) };
 				output.push({ type: "error", reason: partial.stopReason as "error" | "aborted", error: partial });
 			} finally { release(); output.end(); }
 		})();

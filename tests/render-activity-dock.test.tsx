@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { ActivitySection, formatElapsed, toBlobs, type ActivityFeed, type FeedExtraction } from "../components/activity-dock.tsx";
+import { ActivityProvider, ActivitySection, formatElapsed, toBlobs, type ActivityFeed, type FeedExtraction } from "../components/activity-dock.tsx";
+import { ServerEventsProvider } from "../components/server-events.tsx";
 import { formatTokens, formatUsd } from "../components/usage-format.ts";
 import { jobCost } from "../src/server/pricing.ts";
 
@@ -35,6 +36,38 @@ function job(over: Partial<ActivityFeed["jobs"][number]> = {}): ActivityFeed["jo
 		...over,
 	};
 }
+
+it("a failed activity refresh preserves the previous job and displays the response reason", async (t) => {
+	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+	const globals = { window: dom.window, document: dom.document, IS_REACT_ACT_ENVIRONMENT: true };
+	const saved = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+	Object.assign(globalThis, globals);
+	Object.defineProperty(dom.document, "visibilityState", { value: "visible" });
+	const root = createRoot(dom.document.querySelector("#root")!);
+	let fetches = 0;
+	t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL) => {
+		assert.equal(url, "/api/activity");
+		return ++fetches === 2 ? Response.json({ error: "job store read denied" }, { status: 500 })
+			: Response.json({ jobs: [job({ title: "Keep this job" })] });
+	});
+	const refresh = () => act(async () => { dom.document.dispatchEvent(new dom.window.Event("visibilitychange")); });
+	try {
+		await act(async () => root.render(
+			<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
+				<ActivityProvider><ActivitySection /></ActivityProvider>
+			</ServerEventsProvider>,
+		));
+		assert.match(dom.document.body.textContent!, /Keep this job/);
+		await refresh();
+		assert.match(dom.document.body.textContent!, /Keep this job/);
+		assert.equal(dom.document.querySelector('[role="alert"]')?.textContent, "Could not refresh activity: job store read denied");
+		await refresh();
+		assert.equal(dom.document.querySelector('[role="alert"]'), null);
+	} finally {
+		await act(async () => root.unmount());
+		for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
+	}
+});
 
 describe("activity dock pure layer", () => {
 	it("merges jobs + extractions oldest-first (the stable blob order)", () => {

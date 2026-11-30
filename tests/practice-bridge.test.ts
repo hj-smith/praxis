@@ -99,11 +99,10 @@ it("waits for an existing extraction and reuses its coverage instead of starting
 	assert.equal(f.extracted, 0);
 });
 
-for (const mode of ["throws", "uncovered", "empty", "timeout"] as const) {
+for (const mode of ["uncovered", "empty"] as const) {
 	it(`falls back to lesson title and plan topics when extraction ${mode}`, async () => {
 		const f = fixture();
-		f.deps.runExtraction = async () => { if (mode === "throws") throw new Error("no model configured"); if (mode === "empty") f.cover(); };
-		if (mode === "timeout") { let time = 0; f.deps.now = () => time; f.deps.extractionRunning = () => true; f.deps.wait = async () => { time += 120_000; }; }
+		f.deps.runExtraction = async () => { if (mode === "empty") f.cover(); };
 		const result = await createPracticeBridge(f.deps).start("lesson");
 		assert.equal(result.fallback, true);
 		const context = f.chats.get(result.id)!.messages[0]!;
@@ -114,6 +113,24 @@ for (const mode of ["throws", "uncovered", "empty", "timeout"] as const) {
 		assert.equal(f.chats.get(result.id)!.messages.length, 1);
 	});
 }
+
+it("reports extraction failures and wait deadlines without creating a practice session", async () => {
+	const f = fixture();
+	f.deps.runExtraction = async () => { throw new Error("no model configured"); };
+	const bridge = createPracticeBridge(f.deps);
+	const failure = await practiceBridgeResponse("lesson", bridge.start);
+	assert.equal(failure.status, 500);
+	assert.deepEqual(await failure.json(), { error: "no model configured" });
+
+	let time = 0;
+	f.deps.now = () => time;
+	f.deps.extractionRunning = () => true;
+	f.deps.wait = async () => { time += 120_000; };
+	const timeout = await practiceBridgeResponse("lesson", createPracticeBridge(f.deps).start);
+	assert.equal(timeout.status, 503);
+	assert.deepEqual(await timeout.json(), { error: "Lesson extraction is still running" });
+	assert.deepEqual([...f.chats.keys()], ["lesson"]);
+});
 
 it("returns HTTP errors for invalid, missing, and practice sources without creating a session", async () => {
 	const f = fixture(); f.lesson.kind = "practice";

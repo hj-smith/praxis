@@ -3,10 +3,14 @@ import { describe, it } from "node:test";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PATHS } from "../config.ts";
+import { GET as recallGET } from "../app/api/recall/route.ts";
+import { GET as sourcesGET } from "../app/api/graph/sources/route.ts";
 import type { ChatRecord, ChatSummary, GraphNode, NotesSource } from "../src/core/contracts.ts";
 import { newUserMessage } from "../src/core/native-messages.ts";
 import { createOllamaEmbedder, createRecallService, embeddingQuery } from "../src/server/recall.ts";
 import { createRecallStore } from "../src/store/recall.ts";
+import { readJsonIfExists } from "../src/store/read-file.ts";
+import { stores } from "../src/server/stores.ts";
 import { tinyPdf } from "./helpers/tiny-pdf.ts";
 
 async function fixture(
@@ -62,6 +66,18 @@ async function fixture(
 }
 
 describe("recall index and local feedback", () => {
+	it("returns the original store error from recall and source organization without changing the index file", async (t) => {
+		const { directory } = await fixture();
+		const file = path.join(directory, "sources.json");
+		const damaged = '{"source":';
+		await fs.writeFile(file, damaged);
+		t.mock.method(stores.graphStore, "readSources", () => readJsonIfExists(file));
+		for (const response of [await recallGET(new Request("http://test/api/recall?q=epoxy")), await sourcesGET()]) {
+			assert.equal(response.status, 500);
+			assert.deepEqual(await response.json(), { error: `读不了 ${file}：不是有效的 JSON` });
+		}
+		assert.equal(await fs.readFile(file, "utf8"), damaged);
+	});
 	it("reuses unchanged source/chat shards, refreshes changes and removes missing records", async () => {
 		const f = await fixture();
 		const filePath = await f.source("notes.md", "# 交联\n交联改变树脂的体积。");
@@ -362,11 +378,11 @@ describe("recall index and local feedback", () => {
 		assert.ok(deep[0]!.reasons.some((reason) => reason.code === "evidence" && reason.detail.includes("Direct evidence")));
 	});
 
-	it("deep model failure returns the unchanged retrieval order", async () => {
+	it("deep model failure reaches the caller with its original reason", async () => {
 		const f = await fixture(undefined, async () => { throw new Error("fake judge unavailable"); });
 		await f.source("a.md", "# 固化\n树脂固化反应。");
 		await f.source("b.md", "# 温度\n树脂固化温度影响速率。");
-		assert.deepEqual(await f.service.recall("固化", { deep: true }), await f.service.recall("固化"));
+		await assert.rejects(f.service.recall("固化", { deep: true }), { message: "fake judge unavailable" });
 	});
 
 	it("deep mode abandons a hung judge at the required twenty-second deadline", async (context) => {
@@ -379,12 +395,12 @@ describe("recall index and local feedback", () => {
 			return new Promise(() => {});
 		});
 		await f.source("notes.md", "# 固化\n环氧树脂固化。");
-		const ordinary = await f.service.recall("固化");
+		assert.ok((await f.service.recall("固化")).length > 0);
 		context.mock.timers.enable({ apis: ["setTimeout"] });
 		const pending = f.service.recall("固化", { deep: true });
 		await started;
 		context.mock.timers.tick(20_000);
-		assert.deepEqual(await pending, ordinary);
+		await assert.rejects(pending, { message: "Recall evidence deadline exceeded" });
 		assert.equal(signal.aborted, true);
 	});
 });

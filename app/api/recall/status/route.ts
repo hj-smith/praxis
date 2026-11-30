@@ -1,7 +1,7 @@
-import { recallStatus } from "@/src/server";
+import { recallStatus, recallResponse } from "@/src/server/recall";
 
 export const runtime = "nodejs";
 
 export async function GET() {
-	return Response.json(await recallStatus());
+	return recallResponse(recallStatus);
 }
