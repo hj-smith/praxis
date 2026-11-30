@@ -65,7 +65,11 @@ export function useOpenFolders() {
 
 /** Drop targets for sessions and folders: a folder, a row inside a folder
  * (its folder), or the empty area below the list (out of all folders). */
-export function useSidebarDrop(organization: SourceOrganization | undefined, change: (action: OrganizationAction) => Promise<unknown>) {
+export function useSidebarDrop(
+	organization: SourceOrganization | undefined,
+	change: (action: OrganizationAction) => Promise<unknown>,
+	reportFailure: (reason: string) => void,
+) {
 	const [dropTarget, setDropTarget] = useState<string | null | undefined>(undefined);
 	const [dragged, setDragged] = useState<{ kind: "source" | "folder"; id: string }>();
 	const dropProps = (parentId: string | null) => organization ? {
@@ -90,7 +94,10 @@ export function useSidebarDrop(organization: SourceOrganization | undefined, cha
 			try { item = JSON.parse(raw); } catch { return; }
 			if (!item || typeof item !== "object" || (item.kind !== "source" && item.kind !== "folder") || typeof item.id !== "string") return;
 			if (item.kind === "folder" && !canMoveFolder(organization, item.id, parentId)) return;
-			void change({ action: "move", kind: item.kind, id: item.id, parentId }).catch(() => {});
+			// The tree only moves on a successful organization read after this write.
+			void change({ action: "move", kind: item.kind, id: item.id, parentId }).catch((error) => {
+				reportFailure(error instanceof Error ? error.message : String(error));
+			});
 		},
 	} : {};
 	const containerProps = {
