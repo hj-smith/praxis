@@ -83,14 +83,24 @@ test("core provenance/configuration is captured, and replacing the core root wit
 	assert.throws(() => f.host.asset("official", ["main.js"]), /unsafe plugin asset/);
 });
 
-test("core data and package symlinks fail closed without writing their targets", async t => {
+test("core data links are followed while package links still fail closed", async t => {
 	for (const kind of ["package", "data-root", "data-id"] as const) {
 		const f = fixture(t); const code = f.pkg("official", "core"); const outside = path.join(f.root, `outside-${kind}`); fs.mkdirSync(outside);
 		if (kind === "package") { fs.rmSync(code, { recursive: true }); fs.symlinkSync(outside, code); }
 		else if (kind === "data-root") { fs.mkdirSync(path.dirname(f.core.dataDirectory), { recursive: true }); fs.symlinkSync(outside, f.core.dataDirectory); }
 		else { fs.mkdirSync(f.core.dataDirectory, { recursive: true }); fs.symlinkSync(outside, path.join(f.core.dataDirectory, "official")); }
 		await f.host.initialize(); await f.host.setEnabled("official", true);
-		assert.equal(f.host.list().find(p => p.id === "official")!.status, "error", kind);
-		assert.deepEqual(fs.readdirSync(outside), [], kind);
+		const status = f.host.list().find(p => p.id === "official")!.status;
+		if (kind === "package") {
+			assert.equal(status, "error");
+			assert.deepEqual(fs.readdirSync(outside), []);
+		} else {
+			assert.equal(status, "active", kind);
+			const ctx = await f.host.call("official", "context") as PluginBackendContext;
+			const expected = kind === "data-root" ? path.join(outside, "official") : outside;
+			assert.equal(fs.realpathSync(ctx.dataDirectory), fs.realpathSync(expected));
+			fs.writeFileSync(path.join(ctx.dataDirectory, "fixture.txt"), "saved through the link");
+			assert.equal(fs.readFileSync(path.join(expected, "fixture.txt"), "utf8"), "saved through the link");
+		}
 	}
 });

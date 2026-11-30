@@ -1,49 +1,16 @@
 /** App-owned review ledger. The evidence and replay response commit atomically together. */
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { writeFileAtomicSync } from "./atomic-write.ts";
 import type { CompanionItem, CompanionLedgerEntry, OfflinePack } from "../core/companion-review.ts";
 import { ReviewError } from "../core/companion-review.ts";
+import { acquireLease } from "./lease-lock.ts";
 
 const key = (value: string) => createHash("sha256").update(value).digest("hex");
 export const REVIEW_LOCK_STALE_MS = 30000;
 interface QueueRecord { created_at: string; item_ids: string[] }
-function oldLock(lock: string) {
-	try { return Date.now() - fs.statSync(lock).mtimeMs > REVIEW_LOCK_STALE_MS; } catch { return false; }
-}
-function removeLock(lock: string) {
-	for (const name of ["pid", "owner"]) {
-		try { fs.unlinkSync(path.join(lock, name)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-	}
-	try { fs.rmdirSync(lock); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-}
-/** Recover a dead writer without racing another recovery or stealing a live lock. */
-function recoverDeadWriter(lock: string) {
-	const recovery = `${lock}.recovery`;
-	try { fs.mkdirSync(recovery); } catch {
-		if (!oldLock(recovery)) return;
-		removeLock(recovery);
-		try { fs.mkdirSync(recovery); } catch { return; }
-	}
-	try {
-		let stale = oldLock(lock);
-		try {
-			const pid = Number(fs.readFileSync(path.join(lock, "pid"), "utf8"));
-			if (Number.isSafeInteger(pid) && pid > 0) {
-				try { process.kill(pid, 0); } catch (error) { stale ||= (error as NodeJS.ErrnoException).code === "ESRCH"; }
-			}
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-				stale ||= oldLock(lock);
-			}
-		}
-		if (stale) {
-			removeLock(lock);
-		}
-	} finally { removeLock(recovery); }
-}
 export class CompanionReviewStore {
 	constructor(readonly directory = path.join(PATHS.data, "review")) {}
 	private read<T>(file: string, empty: T): T {
@@ -124,25 +91,9 @@ export class CompanionReviewStore {
  }
  private async locked<T>(fn: (assertOwner: () => void) => T): Promise<T> {
 		fs.mkdirSync(this.directory, { recursive: true });
-		const lock = path.join(this.directory, "events.lock");
-		const owner = randomUUID();
-		const deadline = Date.now() + 1500;
-		for (;;) {
-			try { fs.mkdirSync(lock); break; }
-			catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() >= deadline) throw new ReviewError("busy", 503, true);
-				recoverDeadWriter(lock);
-				await new Promise((resolve) => setTimeout(resolve, 10));
-			}
-		}
-		try {
-			fs.writeFileSync(path.join(lock, "pid"), String(process.pid));
-			fs.writeFileSync(path.join(lock, "owner"), owner);
-   return fn(() => { if (fs.readFileSync(path.join(lock, "owner"), "utf8") !== owner) throw new ReviewError("busy", 503, true); });
-		} finally {
-			try { if (fs.readFileSync(path.join(lock, "owner"), "utf8") === owner) removeLock(lock); }
-			catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-		}
+		const lease = await acquireLease(path.join(this.directory, "events.lease"), REVIEW_LOCK_STALE_MS);
+		try { return fn(lease.assertOwned); }
+		finally { lease.release(); }
 	}
 }
 export const companionReviewStore = new CompanionReviewStore();

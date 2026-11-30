@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PluginTaskRecord } from "../src/core/plugin-workers.ts";
 import { createPluginTaskRecordStore, readPluginTaskRecord, recoverPluginTaskRecords } from "../src/store/plugin-task-records.ts";
+import { dataPath } from "../src/store/data-path.ts";
 function fixture(t: TestContext) {
 	const directory = mkdtempSync(join(tmpdir(), "lh-task-records-"));
 	t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -73,12 +74,23 @@ test("invalid save and failed rename preserve the previous file and remove tempo
 	assert.equal(readFileSync(join(directory, "task_one.json"), "utf8"), before);
 });
 
-test("strict get/list refuse task files that are directories or symlinks", t => {
+test("paths stay inside the data directory before links are followed", t => {
+	const base = fixture(t), root = join(base, "data");
+	assert.throws(() => dataPath(root, "../../Windows/system.ini"), /outside the data directory/);
+	assert.throws(() => dataPath(root, join(base, "outside.json")), /outside the data directory/);
+	assert.equal(dataPath(root, "..drafts", "task.json"), join(root, "..drafts", "task.json"));
+});
+test("get and save follow task file links and still refuse directories in place of a task file", t => {
 	const directory = fixture(t); const store = createPluginTaskRecordStore(directory);
 	mkdirSync(join(directory, "folder.json")); assert.throws(() => store.get("folder"), /Unsafe/); assert.throws(() => store.list(), /Unsafe/);
 	rmSync(join(directory, "folder.json"), { recursive: true });
-	const outside = join(directory, "outside.txt"); writeFileSync(outside, JSON.stringify(record())); symlinkSync(outside, join(directory, "task_one.json"));
-	assert.throws(() => store.get("task_one"), /Unsafe/); assert.throws(() => store.list(), /Unsafe/);
+	const target = join(fixture(t), "existing.json"), file = join(directory, "task_one.json");
+	writeFileSync(target, JSON.stringify(record())); symlinkSync(target, file, "file");
+	assert.deepEqual(store.get("task_one"), record());
+	store.save(success(0));
+	assert.ok(lstatSync(file).isSymbolicLink());
+	assert.deepEqual(JSON.parse(readFileSync(target, "utf8")), success(0));
+	assert.deepEqual(store.list(), [success(0)]);
 });
 
 test("recovery reads disabled plugin canonical outcomes by task or acceptance id without activating or mutating", t => {
@@ -133,11 +145,13 @@ test("bootstrap recovery includes disabled packages, interrupts all unfinished r
 	assert.equal(readFileSync(join(good, "task_one.json"), "utf8"), interruptedBefore);
 });
 
-test("bootstrap missing root stays missing, and unsafe package paths are per-package errors", t => {
+test("bootstrap accepts linked recovery roots and reports invalid plugin IDs", t => {
 	const base = fixture(t); const missing = join(base, "missing"); assert.deepEqual(recoverPluginTaskRecords(missing), {}); assert(!existsSync(missing));
-	const root = join(base, "root"); mkdirSync(root); symlinkSync(base, join(root, "unsafe-plugin")); mkdirSync(join(root, "Invalid_ID"));
-	const errors = recoverPluginTaskRecords(root); assert.match(errors["unsafe-plugin"]!, /Unsafe/); assert.match(errors.Invalid_ID!, /Invalid plugin id/);
-	const rootLink = join(base, "link"); symlinkSync(root, rootLink); assert.throws(() => recoverPluginTaskRecords(rootLink), /Unsafe/);
+	const root = join(base, "root"), directory = join(root, "fixture-plugin", "data", "tasks");
+	const store = createPluginTaskRecordStore(directory); store.save(record()); mkdirSync(join(root, "Invalid_ID"));
+	const rootLink = join(base, "link"); symlinkSync(root, rootLink, process.platform === "win32" ? "junction" : "dir");
+	assert.match(recoverPluginTaskRecords(rootLink).Invalid_ID!, /Invalid plugin id/);
+	assert.equal(store.get("task_one")?.status, "interrupted");
 });
 
 test("core recovery uses only core-plugin-data, skips reserved community copies and includes disabled tasks", t => {
@@ -156,12 +170,13 @@ test("core recovery uses only core-plugin-data, skips reserved community copies 
 	recoverPluginTaskRecords(root, core); assert.equal(readFileSync(join(core.directory, "official", "tasks", "task_one.json"), "utf8"), before);
 });
 
-test("recovery refuses symlinks at every root/plugin/data/tasks component and at the task file", t => {
+test("recovery follows links at every root/plugin/data/tasks component and at the task file", t => {
 	for (const component of ["root", "plugin", "data", "tasks", "file"]) {
 		const base = fixture(t); const root = join(base, "plugins"); const directory = join(root, "fixture-plugin", "data", "tasks");
 		createPluginTaskRecordStore(directory).save(success());
 		const target = component === "root" ? root : component === "plugin" ? join(root, "fixture-plugin") : component === "data" ? join(root, "fixture-plugin", "data") : component === "tasks" ? directory : join(directory, "task_one.json");
-		const moved = join(base, "moved"); renameSync(target, moved); symlinkSync(moved, target);
-		assert.throws(() => readPluginTaskRecord(root, "fixture-plugin", "task_one"), /Unsafe/);
+		const moved = join(base, "moved"); renameSync(target, moved);
+		symlinkSync(moved, target, component === "file" ? "file" : process.platform === "win32" ? "junction" : "dir");
+		assert.deepEqual(readPluginTaskRecord(root, "fixture-plugin", "task_one"), success());
 	}
 });

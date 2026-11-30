@@ -2,7 +2,7 @@ import { PATHS } from "../../config.ts";
 import type { InboxCluster, InboxItem, InboxOrganization } from "../core/capture.ts";
 import { cardSummary, clusterVersion, learningCardQuery, publicCard, validateInterpretation, type LearningCard, type ResearchPage, type CardSource } from "../core/learning-card.ts";
 import { createLearningCardStore } from "../store/learning-cards.ts";
-import { acquireLease, LeaseBusy } from "../store/lease-lock.ts";
+import { acquireLease } from "../store/lease-lock.ts";
 import { createResearchFetcher, PAGE_CHARS, researchUrl, truncateResearchText } from "./research-fetch.ts";
 import type { PiEngine } from "../agent/models.ts";
 import type { EffectiveSettings } from "../core/settings-resolution.ts";
@@ -74,9 +74,7 @@ export function createInboxResearch(deps: ResearchDependencies, _env?: Readonly<
 	const run = () => {
 		if (running) return running;
 		const pass = async () => {
-			let lease: ReturnType<typeof acquireLease>;
-			try { lease = acquireLease(deps.cards.lockPath(), 900000, now); }
-			catch (error) { if (error instanceof LeaseBusy) return { status: "busy", ready: 0, pending: 0 }; throw error; }
+			const lease = await acquireLease(deps.cards.lockPath(), 900000, now);
 			const current: LearningCard[] = [];
 			try {
 				const snapshot = deps.snapshot(), errors: string[] = [];

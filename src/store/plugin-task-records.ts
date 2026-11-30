@@ -5,6 +5,7 @@ import type { PluginTaskRecordStore } from "../core/ports.ts";
 import type { PluginTaskRecord } from "../core/plugin-workers.ts";
 import { validatePluginInferenceOptions } from "../core/plugin-validation.ts";
 import { safePluginDataDirectory, type CorePluginDataLocation } from "./plugin-data-paths.ts";
+import { dataPath, dataWriteTarget } from "./data-path.ts";
 
 const safeId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -49,12 +50,15 @@ function validate(value: unknown, expected: string): PluginTaskRecord {
  * this is not an interprocess lock. Never falls back past corrupt JSON. */
 export function createPluginTaskRecordStore(directory: string): PluginTaskRecordStore {
 	// Plugin data directories are runtime inputs, never deployment assets.
-	const root = path.resolve(/* turbopackIgnore: true */ directory);
-	const filename = (id: string) => { if (!safeId(id)) throw new Error("Invalid plugin task id"); return path.join(/* turbopackIgnore: true */ root, `${id}.json`); };
+	const root = dataPath(directory);
+	const filename = (id: string) => {
+		if (!safeId(id)) throw new Error("Invalid plugin task id");
+		return dataPath(root, `${id}.json`);
+	};
 	const directoryExists = () => {
 		let stat: fs.Stats;
-		try { stat = fs.lstatSync(root); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
-		if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe plugin task store directory");
+		try { stat = fs.statSync(root); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+		if (!stat.isDirectory()) throw new Error("Unsafe plugin task store directory");
 		return true;
 	};
 	const get = (id: string): PluginTaskRecord | null => {
@@ -62,8 +66,8 @@ export function createPluginTaskRecordStore(directory: string): PluginTaskRecord
 		if (!directoryExists()) return null;
 		let raw: string;
 		try {
-			const stat = fs.lstatSync(file);
-			if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Unsafe plugin task file: ${id}`);
+			const stat = fs.statSync(file);
+			if (!stat.isFile()) throw new Error(`Unsafe plugin task file: ${id}`);
 			raw = fs.readFileSync(/* turbopackIgnore: true */ file, "utf8");
 		} catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
 		let parsed: unknown;
@@ -98,14 +102,16 @@ export function createPluginTaskRecordStore(directory: string): PluginTaskRecord
 			validate(JSON.parse(data), record.id);
 			if (!directoryExists()) fs.mkdirSync(root, { recursive: true });
 			directoryExists();
-			const temp = path.join(root, `.${record.id}.${randomUUID()}.tmp`);
+			const target = dataWriteTarget(file);
+			const targetDirectory = path.dirname(target);
+			const temp = dataPath(targetDirectory, `.${record.id}.${randomUUID()}.tmp`);
 			let descriptor: number | undefined;
 			try {
 				descriptor = fs.openSync(temp, "wx", 0o600);
 				fs.writeFileSync(descriptor, data, "utf8"); fs.fsyncSync(descriptor); fs.closeSync(descriptor); descriptor = undefined;
-				fs.renameSync(temp, file);
+				fs.renameSync(temp, target);
 				if (process.platform !== "win32") {
-					const dir = fs.openSync(root, "r"); try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+					const dir = fs.openSync(targetDirectory, "r"); try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
 				}
 			} finally {
 				if (descriptor !== undefined) fs.closeSync(descriptor);
@@ -118,16 +124,14 @@ export function createPluginTaskRecordStore(directory: string): PluginTaskRecord
 function safeTaskDirectory(rootPluginsDirectory: string, pluginId: string, core?: CorePluginDataLocation): string | null {
 	const data = safePluginDataDirectory(rootPluginsDirectory, pluginId, core);
 	if (!data) return null;
-	for (const dir of [path.join(/* turbopackIgnore: true */ data, "tasks")]) {
-		let stat: fs.Stats;
-		try { stat = fs.lstatSync(dir); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
-		if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`Unsafe plugin task directory: ${dir}`);
-		// Installed user data is a runtime lookup, never a build input to trace.
-		const real = fs.realpathSync(/* turbopackIgnore: true */ dir);
-		const relative = path.relative(fs.realpathSync(/* turbopackIgnore: true */ data), real);
-		if (relative.startsWith(`..${path.sep}`) || relative === ".." || path.isAbsolute(relative)) throw new Error("Plugin task directory escapes root");
+	const directory = dataPath(data, "tasks");
+	try {
+		if (!fs.statSync(directory).isDirectory()) throw new Error(`Unsafe plugin task directory: ${directory}`);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
 	}
-	return path.join(/* turbopackIgnore: true */ data, "tasks");
+	return directory;
 }
 
 /** Recovery-only read: never activates plugin code or creates missing data.
@@ -154,11 +158,11 @@ export function readPluginTaskRecord(rootPluginsDirectory: string, pluginId: str
  * packages are included. Per-package failures are diagnostic, never rewritten
  * as missing data or allowed to prevent recovery of other valid packages. */
 export function recoverPluginTaskRecords(rootPluginsDirectory: string, core?: CorePluginDataLocation): Record<string, string> {
-	const root = path.resolve(/* turbopackIgnore: true */ rootPluginsDirectory);
+	const root = dataPath(rootPluginsDirectory);
 	let entries: fs.Dirent[] = [];
 	try {
-		const stat = fs.lstatSync(root);
-		if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe plugins recovery root");
+		const stat = fs.statSync(root);
+		if (!stat.isDirectory()) throw new Error("Unsafe plugins recovery root");
 		entries = fs.readdirSync(/* turbopackIgnore: true */ root, { withFileTypes: true });
 	} catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 	const errors: Record<string, string> = Object.create(null);
