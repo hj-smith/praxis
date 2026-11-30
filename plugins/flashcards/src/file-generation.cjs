@@ -28,41 +28,24 @@ function object(value, keys, label) {
 function validateResult(result) {
   object(result, ['facts'], 'Result');
   if (!Array.isArray(result.facts)) fail('Return a facts array.');
-  const statements = new Set(), questions = new Set();
   for (const fact of result.facts) {
     object(fact, ['name', 'statement', 'cards'], 'Fact');
     nonblank(fact.name, 'Fact name'); nonblank(fact.statement, 'Fact statement');
-    const statement = fact.statement.trim();
-    if (statements.has(statement)) fail('Duplicate fact statement; return each distinct fact only once.');
-    statements.add(statement);
     if (!Array.isArray(fact.cards) || !fact.cards.length) fail('Each fact needs at least one card.');
     for (const card of fact.cards) {
       object(card, ['question', 'answer'], 'Card');
       nonblank(card.question, 'Question'); nonblank(card.answer, 'Answer');
-      const question = card.question.trim();
-      if (questions.has(question)) fail('Duplicate question; propose a distinct useful cue.');
-      questions.add(question);
     }
   }
 }
 const high = code => code >= 0xd800 && code <= 0xdbff;
 const low = code => code >= 0xdc00 && code <= 0xdfff;
-function validUnicode(text) {
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (high(code)) { if (!low(text.charCodeAt(++index))) return false; }
-    else if (low(code)) return false;
-  }
-  return true;
-}
 function validateFileInput(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('File input must be an object.');
-  const { name, markdown } = input;
-  nonblank(name, 'File name');
-  if (/\p{Cc}/u.test(name)) fail('File name must not contain control characters.');
-  if (typeof markdown !== 'string' || !markdown.trim()) fail('Source Markdown must not be empty.');
-  if (!validUnicode(markdown)) fail('Source Markdown must contain valid Unicode, without unpaired surrogates.');
-  if (Buffer.byteLength(markdown, 'utf8') > 2 * 1024 * 1024) fail('Source Markdown exceeds the 2 MiB UTF-8 limit.');
+  nonblank(input.name, 'File name');
+  nonblank(input.markdown, 'Source Markdown');
+  const name = input.name.toWellFormed().replace(/\p{Cc}/gu, '\uFFFD');
+  const markdown = input.markdown.toWellFormed().replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, '\uFFFD');
   const fingerprint = createHash('sha256').update(JSON.stringify([name, markdown]), 'utf8').digest('hex');
   return { name, markdown, fingerprint };
 }

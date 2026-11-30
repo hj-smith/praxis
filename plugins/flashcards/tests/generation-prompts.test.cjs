@@ -102,14 +102,6 @@ test('per-source user prompt wrappers preserve their JSON payloads and never int
   for (const instructions of [prompts.graphInstructions, prompts.fileInstructions]) assert.equal(instructions.includes(injection), false);
 });
 
-test('graph validation ignores legacy deleted-question records but still rejects duplicates of active cues', () => {
-  const input = { targets: ['p'], cards: [{ propositionId: 'p', active: [{ question: 'Active question', answer: 'Active answer' }], deleted: [{ question: 'Deleted question', answer: 'Deleted answer' }] }] };
-  const result = question => ({ propositions: [{ propositionId: 'p', cards: [{ question, answer: 'Answer' }] }] });
-  assert.doesNotThrow(() => backend.validateResult(result('Deleted question'), { input }));
-  assert.throws(() => backend.validateResult(result('Active question'), { input }), /Duplicate question/);
-  assert.throws(() => backend.validateResult({ propositions: [{ propositionId: 'p', cards: [{ question: 'New question', answer: 'Answer' }, { question: 'New question', answer: 'Answer' }] }] }, { input }), /Duplicate question/);
-});
-
 test('graph and file full-request estimates still account for composed instructions, actual schema and source-specific user prompt', () => {
   const input = { targets: ['p'], propositions: [{ id: 'p', name: 'Fact', statement: 'Statement' }], chains: [], cards: [{ propositionId: 'p', active: [], deleted: [] }] };
   const expectedGraph = Math.ceil(Buffer.byteLength(prompts.graphInstructions + JSON.stringify(backend.resultSchema) + prompts.graphPromptFor(input), 'utf8') / 3) + 256;

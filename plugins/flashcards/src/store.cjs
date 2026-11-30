@@ -15,17 +15,17 @@ function atomicWrite(file, content) {
     try { fs.unlinkSync(temporary); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
 }
-// Keep retry receipts separate from card text so deletion can be physical.
 function migrate(state) {
   let changed = false;
+  for (const key of ['creationReceipts', 'deletionReceipts']) if (Object.hasOwn(state, key)) {
+    delete state[key]; changed = true;
+  }
   for (const p of Object.values(state.propositions)) {
     for (const cue of p.cues) if (cue.creation) {
-      state.creationReceipts ??= [];
-      if (!state.creationReceipts.some(r => r.requestId === cue.creation.requestId)) state.creationReceipts.push({ ...cue.creation, propositionId: p.id, cueId: cue.id });
       delete cue.creation; changed = true;
     }
     const active = p.cues.filter(c => !c.deleted);
-    if (active.length !== p.cues.length || !active.length) {
+    if (active.length !== p.cues.length || (!active.length && !p.trashedAt)) {
       changed = true;
       if (active.length) {
         p.cues = active; p.version++;
@@ -44,8 +44,6 @@ function migrate(state) {
     if (!state.pendingSourceRemovals.includes(source.id)) state.pendingSourceRemovals.push(source.id);
     changed = true;
   }
-  // Ratings/timing/schedule snapshots suffice for statistics and retry receipts.
-  for (const r of state.reviews) for (const key of ['question', 'answer']) if (Object.hasOwn(r, key)) { delete r[key]; changed = true; }
   return changed;
 }
 const defaults = () => ({ retention: 0.9, learningSteps: [1, 10], relearningSteps: [10], dayStart: 4, fuzz: false, chunkBudget: 4000, modelOverride: null });
