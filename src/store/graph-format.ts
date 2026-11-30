@@ -23,20 +23,14 @@ import path from "node:path";
 import { GRAPH_FORMAT_FILE } from "../../config.ts";
 import { CURRENT_GRAPH_FORMAT_VERSION } from "../core/contracts/graph.ts";
 import { writeFileAtomicSync } from "./atomic-write.ts";
+import { readJsonIfExists, StoreFileError } from "./read-file.ts";
 
 function stampedVersion(): number | null {
-	let raw: string;
-	try {
-		raw = fs.readFileSync(GRAPH_FORMAT_FILE, "utf-8");
-	} catch {
-		return null; // no sidecar — the lazy-v1 pre-stamp world
-	}
-	try {
-		const parsed = JSON.parse(raw) as { version?: unknown };
-		return typeof parsed.version === "number" && Number.isInteger(parsed.version) ? parsed.version : null;
-	} catch {
-		return null; // corrupt sidecar reads as unstamped (v1), not fatal
-	}
+	const parsed = readJsonIfExists(GRAPH_FORMAT_FILE) as { version?: unknown } | null | undefined;
+	if (parsed === undefined) return null; // no sidecar — the lazy-v1 pre-stamp world
+	const version = parsed?.version;
+	if (typeof version === "number" && Number.isInteger(version)) return version;
+	throw new StoreFileError(GRAPH_FORMAT_FILE, "内容格式不对");
 }
 
 /** READ-SIDE GUARD: throws when the data dir was written by a NEWER build.

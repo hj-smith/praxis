@@ -138,14 +138,14 @@ describe("the override store", () => {
 		assert.deepEqual(promptOverrides.listOverrides(), ["system-prompt.md", "teacher/20-teaching.md"]);
 	});
 
-	it("readOverride round-trips; delete removes idempotently; invalid paths no-op", () => {
+	it("readOverride round-trips; delete removes idempotently; invalid paths throw", () => {
 		promptOverrides.writeOverride("prober/30-probe-done.md", "custom probe-done");
 		assert.equal(promptOverrides.readOverride("prober/30-probe-done.md"), "custom probe-done");
 		promptOverrides.deleteOverride("prober/30-probe-done.md");
 		assert.equal(promptOverrides.readOverride("prober/30-probe-done.md"), null);
 		promptOverrides.deleteOverride("prober/30-probe-done.md"); // again: no throw
 		// traversal junk never reaches disk
-		promptOverrides.writeOverride("../evil.md", "nope");
+		assert.throws(() => promptOverrides.writeOverride("../evil.md", "nope"), /提示词覆盖路径不合法/);
 		assert.equal(fs.existsSync(path.join(PROMPTS_OVERRIDE_DIR, "..", "evil.md")), false);
 	});
 

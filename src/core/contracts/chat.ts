@@ -304,6 +304,7 @@ export interface PlanBlockData {
  * Live turn/compaction state is added separately in ChatListItem, not
  * inferred from the saved record. */
 export interface ChatSummary {
+	unreadable?: string;
 	archivedAt?: string;
 	trashedAt?: string;
 	language?: LanguageContext;

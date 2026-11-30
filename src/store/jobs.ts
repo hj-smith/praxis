@@ -17,6 +17,7 @@ import type { JobStore } from "../core/ports.ts";
 import type { CreateJobInit, JobPatch } from "../core/ports.ts";
 import type { JobRecord } from "../core/contracts.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
+import { readJsonIfExists, StoreFileError } from "./read-file.ts";
 
 /** Background jobs (data/jobs). Not in config.ts PATHS (orchestrator-owned). */
 const JOBS_DIR = path.join(/* turbopackIgnore: true */ PATHS.data, "jobs");
@@ -67,11 +68,11 @@ function createJob(init: CreateJobInit): JobRecord {
 }
 
 function getJob(id: string): JobRecord | null {
-	try {
-		return JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ jobFile(id), "utf-8")) as JobRecord;
-	} catch {
-		return null;
-	}
+	const file = jobFile(id);
+	const parsed = readJsonIfExists(file);
+	if (parsed === undefined) return null;
+	if (parsed === null) throw new StoreFileError(file, "内容格式不对");
+	return parsed as JobRecord;
 }
 
 /** Merge a partial patch into the record (identity fields are immutable).
@@ -91,17 +92,25 @@ function updateJob(id: string, patch: JobPatch): JobRecord | null {
 
 /** All jobs for a chat, newest activity first. */
 function listJobs(chatId: string): JobRecord[] {
+	let names: string[];
 	try {
-		fs.mkdirSync(JOBS_DIR, { recursive: true });
-		return fs
-			.readdirSync(/* turbopackIgnore: true */ JOBS_DIR)
-			.filter((f) => f.endsWith(".json"))
-			.map((f) => getJob(f.slice(0, -5)))
-			.filter((j): j is JobRecord => j !== null && j.chatId === chatId)
-			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-	} catch {
-		return [];
+		names = fs.readdirSync(/* turbopackIgnore: true */ JOBS_DIR);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw new StoreFileError(JOBS_DIR, error instanceof Error ? error.message : String(error));
 	}
+	return names
+		.filter((f) => /^[A-Za-z0-9_-]+\.json$/.test(f))
+		.flatMap((f) => {
+			try {
+				const job = getJob(f.slice(0, -5));
+				return job?.chatId === chatId ? [job] : [];
+			} catch (error) {
+				if (error instanceof StoreFileError) return [];
+				throw error;
+			}
+		})
+		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 /** The job fulfilling a given tool part, if any (spawn-hook dedup). */
@@ -116,13 +125,15 @@ function findJobByToolCallId(chatId: string, toolCallId: string): JobRecord | nu
 function deleteJobsForChat(chatId: string): number {
 	let removed = 0;
 	for (const job of listJobs(chatId)) {
+		const file = jobFile(job.id);
 		try {
-			fs.unlinkSync(jobFile(job.id));
-			removeLeftoverTemps(jobFile(job.id));
-			removed++;
-		} catch {
-			/* already gone — the count is best-effort truth */
+			fs.unlinkSync(file);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+			throw new StoreFileError(file, error instanceof Error ? error.message : String(error));
 		}
+		removeLeftoverTemps(file);
+		removed++;
 	}
 	// Only when something actually died — a zero-file delete wrote nothing
 	// (the endTurn present-entry law).

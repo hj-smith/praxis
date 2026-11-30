@@ -16,6 +16,7 @@ import {
 	type MissionRecord,
 } from "../core/mission.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
+import { readJsonIfExists, StoreFileError } from "./read-file.ts";
 
 const VALID_ID = /^[A-Za-z0-9_-]+$/;
 
@@ -114,17 +115,13 @@ export function createMissionStore(customDir?: string): MissionStore {
 
 	function getMission(id: string): MissionRecord | null {
 		if (!VALID_ID.test(id)) return null;
-		let text: string;
-		try {
-			text = fs.readFileSync(missionFile(id), "utf-8");
-		} catch {
-			return null;
-		}
-		try {
-			return parseMissionRecord(JSON.parse(text), id);
-		} catch {
-			return null;
-		}
+		const file = missionFile(id);
+		const raw = readJsonIfExists(file);
+		if (raw === undefined) return null;
+		const record = parseMissionRecord(raw, id);
+		if (record !== null) return record;
+		if (isRecord(raw) && typeof raw.version === "number" && raw.version > CURRENT_MISSION_VERSION) return null;
+		throw new StoreFileError(file, "内容格式不对");
 	}
 
 	function listMissions(): MissionRecord[] {
@@ -134,12 +131,19 @@ export function createMissionStore(customDir?: string): MissionStore {
 			names = fs.readdirSync(dir);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-			return [];
+			throw new StoreFileError(dir, error instanceof Error ? error.message : String(error));
 		}
 		return names
 			.filter((name) => name.endsWith(".json") && !name.includes(".tmp-"))
-			.map((name) => getMission(name.slice(0, -5)))
-			.filter((record): record is MissionRecord => record !== null)
+			.flatMap((name) => {
+				try {
+					const record = getMission(name.slice(0, -5));
+					return record === null ? [] : [record];
+				} catch (error) {
+					if (error instanceof StoreFileError) return [];
+					throw error;
+				}
+			})
 			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt));
 	}
 

@@ -19,6 +19,7 @@ import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
 import { phaseAt3Lh } from "../core/phases.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
+import { readJsonIfExists, StoreFileError } from "./read-file.ts";
 
 function chatFile(id: string): string {
 	if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`Invalid chat id: ${id}`);
@@ -62,12 +63,10 @@ function writeChat(record: ChatRecord): void {
 }
 
 function getChat(id: string): ChatRecord | null {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ chatFile(id), "utf-8"));
-	} catch {
-		return null;
-	}
+	const file = chatFile(id);
+	const parsed = readJsonIfExists(file);
+	if (parsed === undefined) return null;
+	if (parsed === null) throw new StoreFileError(file, "内容格式不对");
 	// Honest refusal (owner ruling 2026-10-10): a record stamped NEWER than
 	// this build (the downgrade scenario) reads as absent, never misparsed —
 	// the next read-modify-write must not rewrite what it doesn't understand.
@@ -80,54 +79,51 @@ function getChat(id: string): ChatRecord | null {
 }
 
 function listChats(loadedRecords?: ChatRecord[]): ChatSummary[] {
+	let names: string[];
 	try {
-		fs.mkdirSync(PATHS.chats, { recursive: true });
-		return fs
-			.readdirSync(/* turbopackIgnore: true */ PATHS.chats)
-			.filter((f) => f.endsWith(".json"))
-			.map((f) => getChat(f.slice(0, -5)))
-			.filter((r): r is ChatRecord => r !== null)
-			.map((record) => {
-				const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, ...summary } = record;
-				// Per-record isolation (Wave B): a record whose messages fail the
-				// projection (e.g. pre-Wave-B UIMessage-format scratch — the
-				// zero-back-compat wipe makes these "corrupt") must not blank the
-				// whole sidebar — same isolation getChat's per-file catch gives.
-				try {
-					const result = {
-						// turns and extractions stay out of the list payload (list =
-						// summaries; usage aggregates ride the full record, the picker
-						// never needs them).
-						...summary,
-						// Normalized kind: absent record field reads as teach.
-						kind: summary.kind ?? "teach",
-						messageCount: messages.length,
-						// Record-derived status for the session picker: phase from the
-						// transcript's explicit events (probe_done concluded / verdict
-						// accepted — docs/archive/probe-teach-split.md §4), pending question
-						// from the native dangling-call scan. Wave D: both folds read
-						// the NATIVE record (core/phases.ts phaseAt3Lh +
-						// native-messages.ts danglingQuestionOf). Liveness (busy) is
-						// NOT record-derived — the API route merges it (ChatListItem).
-						phase: phaseAt3Lh(messages),
-						pendingQuestion: danglingQuestionOf(messages) !== null,
-						// Practice: a posed problem with no conclude (the sidebar's
-						// "Problem waiting"); false on teaching sessions, which
-						// have no problem tool.
-						pendingProblem: activeProblemOf(messages) !== null,
-					};
-					loadedRecords?.push(record);
-					return result;
-				} catch (err) {
-					console.error(`[chat ${summary.id}] summary projection failed:`, err);
-					return null;
-				}
-			})
-			.filter((s) => s !== null)
-			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-	} catch {
-		return [];
+		names = fs.readdirSync(/* turbopackIgnore: true */ PATHS.chats);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw new StoreFileError(PATHS.chats, error instanceof Error ? error.message : String(error));
 	}
+	return names
+		.filter((f) => f.endsWith(".json"))
+		.flatMap<ChatSummary>((filename) => {
+			const id = filename.slice(0, -5);
+			try {
+				const record = getChat(id);
+				if (record === null) return [];
+				const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, ...summary } = record;
+				const result: ChatSummary = {
+					...summary,
+					kind: summary.kind ?? "teach",
+					messageCount: messages.length,
+					phase: phaseAt3Lh(messages),
+					pendingQuestion: danglingQuestionOf(messages) !== null,
+					pendingProblem: activeProblemOf(messages) !== null,
+				};
+				loadedRecords?.push(record);
+				return [result];
+			} catch (error) {
+				const file = path.join(PATHS.chats, filename);
+				const stat = fs.statSync(file, { throwIfNoEntry: false });
+				if (stat === undefined) return [];
+				const updatedAt = stat.mtime.toISOString();
+				return [{
+					id,
+					title: `打不开：${filename}`,
+					createdAt: updatedAt,
+					updatedAt,
+					kind: "teach",
+					messageCount: 0,
+					phase: "probe",
+					pendingQuestion: false,
+					pendingProblem: false,
+					unreadable: error instanceof Error ? error.message : String(error),
+				}];
+			}
+		})
+		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 /** Reuse exactly the valid records parsed for the summaries, in summary order. */
@@ -135,7 +131,13 @@ export function listChatsWithRecords() {
 	const records: ChatRecord[] = [];
 	const summaries = listChats(records);
 	const byId = new Map(records.map((record) => [record.id, record]));
-	return { summaries, chats: summaries.map((summary) => byId.get(summary.id)!) };
+	return {
+		summaries,
+		chats: summaries.flatMap(({ id }) => {
+			const record = byId.get(id);
+			return record === undefined ? [] : [record];
+		}),
+	};
 }
 
 /** Persist the full native message list (the record IS the agent state —
@@ -248,14 +250,16 @@ function saveAutoTitle(id: string, title: string, autoTitle: { topic: string; in
  *  into a 404. The record's graph traces and jobs are the route's
  *  choreography (core/graph-deletion.ts), not the store's. */
 function deleteChat(id: string): boolean {
+	const file = chatFile(id);
 	try {
-		fs.unlinkSync(chatFile(id));
-		removeLeftoverTemps(chatFile(id));
-		emit("chats-changed", {}); // only a real removal — the present-entry law
-		return true;
-	} catch {
-		return false; // never existed, already deleted, or unreadable — same answer
+		fs.unlinkSync(file);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw new StoreFileError(file, error instanceof Error ? error.message : String(error));
 	}
+	removeLeftoverTemps(file);
+	emit("chats-changed", {}); // only a real removal — the present-entry law
+	return true;
 }
 
 /** Persist the session plan tree (plan tools call this in execute). */

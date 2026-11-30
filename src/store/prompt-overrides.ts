@@ -25,7 +25,7 @@
  *
  * Path discipline: only .md under the override dir, no traversal (no "..",
  * absolute, or empty segments) — a hand-crafted path outside the mirror
- * layout is rejected (null / no-op), never written.
+ * layout is rejected, never written.
  */
 
 import fs from "node:fs";
@@ -34,6 +34,7 @@ import { PROMPTS_OVERRIDE_DIR } from "../../config.ts";
 import { isValidSegmentPath } from "../core/prompt-segments.ts";
 import type { PromptOverrideStore } from "../core/ports.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
+import { readTextIfExists, StoreFileError } from "./read-file.ts";
 
 /** Absolute path for an override file (unchecked — validate first). */
 function overrideFileFor(segmentPath: string): string {
@@ -62,28 +63,27 @@ export const promptOverrides: PromptOverrideStore = {
 	},
 
 	readOverride(segmentPath: string): string | null {
-		if (!isValidSegmentPath(segmentPath)) return null;
-		try {
-			return fs.readFileSync(overrideFileFor(segmentPath), "utf-8");
-		} catch {
-			return null;
-		}
+		if (!isValidSegmentPath(segmentPath)) throw new StoreFileError(segmentPath, "提示词覆盖路径不合法");
+		return readTextIfExists(overrideFileFor(segmentPath)) ?? null;
 	},
 
 	writeOverride(segmentPath: string, text: string): void {
-		if (!isValidSegmentPath(segmentPath)) return;
+		if (!isValidSegmentPath(segmentPath)) throw new StoreFileError(segmentPath, "提示词覆盖路径不合法");
 		const file = overrideFileFor(segmentPath);
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		writeFileAtomicSync(file, text, { allowInPlaceFallback: true });
 	},
 
 	deleteOverride(segmentPath: string): void {
-		if (!isValidSegmentPath(segmentPath)) return;
+		if (!isValidSegmentPath(segmentPath)) throw new StoreFileError(segmentPath, "提示词覆盖路径不合法");
+		const file = overrideFileFor(segmentPath);
 		try {
-			fs.unlinkSync(overrideFileFor(segmentPath));
-		} catch {
-			// absent already = done
+			fs.unlinkSync(file);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+				throw new StoreFileError(file, error instanceof Error ? error.message : String(error));
+			}
 		}
-		removeLeftoverTemps(overrideFileFor(segmentPath));
+		removeLeftoverTemps(file);
 	},
 };
