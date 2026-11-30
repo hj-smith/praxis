@@ -143,15 +143,26 @@ test("debounce and in-process/cross-process single-flight process once, with sta
 	const old = Date.now() - 1000000; writeFileSync(store.organizerLockPath(), JSON.stringify({ pid: process.pid, timestamp: old, nonce: "crashed" }));
 	assert.equal((await other.organize()).status, "done"); assert.equal(store.readOrganization().clusters[0]?.item_count, 1);
 });
-test("summary absence, failure and persistent daily-call cap fall back to rule summaries", async t => {
-	const { store } = fixture(t); for (const text of ["Alpha", "Beta", "Gamma"]) store.capture({ kind: "question", text, title: "" });
+test("summary runs by default and retries a failed cluster without a daily cap", async t => {
+	const { store, dir } = fixture(t); for (const text of ["Alpha", "Beta", "Gamma"]) store.capture({ kind: "question", text, title: "" });
 	let calls = 0;
-	const job = createInboxOrganizer({ store, summarize: async () => { calls++; throw new Error("fixture failure"); } }, { ...process.env, LH_INBOX_SUMMARY_DAILY_CALLS: "1" }); t.after(job.stop);
-	await job.organize(); assert.equal(calls, 1); assert.equal(store.readOrganization().summary_usage?.calls, 1);
-	assert.ok(store.readOrganization().clusters.every(item => item.summary.length > 0));
-	store.capture({ kind: "goal", text: "Delta", title: "" }); await job.organize(); assert.equal(calls, 1);
-	const noModel = createInboxOrganizer({ store }, { ...process.env, LH_INBOX_SUMMARY_DAILY_CALLS: "10" }); t.after(noModel.stop); await noModel.organize();
-	assert.equal(store.readOrganization().clusters.length, 4);
+	const job = createInboxOrganizer({ store, summarize: async () => {
+		if (++calls === 1) throw new Error("fixture summary HTTP 429");
+		return "这个主题的总结";
+	} }, { ...process.env, LH_INBOX_SUMMARY_DAILY_CALLS: "0" });
+	t.after(job.stop);
+	assert.deepEqual((await job.organize()).errors, ["fixture summary HTTP 429"]);
+	assert.equal(calls, 3);
+	assert.equal(store.readOrganization().summary_usage, undefined);
+	const saved = JSON.parse(readFileSync(path.join(dir, "capture", "organization.json"), "utf8"));
+	assert.deepEqual(Object.values(saved.summary_errors), ["fixture summary HTTP 429"]);
+	const failedCluster = Object.keys(saved.summary_errors)[0];
+	assert.ok(store.readOrganization().clusters.find(cluster => cluster.cluster_id === failedCluster)?.summary);
+	store.capture({ kind: "goal", text: "Delta", title: "" });
+	assert.equal((await job.organize()).errors, undefined);
+	assert.equal(calls, 5);
+	assert.equal(store.readOrganization().clusters.find(cluster => cluster.cluster_id === failedCluster)?.summary, "这个主题的总结");
+	assert.equal(JSON.parse(readFileSync(path.join(dir, "capture", "organization.json"), "utf8")).summary_errors, undefined);
 });
 test("nightly timer runs without a new capture and stops cleanly", async t => {
 	const { store } = fixture(t); store.capture({ kind: "question", text: "Nightly cleanup", title: "" });
