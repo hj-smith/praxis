@@ -8,7 +8,6 @@ import type { CompanionItem, CompanionLedgerEntry, OfflinePack } from "../core/c
 import { ReviewError } from "../core/companion-review.ts";
 
 const key = (value: string) => createHash("sha256").update(value).digest("hex");
-export const QUEUE_TTL_MS = 24 * 60 * 60 * 1000;
 export const REVIEW_LOCK_STALE_MS = 30000;
 interface QueueRecord { created_at: string; item_ids: string[] }
 function oldLock(lock: string) {
@@ -68,40 +67,20 @@ export class CompanionReviewStore {
 	saveQueue(token: string, items: CompanionItem[], now = Date.now()) {
 		for (const item of items) this.write(`items/${key(item.item_id)}.json`, item);
 		this.write(`queues/${key(token)}.json`, { created_at: new Date(now).toISOString(), item_ids: items.map((item) => item.item_id) });
-		this.prune(now);
 	}
-	queue(token: string, now = Date.now()): QueueRecord {
+	queue(token: string): QueueRecord {
 		const queue = this.read<QueueRecord | null>(`queues/${key(token)}.json`, null);
-		// Timestamped tokens preserve an expired response after the queue file is pruned.
-		const issued = /^rq_(\d+)_/.exec(token)?.[1];
-		const created = queue ? Date.parse(queue.created_at) : issued ? Number(issued) : NaN;
-		if (Number.isFinite(created) && now >= created + QUEUE_TTL_MS) {
-			this.prune(now); throw new ReviewError("queue_expired", 410);
-		}
-		if (!queue || !Number.isFinite(created)) throw new ReviewError("unknown_item", 404);
+		if (!queue || !Number.isFinite(Date.parse(queue.created_at))) throw new ReviewError("unknown_item", 404);
 		return queue;
 	}
-	resolve(token: string, itemId: string, now = Date.now()): CompanionItem {
-		const queue = this.queue(token, now);
+	resolve(token: string, itemId: string): CompanionItem {
+		const queue = this.queue(token);
 		const item = this.read<CompanionItem | null>(`items/${key(itemId)}.json`, null);
 		if (!queue.item_ids.includes(itemId) || !item || item.item_id !== itemId) throw new ReviewError("unknown_item", 404);
 		return item;
 	}
-	prune(now = Date.now()) {
-		const files = (dir: string) => { try { return fs.readdirSync(path.join(this.directory, dir)).filter((file) => /^[a-f0-9]{64}\.json$/.test(file)); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; } };
-		const activeItems = new Set<string>();
-		for (const file of files("queues")) {
-			const queue = this.read<QueueRecord>(`queues/${file}`, { created_at: "", item_ids: [] });
-			if (now >= Date.parse(queue.created_at) + QUEUE_TTL_MS) fs.unlinkSync(path.join(this.directory, "queues", file));
-			else queue.item_ids.forEach((id) => activeItems.add(`${key(id)}.json`));
-		}
-		for (const file of files("items")) {
-			const target = path.join(this.directory, "items", file);
-			if (!activeItems.has(file) && now - fs.statSync(target).mtimeMs >= QUEUE_TTL_MS) fs.unlinkSync(target);
-		}
-	}
 	saveResponse(eventId: string, response_text: string, audio_ref?: string) { this.write(`responses/${key(eventId)}.json`, { response_text, ...(audio_ref === undefined ? {} : { audio_ref }) }); }
-	async record(eventId: string, build: (entries: CompanionLedgerEntry[]) => CompanionLedgerEntry, item?: { queue_token: string; item_id: string; now: number }) {
+	async record(eventId: string, build: (entries: CompanionLedgerEntry[]) => CompanionLedgerEntry, item?: { queue_token: string; item_id: string }) {
 		// A committed replay is read-only, including after an interrupted writer left a lock.
 		const replay = this.entries().find((entry) => entry.event_id === eventId);
 		if (replay) return replay.result;
@@ -110,7 +89,7 @@ export class CompanionReviewStore {
 			const previous = entries.find((entry) => entry.event_id === eventId);
 			if (previous) return previous.result;
 			if (item) {
-				this.queue(item.queue_token, item.now);
+				this.queue(item.queue_token);
 				const first = entries.find((entry) => entry.input.queue_token === item.queue_token && entry.input.item_id === item.item_id);
 				if (first) return { ...first.result, data: { ...first.result.data, duplicate_item: true as const } };
 			}

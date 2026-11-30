@@ -5,13 +5,13 @@ import type { ReviewEvent } from "./review.ts";
 const id = z.string().min(1).max(256);
 export const snapshotInput = z.object({ scope: z.enum(["all", "domain", "language"]).default("all") });
 export const queueInput = z.object({
-	budget_minutes: z.number().positive().max(120), modality: z.enum(["voice", "text", "any"]),
+	budget_minutes: z.number().positive(), modality: z.enum(["voice", "text", "any"]),
 	domain: id.optional(), lang: z.string().min(1).max(32).optional(),
 	max_items: z.number().int().min(1).max(100), exclude_active_lessons: z.boolean().default(true),
 });
 export const recordInput = z.object({
 	client: z.literal("web").optional(),
-	event_id: id, queue_token: id, item_id: id, response_text: z.string().max(20000),
+	event_id: id, queue_token: id, item_id: id, response_text: z.string(),
 	asr_confidence: z.number().min(0).max(1).optional(), audio_ref: z.string().max(2048).optional(),
 	grade: z.enum(["again", "hard", "good", "easy"]),
 	outcome: z.enum(["solved", "solvedWithHints", "movedOn", "surrendered"]),
@@ -21,11 +21,11 @@ export const recordInput = z.object({
 	modality: z.enum(["voice", "text"]), occurred_at: z.iso.datetime({ offset: true }),
 });
 export const packInput = z.object({
- days: z.number().int().min(1).max(7).default(2), modality: z.enum(["voice", "text", "any"]).default("any"),
+ days: z.number().int().min(1).default(2), modality: z.enum(["voice", "text", "any"]).default("any"),
  max_items: z.number().int().min(1).max(100).default(30),
 });
 export const syncEventInput = recordInput.omit({ queue_token: true }).extend({ pack_id: id });
-export const syncInput = z.object({ events: z.array(z.unknown()).min(1).max(200) });
+export const syncInput = z.object({ events: z.array(z.unknown()).min(1) });
 export type SyncEventInput = z.infer<typeof syncEventInput>;
 export interface OfflinePack {
  version: 1; pack_id: string; created_at: string; valid_until: string; items: CompanionItem[];
@@ -48,7 +48,7 @@ export interface CompanionItem {
 }
 export interface RecordResult { next_due: string; routing: "recall" | "confusion" | "needsTeaching"; duplicate_item?: true }
 export class ReviewError extends Error {
-	constructor(readonly code: "unknown_item" | "invalid_time" | "busy" | "queue_expired", readonly status: number, readonly retryable = false) { super(code); }
+	constructor(readonly code: "unknown_item" | "invalid_time" | "busy", readonly status: number, readonly retryable = false, message: string = code) { super(message); }
 }
 export interface CompanionLedgerEntry {
 	pack_id?: string; synced_at?: string; superseded?: ReviewEvent[];
