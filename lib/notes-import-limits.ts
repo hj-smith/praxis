@@ -1,7 +1,3 @@
-/** One import request: file bytes plus a bounded allowance for multipart metadata. */
-export const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
-export const MAX_IMPORT_BODY_BYTES = 26 * 1024 * 1024;
-
 /** The file types "Extract files" takes; the client check, server check and picker `accept` all derive from this list. */
 const IMPORT_EXTENSION_NAMES = ["txt", "md", "markdown", "rst", "org", "adoc", "tex", "pdf"];
 export const IMPORT_EXTENSIONS = new RegExp(`\\.(?:${IMPORT_EXTENSION_NAMES.join("|")})$`, "i");

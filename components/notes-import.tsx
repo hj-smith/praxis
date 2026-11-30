@@ -9,7 +9,6 @@ import { useInteractionLayer, useInteractionLayers } from "@/components/interact
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 import { createNotesImportQueue, EMPTY_IMPORT_QUEUE, notesPath } from "./notes-import-queue";
 
-export { MAX_IMPORT_BYTES } from "@/lib/notes-import-limits.ts";
 export { notesPath } from "./notes-import-queue";
 
 // Transport-only types: never import the server's extraction/agent module here.

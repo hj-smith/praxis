@@ -9,7 +9,6 @@ import { stores } from "../src/server/stores.ts";
 import type { GraphStore } from "../src/core/ports.ts";
 import type { GraphNode, GraphChain, NotesSource, SessionCheckpoint } from "../src/core/contracts.ts";
 import { tinyPdf } from "./helpers/tiny-pdf.ts";
-import { MAX_IMPORT_BODY_BYTES, MAX_IMPORT_BYTES } from "../lib/notes-import-limits.ts";
 
 const original = extraction.importNotes;
 after(() => { extraction.importNotes = original; });
@@ -192,12 +191,11 @@ it("PDFs with nothing to import are refused before any model call", async () => 
 	const response = await POST(upload([
 		{ name: "scan.pdf", bytes: tinyPdf([{ image: true }, {}]) },
 		{ name: "broken.pdf", bytes: "%PDF-1.4\nnot really a pdf" },
-		{ name: "huge.pdf", bytes: tinyPdf(Array.from({ length: 1001 }, () => ({}))) },
 	]));
 	const { results } = await response.json();
 	assert.equal(calls, 0);
 	const errorOf = (name: string) => results.find((r: { filePath: string }) => r.filePath === name);
-	for (const [name, error] of [["scan.pdf", "OCR not supported yet."], ["broken.pdf", "Could not open this PDF."], ["huge.pdf", "Too long. Max 1,000 pages."]] as const) {
+	for (const [name, error] of [["scan.pdf", "OCR not supported yet."], ["broken.pdf", "Could not open this PDF."]] as const) {
 		assert.equal(errorOf(name).ok, false);
 		assert.equal(errorOf(name).outcome, "failed");
 		assert.equal(errorOf(name).error, error);
@@ -228,60 +226,25 @@ for (const image of ["mask", "inline"] as const) it(`mixed PDF notices include t
 	assert.equal(results[0].notice, "Scanned pages may have errors. Skipped 1 image-only page; OCR is not supported.");
 });
 
-for (const split of [false, true]) it(`server refuses actual file bytes over 25 MiB (${split ? "aggregate" : "single file"}) before the pipeline`, async () => {
-	let calls = 0;
-	extraction.importNotes = async () => { calls++; return { nodes: 0, chains: 0 }; };
-	const files = split
-		? [{ name: "a.txt", bytes: new Uint8Array(MAX_IMPORT_BYTES / 2 + 1) }, { name: "b.txt", bytes: new Uint8Array(MAX_IMPORT_BYTES / 2) }]
-		: [{ name: "a.txt", bytes: new Uint8Array(MAX_IMPORT_BYTES + 1) }];
+for (const sizes of [[30], [15, 15]]) it(`imports ${sizes.join(" + ")} MiB of text through multipart`, async () => {
+	const received: number[] = [];
+	extraction.importNotes = async ({ text }) => { received.push(text.length); return { nodes: 0, chains: 0 }; };
+	const files = sizes.map((size, index) => ({ name: `${index}.txt`, bytes: new Uint8Array(size * 1024 * 1024).fill(0x61) }));
 	const req = upload(files);
-	req.headers.set("content-length", "1"); // not a trustworthy bound
+	req.headers.set("content-length", "1");
 	const response = await POST(req);
-	assert.equal(response.status, 413);
-	assert.deepEqual(await response.json(), { results: [], error: "Too big. Max 25 MB." });
-	assert.equal(calls, 0);
-});
-
-it("server accepts exactly 25 MiB of files with multipart overhead below 26 MiB", async () => {
-	let received = 0;
-	extraction.importNotes = async ({ text }) => { received = text.length; return { nodes: 0, chains: 0 }; };
-	const response = await POST(upload([{ name: "boundary.txt", bytes: new Uint8Array(MAX_IMPORT_BYTES).fill(0x61) }]));
 	assert.equal(response.status, 200);
-	assert.equal(received, MAX_IMPORT_BYTES);
+	assert.deepEqual(received, files.map(({ bytes }) => bytes.length));
+	assert.ok((await response.json()).results.every((r: { ok: boolean }) => r.ok));
+});
+
+it("imports text on the 1001st PDF page", async () => {
+	const received: string[] = [];
+	extraction.importNotes = async ({ text }) => { received.push(text); return { nodes: 0, chains: 0 }; };
+	const bytes = tinyPdf([...Array.from({ length: 1000 }, () => ({})), { runs: [{ text: "Last page", x: 72, y: 700 }] }]);
+	const response = await POST(upload([{ name: "long.pdf", bytes }]));
 	assert.equal((await response.json()).results[0].outcome, "completed");
-});
-
-for (const declared of [undefined, "1"]) it(`server bounds streamed body bytes with ${declared ? "a misleading" : "no"} Content-Length and cancels oversize streams`, async () => {
-	let calls = 0;
-	let chunks = 0;
-	let cancelled = false;
-	extraction.importNotes = async () => { calls++; return { nodes: 0, chains: 0 }; };
-	const body = new ReadableStream<Uint8Array>({
-		pull(controller) { chunks++; controller.enqueue(new Uint8Array(1024 * 1024)); },
-		cancel() { cancelled = true; },
-	}, { highWaterMark: 0 });
-	const req = new Request("http://localhost/api/graph/import", { method: "POST", body, duplex: "half",
-		headers: { "content-type": "multipart/form-data; boundary=test", ...(declared ? { "content-length": declared } : {}) },
-	} as RequestInit);
-	const response = await POST(req);
-	assert.equal(response.status, 413);
-	assert.deepEqual(await response.json(), { results: [], error: "Import request is too large. Select fewer files." });
-	assert.equal(chunks, MAX_IMPORT_BODY_BYTES / (1024 * 1024) + 1);
-	assert.equal(cancelled, true);
-	assert.equal(calls, 0);
-});
-
-it("oversized declared body is refused without reading it", async () => {
-	let reads = 0;
-	let cancelled = false;
-	const req = new Request("http://localhost/api/graph/import", { method: "POST", duplex: "half",
-		headers: { "content-length": String(MAX_IMPORT_BODY_BYTES + 1) },
-		body: new ReadableStream({ pull() { reads++; }, cancel() { cancelled = true; } }, { highWaterMark: 0 }),
-	} as RequestInit);
-	const response = await POST(req);
-	assert.equal(response.status, 413);
-	assert.equal(reads, 0);
-	assert.equal(cancelled, true);
+	assert.deepEqual(received, ["--- Page 1001 ---\n\nLast page"]);
 });
 
 it("malformed or proxy-truncated multipart is refused before any file enters the pipeline", async () => {
@@ -296,7 +259,9 @@ it("malformed or proxy-truncated multipart is refused before any file enters the
 	]) {
 		const response = await POST(req);
 		assert.equal(response.status, 400);
-		assert.deepEqual(await response.json(), { results: [], error: "Could not read the upload. It may be incomplete; please select the files again." });
+		const body = await response.json();
+		assert.deepEqual(body.results, []);
+		assert.match(body.error, /^Could not read the upload: .+/);
 	}
 	assert.equal(calls, 0);
 });

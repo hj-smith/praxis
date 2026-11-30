@@ -6,6 +6,7 @@ import { getCloneableBody } from "next/dist/server/body-streams.js";
 import { NextRequest } from "next/server";
 // Installed Next retains this name for its Proxy matcher test helper.
 import { unstable_doesMiddlewareMatch as unstable_doesProxyMatch } from "next/experimental/testing/server";
+import nextConfig from "../next.config.ts";
 import { config, proxy } from "../proxy.ts";
 import { createPluginDocumentConverter, MAX_DOCUMENT_BODY_BYTES } from "../src/server/plugin-documents.ts";
 import { createPluginDocumentRoute, createPluginTransport } from "../src/server/plugin-transport.ts";
@@ -46,7 +47,7 @@ it("Proxy retains API roots, siblings, endpoint lookalikes and all other API rou
 
 /** Use installed Next's real clone/finalize implementation, not a mock of its
  * truncation. Holding a cloneable-body wrapper alone must leave the stream intact. */
-async function uploadThroughNext(path: string, oversized: boolean, forceClone = proxyMatches(path), declaredLength?: string) {
+async function uploadThroughNext(path: string, oversized: boolean, forceClone = proxyMatches(path), declaredLength?: string, proxyBuffer = MAX_DOCUMENT_BODY_BYTES) {
 	const form = new FormData();
 	form.append("file", new File([result.markdown], result.name));
 	const sample = new Request(new URL(path, origin), { method: "POST", body: form });
@@ -55,7 +56,7 @@ async function uploadThroughNext(path: string, oversized: boolean, forceClone = 
 	const chunks: Buffer[] = oversized ? [prefix, ...Array<Buffer>(417).fill(chunk)] : [prefix];
 	const actualBytes = chunks.reduce((sum, bytes) => sum + bytes.byteLength, 0);
 	const raw = Object.assign(Readable.from(chunks), { url: path }) as IncomingMessage;
-	const holder = getCloneableBody(raw, MAX_DOCUMENT_BODY_BYTES);
+	const holder = getCloneableBody(raw, proxyBuffer);
 	if (forceClone) {
 		holder.cloneBodyStream().resume();
 		await holder.finalize();
@@ -66,6 +67,14 @@ async function uploadThroughNext(path: string, oversized: boolean, forceClone = 
 	} as unknown as RequestInit);
 	return { request, cloned: forceClone, actualBytes };
 }
+
+it("graph import Proxy cloning preserves a body above 26 MiB with the current config", async () => {
+	const { request, actualBytes, cloned } = await uploadThroughNext("/api/graph/import", true, undefined, undefined,
+		nextConfig.experimental!.proxyClientMaxBodySize as number);
+	assert.equal(cloned, true);
+	assert.ok(actualBytes > 26 * 1024 * 1024);
+	assert.equal((await request.arrayBuffer()).byteLength, actualBytes);
+});
 
 it("installed Next forced-clone control demonstrates the previous oversized-epilogue acceptance", async t => {
 	const warning = t.mock.method(console, "warn", () => {});
