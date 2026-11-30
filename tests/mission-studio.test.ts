@@ -29,6 +29,7 @@ import { stores } from "../src/server/stores.ts";
 import * as missionsRoute from "../app/api/missions/route.ts";
 import * as missionIdRoute from "../app/api/missions/[id]/route.ts";
 import * as missionPruneRoute from "../app/api/missions/[id]/prune/route.ts";
+import * as missionRestoreRoute from "../app/api/missions/[id]/restore/route.ts";
 
 const NOW_MS = Date.parse("2026-11-10T12:00:00.000Z");
 const FUTURE_DUE = "2026-11-25T12:00:00.000Z";
@@ -231,12 +232,28 @@ describe("MissionStore atomic persistence in isolated directory", () => {
 				store.saveMission({ ...first, id: "../escape" }),
 			);
 
+			const alphaFile = path.join(scratch, "msn_alpha.json");
+			const { version: _version, ...legacy } = { ...loadedAlpha, progress: { checked: 1 } };
+			fs.writeFileSync(alphaFile, JSON.stringify(legacy), "utf-8");
 			assert.equal(store.deleteMission("msn_alpha"), true);
+			const { trashedAt, ...trashedOnDisk } = JSON.parse(fs.readFileSync(alphaFile, "utf-8"));
+			assert.equal(new Date(trashedAt).toISOString(), trashedAt);
+			assert.deepEqual(trashedOnDisk, legacy);
+			assert.deepEqual(store.listMissions().map((m) => m.id), ["msn_beta"]);
+			assert.deepEqual(store.listMissions({ trashed: true }), [{ ...loadedAlpha, trashedAt }]);
+			assert.deepEqual(store.restoreMission("msn_alpha"), loadedAlpha);
+			assert.deepEqual(store.listMissions(), listed);
+			assert.deepEqual(store.listMissions({ trashed: true }), []);
+			assert.deepEqual(JSON.parse(fs.readFileSync(alphaFile, "utf-8")), legacy);
+
+			assert.equal(store.deleteMission("msn_alpha"), true);
+			assert.equal(store.purgeMission("msn_alpha"), true);
 			assert.equal(store.getMission("msn_alpha"), null);
+			assert.equal(fs.existsSync(alphaFile), false);
 			assert.equal(
 				fs.existsSync(path.join(scratch, "msn_alpha.json.tmp-leftover")),
 				false,
-				"removeLeftoverTemps cleans up leftover atomic write temp files on delete",
+				"removeLeftoverTemps cleans up leftover atomic write temp files on purge",
 			);
 			assert.equal(store.deleteMission("msn_alpha"), false);
 		} finally {
@@ -485,7 +502,7 @@ describe("Server API routes (/api/missions, /api/missions/[id], /api/missions/[i
 		const missionId = createdBody.mission.id;
 
 		// GET /api/missions
-		const listRes = await missionsRoute.GET();
+		const listRes = await missionsRoute.GET(new Request("http://localhost/api/missions"));
 		assert.equal(listRes.status, 200);
 		const listBody = (await listRes.json()) as MissionOverviewData;
 		assert.ok(listBody.missions.some((m) => m.id === missionId));
@@ -542,6 +559,16 @@ describe("Server API routes (/api/missions, /api/missions/[id], /api/missions/[i
 			{ params: Promise.resolve({ id: missionId }) },
 		);
 		assert.equal(getAfterDel.status, 404);
+		const overview = await missionsRoute.GET(new Request("http://localhost/api/missions"));
+		assert.equal((await overview.json() as MissionOverviewData).missions.some((m) => m.id === missionId), false);
+		const trash = await missionsRoute.GET(new Request("http://localhost/api/missions?scope=trash"));
+		assert.equal((await trash.json() as MissionOverviewData).missions.some((m) => m.id === missionId), true);
+		const restored = await missionRestoreRoute.POST(
+			new Request(`http://localhost/api/missions/${missionId}/restore`, { method: "POST" }),
+			{ params: Promise.resolve({ id: missionId }) },
+		);
+		assert.equal(restored.status, 200);
+		assert.deepEqual(await restored.json(), { mission: prunedBody.mission });
 	});
 });
 
@@ -739,16 +766,87 @@ describe("MissionStudio 3-pane Orienteering UI (zh-CN & en)", () => {
 		);
 	});
 
+	test("renames a mission and restores or permanently deletes it from the recycle bin", async () => {
+		let mission = sampleMission;
+		let trashed = false;
+		let purged = false;
+		const mockFetch: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (url.endsWith("?scope=trash")) {
+				return Response.json({ missions: trashed && !purged ? [mission] : [] });
+			}
+			if (init?.method === "PATCH") {
+				mission = { ...mission, ...JSON.parse(String(init.body)) };
+				return Response.json({ mission });
+			}
+			if (url.endsWith("/restore")) {
+				trashed = false;
+				return Response.json({ mission });
+			}
+			assert.equal(init?.method, "DELETE");
+			trashed = true;
+			purged = url.endsWith("?purge=1");
+			return Response.json({ ok: true });
+		};
+		const ui = await mountStudio({ initialData: overviewData, fetcher: mockFetch });
+		const confirmations: string[] = [];
+		let confirmed = false;
+		const previousConfirm = ui.win.confirm;
+		ui.win.confirm = (message) => {
+			confirmations.push(message ?? "");
+			return confirmed;
+		};
+		try {
+			const button = (text: string) => [...ui.host.querySelectorAll("button")].find((b) => b.textContent === text)!;
+			const deleteButton = () => ui.host.querySelector<HTMLButtonElement>('button[aria-label="删除当前目标"]')!;
+			const selector = () => ui.host.querySelector<HTMLSelectElement>('[data-testid="mission-selector"]');
+
+			await ui.click(ui.host.querySelector<HTMLButtonElement>('button[aria-label="改名"]')!);
+			const renameInput = ui.host.querySelector<HTMLInputElement>('input[aria-label="改名"]')!;
+			await ui.setInputValue(renameInput, "更名后的目标");
+			await act(async () => {
+				renameInput.closest("form")!.dispatchEvent(new ui.win.Event("submit", { bubbles: true, cancelable: true }));
+			});
+			assert.match(selector()?.textContent ?? "", /更名后的目标/);
+
+			const editor = ui.host.querySelector<HTMLTextAreaElement>('[data-testid="deliverable-markdown-editor"]')!;
+			await ui.setInputValue(editor, "abc");
+			await ui.click(deleteButton());
+			assert.deepEqual(confirmations, []);
+			assert.equal(selector(), null);
+			await ui.click(button("回收站（1）"));
+			assert.match(ui.host.textContent ?? "", /更名后的目标/);
+			await ui.click(button("恢复"));
+			assert.equal(selector()?.value, sampleMission.id);
+			assert.equal(ui.host.querySelector<HTMLTextAreaElement>('[data-testid="deliverable-markdown-editor"]')?.value, "abc");
+			assert.deepEqual(confirmations, []);
+
+			await ui.click(deleteButton());
+			await ui.click(button("回收站（1）"));
+			await ui.click(button("彻底删除"));
+			assert.deepEqual(confirmations, ["彻底删除这个目标？删了就找不回来了。"]);
+			assert.equal(purged, false);
+			confirmed = true;
+			await ui.click(button("彻底删除"));
+			assert.equal(confirmations.length, 2);
+			assert.equal(purged, true);
+			assert.match(ui.host.textContent ?? "", /回收站（0）/);
+		} finally {
+			ui.win.confirm = previousConfirm;
+		}
+	});
+
 	test("supports inline New Mission creation flow and mobile tab switching", async () => {
 		const createdMission: MissionRecord = {
 			...sampleMission,
 			id: "msn_created_inline",
-			title: "New Inline Mission",
-			objective: "Verify cure conversion kinetics",
+			title: "",
+			objective: "",
 			deliverableType: "experiment_plan",
 		};
 		const mockFetch: typeof fetch = async (_input, init) => {
 			if (init?.method === "POST") {
+				assert.equal(JSON.parse(String(init.body)).objective, "");
 				return new Response(
 					JSON.stringify({ mission: createdMission, prunedOutCount: 2 }),
 					{ status: 201, headers: { "Content-Type": "application/json" } },
@@ -773,7 +871,7 @@ describe("MissionStudio 3-pane Orienteering UI (zh-CN & en)", () => {
 		const objTextarea = ui.host.querySelector<HTMLTextAreaElement>(
 			'[data-testid="new-mission-objective"]',
 		)!;
-		await ui.setInputValue(objTextarea, "Verify cure conversion kinetics");
+		assert.equal(objTextarea.hasAttribute("required"), false);
 
 		const submitBtn = ui.host.querySelector<HTMLButtonElement>(
 			'[data-testid="create-mission-submit"]',
@@ -789,6 +887,7 @@ describe("MissionStudio 3-pane Orienteering UI (zh-CN & en)", () => {
 			ui.host.querySelector<HTMLSelectElement>('[data-testid="mission-selector"]')?.value,
 			"msn_created_inline",
 		);
+		assert.match(ui.host.querySelector('[data-testid="mission-selector"]')?.textContent ?? "", /Untitled Mission/);
 
 		// Mobile tab switching updates aria-selected cleanly
 		const tabDeliverable = ui.host.querySelector<HTMLButtonElement>(

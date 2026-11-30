@@ -54,8 +54,7 @@ function isFrontierItem(value: unknown): value is MissionFrontierItem {
 	);
 }
 
-function parseMissionRecord(raw: unknown, expectedId?: string): MissionRecord | null {
-	if (!isRecord(raw)) return null;
+function parseMissionRecord(raw: Record<string, unknown>, expectedId?: string): MissionRecord | null {
 	const version = raw.version;
 	if (typeof version === "number" && version > CURRENT_MISSION_VERSION) {
 		console.error(
@@ -88,6 +87,7 @@ function parseMissionRecord(raw: unknown, expectedId?: string): MissionRecord | 
 		deliverableType: raw.deliverableType,
 		createdAt: raw.createdAt,
 		updatedAt: raw.updatedAt,
+		...(typeof raw.trashedAt === "string" ? { trashedAt: raw.trashedAt } : {}),
 		sourceIds: [...raw.sourceIds],
 		frontier: raw.frontier,
 		draftMarkdown: raw.draftMarkdown,
@@ -97,10 +97,12 @@ function parseMissionRecord(raw: unknown, expectedId?: string): MissionRecord | 
 }
 
 export interface MissionStore {
-	listMissions(): MissionRecord[];
+	listMissions(options?: { trashed?: boolean }): MissionRecord[];
 	getMission(id: string): MissionRecord | null;
 	saveMission(record: MissionRecord): MissionRecord;
 	deleteMission(id: string): boolean;
+	restoreMission(id: string): MissionRecord | null;
+	purgeMission(id: string): boolean;
 }
 
 export function createMissionStore(customDir?: string): MissionStore {
@@ -113,18 +115,24 @@ export function createMissionStore(customDir?: string): MissionStore {
 		return path.join(dirOf(), `${id}.json`);
 	}
 
-	function getMission(id: string): MissionRecord | null {
+	function readMission(id: string): { raw: Record<string, unknown>; record: MissionRecord } | null {
 		if (!VALID_ID.test(id)) return null;
 		const file = missionFile(id);
 		const raw = readJsonIfExists(file);
 		if (raw === undefined) return null;
-		const record = parseMissionRecord(raw, id);
-		if (record !== null) return record;
-		if (isRecord(raw) && typeof raw.version === "number" && raw.version > CURRENT_MISSION_VERSION) return null;
+		if (isRecord(raw)) {
+			const record = parseMissionRecord(raw, id);
+			if (record) return { raw, record };
+			if (typeof raw.version === "number" && raw.version > CURRENT_MISSION_VERSION) return null;
+		}
 		throw new StoreFileError(file, "内容格式不对");
 	}
 
-	function listMissions(): MissionRecord[] {
+	function getMission(id: string): MissionRecord | null {
+		return readMission(id)?.record ?? null;
+	}
+
+	function listMissions({ trashed = false }: { trashed?: boolean } = {}): MissionRecord[] {
 		const dir = dirOf();
 		let names: string[];
 		try {
@@ -138,7 +146,7 @@ export function createMissionStore(customDir?: string): MissionStore {
 			.flatMap((name) => {
 				try {
 					const record = getMission(name.slice(0, -5));
-					return record === null ? [] : [record];
+					return record && Boolean(record.trashedAt) === trashed ? [record] : [];
 				} catch (error) {
 					if (error instanceof StoreFileError) return [];
 					throw error;
@@ -159,6 +167,23 @@ export function createMissionStore(customDir?: string): MissionStore {
 	}
 
 	function deleteMission(id: string): boolean {
+		const stored = readMission(id);
+		if (!stored) return false;
+		stored.raw.trashedAt = new Date().toISOString();
+		writeFileAtomicSync(missionFile(id), JSON.stringify(stored.raw, null, "\t"));
+		return true;
+	}
+
+	function restoreMission(id: string): MissionRecord | null {
+		const stored = readMission(id);
+		if (!stored) return null;
+		delete stored.raw.trashedAt;
+		delete stored.record.trashedAt;
+		writeFileAtomicSync(missionFile(id), JSON.stringify(stored.raw, null, "\t"));
+		return stored.record;
+	}
+
+	function purgeMission(id: string): boolean {
 		if (!VALID_ID.test(id)) return false;
 		const file = missionFile(id);
 		try {
@@ -179,13 +204,15 @@ export function createMissionStore(customDir?: string): MissionStore {
 		getMission,
 		saveMission,
 		deleteMission,
+		restoreMission,
+		purgeMission,
 	};
 }
 
 export const missionStore = createMissionStore();
 
-export function listMissions(): MissionRecord[] {
-	return missionStore.listMissions();
+export function listMissions(options?: { trashed?: boolean }): MissionRecord[] {
+	return missionStore.listMissions(options);
 }
 
 export function getMission(id: string): MissionRecord | null {
@@ -198,4 +225,12 @@ export function saveMission(record: MissionRecord): MissionRecord {
 
 export function deleteMission(id: string): boolean {
 	return missionStore.deleteMission(id);
+}
+
+export function restoreMission(id: string): MissionRecord | null {
+	return missionStore.restoreMission(id);
+}
+
+export function purgeMission(id: string): boolean {
+	return missionStore.purgeMission(id);
 }

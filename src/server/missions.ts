@@ -22,14 +22,19 @@ import {
 	type SynthesizedMissionGapInput,
 } from "../core/mission.ts";
 import { sourceFileLabel } from "../core/source-label.ts";
-import { deleteMission, getMission, listMissions, saveMission } from "../store/missions.ts";
+import { deleteMission, getMission as readMission, listMissions, purgeMission, restoreMission, saveMission } from "../store/missions.ts";
 import { graphView } from "./graph.ts";
 import { readLibrarySources } from "./library.ts";
 import { recall } from "./recall.ts";
 import { reviewView } from "./review.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 
-export { listMissions, getMission, saveMission, deleteMission };
+export { listMissions, saveMission, deleteMission, restoreMission, purgeMission };
+
+export function getMission(id: string): MissionRecord | null {
+	const mission = readMission(id);
+	return mission?.trashedAt ? null : mission;
+}
 export type MissionOverviewPayload = MissionOverviewData;
 
 export interface CreateMissionInput {
@@ -247,11 +252,11 @@ async function synthesizeMissionGapsOptional(
 	}
 }
 
-export function listMissionsOverview(): MissionOverviewPayload {
+export function listMissionsOverview(options?: { trashed?: boolean }): MissionOverviewPayload {
 	const snapshot = graphView();
 	const epistemicStates = collectMissionEpistemicStates(snapshot.propositions);
 	return {
-		missions: listMissions(),
+		missions: listMissions(options),
 		availableNodes: snapshot.propositions,
 		availableSources: collectMissionPickerSources(),
 		epistemicStates,
@@ -265,9 +270,6 @@ export async function createMissionRecord(input: CreateMissionInput): Promise<{
 	grounding: DeliverableGroundingReport;
 }> {
 	const objective = input.objective.trim();
-	if (!objective) {
-		throw new Error("objective is required");
-	}
 	const title = (input.title?.trim() || titleFromPrompt(objective)).trim();
 	const deliverableType: MissionDeliverableType = isMissionDeliverableType(input.deliverableType)
 		? input.deliverableType
@@ -306,7 +308,7 @@ export async function createMissionRecord(input: CreateMissionInput): Promise<{
 	});
 
 	let finalPrune = initialPrune;
-	if (input.synthesizeGaps !== false && initialPrune.matchedGoalNodeIds.length < 2) {
+	if (objective && input.synthesizeGaps !== false && initialPrune.matchedGoalNodeIds.length < 2) {
 		const synthesizedGaps = await synthesizeMissionGapsOptional(objective, initialPrune.frontier);
 		if (synthesizedGaps.length > 0) {
 			finalPrune = pruneMissionFrontier({
@@ -444,10 +446,7 @@ export function patchMissionRecord(
 	const existing = getMission(id);
 	if (!existing) return null;
 
-	const nextTitle =
-		typeof patch.title === "string" && patch.title.trim().length > 0
-			? patch.title.trim()
-			: existing.title;
+	const nextTitle = typeof patch.title === "string" ? patch.title.trim() : existing.title;
 	const nextObjective =
 		typeof patch.objective === "string" && patch.objective.trim().length > 0
 			? patch.objective.trim()
