@@ -12,6 +12,10 @@ import { RecallContextCard } from "../components/recall-context-card.tsx";
 import { RecallSuggestions } from "../components/recall-suggestions.tsx";
 import { RecallReasons } from "../components/recall-result.tsx";
 import { TodayPanel } from "../components/today-panel.tsx";
+import { MinimalHome } from "../components/minimal-home.tsx";
+import TodayPage from "../app/today/page.tsx";
+import type { PlanItem } from "../src/core/daily-plan.ts";
+import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { ServerEventsProvider, type NotifySource } from "../components/server-events.tsx";
 import { readOpeningPromptEntry } from "../components/opening-prompt.ts";
 import { I18nProvider, createT, type Locale } from "../lib/i18n";
@@ -19,6 +23,7 @@ import { en, zh } from "../lib/i18n/recall.ts";
 import type { RecallResult } from "../src/core";
 
 const { window, document } = parseHTML("<html><body></body></html>");
+Object.defineProperty(document, "oninput", { value: null });
 Object.assign(globalThis, {
 	window,
 	self: window,
@@ -26,6 +31,7 @@ Object.assign(globalThis, {
 	Element: window.Element,
 	HTMLElement: window.HTMLElement,
 	Event: window.Event,
+	matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 });
 
 const source: RecallResult = {
@@ -70,7 +76,7 @@ function wrap(children: React.ReactNode, locale: Locale = "zh-CN") {
 	return (
 		<AppRouterContext.Provider value={router}>
 			<ServerEventsProvider connect={connect}>
-				<I18nProvider initialLocale={locale}>{children}</I18nProvider>
+				<I18nProvider initialLocale={locale}><InteractionLayersProvider>{children}</InteractionLayersProvider></I18nProvider>
 			</ServerEventsProvider>
 		</AppRouterContext.Provider>
 	);
@@ -201,6 +207,129 @@ describe("recall context", () => {
 		const host = await mount(<RecallContextCard data={{ recallResults: [result] }} />);
 		await click(host, "button");
 		assert.match(host.textContent!, /知识图谱/);
+	});
+});
+
+describe("home and companion request errors", () => {
+	it("shows reasons for all three failed home loads without inventing counts", async () => {
+		const reasons: Record<string, string> = {
+			"/api/graph": "图谱无法读取",
+			"/api/graph/costs": "费用文件打不开",
+			"/api/chats": "会话目录不可用",
+		};
+		globalThis.fetch = async input => Response.json({ error: reasons[String(input)] }, { status: 500 });
+		const host = await mount(<MinimalHome />);
+		const summary = host.querySelector('[data-testid="knowledge-summary"]')!;
+		assert.equal(summary.querySelectorAll('[role="alert"]').length, 3);
+		for (const reason of Object.values(reasons)) assert.ok(summary.textContent!.includes(`加载失败：${reason}`));
+		assert.doesNotMatch(summary.textContent!, /0 个|0 节|0 条|0 份/);
+	});
+
+	it("keeps the previous review counts and session when a TodayPanel refresh fails", async () => {
+		const fetch = globalThis.fetch;
+		let broken = false;
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if (url === "/api/review") {
+				if (broken) throw new Error("network disconnected");
+				return Response.json({ now: "2026-11-30T00:00:00Z", scheduled: [], stats: { scheduled: 1 }, dueReviews: [{ id: "1" }], dueNew: [], groups: [], sessionPicks: [] });
+			}
+			if (url === "/api/chats") return broken ? Response.json({ error: "chat store locked" }, { status: 503 })
+				: Response.json({ chats: [{ id: "lesson", title: "继续我的课", kind: "teach", messageCount: 2 }] });
+			return fetch(input, init);
+		};
+		const host = await mount(<TodayPanel />);
+		assert.match(host.textContent!, /1 项到期复习/);
+		assert.match(host.querySelector('[data-testid="today-continue"]')!.textContent!, /继续我的课/);
+		broken = true;
+		await act(async () => { sourceEvents.get("chats-changed")!("{}"); });
+		assert.match(host.querySelector('[role="alert"]')!.textContent!, /刷新失败：network disconnected · chat store locked/);
+		assert.match(host.textContent!, /1 项到期复习/);
+		assert.match(host.querySelector('[data-testid="today-continue"]')!.textContent!, /继续我的课/);
+		broken = false;
+		await act(async () => { sourceEvents.get("chats-changed")!("{}"); });
+		assert.equal(host.querySelector('[role="alert"]'), null);
+	});
+
+	it("shows original companion request and plan failures, and wires the plan editing controls", async t => {
+		const plan = { date: "2026-11-30", status: "failed", error: "Error: inbox locked", items: [
+			{ item_id: "teach:demo", title: "旧标题", reason: "", kind: "teach", order: 1, refs: {}, status: "open" },
+		] as PlanItem[] };
+		let failEdit = true;
+		const requests: Record<string, unknown>[] = [];
+		globalThis.fetch = async (input, init) => {
+			switch (String(input)) {
+				case "/api/plan?include_trashed=1": return Response.json({ data: plan });
+				case "/api/plan/wrapup": return Response.json({ data: { error: "wrapup reason" } }, { status: 500 });
+				case "/api/review/weekly": return new Response("weekly reason", { status: 503 });
+				case "/api/review": return Response.json({ stats: { scheduled: 0 }, scheduled: [], dueReviews: [], dueNew: [], groups: [], sessionPicks: [] });
+				case "/api/language/notebook": return Response.json({ entries: [], dueToday: 0 });
+				case "/api/plan/items": {
+					const body = JSON.parse(String(init?.body));
+					requests.push(body);
+					const item = plan.items.find(i => i.item_id === body.item_id);
+					switch (body.action) {
+						case "create": plan.items.push({ ...plan.items[0]!, item_id: "manual:demo", title: body.title, order: 2, manual: true }); break;
+						case "edit":
+							if (failEdit) return Response.json({ error: "write reason" }, { status: 500 });
+							item!.edited_title = body.title; break;
+						case "trash": item!.trashedAt = "2026-11-30T00:00:00Z"; break;
+						case "restore": delete item!.trashedAt; break;
+						case "purge": plan.items = plan.items.filter(i => i !== item); break;
+					}
+					return Response.json({});
+				}
+				default: throw new Error(`Unexpected request: ${input}`);
+			}
+		};
+		const confirm = t.mock.fn(() => true);
+		const confirmDescriptor = Object.getOwnPropertyDescriptor(window, "confirm");
+		Object.defineProperty(window, "confirm", { configurable: true, value: confirm });
+		t.after(() => {
+			if (confirmDescriptor) Object.defineProperty(window, "confirm", confirmDescriptor);
+			else Reflect.deleteProperty(window, "confirm");
+		});
+		const host = await mount(<TodayPage />);
+		const press = async (label: string, container = host) => {
+			const button = [...container.querySelectorAll("button")].find(b => b.textContent === label);
+			assert.ok(button, label);
+			await act(async () => { button.click(); });
+		};
+		const save = async (value: string) => {
+			const form = host.querySelector("form")!;
+			const input = form.querySelector("input")!;
+			input.setAttribute("type", "text");
+			await act(async () => {
+				Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+				input.dispatchEvent(new window.Event("input", { bubbles: true }));
+			});
+			await act(async () => { form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
+		};
+		assert.match(host.textContent!, /wrapup reason · weekly reason/);
+		assert.match(host.textContent!, /计划失败：Error: inbox locked/);
+		await press("加一条");
+		await save("读第 3 章");
+		assert.deepEqual(requests.at(-1), { date: plan.date, action: "create", title: "读第 3 章" });
+		assert.match(host.querySelector("ol")!.textContent!, /读第 3 章/);
+		await press("改文字");
+		await save("复习电化学");
+		assert.match(host.textContent!, /write reason/);
+		assert.match(host.querySelector("ol")!.textContent!, /旧标题/);
+		failEdit = false;
+		await save("复习电化学");
+		assert.match(host.querySelector("ol")!.textContent!, /复习电化学/);
+		await press("删除");
+		assert.equal(confirm.mock.callCount(), 0);
+		assert.doesNotMatch(host.querySelector("ol")!.textContent!, /复习电化学/);
+		assert.equal(host.querySelector("summary")!.textContent, "已删除（1）");
+		host.querySelector("details")!.setAttribute("open", "");
+		await press("恢复");
+		assert.match(host.querySelector("ol")!.textContent!, /复习电化学/);
+		await press("删除");
+		host.querySelector("details")!.setAttribute("open", "");
+		await press("彻底删除");
+		assert.equal(confirm.mock.callCount(), 1);
+		assert.equal(host.querySelector("details"), null);
 	});
 });
 
