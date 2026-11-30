@@ -34,7 +34,8 @@ async function fixture({ desktop = true, claimed = true, onContentRoot }: {
 	const backingPaths = new Map<File, string | Error>();
 	const appends: string[] = [];
 	let byteReads = 0;
-	let uploads = 0;
+	const uploads: File[][] = [];
+	let uploadResult = Response.json({ paths: [] });
 	let submits = 0;
 	let keys = 0;
 	let value = "readthis";
@@ -48,7 +49,13 @@ async function fixture({ desktop = true, claimed = true, onContentRoot }: {
 	for (const [name, next] of Object.entries({
 		React, window: win, document: doc, Node: win.Node, HTMLElement: win.HTMLElement, Element: win.Element,
 		Event: win.Event, CustomEvent: win.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true,
-		fetch: () => { uploads++; throw new Error("No network expected for file drops"); },
+		fetch: async (url: string, init: RequestInit) => {
+			assert.equal(url, "/api/attachments");
+			assert.equal(init.method, "POST");
+			assert.ok(init.body instanceof FormData);
+			uploads.push(init.body.getAll("files") as File[]);
+			return uploadResult;
+		},
 	})) {
 		previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
 		Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: next });
@@ -104,7 +111,8 @@ async function fixture({ desktop = true, claimed = true, onContentRoot }: {
 		return event;
 	}
 	return {
-		doc, editor, appends, resolved, file, transfer, event,
+		doc, editor, appends, resolved, file, transfer, event, uploads,
+		setUploadResult(response: Response) { uploadResult = response; },
 		get value() { return value; },
 		get status() { return doc.querySelector('[role="status"]')?.textContent ?? ""; },
 		focusEditor(offset: number) {
@@ -112,7 +120,7 @@ async function fixture({ desktop = true, claimed = true, onContentRoot }: {
 			restorePathSelection(editor, { anchor: offset, focus: offset });
 			doc.dispatchEvent(new win.Event("selectionchange"));
 		},
-		assertPathOnly() { assert.equal(byteReads, 0); assert.equal(uploads, 0); assert.equal(submits, 0); assert.equal(keys, 0); },
+		assertPathOnly() { assert.equal(byteReads, 0); assert.deepEqual(uploads, []); assert.equal(submits, 0); assert.equal(keys, 0); },
 	};
 }
 
@@ -135,7 +143,7 @@ test("desktop drop inserts quoted paths at the focused editor caret instead of t
 test("a successful drop clears an earlier failure without replacing it with a confirmation bubble", async () => {
 	const f = await fixture();
 	await f.event("drop", f.transfer([f.file("virtual.pdf")]));
-	assert.match(f.status, /No local file paths were available/);
+	assert.match(f.status, /virtual\.pdf: No local file path was returned/);
 	await f.event("drop", f.transfer([f.file("valid.pdf", "/existing/valid.pdf")]));
 	assert.deepEqual(f.appends, ["`/existing/valid.pdf`"]);
 	assert.equal(f.doc.querySelector('[role="status"]'), null);
@@ -153,24 +161,49 @@ test("unfocused drop uses the dictation target registry, not the last focused ed
 	f.assertPathOnly();
 });
 
-test("browser drop prevents navigation, explains desktop-only local paths and never infers File.name", async () => {
+test("browser and thin client drop uploads files, using returned server paths at the focused caret", async () => {
 	const f = await fixture({ desktop: false });
-	const transfer = f.transfer([f.file("/not/a/backing/path.pdf")]);
+	f.focusEditor(4);
+	const file = f.file("数据.xlsx");
+	const path = "D:\\data\\attachments\\2026-12-01\\数据.xlsx";
+	f.setUploadResult(Response.json({ paths: [path] }));
+	const transfer = f.transfer([file]);
 	const enter = await f.event("dragenter", transfer);
 	assert.equal(enter.defaultPrevented, true);
-	assert.match(f.doc.querySelector('[data-testid="file-path-drop-indicator"]')!.textContent!, /desktop app/);
+	assert.match(f.doc.querySelector('[data-testid="file-path-drop-indicator"]')!.textContent!, /Drop to upload files/);
 	const over = await f.event("dragover", transfer);
 	assert.equal(over.defaultPrevented, true);
 	assert.equal(transfer.dropEffect, "copy");
 	const drop = await f.event("drop", transfer);
 	assert.equal(drop.defaultPrevented, true);
-	assert.match(f.status, /Local file paths can only be attached in the desktop app/);
-	assert.match(f.status, /paste a full path instead/);
 	assert.equal(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'), null);
-	assert.equal(f.value, "readthis");
+	assert.deepEqual(f.uploads, [[file]]);
+	assert.equal(f.value, `read ${quoteFilePath(path)} this`);
+	assert.equal(f.status, "");
 	assert.deepEqual(f.appends, []);
 	assert.deepEqual(f.resolved, []);
-	f.assertPathOnly();
+});
+
+test("browser sends files from a mixed drop to the primary input and displays the folder notice", async () => {
+	const f = await fixture({ desktop: false });
+	const folder = f.file("folder.pdf");
+	const file = f.file("README");
+	const path = "/server/data/attachments/2026-12-01/README";
+	f.setUploadResult(Response.json({ paths: [path] }));
+	await f.event("drop", f.transfer([folder, file], [0]));
+	assert.deepEqual(f.uploads, [[file]]);
+	assert.deepEqual(f.appends, [quoteFilePath(path)]);
+	assert.match(f.status, /Folders can only be dropped in the full desktop app/);
+	assert.match(f.status, /upload the files inside instead/);
+});
+
+test("browser upload failure shows the server reason and stages nothing", async () => {
+	const f = await fixture({ desktop: false });
+	const error = "EACCES: permission denied, mkdir '/server/data/attachments'";
+	f.setUploadResult(Response.json({ error }, { status: 500 }));
+	await f.event("drop", f.transfer([f.file("notes.pdf")]));
+	assert.equal(f.status, error);
+	assert.deepEqual(f.appends, []);
 });
 
 test("mixed files and directories retain one original path each in drop order; invalid paths are skipped", async () => {
@@ -183,7 +216,9 @@ test("mixed files and directories retain one original path each in drop order; i
 	await f.event("drop", f.transfer(files, [3]));
 	assert.deepEqual(f.appends, ["`/directory/` `/existing/valid.pdf`"]);
 	assert.equal(f.resolved.includes(files[3]!), true, "a directory resolves through the same OS backing-path bridge");
-	assert.match(f.status, /Some dropped items had no available file path/);
+	assert.match(f.status, /virtual\.pdf: No local file path was returned/);
+	assert.match(f.status, /bad\.pdf: Expected a single-line rooted file path/);
+	assert.match(f.status, /broken\.pdf: not backed/);
 	f.assertPathOnly();
 });
 
@@ -214,7 +249,7 @@ test("a drop with no backing paths or no destination has a truthful notice and s
 	const f = await fixture({ claimed: false });
 	const missing = await f.event("drop", f.transfer([f.file("virtual.pdf")]));
 	assert.equal(missing.defaultPrevented, true);
-	assert.match(f.status, /No local file paths were available/);
+	assert.match(f.status, /virtual\.pdf: No local file path was returned/);
 	await f.event("drop", f.transfer([f.file("valid.pdf", "/existing/valid.pdf")]));
 	assert.match(f.status, /Open a chat to attach file paths/);
 	assert.deepEqual(f.appends, []);
@@ -238,7 +273,7 @@ test("non-file drags stay native; sidebar file drops prevent navigation without 
 
 test("nested enter/leave depth keeps the drop overlay until the zone is left; notice is dismissible", async () => {
 	const f = await fixture({ desktop: false });
-	const transfer = f.transfer([f.file("notes.pdf")]);
+	const transfer = f.transfer([f.file("folder")], [0]);
 	await f.event("dragenter", transfer);
 	await f.event("dragenter", transfer);
 	await f.event("dragleave", transfer);
