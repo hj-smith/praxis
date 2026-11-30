@@ -26,13 +26,14 @@ export const serviceModelSchema = z.object({
 });
 export const modelServiceSchema = z.object({
   id: z.string().min(1).max(100),
-  name: z.string().min(1).max(100),
+  name: z.string().min(1),
   type: z.enum(["openai", "anthropic", "builtin", "cli"]),
   baseUrl: z.string().optional(),
   authMode: z.enum(["keyless", "apiKey"]).default("keyless"),
   enabled: z.boolean().default(true),
   models: z.array(serviceModelSchema).default([]),
   managed: z.boolean().default(false),
+  trashedAt: z.string().optional(),
 });
 export const modelPurposes = [
   "teaching",
@@ -65,26 +66,35 @@ export type ModelService = z.infer<typeof modelServiceSchema>;
 export type ModelServices = z.infer<typeof modelServicesSchema> & {
   invalid?: unknown[];
   invalidDefaults?: unknown;
+  trashed?: ModelService[];
 };
 export function readModelServices(
   record: { modelServices?: unknown } | null | undefined,
+  includeTrashed = false,
 ): ModelServices {
   const raw = record?.modelServices as { providers?: unknown; defaults?: unknown } | null | undefined;
   const providers: ModelService[] = [];
+  const trashed: ModelService[] = [];
   const invalid: unknown[] = [];
   if (Array.isArray(raw?.providers)) {
     for (const provider of raw.providers) {
       const parsed = modelServiceSchema.safeParse(provider);
-      if (parsed.success) providers.push(parsed.data);
-      else invalid.push(provider);
+      if (!parsed.success) invalid.push(provider);
+      else if (parsed.data.trashedAt && !includeTrashed) trashed.push(parsed.data);
+      else providers.push(parsed.data);
     }
   }
-  const defaults = modelServicesSchema.shape.defaults.safeParse(raw?.defaults);
+  const parsedDefaults = modelServicesSchema.shape.defaults.safeParse(raw?.defaults);
+  const defaults = parsedDefaults.success ? parsedDefaults.data : {};
+  for (const purpose of modelPurposes) {
+    if (trashed.some((service) => service.id === defaults[purpose]?.provider)) delete defaults[purpose];
+  }
   return {
     providers,
-    defaults: defaults.success ? defaults.data : {},
+    defaults,
+    ...(trashed.length ? { trashed } : {}),
     ...(invalid.length ? { invalid } : {}),
-    ...(!defaults.success ? { invalidDefaults: raw?.defaults } : {}),
+    ...(!parsedDefaults.success ? { invalidDefaults: raw?.defaults } : {}),
   };
 }
 export function serviceModelPolicy(
@@ -96,6 +106,7 @@ export function serviceModelPolicy(
   const model = service?.models.find((model) => model.id === id);
   return {
     ...model,
-    available: service?.enabled !== false && model?.enabled !== false,
+    available: !settings.trashed?.some((service) => service.id === provider)
+      && !service?.trashedAt && service?.enabled !== false && model?.enabled !== false,
   };
 }

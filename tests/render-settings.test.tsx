@@ -401,7 +401,8 @@ describe("AppearanceSection (thin SSR)", () => {
 		assert.match(html, /Catppuccin Latte · light · sets every color below/);
 		assert.ok(html.includes('data-testid="theme-import"'));
 		assert.ok(html.includes('data-testid="theme-export"'));
-		assert.ok(!html.includes("theme-remove-"), "presets cannot be removed");
+		assert.ok(html.includes('data-testid="theme-remove-catppuccin-latte"'));
+		assert.match(html, /Trash \(0\)/);
 	});
 
 	it("absent theme = the Praxis card pressed (factory light)", () => {

@@ -36,6 +36,6 @@ export function readThemeBoot(): ThemeBoot {
 	const appearance = displayOnly(() => readSettings()?.appearance, undefined);
 	const id = modeThemeId(appearance);
 	const custom = id && !isBuiltinThemeId(id) ? displayOnly(() => themeStore.readTheme(id), null) : null;
-	const theme = resolveTheme(id, custom ? [custom] : []);
+	const theme = resolveTheme(id, custom ? [custom] : [], appearance);
 	return { appearance, theme, vars: activeThemeVars(theme, appearance) };
 }
