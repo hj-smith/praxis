@@ -249,4 +249,16 @@ describe("the all-sessions coverage GET is dead (extraction-UX close-out, 2026-0
 		// Extract affordance) lives on.
 		assert.equal(fs.existsSync("app/api/graph/coverage/extract/route.ts"), true, "the Extract POST survives");
 	});
+
+	it("the manual extraction POST requests a re-extraction", async t => {
+		const { extraction } = await import("../src/server/index.ts");
+		const { POST } = await import("../app/api/graph/coverage/extract/route.ts");
+		const run = t.mock.method(extraction, "runExtraction", async () => ({ nodes: 0, chains: 0 }));
+		const response = await POST(new Request("http://test/api/graph/coverage/extract", {
+			method: "POST", body: JSON.stringify({ chatId: "completed-chat" }),
+		}));
+		assert.equal(response.status, 202);
+		assert.deepEqual(await response.json(), { started: true });
+		assert.deepEqual(run.mock.calls.map(call => call.arguments), [["completed-chat", { reextract: true }]]);
+	});
 });

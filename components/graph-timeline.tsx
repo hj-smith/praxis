@@ -308,13 +308,6 @@ export function GraphTimeline({ start, end, value, onChange, history, onSelectEv
 					</form>
 				</details>
 			</>}
-			<details data-testid="timeline-record-notes" className="text-muted-foreground">
-				<summary className="cursor-pointer py-2 focus-visible:outline-2 focus-visible:outline-ring">{copy.limitations}{history && history.limitations.length > 0 ? ` (${history.limitations.length})` : ""}</summary>
-				<p className="mb-2 leading-relaxed">{copy.extractionTime}</p>
-				<p className="mb-2 leading-relaxed">{copy.unknownHistory}</p>
-				<p className="mb-2 leading-relaxed">{copy.intervalNote}</p>
-				{history && history.limitations.length > 0 && <ul className="list-disc space-y-1 pl-4 leading-relaxed">{history.limitations.map((limitation, index) => <li key={index}>{graphHistoryRecordText(limitation, locale)}</li>)}</ul>}
-			</details>
 			<details className="pb-1 text-muted-foreground"><summary className="cursor-pointer py-2 focus-visible:outline-2 focus-visible:outline-ring">{copy.keyboardTitle}</summary><p id={`${id}-keyboard`} className="leading-relaxed">{copy.keyboard}</p></details>
 		</div>
 	</section>;

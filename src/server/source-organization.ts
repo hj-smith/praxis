@@ -22,7 +22,7 @@ export function createSourceDirectory(deps: { chatStore: ChatStore; graphStore: 
 		});
 		// Preserve graph groups whose naming record is gone; do not resurrect a chat.
 		for (const node of getGraph(deps.graphStore).nodes) for (const p of node.provenance) {
-			if (!entries.has(p.chatId)) entries.set(p.chatId, { id: p.chatId, kind: "missing", label: null, createdAt: null });
+			if (!entries.has(p.chatId)) entries.set(p.chatId, { id: p.chatId, kind: "missing", label: placementOf(organization, p.chatId)?.name ?? null, createdAt: null });
 		}
 		return { organization, sources: [...entries.values()] };
 	}
@@ -34,7 +34,7 @@ export function createSourceDirectory(deps: { chatStore: ChatStore; graphStore: 
 		const directory = read();
 		if (action.action === "rename-source") {
 			const entry = directory.sources.find((s) => s.id === action.id);
-			if (!entry || entry.kind === "missing") throw new SourceOrganizationInputError("Source no longer exists.");
+			if (!entry) throw new SourceOrganizationInputError("Source no longer exists.");
 			if (entry.kind === "chat") deps.chatStore.renameChat(entry.id, action.name);
 			else {
 				const state = directory.organization;
