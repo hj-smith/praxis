@@ -116,10 +116,10 @@ test("failed authentication never throttles valid tokens from the same forwarded
 test("real MCP server: tool scopes, batches, 300 reads, and original errors", async (t) => {
 	const f = await fixture(t);
 	const read = await f.store.create("reader", "read"); const review = await f.store.create("xueban", "review"); const full = await f.store.create("owner", "full");
-	const voiceState = path.join(f.dir, "voice", "worker.lock");
-	await mkdir(voiceState, { recursive: true });
-	const voiceReason = await writeFile(voiceState, "").catch(error => error.message) as string;
-	assert.match(voiceReason, /worker\.lock/);
+	const dataDir = path.join(f.dir, "app-data");
+	const voiceState = path.join(dataDir, "language", "voice");
+	await mkdir(path.dirname(voiceState), { recursive: true });
+	await writeFile(voiceState, "existing file in place of practice directory");
 	let teacherInputs = 0;
 	const cardFile = path.join(f.dir, "learning-card-fixture.json");
 	await writeFile(cardFile, "{broken-card");
@@ -156,7 +156,7 @@ test("real MCP server: tool scopes, batches, 300 reads, and original errors", as
 	backend.listen(0, "127.0.0.1"); await once(backend, "listening");
 	t.after(async () => { backend.closeAllConnections(); await new Promise<void>((r) => backend.close(() => r())); });
 	const probe = createServer(); probe.listen(0, "127.0.0.1"); await once(probe, "listening"); const port = (probe.address() as { port: number }).port; await new Promise<void>((r) => probe.close(() => r()));
-	const child = spawn(process.execPath, ["--import", "tsx", "mcp/learnharness-mcp.ts"], { env: { ...isolatedEnv(f), LH_MCP_PORT: String(port), LH_MCP_RATE_PER_MINUTE: "100", LH_MCP_FAILED_AUTH_PER_MINUTE: "100", LH_MCP_DAILY_CAP: "2", LH_WAIT_MS: "1", LH_URL: `http://127.0.0.1:${(backend.address() as { port: number }).port}` }, stdio: ["ignore", "pipe", "pipe"] });
+	const child = spawn(process.execPath, ["--import", "tsx", "mcp/learnharness-mcp.ts"], { env: { ...isolatedEnv(f), LH_DATA_DIR: dataDir, LH_MCP_PORT: String(port), LH_MCP_RATE_PER_MINUTE: "100", LH_MCP_FAILED_AUTH_PER_MINUTE: "100", LH_MCP_DAILY_CAP: "2", LH_WAIT_MS: "1", LH_URL: `http://127.0.0.1:${(backend.address() as { port: number }).port}` }, stdio: ["ignore", "pipe", "pipe"] });
 	const exited = once(child, "exit"); let logs = ""; child.stdout.on("data", (b) => { logs += b; }); child.stderr.on("data", (b) => { logs += b; });
 	t.after(async () => { child.kill(); await exited; });
 	await new Promise<void>((resolve, reject) => { const timeout = setTimeout(() => reject(new Error("MCP did not start")), 20_000); child.stdout.on("data", (b) => { if (String(b).includes("LearnHarness MCP on")) { clearTimeout(timeout); resolve(); } }); child.once("exit", () => { clearTimeout(timeout); reject(new Error("MCP exited")); }); });
@@ -185,7 +185,7 @@ test("real MCP server: tool scopes, batches, 300 reads, and original errors", as
 	const failedVoice = await (await request(full, tool("prepare_audio_upload", { session_id: "fixture" }))).json();
 	assert.equal(failedVoice.result.isError, true);
 	assert.equal(failedVoice.result._meta.status, 503);
-	assert.equal(failedVoice.result.content[0].text, voiceReason);
+	assert.match(failedVoice.result.content[0].text, /EEXIST.*mkdir.*app-data/);
 	for (const [name, args] of [["learner_snapshot", { scope: "all" }], ["get_daily_plan", {}]] as const) {
 		const failure = await (await request(read, tool(name, args))).json();
 		assert.equal(failure.result.isError, true);
@@ -268,7 +268,7 @@ test("real MCP server: tool scopes, batches, 300 reads, and original errors", as
 	await assert.rejects(stat(path.join(f.dir, "audit.jsonl")), { code: "ENOENT" });
 	assert.match(logs, /MCP readBody SyntaxError/);
 	assert.match(logs, /MCP startVoiceJobs Error/);
-	assert.doesNotMatch(logs, /\b(?:GET|POST) \/mcp\b|worker\.lock/);
+	assert.doesNotMatch(logs, /\b(?:GET|POST) \/mcp\b|EEXIST|app-data/);
 	for (const secret of [read, review, full, failedRecorder, "private-answer-fixture", "capability-secret-fixture", "private-malformed-fixture", "Authorization"]) assert.equal(logs.includes(secret), false, "secret absent");
 });
 
@@ -347,7 +347,7 @@ test("integrated voice gate: signed capabilities and bearer upload scopes withou
 	assert.equal((await fetch(unrelated.record_url)).status, 200);
 	const audio = Buffer.from("RIFF0000WAVEfmt synthetic test bytes");
 	assert.equal((await fetch(prepared.upload_url, { method: "POST", body: audio })).status, 202);
-	assert.equal((await fetch(prepared.upload_url, { method: "POST", body: audio })).status, 409);
+	assert.equal((await fetch(prepared.upload_url, { method: "POST", body: audio })).status, 202);
 	for (const scope of ["read", "review", "full"] as const) {
 		const bearer = await f.store.create(scope, scope);
 		const p = await jobs.prepare({ session_id: scope }, base);

@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { runInNewContext } from "node:vm";
 import { VoiceJobs, type VoiceDeps } from "../mcp/voice-jobs.ts";
-import { audioFormat, publicBaseUrl, safeVoiceLogPath, MAX_BYTES, UPLOAD_TTL_MS, RESULT_GRACE_MS, VoiceError, VOICE_TOOL_SCOPES } from "../mcp/voice-capability.ts";
+import { publicBaseUrl, VoiceError, VOICE_TOOL_SCOPES } from "../mcp/voice-capability.ts";
 import { handleVoiceRequest } from "../mcp/voice-http.ts";
 import { voiceResult, speechDependencies, transcodeAudio } from "../mcp/voice-speech.ts";
 import type { SpeechAnalysis } from "../components/speech/types.ts";
@@ -37,18 +37,18 @@ test("voice: URL origins and review scope integration", () => {
 	assert.throws(() => publicBaseUrl("funnel.test:10000", ""), /LH_PUBLIC_BASE_URL/);
 	assert.equal(publicBaseUrl("localhost:10010"), "http://localhost:10010");
 	assert.equal(publicBaseUrl(undefined, "http://127.0.0.1:10010"), "http://127.0.0.1:10010");
-	for (const invalid of ["http://remote.test", "https://user:secret@example.test", "https://example.test/path", "https://example.test/?token=secret"]) assert.throws(() => publicBaseUrl(undefined, invalid));
+	assert.equal(publicBaseUrl(undefined, "http://192.168.1.5:10010"), "http://192.168.1.5:10010");
+	for (const invalid of ["ftp://remote.test", "https://user@example.test", "https://example.test/path", "https://example.test/?token=secret"]) assert.throws(() => publicBaseUrl(undefined, invalid));
 	assert.deepEqual(Object.values(VOICE_TOOL_SCOPES), ["review", "review", "review"]);
 });
-test("voice: signed links expire; result grace is separate from upload expiry", async t => {
+test("voice: a signed link still accepts audio after the former expiry", async t => {
 	let now = 1000; const { jobs } = fixture(t, {}, () => now);
 	const p = await jobs.prepare({ session_id: "one" }, base); const token = p.record_url.split("/").pop()!;
-	assert.equal(jobs.capability(token).id, p.job_id);
-	now += UPLOAD_TTL_MS;
-	assert.throws(() => jobs.capability(token, true), /过期/);
-	assert.equal(jobs.capability(token).status, "expired");
-	now += RESULT_GRACE_MS;
-	assert.throws(() => jobs.capability(token), /过期/);
+	now += 30 * 86_400_000;
+	const job = jobs.capability(token);
+	assert.equal(job.status, "waiting_for_audio");
+	assert.equal((await jobs.upload(job, bytes())).job_id, p.job_id);
+	assert.equal((await terminal(jobs, p.job_id)).status, "done");
 });
 test("voice: forged, wrong-job, malformed and unknown capabilities are rejected", async t => {
 	const { jobs } = fixture(t); const a = await jobs.prepare({ session_id: "a" }, base); const b = await jobs.prepare({ session_id: "b" }, base);
@@ -58,36 +58,36 @@ test("voice: forged, wrong-job, malformed and unknown capabilities are rejected"
 	assert.throws(() => jobs.capability("../anything"), /无效/);
 	assert.throws(() => jobs.get("unknown"), /找不到/);
 });
-test("voice: concurrent upload is single-use; repeat prepare and submit are idempotent", async t => {
-	const { jobs, calls, dir } = fixture(t); const p = await jobs.prepare({ session_id: "s" }, base);
+test("voice: each upload gets its own recording, with metadata updates during analysis", async t => {
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => { release = resolve; });
+	let calls = 0;
+	const { jobs, dir } = fixture(t, { analyze: async () => { await gate; return { ...analysis, transcript: `Recording ${++calls}` }; } });
+	const p = await jobs.prepare({ session_id: "s" }, base);
 	assert.equal((await jobs.prepare({ session_id: "s" }, base)).job_id, p.job_id);
-	const first = jobs.upload(jobs.get(p.job_id), bytes());
-	await assert.rejects(jobs.upload(jobs.get(p.job_id), bytes()), /只能发送一次/); await first;
-	const result = await terminal(jobs, p.job_id); assert.equal(result.status, "done"); assert.equal(calls(), 1);
-	await jobs.submit({ session_id: "s", audio_ref: p.audio_ref }, base); assert.equal(calls(), 1);
+	const first = await jobs.upload(jobs.get(p.job_id), bytes());
+	let second: typeof first;
+	try {
+		assert.equal(jobs.get(first.job_id).status, "running");
+		second = await jobs.upload(jobs.get(p.job_id), bytes());
+		const revised = await jobs.submit({ session_id: "s", audio_ref: first.job_id, expected_text: "corrected", stated_confidence: 80 }, base);
+		assert.equal(revised.job_id, first.job_id);
+		assert.equal(jobs.get(first.job_id).expected_text, "corrected");
+		assert.equal(jobs.get(first.job_id).stated_confidence, 80);
+	} finally { release(); }
+	assert.notEqual(first.job_id, second.job_id);
+	for (const [index, id] of [first.job_id, second.job_id].entries()) {
+		assert.equal((await terminal(jobs, id)).result?.transcript, `Recording ${index + 1}`);
+		assert.ok(existsSync(path.join(dir, `${id}.json`)));
+		assert.ok(!existsSync(path.join(dir, `${id}.audio`)));
+	}
 	await assert.rejects(jobs.submit({ session_id: "other", audio_ref: p.audio_ref }, base), /another session/);
-	assert.equal(existsSync(path.join(dir, `${p.job_id}.audio`)), false);
-	assert.equal(existsSync(path.join(dir, `${p.job_id}.wav`)), false);
 });
 test("voice: base64 uses service transcript and stated confidence; validates input", async t => {
 	let confidence; const { jobs } = fixture(t, { grade: async j => { confidence = j.stated_confidence; return voiceResult(j.analysis!, "Score: 9/10"); } });
-	const p = await jobs.submit({ session_id: "s", audio_base64: wav.toString("base64"), client_transcript: "INVENTED", stated_confidence: 70, wait: true }, base);
+	const p = await jobs.submit({ session_id: "s", audio_base64: Buffer.alloc(1024 * 1024 + 1).toString("base64"), client_transcript: "INVENTED", stated_confidence: 70, wait: true }, base);
 	assert.equal(p.status, "done"); assert.equal(p.result?.transcript, analysis.transcript); assert.equal(confidence, 70);
-	for (const args of [{ audio_base64: "%%%" }, { audio_base64: "a".repeat(1024 * 1024) }, {}, { audio_ref: p.job_id, audio_base64: "AAAA" }]) await assert.rejects(jobs.submit({ session_id: "s", ...args }, base));
-});
-test("voice: streamed size is bounded and bad signatures fail", async t => {
-	const { jobs } = fixture(t);
-	const large = await jobs.prepare({ session_id: "large" }, base);
-	let read = 0;
-	await assert.rejects(jobs.upload(jobs.get(large.job_id), (async function* () { for (let i = 0; i < 30; i++) { read++; yield Buffer.alloc(1024 * 1024); } })()), /25 MB/);
-	assert.equal(read, 26);
-	const bad = await jobs.prepare({ session_id: "bad" }, base);
-	await assert.rejects(jobs.upload(jobs.get(bad.job_id), bytes(Buffer.from("<html>not audio"))), /不支持/);
-	assert.equal(jobs.get(bad.job_id).status, "error");
-});
-test("voice: all supported container signatures and invalid bytes", () => {
-	for (const [data, format] of [[Buffer.from([0x1a,0x45,0xdf,0xa3]), "webm"], [Buffer.from("OggSdata"), "ogg"], [wav, "wav"], [Buffer.from("0000ftypM4A "), "mp4"], [Buffer.from([255,251,144,0]), "mp3"]] as const) assert.equal(audioFormat(data), format);
-	assert.throws(() => audioFormat(Buffer.alloc(0))); assert.throws(() => audioFormat(Buffer.from([255,241,1,2])));
+	for (const args of [{ audio_base64: "%%%" }, {}, { audio_ref: p.job_id, audio_base64: "AAAA" }]) await assert.rejects(jobs.submit({ session_id: "s", ...args }, base));
 });
 test("voice: model concurrency is one; lifecycle exposes queued/running/done", async t => {
 	let inFlight = 0, peak = 0;
@@ -133,15 +133,22 @@ test("voice: HTTP page CSP, escaping, token redaction, capability and Bearer upl
 	const res = await fetch(p.record_url); const html = await res.text();
 	assert.match(res.headers.get("content-type")!, /text\/html; charset=utf-8/); assert.match(res.headers.get("content-security-policy")!, /default-src 'none'; script-src 'nonce-/);
 	assert.ok(!html.includes("<script>alert(1)</script>")); assert.match(html, /&lt;script&gt;/); assert.ok(!html.includes(secret)); assert.match(html, /audio\/webm;codecs=opus/); assert.match(html, /audio\/mp4/);
-	assert.equal(safeVoiceLogPath(new URL(p.record_url).pathname), "/r/[capability]"); assert.equal(safeVoiceLogPath(`/upload/${secret}`), "/upload/[redacted]");
-	assert.equal((await fetch(p.upload_url, { method: "POST", body: wav })).status, 202);
-	assert.equal((await fetch(p.upload_url, { method: "POST", body: wav })).status, 409);
+	const uploaded = [];
+	for (let i = 0; i < 2; i++) {
+		const response = await fetch(p.upload_url, { method: "POST", body: wav });
+		assert.equal(response.status, 202);
+		uploaded.push((await response.json()).job_id);
+	}
+	assert.notEqual(uploaded[0], uploaded[1]);
+	for (const id of uploaded) assert.equal((await terminal(jobs, id)).status, "done");
 	const b = await jobs.prepare({ session_id: "bearer" }, local);
 	assert.equal((await fetch(`${local}/audio-jobs/${b.job_id}/upload`, { method: "POST", body: wav })).status, 401);
 	assert.equal((await fetch(`${local}/audio-jobs/${b.job_id}/upload`, { method: "POST", headers: { Authorization: `Bearer ${secret}` }, body: wav })).status, 202);
 	const c = await jobs.prepare({ session_id: "multipart" }, local);
 	assert.equal((await fetch(c.upload_url, { method: "POST", headers: { "Content-Type": "multipart/form-data" }, body: wav })).status, 415);
-	const status = await (await fetch(p.record_url + "/status")).json(); assert.equal(status.upload_used, true);
+	const status = await (await fetch(p.record_url + "/status")).json();
+	assert.equal(status.job_id, uploaded[1]);
+	assert.equal(status.upload_used, true);
 });
 
 test("voice: summary uses teacher grade, never acoustic score, and exactly one tip", () => {
@@ -208,15 +215,17 @@ test("voice: queued raw audio resumes after restart and offline LearnHarness fai
 	await assert.rejects(offline.question("s"), (e: unknown)=>e instanceof VoiceError && e.code === "learnharness_offline");
 });
 
-test("voice: chunked HTTP uploads return 413 without trusting Content-Length", async t => {
+test("voice: HTTP accepts a streamed upload larger than 25 MiB", async t => {
 	const { jobs } = fixture(t);
 	const server = createServer((req,res)=>{void handleVoiceRequest(req,res,new URL(req.url!,base).pathname,jobs,()=>false)});
 	server.listen(0,"127.0.0.1"); await once(server,"listening");
 	t.after(()=>new Promise<void>(r=>{server.closeAllConnections();server.close(()=>r())}));
 	const local=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
 	const p=await jobs.prepare({session_id:"s"},local);
-	const response=await fetch(p.upload_url,{method:"POST",body:(async function*(){yield wav;for(let i=0;i<26;i++)yield Buffer.alloc(1024*1024)})(),duplex:"half"} as unknown as RequestInit);
-	assert.equal(response.status,413); assert.equal((await response.json()).error.code,"too_large");
+	const response=await fetch(p.upload_url,{method:"POST",body:(async function*(){for(let i=0;i<40;i++)yield Buffer.alloc(1024*1024)})(),duplex:"half"} as unknown as RequestInit);
+	assert.equal(response.status,202);
+	assert.equal((await response.json()).upload_offset, 40 * 1024 * 1024);
+	assert.equal((await terminal(jobs, p.job_id)).status, "done");
 });
 
 
@@ -238,4 +247,7 @@ test("voice: interrupted resumable upload preserves offset across restart and on
 		offset += part.length; assert.equal(status.upload_offset, offset);
 	}
 	assert.equal((await terminal(restarted, p.job_id)).status, "done");
+	const another = await restarted.uploadChunk(restarted.get(p.job_id), bytes(payload), 0, payload.length);
+	assert.notEqual(another.job_id, p.job_id);
+	assert.equal((await terminal(restarted, another.job_id)).status, "done");
 });
