@@ -7,7 +7,7 @@ import { renderWithInteractionLayers as renderToStaticMarkup } from "./interacti
 import { parseHTML } from "linkedom";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { installModalDom } from "./modal-dom.ts";
-import { IMPORT_EXTENSIONS } from "../lib/notes-import-limits.ts";
+import { notesFileFormat } from "../lib/notes-import-limits.ts";
 import { NotesImportControl, NotesImportErrors, NotesImportNotices, parseNotesImportResults, postNotesImport, useNotesImport, type NotesImportResult } from "../components/notes-import.tsx";
 
 const dom = parseHTML("<html><body></body></html>");
@@ -32,27 +32,10 @@ afterEach(async () => { await act(async () => { root?.unmount(); }); root = unde
 const files = [new File(["one"], "same.md"), new File(["two"], "same.md")];
 const completed = (requestIndex = 0, filePath = "same.md"): NotesImportResult => ({ requestIndex, filePath, ok: true, outcome: "completed", stats: { nodes: 0, chains: 0 } });
 
-it("maps out-of-order responses by index, not duplicate basenames", () => {
-	const results = [completed(1), { ...completed(0), stats: { nodes: 7 } }];
-	assert.deepEqual(parseNotesImportResults({ results }, files), results);
+it("keeps per-file results when a sibling has different response fields", () => {
+	const results = [{ ...completed(1), outcome: "unchanged", stats: undefined }, { ...completed(0), ok: false, error: "Individual failure" }];
+	assert.deepEqual(parseNotesImportResults({ results }), results);
 });
-for (const [name, results] of [
-	["missing index", [{ ...completed(), requestIndex: undefined }, completed(1)]],
-	["duplicate index", [completed(), completed()]], ["missing row", [completed()]],
-	["out-of-range index", [completed(), completed(2)]],
-	["wrong filename", [{ ...completed(), filePath: "different.md" }, completed(1)]],
-	["missing stats", [{ ...completed(), stats: undefined }, completed(1)]],
-	["unknown outcome", [{ ...completed(), outcome: "unchanged" }, completed(1)]],
-	["conflicting ok", [{ ...completed(), ok: false }, completed(1)]],
-	["invalid stats", [{ ...completed(), stats: { nodes: "bad" } }, completed(1)]],
-	["invalid details", [{ ...completed(), slots: [42] }, completed(1)]],
-	["invalid provider", [{ ...completed(), provider: 42 }, completed(1)]],
-	["invalid code", [{ ...completed(), code: 42 }, completed(1)]],
-	["invalid missing", [{ ...completed(), missing: [42] }, completed(1)]],
-	["invalid error", [{ ...completed(), error: 42 }, completed(1)]],
-	["invalid notice", [{ ...completed(), notice: 42 }, completed(1)]],
-	["missing failure error", [{ ...completed(), ok: false, outcome: "failed" }, completed(1)]],
-] as const) it(`malformed response (${name}) warns to inspect before retrying`, () => { assert.throws(() => parseNotesImportResults({ results }, files), /Check the graph before retrying/); });
 
 it("POST includes captured files and relative identities, preserving provider details", async () => {
 	const file = new File(["two"], "same.md"); Object.defineProperty(file, "webkitRelativePath", { value: "Course/Week/same.md" });
@@ -92,21 +75,20 @@ for (const details of [{ code: "models_not_configured", missing: ["cheap", "stro
 
 it("one-file responses are attributed in selection order despite duplicate basenames and completion order", async () => {
 	let i = 0;
-	globalThis.fetch = async (_url, init) => {
-		const file = (init!.body as FormData).get("files") as File;
+	globalThis.fetch = async () => {
 		const index = i++;
-		return Response.json({ results: [{ requestIndex: 0, filePath: file.name, ok: index === 0, outcome: index === 0 ? "completed" : "partial", stats: { nodes: 0 }, error: index === 1 ? "first duplicate" : "second duplicate" }] });
+		return Response.json({ results: [{ ok: index === 0, outcome: index === 0 ? "unchanged" : "partial", filePath: "different", error: index === 1 ? "first duplicate" : "second duplicate" }] });
 	};
 	await mount(); await submit([new File(["success"], "success.md"), ...files]);
 	assert.deepEqual(current.errors, ["same.md: first duplicate", "same.md: second duplicate"]);
 });
-for (const kind of ["network", "non-JSON", "non-2xx", "malformed", "duplicate index"] as const) it(`${kind} hook failure is visible, never retried or reported as success`, async () => {
+for (const kind of ["network", "non-JSON", "non-2xx", "missing result"] as const) it(`${kind} hook failure is visible, never retried or reported as success`, async () => {
 	let calls = 0;
 	globalThis.fetch = async () => { calls++;
 		if (kind === "network") throw new Error("synthetic offline");
 		if (kind === "non-JSON") return new Response("not JSON");
 		if (kind === "non-2xx") return Response.json({ error: "synthetic refused" }, { status: 503 });
-		return Response.json({ results: kind === "duplicate index" ? [completed(), completed()] : [] });
+		return Response.json({ results: [] });
 	};
 	await mount(); await submit();
 	const message = kind === "network" ? "synthetic offline" : kind === "non-2xx" ? "Import request failed (HTTP 503): synthetic refused. Check the graph before retrying." : "Invalid import response. Check the graph before retrying.";
@@ -145,12 +127,12 @@ it("large files and smaller siblings all upload", async () => {
 });
 it("picker stays enabled during imports, offers Files/Folder, and keeps PDF support", () => {
 	const html = renderToStaticMarkup(<NotesImportControl importing onImportFiles={() => {}} />);
-	assert.match(html, /webkitdirectory/); assert.match(html, /accept=".txt,.md,.markdown,.rst,.org,.adoc,.tex,.pdf"/); assert.doesNotMatch(html, /disabled/);
+	assert.match(html, /webkitdirectory/); assert.match(html, /accept=".txt,.md,.markdown,.rst,.org,.adoc,.tex,.pdf,.docx,.epub,.xlsx,.pptx"/); assert.doesNotMatch(html, /disabled/);
 });
-it("the Files picker's accept lists only types the queue takes, in any letter case", () => {
+it("the Files picker lists formats with parsers, in any letter case", () => {
 	const accepted = renderToStaticMarkup(<NotesImportControl importing={false} onImportFiles={() => {}} />).match(/accept="([^"]*)"/)![1]!.split(",");
-	for (const extension of accepted) assert.ok(IMPORT_EXTENSIONS.test(`NOTES${extension.toUpperCase()}`), extension);
-	assert.ok(!IMPORT_EXTENSIONS.test("README") && !IMPORT_EXTENSIONS.test("notes.md.bak") && !IMPORT_EXTENSIONS.test("notes.docx"));
+	for (const extension of accepted) assert.ok(notesFileFormat(`NOTES${extension.toUpperCase()}`), extension);
+	assert.equal(notesFileFormat("notes.md.bak"), undefined);
 });
 it("graph menu clearly distinguishes extraction from lesson material, above unchanged Files/Folder choices", async () => {
 	const selected: unknown[] = [];

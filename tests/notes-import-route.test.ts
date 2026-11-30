@@ -146,7 +146,7 @@ it("all accepted text extensions preserve ordinary multilingual UTF-8 notes, inc
 	for (const name of names) assert.equal(received.get(name), text, name);
 });
 
-it("an off-list type and a non-text file are refused with a short message before registerImport or the pipeline", async () => {
+it("types with no parser and non-text notes are refused before registration or extraction", async () => {
 	let imports = 0;
 	const registered: string[] = [];
 	extraction.importNotes = async () => { imports++; return { nodes: 0, chains: 0 }; };
@@ -155,17 +155,33 @@ it("an off-list type and a non-text file are refused with a short message before
 	try {
 		const pdf = tinyPdf([{ runs: [{ text: "Slide text", x: 72, y: 700 }] }]);
 		const zip = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00]);
-		const { results } = await (await POST(upload([{ name: "deck.pptx", bytes: "plain words" }, { name: "slides.pptx", bytes: pdf }, { name: "notes.txt", bytes: zip }]))).json();
+		const { results } = await (await POST(upload([{ name: "deck.xyz", bytes: "plain words" }, { name: "slides.xyz", bytes: pdf }, { name: "notes.txt", bytes: zip }]))).json();
 		assert.deepEqual(results.map((r: { filePath: string; ok: boolean; outcome: string; error: string }) => [r.filePath, r.ok, r.outcome, r.error]).sort(), [
-			["deck.pptx", false, "failed", "This file type isn't supported. Use text, Markdown, or PDF."],
+			["deck.xyz", false, "failed", "No parser is available for this file type."],
 			["notes.txt", false, "failed", "This file isn't plain text."],
-			["slides.pptx", false, "failed", "This file type isn't supported. Use text, Markdown, or PDF."],
+			["slides.xyz", false, "failed", "No parser is available for this file type."],
 		]);
 		assert.equal(imports, 0); assert.deepEqual(registered, []);
 	} finally { sourceDirectory.registerImport = realRegister; }
 });
 
-it("only a zero byte in the first 8 KiB makes a file not plain text", async () => {
+it("UTF-16 LE and BE BOMs preserve the original note, even when no zero byte occurs", async () => {
+	const received = new Map<string, string>();
+	extraction.importNotes = async ({ filePath, text }) => { received.set(filePath, text); return { nodes: 0, chains: 0 }; };
+	const notes = "A\n中文 🍵\r\n";
+	const bytes = Buffer.from(`\ufeff${notes}`, "utf16le");
+	const response = await POST(upload([
+		{ name: "le.txt", bytes: new Uint8Array(bytes) },
+		{ name: "be.txt", bytes: new Uint8Array(bytes.swap16()) },
+		{ name: "no-zero.txt", bytes: new Uint8Array(Buffer.from("\ufeff中文", "utf16le")) },
+	]));
+	assert.ok((await response.json()).results.every((r: { ok: boolean }) => r.ok));
+	assert.equal(received.get("le.txt"), notes);
+	assert.equal(received.get("be.txt"), notes);
+	assert.equal(received.get("no-zero.txt"), "中文");
+});
+
+it("only a zero byte in the first 8 KiB makes an unmarked file not plain text", async () => {
 	const received: string[] = [];
 	extraction.importNotes = async ({ filePath }) => { received.push(filePath); return { nodes: 0, chains: 0 }; };
 	const text = (nulAt: number) => { const bytes = new Uint8Array(8193).fill(0x61); bytes[nulAt] = 0; return bytes; };
