@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { capturePluginQuestionDismissal, confirmPluginQuestionDismissal } from "../components/plugin-question-dismissal.ts";
 import { SessionModel } from "../components/session-core.ts";
 import { escAbortTarget } from "../components/chat.tsx";
-import type { LhMessage, PluginQuestionSnapshot } from "../src/core/index.ts";
+import { inputAppends, type LhMessage, type PluginQuestionSnapshot } from "../src/core/index.ts";
 
 const snapshot: PluginQuestionSnapshot = { protocolVersion: 2, requiresGrading: true, pluginId: "fixture", typeId: "code", label: "Code", variant: "probe", questionId: "q1", contractVersion: 1, occurrence: { messageId: "a", contentIndex: 0, toolCallId: "call", toolName: "plugin_code" }, input: { question: "Code?", payload: {} }, questionSchema: { type: "object" }, answerSchema: { type: "string" }, showThinking: true, requiresAnswerRefinement: false };
 const record = (saved = snapshot): LhMessage[] => [{ role: "assistant", id: saved.occurrence.messageId, content: [{ type: "toolCall", id: saved.occurrence.toolCallId, name: saved.occurrence.toolName, arguments: saved.input }], lhQuestions: { "0": saved }, stopReason: "toolUse", timestamp: 0 }] as unknown as LhMessage[];
@@ -51,6 +51,25 @@ test("binding-only unreadable confirmation sends the captured identity through t
 	const dismissal = requests.find(request => request.url.endsWith("/dismiss"));
 	assert.ok(dismissal, "binding-only identity must not silently disappear after local detach");
 	assert.deepEqual(JSON.parse(dismissal.body!).input, { type: "dismiss-plugin-question", questionId: "q1", occurrence: snapshot.occurrence });
+});
+
+for (const status of ["available", "unavailable", "unreadable"] as const) test(`text uses one POST with a ${status} saved plugin question`, async () => {
+	const messages = record(status === "unreadable" ? { ...snapshot, pluginId: "INVALID" } : snapshot);
+	const input = { type: "text" as const, text: "我想先问个别的" };
+	const posts: Array<{ url: string; body: unknown }> = [];
+	let saved = messages;
+	const model = new SessionModel({ chatId: "chat", initialMessages: messages, fetch: async (url, init) => {
+		if (init?.method === "POST") {
+			posts.push({ url: String(url), body: JSON.parse(String(init.body)) });
+			saved = [...messages, ...inputAppends({ messages }, input)];
+			return new Response("data: [DONE]\n\n");
+		}
+		return Response.json({ messages: saved, turnInFlight: false, ...(status !== "unreadable" ? { pluginQuestionAvailability: { questionId: "q1", status } } : {}) });
+	} });
+	await model.reconcile();
+	assert.equal(await model.send(input), true);
+	assert.deepEqual(posts, [{ url: "/api/chat", body: { chatId: "chat", input } }]);
+	assert.deepEqual(saved.slice(-2).map(message => message.role), ["toolResult", "user"]);
 });
 
 test("busy grading confirmation preserves drafts, sends just /dismiss and ignores its retired submit failure", { timeout: 10000 }, async () => {
