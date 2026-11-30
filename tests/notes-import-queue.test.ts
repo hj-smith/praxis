@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { createNotesImportQueue } from "../components/notes-import-queue.ts";
-import { MAX_IMPORT_BYTES } from "../lib/notes-import-limits.ts";
 import type { NotesImportResult } from "../components/notes-import.tsx";
 const tick = () => new Promise<void>((done) => setImmediate(done));
 const file = (name: string, path?: string) => { const f = new File(["notes"], name); if (path) Object.defineProperty(f, "webkitRelativePath", { value: path }); return f; };
@@ -144,10 +143,10 @@ it("names the import can't use are counted into one line, and path safety is che
 	assert.deepEqual(single.getSnapshot().errors, ["Skipped 1 file with a name the import can't use (e.g. a ':' in the name)."]);
 });
 
-it("in one pick the too-big file keeps its own line, hidden files stay silent, supported files upload, and each summary sits at its first file", async () => {
+it("large files upload alongside smaller siblings and existing selection notices", async () => {
 	const paths: string[] = [];
 	const queue = createNotesImportQueue(async ([f]) => { const path = f!.webkitRelativePath; paths.push(path); return [success(path)]; });
-	const huge = file("big.md", "Course/big.md"); Object.defineProperty(huge, "size", { value: MAX_IMPORT_BYTES + 1 });
+	const huge = file("big.md", "Course/big.md"); Object.defineProperty(huge, "size", { value: 30 * 1024 * 1024 });
 	queue.append([
 		file("notes.md", "Course/notes.md"),
 		file("Main.java", "Course/Main.java"),
@@ -159,10 +158,9 @@ it("in one pick the too-big file keeps its own line, hidden files stay silent, s
 		file("slides.pdf", "Course/slides.pdf"),
 	]);
 	await tick();
-	assert.deepEqual(paths, ["Course/notes.md", "Course/slides.pdf"]);
+	assert.deepEqual(paths, ["Course/notes.md", "Course/big.md", "Course/slides.pdf"]);
 	assert.deepEqual(queue.getSnapshot().errors, [
 		"Skipped 2 files that aren't text, Markdown, or PDF (.java, .class).",
-		"Course/big.md: Too big. Max 25 MB.",
 		"Skipped 2 files with names the import can't use (e.g. a ':' in the name).",
 	]);
 });

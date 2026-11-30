@@ -3,7 +3,8 @@ export class FormBodyLimitError extends Error {}
 
 /** Buffer before multipart parsing: malformed/truncated uploads never yield a
  * partial form. Optional cancellation interrupts even a blocked reader.read(). */
-export async function readBoundedFormData(request: Request, maxBytes: number, signal?: AbortSignal): Promise<FormData> {
+export async function readBoundedFormData(request: Request, maxBytes?: number, signal?: AbortSignal): Promise<FormData> {
+	if (maxBytes === undefined) return request.formData();
 	signal?.throwIfAborted();
 	if (Number(request.headers.get("content-length")) > maxBytes) {
 		void request.body?.cancel().catch(() => undefined);
