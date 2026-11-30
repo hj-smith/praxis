@@ -130,7 +130,7 @@ describe("the settings store", () => {
 	it("rejects corrupt settings without changing the file", () => {
 		const original = Buffer.from('{"version":1,');
 		fs.writeFileSync(SETTINGS_FILE, original);
-		const expected = (error: unknown) => error instanceof StoreFileError && error.file === SETTINGS_FILE && error.reason.startsWith("不是有效的 JSON：");
+		const expected = (error: unknown) => error instanceof StoreFileError && error.file === SETTINGS_FILE && error.reason.startsWith("不是有效的 JSON");
 		assert.throws(() => readSettings(), expected);
 		assert.throws(() => writeSettings({ version: 1, appearance: { uiScale: 110 } }), expected);
 		assert.deepEqual(fs.readFileSync(SETTINGS_FILE), original);

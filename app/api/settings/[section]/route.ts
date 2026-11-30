@@ -48,12 +48,14 @@ import {
 	type SettingsBodyResult,
 } from "@/src/server";
 
+import { storeFileErrorResponse } from "@/src/store/read-file";
+
 export const dynamic = "force-dynamic";
 
 /** One parser, result type erased to the common envelope. */
 type AnySectionParser = (body: unknown) => SettingsBodyResult<unknown>;
 
-export async function PUT(request: Request, ctx: { params: Promise<{ section: string }> }) {
+async function putSection(request: Request, ctx: { params: Promise<{ section: string }> }) {
 	const { section } = await ctx.params;
 	const parser = (SETTINGS_SECTIONS as Record<string, AnySectionParser>)[section];
 	if (!parser) {
@@ -150,4 +152,14 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 	refreshWorkerRequestAdmission();
 	const fileAccessError = fileAccessConfigurationError();
 	return Response.json({ settings: stored, ...(fileAccessError ? { fileAccessError } : {}) });
+}
+
+export async function PUT(request: Request, ctx: { params: Promise<{ section: string }> }) {
+	try {
+		return await putSection(request, ctx);
+	} catch (error) {
+		const response = storeFileErrorResponse(error);
+		if (response) return response;
+		throw error;
+	}
 }

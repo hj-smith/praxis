@@ -37,6 +37,14 @@ after(async () => {
 });
 const blocked = /File-access configuration.*blocked/;
 
+const unreadable = async (response: Promise<Response>) => {
+	const res = await response;
+	assert.equal(res.status, 500);
+	const body = await res.json() as { error: string };
+	assert.match(body.error, /^读不了 /);
+	assert.doesNotMatch(body.error, /SYNTHETIC_PRIVATE_PAYLOAD/);
+};
+
 describe("strict persisted file-access policy", () => {
 	it("genuinely absent preferences default OFF, including a not-yet-created data folder", async () => {
 		assert.deepEqual(readFileAccessSettings(), { ok: true, settings: { restricted: false, folders: [] } });
@@ -70,7 +78,7 @@ describe("strict persisted file-access policy", () => {
 			assert.throws(() => resolveSourcePath(path.join(a, "notes.md")), blocked);
 		}
 		await fs.writeFile(SETTINGS_FILE, '{"SYNTHETIC_PRIVATE_PAYLOAD":');
-		await assert.rejects(GET(), StoreFileError);
+		await unreadable(GET());
 		assert.match(fileAccessConfigurationError() ?? "", blocked);
 	});
 	it("an unreadable existing file fails closed (synthetic EACCES, not chmod assumptions)", async (t) => {
@@ -132,8 +140,8 @@ describe("settings HTTP and safe repair", () => {
 	it("appearance and File access writes reject entirely corrupt settings without changing any bytes", async () => {
 		const original = Buffer.from('{"version":1,');
 		await fs.writeFile(SETTINGS_FILE, original);
-		await assert.rejects(put("appearance", { theme: "catppuccin-mocha" }), StoreFileError);
-		await assert.rejects(put("agent", { fileAccess: { restricted: true, folders: [a] } }), StoreFileError);
+		await unreadable(put("appearance", { theme: "catppuccin-mocha" }));
+		await unreadable(put("agent", { fileAccess: { restricted: true, folders: [a] } }));
 		assert.throws(() => writeSettings({ version: 1, agent: { fileAccess: { restricted: false, folders: [a] } } }), StoreFileError);
 		assert.deepEqual(await fs.readFile(SETTINGS_FILE), original);
 	});
