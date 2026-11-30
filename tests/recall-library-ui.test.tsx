@@ -224,13 +224,23 @@ describe("material library UI", () => {
 		assert.ok(requests.every((request) => request.method === "GET"));
 	});
 
-	it("home browser drops open the paste surface and never infer or upload a file path", async () => {
+	it("home browser drops upload the file and offer the returned server path to the library", async () => {
 		await mount(<FilePathDropZone><LibraryHost /><div data-testid="home-target" /></FilePathDropZone>);
-		const file = new File(["not uploaded"], "some-file.pdf");
+		const file = new File(["upload bytes"], "some-file.pdf");
+		const path = "D:\\data\\attachments\\2026-12-01\\some-file.pdf";
+		const fetch = globalThis.fetch;
+		const uploads: File[][] = [];
+		globalThis.fetch = async (url, init) => {
+			if (url !== "/api/attachments") return fetch(url, init);
+			assert.equal(init?.method, "POST");
+			assert.ok(init?.body instanceof FormData);
+			uploads.push(init.body.getAll("files") as File[]);
+			return Response.json({ paths: [path] });
+		};
 		await drop(document.querySelector('[data-testid="home-target"]')!, { types: ["Files"], files: [file], items: [] });
-		assert.ok(document.querySelector('[data-testid="library-paths"]'));
-		assert.match(document.body.textContent!, /浏览器拖放读不到本机路径/);
-		assert.ok(!document.body.textContent!.includes("some-file.pdf"));
+		assert.deepEqual(uploads, [[file]]);
+		assert.match(document.querySelector('[data-testid="library-choice"]')!.textContent!, /只加入资料库/);
+		assert.ok(document.body.textContent!.includes(path));
 		assert.ok(requests.every((request) => request.method === "GET"));
 	});
 
