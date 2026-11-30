@@ -138,7 +138,7 @@ test("manager captures shortcut metadata, validates defaults, preserves action b
 	} finally { manager.dispose(); }
 });
 
-test("session keyboard invocation captures a fresh immutable whole-view snapshot on each press", async () => {
+test("session keyboard invocation reads a fresh whole-session view on each press", async () => {
 	const f = await domFixture(); let draft = "first";
 	const target = Object.freeze({}) as Extract<PluginActionContext, { surface: "session" }>["surfaceTarget"];
 	try {
@@ -151,6 +151,6 @@ test("session keyboard invocation captures a fresh immutable whole-view snapshot
 		await f.key("l", { metaKey: true, shiftKey: true });
 		const contexts = f.calls as Extract<PluginActionContext, { surface: "session" }>[];
 		assert.equal(contexts[0]!.view.composer.text, "first"); assert.equal(contexts[1]!.view.composer.text, "second");
-		assert.ok(Object.isFrozen(contexts[0]!.view.composer)); assert.equal(contexts[0]!.placement, "keyboard"); off();
+		assert.equal(Object.isFrozen(contexts[0]!.view.composer), false); assert.equal(contexts[0]!.placement, "keyboard"); off();
 	} finally { await f.finish(); }
 });

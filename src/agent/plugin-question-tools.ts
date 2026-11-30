@@ -1,6 +1,6 @@
 import type { Agent, AgentEvent, AgentMessage, AgentTool, BeforeToolCallContext } from "@earendil-works/pi-agent-core";
 import {
-	createPluginQuestionParameters, validatePluginQuestionInput, freezePluginQuestionValue,
+	createPluginQuestionParameters, validatePluginQuestionInput,
 	type PluginQuestionTypeDefinition, type PluginQuestionVariant, type PluginQuestionAttempt,
 	type PluginQuestionSnapshot, type PluginQuestionInput, type PluginQuestionValidationContext, type PluginQuestionAnswerValidationContext,
 	type PluginQuestionGradingContext, type JsonValue,
@@ -58,7 +58,10 @@ export class PluginQuestionLedger {
 					if (!call || call.toolName !== spec.toolName || call.toolCallId !== toolCallId) throw new Error("Question call occurrence unavailable");
 					this.validatedCalls.delete(input as object);
 					const accepted = validatePluginQuestionInput(definition, { chatId: this.chatId, variant, input });
-					if (!accepted.ok) return invalidInputResult(spec.toolName, accepted.problems);
+					if (!accepted.ok) {
+						const failure = invalidInputResult(spec.toolName, accepted.problems);
+						return { ...failure, details: { ...failure.details, pluginPose: true } };
+					}
 					if (variant === "teach" && (!accepted.value.nodeId || !this.nodeExists?.(accepted.value.nodeId)))
 						return invalidInputResult(spec.toolName, ["nodeId must identify a live node in this session's plan map."]);
 					contribution.requireActive();
@@ -112,16 +115,16 @@ export class PluginQuestionLedger {
 			const { definition, pluginId, variant } = contribution;
 			const attempt: PluginQuestionAttempt = { ...(definition.gradeAnswer ? { protocolVersion: 2 as const, requiresGrading: true as const } : { protocolVersion: 1 as const }), pluginId, typeId: definition.id, label: definition.label, variant };
 			const pose = canonical ? epoch?.poses.get(index) : undefined;
-			annotations[String(index)] = freezePluginQuestionValue(pose ? {
+			annotations[String(index)] = pose ? {
 				...attempt, questionId: pose.questionId,
 				occurrence: { messageId: id!, contentIndex: index, toolCallId: call.id, toolName: call.name },
 				contractVersion: definition.contractVersion, input: pose.input,
 				questionSchema: definition.questionSchema, answerSchema: definition.answerSchema,
 				showThinking: definition.showThinking, requiresAnswerRefinement: !!definition.validateAnswer,
-			} : attempt);
+			} : attempt;
 		});
 		if (!Object.keys(annotations).length) return mapped;
-		return { ...mapped, ...(id ? { id } : {}), lhQuestions: Object.freeze(annotations) } as AgentMessage;
+		return { ...mapped, ...(id ? { id } : {}), lhQuestions: annotations } as AgentMessage;
 	}
 
 	/** Called only AFTER admission and the uniquifier saw the original SDK event. */

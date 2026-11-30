@@ -79,14 +79,15 @@ for (const result of [false, null, 0, "", { score: 0, notes: [false, null] }] sa
 	assert.deepEqual(JSON.parse((projected.content[0] as any).text).grading, { result });
 });
 
-test("grading receives frozen owned JSON, never freezes a live signal, and clones returned JSON", async () => {
+test("grading receives writable owned JSON and clones returned JSON", async () => {
 	const returned = { score: [1] };
 	const f = fixture(context => {
 		assert.equal(context.chatId, "chat"); assert.equal(context.questionId, "question");
 		assert.equal(context.variant, "teach"); assert.equal(context.contractVersion, 1);
-		assert(Object.isFrozen(context)); assert(Object.isFrozen(context.input.payload)); assert(Object.isFrozen(context.answer));
+		assert.equal(Object.isFrozen(context.input.payload), false);
 		assert(!Object.isFrozen(context.signal));
-		assert.throws(() => { context.answer.value = true; });
+		assert.equal(context.answer.value, false);
+		context.answer.value = true;
 		return returned;
 	});
 	const prepared = preparePluginQuestionSubmission(f.record, f.input, f.resolve);
@@ -115,7 +116,7 @@ for (const mode of ["throw", "reject", "non-error", "fake-abort", "nan", "undefi
 	assert("error" in grading);
 	assert.equal(typeof grading.error, "string");
 	if (mode === "throw" || mode === "reject") assert.equal(grading.error, "Grading failed");
-	if (mode === "non-error") assert.equal(grading.error, "An error occurred.");
+	if (mode === "non-error") assert.equal(grading.error, "private failure");
 	if (mode === "fake-abort") assert.equal(grading.error, "Not cancellation");
 	assert(pendingPluginQuestionOf(f.record.messages));
 	assert.deepEqual(details(prepared.finish(f.record, grading)).grading, grading);

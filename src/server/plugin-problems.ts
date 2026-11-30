@@ -1,6 +1,6 @@
 import { ChatInputError, type PluginProblemSubmissionInput } from "../core/input-events.ts";
 import { activeProblemOf, activeProblemOccurrenceOf, newMessageId, type LhMessage } from "../core/native-messages.ts";
-import { clonePluginQuestionJson, freezePluginQuestionValue, samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
+import { clonePluginQuestionJson, samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { preparePluginProblemSubmissionImages } from "../core/plugin-submissions.ts";
 import { validatePluginProblemSubmission, readPluginProblemSubmission, type PluginProblemSnapshot, type PluginProblemProcessingOutcome, type PluginProblemSubmission } from "../core/plugin-problems.ts";
 import type { PluginProblemResolution } from "./plugin-host.ts";
@@ -21,7 +21,7 @@ export interface PreparedPluginProblemSubmission {
 /** VALIDATE → optional PROCESS → SAVE → CONTINUE. Processing never concludes a problem. */
 export function preparePluginProblemSubmission(record: { id: string; kind?: string; messages: LhMessage[] }, input: PluginProblemSubmissionInput, resolve: ProblemTypeResolver): PreparedPluginProblemSubmission {
   const snapshot = requirePluginProblemTarget(record, input), chatId = record.id, captured = JSON.stringify(snapshot);
-  const target = { problemId: snapshot.problemId, occurrence: freezePluginQuestionValue(clonePluginQuestionJson(input.occurrence)) as unknown as PluginProblemSubmissionInput["occurrence"] };
+  const target = { problemId: snapshot.problemId, occurrence: { ...input.occurrence } };
   const resolution = resolve(snapshot.pluginId, snapshot.typeId, snapshot.contractVersion);
   if (resolution.status !== "available" || (snapshot.requiresProcessing && !resolution.definition.processSubmission)) throw new ChatInputError("Problem unavailable");
   const { signal: activationSignal, definition } = resolution;
@@ -35,12 +35,12 @@ export function preparePluginProblemSubmission(record: { id: string; kind?: stri
   if (input.thinking !== undefined && typeof input.thinking !== "string") throw new ChatInputError("Problem thinking must be text");
   let images;
   try { images = input.images === undefined ? undefined : preparePluginProblemSubmissionImages(input.images); }
-  catch { throw new ChatInputError("Invalid problem submission images"); }
-  const saved: Omit<PluginProblemSubmission, "submittedAt" | "processing"> = freezePluginQuestionValue({
+  catch (error) { throw new ChatInputError(String(error)); }
+  const saved: Omit<PluginProblemSubmission, "submittedAt" | "processing"> = {
     kind: "plugin-problem-submission", problemId: snapshot.problemId, pluginId: snapshot.pluginId,
     typeId: snapshot.typeId, contractVersion: snapshot.contractVersion, submission: accepted.value, thinking: input.thinking ?? "",
     ...(images && Object.keys(images).length ? { images } : {}),
-  });
+  };
   requireAuthority();
   let processingSignal: AbortSignal | undefined, processingSettled = false;
   return {
@@ -51,15 +51,13 @@ export function preparePluginProblemSubmission(record: { id: string; kind?: stri
       let outcome: PluginProblemProcessingOutcome;
       try {
         const result = await definition.processSubmission!(Object.freeze({ chatId, problemId: snapshot.problemId,
-          contractVersion: snapshot.contractVersion, input: snapshot.input, submission: accepted.value,
-          thinking: saved.thinking, ...(saved.images ? { images: saved.images } : {}), signal: combined }));
+          contractVersion: snapshot.contractVersion, input: clonePluginQuestionJson(snapshot.input) as unknown as PluginProblemSnapshot["input"], submission: clonePluginQuestionJson(accepted.value),
+          thinking: saved.thinking, ...(saved.images ? { images: structuredClone(saved.images) } : {}), signal: combined }));
         requireAuthority(combined);
-        outcome = { result: freezePluginQuestionValue(clonePluginQuestionJson(result)) };
+        outcome = { result: clonePluginQuestionJson(result) };
       } catch (error) {
         requireAuthority(combined);
-        let message = "An error occurred.";
-        try { if (error instanceof Error && typeof error.message === "string") message = error.message; } catch { /* safe generic */ }
-        outcome = { error: message };
+        outcome = { error: error instanceof Error ? error.message : String(error) };
       }
       requireAuthority(combined); processingSettled = true;
       return Object.freeze(outcome);
