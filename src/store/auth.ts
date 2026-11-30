@@ -41,8 +41,18 @@ function writeMap(map: Record<string, unknown>): void {
 
 export const authStore: AuthStore = {
 	authVars() {
+		// Keys for use only. A broken auth.json must not stop the app from
+		// starting: environment keys keep working, the file stays untouched,
+		// and saving a key (setAuthVar below) reports why it cannot.
+		let map: Record<string, unknown>;
+		try {
+			map = readMap();
+		} catch (error) {
+			if (error instanceof StoreFileError) return {};
+			throw error;
+		}
 		return Object.fromEntries(
-			Object.entries(readMap()).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+			Object.entries(map).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
 		);
 	},
 	setAuthVar(name, value) {
