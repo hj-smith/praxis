@@ -13,11 +13,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { RepeatIcon } from "lucide-react";
 import { Popover } from "radix-ui";
-import type { ReviewItem, ReviewSnapshot } from "@/src/core";
+import { REVIEW_DEFAULTS, type ReviewItem, type ReviewSnapshot } from "@/src/core";
 import { SessionStarter } from "@/components/start-session";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { Hint } from "@/components/ui/hint";
-import { cn } from "@/lib/utils";
 import { DOOR } from "@/components/door-style";
 import { languageName } from "@/components/language/language-picker";
 
@@ -26,6 +25,16 @@ export { reviewLessonBody, reviewSessionBody } from "./review-session";
 
 export async function startReviewGroup(group: ReviewGroup, fetchLike: typeof fetch, t: T = englishT, locale: Locale = "en") {
 	return new SessionStarter().start(reviewSessionBody(group, t, locale), fetchLike);
+}
+
+function reviewGroupsForStart(snapshot: ReviewSnapshot): ReviewGroup[] {
+	return snapshot.groups.map((group) => {
+		if (group.picks.length > 0) return group;
+		const picks = snapshot.scheduled.filter((item) => item.routing !== "teaching"
+			&& (item.language ? `lang:${item.language.target}` : "knowledge") === group.key)
+			.slice(0, REVIEW_DEFAULTS.perSession);
+		return { ...group, picks };
+	});
 }
 
 export function ReviewGroups({ groups, busy, onSelect }: {
@@ -42,7 +51,9 @@ export function ReviewGroups({ groups, busy, onSelect }: {
 					onClick={() => onSelect(group)} data-review-group={group.key}
 					className="flex min-h-11 w-full items-center justify-between gap-4 rounded-md px-2 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">
 					<span>{group.language ? languageName(group.language.target) : t("lang.review.knowledge")}</span>
-					<span className="shrink-0 text-xs text-muted-foreground">{t("lang.review.groupDue", { n: group.due })}</span>
+					<span className="shrink-0 text-xs text-muted-foreground">
+						{group.due === 0 && group.picks.length > 0 ? t("review.early") : t("lang.review.groupDue", { n: group.due })}
+					</span>
 				</button>
 			))}
 		</div>
@@ -112,8 +123,8 @@ export function ReviewButton() {
 	}, [refresh]);
 
 	const due = snapshot ? snapshot.groups.reduce((total, group) => total + group.due, 0) : 0;
-	const groups = snapshot ? snapshot.groups : [];
-	const available = groups.some((group) => group.picks.length > 0);
+	const groups = snapshot ? reviewGroupsForStart(snapshot) : [];
+	const available = groups.filter((group) => group.picks.length > 0);
 	const teaching = snapshot?.needsTeaching ?? [];
 
 	const start = async (group: ReviewGroup) => {
@@ -150,19 +161,16 @@ export function ReviewButton() {
 			<Popover.Trigger asChild><button
 				type="button"
 				data-testid="start-review"
-				disabled={busy || (!available && teaching.length === 0 && !error)}
+				disabled={busy}
 				aria-busy={busy}
 				onClick={(event) => {
-					if (!snapshot || (!available && teaching.length === 0)) {
+					if (!snapshot) void refresh();
+					else if (available.length === 1 && teaching.length === 0) {
 						event.preventDefault();
-						void refresh();
-					} else if (groups.length === 1 && teaching.length === 0) {
-						event.preventDefault();
-						void start(groups[0]!);
+						void start(available[0]!);
 					}
 				}}
-				className={cn(DOOR, !available && teaching.length === 0 &&
-					"cursor-default text-muted-foreground hover:bg-transparent hover:text-muted-foreground")}
+				className={DOOR}
 			>
 				<RepeatIcon className="size-4" />
 				<span role={busy ? "status" : undefined}>{busy ? t("lang.review.preparing") : t("main.review")}</span>
@@ -182,7 +190,10 @@ export function ReviewButton() {
 				data-mobile-sheet={mobile || undefined}
 				aria-label={t("lang.review.choose")}
 				className="z-50 w-[min(18rem,calc(100vw-1.5rem))] rounded-lg border bg-background p-2 text-foreground shadow-md">
-				{available && <ReviewGroups groups={groups} busy={busy} onSelect={(group) => void start(group)} />}
+				{available.length > 0 && <ReviewGroups groups={groups} busy={busy} onSelect={(group) => void start(group)} />}
+				{available.length === 0 && teaching.length === 0 && (
+					<p className="px-2 py-1 text-sm">{error ?? (snapshot ? reviewHint(snapshot, t, locale) : t("review.loading"))}</p>
+				)}
 				{teaching.length > 0 && <div className="space-y-1 p-1" data-testid="review-teaching">
 					<p className="px-1 py-2 text-sm font-medium">{t("review.needsTeachingCount", { n: teaching.length })}</p>
 					{teaching.map((item) => <button key={item.id} type="button" disabled={busy}
