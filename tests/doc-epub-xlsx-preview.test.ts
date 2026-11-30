@@ -223,6 +223,28 @@ async function mountUi(element: React.ReactElement, locale: Locale = "zh-CN"): P
 }
 
 describe("zero-dependency .epub and .xlsx parsers + library indexing", () => {
+	it("graph import sends DOCX, EPUB and XLSX Markdown through extraction", async (t) => {
+		const [{ POST }, { extraction }] = await Promise.all([
+			import("../app/api/graph/import/route.ts"), import("../src/server/index.ts"),
+		]);
+		const received = new Map<string, string>();
+		t.mock.method(extraction, "importNotes", async ({ filePath, text }: { filePath: string; text: string }) => {
+			received.set(filePath, text);
+			return { nodes: 0, chains: 0 };
+		});
+		const form = new FormData();
+		form.append("files", new File([new Uint8Array(makeZip({ "word/document.xml":
+			"<w:document><w:body><w:p><w:r><w:t>Document text</w:t></w:r></w:p></w:body></w:document>",
+		}))], "sample.DOCX"));
+		form.append("files", new File([new Uint8Array(makeSampleEpub())], "sample.epub"));
+		form.append("files", new File([new Uint8Array(makeSampleXlsx())], "sample.xlsx"));
+		const response = await POST(new Request("http://localhost/api/graph/import", { method: "POST", body: form }));
+		assert.equal(response.status, 200);
+		assert.ok((await response.json()).results.every((r: { ok: boolean }) => r.ok));
+		assert.match(received.get("sample.DOCX")!, /Document text/);
+		assert.match(received.get("sample.epub")!, /Chapter 1: Gelation Kinetics/);
+		assert.match(received.get("sample.xlsx")!, /Cure Matrix/);
+	});
 	it("parses .epub container.xml -> OPF manifest & spine order into clean per-chapter Markdown", () => {
 		const pages = extractOfficePages(".epub", makeSampleEpub());
 		assert.equal(pages.length, 2);

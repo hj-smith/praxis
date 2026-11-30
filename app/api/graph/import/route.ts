@@ -7,12 +7,9 @@
  * and runs
  * extractor → auditor → merger over the raw text.
  *
- * Only filename extensions listed in lib/notes-import-limits.ts are taken.
- * Among those files, a PDF (spotted by its %PDF- header) is converted to
- * Markdown first. Other files are decoded as UTF-8 unless a zero byte in
- * their first 8 KiB causes refusal. This is a binary-file heuristic, not
- * complete text or encoding validation. These refusals, and PDFs with
- * nothing to extract, occur before any source record or model call.
+ * The extension selects an available parser. PDF headers also recognize
+ * renamed PDFs. Text notes accept UTF-8 and BOM-marked UTF-16.
+ * Format and path failures are returned alongside other files' results.
  *
  * Small concurrency cap: the model calls are the slow part, and a burst of
  * 25 simultaneous runs would trip provider rate limits — a 3-wide worker
@@ -21,7 +18,8 @@
  * /api/graph/status, as with session runs.
  */
 import { convertPdf, extraction, joinPages, NotesImportError, sourceDirectory } from "@/src/server";
-import { IMPORT_EXTENSIONS, UNSUPPORTED_TYPE_MESSAGE, validNotesPath } from "@/lib/notes-import-limits.ts";
+import { notesFileFormat, validNotesPath } from "@/lib/notes-import-limits.ts";
+import { extractOfficePages } from "@/src/server/office-ocr.ts";
 import { readBoundedFormData } from "@/lib/bounded-form-data.ts";
 import {
 	emit,
@@ -56,11 +54,20 @@ const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d]; // "%PDF-"
 
 type NotesFile = { kind: "notes"; text: string; notice?: string } | { kind: "refused"; error: string };
 
-/** A PDF becomes page-marked Markdown; any other accepted file is read as text. */
+/** Convert a supported file to text before registering its source. */
 async function readNotesFile(file: File): Promise<NotesFile> {
-	if (!IMPORT_EXTENSIONS.test(file.name)) return { kind: "refused", error: UNSUPPORTED_TYPE_MESSAGE };
+	const format = notesFileFormat(file.name);
+	if (!format) return { kind: "refused", error: "No parser is available for this file type." };
 	const bytes = new Uint8Array(await file.arrayBuffer());
 	if (!PDF_MAGIC.every((byte, i) => bytes[i] === byte)) {
+		if (format === "office") {
+			const extension = file.name.slice(file.name.lastIndexOf("."));
+			const pages = extractOfficePages(extension, Buffer.from(bytes.buffer));
+			const text = pages.map(({ page, text }) => page === undefined ? text : `--- Page ${page} ---\n\n${text}`).join("\n\n");
+			return text ? { kind: "notes", text } : { kind: "refused", error: "This document contains no text." };
+		}
+		if (bytes[0] === 0xff && bytes[1] === 0xfe) return { kind: "notes", text: new TextDecoder("utf-16le").decode(bytes) };
+		if (bytes[0] === 0xfe && bytes[1] === 0xff) return { kind: "notes", text: new TextDecoder("utf-16be").decode(bytes) };
 		if (bytes.subarray(0, 8192).includes(0)) return { kind: "refused", error: "This file isn't plain text." };
 		return { kind: "notes", text: new TextDecoder().decode(bytes) };
 	}
@@ -92,23 +99,23 @@ export async function POST(request: Request) {
 		return Response.json({ results: [] as ImportResult[], error: "no files" }, { status: 400 });
 	}
 
-	// PR198: folder-relative identity, matched to either browser filename form.
-	// Validate every path before conversions, metadata writes, or model calls.
+	// Paths identify graph sources. Keep each path paired with its file even
+	// when another entry is missing or invalid.
 	const suppliedPaths = form.getAll("paths");
-	if (suppliedPaths.length > 0 && (suppliedPaths.length !== files.length || suppliedPaths.some((p) => typeof p !== "string"))) {
-		return Response.json({ results: [], error: "Invalid import paths" }, { status: 400 });
-	}
-	const paths = suppliedPaths.length > 0 ? suppliedPaths as string[] : files.map((f) => f.name);
-	if (files.some((file, i) => !validNotesPath(paths[i]!, file.name))) {
-		return Response.json({ results: [], error: "Import contains an unsafe or mismatched relative path" }, { status: 400 });
-	}
 	const results: ImportResult[] = [];
-	const queue = files.map((file, requestIndex) => ({ file, requestIndex, filePath: paths[requestIndex]! }));
+	const queue = files.map((file, requestIndex) => ({
+		file, requestIndex, suppliedPath: suppliedPaths.length > 0 ? suppliedPaths[requestIndex] : file.name,
+	}));
 	const workers = Array.from({ length: Math.min(3, files.length) }, async () => {
 		for (;;) {
 			const next = queue.shift();
 			if (!next) return;
-			const { file, requestIndex, filePath } = next;
+			const { file, requestIndex, suppliedPath } = next;
+			if (typeof suppliedPath !== "string" || !validNotesPath(suppliedPath, file.name)) {
+				results.push({ filePath: file.name, requestIndex, outcome: "failed", ok: false, error: "Invalid or mismatched relative path." });
+				continue;
+			}
+			const filePath = suppliedPath;
 			try {
 				const notes = await readNotesFile(file);
 				if (notes.kind === "refused") {
