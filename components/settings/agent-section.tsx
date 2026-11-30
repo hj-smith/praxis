@@ -208,7 +208,8 @@ export function composeSlotModel(
 	const prev = models?.[slot];
 	const next = { ...models };
 	if (!provider && !id && !thinking) {
-		delete next[slot];
+		if (prev?.cacheRetention === undefined) delete next[slot];
+		else next[slot] = { cacheRetention: prev.cacheRetention };
 		return next;
 	}
 	next[slot] = {
@@ -221,10 +222,13 @@ export function composeSlotModel(
 
 /** Retention is slot-only; selecting Pi default removes the field entirely. */
 export function composeSlotCacheRetention(models: ModelsSettings | undefined, slot: ModelSlotName, value: CacheRetention | undefined): ModelsSettings {
-	const next = { ...models?.[slot] };
-	if (value === undefined) delete next.cacheRetention;
-	else next.cacheRetention = value;
-	return { ...models, [slot]: next };
+	const next = { ...models };
+	const preference = { ...models?.[slot] };
+	if (value === undefined) delete preference.cacheRetention;
+	else preference.cacheRetention = value;
+	if (Object.keys(preference).length) next[slot] = preference;
+	else delete next[slot];
+	return next;
 }
 
 /** Compose: the search-engine preference. null = the explicit pin is
@@ -663,7 +667,6 @@ export function AgentSection({
 									ariaLabel={t("settings.retentionLabel", { tier: slotMeta(t)[slot].label })}
 									testid={`slot-cache-${slot}`}
 									open={thisMenuOpen === "cache"}
-									disabled={!override?.model}
 									onClick={() => setOpenMenu(thisMenuOpen === "cache" ? null : { target: slot, kind: "cache" })}
 									widthClass="w-40"
 								/>}

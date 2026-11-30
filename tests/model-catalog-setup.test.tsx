@@ -8,6 +8,7 @@ import { parseHTML } from "linkedom";
 import { SetupDialog } from "../components/setup-dialog.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { AgentSection } from "../components/settings/agent-section.tsx";
+import { ModelServicesPanel } from "../components/settings/model-services.tsx";
 import { providerKeyLabel, classifyKeys } from "../components/settings/keys-section.tsx";
 import { useModelCatalog } from "../components/model-catalog.ts";
 import { notifySettingsSaved } from "../components/settings-signal.ts";
@@ -377,6 +378,45 @@ test("cache retention is hidden by default, slot-specific, resettable, and prese
 	assert.equal(element("slot-cache-strong").textContent, "Cache: long▾", "hiding did not reset the preference");
 	await render(<Settings key="new-open" />);
 	assert.equal(document.querySelector('[data-testid="slot-cache-strong"]'), null, "a new settings mount starts collapsed");
+});
+
+test("the Claude Code panel exposes tests, manual model entry and translation", async () => {
+	const cli = { ...a, provider: "claude-code", id: "sonnet" };
+	globalThis.fetch = async () => Response.json({
+		providers: [{ id: cli.provider, name: "Claude Code", type: "cli", enabled: true, managed: false, models: [{ id: cli.id, enabled: true }] }],
+		defaults: {}, available: [cli], addable: [],
+	});
+	await render(<ModelServicesPanel />);
+	const panel = element("model-services-panel");
+	const buttons = [...panel.querySelectorAll("button")];
+	assert.equal(buttons.some((button) => button.textContent === "Fetch models"), false);
+	for (const label of ["Test provider", "Test model"]) {
+		const button = buttons.find((item) => item.textContent === label);
+		assert.ok(button);
+		assert.equal(button.disabled, false);
+	}
+	assert.ok(panel.querySelector('input[aria-label="Manual model ID"]'));
+	const option = JSON.stringify([cli.provider, cli.id]);
+	const translation = panel.querySelector('select[aria-label="Reasoning translation"]');
+	assert.ok([...translation!.querySelectorAll("option")].some((item) => item.value === option));
+});
+
+test("an empty slot holds thinking and cache preferences before a model is picked", async () => {
+	installFetch(); await warm();
+	const changes: ModelsSettings[] = [];
+	function Settings() {
+		const [models, setModels] = React.useState<ModelsSettings>({});
+		return <AgentSection agent={undefined} models={models} graph={undefined} compaction={undefined} onCompactionChange={() => true} onSectionChange={() => true} onModelsChange={(next) => { changes.push(next); setModels(next); }} />;
+	}
+	await render(<Settings />);
+	await answer(1, { ...catalog(), slots: { strong: null, cheap: null, vision: null } });
+	await click("models-advanced");
+	await click("slot-cache-cheap"); await click("cache-retention-option-long");
+	assert.deepEqual(changes.at(-1), { cheap: { cacheRetention: "long" } });
+	await click("slot-thinking-cheap"); await click("thinking-option-high");
+	assert.deepEqual(changes.at(-1), { cheap: { thinkingLevel: "high", cacheRetention: "long" } });
+	await click("slot-model-cheap"); await click("model-option-vendor_model_free");
+	assert.deepEqual(changes.at(-1), { cheap: { model: { provider: a.provider, id: a.id }, thinkingLevel: "high", cacheRetention: "long" } });
 });
 
 test("initial setup exposes no advanced controls and preserves all saved retention preferences on Save", async () => {

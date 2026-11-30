@@ -25,6 +25,7 @@ const { refreshSubscriptionModels } = await import("../src/agent/subscription-br
 const { modelCatalog, validateModelsSettings } = await import("../src/server/model-catalog.ts");
 const { readSettings: readSettingsRecord, writeSettings: writeSettingsRecord } = await import("../src/store/settings.ts");
 const { PUT } = await import("../app/api/settings/[section]/route.ts");
+const { effectiveSettings } = await import("../src/server/stores.ts");
 const { clampThinkingLevel, normalizeContext } = await import("@earendil-works/pi-ai");
 const native = piModels().getModels("github-copilot")[0]!;
 const copilot = { provider: "github-copilot-subscription", id: native.id };
@@ -94,32 +95,30 @@ test("thinking preferences on unchanged disconnected models can be changed, remo
 	assert.equal(readSettingsRecord()!.models?.strong?.thinkingLevel, engine.level, "known metadata still clamps on write");
 });
 
-test("introduced or replaced unknown models still reject, without writing any section", async () => {
+test("previously unlisted IDs on known providers save with their exact spelling", async () => {
 	for (const model of [
 		{ provider: copilot.provider, id: "fixture-not-in-catalog" },
 		{ provider: "xai-subscription", id: copilot.id },
-		{ provider: "fixture-unknown-provider", id: copilot.id },
-		{ provider: replacement.provider, id: "fixture-not-in-catalog" },
+		{ provider: replacement.provider, id: "foo/bar-1" },
 	]) {
-		const before = readSettingsRecord();
-		assert.equal((await put({ ...initial, strong: { model } })).status, 400);
-		assert.deepEqual(readSettingsRecord(), before);
+		const strong = { model, thinkingLevel: "high" };
+		const response = await put({ ...initial, strong });
+		assert.equal(response.status, 200);
+		assert.deepEqual(readSettingsRecord()!.models, { ...initial, strong });
 	}
-	writeSettingsRecord({ version: 1, models: { strong: initial.strong } });
-	assert.equal((await put({ strong: initial.strong, cheap: initial.strong })).status, 400, "a pin saved in one slot cannot authorize another slot");
-	assert.equal((await put(initial)).status, 400, "missing slots cannot introduce disconnected models");
 });
 
-test("a first models write cannot introduce disconnected selections", async () => {
+test("a new selection on an unknown provider still rejects without writing", async () => {
+	const before = readSettingsRecord();
+	const model = { provider: "fixture-unknown-provider", id: copilot.id };
+	assert.equal((await put({ ...initial, strong: { model } })).status, 400);
+	assert.deepEqual(readSettingsRecord(), before);
+});
+
+test("a first models write can save disconnected selections", async () => {
 	fs.unlinkSync(path.join(directory, "settings.json"));
-	assert.equal((await put(initial)).status, 400);
-	assert.equal(readSettingsRecord(), null);
-});
-
-test("a replaced stale selection cannot be reintroduced without availability", async () => {
-	assert.equal((await put({ ...initial, strong: { model: replacement } })).status, 200);
-	assert.equal((await put(initial)).status, 400);
-	assert.deepEqual(readSettingsRecord()!.models?.strong?.model, replacement);
+	assert.equal((await put(initial)).status, 200);
+	assert.deepEqual(readSettingsRecord()?.models, initial);
 });
 
 test("slot removal still replaces the whole section, including clearing all slots", async () => {
@@ -129,17 +128,31 @@ test("slot removal still replaces the whole section, including clearing all slot
 	assert.deepEqual(readSettingsRecord()!.models, {});
 });
 
+test("preferences persist on empty slots and are used after choosing a model", async () => {
+	const preferences = { cheap: { thinkingLevel: "high", cacheRetention: "long" }, vision: { cacheRetention: "none" } } as const;
+	const first = await put(preferences);
+	assert.equal(first.status, 200);
+	assert.deepEqual((await first.json()).settings.models, preferences);
+	assert.deepEqual(readSettingsRecord()!.models, preferences);
+	assert.equal(effectiveSettings().models.cheap, null);
+
+	const response = await put({ ...readSettingsRecord()!.models, cheap: { ...readSettingsRecord()!.models!.cheap, model: replacement } });
+	assert.equal(response.status, 200);
+	assert.deepEqual(readSettingsRecord()!.models?.cheap, { ...preferences.cheap, model: replacement });
+	assert.deepEqual(effectiveSettings().models.cheap, { ...replacement, ...preferences.cheap });
+});
+
 test("unchanged model identity does not bypass body shape validation", async () => {
 	for (const body of [
 		{ ...initial, strong: { model: copilot, thinkingLevel: 7 } },
-		{ ...initial, strong: { thinkingLevel: "high" } },
+		{ ...initial, strong: { cacheRetention: "invalid" } },
 		{ ...initial, strong: { model: { provider: copilot.provider } } },
 	]) assert.equal((await put(body)).status, 400);
 	assert.deepEqual(readSettingsRecord()!.models, initial);
 });
 
-test("standalone catalog validation stays strict without a stored section", () => {
-	assert.equal(validateModelsSettings(initial).ok, false);
+test("provider validation accepts disconnected selections without a stored section", () => {
+	assert.equal(validateModelsSettings(initial).ok, true);
 	assert.equal(validateModelsSettings({ strong: { model: replacement } }).ok, true);
 });
 
