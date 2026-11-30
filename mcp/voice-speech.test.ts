@@ -11,3 +11,18 @@ test("saved spoken answer with another pending question finishes immediately; op
  assert.ok(await deps.grade(job,()=>{},new AbortController().signal));
  assert.equal((await deps.question("copy")).answer_as,"text");
 });
+
+test("a second recording preserves its own transcript after the original answer has been saved", async () => {
+ const original = { role: "toolResult", toolCallId: "q1", details: { spoken: { via: "speech", transcript: "Original recording" } } } as unknown as LhMessage;
+ const deps = speechDependencies({
+  getChat: async () => ({ messages: [original], turnInFlight: false }),
+  request: async () => { throw new Error("must not resubmit the original answer"); },
+ });
+ const job: VoiceJob = {
+  id: "attempt-2", link_id: "attempt-1", session_id: "s", question_id: "q1", prompt_text: "Question", lang: "en", created_at: 1, status: "running",
+  analysis: { transcript: "Second recording", lang: "en", durationMs: 1000, reference: "transcript", scoringMode: "text-confidence-only", words: [], pronunciation: null, notes: [] },
+ };
+ const result = await deps.grade(job, () => {}, new AbortController().signal);
+ assert.equal(result?.transcript, "Second recording");
+ assert.match(result!.spoken_summary, /录音已转写保存/);
+});

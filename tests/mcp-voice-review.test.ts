@@ -10,15 +10,13 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { runInNewContext } from "node:vm";
 import { pathToFileURL } from "node:url";
 import { createHmac } from "node:crypto";
-import { VoiceJobs, startVoiceJobs, DEFAULT_VOICE_RETENTION_MS, type VoiceDeps, type VoiceJob } from "../mcp/voice-jobs.ts";
-import { CAPABILITY_AUTH_ROUTES, BEARER_AUDIO_UPLOAD_ROUTE, VOICE_TOOL_SCOPES, publicBaseUrl, RESULT_GRACE_MS, VoiceError, verifyCapability } from "../mcp/voice-capability.ts";
+import { VoiceJobs, startVoiceJobs, type VoiceDeps, type VoiceJob } from "../mcp/voice-jobs.ts";
+import { CAPABILITY_AUTH_ROUTES, BEARER_AUDIO_UPLOAD_ROUTE, VOICE_TOOL_SCOPES, publicBaseUrl, VoiceError, verifyCapability } from "../mcp/voice-capability.ts";
 import { handleVoiceRequest } from "../mcp/voice-http.ts";
 import { transcodeAudio, speechDependencies, voiceResult } from "../mcp/voice-speech.ts";
 import type { SpeechAnalysis } from "../components/speech/types.ts";
 import type { LhMessage } from "../src/core/index.ts";
 import { RECORDING_SCRIPT, recordingPage } from "../mcp/voice-page.ts";
-import { movAudioDecoder } from "../mcp/voice-mov.ts";
-import { assertAudioOnlyOgg, assertAudioOnlyWebm } from "../mcp/voice-track-guards.ts";
 
 const analysis: SpeechAnalysis = { transcript: "Hello world", lang: "en", durationMs: 1000, reference: "expected", scoringMode: "phoneme-gop", words: [], pronunciation: null, notes: [] };
 const base = "http://127.0.0.1";
@@ -34,18 +32,20 @@ function wav(seconds = 1) {
 function dependencies(overrides: Partial<VoiceDeps> = {}): VoiceDeps {
 	return { question: async () => ({ id: "question", prompt: "Say hello" }), transcode: async (_, out) => { fs.writeFileSync(out, wav()); }, analyze: async () => analysis, grade: async j => voiceResult(j.analysis!, "Score: 8/10"), ...overrides };
 }
-function setup(t: TestContext, deps = dependencies(), clock?: () => number, retentionMs?: number) {
-	const dir = directory(); const jobs = new VoiceJobs(dir, deps, clock, { retentionMs }); t.after(() => jobs.close()); return { jobs, dir };
+function setup(t: TestContext, deps = dependencies(), clock?: () => number) {
+	const dir = directory(); const jobs = new VoiceJobs(dir, deps, clock); t.after(() => jobs.close()); return { jobs, dir };
 }
 async function* audio() { yield wav(); }
 
-test("voice review: stale numeric and reused-PID locks cannot block startup", async () => {
-	for (const oldLock of [String(process.pid), JSON.stringify({ pid: process.pid, startedAt: 1 }), "corrupt lock"]) {
-		const dir = directory(); fs.writeFileSync(path.join(dir, "worker.lock"), oldLock);
-		const jobs = new VoiceJobs(dir, dependencies());
-		assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "worker.lock"), "utf8")).pid, process.pid);
-		assert.ok((await jobs.prepare({session_id:"s"},base)).job_id); await jobs.close();
-	}
+test("voice review: worker.lock is neither created nor consulted", async () => {
+	const dir = directory(), lock = path.join(dir, "worker.lock");
+	await new VoiceJobs(dir, dependencies()).close();
+	assert.equal(fs.existsSync(lock), false);
+	fs.mkdirSync(lock);
+	const jobs = new VoiceJobs(dir, dependencies());
+	assert.ok((await jobs.prepare({ session_id: "s" }, base)).job_id);
+	await jobs.close();
+	assert.ok(fs.statSync(lock).isDirectory());
 });
 test("voice review: corrupt records are quarantined while valid records recover", async t => {
 	const dir = directory(); let jobs = new VoiceJobs(dir, dependencies());
@@ -64,18 +64,24 @@ test("voice review: unrecoverable voice startup errors disable voice without thr
 	await service.close();
 	assert.deepEqual(messages, ["MCP startVoiceJobs Error"]);
 });
-test("voice review: expired records leave disk and memory after retention", async t => {
-	let now = 1000; const {jobs,dir}=setup(t,dependencies(),()=>now,DEFAULT_VOICE_RETENTION_MS);
-	const p=await jobs.prepare({session_id:"s"},base); const expires=Date.parse(p.expires_at);
-	now=expires+RESULT_GRACE_MS+DEFAULT_VOICE_RETENTION_MS-1; assert.equal(jobs.get(p.job_id).status,"expired");
-	now++; assert.throws(()=>jobs.get(p.job_id),/找不到/); assert.equal(fs.existsSync(path.join(dir,`${p.job_id}.json`)),false);
-});
-test("voice review: retention tolerates already-removed JSON and still removes its map entry", async t => {
-	let now=1000;const {jobs,dir}=setup(t,dependencies(),()=>now,0);const p=await jobs.prepare({session_id:"s"},base);
-	fs.unlinkSync(path.join(dir,p.job_id+".json"));
-	// Land the expired state before removing JSON again, then cross read grace.
-	now=Date.parse(p.expires_at);jobs.get(p.job_id);fs.unlinkSync(path.join(dir,p.job_id+".json"));
-	now+=RESULT_GRACE_MS;assert.throws(()=>jobs.get(p.job_id),e=>e instanceof VoiceError&&e.code==="unknown_job");
+test("voice review: old expired jobs and completed results survive restart", async t => {
+	const dir = directory();
+	let jobs = new VoiceJobs(dir, dependencies(), () => 1000);
+	const old = await jobs.prepare({ session_id: "old" }, base);
+	const complete = await jobs.prepare({ session_id: "complete" }, base);
+	await jobs.upload(jobs.get(complete.job_id), audio());
+	await until(() => jobs.get(complete.job_id).status === "done");
+	await jobs.close();
+	const file = path.join(dir, `${old.job_id}.json`);
+	fs.writeFileSync(file, JSON.stringify({ ...jobs.get(old.job_id), status: "expired", format: "mp4", expires_at: 2000 }));
+	jobs = new VoiceJobs(dir, dependencies(), () => 100 * 86_400_000);
+	t.after(() => jobs.close());
+	const root = jobs.capability(old.record_url.split("/").at(-1)!);
+	assert.equal(root.status, "waiting_for_audio");
+	assert.equal(jobs.status(complete.job_id).result?.transcript, analysis.transcript);
+	await jobs.upload(root, audio());
+	await until(() => jobs.get(root.id).status === "done");
+	assert.ok(fs.existsSync(file));
 });
 test("voice review: pure and bound HMAC checks do not require any job lookup", async t => {
 	const secret=Buffer.alloc(32,7),id="a".repeat(32),token=id+"."+createHmac("sha256",secret).update("voice:"+id).digest("base64url");
@@ -200,13 +206,17 @@ async function httpFixture(t: TestContext, uploadTimeoutMs=30000) {
 	t.after(()=>new Promise<void>(r=>{server.closeAllConnections();server.close(()=>r())}));
 	const prepared=await jobs.prepare({session_id:"s"},`http://127.0.0.1:${port}`);return {jobs,dir,port,prepared};
 }
-test("voice review: real socket disconnect consumes the link and removes partial audio", async t => {
+test("voice review: a disconnected upload can be retried on the same link", async t => {
 	const {jobs,dir,port,prepared}=await httpFixture(t);
 	const socket=connect(port,"127.0.0.1");socket.on("error",()=>{});await once(socket,"connect");
 	socket.write(`POST ${new URL(prepared.upload_url).pathname} HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nContent-Type: audio/wav\r\n\r\n20\r\nRIFF`);
 	await until(()=>jobs.get(prepared.job_id).used_at!==undefined);socket.destroy();
 	await until(()=>jobs.get(prepared.job_id).status==="error");assert.equal(fs.existsSync(path.join(dir,prepared.job_id+".audio")),false);
-	assert.equal((await fetch(prepared.upload_url,{method:"POST",body:wav()})).status,409);
+	const retry = await fetch(prepared.upload_url, { method: "POST", body: wav() });
+	assert.equal(retry.status, 202);
+	const { job_id } = await retry.json();
+	assert.notEqual(job_id, prepared.job_id);
+	await until(() => jobs.get(job_id).status === "done");
 });
 test("voice review: real socket inactivity timeout closes stalled upload and cleans audio", async t => {
 	const {jobs,dir,port,prepared}=await httpFixture(t,50);
@@ -227,38 +237,17 @@ test("voice review: CORS/OPTIONS never grants cross-origin access or consumes a 
 
 const ffmpeg=process.env.LH_FFMPEG_PATH??"ffmpeg";
 const hasFfmpeg=spawnSync(ffmpeg,["-version"],{windowsHide:true,stdio:"ignore"}).status===0;
-test("voice review: real ffmpeg accepts forced decoders with restricted container transports",{skip:!hasFfmpeg},async()=>{
-	const dir=directory(), source=path.join(dir,"source.wav");fs.writeFileSync(source,wav());
-	const cases=[{format:"wav",ext:"wav",codec:"pcm_s16le"},{format:"webm",ext:"webm",codec:"libopus"},{format:"ogg",ext:"ogg",codec:"libopus"},{format:"mp4",ext:"m4a",codec:"aac"},{format:"mp3",ext:"mp3",codec:"libmp3lame"}];
-	for(const c of cases){const input=path.join(dir,"input."+c.ext);execFileSync(ffmpeg,["-v","error","-y","-i",source,"-c:a",c.codec,...(c.format==="mp4"?["-movflags","+faststart"]:[]),input],{windowsHide:true});await transcodeAudio(input,path.join(dir,"out-"+c.format+".wav"),new AbortController().signal,c.format);assert.ok(fs.statSync(path.join(dir,"out-"+c.format+".wav")).size>1000,c.format);}
+test("voice review: ffmpeg probes MOV, 3GP, WebM, Ogg and other audio formats", { skip: !hasFfmpeg }, async () => {
+	const dir = directory(), source = path.join(dir, "source.wav");
+	fs.writeFileSync(source, wav());
+	const cases = [["wav", "pcm_s16le"], ["webm", "libopus"], ["ogg", "libopus"], ["mov", "aac"], ["3gp", "aac"], ["m4a", "alac"], ["mp3", "libmp3lame"]];
+	for (const [extension, codec] of cases) {
+		const input = path.join(dir, `input.${extension}`), output = path.join(dir, `${extension}.wav`);
+		execFileSync(ffmpeg, ["-v", "error", "-y", "-i", source, "-c:a", codec!, input], { windowsHide: true });
+		await transcodeAudio(input, output, new AbortController().signal);
+		assert.ok(fs.statSync(output).size > 1000, extension);
+	}
 });
-
-function externalMovReference(original: Buffer, uri: string): Buffer {
-	let entry = -1; let entryEnd = -1; let ancestors: number[] = [];
-	const walk = (start: number, end: number, parents: number[]) => {
-		for (let offset = start; offset + 8 <= end;) {
-			const size = original.readUInt32BE(offset), type = original.toString("ascii", offset + 4, offset + 8);
-			assert.ok(size >= 8 && offset + size <= end);
-			if (type === "dref") {
-				assert.equal(original.readUInt32BE(offset + 12), 1);
-				entry = offset + 16; entryEnd = entry + original.readUInt32BE(entry);
-				assert.equal(original.toString("ascii", entry + 4, entry + 8), "url ");
-				ancestors = [...parents, offset]; return;
-			}
-			if (["moov", "trak", "mdia", "minf", "dinf"].includes(type)) walk(offset + 8, offset + size, [...parents, offset]);
-			if (entry >= 0) return;
-			offset += size;
-		}
-	};
-	walk(0, original.length, []); assert.ok(entry >= 0);
-	const location = Buffer.from(uri + "\0"), reference = Buffer.alloc(12 + location.length);
-	reference.writeUInt32BE(reference.length); reference.write("url ", 4); // flags=0 means external
-	location.copy(reference, 12);
-	const result = Buffer.concat([original.subarray(0, entry), reference, original.subarray(entryEnd)]);
-	const delta = reference.length - (entryEnd - entry);
-	for (const offset of ancestors) result.writeUInt32BE(original.readUInt32BE(offset) + delta, offset);
-	return result;
-}
 
 test("voice MOV: real ffmpeg decodes trailing-moov AAC and ALAC M4A from stored files", {skip:!hasFfmpeg}, async () => {
 	const dir = directory(), source = path.join(dir, "source.wav"); fs.writeFileSync(source, wav(15));
@@ -272,92 +261,51 @@ test("voice MOV: real ffmpeg decodes trailing-moov AAC and ALAC M4A from stored 
 			const oldPipe = spawnSync(ffmpeg, ["-v", "error", "-xerror", "-f", "mp4", "-c:a", "aac", "-i", "pipe:0", "-f", "null", "-"], {input:encoded,windowsHide:true});
 			assert.notEqual(oldPipe.status, 0, "fixture reproduces non-seekable input failure");
 		}
-		await transcodeAudio(input, output, new AbortController().signal, "mp4");
+		await transcodeAudio(input, output, new AbortController().signal);
 		assert.ok(fs.statSync(output).size >= 14 * 32000, codec + " decodes the full clip");
 	}
 });
 
-test("voice MOV: real ffmpeg decodes fragmented MP4 and still enforces duration limits", {skip:!hasFfmpeg}, async () => {
-	const dir = directory(), source = path.join(dir, "source.wav"), input = path.join(dir, "fragmented.mp4"), output = path.join(dir, "out.wav");
-	fs.writeFileSync(source, wav(2));
-	const encode = () => execFileSync(ffmpeg, ["-v", "error", "-y", "-i", source, "-c:a", "aac", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", input], {windowsHide:true});
-	encode(); const encoded = fs.readFileSync(input);
-	assert.ok(encoded.indexOf(Buffer.from("moof")) > encoded.indexOf(Buffer.from("moov")));
-	await transcodeAudio(input, output, new AbortController().signal, "mp4");
-	assert.ok(fs.statSync(output).size >= 32000);
-	fs.writeFileSync(source, wav(601)); encode();
-	await assert.rejects(transcodeAudio(input, output, new AbortController().signal, "mp4"), e => e instanceof VoiceError && e.code === "too_long");
+test("voice MOV: a 15-minute M4A above 40 MB reaches ASR after real FFmpeg decoding", { skip: !hasFfmpeg }, async t => {
+	const dir = directory(), input = path.join(dir, "long.m4a");
+	execFileSync(ffmpeg, ["-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=r=48000:d=900:seed=20", "-c:a", "alac", "-sample_fmt", "s16p", input], { windowsHide: true });
+	const inputBytes = fs.statSync(input).size;
+	assert.ok(inputBytes > 40_000_000);
+	const ffprobe = path.isAbsolute(ffmpeg) ? path.join(path.dirname(ffmpeg), process.platform === "win32" ? "ffprobe.exe" : "ffprobe") : "ffprobe";
+	let seconds = 0;
+	const { jobs } = setup(t, dependencies({
+		transcode: transcodeAudio,
+		analyze: async output => {
+			seconds = Number(execFileSync(ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", output], { encoding: "utf8", windowsHide: true }));
+			return analysis;
+		},
+	}));
+	const prepared = await jobs.prepare({ session_id: "long" }, base);
+	const upload = await jobs.upload(jobs.get(prepared.job_id), fs.createReadStream(input));
+	assert.equal(upload.upload_offset, inputBytes);
+	await until(() => ["done", "error"].includes(jobs.get(upload.job_id).status));
+	const result = jobs.status(upload.job_id);
+	assert.equal(result.status, "done", result.error?.message);
+	assert.equal(seconds, 900);
+	assert.equal(result.result?.transcript, analysis.transcript);
 });
 
-test("voice MOV: external dref and MOV-disguised playlists remain rejected", {skip:!hasFfmpeg}, async () => {
-	const dir = directory(), source = path.join(dir, "source.wav"), input = path.join(dir, "local.m4a");
-	fs.writeFileSync(source, wav());
-	execFileSync(ffmpeg, ["-v", "error", "-y", "-i", source, "-c:a", "aac", input], {windowsHide:true});
-	const encoded = fs.readFileSync(input), external = path.join(dir, "external.m4a");
-	fs.writeFileSync(external, encoded);
-	const referenced = path.join(dir, "reference.m4a"), output = path.join(dir, "rejected.wav");
-	fs.writeFileSync(referenced, externalMovReference(encoded, pathToFileURL(external).href));
-	await assert.rejects(transcodeAudio(referenced, output, new AbortController().signal, "mp4"), e => e instanceof VoiceError && e.code === "external_reference");
-	assert.equal(fs.existsSync(output), false, "external reference is rejected before decoding");
-	const disguised = path.join(dir, "playlist.m4a");
-	fs.writeFileSync(disguised, Buffer.concat([encoded.subarray(0, encoded.readUInt32BE(0)), Buffer.from("#EXTM3U\n" + pathToFileURL(external).href + "\n")]));
-	await assert.rejects(transcodeAudio(disguised, output, new AbortController().signal, "mp4"), e => e instanceof VoiceError && e.code === "invalid_audio");
+test("voice review: an uploaded playlist cannot open a different file", { skip: !hasFfmpeg }, async () => {
+	const dir = directory(), segment = path.join(dir, "fixture.ts"), playlist = path.join(dir, "playlist.audio");
+	execFileSync(ffmpeg, ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", "-c:a", "aac", "-f", "mpegts", segment], { windowsHide: true });
+	fs.writeFileSync(playlist, `#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n${pathToFileURL(segment).href}\n#EXT-X-ENDLIST\n`);
+	const output = path.join(dir, "out.wav");
+	await assert.rejects(transcodeAudio(playlist, output, new AbortController().signal), error => error instanceof VoiceError && /not on whitelist|Not detecting m3u8\/hls/.test(error.message));
 	assert.equal(fs.existsSync(output), false);
 });
 
-function movBox(type:string, body:Buffer):Buffer {
-	const header=Buffer.alloc(8);header.writeUInt32BE(body.length+8);header.write(type,4);return Buffer.concat([header,body]);
-}
-function movFixture(codec="mp4a",handler="soun",handlerLength=12):Buffer {
-	const count=Buffer.from([0,0,0,1]),flags=Buffer.alloc(4),reference=movBox("url ",count);
-	const dref=movBox("dref",Buffer.concat([flags,count,reference]));
-	const sample=Buffer.alloc(8);sample.writeUInt16BE(1,6);
-	const stsd=movBox("stsd",Buffer.concat([flags,count,movBox(codec,sample)]));
-	const minf=movBox("minf",Buffer.concat([movBox("dinf",dref),movBox("stbl",stsd)]));
-	const hdlr=Buffer.alloc(handlerLength);if(handlerLength>=12)hdlr.write(handler,8);
-	return Buffer.concat([movBox("ftyp",Buffer.from("M4A \0\0\0\0")),movBox("moov",movBox("trak",movBox("mdia",Buffer.concat([movBox("hdlr",hdlr),minf]))))]);
-}
-test("voice MOV: malformed box sizes, counts and truncated handlers fail safely",()=>{
-	assert.equal(movAudioDecoder(movFixture()),"aac");
-	const zeroFinal=movFixture();zeroFinal.writeUInt32BE(0,zeroFinal.indexOf("moov")-4);
-	assert.equal(movAudioDecoder(zeroFinal),"aac","a legal size-zero final box extends to EOF");
-	const cases:Buffer[]=[];
-	const zeroSibling=movFixture();zeroSibling.writeUInt32BE(0,zeroSibling.indexOf("hdlr")-4);cases.push(zeroSibling);
-	const oversized=movFixture(),moov=oversized.indexOf("moov")-4;oversized.writeUInt32BE(1,moov);oversized.writeBigUInt64BE(BigInt(oversized.length+1),moov+8);cases.push(oversized);
-	const shortSize=movFixture();shortSize.writeUInt32BE(4,shortSize.indexOf("moov")-4);cases.push(shortSize);
-	for(const type of ["stsd","dref"]){const mismatch=movFixture();mismatch.writeUInt32BE(2,mismatch.indexOf(type)+8);cases.push(mismatch)}
-	cases.push(movFixture("mp4a","soun",8));
-	for(const malformed of cases)assert.throws(()=>movAudioDecoder(malformed),e=>e instanceof VoiceError&&e.code==="invalid_audio");
-});
-test("voice MOV: non-AAC/ALAC codecs and non-soun handlers are rejected",()=>{
-	assert.equal(movAudioDecoder(movFixture("alac")),"alac");
-	for(const codec of ["lpcm","enca"])assert.throws(()=>movAudioDecoder(movFixture(codec)),e=>e instanceof VoiceError&&e.code==="unsupported_codec");
-	for(const handler of ["vide","text","meta"])assert.throws(()=>movAudioDecoder(movFixture("mp4a",handler)),e=>e instanceof VoiceError&&e.code==="non_audio_track");
-});
-function ebml(id:string,body:Buffer):Buffer { assert.ok(body.length<127);return Buffer.concat([Buffer.from(id,"hex"),Buffer.from([128+body.length]),body]); }
-function webmTrack(codec:string,type=2):Buffer {
-	return Buffer.concat([ebml("1a45dfa3",Buffer.alloc(0)),ebml("18538067",Buffer.concat([ebml("1654ae6b",ebml("ae",Buffer.concat([ebml("83",Buffer.from([type])),ebml("86",Buffer.from(codec))]))),ebml("1f43b675",Buffer.from("V_VP9 in media payload is not a codec ID"))]))]);
-}
-test("voice WebM: video CodecIDs and non-audio TrackTypes are rejected without scanning media bytes",()=>{
-	assert.doesNotThrow(()=>assertAudioOnlyWebm(webmTrack("A_OPUS")));
-	assert.throws(()=>assertAudioOnlyWebm(webmTrack("V_VP9")),e=>e instanceof VoiceError&&e.code==="non_audio_track");
-	assert.throws(()=>assertAudioOnlyWebm(webmTrack("A_OPUS",1)),e=>e instanceof VoiceError&&e.code==="non_audio_track");
-});
-function oggPage(body:Buffer,bos=true):Buffer {
-	const header=Buffer.alloc(28);header.write("OggS");header[5]=bos?2:0;header[26]=1;header[27]=body.length;return Buffer.concat([header,body]);
-}
-test("voice Ogg: Theora and mixed audio/video streams are rejected at BOS",()=>{
-	const audioPage=oggPage(Buffer.from("OpusHead")),videoPage=oggPage(Buffer.concat([Buffer.from([128]),Buffer.from("theora")]));
-	assert.doesNotThrow(()=>assertAudioOnlyOgg(Buffer.concat([audioPage,oggPage(Buffer.from("theora inside audio payload"),false)])));
-	for(const bytes of [videoPage,Buffer.concat([audioPage,videoPage])])assert.throws(()=>assertAudioOnlyOgg(bytes),e=>e instanceof VoiceError&&e.code==="non_audio_track");
-});
-test("voice review: real ffmpeg path rejects ID3 playlists, mismatched containers and overlength",{skip:!hasFfmpeg},async()=>{
-	const dir=directory(), source=path.join(dir,"source.wav"),out=path.join(dir,"out.wav");fs.writeFileSync(source,wav());
-	const playlist=path.join(dir,"playlist.mp3");fs.writeFileSync(playlist,Buffer.concat([Buffer.from([73,68,51,4,0,0,0,0,0,0]),Buffer.from("#EXTM3U\nfile:///never-open.wav\n")]));
-	await assert.rejects(transcodeAudio(playlist,out,new AbortController().signal),e=>e instanceof VoiceError&&e.code==="invalid_audio");
-	await assert.rejects(transcodeAudio(source,out,new AbortController().signal,"mp4"),e=>e instanceof VoiceError&&e.code==="invalid_audio");
-	const disguised=path.join(dir,"fake.mp3");fs.writeFileSync(disguised,Buffer.concat([Buffer.from([255,251,144,0]),Buffer.from("#EXTM3U\nfile:///never-open.wav\n")]));
-	await assert.rejects(transcodeAudio(disguised,out,new AbortController().signal),e=>e instanceof VoiceError&&e.code==="decode_failed");
-	fs.writeFileSync(source,wav(601));await assert.rejects(transcodeAudio(source,out,new AbortController().signal),e=>e instanceof VoiceError&&e.code==="too_long");
-	fs.writeFileSync(source,wav(610));await assert.rejects(transcodeAudio(source,out,new AbortController().signal),e=>e instanceof VoiceError&&e.code==="too_long");
+test("voice review: image uploads report ffmpeg's original missing-audio error", { skip: !hasFfmpeg }, async t => {
+	const { jobs } = setup(t, dependencies({ transcode: transcodeAudio }));
+	const image = Buffer.from("P6\n1 1\n255\n\xFF\x00\x00", "latin1");
+	const prepared = await jobs.prepare({ session_id: "image" }, base);
+	const status = await jobs.upload(jobs.get(prepared.job_id), (async function* () { yield image; })());
+	await until(() => jobs.get(status.job_id).status === "error");
+	const reason = jobs.status(status.job_id).error!.message;
+	assert.match(reason, /Stream map .* matches no streams/);
+	assert.match(reason, /0:a:0/);
 });
