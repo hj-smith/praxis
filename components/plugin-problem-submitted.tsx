@@ -4,7 +4,7 @@ import { pluginItemLabel } from "@/lib/i18n/plugin-copy";
 
 
 import { useEffect, useRef, useState } from "react";
-import { clonePluginQuestionJson, freezePluginQuestionValue, readPluginProblemSubmission,
+import { clonePluginQuestionJson, readPluginProblemSubmission,
   type PluginProblemSnapshot, type PluginProblemSubmission, type PluginCleanup } from "@/src/core";
 import type { ProblemRendererRegistration } from "./plugin-manager";
 import { usePlugins } from "./plugins";
@@ -41,8 +41,8 @@ function SubmittedBody({ submitted, snapshot, chatId, registration }: { submitte
     const fail = () => { if (!controller.signal.aborted) { release(); setFailed(true); } };
     try {
       Promise.resolve(mount(container, Object.freeze({ ...problemMountContext(snapshot, chatId, controller.signal),
-        submission: freezePluginQuestionValue(clonePluginQuestionJson(submitted.submission)),
-        ...(snapshot.requiresProcessing && submitted.processing ? { processing: freezePluginQuestionValue(clonePluginQuestionJson(submitted.processing)) as PluginProblemSubmission["processing"] } : {}), headerContainer: suffix, footerContainer,
+        submission: clonePluginQuestionJson(submitted.submission),
+        ...(snapshot.requiresProcessing && submitted.processing ? { processing: clonePluginQuestionJson(submitted.processing) as PluginProblemSubmission["processing"] } : {}), headerContainer: suffix, footerContainer,
       }))).then(value => { if (controller.signal.aborted) dispose(value); else cleanup = value; }, fail);
     } catch { fail(); }
     return release;

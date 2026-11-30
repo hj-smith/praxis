@@ -60,6 +60,7 @@ export interface LhViewPart extends Record<string, unknown> {
 	sourceContentIndex?: number;
 	/** Must be selected before any generic tool renderer; never a raw trace. */
 	pluginQuestion?: Exclude<PluginQuestionAnnotationRead, { status: "absent" }>;
+	pluginPoseError?: boolean;
 	pluginProblem?: PluginProblemSnapshot;
 	input?: unknown;
 	output?: unknown;
@@ -110,8 +111,15 @@ function textPart(text: string): LhViewPart {
 
 /** The result a tool part should show, from a native toolResult. */
 function applyResult(part: LhViewPart, result: ToolResultMessage): void {
+	const details = result.details as { pluginPose?: boolean; problems?: string[] } | undefined;
+	if (result.isError && details?.pluginPose === true && Array.isArray(details.problems)) {
+		part.state = "output-error";
+		part.pluginPoseError = true;
+		part.errorText = details.problems.join("\n");
+		return;
+	}
 	if (part.pluginQuestion) {
-		// Authored payload/error prose must never escape through generic trace.
+		// Other tool traces can contain the raw question payload.
 		if (result.isError) { part.state = "output-error"; return; }
 		part.state = "output-available";
 		part.output = result.details;

@@ -1,5 +1,5 @@
 import {
-	clonePluginQuestionJson, freezePluginQuestionValue,
+	clonePluginQuestionJson,
 	type PluginQuestionAnswerState, type PluginQuestionEditorHandle,
 	type PluginQuestionEditorKey, type PluginQuestionEditorProps,
 	type PluginProblemEditorHandle, type PluginProblemEditorProps,
@@ -7,7 +7,7 @@ import {
 
 export function controlledPluginAnswer(value: PluginQuestionAnswerState): PluginQuestionAnswerState {
 	if (!value || !["empty", "ready", "unready"].includes(value.status)) throw new Error("Invalid answer state");
-	return value.status === "empty" ? Object.freeze({ status: "empty" }) : freezePluginQuestionValue({ status: value.status, value: clonePluginQuestionJson(value.value) });
+	return value.status === "empty" ? { status: "empty" } : { status: value.status, value: clonePluginQuestionJson(value.value) };
 }
 type EditorHandle = Pick<PluginQuestionEditorHandle, "focus" | "dispose" | "handleKeyDown" | "appendTranscript"> & { update: unknown };
 /** Both question and practice editors use one generation/cleanup authority. */

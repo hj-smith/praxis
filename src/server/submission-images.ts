@@ -35,7 +35,7 @@ export async function prepareSubmissionImages(
 		// Submission PNGs may still be decoded by the real processor; do not
 		// silently narrow the approved PNG format family to static files.
 		const detected = detectSupportedImageMimeType(bytes) ?? (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? "image/png" : null);
-		if (!bytes.length || bytes.toString("base64") !== image.data || detected !== image.mimeType)
+		if (!bytes.length || detected !== image.mimeType)
 			throw new ChatInputError("Submitted image bytes do not match their declared format");
 		return { bytes, mimeType: image.mimeType };
 	});
@@ -57,7 +57,7 @@ export async function prepareSubmissionImages(
 export async function prepareProblemSubmissionImageChannels(images: PluginProblemSubmissionImages | undefined, engine: ImageEngine): Promise<PluginProblemSubmissionImages | undefined> {
 	if (images === undefined) return undefined;
 	try { images = preparePluginProblemSubmissionImages(images); }
-	catch { throw new ChatInputError("Invalid problem submission images"); }
+	catch (error) { throw new ChatInputError(String(error)); }
 	const [submission, thinking] = await Promise.all([prepareSubmissionImages(images.submission, engine), prepareSubmissionImages(images.thinking, engine)]);
 	return submission || thinking ? { ...(submission ? { submission } : {}), ...(thinking ? { thinking } : {}) } : undefined;
 }

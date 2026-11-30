@@ -53,7 +53,7 @@ test("plugin host answer envelope retains independent images outside arbitrary J
 	assert(saved);
 	assert.equal(saved.answer, false);
 	assert.deepEqual(saved.images, images);
-	assert(Object.isFrozen(saved.images?.answer));
+	assert.equal(Object.isFrozen(saved.images?.answer), false);
 	const content = nativeAnswerContent(JSON.stringify(pluginAnswer), saved.images);
 	assert.deepEqual(content.filter(block => block.type === "image"), [answerImage, thinkingImage, readingImage]);
 	assert.deepEqual(readPluginQuestionAnswer({ ...pluginAnswer, images: { answer: [] } }, snapshot), pluginAnswer);

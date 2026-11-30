@@ -33,7 +33,7 @@ const contribution = { pluginId: "fixture", definition, variant: "probe" as cons
 function readEvents(text: string): any[] {
 	return text.split("\n").filter(line => line.startsWith("data: {")).map(line => JSON.parse(line.slice(6)));
 }
-async function nativePose(mixed = false, sameId = false, admission?: "admitted" | "denied") {
+async function nativePose(mixed = false, sameId = false, admission?: "admitted" | "denied", poseDefinition = definition) {
 	const faux = createFauxCore({});
 	faux.setResponses([
 		fauxAssistantMessage([
@@ -55,7 +55,7 @@ async function nativePose(mixed = false, sameId = false, admission?: "admitted" 
 			}
 			return faux.streamSimple(model, context, options);
 		} },
-		pluginContributions: () => ({ instructions: [], tools: mixed ? [{ name: "ordinary", label: "ordinary", description: "Ordinary", parameters: Type.Object({}), execute: async () => ({ content: [{ type: "text", text: "Question posed" }], details: null }) }] : [], questionTypes: [contribution] }),
+		pluginContributions: () => ({ instructions: [], tools: mixed ? [{ name: "ordinary", label: "ordinary", description: "Ordinary", parameters: Type.Object({}), execute: async () => ({ content: [{ type: "text", text: "Question posed" }], details: null }) }] : [], questionTypes: [{ ...contribution, definition: poseDefinition }] }),
 	});
 	let canonical: LhMessage[] = [];
 	const handle = runPiTurn({ agent, requestCycle, usedToolCallIds: new Set(["call"]), onFinish(messages) { canonical = messages as LhMessage[]; } });
@@ -63,16 +63,16 @@ async function nativePose(mixed = false, sameId = false, admission?: "admitted" 
 	return { faux, agent, canonical, wire, user, handle };
 }
 
-test("validated native pose binds normalized immutable input, exact remapped occurrence and hides every temporary ack carrier", async () => {
+test("validated native pose binds normalized input, exact remapped occurrence and hides every temporary ack carrier", async () => {
 	const { faux, agent, canonical, wire } = await nativePose();
 	assert.equal(faux.state.callCount, 1);
 	const snapshot = pendingPluginQuestionOf(canonical)!;
 	assert(snapshot);
 	assert.equal(snapshot.occurrence.toolCallId, "call~2");
 	assert.equal(snapshot.input.question, "Write a value.\n");
-	assert(Object.isFrozen(snapshot.input));
+	assert.equal(Object.isFrozen(snapshot.input), false);
 	assert.equal(Object.isFrozen(snapshot), false);
-	assert(Object.isFrozen(snapshot.occurrence));
+	assert.equal(Object.isFrozen(snapshot.occurrence), false);
 	assert.equal(Object.isFrozen(snapshot.questionSchema), false);
 	assert(readPluginQuestionSnapshot(snapshot));
 	assert.equal(canonical.filter(message => message.role === "toolResult").length, 0);
@@ -92,7 +92,16 @@ test("validated native pose binds normalized immutable input, exact remapped occ
 		}
 	}
 	assert(!JSON.stringify(toLlmMessages(canonical)).includes("lhQuestions"));
+});test("a failed plugin pose projects the original exception into the transcript", async () => {
+	const { canonical } = await nativePose(false, false, undefined, {
+		...definition, validateQuestion() { throw new TypeError("x is undefined"); },
+	});
+	const part = projectView(canonical).flatMap(message => message.parts).find(part => part.pluginQuestion);
+	assert.equal(part?.state, "output-error");
+	assert.equal(part?.errorText, "TypeError: x is undefined");
+	assert.equal(pendingPluginQuestionOf(canonical), undefined);
 });
+
 
 test("a successful pose stops a mixed batch despite a failed sibling; ordinary results and failed attempts persist", async () => {
 	const { faux, canonical, wire } = await nativePose(true);

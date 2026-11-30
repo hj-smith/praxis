@@ -42,13 +42,15 @@ describe("plugin question finite JSON boundary", () => {
 		assert.deepEqual(clonePluginQuestionJson(protoKey), protoKey);
 		assert.equal(Object.getPrototypeOf(clonePluginQuestionJson(protoKey)), Object.prototype);
 	});
-	it("rejects lossy stringify values, runtime objects, sparse arrays, properties and cycles", () => {
+	it("uses ordinary JSON properties and preserves native serialization errors", () => {
 		const cyclic: unknown[] = []; cyclic.push(cyclic);
 		const accessor = Object.defineProperty({}, "secret", { enumerable: true, get() { throw new Error("must not run"); } });
-		for (const invalid of [undefined, NaN, Infinity, -Infinity, 1n, Symbol(), () => {}, new Date(), /x/, new Map(), [undefined], { x: undefined }, [, 1], cyclic, accessor, Object.create({ inherited: true }), Object.assign([], { extra: 1 }), { [Symbol("x")]: 1 }, Object.defineProperty({}, "hidden", { value: 1 })]) {
+		for (const invalid of [undefined, NaN, Infinity, -Infinity, 1n, Symbol(), () => {}, /x/, new Map(), [undefined], { x: undefined }, [, 1], cyclic, Object.create({ inherited: true })]) {
 			assert.equal(isPluginQuestionJson(invalid), false);
 			assert.throws(() => clonePluginQuestionJson(invalid));
 		}
+		assert.throws(() => clonePluginQuestionJson(accessor), /must not run/);
+		assert.deepEqual(clonePluginQuestionJson(Object.defineProperty({ shown: true }, "hidden", { value: 1 })), { shown: true });
 	});
 	it("copies repeated non-cyclic objects without retaining plugin references", () => {
 		const shared = { x: 1 };
@@ -59,13 +61,13 @@ describe("plugin question finite JSON boundary", () => {
 });
 
 describe("plugin question persisted schema contracts", () => {
-	it("compiles frozen persisted TypeBox schemas rather than plugin-owned objects", () => {
+	it("compiles mutable persisted TypeBox schemas", () => {
 		const original = definition();
 		const prepared = preparePluginQuestionType(original);
 		assert.notEqual(prepared, original);
 		assert.notEqual(prepared.questionSchema, original.questionSchema);
-		assert.equal(Object.isFrozen(prepared), true);
-		assert.equal(Object.isFrozen(at(prepared.questionSchema, "properties")), true);
+		assert.equal(Object.isFrozen(prepared), false);
+		assert.equal(Object.isFrozen(at(prepared.questionSchema, "properties")), false);
 		assert.equal(Object.isFrozen(original), false);
 		assert.equal(Compile(prepared.questionSchema).Check({ source: "hi" }), true);
 	});
@@ -77,8 +79,8 @@ describe("plugin question persisted schema contracts", () => {
 		assert.equal(Compile(prepared.questionSchema).Check({ value: [], immutable: 1 }), false);
 		assert.deepEqual(preparePluginQuestionSchema(Type.Unsafe({ type: "string" })), { type: "string" });
 		const invalidBranding = Object.defineProperty({ type: "string" }, "~runtimeValidation", { value: () => true });
-		assert.throws(() => preparePluginQuestionSchema(invalidBranding));
-		assert.throws(() => clonePluginQuestionJson(Type.String()));
+		assert.deepEqual(preparePluginQuestionSchema(invalidBranding), { type: "string" });
+		assert.deepEqual(clonePluginQuestionJson(Type.String()), { type: "string" });
 	});
 	it("requires explicit variant enrollment, thinking, positive versions and valid ids/tool names", () => {
 		for (const invalid of [{ id: "with space" }, { id: "a".repeat(129) }, { label: "  " }, { contractVersion: 0 }, { contractVersion: 1.5 }, { contractVersion: Number.MAX_SAFE_INTEGER + 1 }, { showThinking: undefined }, { probe: undefined }, { probe: { toolName: "1bad", description: "ok" } }, { teach: { toolName: "valid", description: " " } }, { incompatibleContractVersions: [2] }, { incompatibleContractVersions: [-1] }, { incompatibleContractVersions: new Array(1) }]) {
@@ -89,10 +91,9 @@ describe("plugin question persisted schema contracts", () => {
 		assert.deepEqual(prepared.incompatibleContractVersions, [1]);
 		assert.throws(() => createPluginQuestionParameters(prepared, "probe"));
 	});
-	it("rejects async and generator refinements at registration", () => {
-		for (const callback of [async () => undefined, function* () { yield "not sync"; }, async function* () { yield "not sync"; }]) {
-			assert.throws(() => preparePluginQuestionType(definition({ validateQuestion: callback as never })), /synchronous/);
-		}
+	it("registers callbacks without inspecting their function kind", () => {
+		const callback = (async () => undefined) as never;
+		assert.equal(preparePluginQuestionType(definition({ validateQuestion: callback })).validateQuestion, callback);
 	});
 	it("rejects external/anchor/dynamic references, runtime objects, JSON type extensions and custom formats", () => {
 		for (const schema of [{ $ref: "https://example.com/schema" }, { $ref: "other.json#/$defs/x" }, { $ref: "#anchor" }, { $id: "local", type: "string" }, { $anchor: "local" }, { $dynamicRef: "#x" }, { $recursiveRef: "#" }, { $recursiveAnchor: true }, { $dynamicAnchor: "x" }, { type: "bigint" }, { type: "function" }, { type: "undefined" }, { type: "symbol" }, { type: "string", pattern: /x/ }, { type: "string", format: "custom-runtime-format" }, { type: "string", callback: () => true }, { const: undefined }, { minimum: NaN }]) {
@@ -137,18 +138,19 @@ describe("plugin question persisted schema contracts", () => {
 });
 
 describe("plugin question synchronous historical validation", () => {
-	it("preserves common/payload fields and deeply freezes refinement input", () => {
+	it("preserves common/payload fields and passes a writable refinement input", () => {
 		let seen = false;
 		const registered = preparePluginQuestionType(definition({ validateQuestion(context) {
 			seen = true;
 			assert.equal(context.chatId, "chat-1");
 			assert.equal(context.contractVersion, 2);
-			assert.equal(Object.isFrozen(context), true);
-			assert.equal(Object.isFrozen(context.input.payload), true);
+			assert.equal(Object.isFrozen(context), false);
+			(context.input.payload as { source: string }).source += "normalized";
 			return undefined;
 		} }));
 		const input = { question: "  Preserve\n", payload: { source: "  x\n\n" } };
-		assert.deepEqual(validatePluginQuestionInput(registered, { chatId: "chat-1", variant: "probe", input }), { ok: true, value: input });
+		assert.deepEqual(validatePluginQuestionInput(registered, { chatId: "chat-1", variant: "probe", input }), { ok: true, value: { ...input, payload: { source: "  x\n\nnormalized" } } });
+		assert.equal(input.payload.source, "  x\n\n");
 		assert.equal(seen, true);
 		assert.equal(Object.isFrozen(input), false);
 	});
@@ -158,14 +160,19 @@ describe("plugin question synchronous historical validation", () => {
 		for (const input of [{ question: "Q", payload: { source: "x" } }, { type: "other", nodeId: "node", question: "Q", payload: { source: "x" } }, { type: "check", nodeId: " ", question: "Q", payload: { source: "x" } }]) assert.equal(validatePluginQuestionInput(both, { chatId: "c", variant: "teach", input }).ok, false);
 		assert.equal(validatePluginQuestionInput(both, { chatId: "c", variant: "teach", input: { type: "check", nodeId: "node", question: "Q", payload: { source: "x" } } }).ok, true);
 	});
-	it("returns readable authoring problems and rejects unsupported thenable/invalid results", () => {
+	it("returns authoring problems and the original callback exception", () => {
 		const input = snapshot().input;
 		assert.deepEqual(validatePluginQuestionInput(definition({ validateQuestion: () => ["Fix the input"] }), { chatId: "c", variant: "probe", input }), { ok: false, problems: ["Fix the input"] });
-		for (const result of [false, "problem", [""], [7], { then() {} }, Object.assign([], { then() {} }), Promise.resolve(undefined), Promise.reject(new Error("unsupported async rejection"))]) assert.equal(validatePluginQuestionInput(definition({ validateQuestion: (() => result) as never }), { chatId: "c", variant: "probe", input }).ok, false);
+		const broken = definition({ validateQuestion() { throw new TypeError("x is undefined"); } });
+		assert.deepEqual(validatePluginQuestionInput(broken, { chatId: "c", variant: "probe", input }), { ok: false, problems: ["TypeError: x is undefined"] });
+		const malformed = definition({ questionSchema: { type: "string", pattern: "[" } });
+		const rejected = validatePluginQuestionInput(malformed, { chatId: "c", variant: "probe", input });
+		assert.equal(rejected.ok, false);
+		if (!rejected.ok) assert.match(rejected.problems[0]!, /Unterminated character class/);
 	});
 	it("accepts finite false/zero/null/empty answers exactly and rejects lossy data", () => {
 		for (const value of [false, 0, null, "", [], {}, "  const answer = 0;\n"]) assert.deepEqual(validatePluginQuestionAnswer(snapshot(), { chatId: "c", answer: value }), { ok: true, value });
-		for (const value of [undefined, Infinity, NaN, new Date(), { a: undefined }]) assert.equal(validatePluginQuestionAnswer(snapshot(), { chatId: "c", answer: value }).ok, false);
+		for (const value of [undefined, Infinity, NaN, { a: undefined }]) assert.equal(validatePluginQuestionAnswer(snapshot(), { chatId: "c", answer: value }).ok, false);
 	});
 	it("historical answer schema governs even if current definition changes", () => {
 		const saved = snapshot({ answerSchema: Type.Integer() });
@@ -173,13 +180,13 @@ describe("plugin question synchronous historical validation", () => {
 		assert.equal(validatePluginQuestionAnswer(saved, { chatId: "c", answer: 0 }, current).ok, true);
 		assert.equal(validatePluginQuestionAnswer(saved, { chatId: "c", answer: "0" }, current).ok, false);
 	});
-	it("runs required same-contract refinements only, freezing historical arguments", () => {
+	it("runs required same-contract refinements only, with writable historical arguments", () => {
 		let count = 0;
 		const current = definition({ validateAnswer(context) {
 			count++;
 			assert.equal(context.questionId, "question-1");
-			assert.equal(Object.isFrozen(context.input.payload), true);
-			assert.equal(Object.isFrozen(context.answer), true);
+			assert.equal(Object.isFrozen(context.input.payload), false);
+			assert.equal(Object.isFrozen(context.answer), false);
 			return ["An authoring constraint is unmet"];
 		} });
 		assert.equal(validatePluginQuestionAnswer(snapshot(), { chatId: "c", answer: {} }, current).ok, true);
@@ -204,7 +211,7 @@ describe("plugin question saved occurrence authority", () => {
 		const result = readPluginQuestionMessageAnnotation(message(snapshot()), 1);
 		assert.equal(result.status, "posed");
 		assert.equal(readPluginQuestionSnapshot(snapshot())?.input.question, "  Keep *Markdown* exactly.\n");
-		assert.equal(Object.isFrozen(readPluginQuestionSnapshot(snapshot())!.input.payload), true);
+		assert.equal(Object.isFrozen(readPluginQuestionSnapshot(snapshot())!.input.payload), false);
 		for (const changed of [{ messageId: "other" }, { contentIndex: 0 }, { toolCallId: "other" }, { toolName: "other" }]) {
 			const wrong = snapshot({ occurrence: { ...occurrence, ...changed } });
 			const result = readPluginQuestionMessageAnnotation(message(wrong), 1);

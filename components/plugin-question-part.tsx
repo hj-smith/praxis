@@ -27,5 +27,6 @@ export function PluginQuestionPart({ part, chatId }: { part: LhViewPart; chatId:
 		const cancellation = readPluginQuestionCancellation(part.result?.details ?? part.output, snapshot);
 		if (cancellation) return <p className="py-1 text-xs text-muted-foreground">{t("upstream.pluginQuestionDismissed")}</p>;
 	}
+	if (part.state === "output-error" && part.errorText) return <p role="status" className="whitespace-pre-wrap py-1 text-xs text-muted-foreground">{part.errorText}</p>;
 	return <p role="status" className="py-1 text-xs text-muted-foreground">{annotation.status === "unreadable" || part.state === "output-error" ? t("upstream.pluginQuestionUnavailable") : t("upstream.pluginQuestionPreparing")}</p>;
 }

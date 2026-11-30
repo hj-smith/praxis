@@ -54,17 +54,9 @@ type SessionViewSource = Omit<PluginSessionViewContext, "messages" | "transcript
   messages: readonly LhMessage[];
   transcript: readonly LhViewMessage[];
 };
-function freeze<T>(value: T): T {
-  if (value && typeof value === "object") { for (const child of Object.values(value)) freeze(child); Object.freeze(value); }
-  return value;
-}
-/** Detach all data, but never clone/freeze the existing live opaque surface capability. */
+/** Use the current session data directly, including the opaque surface target. */
 export function capturePluginSessionView(source: SessionViewSource): PluginSessionViewContext {
-  const { input, ...rest } = source;
-  if (input.type === "unavailable") return freeze(structuredClone(source)) as unknown as PluginSessionViewContext;
-  const { surfaceTarget, ...data } = input;
-  const copy = freeze(structuredClone({ ...rest, input: data }));
-  return Object.freeze({ ...copy, input: Object.freeze({ ...copy.input, surfaceTarget }) }) as unknown as PluginSessionViewContext;
+  return source as unknown as PluginSessionViewContext;
 }
 /** Lazy for render-time disabled predicates; the chrome forces a fresh capture on click. */
 export function createPluginSessionActionContext(base: Omit<Extract<PluginActionContext, { surface: "session"; placement: "top-bar" }>, "view">,

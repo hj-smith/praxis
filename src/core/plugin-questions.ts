@@ -177,59 +177,19 @@ const text = (value: unknown): value is string => typeof value === "string" && v
 const version = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const variantOf = (value: unknown): value is PluginQuestionVariant => value === "probe" || value === "teach";
 
-/** Copy only finite JSON, without invoking getters, toJSON, or coercion. */
+/** Take a JSON snapshot for data that will be persisted. */
 export function clonePluginQuestionJson(value: unknown): JsonValue {
-	return cloneJson(value);
-}
-function cloneJson(value: unknown, schemaNodes?: Set<object>): JsonValue {
-	const active = new Set<object>();
-	function copy(item: unknown): JsonValue {
-		if (item === null || typeof item === "string" || typeof item === "boolean") return item;
-		if (typeof item === "number" && Number.isFinite(item)) return item;
-		if (typeof item !== "object" || item === null || (!Array.isArray(item) && !record(item)) || active.has(item)) throw new Error("Plugin question data must be finite JSON");
-		active.add(item);
-		try {
-			const descriptors = Object.getOwnPropertyDescriptors(item);
-			if (Array.isArray(item)) {
-				const keys = Reflect.ownKeys(descriptors);
-				if (keys.length !== item.length + 1) throw new Error("Plugin question arrays must be dense JSON arrays");
-				const result: JsonValue[] = [];
-				for (let i = 0; i < item.length; i++) {
-					const descriptor = descriptors[String(i)];
-					if (!descriptor || !own(descriptor, "value") || !descriptor.enumerable) throw new Error("Plugin question arrays must contain JSON values");
-					result.push(copy(descriptor.value));
-				}
-				return result;
-			}
-			const result: Record<string, JsonValue> = {};
-			for (const key of Reflect.ownKeys(descriptors)) {
-				const descriptor = descriptors[key as string]!;
-				// Installed TypeBox branding is descriptive, non-enumerable metadata,
-				// never a persisted validation rule. Only strip it at schema positions.
-				if (schemaNodes?.has(item) && own(descriptor, "value") && !descriptor.enumerable &&
-					((key === "~kind" && typeof descriptor.value === "string") ||
-					((key === "~optional" || key === "~readonly") && typeof descriptor.value === "boolean") ||
-					(key === "~unsafe" && descriptor.value === null))) continue;
-				if (typeof key !== "string" || !own(descriptor, "value") || !descriptor.enumerable) throw new Error("Plugin question objects must have ordinary JSON properties");
-				Object.defineProperty(result, key, { value: copy(descriptor.value), enumerable: true, configurable: true, writable: true });
-			}
-			return result;
-		} finally { active.delete(item); }
-	}
-	return copy(value);
+	return JSON.parse(JSON.stringify(value, (_key, item) => {
+		if (item === undefined || typeof item === "function" || typeof item === "symbol" ||
+			(typeof item === "number" && !Number.isFinite(item)) ||
+			(item !== null && typeof item === "object" && !Array.isArray(item) && !record(item))) {
+			throw new TypeError("Plugin question data must be finite JSON");
+		}
+		return item;
+	}));
 }
 export function isPluginQuestionJson(value: unknown): value is JsonValue {
 	try { clonePluginQuestionJson(value); return true; } catch { return false; }
-}
-/** Freeze owned copies, never plugin-owned input objects. */
-export function freezePluginQuestionValue<T>(value: T): T {
-	// Contexts can contain runtime capabilities such as AbortSignal. Freeze only
-	// owned JSON containers and the plain context itself, never those capabilities.
-	if ((Array.isArray(value) || record(value)) && !Object.isFrozen(value)) {
-		for (const child of Object.values(value)) freezePluginQuestionValue(child);
-		Object.freeze(value);
-	}
-	return value;
 }
 
 const schemaMaps = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]);
@@ -301,9 +261,8 @@ export function preparePluginQuestionSchema(schema: unknown): TSchema {
 	return prepared;
 }
 function prepareSchema(schema: unknown): TSchema {
-	const brandingNodes = new Set<object>();
-	walkSchema(schema, node => { brandingNodes.add(node); });
-	const saved = cloneJson(schema, brandingNodes);
+	// TypeBox's non-enumerable branding is omitted in the persisted JSON.
+	const saved = clonePluginQuestionJson(schema);
 	const nodes = new Set<unknown>();
 	walkSchema(saved, node => { nodes.add(node); });
 	walkSchema(saved, node => {
@@ -338,12 +297,8 @@ function prepareDefinition<Q extends TSchema, A extends TSchema>(definition: Plu
 	}
 	const incompatible = definition.incompatibleContractVersions === undefined ? undefined : clonePluginQuestionJson(definition.incompatibleContractVersions) as number[];
 	if (incompatible !== undefined && (!Array.isArray(incompatible) || incompatible.some(item => !version(item) || item === definition.contractVersion))) throw new Error("Invalid incompatibleContractVersions");
-	for (const key of ["validateQuestion", "validateAnswer"] as const) {
-		const callback = definition[key];
-		if (callback !== undefined && (typeof callback !== "function" || ["[object AsyncFunction]", "[object GeneratorFunction]", "[object AsyncGeneratorFunction]"].includes(Object.prototype.toString.call(callback)))) throw new Error(`Plugin question ${key} must be synchronous`);
-	}
 	if (definition.gradeAnswer !== undefined && typeof definition.gradeAnswer !== "function") throw new Error("Plugin question gradeAnswer must be a function");
-	return freezePluginQuestionValue({
+	return {
 		id: definition.id, label: definition.label, contractVersion: definition.contractVersion,
 		showThinking: definition.showThinking,
 		questionSchema: preparePluginQuestionSchema(definition.questionSchema) as Q,
@@ -353,7 +308,7 @@ function prepareDefinition<Q extends TSchema, A extends TSchema>(definition: Plu
 		...(definition.validateQuestion ? { validateQuestion: definition.validateQuestion } : {}),
 		...(definition.validateAnswer ? { validateAnswer: definition.validateAnswer } : {}),
 		...(definition.gradeAnswer ? { gradeAnswer: definition.gradeAnswer } : {}),
-	});
+	};
 }
 const parameterSchemas = { probe: new WeakMap<object, TSchema>(), teach: new WeakMap<object, TSchema>() };
 function parametersFor(definition: PluginQuestionTypeDefinition, variant: PluginQuestionVariant): TSchema {
@@ -386,40 +341,24 @@ function problems<T>(message: string): PluginQuestionValidationResult<T> { retur
 function schemaAccepts(schema: unknown, value: JsonValue): boolean {
 	return compilePluginQuestionSchema(preparePluginQuestionSchema(schema)).Check(value);
 }
-function refinement(callback: ((context: never) => unknown) | undefined, context: unknown): string[] {
-	if (!callback) return [];
-	try {
-		const result = callback(freezePluginQuestionValue(context) as never);
-		if (result === undefined) return [];
-		// A thenable list is still asynchronous and cannot grant acceptance.
-		if (result !== null && (typeof result === "object" || typeof result === "function") && typeof (result as { then?: unknown }).then === "function") {
-			if (result instanceof Promise) void result.catch(() => {});
-			return ["Plugin question validation must be synchronous."];
-		}
-		if (Array.isArray(result) && result.every(text)) return [...result];
-		return ["Plugin question validation must synchronously return a list of readable problems or undefined."];
-	} catch { return ["Plugin question validation failed."]; }
-}
 function validateInput(definition: PluginQuestionTypeDefinition, context: { chatId: string; variant: PluginQuestionVariant; input: unknown }): PluginQuestionValidationResult<PluginQuestionInput> {
 	try {
-		const input = clonePluginQuestionJson(context.input);
-		if (!variantOf(context.variant) || !definition[context.variant] || !compilePluginQuestionSchema(parametersFor(definition, context.variant)).Check(input)) return problems("Question does not satisfy its saved input contract.");
-		const accepted = freezePluginQuestionValue(input) as PluginQuestionInput;
-		const errors = refinement(definition.validateQuestion, { chatId: context.chatId, variant: context.variant, contractVersion: definition.contractVersion, input: accepted });
-		return errors.length ? { ok: false, problems: errors } : { ok: true, value: accepted };
-	} catch { return problems("Question must be finite JSON satisfying its input contract."); }
+		const input = clonePluginQuestionJson(context.input) as PluginQuestionInput;
+		const validator = compilePluginQuestionSchema(parametersFor(definition, context.variant));
+		if (!validator.Check(input)) return { ok: false, problems: validator.Errors(input).map(error => error.message) };
+		const errors = definition.validateQuestion?.({ chatId: context.chatId, variant: context.variant, contractVersion: definition.contractVersion, input });
+		return errors?.length ? { ok: false, problems: errors } : { ok: true, value: input };
+	} catch (error) { return problems(String(error)); }
 }
 function validateAnswer(snapshot: PluginQuestionSnapshot, context: { chatId: string; answer: unknown }, definition?: PluginQuestionTypeDefinition): PluginQuestionValidationResult<JsonValue> {
 	try {
-		const saved = readPluginQuestionSnapshot(snapshot);
-		if (!saved) return problems("Question contract is unreadable.");
 		const answer = clonePluginQuestionJson(context.answer);
-		if (!schemaAccepts(saved.answerSchema, answer)) return problems("Answer does not satisfy the saved answer contract.");
-		if (saved.requiresAnswerRefinement && (!definition || definition.id !== saved.typeId || definition.contractVersion !== saved.contractVersion || !definition.validateAnswer)) return problems("The required question validation implementation is unavailable.");
-		const accepted = freezePluginQuestionValue(answer);
-		const errors = saved.requiresAnswerRefinement ? refinement(definition!.validateAnswer, { chatId: context.chatId, questionId: saved.questionId, variant: saved.variant, contractVersion: saved.contractVersion, input: saved.input, answer: accepted }) : [];
-		return errors.length ? { ok: false, problems: errors } : { ok: true, value: accepted };
-	} catch { return problems("Answer must be finite JSON satisfying its saved contract."); }
+		const validator = compilePluginQuestionSchema(preparePluginQuestionSchema(snapshot.answerSchema));
+		if (!validator.Check(answer)) return { ok: false, problems: validator.Errors(answer).map(error => error.message) };
+		if (snapshot.requiresAnswerRefinement && (!definition || definition.id !== snapshot.typeId || definition.contractVersion !== snapshot.contractVersion || !definition.validateAnswer)) return problems("The required question validation implementation is unavailable.");
+		const errors = snapshot.requiresAnswerRefinement ? definition!.validateAnswer!({ chatId: context.chatId, questionId: snapshot.questionId, variant: snapshot.variant, contractVersion: snapshot.contractVersion, input: clonePluginQuestionJson(snapshot.input) as PluginQuestionInput, answer }) : undefined;
+		return errors?.length ? { ok: false, problems: errors } : { ok: true, value: answer };
+	} catch (error) { return problems(String(error)); }
 }
 
 function occurrenceOf(value: unknown): PluginQuestionOccurrence | null {
@@ -430,7 +369,7 @@ function identityOf(value: unknown, expected?: PluginQuestionOccurrence): Extrac
 	if (!record(value) || !text(value.questionId) || typeof value.pluginId !== "string" || !pluginId.test(value.pluginId) || typeof value.typeId !== "string" || !localId.test(value.typeId) || !version(value.contractVersion)) return undefined;
 	const occurrence = occurrenceOf(value.occurrence);
 	if (!occurrence || (expected && !samePluginQuestionOccurrence(occurrence, expected))) return undefined;
-	return freezePluginQuestionValue({ questionId: value.questionId, occurrence, pluginId: value.pluginId, typeId: value.typeId, contractVersion: value.contractVersion });
+	return { questionId: value.questionId, occurrence, pluginId: value.pluginId, typeId: value.typeId, contractVersion: value.contractVersion };
 }
 const snapshotFields = ["questionId", "occurrence", "contractVersion", "input", "questionSchema", "answerSchema", "showThinking", "requiresAnswerRefinement"];
 function readAnnotation(value: unknown, expected?: PluginQuestionOccurrence): PluginQuestionAnnotationRead {
@@ -438,19 +377,15 @@ function readAnnotation(value: unknown, expected?: PluginQuestionOccurrence): Pl
 	const identity = identityOf(value, expected);
 	const embeddedOccurrence = record(value) ? occurrenceOf(value.occurrence) : null;
 	const binding = expected && embeddedOccurrence && samePluginQuestionOccurrence(embeddedOccurrence, expected)
-		? freezePluginQuestionValue({ occurrence: embeddedOccurrence, ...(record(value) && text(value.questionId) ? { questionId: value.questionId } : {}) })
+		? { occurrence: embeddedOccurrence, ...(record(value) && text(value.questionId) ? { questionId: value.questionId } : {}) }
 		: undefined;
 	const unreadable = (): PluginQuestionAnnotationRead => ({ status: "unreadable", ...(identity ? { identity } : {}), ...(binding ? { binding } : {}) });
 	try {
-		const brandingNodes = new Set<object>();
-		if (record(value)) {
-			for (const key of ["questionSchema", "answerSchema"]) if (own(value, key)) walkSchema(value[key], node => { brandingNodes.add(node); });
-		}
-		const saved = cloneJson(value, brandingNodes);
+		const saved = value;
 		if (!record(saved) || (saved.protocolVersion !== 1 && saved.protocolVersion !== 2) || typeof saved.pluginId !== "string" || !pluginId.test(saved.pluginId) || typeof saved.typeId !== "string" || !localId.test(saved.typeId) || !text(saved.label) || !variantOf(saved.variant)) return unreadable();
 		if (saved.protocolVersion === 2 ? saved.requiresGrading !== true : own(saved, "requiresGrading")) return unreadable();
 		const attempt: PluginQuestionAttempt = { protocolVersion: saved.protocolVersion, ...(saved.protocolVersion === 2 ? { requiresGrading: true as const } : {}), pluginId: saved.pluginId, typeId: saved.typeId, label: saved.label, variant: saved.variant };
-		if (!snapshotFields.some(key => own(saved, key))) return { status: "attempt", attempt: freezePluginQuestionValue(attempt) };
+		if (!snapshotFields.some(key => own(saved, key))) return { status: "attempt", attempt };
 		if (!identity || typeof saved.showThinking !== "boolean" || typeof saved.requiresAnswerRefinement !== "boolean") return unreadable();
 		const questionSchema = preparePluginQuestionSchema(saved.questionSchema);
 		const answerSchema = preparePluginQuestionSchema(saved.answerSchema);
@@ -500,7 +435,7 @@ function readAnswer(value: unknown, snapshot?: PluginQuestionSnapshot): PluginQu
 			if (!schemaAccepts(canonical.answerSchema, saved.answer as JsonValue)) return null;
 		}
 		const { images: _images, ...fields } = saved;
-		return freezePluginQuestionValue({ ...fields, ...(images && Object.keys(images).length ? { images } : {}) }) as unknown as PluginQuestionAnswer;
+		return { ...fields, ...(images && Object.keys(images).length ? { images } : {}) } as unknown as PluginQuestionAnswer;
 	} catch { return null; }
 }
 function readCancellation(value: unknown, snapshot?: PluginQuestionSnapshot): PluginQuestionCancellation | null {
@@ -510,6 +445,6 @@ function readCancellation(value: unknown, snapshot?: PluginQuestionSnapshot): Pl
 		const occurrence = occurrenceOf(saved.occurrence);
 		if (!occurrence || (own(saved, "questionId") ? !text(saved.questionId) : saved.reason === "incompatible")) return null;
 		if (snapshot && (!samePluginQuestionOccurrence(occurrence, snapshot.occurrence) || (saved.questionId !== undefined && saved.questionId !== snapshot.questionId) || (saved.questionId === undefined && snapshot.questionId !== undefined))) return null;
-		return freezePluginQuestionValue({ kind: "plugin-question-cancelled", occurrence, reason: saved.reason, ...(saved.questionId !== undefined ? { questionId: saved.questionId } : {}) }) as PluginQuestionCancellation;
+		return { kind: "plugin-question-cancelled", occurrence, reason: saved.reason, ...(saved.questionId !== undefined ? { questionId: saved.questionId } : {}) } as PluginQuestionCancellation;
 	} catch { return null; }
 }

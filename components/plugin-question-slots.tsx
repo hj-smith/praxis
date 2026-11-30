@@ -1,14 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { freezePluginQuestionValue, clonePluginQuestionJson, type PluginQuestionMountContext, type PluginQuestionAnswer, type PluginQuestionSnapshot, type PluginQuestionGradingOutcome } from "@/src/core";
+import { clonePluginQuestionJson, type PluginQuestionMountContext, type PluginQuestionAnswer, type PluginQuestionSnapshot, type PluginQuestionGradingOutcome } from "@/src/core";
 import type { PluginCleanup } from "@/src/core";
 import type { QuestionRendererRegistration } from "./plugin-manager";
 import { ToolContentResponse } from "./ai-elements/message";
 import { ThinkingBlock } from "./thinking-block";
 
 export function questionMountContext(snapshot: PluginQuestionSnapshot, chatId: string, signal: AbortSignal): PluginQuestionMountContext {
-	return Object.freeze({ input: freezePluginQuestionValue(clonePluginQuestionJson(snapshot.input)) as unknown as PluginQuestionSnapshot["input"], chatId, questionId: snapshot.questionId, contractVersion: snapshot.contractVersion, variant: snapshot.variant, signal });
+	return Object.freeze({ input: clonePluginQuestionJson(snapshot.input) as unknown as PluginQuestionSnapshot["input"], chatId, questionId: snapshot.questionId, contractVersion: snapshot.contractVersion, variant: snapshot.variant, signal });
 }
 
 export function PluginQuestionPresentation({ snapshot, chatId, registration, answer, failed, headerRoot, footerRoot }: {
@@ -47,7 +47,7 @@ export function PluginQuestionPresentation({ snapshot, chatId, registration, ans
 		};
 		const context = questionMountContext(snapshot, chatId, controller.signal);
 		try {
-			Promise.resolve(mount(container, answer ? Object.freeze({ ...context, answer: freezePluginQuestionValue(clonePluginQuestionJson(answer.answer)), ...(snapshot.requiresGrading && answer.grading !== undefined ? { grading: freezePluginQuestionValue(clonePluginQuestionJson(answer.grading)) as PluginQuestionGradingOutcome } : {}), ...(headerContainer ? { headerContainer } : {}), ...(footerContainer ? { footerContainer } : {}) }) : context as never)).then(value => {
+			Promise.resolve(mount(container, answer ? Object.freeze({ ...context, answer: clonePluginQuestionJson(answer.answer), ...(snapshot.requiresGrading && answer.grading !== undefined ? { grading: clonePluginQuestionJson(answer.grading) as PluginQuestionGradingOutcome } : {}), ...(headerContainer ? { headerContainer } : {}), ...(footerContainer ? { footerContainer } : {}) }) : context as never)).then(value => {
 				if (controller.signal.aborted) dispose(value); else cleanup = value;
 			}, fail);
 		} catch { fail(); }

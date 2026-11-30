@@ -14,7 +14,7 @@ function owner(intercept: SubmissionInterceptorRegistration["interceptor"]["inte
 
 test("reserves before dictation finalization, captures final input/history and never duplicates", async () => {
 	const runner = new PluginSubmissionRunner(); const final = deferred<void>(); let text = "before", calls = 0;
-	const registration = owner((value, context) => { calls++; assert.equal(value.type, "text"); if (value.type === "text") assert.equal(value.content.text, "after"); assert.ok(Object.isFrozen(context.messages[0])); assert.equal(context.surfaceTarget, target.surfaceTarget); });
+	const registration = owner((value, context) => { calls++; assert.equal(value.type, "text"); if (value.type === "text") assert.equal(value.content.text, "after"); assert.equal(Object.isFrozen(context.messages[0]), false); assert.equal(context.surfaceTarget, target.surfaceTarget); });
 	const attempt = runner.begin(target, [registration], () => true)!;
 	const capture = attempt.finalize(async () => { await final.promise; return { ...input, content: { text, images: [] } } as PluginSubmission; });
 	assert.equal(runner.begin(target, [registration], () => true), null);
@@ -28,7 +28,7 @@ test("no hooks skip history access but retain payload validation, detachment, re
 	const runner = new PluginSubmissionRunner(); let historyReads = 0;
 	const history = [{ id: "u", role: "user", timestamp: 0, get content() { historyReads++; throw new Error("Unused history was copied"); } }] as unknown as LhMessage[];
 	const attempt = runner.begin(target, [], () => true)!;
-	assert.notEqual(attempt.target, target); assert.ok(Object.isFrozen(attempt.target));
+	assert.notEqual(attempt.target, target); assert.equal(Object.isFrozen(attempt.target), false);
 	assert.equal(attempt.target.surfaceTarget, target.surfaceTarget);
 	assert.equal(runner.occupied, true);
 	assert.equal(runner.begin(target, [], () => true), null);
@@ -37,7 +37,7 @@ test("no hooks skip history access but retain payload validation, detachment, re
 	const prepared = await attempt.prepare(captured, history);
 	assert.ok(prepared && prepared.type === "text");
 	original.content.text = "newer edit";
-	assert.equal(prepared.content.text, "kept"); assert.ok(Object.isFrozen(prepared.content));
+	assert.equal(prepared.content.text, "kept"); assert.equal(Object.isFrozen(prepared.content), false);
 	assert.equal(historyReads, 0);
 	attempt.deliver(); assert.equal(runner.occupied, true); assert.equal(runner.preparing, false);
 	attempt.accepted(); assert.equal(runner.occupied, false);
@@ -60,22 +60,22 @@ test("no-hook finalization still rejects stale targets and disposal and releases
 	}
 });
 
-test("real hooks receive one complete detached frozen history before the first hook and share its original timing", async () => {
+test("real hooks receive one complete detached history before the first hook and share its original timing", async () => {
 	const gate = deferred<void>(), entered = deferred<void>(); let reads = 0, calls = 0;
 	const live = [{ type: "text", text: "before" }, { type: "image", mimeType: "image/png", data: "synthetic-original" }];
 	const history = [{ id: "u", role: "user", timestamp: 0, get content() { reads++; return live; } }] as unknown as LhMessage[];
 	let firstHistory: unknown;
 	const first = owner(async (_value, context) => {
 		calls++; assert.equal(reads, 1); firstHistory = context.messages;
-		assert.notEqual(context.messages, history); assert.ok(Object.isFrozen(context.messages));
-		assert.ok(Object.isFrozen(context.messages[0]!.content));
+		assert.notEqual(context.messages, history); assert.equal(Object.isFrozen(context.messages), false);
+		assert.equal(Object.isFrozen(context.messages[0]!.content), false);
 		entered.resolve(); await gate.promise;
 	});
 	const second = { ...owner((_value, context) => {
 		calls++; assert.equal(context.messages, firstHistory); assert.equal(reads, 1);
 		const saved = context.messages[0]!.content as unknown as typeof live;
 		assert.equal(saved[0]!.text, "before"); assert.equal(saved[1]!.data, "synthetic-original");
-		assert.ok(Object.isFrozen(saved)); assert.ok(Object.isFrozen(saved[1]));
+		assert.equal(Object.isFrozen(saved), false); assert.notEqual(saved[1], live[1]);
 	}), pluginId: "z-second" };
 	const runner = new PluginSubmissionRunner(), attempt = runner.begin(target, [second, first], () => true)!;
 	const pending = attempt.prepare(input, history); await entered.promise;
@@ -113,10 +113,10 @@ test("null cancellation, thrown error, invalid replacement and type changes all 
 	}
 });
 
-test("outputs are detached and deeply frozen before subsequent hooks", async () => {
+test("outputs are detached and writable before subsequent hooks", async () => {
 	const replacement = { type: "text" as const, content: { text: "prepared", images: [] } };
 	const runner = new PluginSubmissionRunner(); let observed = "";
-	const attempt = runner.begin(target, [owner(() => replacement), { ...owner(value => { assert.ok(Object.isFrozen(value)); if (value.type === "text") { assert.ok(Object.isFrozen(value.content)); observed = value.content.text; } }), pluginId: "later" }], () => true)!;
+	const attempt = runner.begin(target, [owner(() => replacement), { ...owner(value => { assert.notEqual(value, replacement); if (value.type === "text") { assert.equal(Object.isFrozen(value.content), false); observed = value.content.text; } }), pluginId: "later" }], () => true)!;
 	const prepared = await attempt.prepare(input, []); replacement.content.text = "mutated";
 	assert.equal(observed, "prepared"); assert.equal(prepared?.type === "text" && prepared.content.text, "prepared"); attempt.cancel();
 });

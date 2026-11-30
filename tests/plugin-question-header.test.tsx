@@ -65,7 +65,7 @@ function paint(body: HTMLElement, context: AnsweredContext, text: string) {
 	context.footerContainer.textContent = `footer ${text}`;
 }
 
-test("answered header is an isolated inline suffix after the untouched host label; JSON stays frozen and capabilities stay live", async () => {
+test("answered header is an isolated inline suffix after the untouched host label; JSON stays writable and capabilities stay live", async () => {
 	const h = await harness();
 	let body!: HTMLElement, context!: AnsweredContext;
 	let disposed = 0, aborted = 0;
@@ -84,8 +84,8 @@ test("answered header is an isolated inline suffix after the untouched host labe
 	assert.notEqual(context.headerContainer, heading, "plugin does not receive the host heading");
 	assert.equal(body.contains(context.headerContainer!), false, "suffix is not inside the body slot");
 	assert.equal(context.headerContainer!.contains(body), false);
-	assert.ok(Object.isFrozen(context)); assert.ok(Object.isFrozen(context.answer)); assert.ok(Object.isFrozen(context.input.payload));
-	assert.ok(Object.isFrozen(context.grading));
+	assert.ok(Object.isFrozen(context)); assert.equal(Object.isFrozen(context.answer), false); assert.equal(Object.isFrozen(context.input.payload), false);
+	assert.equal(Object.isFrozen(context.grading), false);
 	assert.notEqual(context.answer, answer.answer); assert.notEqual(context.grading, answer.grading);
 	assert.equal(Object.isFrozen(context.signal), false); assert.equal(Object.isFrozen(context.headerContainer), false);
 	assert.equal(Object.isFrozen(context.footerContainer), false);
