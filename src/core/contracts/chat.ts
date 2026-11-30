@@ -26,6 +26,7 @@ export interface ChatRecord {
 	/** List placement only: knowledge and review history stay intact. */
 	archivedAt?: string;
 	trashedAt?: string;
+	trashedWith?: string;
 	language?: LanguageContext;
 	id: string;
 	title: string;
@@ -307,6 +308,7 @@ export interface ChatSummary {
 	unreadable?: string;
 	archivedAt?: string;
 	trashedAt?: string;
+	trashedWith?: string;
 	language?: LanguageContext;
 	id: string;
 	title: string;
