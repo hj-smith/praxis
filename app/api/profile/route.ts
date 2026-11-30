@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DAILY_NEW_LIMIT_MIN } from "@/src/core";
 import { learnerProfileView, updateLearnerProfile } from "@/src/server";
 
 export const dynamic = "force-dynamic";
@@ -7,9 +8,9 @@ const patchSchema = z.object({
 	preferenceOrder: z.enum(["examples-first", "principles-first"]).nullable().optional(),
 	sessionMinutes: z.number().int().positive().nullable().optional(),
 	commonErrorNotes: z.string().nullable().optional(),
-	dailyNewLimit: z.number().int().min(5).max(40).nullable().optional(),
-	requestRetention: z.number().min(0.8).max(0.95).optional(),
-}).strict();
+	dailyNewLimit: z.number().int().min(DAILY_NEW_LIMIT_MIN).nullable().optional(),
+	requestRetention: z.number().optional(),
+});
 
 export async function GET() {
 	return Response.json(learnerProfileView());

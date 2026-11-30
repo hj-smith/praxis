@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import type { LearnerProfile, LearnerProfilePatch, ReviewSnapshot } from "@/src/core";
+import { clamp, DAILY_NEW_LIMIT_MIN, REQUEST_RETENTION_RANGE, type LearnerProfile, type LearnerProfilePatch, type ReviewSnapshot } from "@/src/core";
 import { useI18n, useT, type TranslationKey } from "@/lib/i18n";
 import { LEARNER_PROFILE_CHANGED, ProgressFitStatus } from "@/components/progress-fit-status";
 
@@ -11,7 +11,8 @@ function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: R
 	const [profile, setProfile] = useState(initial);
 	const [manual, setManual] = useState(initial.manual);
 	const [fixed, setFixed] = useState(initial.manual.dailyNewLimit !== null);
-	const [limit, setLimit] = useState(initial.manual.dailyNewLimit ?? initial.automatic.adaptiveDailyNewLimit);
+	const [limit, setLimit] = useState<number | null>(initial.manual.dailyNewLimit ?? initial.automatic.adaptiveDailyNewLimit);
+	const [retention, setRetention] = useState(String(initial.manual.requestRetention));
 	const [busy, setBusy] = useState<"save" | "refit" | null>(null);
 	const [notice, setNotice] = useState<TranslationKey | null>(null);
 	const [error, setError] = useState<TranslationKey | null>(null);
@@ -23,7 +24,11 @@ function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: R
 		setBusy("save");
 		setNotice(null);
 		setError(null);
-		const patch: LearnerProfilePatch = { ...manual, dailyNewLimit: fixed ? limit : null };
+		const patch: LearnerProfilePatch = {
+			...manual,
+			dailyNewLimit: fixed ? limit : null,
+			requestRetention: retention === "" ? manual.requestRetention : clamp(Number(retention), ...REQUEST_RETENTION_RANGE),
+		};
 		try {
 			const response = await fetch("/api/profile", {
 				method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
@@ -32,6 +37,9 @@ function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: R
 			const next = await response.json() as LearnerProfile;
 			setProfile(next);
 			setManual(next.manual);
+			setFixed(next.manual.dailyNewLimit !== null);
+			setLimit(next.manual.dailyNewLimit ?? next.automatic.adaptiveDailyNewLimit);
+			setRetention(String(next.manual.requestRetention));
 			setNotice("review.saved");
 			window.dispatchEvent(new Event(LEARNER_PROFILE_CHANGED));
 		} catch {
@@ -91,18 +99,20 @@ function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: R
 				</label>
 				{fixed ? <label className="block space-y-2">
 					<span>{t("review.fixedCap")}</span>
-					<input type="number" min="5" max="40" step="1" required className="lh-field w-full"
-						data-testid="profile-daily-limit" value={limit} onChange={(event) => setLimit(Number(event.target.value))} />
+					<input type="number" min={DAILY_NEW_LIMIT_MIN} step="1" className="lh-field w-full"
+						data-testid="profile-daily-limit" value={limit ?? ""} onChange={(event) => setLimit(
+							event.target.value === "" ? null : Number(event.target.value),
+						)} />
 				</label> : <p className="text-xs leading-relaxed text-muted-foreground">
 					{t("review.newLimit")}: {profile.automatic.adaptiveDailyNewLimit}
 				</p>}
 				<label className="block space-y-2">
-					<span>{t("review.retention")} · {percent.format(manual.requestRetention)}</span>
-					<input type="range" min="0.8" max="0.95" step="0.01" className="block w-full accent-primary"
-						aria-describedby="profile-retention-hint" data-testid="profile-retention" value={manual.requestRetention}
-						onChange={(event) => setManual({ ...manual, requestRetention: Number(event.target.value) })} />
+					<span>{t("review.retention")}</span>
+					<input type="number" step="any" className="lh-field w-full"
+						aria-describedby="profile-retention-hint" data-testid="profile-retention" value={retention}
+						onChange={(event) => setRetention(event.target.value)} />
 					<span id="profile-retention-hint" className="block text-xs leading-relaxed text-muted-foreground">
-						{t("review.retentionHint")}
+						{t("review.retentionHint", { min: REQUEST_RETENTION_RANGE[0], max: REQUEST_RETENTION_RANGE[1] })}
 					</span>
 				</label>
 			</fieldset>
@@ -181,27 +191,6 @@ export function ProfileSection() {
 	}, [t]);
 	return (
 		<section className="min-w-0 px-4 py-5 sm:px-6" data-testid="section-profile">
-			<style>{`
-				@media (max-width: 639px) {
-					[data-testid="settings-dialog"]:has([data-testid="section-profile"]) > div {
-						flex-direction: column;
-					}
-					[data-testid="settings-dialog"]:has([data-testid="section-profile"]) [data-testid="settings-nav"] {
-						display: grid;
-						grid-template-columns: repeat(4, minmax(0, 1fr));
-						width: 100%;
-						border-right: 0;
-						border-bottom: 1px solid var(--border);
-					}
-					[data-testid="settings-dialog"]:has([data-testid="section-profile"]) [data-testid="settings-nav"] button {
-						padding: 0.5rem 0.25rem;
-						font-size: 0.75rem;
-					}
-					[data-testid="settings-dialog"]:has([data-testid="section-profile"]) [data-testid="settings-content"] {
-						min-height: 0;
-					}
-				}
-			`}</style>
 			<h2 className="text-sm font-semibold">{t("review.profile")}</h2>
 			<p className="mt-2 text-xs leading-relaxed text-muted-foreground">{t("review.profileHint")}</p>
 			<div className="mt-5">{error ? <p role="alert" className="text-sm text-destructive">{t("review.loadFailed")}</p>
