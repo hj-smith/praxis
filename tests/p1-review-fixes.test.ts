@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, writeFileSync, appendFileSync, readdirSync, existsSync, rmSync } from "node:fs";
+import fs, { mkdtempSync, readFileSync, writeFileSync, appendFileSync, readdirSync, existsSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createCaptureStore } from "../src/store/capture.ts";
-import { positiveCaptureSetting } from "../src/core/capture-settings.ts";
+import { captureRequest } from "../src/server/capture.ts";
 import { StartRequests } from "../mcp/start-requests.ts";
-import { CaptureByteBudget } from "../mcp/capture-budget.ts";
 import { registerCaptureTools } from "../mcp/capture-tools.ts";
 import { safeTeachingPriorities } from "../src/core/capture-safety.ts";
 import { createInboxOrganizer } from "../src/server/inbox-organizer.ts";
@@ -36,49 +36,52 @@ test("torn journal tail and corrupt lines survive reload and subsequent capture"
  assert.ok(readFileSync(journal, "utf8").includes('"inbox"\n{"type"'));
 });
 
-test("session raw extra fields and parsed retries share one charge and session", async t => {
+test("raw extra fields and response format do not change an explicit opening retry", async t => {
  const starts = new StartRequests(path.join(fixture(t), "starts"));
  const args = { mode: "review", event_id: "retry" };
- let charges = 0, sessions = 0;
- await starts.charge("owner", { ...args, extra: "ignored" }, async () => { charges++; return 0; });
- assert.equal(await starts.execute("owner", args, async identified => { sessions++; identified("session"); return "session"; }, async id => id), "session");
- await starts.charge("owner", { ...args, extra: "different" }, async () => { charges++; return 0; });
- assert.equal(await starts.execute("owner", args, async () => { sessions++; return "wrong"; }, async id => id), "session");
- assert.equal(charges, 1); assert.equal(sessions, 1);
- assert.equal(starts.automaticEvent("owner", { mode: "review", extra: 1 }), starts.automaticEvent("owner", { mode: "review" }));
+ let sessions = 0;
+ assert.equal(await starts.execute("owner", { ...args, extra: "first" }, async identified => { sessions++; identified("session"); return "session"; }, async id => id), "session");
+ assert.equal(await starts.execute("owner", { ...args, extra: "different", wait: false, render: "voice" }, async () => { sessions++; return "wrong"; }, async id => id), "session");
+ assert.equal(sessions, 1);
 });
 
 test("invalid capture environment overrides warn and use defaults", t => {
  const warning = t.mock.method(console, "warn");
  for (const value of ["", " ", "0", "-1", "bad", "1.5", "Infinity"]) {
-  assert.equal(positiveCaptureSetting({ NODE_ENV: "test", LH_CAPTURE_DAILY_BYTES: value }, "LH_CAPTURE_DAILY_BYTES", 1024 ** 3), 1024 ** 3);
   const store = createCaptureStore(fixture(t), { NODE_ENV: "test", LH_CAPTURE_BLOB_MAX_BYTES: value, LH_CAPTURE_MIN_FREE_BYTES: value, LH_CAPTURE_LOCK_STALE_SECONDS: value, LH_CAPTURE_EVENT_TTL_DAYS: value, LH_CAPTURE_TICKET_TTL_DAYS: value, LH_CAPTURE_MAX_ACTIVE_TICKETS: value, LH_CAPTURE_MAX_TOKEN_TICKETS: value });
   assert.ok(store.capture(note).inbox_id);
  }
- assert.equal(warning.mock.callCount(), 35);
- assert.ok(warning.mock.calls.every(call => !String(call.arguments[0]).match(/LH_CAPTURE_(TICKET_TTL_DAYS|MAX_ACTIVE_TICKETS|MAX_TOKEN_TICKETS)/)));
- assert.equal(positiveCaptureSetting({ NODE_ENV: "test" }, "LH_CAPTURE_DAILY_BYTES", 12), 12);
- assert.equal(positiveCaptureSetting({ NODE_ENV: "test", LH_CAPTURE_DAILY_BYTES: "8" }, "LH_CAPTURE_DAILY_BYTES", 12), 8);
+ assert.equal(warning.mock.callCount(), 14);
+ assert.ok(warning.mock.calls.every(call => /LH_CAPTURE_(LOCK_STALE_SECONDS|EVENT_TTL_DAYS)/.test(String(call.arguments[0]))));
 });
 
-test("rejected attachments refund new reservations, successful replays keep theirs", async t => {
- const dir = fixture(t);
- type Handler = (input: unknown) => Promise<{ isError?: boolean }>;
- for (const status of [400, 413, 415, 507]) {
-  const budget = new CaptureByteBudget(path.join(dir, String(status)), 4);
-  const handlers = new Map<string, Handler>(); let responseStatus = status;
-  const server = { registerTool(name: string, _config: unknown, handler: Handler) { handlers.set(name, handler); } } as unknown as McpServer;
-  registerCaptureTools(server, { budget, request: async () => Response.json({ data: responseStatus === 200 ? { inbox_id: "saved" } : { code: "rejected" } }, { status: responseStatus }) });
-  const input = { ...note, event_id: "attachment", attachment: { filename: "n.txt", mime: "text/plain", base64: "YWJjZA==" } };
-  assert.equal((await handlers.get("capture")!(input)).isError, true);
-  responseStatus = 200;
-  assert.ok(!(await handlers.get("capture")!(input)).isError);
-  responseStatus = status;
-  assert.equal((await handlers.get("capture")!(input)).isError, true);
-  assert.throws(() => budget.reserve("local", 1, "new"), { status: 429 });
-  responseStatus = 200;
-  assert.ok(!(await handlers.get("capture")!(input)).isError);
+test("capture reports definitive HTTP errors and recommends the same event id only when delivery is unknown", async () => {
+ type ToolResult = { isError?: boolean; structuredContent: { spoken: string; data: { error: string; http_status: number } } };
+ type Handler = (input: unknown) => Promise<ToolResult>;
+ const handlers = new Map<string, Handler>();
+ const server = { registerTool(name: string, _config: unknown, handler: Handler) { handlers.set(name, handler); } } as unknown as McpServer;
+ let respond = async (): Promise<Response> => Response.json({ data: { inbox_id: "saved" } });
+ registerCaptureTools(server, { request: async () => respond() });
+ const input = { ...note, event_id: "attachment", attachment: { filename: "n.zip", mime: "application/zip", base64: "YWJjZA==" } };
+ const capture = handlers.get("capture")!;
+ for (const [status, error, guidance] of [[400, "missing file name", /修正输入/], [413, "proxy upload limit", /入口的限制/], [500, "ENOSPC: no space left on device", /释放存储空间/]] as const) {
+  respond = async () => Response.json({ data: { error } }, { status });
+  const result = await capture(input);
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.data.http_status, status);
+  assert.equal(result.structuredContent.data.error, error);
+  assert.match(result.structuredContent.spoken, guidance);
+  assert.doesNotMatch(result.structuredContent.spoken, /相同的事件编号/);
  }
+ respond = async () => { throw new DOMException("upload timeout", "TimeoutError"); };
+ assert.match((await capture(input)).structuredContent.spoken, /upload timeout.*相同的事件编号/s);
+ assert.match((await capture({ ...input, event_id: undefined })).structuredContent.spoken, /先检查收件箱/);
+ respond = async () => { throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" }); };
+ assert.match((await capture(input)).structuredContent.spoken, /connection reset.*相同的事件编号/s);
+ respond = async () => { throw Object.assign(new Error("app not running"), { code: "LH_OFFLINE" }); };
+ assert.doesNotMatch((await capture(input)).structuredContent.spoken, /相同的事件编号/);
+ respond = async () => Response.json({ data: { inbox_id: "saved" } });
+ assert.equal((await capture(input)).isError, undefined);
 });
 
 test("failed and missing embeddings retry on the next organizer pass", async t => {
@@ -109,14 +112,43 @@ test("learner delimiters neutralize mixed case and fullwidth brackets", () => {
  }
 });
 
-test("capture fences a replacement lease immediately before blob and journal writes", t => {
- const dir = fixture(t), lock = path.join(dir, "capture", "write.lock");
- const store = createCaptureStore(dir, { NODE_ENV: "test", LH_CAPTURE_MIN_FREE_BYTES: "1" }, Date.now, () => {
-  writeFileSync(lock, JSON.stringify({ pid: process.pid, timestamp: Date.now(), nonce: "successor" }));
-  return 1024;
+test("a short write reports the original ENOSPC and leaves neither an inbox entry nor a partial blob", async t => {
+ const dir = fixture(t), blobs = path.join(dir, "capture", "blobs"), store = createCaptureStore(dir);
+ const error = Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+ const input = { ...note, event_id: "file", attachment: { filename: "n.zip", mime: "application/zip", base64: "YWJjZA==" } };
+ const originalWrite = fs.writeFileSync;
+ const write = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof originalWrite>) => {
+  if (path.dirname(String(args[0])) !== blobs) return originalWrite(...args);
+  originalWrite(args[0], Buffer.from("a"), args[2]);
+  throw error;
  });
- assert.throws(() => store.capture({ ...note, attachment: { filename: "n.txt", mime: "text/plain", base64: "YQ==" } }), LeaseBusy);
- assert.equal(readdirSync(path.join(dir, "capture", "blobs")).length, 0);
+ syncBuiltinESMExports();
+ try {
+  const request = new Request("http://fixture/api/inbox", { method: "POST", body: JSON.stringify(input) });
+  const response = await captureRequest(request, "capture", () => {}, store);
+  assert.equal(response.status, 500);
+  const payload = await response.json();
+  assert.equal(payload.error, error.message);
+  assert.equal(payload.data.error, error.message);
+ } finally { write.mock.restore(); syncBuiltinESMExports(); }
+ assert.deepEqual(readdirSync(blobs), []);
+ assert.deepEqual(store.readPriorities().inbox, []);
+ const saved = store.capture(input);
+ assert.deepEqual(readFileSync(path.join(blobs, saved.attachment!.sha256)), Buffer.from("abcd"));
+});
+
+test("capture fences a replacement lease before publishing the attachment or its journal entry", t => {
+ const dir = fixture(t), lock = path.join(dir, "capture", "write.lock"), blobs = path.join(dir, "capture", "blobs");
+ const store = createCaptureStore(dir), originalWrite = fs.writeFileSync;
+ const write = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof originalWrite>) => {
+  originalWrite(...args);
+  if (path.dirname(String(args[0])) === blobs) originalWrite(lock, JSON.stringify({ pid: process.pid, timestamp: Date.now(), nonce: "successor" }));
+ });
+ syncBuiltinESMExports();
+ try {
+  assert.throws(() => store.capture({ ...note, attachment: { filename: "n.txt", mime: "text/plain", base64: "YQ==" } }), LeaseBusy);
+ } finally { write.mock.restore(); syncBuiltinESMExports(); }
+ assert.deepEqual(readdirSync(blobs), []);
  assert.equal(existsSync(path.join(dir, "capture", "items.jsonl")), false);
  assert.equal(JSON.parse(readFileSync(lock, "utf8")).nonce, "successor");
 });

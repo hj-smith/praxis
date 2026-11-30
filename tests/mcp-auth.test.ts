@@ -14,6 +14,8 @@ import { VoiceJobs } from "../mcp/voice-jobs";
 import { handleVoiceRequest } from "../mcp/voice-http";
 import { VOICE_TOOL_SCOPES } from "../mcp/voice-capability";
 import { storeFileErrorResponse, readJsonIfExists } from "../src/store/read-file";
+import { createCaptureStore } from "../src/store/capture";
+import { captureRequest } from "../src/server/capture";
 
 async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 	const dir = await mkdtemp(path.join(tmpdir(), "lh-mcp-auth-"));
@@ -120,7 +122,8 @@ test("real MCP server: tool scopes, batches, 300 reads, and original errors", as
 	const voiceState = path.join(dataDir, "language", "voice");
 	await mkdir(path.dirname(voiceState), { recursive: true });
 	await writeFile(voiceState, "existing file in place of practice directory");
-	let teacherInputs = 0;
+	let teacherInputs = 0, lessonStarts = 0;
+	const inboxDir = path.join(f.dir, "inbox-data"), captureStore = createCaptureStore(inboxDir);
 	const cardFile = path.join(f.dir, "learning-card-fixture.json");
 	await writeFile(cardFile, "{broken-card");
 	let cardError = "";
@@ -144,8 +147,28 @@ test("real MCP server: tool scopes, batches, 300 reads, and original errors", as
 			return;
 		}
 		if (req.url === "/api/inbox") {
+			if (req.method === "POST") {
+				const chunks: Buffer[] = [];
+				for await (const chunk of req) chunks.push(chunk);
+				const owner = String(req.headers["x-lh-capture-owner"] ?? "local");
+				const response = await captureRequest(new Request("http://fixture/api/inbox", {
+					method: "POST", headers: { "x-lh-capture-owner": owner }, body: Buffer.concat(chunks).toString("utf8"),
+				}), "capture", () => {}, captureStore);
+				res.writeHead(response.status, { "content-type": "application/json" });
+				res.end(await response.text());
+				return;
+			}
 			res.setHeader("content-type", "application/json");
 			res.end(JSON.stringify({ spoken: "Inbox fixture", data: {} }));
+			return;
+		}
+		if (req.url === "/api/chats" && req.method === "POST") {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(chunk);
+			const { title } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+			const id = typeof title === "string" && title.startsWith("手机开课") ? `lesson-${++lessonStarts}` : "review-created";
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify({ id }));
 			return;
 		}
 		if (req.url === "/api/chat" && req.method === "POST") teacherInputs++;
@@ -156,7 +179,7 @@ test("real MCP server: tool scopes, batches, 300 reads, and original errors", as
 	backend.listen(0, "127.0.0.1"); await once(backend, "listening");
 	t.after(async () => { backend.closeAllConnections(); await new Promise<void>((r) => backend.close(() => r())); });
 	const probe = createServer(); probe.listen(0, "127.0.0.1"); await once(probe, "listening"); const port = (probe.address() as { port: number }).port; await new Promise<void>((r) => probe.close(() => r()));
-	const child = spawn(process.execPath, ["--import", "tsx", "mcp/learnharness-mcp.ts"], { env: { ...isolatedEnv(f), LH_DATA_DIR: dataDir, LH_MCP_PORT: String(port), LH_MCP_RATE_PER_MINUTE: "100", LH_MCP_FAILED_AUTH_PER_MINUTE: "100", LH_MCP_DAILY_CAP: "2", LH_WAIT_MS: "1", LH_URL: `http://127.0.0.1:${(backend.address() as { port: number }).port}` }, stdio: ["ignore", "pipe", "pipe"] });
+	const child = spawn(process.execPath, ["--import", "tsx", "mcp/learnharness-mcp.ts"], { env: { ...isolatedEnv(f), LH_DATA_DIR: dataDir, LH_MCP_PORT: String(port), LH_MCP_RATE_PER_MINUTE: "100", LH_MCP_FAILED_AUTH_PER_MINUTE: "100", LH_MCP_DAILY_CAP: "2", LH_CAPTURE_DAILY_BYTES: "1", LH_WAIT_MS: "1", LH_URL: `http://127.0.0.1:${(backend.address() as { port: number }).port}` }, stdio: ["ignore", "pipe", "pipe"] });
 	const exited = once(child, "exit"); let logs = ""; child.stdout.on("data", (b) => { logs += b; }); child.stderr.on("data", (b) => { logs += b; });
 	t.after(async () => { child.kill(); await exited; });
 	await new Promise<void>((resolve, reject) => { const timeout = setTimeout(() => reject(new Error("MCP did not start")), 20_000); child.stdout.on("data", (b) => { if (String(b).includes("LearnHarness MCP on")) { clearTimeout(timeout); resolve(); } }); child.once("exit", () => { clearTimeout(timeout); reject(new Error("MCP exited")); }); });
@@ -230,15 +253,40 @@ test("real MCP server: tool scopes, batches, 300 reads, and original errors", as
 	assert.equal((await again.json()).result.isError, undefined);
 	assert.equal((await (await request(full, tool("not_registered"))).json()).result.isError, true);
 	await assert.rejects(stat(path.join(f.dir, "daily-usage.json")), { code: "ENOENT" });
+	const phoneStart = async (event_id?: string, topic = "手机开课：傅里叶变换") => {
+		const response = await request(full, tool("start_session", { mode: "lesson", topic, wait: false, event_id }));
+		assert.equal(response.status, 200);
+		const { result } = await response.json();
+		assert.equal(result.isError, undefined);
+		return result.structuredContent.data.session_id;
+	};
+	assert.equal(await phoneStart(), "lesson-1");
+	assert.equal(await phoneStart(), "lesson-2");
+	assert.equal(await phoneStart("retry"), "lesson-3");
+	assert.equal(await phoneStart("retry"), "lesson-3");
+	assert.equal(await phoneStart("retry", "手机开课：卷积"), "lesson-4");
+	assert.equal(await phoneStart("retry"), "lesson-3");
 	const malformedBody = '{"private-malformed-fixture": "incomplete"';
 	let parserMessage = "";
 	try { JSON.parse(malformedBody); } catch (error) { parserMessage = (error as Error).message; }
 	const malformed = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${read}`, "Content-Type": "application/json" }, body: malformedBody });
 	assert.equal(malformed.status, 400);
 	assert.deepEqual((await malformed.json()).error, { code: -32700, message: parserMessage });
-	const oversized = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${read}`, "Content-Type": "application/json" }, body: " ".repeat(20 * 1024 * 1024 + 1) });
-	assert.equal(oversized.status, 413);
-	assert.equal((await oversized.json()).error.message, "request too large");
+	for (const [filename, mime, bytes] of [
+		["phone.heic", "image/heic", Buffer.alloc(60 * 1024 * 1024, 0xa7)],
+		["notes.zip", "application/zip", Buffer.from("504b0506000000000000000000000000000000000000", "hex")],
+	] as const) {
+		const response = await request(review, tool("capture", { kind: "resource", attachment: { filename, mime, base64: bytes.toString("base64") } }));
+		const result = await response.json();
+		assert.equal(response.status, 200, JSON.stringify(result));
+		assert.equal(result.result.isError, undefined, JSON.stringify(result));
+		const { item } = result.result.structuredContent.data;
+		assert.equal(item.attachment.original_filename, filename);
+		assert.equal(item.attachment.size, bytes.length);
+		const actual = await readFile(path.join(inboxDir, "capture", "blobs", item.attachment.sha256));
+		assert.ok(actual.equals(bytes), `${filename} returned different bytes`);
+	}
+	assert.equal(createCaptureStore(inboxDir).readPriorities().inbox.length, 2);
 	// Use raw HTTP so client-side URL canonicalization cannot hide path mistakes.
 	for (const [method, route, status] of [["GET", "/mcp/", 404], ["GET", "/MCP", 404], ["GET", "/r/%2e%2e/mcp", 401], ["GET", "//mcp", 404], ["POST", "/mcp?x", 401], ["GET", "/mcp", 401], ["HEAD", "/mcp", 401], ["OPTIONS", "/mcp", 401]] as const) {
 		const actual = await new Promise<number>((resolve, reject) => { const req = rawRequest({ host: "127.0.0.1", port, path: route, method }, (res) => { res.resume(); res.on("end", () => resolve(res.statusCode!)); }); req.on("error", reject); req.end(); });

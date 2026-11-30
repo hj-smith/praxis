@@ -8,23 +8,28 @@ import { stores } from "./stores.ts";
 import { learningCardSummaries } from "./inbox-research.ts";
 import { storeFileErrorResponse } from "../store/read-file.ts";
 
-/** Bound actual bytes before JSON decoding (Content-Length is only a hint). */
+/** Teaching flags retain their existing request size limit. */
+async function readFlagBody(req: Request): Promise<unknown> {
+	if (Number(req.headers.get("content-length")) > MAX_CAPTURE_BODY_BYTES) throw new CaptureError("Request too large", 413);
+	const reader = req.body?.getReader();
+	const chunks: Uint8Array[] = [];
+	let length = 0;
+	if (reader) {
+		try {
+			for (;;) {
+				const { value, done } = await reader.read(); if (done) break;
+				length += value.length;
+				if (length > MAX_CAPTURE_BODY_BYTES) { await reader.cancel(); throw new CaptureError("Request too large", 413); }
+				chunks.push(value);
+			}
+		} finally { reader.releaseLock(); }
+	}
+	return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
 export async function captureRequest(req: Request, operation: "capture" | "flag", schedule?: () => unknown, store = captureStore) {
 	try {
-		if (Number(req.headers.get("content-length")) > MAX_CAPTURE_BODY_BYTES) throw new CaptureError("Request too large", 413);
-		const reader = req.body?.getReader();
-		const chunks: Uint8Array[] = []; let length = 0;
-		if (reader) {
-			try {
-				for (;;) {
-					const { value, done } = await reader.read(); if (done) break;
-					length += value.length;
-					if (length > MAX_CAPTURE_BODY_BYTES) { await reader.cancel(); throw new CaptureError("Request too large", 413); }
-					chunks.push(value);
-				}
-			} finally { reader.releaseLock(); }
-		}
-		const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+		const body = operation === "capture" ? await req.json() : await readFlagBody(req);
 		const owner = req.headers.get("x-lh-capture-owner") ?? "local";
 		const data = operation === "capture" ? store.capture(body as CaptureInput, owner)
 			: store.flag(body as TeachingFlagInput, new Set(stores.graphStore.readNodes().map(node => node.id)), owner);
@@ -43,7 +48,12 @@ export async function captureRequest(req: Request, operation: "capture" | "flag"
 				data: { code: error instanceof CaptureError ? error.code : "capture_failed", error: message },
 			}, { status: storeFileErrorResponse(error)?.status ?? status });
 		}
-		return Response.json({ spoken: "保存失败，请检查输入后重试。", data: { code: error instanceof CaptureError ? error.code : "capture_failed", error: status === 500 ? "Capture storage unavailable" : error instanceof CaptureError ? error.message : "Invalid JSON" } }, { status });
+		const message = error instanceof Error ? error.message : String(error);
+		return Response.json({
+			error: message,
+			spoken: `保存失败。${message}`,
+			data: { code: error instanceof CaptureError ? error.code : "capture_failed", error: message },
+		}, { status });
 	}
 }
 export function reconcileTeachingTickets(nodes = stores.graphStore.readNodes(), chats = stores.chatStore.listChats().flatMap(summary => { const chat = stores.chatStore.getChat(summary.id); return chat ? [chat] : []; }), events?: ReviewEvent[], now = Date.now()) {
