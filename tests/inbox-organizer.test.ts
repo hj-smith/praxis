@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createCaptureStore } from "../src/store/capture.ts";
 import { acquireLease, LeaseBusy } from "../src/store/lease-lock.ts";
-import { CaptureByteBudget } from "../mcp/capture-budget.ts";
 import { StartRequests } from "../mcp/start-requests.ts";
 import { organizeCapturedItems, normalizedShareUrl } from "../src/core/inbox-organizer.ts";
 import { createInboxOrganizer } from "../src/server/inbox-organizer.ts";
@@ -36,26 +35,16 @@ test("fresh lease is exclusive; stale takeover fences the old owner and its rele
 	now += 1001; const second = acquireLease(file, 1000, () => now);
 	assert.throws(first.assertOwned, LeaseBusy); first.release(); second.assertOwned(); second.release(); assert.equal(existsSync(file), false);
 });
-test("1 GiB daily byte default and cached disk-low protection apply only to new blobs", t => {
-	const { dir } = fixture(t); assert.equal(new CaptureByteBudget(path.join(dir, "budget")).limit, 1024 ** 3);
-	let now = Date.now(), available = 6 * 1024 ** 3, reads = 0;
-	const store = createCaptureStore(dir, { ...process.env }, () => now, () => { reads++; return available; });
-	const file = (text: string) => ({ kind: "resource" as const, text: "", title: "", attachment: { filename: "n.txt", mime: "text/plain", base64: Buffer.from(text).toString("base64") } });
-	store.capture(file("first")); store.capture(file("second")); assert.equal(reads, 1);
-	available = 4 * 1024 ** 3; now += 5001;
-	assert.throws(() => store.capture(file("third")), { status: 507, code: "disk_low" }); assert.equal(reads, 2);
-	assert.ok(store.capture(file("first")).inbox_id); assert.equal(reads, 2);
-});
-test("blind starts use normalized token-scoped retry keys across a 60s bucket boundary", async t => {
-	const { dir } = fixture(t); let now = Math.floor(Date.now() / 60000) * 60000 + 59000;
-	const requests = new StartRequests(path.join(dir, "starts"), () => now), args = { mode: "lesson", topic: "  Stress   and force " };
-	const event = requests.automaticEvent("a", args); let charges = 0;
-	await requests.charge("a", { ...args, event_id: event }, async () => { charges++; return 0; });
-	now += 2000;
-	assert.equal(requests.automaticEvent("a", { ...args, topic: "Stress and force", wait: false, render: "voice" }), event);
-	await requests.charge("a", { ...args, event_id: event }, async () => { charges++; return 0; }); assert.equal(charges, 1);
-	await requests.charge("b", { ...args, event_id: event }, async () => { charges++; return 0; }); assert.equal(charges, 2);
-	now += 61000; assert.notEqual(requests.automaticEvent("a", args), event);
+test("two identical phone starts without an event id create separate sessions within the same minute", async t => {
+	const { dir } = fixture(t);
+	const starts = path.join(dir, "starts");
+	const now = Date.parse("2026-12-01T12:00:00Z");
+	const requests = new StartRequests(starts, () => now);
+	const args = { mode: "lesson", topic: "Fourier transforms" };
+	let sessions = 0;
+	const work = async (identified: (id: string) => void) => { const id = `session-${++sessions}`; identified(id); return id; };
+	assert.deepEqual(await Promise.all([requests.execute("a", args, work, async id => id), requests.execute("a", args, work, async id => id)]), ["session-1", "session-2"]);
+	assert.equal(existsSync(starts), false);
 });
 test("organizer deduplicates normalized URLs, hashes and near-identical normalized text", async () => {
 	assert.equal(normalizedShareUrl("https://EXAMPLE.com/a/?utm_source=phone&b=2&a=1#part"), "https://example.com/a?a=1&b=2");

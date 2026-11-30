@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createCaptureStore } from "../src/store/capture.ts";
-import { captureSchema, MAX_ATTACHMENT_BYTES, teachingFlagSchema } from "../src/core/capture.ts";
+import { captureSchema, teachingFlagSchema } from "../src/core/capture.ts";
 import { captureRequest } from "../src/server/capture.ts";
 import { proberGraphTools } from "../src/agent/tools/graph.ts";
 import type { ChatStore, GraphStore } from "../src/core/ports.ts";
@@ -13,7 +14,6 @@ import { reviewSnapshot } from "../src/core/review.ts";
 import { applyTeachingTickets } from "../src/core/teaching-priorities.ts";
 import { voiceRender } from "../mcp/voice-render.ts";
 import { canCall, Auth } from "../mcp/auth.ts";
-import { CaptureByteBudget } from "../mcp/capture-budget.ts";
 import { StartRequests } from "../mcp/start-requests.ts";
 import { safeTeachingPriorities } from "../src/core/capture-safety.ts";
 import { teachingTicketEvidence } from "../src/core/teaching-ticket-evidence.ts";
@@ -88,21 +88,17 @@ test("attachments deduplicate bytes across captures and sanitize traversal filen
 	assert.deepEqual(readFileSync(path.join(dir, "capture", "blobs", first.attachment!.sha256)), bytes);
 	assert.equal(readdirSync(dir).length, 1);
 });
-test("attachment decoded size cap, MIME/extension allowlist and base64 validation", t => {
-	const { store } = fixture(t);
-	const capture = (filename: string, mime: string, base64 = "YQ==") => store.capture({ kind: "resource", text: "", title: "", attachment: { filename, mime, base64 } });
-	assert.throws(() => capture("payload.exe", "application/octet-stream"), /Unsupported/);
-	assert.throws(() => capture("payload.exe", "image/png"), /Unsupported/);
-	assert.throws(() => capture("payload.txt", "text/plain", "not base64"), /base64/);
-	for (const signature of ["RIFF0000WEBP", "0000ftypheic", "0000ftypheix", "0000ftypmif1", "%PDF-1.7"]) assert.throws(() => capture("disguised.txt", "text/plain", Buffer.from(signature).toString("base64")), /binary content/);
-	assert.throws(() => capture("large.txt", "text/plain", Buffer.alloc(MAX_ATTACHMENT_BYTES + 1, 97).toString("base64")), /10 MiB/);
-	assert.equal(capture("max.txt", "text/plain", Buffer.alloc(MAX_ATTACHMENT_BYTES, 97).toString("base64")).attachment!.size, MAX_ATTACHMENT_BYTES);
-	for (const [filename, mime, bytes] of [
- ["a.jpg", "image/jpeg", Buffer.from([255,216,255])], ["a.png", "image/png", Buffer.from([137,80,78,71,13,10,26,10])],
- ["a.heic", "image/heic", Buffer.from("0000ftypheic")], ["a.webp", "image/webp", Buffer.from("RIFF0000WEBP")],
- ["a.pdf", "application/pdf", Buffer.from("%PDF-1.7")], ["a.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", Buffer.from([80,75,3,4])],
- ["a.md", "text/markdown", Buffer.from("notes")],
- ] as const) { assert.ok(capture(filename, mime, bytes.toString("base64")).attachment); if (!mime.startsWith("text/")) assert.throws(() => capture(filename, mime, "YQ=="), /signature/); }
+test("attachment format, filename extension and base64 spelling do not alter saved bytes", t => {
+	const { dir, store } = fixture(t);
+	const bytes = Buffer.from([0xff, 0, 0xa1, 0x50, 0x4b, 0, 16]);
+	for (const [filename, mime] of [["archive.zip", "application/zip"], ["metadata.heic", "image/heic"], ["raw.txt", "text/plain"]] as const) {
+		const item = store.capture({ kind: "resource", text: "", title: "", attachment: { filename, mime, base64: bytes.toString("base64url") } });
+		assert.equal(item.attachment?.mime, mime);
+		assert.equal(item.attachment?.filename, filename);
+		assert.deepEqual(readFileSync(path.join(dir, "capture", "blobs", item.attachment!.sha256)), bytes);
+	}
+	assert.equal(readdirSync(path.join(dir, "capture", "blobs")).length, 1);
+	assert.equal(createCaptureStore(dir).readPriorities().inbox.length, 3);
 });
 test("prober sees inbox and tickets; flagged props route to needsTeaching without fabricated grades", async t => {
 	const { store } = fixture(t);
@@ -138,24 +134,15 @@ test("review scopes grant capture/flag; wait/render never broaden review chat au
 	assert.equal(await auth.canInvoke(identity, "send_message", { session_id: "registered", wait: false, render: "voice" }), true);
 });
 
-test("daily attachment bytes persist, isolate token hashes, deduplicate retries and reset at UTC midnight", t => {
-	const { dir } = fixture(t), now = Date.parse("2026-11-11T12:00:00Z");
-	const budget = new CaptureByteBudget(path.join(dir, "budget"), 10);
-	budget.reserve("token-a", 8, "event", "same", now);
-	new CaptureByteBudget(path.join(dir, "budget"), 10).reserve("token-a", 8, "event", "same", now);
-	assert.throws(() => budget.reserve("token-a", 3, "other", "other", now), { status: 429, code: "quota_exceeded" });
-	assert.throws(() => budget.reserve("token-a", 8, "event", "changed", now), { status: 409 });
-	budget.reserve("token-b", 8, "event", "same", now);
-	budget.reserve("token-a", 10, "event", "next-day", now + 86400000);
-});
-test("global blob cap rejects only new bytes with 507; token/event dedupe expires", t => {
+test("attachments ignore former storage quotas and capture event deduplication still expires", t => {
 	const { dir } = fixture(t); let now = Date.now();
-	const store = createCaptureStore(dir, { ...process.env, LH_CAPTURE_BLOB_MAX_BYTES: "4", LH_CAPTURE_EVENT_TTL_DAYS: "1" }, () => now);
+	const store = createCaptureStore(dir, { ...process.env, LH_CAPTURE_BLOB_MAX_BYTES: "1", LH_CAPTURE_MIN_FREE_BYTES: "99999999999999", LH_CAPTURE_EVENT_TTL_DAYS: "1" }, () => now);
 	const input = { kind: "resource" as const, text: "", title: "", event_id: "event", attachment: { filename: "a.txt", mime: "text/plain", base64: Buffer.from("same").toString("base64") } };
 	const first = store.capture(input, "owner-a");
 	assert.equal(store.capture(input, "owner-a").inbox_id, first.inbox_id);
 	assert.notEqual(store.capture(input, "owner-b").inbox_id, first.inbox_id);
-	assert.throws(() => store.capture({ ...input, event_id: "other", attachment: { ...input.attachment, base64: "bmV3" } }, "owner-a"), { status: 507, code: "quota_exceeded" });
+	assert.ok(store.capture({ ...input, event_id: "other", attachment: { ...input.attachment, base64: "bmV3" } }, "owner-a").attachment);
+	assert.equal(readdirSync(path.join(dir, "capture", "blobs")).length, 2);
 	now += 86400001;
 	assert.notEqual(store.capture(input, "owner-a").inbox_id, first.inbox_id);
 });
@@ -238,15 +225,28 @@ test("voice keeps quantities, years, decimals, numbered options and currency wit
 	assert.doesNotMatch(voiceRender("Use $\\frac{x}{y}$ here."), /frac|\$|\\/);
 	assert.doesNotMatch(voiceRender("〔讲课：秘密 session_id=hidden-123〕\nActual content."), /hidden|session_id|秘密/);
 });
-test("start request retries reuse quota and recover identified sessions after restart", async t => {
-	const { dir } = fixture(t), args = { event_id: "phone-request", mode: "lesson", topic: "Topic", wait: false };
-	let calls = 0; const requests = new StartRequests(path.join(dir, "starts"));
-	await requests.charge("a", args, async () => { calls++; return 0; });
-	await new StartRequests(path.join(dir, "starts")).charge("a", args, async () => { calls++; return 0; });
-	assert.equal(calls, 1);
-	await requests.execute("a", args, async identified => { identified("session-one"); return "created"; }, async id => id);
-	assert.equal(await new StartRequests(path.join(dir, "starts")).execute("a", args, async () => "wrong", async id => id), "session-one");
-	await assert.rejects(requests.charge("a", { ...args, topic: "changed" }, async () => 0), { status: 409 });
+test("start requests recover legacy and new content independently under one event id", async t => {
+	const { dir } = fixture(t), startDir = path.join(dir, "starts");
+	const args = { event_id: "phone-request", mode: "lesson", topic: "Topic", wait: false };
+	const now = Date.parse("2026-12-01T12:00:00Z");
+	const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+	const legacy = { fingerprint: sha({ mode: "lesson", topic: "Topic" }), expires: now + 86_400_000, charged: true, session_id: "legacy" };
+	const original = JSON.stringify(legacy);
+	const file = path.join(startDir, sha(["a", args.event_id]));
+	mkdirSync(startDir);
+	writeFileSync(file, original);
+	let sessions = 0;
+	const start = async (identified: (id: string) => void) => { const id = `new-${++sessions}`; identified(id); return id; };
+	const recover = async (id: string) => id;
+	const requests = new StartRequests(startDir, () => now);
+	assert.equal(await requests.execute("a", args, start, recover), "legacy");
+	const changed = { ...args, topic: "Fourier transforms" };
+	assert.equal(await requests.execute("a", changed, start, recover), "new-1");
+	const cold = new StartRequests(startDir, () => now);
+	assert.equal(await cold.execute("a", { ...changed, wait: true, render: "voice" }, start, recover), "new-1");
+	assert.equal(await cold.execute("a", args, start, recover), "legacy");
+	assert.equal(await cold.execute("b", changed, start, recover), "new-2");
+	assert.equal(readFileSync(file, "utf8"), original);
 });
 test("later teaching provenance or a graded answer resolves tickets; earlier coverage and practice do not", t => {
 	const { store } = fixture(t), now = Date.now();
