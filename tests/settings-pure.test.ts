@@ -199,6 +199,9 @@ describe("agent section compose helpers — the replace-whole PUT body", () => {
 		);
 		assert.equal(after.strong, undefined, "slot dropped");
 		assert.deepEqual(after.cheap, {}, "sibling untouched");
+		assert.deepEqual(composeSlotModel({ strong: { model: { provider: "openrouter", id: "x" }, cacheRetention: "long" } }, "strong", "", "", ""), {
+			strong: { cacheRetention: "long" },
+		});
 	});
 
 	it("composeSlotModel: model alone, thinking alone, and both — provider rides the swap (federation)", () => {

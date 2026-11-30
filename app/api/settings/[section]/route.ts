@@ -8,10 +8,8 @@
  *   section ∈ general | chat | agent | appearance | graph | compaction | models | dictation
  *   Body: the complete desired section object. Parse + validate strictly
  *   (server/settings-body.ts): a bad shape/type is a 400 carrying the
- *   supported list where one exists. The chat and models sections
- *   additionally pass the catalog gate (validateChatSettings /
- *   validateModelsSettings — unknown provider/model = 400, except unchanged
- *   model-slot selections may remain saved while unavailable). Thinking
+ *   supported list where one exists. The chat and models sections check the
+ *   provider, while IDs can be saved ahead of local catalog metadata. Thinking
  *   levels never reject a write (owner, interlude 2026-09-22): a pinned
  *   level CLAMPS to the named model's nearest supported level and the
  *   clamped value is stored — model swaps just work, same as the
@@ -31,6 +29,7 @@
  */
 
 import { isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ChatSettings, type ModelsSettings } from "@/src/core";
+import { CACHE_RETENTIONS, MODEL_SLOTS } from "@/src/core/settings";
 import {
 	SETTINGS_SECTIONS,
 	allSegmentPaths,
@@ -48,12 +47,33 @@ import {
 	type SettingsBodyResult,
 } from "@/src/server";
 
+import { parseSettingsBody } from "@/src/server/settings-body";
 import { storeFileErrorResponse } from "@/src/store/read-file";
 
 export const dynamic = "force-dynamic";
 
 /** One parser, result type erased to the common envelope. */
 type AnySectionParser = (body: unknown) => SettingsBodyResult<unknown>;
+
+function parseModelsSection(body: unknown): SettingsBodyResult<ModelsSettings> {
+	if (!body || typeof body !== "object" || Array.isArray(body)) {
+		return { ok: false, error: "Invalid JSON body" };
+	}
+	const raw = body as Record<string, unknown>;
+	const settings: ModelsSettings = {};
+	for (const name of MODEL_SLOTS) {
+		if (raw[name] === undefined) continue;
+		const parsed = parseSettingsBody(raw[name]);
+		if (!parsed.ok) return { ok: false, error: `${name}: ${parsed.error}` };
+		const { cacheRetention } = raw[name] as Record<string, unknown>;
+		const retention = CACHE_RETENTIONS.find((value) => value === cacheRetention);
+		if (cacheRetention !== undefined && retention === undefined) {
+			return { ok: false, error: `${name}.cacheRetention must be none, short, or long` };
+		}
+		settings[name] = { ...parsed.settings, ...(retention === undefined ? {} : { cacheRetention: retention }) };
+	}
+	return { ok: true, settings };
+}
 
 async function putSection(request: Request, ctx: { params: Promise<{ section: string }> }) {
 	const { section } = await ctx.params;
@@ -65,7 +85,7 @@ async function putSection(request: Request, ctx: { params: Promise<{ section: st
 		);
 	}
 	const body = await request.json().catch(() => null);
-	const parsed = parser(body);
+	const parsed = section === "models" ? parseModelsSection(body) : parser(body);
 	if (!parsed.ok) {
 		return Response.json({ error: parsed.error }, { status: 400 });
 	}
@@ -81,9 +101,8 @@ async function putSection(request: Request, ctx: { params: Promise<{ section: st
 			return Response.json({ error: verdict.error, supported: verdict.supported }, { status: 400 });
 		}
 	}
-	// New/replaced slot models pass the catalog gate. Unchanged saved model
-	// references may survive disconnect, including thinking-preference edits,
-	// so each unavailable slot can be repaired independently of the others.
+	// Unchanged pins can still refer to unavailable providers while other slots
+	// are being edited.
 	if (section === "models") {
 		const verdict = validateModelsSettings(parsed.settings as ModelsSettings, record.models);
 		if (!verdict.ok) {

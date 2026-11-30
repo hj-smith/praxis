@@ -7,15 +7,12 @@ import { z } from "zod";
 import { PATHS } from "../../config.ts";
 import { setModelCatalogOverlay } from "../agent/models.ts";
 import { AUTH_PROVIDER_KEYS } from "../core/auth-keys.ts";
+import { ULTRA } from "../core/thinking-level-value.ts";
 import type { ModelCatalogRefreshOutcome } from "../core/contracts/models.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { keyValue } from "./keys.ts";
-import { readBoundedJson } from "./custom-provider-body.ts";
 
 const FILE = path.join(/* turbopackIgnore: true */ PATHS.data, "model-catalog.json");
-const MAX_SHARD_BYTES = 2 * 1024 * 1024;
-const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
-const MAX_SHARD_ROWS = 2000;
 const REQUEST_TIMEOUT_MS = 10_000;
 
 // Only the picker’s builtin API-key chat providers. Existing dynamic/connected
@@ -44,23 +41,23 @@ const rowSchema = z.object({
 	api: z.string(),
 	baseUrl: z.string(),
 	reasoning: z.boolean(),
-	thinkingLevelMap: z.object({ off: thinking, minimal: thinking, low: thinking, medium: thinking, high: thinking, xhigh: thinking, max: thinking }).optional(),
+	thinkingLevelMap: z.object({ off: thinking, minimal: thinking, low: thinking, medium: thinking, high: thinking, xhigh: thinking, max: thinking, [ULTRA]: thinking }).optional(),
 	input: z.array(z.enum(["text", "image"])).min(1).max(2).refine((values) => values.includes("text") && new Set(values).size === values.length),
-	inputLimits: z.strictObject({
+	inputLimits: z.object({
 		maxRequestBytes: byteLimit,
-		images: z.strictObject({
+		images: z.object({
 			maxPerMessage: imageCount, maxPerRequest: imageCount,
-			resize: z.strictObject({ maxWidth: imageDimension, maxHeight: imageDimension, maxBytes: byteLimit, jpegQuality: z.number().int().min(1).max(100).optional() }).optional(),
+			resize: z.object({ maxWidth: imageDimension, maxHeight: imageDimension, maxBytes: byteLimit, jpegQuality: z.number().int().min(1).max(100).optional() }).optional(),
 		}).optional(),
 	}).optional(),
-	promptCache: z.strictObject({ short: cacheSeconds, long: cacheSeconds }).optional(),
+	promptCache: z.object({ short: cacheSeconds, long: cacheSeconds }).optional(),
 	cost: rates.extend({ tiers: z.array(rates.extend({ inputTokensAbove: tokens })).max(8).optional() }),
 	contextWindow: tokens,
 	maxTokens: tokens,
 });
 
-// Pi 1.5.2 wire flags, per transport. Unknown behavior fails closed; the
-// descriptors below are bounded values, never arbitrary request arguments.
+// Pi 1.5.2 wire flags, per transport. Keep only parameters understood by
+// the corresponding adapter.
 const flag = z.boolean().optional();
 const sessionAffinity = z.enum(["openai", "openai-nosession", "openrouter"]).optional();
 const cacheKeyMode = z.enum(["auto", "enabled", "disabled"]).optional();
@@ -69,7 +66,7 @@ const commonOpenAI = {
 	supportsOpenAIGrammarTools: flag, supportsLongCacheRetention: flag,
 	sessionAffinityFormat: sessionAffinity, promptCacheKeyMode: cacheKeyMode,
 };
-const completionsCompat = z.strictObject({
+const completionsCompat = z.object({
 	...commonOpenAI,
 	supportsStore: flag, supportsReasoningEffort: flag, supportsUsageInStreaming: flag, supportsFinishReason: flag,
 	requiresToolResultName: flag, requiresAssistantAfterToolResult: flag, requiresNonNullAssistantContent: flag,
@@ -81,28 +78,27 @@ const completionsCompat = z.strictObject({
 	cacheControlFormat: z.literal("anthropic").optional(),
 	vllmPriority: z.number().int().min(-1000).max(1000).optional(),
 });
-const responsesCompat = z.strictObject({
+const responsesCompat = z.object({
 	...commonOpenAI,
 	supportsAdditionalTools: flag, supportsToolSearch: flag, supportsExplicitPromptCacheMode: flag,
 	supportsMidConvoEffort: flag, supportsMaxOutputTokens: flag,
 	// Present in bundled data for xAI, even though today's Responses adapter ignores it.
 	supportsReasoningEffort: flag,
 });
-const anthropicCompat = z.strictObject({
+const anthropicCompat = z.object({
 	forceAdaptiveThinking: flag, supportsTemperature: flag, supportsEagerToolInputStreaming: flag, supportsCacheControlOnTools: flag,
 	supportsLongCacheRetention: flag, sendSessionAffinityHeaders: flag, sessionAffinityFormat: z.literal("openrouter").optional(),
 	allowEmptySignature: flag, supportsStrictTools: flag, supportsMidConvoEffort: flag,
 	supportsMidConvoSystemMessages: flag, supportsMidConvoToolChanges: flag, supportsMessageThreads: flag,
 });
-const mistralCompat = z.strictObject({ supportsMidConvoSystemMessages: flag });
-const noCompat = z.strictObject({});
+const mistralCompat = z.object({ supportsMidConvoSystemMessages: flag });
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 function catalogRows(body: unknown): unknown[] {
 	// Pi 1.5.x accepts an array, a {models:[]} envelope, or an id map.
 	const rows = Array.isArray(body) ? body : record(body) ? ("models" in body ? body.models : Object.values(body)) : null;
-	if (!Array.isArray(rows) || rows.length > MAX_SHARD_ROWS || !rows.every((row) => record(row) && typeof row.id === "string")) {
+	if (!Array.isArray(rows) || !rows.every((row) => record(row) && typeof row.id === "string")) {
 		throw new Error("Invalid pi.dev catalog");
 	}
 	return rows;
@@ -133,7 +129,6 @@ function checkedCompat(api: Api, baselines: readonly Model<Api>[], raw: unknown)
 			if (api === "openai-responses") return responsesCompat.parse(claims);
 			if (api === "anthropic-messages") return anthropicCompat.parse(claims);
 			if (api === "mistral-conversations") return mistralCompat.parse(claims);
-			noCompat.parse(claims);
 			return undefined;
 	}
 }
@@ -178,7 +173,6 @@ const catalogGlobal = globalThis as typeof globalThis & { [STATE_KEY]?: State };
 
 function restoreSnapshot(): Catalog {
 	try {
-		if (fs.statSync(FILE).size > MAX_SNAPSHOT_BYTES) return new Map();
 		const saved: unknown = JSON.parse(fs.readFileSync(FILE, "utf-8"));
 		if (record(saved) && saved.version === 1 && record(saved.providers)) {
 			return new Map([...builtins.keys()].flatMap((provider) => {
@@ -211,7 +205,7 @@ async function fetchShard(provider: string, signal: AbortSignal): Promise<Model<
 		if (response.status === 404 || response.status === 501) return [];
 		throw new Error("pi.dev catalog request failed");
 	}
-	return checkedModels(provider, catalogRows(await readBoundedJson(response, MAX_SHARD_BYTES)));
+	return checkedModels(provider, catalogRows(await response.json()));
 }
 
 async function refresh(state: State): Promise<ModelCatalogRefreshOutcome> {
@@ -232,13 +226,11 @@ async function refresh(state: State): Promise<ModelCatalogRefreshOutcome> {
 				const previous = merged.get(model.id);
 				if (!previous || (previous.api === model.api && previous.baseUrl === model.baseUrl)) merged.set(model.id, model);
 			}
-			if (merged.size > MAX_SHARD_ROWS) throw new Error("Model catalog exceeds the row limit");
 			snapshot.set(provider, [...merged.values()]);
 		}
 		const encode = (value: Catalog) => JSON.stringify({ version: 1, providers: Object.fromEntries(value) });
 		const text = encode(snapshot);
 		if (text === encode(state.snapshot)) return "unchanged";
-		if (Buffer.byteLength(text) > MAX_SNAPSHOT_BYTES) throw new Error("Model catalog exceeds the snapshot limit");
 		fs.mkdirSync(PATHS.data, { recursive: true });
 		writeFileAtomicSync(FILE, text);
 		state.snapshot = snapshot;

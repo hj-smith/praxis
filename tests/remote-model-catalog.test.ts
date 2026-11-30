@@ -38,14 +38,14 @@ const xai = {
 	inputLimits: { maxRequestBytes: 20_000_000, images: { maxPerRequest: 10, resize: { maxWidth: 1600, maxHeight: 1700, maxBytes: 2_000_000, jpegQuality: 85 } } },
 };
 
-function startupModels(snapshotPath: string) {
+function startupModels(snapshotPath: string, expected = [row, baseten, xai]) {
 	const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
 		let fetches = 0;
 		globalThis.fetch = () => { fetches++; throw new Error("startup must not fetch"); };
 		const { initializeModelCatalog } = await import("./src/server/remote-model-catalog.ts");
 		const { piModels } = await import("./src/agent/models.ts");
 		initializeModelCatalog();
-		const coordinates = ${JSON.stringify([row, baseten, xai].map(({ provider, id }) => [provider, id]))};
+		const coordinates = ${JSON.stringify(expected.map(({ provider, id }) => [provider, id]))};
 		const models = coordinates.map(([provider, id]) => piModels().getModel(provider, id));
 		if (fetches) throw new Error("startup attempted to fetch");
 		console.log(JSON.stringify(models));
@@ -114,7 +114,7 @@ test("manual catalog refresh extends picker and engine, keeps routes and survive
 	for (const fail of [
 		() => new Response(null, { status: 503 }),
 		() => Response.json({ notModels: 1 }),
-		() => new Response("x".repeat(2 * 1024 * 1024 + 1)),
+		() => new Response("invalid json"),
 		...[
 			{ provider: "chatgpt" }, { cost: { ...row.cost, input: -1 } }, { maxTokens: 0 },
 			{ input: ["audio"] }, { thinkingLevelMap: { high: {} } }, { compat: { supportsLongCacheRetention: "no" } },
@@ -139,7 +139,8 @@ test("wire behavior survives validated refresh and offline restore; mixed shard 
 	process.env.BASETEN_API_KEY = "synthetic-baseten-key";
 	process.env.XAI_API_KEY = "synthetic-xai-key";
 	const shards = new Map<string, unknown[]>([
-		["baseten", [baseten]], ["xai", [{ ...xai, compat: { ...xai.compat, openRouterRouting: { only: ["ignored"] } } }]],
+		["baseten", [baseten]],
+		["xai", [{ ...xai, compat: { ...xai.compat, x_new: 1, openRouterRouting: { only: ["ignored"] } } }]],
 	]);
 	const requests: string[] = [];
 	t.mock.method(globalThis, "fetch", async (url: URL) => {
@@ -205,4 +206,31 @@ test("wire behavior survives validated refresh and offline restore; mixed shard 
 
 	fs.writeFileSync(snapshot, "invalid json");
 	assert.deepEqual(startupModels(scratch), [null, null, null]);
+});
+
+test("loads 3000 rows with extra fields and restores a snapshot over 8 MiB", async (t) => {
+	delete process.env.BASETEN_API_KEY;
+	delete process.env.XAI_API_KEY;
+	process.env.OPENAI_API_KEY = "synthetic-openai-test-key";
+	const models = Array.from({ length: 3000 }, (_, index) => ({
+		...row,
+		id: `test-large-feed-${index}`,
+		x_new: 1,
+		inputLimits: { images: { resize: { maxWidth: 10, x_new: 1 }, x_new: 1 }, x_new: 1 },
+		thinkingLevelMap: { ...row.thinkingLevelMap, ultra: "ultra", x_new: 1 },
+		promptCache: { short: 42, x_new: 1 },
+	}));
+	const padding = " ".repeat(8 * 1024 * 1024);
+	t.mock.method(globalThis, "fetch", async () => new Response(padding + JSON.stringify({ models, x_new: 1 })));
+	assert.equal(await refreshModelCatalog(), "updated");
+	const imported = piModels().getModels("openai").filter(({ id }) => id.startsWith("test-large-feed-"));
+	assert.equal(imported.length, models.length);
+	assert.deepEqual(imported.at(-1)?.inputLimits, { images: { resize: { maxWidth: 10 } } });
+	assert.deepEqual(imported.at(-1)?.promptCache, { short: 42 });
+	assert.deepEqual(imported.at(-1)?.thinkingLevelMap, { ...row.thinkingLevelMap, ultra: "ultra" });
+	const saved = fs.readFileSync(snapshot, "utf8");
+	assert.doesNotMatch(saved, /x_new/);
+	fs.writeFileSync(snapshot, padding + saved);
+	const last = models.at(-1)!;
+	assert.equal(startupModels(scratch, [last])[0]?.id, last.id);
 });
