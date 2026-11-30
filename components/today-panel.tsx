@@ -23,6 +23,26 @@ import { openLibrary } from "@/components/library-events"; // [recall]
 
 const COLLAPSED_KEY = "lh.today.collapsed";
 
+export async function requestTodayData<T>(path: string, body?: unknown): Promise<T> {
+	const response = await fetch(path, {
+		cache: "no-store",
+		...(body === undefined ? undefined : {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		}),
+	});
+	if (response.ok) return response.json();
+	const status = `HTTP ${response.status} ${response.statusText}`.trim();
+	if (response.headers.get("Content-Type")?.startsWith("text/plain")) {
+		throw new Error((await response.text()).trim() || status);
+	}
+	const data = await response.json().catch(() => null) as {
+		error?: string; data?: { error?: string }; detail?: string; spoken?: string;
+	} | null;
+	throw new Error(data?.error || data?.data?.error || data?.detail || data?.spoken || status);
+}
+
 /** Pure: the soonest future due time among scheduled items, if any. */
 export function nextReviewTime(snapshot: ReviewSnapshot | null): Date | null {
 	if (!snapshot) return null;
@@ -56,6 +76,7 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 	const [collapsed, setCollapsed] = useState(false);
 	const [review, setReview] = useState<ReviewSnapshot | null>(null);
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
+	const [refreshError, setRefreshError] = useState("");
 
 	useEffect(() => {
 		try {
@@ -78,17 +99,15 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 	const latest = useRef(0);
 	const refresh = useCallback(async () => {
 		const ticket = ++latest.current;
-		try {
-			const [reviewBody, chatsBody] = await Promise.all([
-				fetch("/api/review", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
-				fetch("/api/chats", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
-			]);
-			if (ticket !== latest.current) return;
-			if (reviewBody) setReview(reviewBody as ReviewSnapshot);
-			if (chatsBody) setChats((chatsBody as { chats: ChatListItem[] }).chats);
-		} catch {
-			/* advisory surface: a failed refresh keeps what it had */
-		}
+		const [reviewResult, chatsResult] = await Promise.allSettled([
+			requestTodayData<ReviewSnapshot>("/api/review"),
+			requestTodayData<{ chats: ChatListItem[] }>("/api/chats"),
+		]);
+		if (ticket !== latest.current) return;
+		if (reviewResult.status === "fulfilled") setReview(reviewResult.value);
+		if (chatsResult.status === "fulfilled") setChats(chatsResult.value.chats);
+		setRefreshError([reviewResult, chatsResult].flatMap(result => result.status === "rejected"
+			? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []).join(" · "));
 	}, []);
 	useEffect(() => {
 		void refresh();
@@ -136,7 +155,9 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 				</button>
 			</div>
 
-			<div className="mt-3">
+			{refreshError && <p role="alert" className="mt-2 break-words text-sm text-destructive">{t("shell.today.refreshFailed", { reason: refreshError })}</p>}
+
+			{review && <div className="mt-3">
 				{due > 0 ? (
 					<p className="text-sm font-medium text-foreground">{t("shell.today.reviewDue", { n: due })}</p>
 				) : (
@@ -153,7 +174,7 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 						<ReviewButton />
 					</div>
 				)}
-			</div>
+			</div>}
 
 			{resume && (
 				<div className="mt-4 border-t border-border pt-3">

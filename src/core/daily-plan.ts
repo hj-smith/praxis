@@ -9,7 +9,10 @@ export interface PlanItem {
  item_id: string; kind: PlanItemKind; order: number; title: string; reason: string;
  refs: { prop_ids?: string[]; ticket_id?: string; cluster_id?: string; cluster_version?: string; inbox_ids?: string[]; node_ids?: string[] };
  due?: string; retrievability?: number; status: PlanItemStatus; status_at?: string; note?: string;
+ manual?: true; edited_title?: string; trashedAt?: string;
 }
+// Automatic items keep a tombstone after purging, so rebuilding cannot bring them back.
+export const PURGED_PLAN_ITEM = "purged";
 export interface DailyPlan {
  version: 1; date: string; timezone: string; status: "building" | "ready" | "failed";
  trigger: "nightly" | "catch_up" | "manual"; built_at: string; caps: PlanCaps;
@@ -33,27 +36,32 @@ export function reviewReason(item: ReviewItem, now: number, names: Map<string, s
 }
 export function buildPlanItems(input: PlanInputs, caps: PlanCaps, previous?: DailyPlan): PlanItem[] {
  const { review, priorities, cards, now, staleDays } = input, items: PlanItem[] = [];
+ const oldItems = previous?.items ?? [];
+ const oldById = new Map(oldItems.map(item => [item.item_id, item]));
+ const active = (id: string) => !oldById.get(id)?.trashedAt;
  const names = new Map(review.scheduled.map(x => [x.id, x.name]));
  const add = (item: Omit<PlanItem, "order" | "status">) => items.push({ ...item, title: item.title.slice(0, 120), order: items.length + 1, status: "open" });
  const sort = (a: ReviewItem, b: ReviewItem) => Date.parse(a.due) - Date.parse(b.due) || (a.retrievability ?? 1) - (b.retrievability ?? 1) || a.id.localeCompare(b.id);
- const reviews = [...[...review.dueReviews].sort(sort), ...[...review.dueNew].sort(sort)].filter(x => x.routing !== "teaching").slice(0, caps.reviews);
+ const reviews = [...[...review.dueReviews].sort(sort), ...[...review.dueNew].sort(sort)].filter(x => x.routing !== "teaching" && active(`review:${x.id}`)).slice(0, caps.reviews);
  for (const r of reviews) add({ item_id: `review:${r.id}`, kind: "review", title: r.name, reason: reviewReason(r, now, names), refs: { prop_ids: [r.id] }, due: r.due, retrievability: r.retrievability });
  const reviewed = new Set(reviews.map(x => x.id)), severity = { high: 0, medium: 1, low: 2 }, cn = { high: "高", medium: "中", low: "低" };
  let taught = 0;
  for (const t of [...priorities.needsTeaching].filter(t => !t.status || t.status === "open").sort((a,b) => severity[a.severity] - severity[b.severity] || a.created_at.localeCompare(b.created_at))) {
   if (taught >= caps.teach) break;
+  if (!active(`teach:ticket:${t.ticket_id}`)) continue;
   add({ item_id: `teach:ticket:${t.ticket_id}`, kind: "teach", title: t.prop_ids.map(id => names.get(id) ?? id).join("、"), reason: `你说过“没懂”（严重度：${cn[t.severity]}），需要重讲`, refs: { ticket_id: t.ticket_id, prop_ids: t.prop_ids } }); taught++;
  }
  const clusters = priorities.clusters ?? [];
  for (const card of cards) {
   if (taught >= caps.teach) break;
   const c = clusters.find(c => c.cluster_id === card.cluster_id);
-  if (card.status !== "ready" || !c || c.status !== "open" || (card.linked_node_ids.length > 0 && card.linked_node_ids.every(id => reviewed.has(id)))) continue;
+  if (card.status !== "ready" || !c || c.status !== "open" || !active(`teach:card:${c.cluster_id}`) || (card.linked_node_ids.length > 0 && card.linked_node_ids.every(id => reviewed.has(id)))) continue;
   add({ item_id: `teach:card:${c.cluster_id}`, kind: "teach", title: c.summary, reason: `学习卡已备好：收件箱里 ${c.item_count} 条相关内容`, refs: { cluster_id: c.cluster_id, cluster_version: card.cluster_version, node_ids: c.linked_node_ids, inbox_ids: c.item_ids } }); taught++;
  }
  let follows = 0;
  for (const c of clusters.filter(c => c.status === "open")) {
   if (follows >= caps.followups) break;
+  if (!active(`inbox:${c.cluster_id}`)) continue;
   const card = cards.find(card => card.cluster_id === c.cluster_id), captured = priorities.inbox.filter(i => c.item_ids.includes(i.inbox_id));
   const age = Math.max(0, ...captured.map(i => Math.floor((now - Date.parse(i.created_at)) / 86400000)));
   if (card?.status === "ready") continue;
@@ -62,11 +70,23 @@ export function buildPlanItems(input: PlanInputs, caps: PlanCaps, previous?: Dai
   if (age >= staleDays) reasons.push(`放了 ${age} 天还没整理，要不要保留？`);
   add({ item_id: `inbox:${c.cluster_id}`, kind: "inbox_followup", title: c.summary, reason: reasons.join("；"), refs: { cluster_id: c.cluster_id, cluster_version: clusterVersion(c, priorities.inbox), inbox_ids: c.item_ids, node_ids: c.linked_node_ids } }); follows++;
  }
- return items.map(item => { const old = previous?.items.find(x => x.item_id === item.item_id); return old?.status_at ? { ...item, status: old.status, status_at: old.status_at, ...(old.note === undefined ? {} : { note: old.note }) } : item; });
+ const rebuilt = items.map(item => {
+  const old = oldById.get(item.item_id);
+  if (!old) return item;
+  return {
+   ...item,
+   ...(old.status_at ? { status: old.status, status_at: old.status_at, note: old.note } : {}),
+   ...(old.edited_title === undefined ? {} : { edited_title: old.edited_title }),
+  };
+ });
+ const regenerated = new Set(items.map(item => item.item_id));
+ return [...rebuilt, ...oldItems.filter(item =>
+  !regenerated.has(item.item_id) && (item.manual || item.edited_title !== undefined || item.trashedAt),
+ )];
 }
 export function mergeLiveStatus(plan: DailyPlan, live: { review: ReviewSnapshot; priorities: TeachingPriorities; cards: LearningCard[] }): DailyPlan {
  return { ...plan, items: plan.items.map(item => {
-  if (item.status_at) return item;
+  if (item.manual || item.trashedAt || item.status_at) return item;
   const done = item.kind === "review" ? live.review.scheduled.some(r => item.refs.prop_ids?.includes(r.id) && r.lastReview && Date.parse(r.lastReview) > Date.parse(plan.built_at))
    : item.refs.ticket_id ? !live.priorities.needsTeaching.some(t => t.ticket_id === item.refs.ticket_id && (!t.status || t.status === "open"))
    : item.kind === "teach" ? live.priorities.clusters?.some(c => c.cluster_id === item.refs.cluster_id && c.status === "resolved")
