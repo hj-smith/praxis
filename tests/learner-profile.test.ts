@@ -316,28 +316,49 @@ describe("learner profile server", () => {
 });
 
 describe("learner profile HTTP transport", () => {
-	it("returns the profile directly, accepts manual patches and enforces the requested numeric ranges", async () => {
+	it("accepts optional manual limits and clamps retention while ignoring unknown fields", async () => {
 		const { GET, PATCH } = await import("../app/api/profile/route.ts");
 		const getResponse = await GET();
 		assert.equal(getResponse.status, 200);
 		const got = await getResponse.json();
 		assert.equal(got.version, 1);
 		assert.equal(got.manual.preferenceOrder, null);
-		const patchResponse = await PATCH(new Request("http://localhost/api/profile", {
-			method: "PATCH", headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ commonErrorNotes: "Track signs.", dailyNewLimit: 5, requestRetention: 0.8 }),
+		const patchProfile = (fields: Record<string, unknown>) => PATCH(new Request("http://localhost/api/profile", {
+			method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields),
 		}));
-		assert.equal(patchResponse.status, 200);
-		assert.deepEqual((await patchResponse.json()).manual, {
-			preferenceOrder: null, sessionMinutes: null, commonErrorNotes: "Track signs.", dailyNewLimit: 5, requestRetention: 0.8,
+		const pause = await patchProfile({ commonErrorNotes: "Track signs.", dailyNewLimit: 0, requestRetention: 0.6, foo: 1 });
+		assert.equal(pause.status, 200);
+		assert.deepEqual((await pause.json()).manual, {
+			preferenceOrder: null, sessionMinutes: null, commonErrorNotes: "Track signs.", dailyNewLimit: 0, requestRetention: 0.7,
 		});
-		for (const patch of [
-			{ dailyNewLimit: 4 }, { dailyNewLimit: 41 }, { requestRetention: 0.79 }, { requestRetention: 0.96 },
-			{ automatic: { commonErrors: [] } },
-		]) {
-			const response = await PATCH(new Request("http://localhost/api/profile", {
-				method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
-			}));
+		assert.equal(readLearnerProfile().manual.dailyNewLimit, 0);
+		const { GET: getReview } = await import("../app/api/review/route.ts");
+		const { stores } = await import("../src/server/stores.ts");
+		stores.graphStore.appendNode(node("unreviewed"));
+		const pausedReview = await (await getReview()).json();
+		assert.equal(pausedReview.stats.dailyNewLimit, 0);
+		assert.deepEqual(pausedReview.dueNew, []);
+
+		const raise = await patchProfile({ dailyNewLimit: 80, requestRetention: 0.99 });
+		assert.equal(raise.status, 200);
+		assert.equal((await raise.json()).manual.dailyNewLimit, 80);
+		assert.equal(readLearnerProfile().manual.requestRetention, 0.99);
+		const resumedReview = await (await getReview()).json();
+		assert.equal(resumedReview.stats.dailyNewLimit, 80);
+		assert.ok(resumedReview.dueNew.some((item: { id: string }) => item.id === "unreviewed"));
+
+		const absent = await patchProfile({ requestRetention: 1.1 });
+		assert.equal(absent.status, 200);
+		assert.equal((await absent.json()).manual.dailyNewLimit, 80);
+		assert.equal(readLearnerProfile().manual.requestRetention, 0.99);
+
+		const clear = await patchProfile({ dailyNewLimit: null });
+		assert.equal(clear.status, 200);
+		const cleared = await clear.json();
+		assert.equal(cleared.manual.dailyNewLimit, null);
+		assert.equal((await (await getReview()).json()).stats.dailyNewLimit, cleared.automatic.adaptiveDailyNewLimit);
+		for (const dailyNewLimit of [-1, 2.5]) {
+			const response = await patchProfile({ dailyNewLimit });
 			assert.equal(response.status, 400);
 		}
 		const { POST } = await import("../app/api/profile/refit/route.ts");
