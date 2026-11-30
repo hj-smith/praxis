@@ -3054,7 +3054,7 @@ export function DockOverlay({
 							) : (
 								composer
 							)}
-							{(pluginQuestion || unreadablePlugin) && !pending && !practice && composer}
+							{((pluginQuestion && pluginDraft) || unreadablePlugin) && composer}
 						</div>
 					</div>
 					</div>
