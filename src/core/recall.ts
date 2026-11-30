@@ -163,29 +163,29 @@ function snippet(text: string, terms: readonly string[]): string {
 }
 
 /** BM25 plus bounded structure, co-occurrence, source bridges, optional vectors and one lexical expansion pass. */
-export function searchRecall(
+function* searchRecallSteps(
 	index: RecallIndex,
 	query: string,
-	limit = 6,
-	feedback: readonly RecallFeedback[] = [],
+	limit: number,
+	feedback: readonly RecallFeedback[],
 	embeddings?: RecallEmbeddings,
-): RecallResult[] {
+): Generator<void, RecallResult[]> {
 	const terms = [...new Set(tokenize(query))];
 	if (terms.length === 0) return [];
 	const excluded = new Set(feedback.map((entry) => entry.id));
-	const frequencies = index.documents.map((document) => {
-		const frequency = new Map<string, number>();
-		for (const token of tokenize(`${document.title}\n${document.text}`)) {
-			frequency.set(token, (frequency.get(token) ?? 0) + 1);
-		}
-		return frequency;
-	});
-	const lengths = frequencies.map((frequency) => [...frequency.values()].reduce((sum, count) => sum + count, 0));
-	const averageLength = lengths.reduce((sum, length) => sum + length, 0) / lengths.length;
+	const frequencies: Map<string, number>[] = [];
+	const lengths: number[] = [];
 	const documentCounts = new Map<string, number>();
-	for (const frequency of frequencies) {
+	for (const document of index.documents) {
+		const frequency = new Map<string, number>();
+		const tokens = tokenize(`${document.title}\n${document.text}`);
+		for (const token of tokens) frequency.set(token, (frequency.get(token) ?? 0) + 1);
 		for (const token of frequency.keys()) documentCounts.set(token, (documentCounts.get(token) ?? 0) + 1);
+		frequencies.push(frequency);
+		lengths.push(tokens.length);
+		if (frequencies.length % 128 === 0) yield;
 	}
+	const averageLength = lengths.reduce((sum, length) => sum + length, 0) / lengths.length;
 	function idf(term: string): number {
 		const count = documentCounts.get(term)!;
 		return Math.log(1 + (index.documents.length - count + 0.5) / (count + 0.5));
@@ -203,7 +203,8 @@ export function searchRecall(
 		}
 		return { score, matched };
 	}
-	const candidates: Candidate[] = index.documents.map((document, i) => {
+	const candidates: Candidate[] = [];
+	for (const [i, document] of index.documents.entries()) {
 		const { score, matched } = bm25(i, terms);
 		const contributions: Contribution[] = [];
 		if (score > 0) contributions.push({ code: "match", score, detail: `Matched: ${matched.slice(0, 8).join(", ")}` });
@@ -216,8 +217,9 @@ export function searchRecall(
 				}
 			}
 		}
-		return { document, tokens: new Set(frequencies[i]!.keys()), contributions };
-	});
+		candidates.push({ document, tokens: new Set(frequencies[i]!.keys()), contributions });
+		if (candidates.length % 128 === 0) yield;
+	}
 	// Freeze direct-match scores before expansion: inferred neighbors never become new seeds.
 	const seeds = candidates.filter((candidate) => !excluded.has(candidate.document.id) && total(candidate) > 0)
 		.map((candidate) => ({ candidate, score: total(candidate) }));
@@ -272,12 +274,16 @@ export function searchRecall(
 			.sort((left, right) => right.similarity - left.similarity ||
 				left.candidate.document.id.localeCompare(right.candidate.document.id)).slice(0, 3);
 		for (const proposition of via) {
-			const targets = sources.filter((candidate) => candidate !== anchor.candidate &&
-				!sameSource(candidate.document, anchor.candidate.document))
-				.map((candidate) => ({ candidate, similarity: propositionAffinity(candidate, proposition.candidate, embeddings) }))
-				.filter(({ similarity }) => similarity > 0)
-				.sort((left, right) => right.similarity - left.similarity ||
-					left.candidate.document.id.localeCompare(right.candidate.document.id)).slice(0, 3);
+			const scoredSources: Array<{ candidate: Candidate; similarity: number }> = [];
+			for (const [i, candidate] of sources.entries()) {
+				if (candidate !== anchor.candidate && !sameSource(candidate.document, anchor.candidate.document)) {
+					const similarity = propositionAffinity(candidate, proposition.candidate, embeddings);
+					if (similarity > 0) scoredSources.push({ candidate, similarity });
+				}
+				if (i % 128 === 127) yield;
+			}
+			const targets = scoredSources.sort((left, right) => right.similarity - left.similarity ||
+				left.candidate.document.id.localeCompare(right.candidate.document.id)).slice(0, 3);
 			for (const target of targets) {
 				boost(target.candidate, "bridge", anchor.score * 0.2 * proposition.similarity * target.similarity,
 					`Via proposition “${proposition.candidate.document.title}” from “${anchor.candidate.document.title}”`);
@@ -285,15 +291,17 @@ export function searchRecall(
 		}
 	}
 	const rejectedTokens = feedback.map((entry) => new Set(entry.tokens));
-	const penalties = new Map(candidates.map((candidate) => {
+	const penalties = new Map<Candidate, number>();
+	for (const [i, candidate] of candidates.entries()) {
 		let similarity = 0;
 		for (const rejected of rejectedTokens) {
 			const shared = [...candidate.tokens].filter((token) => rejected.has(token)).length;
 			const union = candidate.tokens.size + rejected.size - shared;
 			if (union > 0) similarity = Math.max(similarity, shared / union);
 		}
-		return [candidate, 1 - 0.8 * similarity] as const;
-	}));
+		penalties.set(candidate, 1 - 0.8 * similarity);
+		if (i % 128 === 127) yield;
+	}
 	function compare(left: Candidate, right: Candidate): number {
 		return total(right) * penalties.get(right)! - total(left) * penalties.get(left)! ||
 			left.document.kind.localeCompare(right.document.kind) || left.document.id.localeCompare(right.document.id);
@@ -331,37 +339,81 @@ export function searchRecall(
 		});
 }
 
-export function chunkSource(text: string, size = 800): Array<{ text: string; heading?: string; page?: number }> {
-	const chunks: Array<{ text: string; heading?: string; page?: number }> = [];
+export function searchRecall(
+	index: RecallIndex,
+	query: string,
+	limit = 6,
+	feedback: readonly RecallFeedback[] = [],
+	embeddings?: RecallEmbeddings,
+): RecallResult[] {
+	const steps = searchRecallSteps(index, query, limit, feedback, embeddings);
+	for (;;) {
+		const step = steps.next();
+		if (step.done) return step.value;
+	}
+}
+
+export async function searchRecallAsync(
+	index: RecallIndex,
+	query: string,
+	limit: number,
+	feedback: readonly RecallFeedback[],
+	embeddings: RecallEmbeddings | undefined,
+	pause: () => Promise<unknown>,
+): Promise<RecallResult[]> {
+	const steps = searchRecallSteps(index, query, limit, feedback, embeddings);
+	for (;;) {
+		const step = steps.next();
+		if (step.done) return step.value;
+		await pause();
+	}
+}
+
+type SourceChunk = { text: string; heading?: string; page?: number };
+
+function* sourceLines(text: string): IterableIterator<string> {
+	let start = 0;
+	for (const boundary of text.matchAll(/\r\n?|\n|\f/g)) {
+		yield text.slice(start, boundary.index);
+		if (boundary[0] === "\f") yield "\f";
+		start = boundary.index + boundary[0].length;
+	}
+	yield text.slice(start);
+}
+
+export function* iterateSourceChunks(text: string, size = 800): IterableIterator<SourceChunk> {
 	const headings: Array<{ depth: number; title: string }> = [];
 	let page: number | undefined = text.includes("\f") ? 1 : undefined;
 	let lines: string[] = [];
 	let fence = "";
-	function flush(): void {
-		let characters = Array.from(lines.join("\n").trim());
-		const heading = headings.map((entry) => entry.title).join(" / ");
-		while (characters.length > 0) {
-			let end = Math.min(size, characters.length);
-			if (characters.length > size) {
-				const sentences: number[] = [];
-				const words: number[] = [];
-				for (let i = Math.floor(size * 0.4); i < size; i++) {
-					if (/[。！？]/u.test(characters[i]!) || (/[.!?]/.test(characters[i]!) && /\s/.test(characters[i + 1]!))) {
-						sentences.push(i + 1);
-					} else if (i >= size * 0.6 && /\s/.test(characters[i]!)) words.push(i + 1);
-				}
-				if (sentences.length > 0) end = sentences[sentences.length - 1]!;
-				else if (words.length > 0) end = words[words.length - 1]!;
-			}
-			const content = characters.slice(0, end).join("").trim();
-			if (content.length > 0) {
-				chunks.push({ text: content, ...(heading === "" ? {} : { heading }), ...(page === undefined ? {} : { page }) });
-			}
-			characters = characters.slice(end);
-		}
+	function* flush(): IterableIterator<SourceChunk> {
+		const characters = lines.join("\n").trim()[Symbol.iterator]();
 		lines = [];
+		const heading = headings.map((entry) => entry.title).join(" / ");
+		let window: string[] = [];
+		for (;;) {
+			while (window.length <= size) {
+				const next = characters.next();
+				if (next.done) break;
+				window.push(next.value);
+			}
+			if (window.length === 0) return;
+			let end = Math.min(size, window.length);
+			if (window.length > size) {
+				let sentenceEnd = 0, wordEnd = 0;
+				for (let i = Math.floor(size * 0.4); i < size; i++) {
+					if (/[。！？]/u.test(window[i]!) || (/[.!?]/.test(window[i]!) && /\s/.test(window[i + 1]!))) {
+						sentenceEnd = i + 1;
+					} else if (i >= size * 0.6 && /\s/.test(window[i]!)) wordEnd = i + 1;
+				}
+				end = sentenceEnd || wordEnd || end;
+			}
+			const content = window.slice(0, end).join("").trim();
+			window = window.slice(end);
+			if (content.length > 0) yield { text: content, ...(heading === "" ? {} : { heading }), ...(page === undefined ? {} : { page }) };
+		}
 	}
-	for (const line of text.replace(/\r\n?/g, "\n").replace(/\f/g, "\n\f\n").split("\n")) {
+	for (const line of sourceLines(text)) {
 		const boundary = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
 		if (boundary !== null) {
 			const marker = boundary[1]!;
@@ -373,13 +425,13 @@ export function chunkSource(text: string, size = 800): Array<{ text: string; hea
 		if (fence === "") {
 			const pageMarker = /^\s*---\s*Page\s+(\d+)\s*---\s*$/i.exec(line);
 			if (pageMarker !== null || line === "\f") {
-				flush();
+				yield* flush();
 				page = pageMarker === null ? (page === undefined ? 1 : page) + 1 : Number(pageMarker[1]);
 				continue;
 			}
 			const heading = /^\s{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
 			if (heading !== null) {
-				flush();
+				yield* flush();
 				const depth = heading[1]!.length;
 				while (headings.length > 0 && headings[headings.length - 1]!.depth >= depth) headings.pop();
 				headings.push({ depth, title: heading[2]! });
@@ -387,6 +439,9 @@ export function chunkSource(text: string, size = 800): Array<{ text: string; hea
 		}
 		lines.push(line);
 	}
-	flush();
-	return chunks;
+	yield* flush();
+}
+
+export function chunkSource(text: string, size = 800): SourceChunk[] {
+	return [...iterateSourceChunks(text, size)];
 }
