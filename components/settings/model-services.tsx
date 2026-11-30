@@ -55,8 +55,8 @@ export function ModelServicesPanel() {
         ? t("services.changeKey")
         : code === "save_provider_first"
           ? t("services.saveFirst")
-          : code === "cli_test_disabled"
-            ? t("services.unsupported")
+          : code === "claude_code_unavailable"
+            ? t("services.cliUnavailable")
             : `${t("services.requestFailed")} (${code})`;
   const request = async (body?: unknown) => {
     const r = await fetch("/api/model-services", {
@@ -343,7 +343,7 @@ export function ModelServicesPanel() {
                 <button
                   type="button"
                   className="lh-button"
-                  disabled={busy || !selected.id || selected.type === "cli"}
+                  disabled={busy || !selected.id}
                   onClick={() => void test()}
                 >
                   {t("services.testProvider")}
@@ -366,10 +366,10 @@ export function ModelServicesPanel() {
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                   />
-                  <button
+                  {selected.type !== "cli" && <button
                     type="button"
                     className="lh-button"
-                    disabled={busy || !selected.id || selected.type === "cli"}
+                    disabled={busy || !selected.id}
                     onClick={() =>
                       void act(async () => {
                         const data = await request({
@@ -407,7 +407,7 @@ export function ModelServicesPanel() {
                     }
                   >
                     {t("services.fetch")}
-                  </button>
+                  </button>}
                 </div>
                 <div className="flex gap-2">
                   <input
@@ -420,7 +420,7 @@ export function ModelServicesPanel() {
                   <button
                     type="button"
                     className="lh-button"
-                    disabled={busy || !manual.trim() || selected.type === "cli"}
+                    disabled={busy || !manual.trim()}
                     onClick={() => {
                       if (!selected.models.some((m) => m.id === manual.trim()))
                         update({
@@ -594,9 +594,7 @@ export function ModelServicesPanel() {
                           <button
                             type="button"
                             className="lh-button"
-                            disabled={
-                              busy || !selected.id || selected.type === "cli"
-                            }
+                            disabled={busy || !selected.id}
                             onClick={() => void test(model.id)}
                           >
                             {t("services.testModel")}
@@ -681,7 +679,7 @@ export function ModelServicesPanel() {
                     </option>
                   )}
                 {view?.available
-                  .filter((model) => (purpose !== "visual" && purpose !== "translation") || model.provider !== "claude-code")
+                  .filter((model) => purpose !== "visual" || model.provider !== "claude-code")
                   .map((model) => (
                     <option
                       key={JSON.stringify([model.provider, model.id])}

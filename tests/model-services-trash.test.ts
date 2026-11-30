@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
+import { createAssistantMessageEventStream, fauxAssistantMessage } from "@earendil-works/pi-ai";
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), "lh-services-trash-"));
 process.env.LH_DATA_DIR = data;
@@ -12,6 +13,9 @@ after(() => fs.rmSync(data, { recursive: true, force: true }));
 
 const { GET, POST } = await import("../app/api/model-services/route.ts");
 const { serviceKeyName } = await import("../src/server/model-service-runtime.ts");
+const { createClaudeCodeProvider } = await import("../src/agent/claude-code/provider.ts");
+const { piModels } = await import("../src/agent/models.ts");
+const { writeSettings } = await import("../src/store/settings.ts");
 const settingsFile = path.join(data, "settings.json");
 const stored = () => JSON.parse(fs.readFileSync(settingsFile, "utf8"));
 const auth = () => JSON.parse(fs.readFileSync(process.env.LH_AUTH_FILE!, "utf8"));
@@ -74,4 +78,34 @@ test("service trash retains the entry and key while omitting models and defaults
 	assert.equal(JSON.stringify(auth()).includes(serviceKeyName(b.id)), false);
 	assert.ok(JSON.stringify(auth()).includes(serviceKeyName(a.id)));
 	assert.deepEqual(stored().modelServices.providers.find((p: typeof a) => p.id === unknown.id), unknown);
+});
+
+test("Claude Code accepts a manually saved ID for testing and translation", async (t) => {
+	const pathBefore = process.env.PATH;
+	const binary = path.join(data, process.platform === "win32" ? "claude.exe" : "claude");
+	fs.writeFileSync(binary, "", { mode: 0o755 });
+	process.env.PATH = `${data}${path.delimiter}${pathBefore ?? ""}`;
+	t.after(() => { if (pathBefore === undefined) delete process.env.PATH; else process.env.PATH = pathBefore; });
+	writeSettings({ version: 1, claudeCode: { enabled: true } });
+	const modelIds: string[] = [];
+	piModels().setProvider(createClaudeCodeProvider((model) => {
+		modelIds.push(model.id);
+		const stream = createAssistantMessageEventStream();
+		stream.push({ type: "done", reason: "stop", message: fauxAssistantMessage("OK") });
+		return stream;
+	}));
+	const id = "claude-code";
+	const provider = (await call()).providers.find((p: { id: string }) => p.id === id);
+	assert.equal(provider.type, "cli");
+	const manual = { id: "claude-fixture-full-name", enabled: true };
+	const saved = await call({ action: "save", provider: { ...provider, models: [...provider.models, manual] } });
+	assert.ok(saved.available.some((m: { provider: string; id: string }) => m.provider === id && m.id === manual.id));
+	assert.equal((await call({ action: "test", id })).ok, true);
+	assert.equal((await call({ action: "test", id, model: manual.id })).ok, true);
+	assert.deepEqual(modelIds, [provider.models[0].id, manual.id]);
+	const pin = { provider: id, id: manual.id };
+	assert.deepEqual((await call({ action: "defaults", defaults: { translation: pin } })).defaults.translation, pin);
+	const discovery = await POST(new Request(url, { method: "POST", body: JSON.stringify({ action: "discover", id }) }));
+	assert.equal(discovery.status, 400);
+	assert.equal((await discovery.json()).error, "cli_discovery_unavailable");
 });

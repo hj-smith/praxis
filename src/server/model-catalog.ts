@@ -5,9 +5,8 @@ import { readModelServices } from "../core/model-services.ts";
  * The model catalog's server surface (model-control wave, 2026-09-12;
  * federated since the model-slots wave, 2026-09-20): pi-ai's catalog for
  * every KEYED provider, projected to client-safe DTOs for the picker (GET
- * /api/models), plus the validation gate for settings writes (PUT
- * /api/settings/* — the per-chat settings PUT is retired from the UI;
- * legacy records' per-chat overrides still resolve server-side).
+ * /api/models), plus provider checks and thinking-level clamping for settings
+ * writes. Legacy records' per-chat overrides still resolve server-side.
  *
  * pi-ai owns ALL the data: the catalog (id/name/cost/context/modality/
  * thinkingLevelMap) and the per-model thinking truth
@@ -62,7 +61,6 @@ import {
 	MODEL_SLOTS,
 	customProviderUsable,
 	type BackgroundModelRole,
-	type ModelSlotName,
 	type ModelsSettings,
 } from "../core/settings.ts";
 
@@ -247,65 +245,34 @@ export type SettingsValidation =
 	| { ok: true }
 	| { ok: false; error: string; supported?: ThinkingLevel[] };
 
-/** Validate a picker write against the catalog (the settings route's gate).
- *  `settings` is replace-whole: absent fields mean "config default".
- *  - model: provider must be configured, id must exist in its catalog.
- *  - thinkingLevel: must be in the resolved model's supported list —
- *    the model the picker writes against (settings.model, else config's
- *    prober/teacher pin; one controller, so the two specs share it). */
-export function validateChatSettings(settings: ChatSettings): SettingsValidation {
+function validateModelProvider(provider: string): SettingsValidation {
 	const providers = connectionProviderIds();
-	if (settings.model) {
-		const { provider, id } = settings.model;
- if(!currentServicePolicy(provider,id).available)return {ok:false,error:"Selected model is disabled."};
-		if (!providers.includes(provider)) {
-			return { ok: false, error: `Unknown provider "${provider}" — configured: ${providers.join(", ")}` };
-		}
-		if (!connectionModel(provider, id)) {
-			return { ok: false, error: `No model "${id}" in the ${provider} catalog` };
-		}
-	}
-	// BYOK interlude (owner, 2026-09-22): thinking levels NEVER reject a
-	// write — a model swap with a pinned level JUST WORKS. The WRITE clamps
-	// the pin to the new model's nearest supported level (clampChatLevel
-	// below, applied by the routes) and stores the clamped result; a bare
-	// level with no model anywhere rides unchecked and clamps against
-	// whatever the chain later holds at engine build.
-	return { ok: true };
+	return providers.includes(provider)
+		? { ok: true }
+		: { ok: false, error: `Unknown provider "${provider}" — configured: ${providers.join(", ")}` };
 }
 
-/** Validate introduced/replaced model selections, not unchanged saved pins.
- * A disconnected subscription loses its available catalog, but its stored
- * selections must not prevent repairing another slot or editing thinking.
- * Only the SAME slot's provider+id can pass through; runtime admission stays
- * separate. Callers without a stored section retain strict catalog checking. */
+/** A model ID may be missing from the local catalog. The provider still
+ *  identifies the connection, and explicit service disables still apply. */
+export function validateChatSettings(settings: ChatSettings): SettingsValidation {
+	if (!settings.model) return { ok: true };
+	const { provider, id } = settings.model;
+	if (!currentServicePolicy(provider, id).available) return { ok: false, error: "Selected model is disabled." };
+	if (provider === CLAUDE_CODE_PROVIDER && !claudeCodeAvailable()) return { ok: false, error: "Claude Code is unavailable." };
+	return validateModelProvider(provider);
+}
+
+/** Keep unchanged pins for services that are currently unavailable. New pins
+ *  need a recognized provider, but any model ID on it may be saved. */
 export function validateModelsSettings(settings: ModelsSettings, stored?: ModelsSettings): SettingsValidation {
 	for (const name of MODEL_SLOTS) {
-		const slot = settings[name];
-		if (!slot) continue;
+		const model = settings[name]?.model;
+		if (!model) continue;
 		const previous = stored?.[name]?.model;
-		if (slot.model && previous && slot.model.provider === previous.provider && slot.model.id === previous.id) continue;
-		const verdict = validateSlotSpec(name, slot);
+		if (model.provider === previous?.provider && model.id === previous.id) continue;
+		const verdict = validateModelProvider(model.provider);
 		if (!verdict.ok) return verdict;
 	}
-	return { ok: true };
-}
-
-function validateSlotSpec(name: ModelSlotName, slot: { model?: { provider: string; id: string }; thinkingLevel?: ThinkingLevel }): SettingsValidation {
-	const providers = connectionProviderIds();
-	if (slot.model) {
-		const { provider, id } = slot.model;
-		if (!providers.includes(provider)) {
-			return { ok: false, error: `Unknown provider "${provider}" — configured: ${providers.join(", ")}` };
-		}
-		if (!connectionModel(provider, id)) {
-			return { ok: false, error: `No model "${id}" in the ${provider} catalog` };
-		}
-	}
-	// BYOK interlude (owner, 2026-09-22): the supported-level verdict is
-	// DEAD — a slot write with a pinned level never rejects; the WRITE
-	// clamps the level to the model's nearest supported (clampModelsLevels
-	// below, applied by the route) and stores the clamped result.
 	return { ok: true };
 }
 
@@ -316,24 +283,20 @@ function validateSlotSpec(name: ModelSlotName, slot: { model?: { provider: strin
 // runtime — and the clamped value is what lands in the record. The
 // server is the truth: the record shows the clamped level after write.
 
-/** Clamp one level against one model. Preserve the preference when metadata
- *  is unavailable for an unchanged saved pin; runtime clamps after reconnect. */
+/** Preserve the preference when model metadata is unavailable. */
 function clampLevelFor(provider: string, id: string, level: ThinkingLevel): ThinkingLevel {
 	const model = connectionModel(provider, id);
 	return model ? clampThinkingLevel(model, level) : level;
 }
 
-/** The models-section write's level translation: every slot's pinned
- *  thinkingLevel clamps against THE SLOT'S OWN model (the parser requires
- *  a model on every slot write — owner, 2026-09-22). Pure: catalog in,
- *  clamped section out; the route applies it after validation. */
+/** Clamp each slot's thinking preference once it has a known model. */
 export function clampModelsLevels(settings: ModelsSettings): ModelsSettings {
 	const out: ModelsSettings = {};
 	for (const name of MODEL_SLOTS) {
 		const slot = settings[name];
-		if (!slot?.model) continue;
+		if (!slot) continue;
 		out[name] =
-			slot.thinkingLevel !== undefined
+			slot.model && slot.thinkingLevel !== undefined
 				? {
 						...slot,
 						thinkingLevel: clampLevelFor(slot.model.provider, slot.model.id, slot.thinkingLevel),

@@ -23,7 +23,7 @@ import {
   customProviderMutation,
 } from "./custom-provider-http.ts";
 import { discoverModels } from "./custom-provider.ts";
-import { keyValue, saveKey, deleteKey, keyStatuses } from "./keys.ts";
+import { keyValue, saveKey, deleteKey, keyStatuses, providerKeyPresent } from "./keys.ts";
 import { modelCatalog } from "./model-catalog.ts";
 import { liveGatewayModels, refreshGatewayModels, setGatewayModels } from "./gateway-models.ts";
 import "./stores.ts";
@@ -331,7 +331,7 @@ export async function modelServicesRequest(request: Request) {
     const service = modelServiceSchema.parse(known);
     if (body.action === "discover") {
       if (service.type === "cli")
-        return Response.json({ models: known.models });
+        return Response.json({ error: "cli_discovery_unavailable" }, { status: 400 });
       const key = serviceCredential(service),
         anthropic =
           service.type === "anthropic" ||
@@ -365,8 +365,8 @@ export async function modelServicesRequest(request: Request) {
         : Response.json({ error: scrub(result.error) }, { status: 502 });
     }
     if (body.action === "test") {
-      if (service.type === "cli")
-        return Response.json({ error: "cli_test_disabled" }, { status: 400 });
+      if (service.type === "cli" && !providerKeyPresent(service.id))
+        return Response.json({ error: "claude_code_unavailable" }, { status: 400 });
       const id = body.model ?? service.models.find((m) => m.enabled)?.id;
       if (!id) return Response.json({ error: "select_model" }, { status: 400 });
       const start = performance.now(),
