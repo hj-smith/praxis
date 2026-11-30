@@ -1,4 +1,4 @@
-import type { InboxItem, InboxOrganization, InboxCluster } from "./capture.ts";
+import type { InboxItem, InboxOrganization, InboxOrganizationErrors, InboxCluster } from "./capture.ts";
 import type { RecallResult } from "./recall.ts";
 import { clusterVersion } from "./learning-card.ts";
 
@@ -20,6 +20,13 @@ export interface OrganizeDependencies {
 	nodeNames?: ReadonlyMap<string, string>;
 	batchSize?: number;
 }
+function organizerErrorReason(error: unknown): string {
+	if (!(error instanceof Error)) return String(error);
+	const cause = error.cause;
+	// Node fetch reports connection failures in the cause of its "fetch failed" error.
+	return cause instanceof Error && cause.message ? `${error.message}（${cause.message}）` : error.message;
+}
+
 /** No model-generated prose is required. Rules establish identity; graph recall
  * and cosine similarity join topics. Original captures always remain intact. */
 export async function organizeCapturedItems(items: InboxItem[], previous: InboxOrganization, deps: OrganizeDependencies) {
@@ -37,16 +44,25 @@ export async function organizeCapturedItems(items: InboxItem[], previous: InboxO
 	const selected = canonical.filter(item => !item.processed_at).slice(0, deps.batchSize ?? 100);
 	const vectors = Object.fromEntries(Object.entries(previous.vectors ?? {}).filter(([id]) => byId.has(id)));
 	const links = Object.fromEntries(Object.entries(previous.links ?? {}).filter(([id]) => byId.has(id)));
+	const errors: InboxOrganizationErrors = {};
+	const recallFailures = new Set<string>();
+	const recallReasons = new Set<string>();
 	if (deps.embed && selected.length) {
-		try { const added = await deps.embed(selected.map(item => [item.title, item.text, item.context].filter(Boolean).join("\n").slice(0, 3000)));
+		try {
+			const added = await deps.embed(selected.map(item => [item.title, item.text, item.context].filter(Boolean).join("\n").slice(0, 3000)));
 			selected.forEach((item, i) => { if (added[i]?.length) vectors[item.inbox_id] = added[i]!; });
-		} catch { /* Lexical rules and recall remain usable without embeddings. */ }
+		} catch (error) { errors.embed = organizerErrorReason(error); }
 	}
 	for (const item of selected) {
-		try { const query = [item.title, item.text, item.context].filter(Boolean).join(" ").slice(0, 1500);
+		try {
+			const query = [item.title, item.text, item.context].filter(Boolean).join(" ").slice(0, 1500);
 			links[item.inbox_id] = query && deps.recall ? (await deps.recall(query)).filter(result => result.kind === "proposition" && result.score > 0).slice(0, 3).map(result => result.id) : [];
-		} catch { links[item.inbox_id] = []; }
+		} catch (error) {
+			recallFailures.add(item.inbox_id);
+			recallReasons.add(organizerErrorReason(error));
+		}
 	}
+	if (recallReasons.size) errors.recall = [...recallReasons].join("\n");
 	for (const cluster of previous.clusters) { const ids = cluster.item_ids.filter(id => byId.has(id)); for (const id of ids.slice(1)) join(ids[0]!, id); }
 	const nodeOwner = new Map<string, string>();
 	for (const item of canonical) for (const node of links[item.inbox_id] ?? []) { const other = nodeOwner.get(node); if (other) join(other, item.inbox_id); else nodeOwner.set(node, item.inbox_id); }
@@ -68,8 +84,11 @@ export async function organizeCapturedItems(items: InboxItem[], previous: InboxO
 			sources: [...new Set(group.flatMap(item => [...(item.source === "capture" ? ["note" as const] : ["share" as const]), ...(item.url ? ["url" as const] : []), ...(item.attachment ? ["file" as const] : [])]))],
 			latest_at: group.at(-1)!.created_at, linked_node_ids: linked, relevance: linked.length });
 	}
-	const processed = new Set(selected.filter(item => !deps.embed || vectors[item.inbox_id]?.length).map(item => item.inbox_id));
+	const processed = new Set(selected.filter(item => !recallFailures.has(item.inbox_id) && (!deps.embed || vectors[item.inbox_id]?.length)).map(item => item.inbox_id));
 	for (const cluster of clusters) cluster.version = clusterVersion(cluster, sorted);
 	for (const item of sorted) if (item.processed_at || (duplicates.has(item.inbox_id) && (processed.has(duplicates.get(item.inbox_id)!) || byId.get(duplicates.get(item.inbox_id)!)?.processed_at))) processed.add(item.inbox_id);
-	return { organization: { ...previous, clusters, vectors, links }, processed, duplicates };
+	const organization: InboxOrganization = { ...previous, clusters, vectors, links };
+	delete organization.errors;
+	if (Object.keys(errors).length) organization.errors = errors;
+	return { organization, processed, duplicates };
 }

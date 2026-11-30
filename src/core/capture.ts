@@ -5,23 +5,23 @@ export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_CAPTURE_BODY_BYTES = 15 * 1024 * 1024;
 export const captureSchema = z.object({
 	kind: z.enum(["question", "confusion", "resource", "goal", "language_gap"]),
-	text: z.string().max(20000).default(""),
-	context: z.string().max(20000).optional(),
+	text: z.string().default(""),
+	context: z.string().optional(),
 	url: z.url().refine(value => /^https?:\/\//i.test(value), "Only HTTP(S) URLs are supported").optional(),
-	title: z.string().max(1000).default(""),
+	title: z.string().default(""),
 	event_id: z.string().min(1).max(256).optional(),
 	attachment: z.object({
 		filename: z.string().min(1).max(512),
 		mime: z.string().max(150),
 		base64: z.string().max(4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3)),
-	}).strict().optional(),
-}).strict().refine(value => value.text.trim() || value.url || value.attachment, "Supply text, a URL, or an attachment");
+	}).optional(),
+}).refine(value => value.text.trim() || value.title.trim() || value.url || value.attachment, "Supply text, a title, a URL, or an attachment");
 export const teachingFlagSchema = z.object({
-	prop_ids: z.array(z.string().min(1).max(256)).min(1).max(64),
-	evidence: z.string().trim().min(1).max(20000),
+	prop_ids: z.array(z.string().min(1).max(256)).min(1),
+	evidence: z.string().trim().min(1),
 	severity: z.enum(["low", "medium", "high"]),
 	event_id: z.string().min(1).max(256).optional(),
-}).strict();
+});
 export type CaptureInput = z.infer<typeof captureSchema>;
 export type TeachingFlagInput = z.infer<typeof teachingFlagSchema>;
 export interface AttachmentMetadata {
@@ -40,8 +40,10 @@ export interface InboxCluster {
 	sources: Array<"note" | "share" | "url" | "file">;
 	latest_at: string; linked_node_ids: string[]; relevance?: number;
 }
+export interface InboxOrganizationErrors { embed?: string; recall?: string }
 export interface InboxOrganization {
 	clusters: InboxCluster[]; summary_usage?: { day: string; calls: number };
 	vectors?: Record<string, number[]>; links?: Record<string, string[]>;
+	errors?: InboxOrganizationErrors;
 }
 export interface TeachingPriorities { inbox: InboxItem[]; needsTeaching: TeachingTicket[]; clusters?: InboxCluster[]; card_summaries?: Record<string, CardSummary> }
