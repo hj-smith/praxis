@@ -26,6 +26,7 @@ export function GlossaryEditor() {
 	const [terms, setTerms] = useState<Term[]>();
 	const [saved, setSaved] = useState(false);
 	const [notice, setNotice] = useState("");
+	const [saveError, setSaveError] = useState("");
 	const [showTrash, setShowTrash] = useState(false);
 	const fileRef = useRef<HTMLInputElement>(null);
 	useEffect(() => {
@@ -44,9 +45,9 @@ export function GlossaryEditor() {
 			void fetch("/api/language/glossary", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ terms }) })
 				.then(async (r) => {
 					if (!r.ok) throw new Error(((await r.json().catch(() => null)) as { error?: string } | null)?.error ?? `${r.status}`);
-					setNotice(""); setSaved(true); setTimeout(() => setSaved(false), 1500);
+					setSaveError(""); setSaved(true); setTimeout(() => setSaved(false), 1500);
 				})
-				.catch((error: unknown) => setNotice(t("words.glossarySaveFailed", { reason: error instanceof Error ? error.message : String(error) })));
+				.catch((error: unknown) => setSaveError(t("words.glossarySaveFailed", { reason: error instanceof Error ? error.message : String(error) })));
 		}, 600);
 		return () => clearTimeout(timer);
 	}, [terms]);
@@ -97,6 +98,7 @@ export function GlossaryEditor() {
 				<input ref={fileRef} type="file" accept=".csv,.tsv,.txt" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importCsv(f); e.target.value = ""; }} />
 			</div>
 			{notice && <p role="status" className="mt-2 text-sm text-muted-foreground" data-testid="glossary-notice">{notice}</p>}
+			{saveError && <p role="alert" className="mt-2 text-sm text-error" data-testid="glossary-save-error">{saveError}</p>}
 			{showTrash && trash.length > 0 && (
 				<ul className="mt-3 space-y-1 text-sm" data-testid="glossary-trash">
 					{trash.map(({ term, i }) => (
