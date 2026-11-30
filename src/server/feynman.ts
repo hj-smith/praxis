@@ -327,7 +327,7 @@ export function createFeynmanService(deps: FeynmanServiceDeps) {
 			const reviewEvents = collectReviewEvents(deps.chatStore);
 			const sessionId = `feyn_${randomBytes(6).toString("hex")}`;
 
-			let session = createFeynmanSession({
+			const init = {
 				id: sessionId,
 				targetNodeId: chosenTargetId,
 				nodes,
@@ -335,11 +335,10 @@ export function createFeynmanService(deps: FeynmanServiceDeps) {
 				reviewEvents,
 				locale: request.locale,
 				now,
-			});
-
-			const opening = (await llm.openingLine?.(session))?.trim();
+			};
+			const opening = (await llm.openingLine?.(createFeynmanSession(init)))?.trim();
 			if (!opening) throw new FeynmanServiceError(502, "Feynman model did not return an opening reply");
-			session = { ...session, turns: [{ ...session.turns[0]!, text: opening }] };
+			const session = createFeynmanSession({ ...init, openingLine: opening });
 
 			registry.set(session.id, session);
 			return { session };

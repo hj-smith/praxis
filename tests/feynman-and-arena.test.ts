@@ -11,7 +11,6 @@ import {
 	buildFeynmanSubgraph,
 	createArenaSession,
 	createFeynmanSession,
-	evaluateExplanationDeterministic,
 	seedApprenticePersona,
 	validateScopedVerdict,
 	type FeynmanSession,
@@ -40,7 +39,10 @@ const arenaModel = {
 	interrogate: async () => ({ advocateReply: "The evidence holds after gelation.", criticReply: "Only below the relaxation temperature.", exposedTension: "Bound the temperature." }),
 };
 const feynmanModel = {
-	openingLine: async () => "Custom apprentice opening: teach me why cure stress locks in!",
+	async openingLine(session: FeynmanSession) {
+		assert.deepEqual(session.turns, []);
+		return "Custom apprentice opening: teach me why cure stress locks in!";
+	},
 	async evaluateStructure(session: FeynmanSession, text: string) {
 		const missing = session.subgraph.nodes.some(node => node.id === "n_gel") && !/gel point|gelation modulus lock/i.test(text);
 		return {
@@ -301,12 +303,13 @@ describe("Leap #1 — Feynman Reversal Core & Server", () => {
 			locale: "en",
 			now: NOW,
 		});
-		const ev = evaluateExplanationDeterministic(
-			s0,
-			"Irreversible residual cure stress accumulates automatically.",
-		);
-		assert.equal(ev.circularJump, true);
-		const s1 = applyFeynmanTurn(s0, ev, { text: "Residual cure stress accumulates.", now: NOW });
+		const evaluation = {
+			explainedNodeIds: ["n_stress"],
+			circularJump: true,
+			apprenticeReply: "What prerequisite makes stress accumulate?",
+			activeDoubt: "Missing upstream support.",
+		};
+		const s1 = applyFeynmanTurn(s0, evaluation, { text: "Residual cure stress accumulates.", now: NOW });
 		assert.equal(s1.mastered, false);
 		assert.equal(s1.subgraph.nodes.find((n) => n.id === "n_stress")!.status, "unlit");
 		assert.ok(s1.subgraph.nodes.some((n) => n.status === "fissure"));
@@ -349,13 +352,13 @@ describe("Leap #1 — Feynman Reversal Core & Server", () => {
 		assert.equal(s0.mastered, false);
 
 		// Turn 1: Learner explains shrinkage and jumps to residual cure stress, skipping gelation modulus lock!
-		const eval1 = evaluateExplanationDeterministic(
-			s0,
-			"Crosslinking covalent bond formation causes cure chemical shrinkage, so residual cure stress accumulates.",
-		);
-		assert.ok(eval1.explainedNodeIds.includes("n_shrink"));
-		assert.ok(eval1.skippedCoPremiseIds?.includes("n_gel"));
-		assert.ok(eval1.reductioQuestion && eval1.reductioQuestion.includes("Post-gelation modulus lock"));
+		const eval1 = {
+			explainedNodeIds: ["n_shrink", "n_stress"],
+			skippedCoPremiseIds: ["n_gel"],
+			reductioQuestion: "What happens if the resin can still flow after gelation?",
+			apprenticeReply: "Could the specimen relax its stress in that case?",
+			activeDoubt: "I do not yet understand modulus lock.",
+		};
 
 		const s1 = applyFeynmanTurn(s0, eval1, {
 			text: "Crosslinking causes cure chemical shrinkage, so residual stress accumulates.",
@@ -370,10 +373,11 @@ describe("Leap #1 — Feynman Reversal Core & Server", () => {
 		assert.equal(s1.fissures[0]!.resolved, false);
 
 		// Turn 2: Learner explains post-gelation modulus lock and reconnects the conclusion!
-		const eval2 = evaluateExplanationDeterministic(
-			s1,
-			"Past the gel point viscous flow ceases and post-gelation modulus lock traps network deformation, so shrinkage after gelation builds irreversible residual cure stress.",
-		);
+		const eval2 = {
+			explainedNodeIds: ["n_gel", "n_stress"],
+			apprenticeReply: "The modulus lock explains why the shrinkage strain remains.",
+			activeDoubt: "",
+		};
 		const s2 = applyFeynmanTurn(s1, eval2, {
 			text: "Past the gel point viscous flow ceases and modulus lock traps shrinkage as residual cure stress.",
 			now: NOW,
@@ -411,7 +415,10 @@ describe("Leap #1 — Feynman Reversal Core & Server", () => {
 		);
 		assert.equal(startRes.status, 200);
 		const started = (await startRes.json()) as { session: FeynmanSession };
-		assert.match(started.session.turns[0]!.text, /Custom apprentice opening/);
+		assert.deepEqual(started.session.turns, [{
+			id: `${started.session.id}_t0`, speaker: "apprentice",
+			text: "Custom apprentice opening: teach me why cure stress locks in!", timestamp: NOW,
+		}]);
 
 		const teach = () => feynmanResponse(new Request("http://localhost/api/feynman", {
 			method: "POST", body: JSON.stringify({
