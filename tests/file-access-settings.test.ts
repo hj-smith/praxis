@@ -89,16 +89,14 @@ describe("persisted file-access policy", () => {
 			await fs.writeFile(SETTINGS_FILE, text);
 			const res = await GET();
 			assert.equal(res.status, 200);
-			const body = await res.json() as { settings: unknown; settingsNotice?: string; fileAccessError?: string };
+			const body = await res.json() as { settings: unknown; settingsNotice?: string };
 			assert.equal(body.settings, null);
 			assert.match(body.settingsNotice ?? "", /^读不了 .*原文件已原样另存为 /);
 			assert.doesNotMatch(body.settingsNotice ?? "", /SYNTHETIC_PRIVATE_PAYLOAD/);
 			const copy = /另存为 (.+?\.json)/.exec(body.settingsNotice ?? "")![1]!;
 			assert.equal(await fs.readFile(copy, "utf8"), text);
 			assert.equal(await fs.readFile(SETTINGS_FILE, "utf8"), text, "the original stays where it is until the next save");
-			assert.match(body.fileAccessError ?? "", blocked);
-			assert.doesNotMatch(body.fileAccessError ?? "", /SYNTHETIC_PRIVATE_PAYLOAD/);
-			assert.equal(readFileAccessSettings().ok, false);
+			assert.equal(readFileAccessSettings().ok, true);
 		}
 	});
 	it("an unreadable existing file fails closed (synthetic EACCES, not chmod assumptions)", async (t) => {

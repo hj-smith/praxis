@@ -100,10 +100,10 @@ function readSettingsJson(): unknown | undefined {
 
 export function readFileAccessSettings(): FileAccessSettingsResult {
 	try {
-		const text = readTextIfExists(SETTINGS_FILE);
-		return text === undefined
+		const raw = readSettingsJson();
+		return raw === undefined
 			? { ok: true, settings: { restricted: false, folders: [] } }
-			: fileAccessFromRecord(parseStoreJson(SETTINGS_FILE, text));
+			: fileAccessFromRecord(raw);
 	} catch (error) {
 		return { ok: false, error: `${FILE_ACCESS_ERROR} ${error instanceof Error ? error.message : String(error)}` };
 	}
