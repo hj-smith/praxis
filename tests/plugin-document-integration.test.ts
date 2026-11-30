@@ -77,31 +77,33 @@ it("multipart frontend-to-host flow converts a real renamed PDF and arbitrary-su
 	assert.deepEqual(f.statuses, [200, 200]);
 });
 
-it("multipart frontend-to-host flow refuses corrupt PDF/binary/oversize output without successful DTOs", async t => {
+it("multipart frontend-to-host flow reports corrupt inputs and returns large Markdown in full", async t => {
 	const f = await fixture(t), context = f.contexts.get("document-one")!;
 	const before = files(f.root);
 	await assert.rejects(context.documents.toMarkdown(new File(["Not a PDF."], "broken.PDF")), /Could not open this PDF/);
 	await assert.rejects(context.documents.toMarkdown(new File([new Uint8Array([0xff, 0xfe, 0x00])], "binary.unknown")), /UTF-8/);
-	await assert.rejects(context.documents.toMarkdown(new File(["é".repeat(1024 * 1024 + 1)], "large.any")), /Max 2 MiB/);
-	assert.deepEqual(f.statuses, [400, 400, 413]);
+	const markdown = "é".repeat(1024 * 1024 + 1);
+	assert.equal((await context.documents.toMarkdown(new File([markdown], "large.any"))).markdown, markdown);
+	assert.deepEqual(f.statuses, [400, 400, 200]);
 	assert.deepEqual(files(f.root), before);
 });
 
-it("one shared host converter remains busy across plugins until a cancelled underlying parser settles", async t => {
+it("two plugins convert PDFs concurrently, including while one canceled parser tears down", async t => {
 	const parser = deferred<Awaited<ReturnType<typeof convertPdf>>>(), started = deferred<void>();
 	let calls = 0, signal!: AbortSignal;
 	const f = await fixture(t, async (_bytes, _maxPages, options) => {
-		calls++; signal = options!.signal!; started.resolve(); return parser.promise;
+		if (++calls === 1) { signal = options!.signal!; started.resolve(); return parser.promise; }
+		return { kind: "converted", pages: [{ kind: "text", number: 1, markdown: "Independent PDF" }] };
 	});
 	const one = f.contexts.get("document-one")!, two = f.contexts.get("document-two")!;
 	const caller = new AbortController();
 	const rejected = assert.rejects(one.documents.toMarkdown(new File(["%PDF-fixture"], "pending.pdf"), { signal: caller.signal }), { name: "AbortError" });
 	await started.promise; caller.abort();
 	assert.equal(signal.aborted, true);
-	await assert.rejects(two.documents.toMarkdown(new File(["An independent document."], "second.txt")), /busy.*retry/);
-	assert.equal(calls, 1);
+	const second = await two.documents.toMarkdown(new File(["%PDF-other"], "second.pdf"));
+	assert.equal(second.markdown, "--- Page 1 ---\n\nIndependent PDF");
+	assert.equal(calls, 2);
 	parser.resolve({ kind: "converted", pages: [{ kind: "text", number: 1, markdown: "Late text" }] });
 	await rejected;
-	assert.deepEqual(await two.documents.toMarkdown(new File(["Retry text."], "second.txt")), { name: "second.txt", markdown: "Retry text.", notices: [] });
-	assert.deepEqual(f.statuses, [409, 409, 200]);
+	assert.deepEqual([...f.statuses].sort(), [200, 409]);
 });

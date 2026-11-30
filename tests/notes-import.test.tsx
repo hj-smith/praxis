@@ -7,8 +7,8 @@ import { renderWithInteractionLayers as renderToStaticMarkup } from "./interacti
 import { parseHTML } from "linkedom";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { installModalDom } from "./modal-dom.ts";
-import { IMPORT_EXTENSIONS } from "../lib/notes-import-limits.ts";
-import { MAX_IMPORT_BYTES, NotesImportControl, NotesImportErrors, NotesImportNotices, parseNotesImportResults, postNotesImport, useNotesImport, type NotesImportResult } from "../components/notes-import.tsx";
+import { notesFileFormat } from "../lib/notes-import-limits.ts";
+import { NotesImportControl, NotesImportErrors, NotesImportNotices, parseNotesImportResults, postNotesImport, useNotesImport, type NotesImportResult } from "../components/notes-import.tsx";
 
 const dom = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { window: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, IS_REACT_ACT_ENVIRONMENT: true });
@@ -32,27 +32,10 @@ afterEach(async () => { await act(async () => { root?.unmount(); }); root = unde
 const files = [new File(["one"], "same.md"), new File(["two"], "same.md")];
 const completed = (requestIndex = 0, filePath = "same.md"): NotesImportResult => ({ requestIndex, filePath, ok: true, outcome: "completed", stats: { nodes: 0, chains: 0 } });
 
-it("maps out-of-order responses by index, not duplicate basenames", () => {
-	const results = [completed(1), { ...completed(0), stats: { nodes: 7 } }];
-	assert.deepEqual(parseNotesImportResults({ results }, files), results);
+it("keeps per-file results when a sibling has different response fields", () => {
+	const results = [{ ...completed(1), outcome: "unchanged", stats: undefined }, { ...completed(0), ok: false, error: "Individual failure" }];
+	assert.deepEqual(parseNotesImportResults({ results }), results);
 });
-for (const [name, results] of [
-	["missing index", [{ ...completed(), requestIndex: undefined }, completed(1)]],
-	["duplicate index", [completed(), completed()]], ["missing row", [completed()]],
-	["out-of-range index", [completed(), completed(2)]],
-	["wrong filename", [{ ...completed(), filePath: "different.md" }, completed(1)]],
-	["missing stats", [{ ...completed(), stats: undefined }, completed(1)]],
-	["unknown outcome", [{ ...completed(), outcome: "unchanged" }, completed(1)]],
-	["conflicting ok", [{ ...completed(), ok: false }, completed(1)]],
-	["invalid stats", [{ ...completed(), stats: { nodes: "bad" } }, completed(1)]],
-	["invalid details", [{ ...completed(), slots: [42] }, completed(1)]],
-	["invalid provider", [{ ...completed(), provider: 42 }, completed(1)]],
-	["invalid code", [{ ...completed(), code: 42 }, completed(1)]],
-	["invalid missing", [{ ...completed(), missing: [42] }, completed(1)]],
-	["invalid error", [{ ...completed(), error: 42 }, completed(1)]],
-	["invalid notice", [{ ...completed(), notice: 42 }, completed(1)]],
-	["missing failure error", [{ ...completed(), ok: false, outcome: "failed" }, completed(1)]],
-] as const) it(`malformed response (${name}) warns to inspect before retrying`, () => { assert.throws(() => parseNotesImportResults({ results }, files), /Check the graph before retrying/); });
 
 it("POST includes captured files and relative identities, preserving provider details", async () => {
 	const file = new File(["two"], "same.md"); Object.defineProperty(file, "webkitRelativePath", { value: "Course/Week/same.md" });
@@ -92,21 +75,20 @@ for (const details of [{ code: "models_not_configured", missing: ["cheap", "stro
 
 it("one-file responses are attributed in selection order despite duplicate basenames and completion order", async () => {
 	let i = 0;
-	globalThis.fetch = async (_url, init) => {
-		const file = (init!.body as FormData).get("files") as File;
+	globalThis.fetch = async () => {
 		const index = i++;
-		return Response.json({ results: [{ requestIndex: 0, filePath: file.name, ok: index === 0, outcome: index === 0 ? "completed" : "partial", stats: { nodes: 0 }, error: index === 1 ? "first duplicate" : "second duplicate" }] });
+		return Response.json({ results: [{ ok: index === 0, outcome: index === 0 ? "unchanged" : "partial", filePath: "different", error: index === 1 ? "first duplicate" : "second duplicate" }] });
 	};
 	await mount(); await submit([new File(["success"], "success.md"), ...files]);
 	assert.deepEqual(current.errors, ["same.md: first duplicate", "same.md: second duplicate"]);
 });
-for (const kind of ["network", "non-JSON", "non-2xx", "malformed", "duplicate index"] as const) it(`${kind} hook failure is visible, never retried or reported as success`, async () => {
+for (const kind of ["network", "non-JSON", "non-2xx", "missing result"] as const) it(`${kind} hook failure is visible, never retried or reported as success`, async () => {
 	let calls = 0;
 	globalThis.fetch = async () => { calls++;
 		if (kind === "network") throw new Error("synthetic offline");
 		if (kind === "non-JSON") return new Response("not JSON");
 		if (kind === "non-2xx") return Response.json({ error: "synthetic refused" }, { status: 503 });
-		return Response.json({ results: kind === "duplicate index" ? [completed(), completed()] : [] });
+		return Response.json({ results: [] });
 	};
 	await mount(); await submit();
 	const message = kind === "network" ? "synthetic offline" : kind === "non-2xx" ? "Import request failed (HTTP 503): synthetic refused. Check the graph before retrying." : "Invalid import response. Check the graph before retrying.";
@@ -125,33 +107,32 @@ it("PDF notices and failures survive per-file requests, in selection order", asy
 	globalThis.fetch = async (_url, init) => {
 		const file = (init!.body as FormData).get("files") as File;
 		return Response.json({ results: [{ ...completed(0, file.name), notice: file.name === "c.pdf" ? "Scanned pages may have errors." : undefined,
-			...(file.name === "a.pdf" ? { ok: false, outcome: "failed", error: "OCR not supported yet." } : {}) }] });
+			...(file.name === "a.pdf" ? { ok: false, outcome: "failed", error: "Page 1: RapidOCR: offline | Vision: no model | Windows OCR: no text" } : {}) }] });
 	};
 	await mount(); await submit([new File(["a"], "a.pdf"), new File(["b"], "b.md"), new File(["c"], "c.pdf")]);
-	assert.deepEqual(current.notices, ["c.pdf: Scanned pages may have errors."]); assert.deepEqual(current.errors, ["a.pdf: OCR not supported yet."]);
+	assert.deepEqual(current.notices, ["c.pdf: Scanned pages may have errors."]); assert.deepEqual(current.errors, ["a.pdf: Page 1: RapidOCR: offline | Vision: no model | Windows OCR: no text"]);
 });
-for (const [status, error] of [[413, "Too big. Max 25 MB."], [413, "Import request is too large. Select fewer files."], [400, "Could not read the upload. It may be incomplete; please select the files again."]] as const) it(`server refusal remains readable (${error})`, async () => {
+for (const [status, error] of [[400, "Could not read the upload: Failed to parse body as FormData."]] as const) it(`server refusal remains readable (${error})`, async () => {
 	globalThis.fetch = async () => Response.json({ results: [], error }, { status });
 	await mount(); await submit();
 	assert.deepEqual(current.errors, files.map((file) => `${file.name}: Import request failed (HTTP ${status}): ${error} Check the graph before retrying.`));
 	assert.deepEqual(current.notices, []); assert.equal(current.importing, false);
 });
-it("25 MiB is per file, not per selection; oversized files fail locally while smaller siblings upload", async () => {
+it("large files and smaller siblings all upload", async () => {
 	const sent: string[] = [];
 	globalThis.fetch = async (_url, init) => { const file = (init!.body as FormData).get("files") as File; sent.push(file.name); return Response.json({ results: [completed(0, file.name)] }); };
 	await mount();
-	const half = new Uint8Array(MAX_IMPORT_BYTES / 2 + 1);
-	await submit([new File([new Uint8Array(MAX_IMPORT_BYTES + 1)], "textbook.pdf"), new File([half], "a.pdf"), new File([half], "b.pdf")]);
-	assert.deepEqual(sent, ["a.pdf", "b.pdf"]); assert.deepEqual(current.errors, ["textbook.pdf: Too big. Max 25 MB."]);
+	await submit([new File([new Uint8Array(30 * 1024 * 1024)], "textbook.pdf"), new File(["notes"], "a.md")]);
+	assert.deepEqual(sent, ["textbook.pdf", "a.md"]); assert.deepEqual(current.errors, []);
 });
 it("picker stays enabled during imports, offers Files/Folder, and keeps PDF support", () => {
 	const html = renderToStaticMarkup(<NotesImportControl importing onImportFiles={() => {}} />);
-	assert.match(html, /webkitdirectory/); assert.match(html, /accept=".txt,.md,.markdown,.rst,.org,.adoc,.tex,.pdf"/); assert.doesNotMatch(html, /disabled/);
+	assert.match(html, /webkitdirectory/); assert.match(html, /accept=".txt,.md,.markdown,.rst,.org,.adoc,.tex,.pdf,.docx,.epub,.xlsx,.pptx"/); assert.doesNotMatch(html, /disabled/);
 });
-it("the Files picker's accept lists only types the queue takes, in any letter case", () => {
+it("the Files picker lists formats with parsers, in any letter case", () => {
 	const accepted = renderToStaticMarkup(<NotesImportControl importing={false} onImportFiles={() => {}} />).match(/accept="([^"]*)"/)![1]!.split(",");
-	for (const extension of accepted) assert.ok(IMPORT_EXTENSIONS.test(`NOTES${extension.toUpperCase()}`), extension);
-	assert.ok(!IMPORT_EXTENSIONS.test("README") && !IMPORT_EXTENSIONS.test("notes.md.bak") && !IMPORT_EXTENSIONS.test("notes.docx"));
+	for (const extension of accepted) assert.ok(notesFileFormat(`NOTES${extension.toUpperCase()}`), extension);
+	assert.equal(notesFileFormat("notes.md.bak"), undefined);
 });
 it("graph menu clearly distinguishes extraction from lesson material, above unchanged Files/Folder choices", async () => {
 	const selected: unknown[] = [];

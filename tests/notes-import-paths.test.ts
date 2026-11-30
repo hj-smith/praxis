@@ -37,12 +37,30 @@ it("Chromium full relative multipart filenames and ordinary basename requests bo
 	assert.deepEqual(called, ["Folder/Sub/notes.txt", "loose.md"]);
 });
 
-it("all unsafe/mismatched paths are refused before the pipeline or organizational writes", async () => {
-	let calls = 0;
-	extraction.importNotes = async () => { calls++; return { nodes: 0, chains: 0 }; };
-	const before = stores.sourceOrganizationStore.read();
-	for (const paths of [["../notes.md"], ["/notes.md"], ["C:/notes.md"], ["a\\notes.md"], ["a//notes.md"], ["a/./notes.md"], ["a/\u0001notes.md"], ["wrong.md"], ["notes.md", "extra.md"], [42], ["a/" + "x".repeat(1024) + "/notes.md"]]) {
-		assert.equal((await POST(request(["notes.md"], paths))).status, 400, String(paths));
-	}
-	assert.equal(calls, 0); assert.deepEqual(stores.sourceOrganizationStore.read(), before);
+it("bad paths and unsupported types fail individually alongside a 30 MiB import", async () => {
+	const called: string[] = [];
+	extraction.importNotes = async ({ filePath, text }) => { called.push(filePath); assert.equal(text.length, 30 * 1024 * 1024); return { nodes: 0, chains: 0 }; };
+	const form = new FormData();
+	form.append("files", new File([new Uint8Array(30 * 1024 * 1024).fill(0x61)], "large.txt"));
+	form.append("files", new File(["bad path"], "notes.md"));
+	form.append("files", new File(["no parser"], "notes.xyz"));
+	for (const p of ["Vault/large.txt", "Vault/wrong.md", "Vault/notes.xyz"]) form.append("paths", p);
+	const response = await POST(new Request("http://localhost/api/graph/import", { method: "POST", body: form }));
+	assert.equal(response.status, 200);
+	const { results } = await response.json();
+	assert.deepEqual(called, ["Vault/large.txt"]);
+	assert.deepEqual(results.map((r: { requestIndex: number; ok: boolean; error?: string }) => [r.requestIndex, r.ok, r.error]).sort(), [
+		[0, true, undefined], [1, false, "Invalid or mismatched relative path."], [2, false, "No parser is available for this file type."],
+	]);
+});
+
+it("a missing or non-text path fails its file while names with special characters or long paths import", async () => {
+	const called: string[] = [];
+	extraction.importNotes = async ({ filePath }) => { called.push(filePath); return { nodes: 0, chains: 0 }; };
+	const valid = [`${"a".repeat(1200)}/special: name.md`, "Course/\u0001notes/plain.md"];
+	const response = await POST(request(["special: name.md", "plain.md", "blob.md", "missing.md"], [...valid, 42]));
+	assert.equal(response.status, 200);
+	assert.deepEqual(called.sort(), [...valid].sort());
+	const { results } = await response.json();
+	assert.deepEqual(results.filter((r: { ok: boolean }) => !r.ok).map((r: { filePath: string }) => r.filePath).sort(), ["blob.md", "missing.md"]);
 });

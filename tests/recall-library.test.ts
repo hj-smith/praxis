@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { PATHS } from "../config.ts";
 import { createLibraryService, type LibraryIndexSummary } from "../src/server/library.ts";
-import { headlessOverride } from "../src/agent/subagents/headless.ts";
+import { headlessOverride, realHeadless } from "../src/agent/subagents/headless.ts";
 import { normalizeOcrText, ocrPdfImagePages } from "../src/server/office-ocr.ts";
 import { createRecallService } from "../src/server/recall.ts";
 import zlib from "node:zlib";
@@ -511,5 +511,23 @@ describe("library API and real lexical conversion", () => {
 			globalThis.fetch = originalFetch;
 			headlessOverride.current = undefined;
 		}
+	});
+
+	it("tries all three OCR engines in order and surfaces their original reasons together", async (t) => {
+		const calls: string[] = [];
+		headlessOverride.current = { ...realHeadless, renderPdfPages: async () => [{ page: 2, png: Buffer.from("test raster") }] };
+		t.after(() => { headlessOverride.current = undefined; });
+		t.mock.method(globalThis, "fetch", async () => {
+			calls.push("rapid");
+			return new Response("local model offline", { status: 503 });
+		});
+		const options = {
+			visionTranscriber: async () => { calls.push("vision"); throw new Error("vision credentials unavailable"); },
+			windowsTranscriber: async () => { calls.push("windows"); throw new Error("OCR language missing"); },
+		};
+		await assert.rejects(ocrPdfImagePages("scan.pdf", [2], options), {
+			message: "Page 2: RapidOCR: HTTP 503: local model offline | Vision: vision credentials unavailable | Windows OCR: OCR language missing",
+		});
+		assert.deepEqual(calls, ["rapid", "vision", "windows"]);
 	});
 });

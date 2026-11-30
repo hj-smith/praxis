@@ -9,7 +9,6 @@ import { useInteractionLayer, useInteractionLayers } from "@/components/interact
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 import { createNotesImportQueue, EMPTY_IMPORT_QUEUE, notesPath } from "./notes-import-queue";
 
-export { MAX_IMPORT_BYTES } from "@/lib/notes-import-limits.ts";
 export { notesPath } from "./notes-import-queue";
 
 // Transport-only types: never import the server's extraction/agent module here.
@@ -27,23 +26,9 @@ export interface NotesImportResult {
 	notice?: string;
 }
 
-/** Contributor's strict attribution: validate the complete response before
- * applying any row, even when several files have identical basenames. */
-export function parseNotesImportResults(body: unknown, files: readonly File[], t: T = englishT): NotesImportResult[] {
-	const invalid = () => new Error(t("graph.invalid.import.response.check.the.graph.before.retrying"));
-	if (!body || typeof body !== "object" || !("results" in body) || !Array.isArray(body.results) || body.results.length !== files.length) throw invalid();
-	const seen = new Set<number>();
-	for (const raw of body.results) {
-		if (!raw || typeof raw !== "object") throw invalid();
-		const r = raw as NotesImportResult;
-		if (!Number.isInteger(r.requestIndex) || r.requestIndex < 0 || r.requestIndex >= files.length || seen.has(r.requestIndex) || r.filePath !== notesPath(files[r.requestIndex]!)) throw invalid();
-		seen.add(r.requestIndex);
-		if (!["completed", "failed", "partial", "aborted", "busy"].includes(r.outcome) || typeof r.ok !== "boolean" || r.ok !== (r.outcome === "completed")) throw invalid();
-		if (r.stats !== undefined && (!r.stats || typeof r.stats !== "object" || !Number.isFinite(r.stats.nodes) || r.stats.nodes < 0 || (r.stats.chains !== undefined && (!Number.isFinite(r.stats.chains) || r.stats.chains < 0)))) throw invalid();
-		if (r.ok && !r.stats) throw invalid();
-		if (!r.ok && typeof r.error !== "string") throw invalid();
-		for (const field of ["error", "code", "provider", "notice"] as const) if (r[field] !== undefined && typeof r[field] !== "string") throw invalid();
-		for (const field of ["missing", "slots"] as const) if (r[field] !== undefined && (!Array.isArray(r[field]) || !r[field]!.every((v) => typeof v === "string"))) throw invalid();
+export function parseNotesImportResults(body: unknown, t: T = englishT): NotesImportResult[] {
+	if (!body || typeof body !== "object" || !("results" in body) || !Array.isArray(body.results)) {
+		throw new Error(t("graph.invalid.import.response.check.the.graph.before.retrying"));
 	}
 	return body.results as NotesImportResult[];
 }
@@ -62,13 +47,14 @@ export async function postNotesImport(files: readonly File[], t: T = englishT): 
 		const detail = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? `: ${body.error}` : "";
 		throw new Error(`Import request failed (HTTP ${response.status})${detail}${/[.!?]$/.test(detail) ? "" : "."} Check the graph before retrying.`);
 	}
-	return parseNotesImportResults(body, files, t);
+	return parseNotesImportResults(body, t);
 }
 
 // Client module singleton: shared by both home views and successive selections.
 // SSR never appends Files, and uses the immutable empty server snapshot.
 const pageImportQueue = createNotesImportQueue(postNotesImport);
 export function useNotesImport(callbacks: { onStart?: () => void; onFinish?: () => void } = {}) {
+	const t = useT();
 	const snapshot = useSyncExternalStore(pageImportQueue.subscribe, pageImportQueue.getSnapshot, () => EMPTY_IMPORT_QUEUE);
 	const latest = useRef(callbacks);
 	latest.current = callbacks;
@@ -84,7 +70,7 @@ export function useNotesImport(callbacks: { onStart?: () => void; onFinish?: () 
 		onImportFiles: (files: FileList | null) => {
 			if (!files || files.length === 0) return;
 			latest.current.onStart?.();
-			pageImportQueue.append(Array.from(files));
+			pageImportQueue.append(Array.from(files), t);
 		},
 	};
 }

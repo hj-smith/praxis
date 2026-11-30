@@ -7,12 +7,9 @@
  * and runs
  * extractor → auditor → merger over the raw text.
  *
- * Only filename extensions listed in lib/notes-import-limits.ts are taken.
- * Among those files, a PDF (spotted by its %PDF- header) is converted to
- * Markdown first. Other files are decoded as UTF-8 unless a zero byte in
- * their first 8 KiB causes refusal. This is a binary-file heuristic, not
- * complete text or encoding validation. These refusals, and PDFs with
- * nothing to extract, occur before any source record or model call.
+ * The extension selects an available parser. PDF headers also recognize
+ * renamed PDFs. Text notes accept UTF-8 and BOM-marked UTF-16.
+ * Format and path failures are returned alongside other files' results.
  *
  * Small concurrency cap: the model calls are the slow part, and a burst of
  * 25 simultaneous runs would trip provider rate limits — a 3-wide worker
@@ -21,8 +18,9 @@
  * /api/graph/status, as with session runs.
  */
 import { convertPdf, extraction, joinPages, NotesImportError, sourceDirectory } from "@/src/server";
-import { IMPORT_EXTENSIONS, MAX_IMPORT_BODY_BYTES, MAX_IMPORT_BYTES, UNSUPPORTED_TYPE_MESSAGE, validNotesPath } from "@/lib/notes-import-limits.ts";
-import { FormBodyLimitError, readBoundedFormData } from "@/lib/bounded-form-data.ts";
+import { notesFileFormat, validNotesPath } from "@/lib/notes-import-limits.ts";
+import { extractOfficePages, ocrUploadedPdfPages } from "@/src/server/office-ocr.ts";
+import { readUploadFormData } from "@/lib/bounded-form-data.ts";
 import {
 	emit,
 	ModelsNotConfiguredError,
@@ -52,31 +50,51 @@ interface ImportResult {
 	notice?: string;
 }
 
-const MAX_PDF_PAGES = 1000;
 const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d]; // "%PDF-"
 
 type NotesFile = { kind: "notes"; text: string; notice?: string } | { kind: "refused"; error: string };
 
-/** A PDF becomes page-marked Markdown; any other accepted file is read as text. */
+/** Convert a supported file to text before registering its source. */
 async function readNotesFile(file: File): Promise<NotesFile> {
-	if (!IMPORT_EXTENSIONS.test(file.name)) return { kind: "refused", error: UNSUPPORTED_TYPE_MESSAGE };
+	const format = notesFileFormat(file.name);
+	if (!format) return { kind: "refused", error: "No parser is available for this file type." };
 	const bytes = new Uint8Array(await file.arrayBuffer());
 	if (!PDF_MAGIC.every((byte, i) => bytes[i] === byte)) {
+		if (format === "office") {
+			const extension = file.name.slice(file.name.lastIndexOf("."));
+			const pages = extractOfficePages(extension, Buffer.from(bytes.buffer));
+			const text = pages.map(({ page, text }) => page === undefined ? text : `--- Page ${page} ---\n\n${text}`).join("\n\n");
+			return text ? { kind: "notes", text } : { kind: "refused", error: "This document contains no text." };
+		}
+		if (bytes[0] === 0xff && bytes[1] === 0xfe) return { kind: "notes", text: new TextDecoder("utf-16le").decode(bytes) };
+		if (bytes[0] === 0xfe && bytes[1] === 0xff) return { kind: "notes", text: new TextDecoder("utf-16be").decode(bytes) };
 		if (bytes.subarray(0, 8192).includes(0)) return { kind: "refused", error: "This file isn't plain text." };
 		return { kind: "notes", text: new TextDecoder().decode(bytes) };
 	}
-	const pdf = await convertPdf(bytes, MAX_PDF_PAGES);
+	const pdf = await convertPdf(bytes, Infinity);
 	switch (pdf.kind) {
 		case "unreadable":
 			return { kind: "refused", error: "Could not open this PDF." };
 		case "too-long":
-			return { kind: "refused", error: "Too long. Max 1,000 pages." };
+			throw new Error(`Could not convert PDF (${pdf.pageCount} pages).`);
 		case "converted": {
-			const text = joinPages(pdf.pages);
-			if (!text) return { kind: "refused", error: "OCR not supported yet." };
-			const skipped = pdf.pages.filter((page) => page.kind === "image-only").length;
-			const omission = skipped > 0 ? ` Skipped ${skipped} image-only ${skipped === 1 ? "page" : "pages"}; OCR is not supported.` : "";
-			return { kind: "notes", text, notice: `Scanned pages may have errors.${omission}` };
+			const imagePages = pdf.pages.filter((page) => page.kind === "image-only").map((page) => page.number);
+			const failures: string[] = [];
+			let pages = pdf.pages;
+			if (imagePages.length > 0) {
+				try {
+					const recognized = await ocrUploadedPdfPages(file, imagePages, (message) => failures.push(message));
+					pages = pages.map((page) => {
+						const markdown = recognized.get(page.number);
+						return markdown ? { kind: "text", number: page.number, markdown } : page;
+					});
+				} catch (error) {
+					failures.push(`Image-only pages ${imagePages.join(", ")}: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+			const text = joinPages(pages);
+			if (!text) return { kind: "refused", error: failures.join("\n") || "This PDF is blank or contains no extractable text." };
+			return { kind: "notes", text, notice: ["Scanned pages may have errors.", ...failures].join("\n") };
 		}
 	}
 }
@@ -84,38 +102,32 @@ async function readNotesFile(file: File): Promise<NotesFile> {
 export async function POST(request: Request) {
 	let form: FormData;
 	try {
-		form = await readBoundedFormData(request, MAX_IMPORT_BODY_BYTES);
+		form = await readUploadFormData(request);
 	} catch (err) {
-		const oversized = err instanceof FormBodyLimitError;
-		return Response.json({ results: [] as ImportResult[], error: oversized
-			? "Import request is too large. Select fewer files."
-			: "Could not read the upload. It may be incomplete; please select the files again." }, { status: oversized ? 413 : 400 });
+		return Response.json({ results: [] as ImportResult[], error: `Could not read the upload: ${err instanceof Error ? err.message : String(err)}` }, { status: 400 });
 	}
 	const files = form.getAll("files").filter((f): f is File => f instanceof File);
-	if (files.reduce((total, file) => total + file.size, 0) > MAX_IMPORT_BYTES) {
-		return Response.json({ results: [] as ImportResult[], error: "Too big. Max 25 MB." }, { status: 413 });
-	}
 	if (files.length === 0) {
 		return Response.json({ results: [] as ImportResult[], error: "no files" }, { status: 400 });
 	}
 
-	// PR198: folder-relative identity, matched to either browser filename form.
-	// Validate every path before conversions, metadata writes, or model calls.
+	// Paths identify graph sources. Keep each path paired with its file even
+	// when another entry is missing or invalid.
 	const suppliedPaths = form.getAll("paths");
-	if (suppliedPaths.length > 0 && (suppliedPaths.length !== files.length || suppliedPaths.some((p) => typeof p !== "string"))) {
-		return Response.json({ results: [], error: "Invalid import paths" }, { status: 400 });
-	}
-	const paths = suppliedPaths.length > 0 ? suppliedPaths as string[] : files.map((f) => f.name);
-	if (files.some((file, i) => !validNotesPath(paths[i]!, file.name))) {
-		return Response.json({ results: [], error: "Import contains an unsafe or mismatched relative path" }, { status: 400 });
-	}
 	const results: ImportResult[] = [];
-	const queue = files.map((file, requestIndex) => ({ file, requestIndex, filePath: paths[requestIndex]! }));
+	const queue = files.map((file, requestIndex) => ({
+		file, requestIndex, suppliedPath: suppliedPaths.length > 0 ? suppliedPaths[requestIndex] : file.name,
+	}));
 	const workers = Array.from({ length: Math.min(3, files.length) }, async () => {
 		for (;;) {
 			const next = queue.shift();
 			if (!next) return;
-			const { file, requestIndex, filePath } = next;
+			const { file, requestIndex, suppliedPath } = next;
+			if (typeof suppliedPath !== "string" || !validNotesPath(suppliedPath, file.name)) {
+				results.push({ filePath: file.name, requestIndex, outcome: "failed", ok: false, error: "Invalid or mismatched relative path." });
+				continue;
+			}
+			const filePath = suppliedPath;
 			try {
 				const notes = await readNotesFile(file);
 				if (notes.kind === "refused") {
