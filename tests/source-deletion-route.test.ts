@@ -63,7 +63,7 @@ it("purges only selected source contributions; shared identity, foreign aliases 
 	assert.deepEqual(stores.graphStore.readSources().map((s) => s.id), ["b"]);
 	assert.equal((await remove(["b"])).status, 200); assert.deepEqual(stores.graphStore.readNodes().map((n) => n.id), ["legacy"]);
 });
-it("kept conversations retain messages while their selected placements and extraction marks go in the batch", async () => {
+it("kept conversations retain messages and their folder while their extraction marks go in the batch", async () => {
 	const chat = stores.chatStore.createChat("Kept session");
 	stores.chatStore.saveMessages(chat.id, [{ id: "m", role: "assistant", content: [{ type: "text", text: "Synthetic teaching prose." }], timestamp: 1 } as never]);
 	const before = stores.chatStore.getChat(chat.id)!;
@@ -78,7 +78,7 @@ it("kept conversations retain messages while their selected placements and extra
 	assert.equal(sessionCoverage(chat.id)?.coveredCount, 0); assert.equal(sessionCoverage(chat.id)?.uncoveredCount, 1);
 	assert.deepEqual(stores.graphStore.readCheckpoints(), []); assert.deepEqual(stores.graphStore.readNodes(), []);
 	const result = sourceDirectory.read(); assert.deepEqual(result.organization.folders.map((f) => f.id), ["outer", "inner", "empty"]);
-	assert.equal(result.organization.placements[chat.id], undefined); assert.equal(result.sources[0]?.id, chat.id);
+	assert.equal(result.organization.placements[chat.id]?.folderId, "inner"); assert.equal(result.sources[0]?.id, chat.id);
 });
 it("folder trash includes contained practice conversations while the source batch keeps their graph contributions", async () => {
 	const practice = stores.chatStore.createChat("Hidden practice", "practice"); book("visible");

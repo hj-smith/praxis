@@ -59,10 +59,14 @@ export function deleteSources(raw: unknown): SourceDirectoryWithTrash & { graphR
 	const trashedChatIds = request.deleteSessions ? targets.filter((source) => source.kind === "chat")
 		.map((source) => source.id).filter((id) => moveChat(id, "trash", mutationId)?.trashedWith === mutationId) : [];
 
+	// Only removed entries lose their place. Conversations keep theirs, kept or
+	// binned (a binned chat returns to its folder, same as the sidebar bin).
 	const state = directory.organization;
-	const placements = Object.fromEntries(Object.entries(state.placements).filter(([id]) => selected.has(id)));
+	const chatIds = new Set(targets.filter((source) => source.kind === "chat").map((source) => source.id));
+	const removed = new Set(request.sourceIds.filter((id) => !chatIds.has(id)));
+	const placements = Object.fromEntries(Object.entries(state.placements).filter(([id]) => removed.has(id)));
 	if (Object.keys(placements).length) {
-		state.placements = Object.fromEntries(Object.entries(state.placements).filter(([id]) => !selected.has(id)));
+		state.placements = Object.fromEntries(Object.entries(state.placements).filter(([id]) => !removed.has(id)));
 		sourceOrganizationStore.write(state);
 	}
 	if (sourceIds.length) {
