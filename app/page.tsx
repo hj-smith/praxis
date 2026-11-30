@@ -8,9 +8,7 @@ import { resolveSettings, slotsConfigured } from "@/src/core";
 export const dynamic = "force-dynamic";
 
 export default function HomePage() {
-	// First-run gate (model-slots wave): chats cannot start until the user
-	// has picked all three slots — the dock shows the CTA while the raw
-	// record's models section lacks any slot pin.
+	// The dock offers setup until the main conversation model is saved.
 	const record = readSettingsRecord();
 	// GRAPH RENDERING (owner, 2026-10-06): off = the home's main view is
 	// the chains view. Resolved through the one core resolver (missing

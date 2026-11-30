@@ -159,9 +159,11 @@ describe("setup polish interactions", () => {
 		assert.ok(document.querySelector('[data-testid="setup-dialog"]'));
 	});
 
-	it("model and thinking dropdowns keep outside-click dismissal and model guidance uses two sentences", async () => {
+	it("model and thinking dropdowns keep outside-click dismissal and guidance names the required model", async () => {
 		await mount({ keyed: true });
-		assert.equal(element('[data-testid="setup-stage-pickers"] > p').textContent, "Pick the model for each tier. All three are required before chats can start.");
+		const guidance = element('[data-testid="setup-stage-pickers"] > p').textContent ?? "";
+		assert.match(guidance, /main conversation model to start chatting/);
+		assert.match(guidance, /lightweight and vision models are optional/);
 		await click(element('[data-testid="setup-trigger-strong"]'));
 		await click(element('[data-testid="setup-dialog"] h2'));
 		assert.equal(document.querySelector('[data-testid="setup-menu-strong"]'), null);
@@ -174,19 +176,16 @@ describe("setup polish interactions", () => {
 		assert.equal(closed, 0);
 	});
 
-	it("the vision slot filters out built-in text-only models (image-capable or custom only)", async () => {
+	it("the vision slot filters out text-only models", async () => {
 		await mount({ keyed: true });
 		await click(element('[data-testid="setup-trigger-vision"]'));
-		// The text-only openrouter fixture is neither image-capable nor a custom-
-		// endpoint model, so the vision slot filters it out (built-ins must report
-		// image input; only custom models stay selectable when capability is unknown).
 		const menu = element('[data-testid="setup-menu-vision"]');
 		assert.ok(!menu.textContent?.includes("fixture-text"));
 		assert.ok(menu.textContent?.includes("No models match."));
 	});
 
-	it("catalog failure uses the approved two-sentence error", async () => {
+	it("catalog failure shows the original network error", async () => {
 		await mount({ catalogFails: true });
-		assert.ok(element('[data-testid="setup-dialog"]').textContent?.includes("Model catalog could not be loaded. Check the connection and retry."));
+		assert.match(element('[data-testid="setup-catalog-error"]').textContent ?? "", /fixture catalog failure/);
 	});
 });
