@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 interface PathBridge {
 	platform: string;
 	getPathForFile(file: unknown): string;
+	chooseAttachmentFiles(...args: unknown[]): Promise<string[]>;
 	chooseAttachmentFolder(...args: unknown[]): Promise<string | null>;
 	[key: string]: unknown;
 }
@@ -76,7 +77,7 @@ describe("path-only preload bridge", () => {
 	it("adds just the narrow path resolver to the explicit surface, without exposing Electron or filesystem APIs", () => {
 		const f = fixture(() => "");
 		assert.deepEqual(Object.keys(f.bridge).sort(), [
-			"chatgpt", "checkForUpdates", "chooseAttachmentFolder", "dismissStartupMessage", "expandWindow", "getPathForFile", "getUpdateState", "getZoom",
+			"chatgpt", "checkForUpdates", "chooseAttachmentFiles", "chooseAttachmentFolder", "dismissStartupMessage", "expandWindow", "getPathForFile", "getUpdateState", "getZoom",
 			"installUpdate", "onOpenSettings", "onUpdateStatus", "onZoom", "platform", "setAppearance", "subscriptions", "takeStartupMessage",
 		]);
 		assert.equal(f.bridge.platform, "darwin");
@@ -86,10 +87,11 @@ describe("path-only preload bridge", () => {
 		assert.notEqual(f.bridge.getPathForFile, f.electron.webUtils.getPathForFile, "webUtils itself is not exposed");
 	});
 
-	it("folder picker invokes only its whitelisted mode, never forwarding renderer options", async () => {
+	it("native pickers invoke their fixed modes without forwarding renderer options", async () => {
 		const f = fixture(() => "");
+		await f.bridge.chooseAttachmentFiles({ properties: ["openDirectory"], defaultPath: "/private" });
 		await f.bridge.chooseAttachmentFolder({ properties: ["openFile", "multiSelections"], defaultPath: "/private" });
-		assert.deepEqual(f.invoked, [["lh:attachment:pick", "folder"]]);
+		assert.deepEqual(f.invoked, [["lh:attachment:pick", "file"], ["lh:attachment:pick", "folder"]]);
 		assert.deepEqual(f.supplied, []);
 	});
 

@@ -1,9 +1,4 @@
-/**
- * The composer's attach button (issue #285): the picker's twin of a file
- * drop. Picked files become quoted path chips at the caret through the
- * desktop bridge; the browser build explains instead. Same linkedom
- * shims as file-path-drop-zone.test.tsx (no native Selection there).
- */
+/** Composer attachment menus and path chips, with linkedom shims for Selection. */
 import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 
@@ -12,7 +7,7 @@ import { afterEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Composer } from "../components/composer.tsx";
-import { attachmentPopupPlacement, pathsForFiles } from "../components/attach-files-button.tsx";
+import { attachmentPopupPlacement } from "../components/attach-files-button.tsx";
 import { restorePathSelection } from "../components/path-input-dom.ts";
 import { quoteFilePath } from "../src/core/file-paths.ts";
 import { InteractionLayersProvider, useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
@@ -33,17 +28,26 @@ async function fixture({ desktop = true } = {}) {
 	Object.assign(doc, { getSelection: () => selection, oninput: null });
 	win.HTMLElement.prototype.focus = function () { active = this; };
 	win.HTMLElement.prototype.getBoundingClientRect = () => ({ x: 200, y: 600, left: 200, right: 240, top: 600, bottom: 640, width: 40, height: 40, toJSON() {} });
-	const backingPaths = new Map<File, string>();
 	let pickerClicks = 0;
 	let folderCalls = 0;
+	let fileCalls = 0;
+	let fileResult: string[] = [];
 	let folderResult: string | null | Error = null;
-	let byteReads = 0;
+	const uploads: File[][] = [];
+	let upload = async (): Promise<Response> => { throw new Error("Unexpected upload"); };
 	let sends = 0;
 	let value = "readthis";
 	const previous = new Map<string, PropertyDescriptor | undefined>();
 	for (const [name, next] of Object.entries({
 		React, window: win, document: doc, Node: win.Node, HTMLElement: win.HTMLElement, Element: win.Element,
 		Event: win.Event, CustomEvent: win.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true, innerWidth: 1000, innerHeight: 800,
+		fetch: async (url: string, init: RequestInit) => {
+			assert.equal(url, "/api/attachments");
+			assert.equal(init.method, "POST");
+			assert.ok(init.body instanceof FormData);
+			uploads.push(init.body.getAll("files") as File[]);
+			return upload();
+		},
 	})) {
 		previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
 		Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: next });
@@ -51,7 +55,7 @@ async function fixture({ desktop = true } = {}) {
 	Object.defineProperty(win, "lh", {
 		configurable: true,
 		value: desktop ? {
-			getPathForFile: (file: File) => backingPaths.get(file) ?? "",
+			chooseAttachmentFiles: async () => { fileCalls++; return fileResult; },
 			chooseAttachmentFolder: async () => { folderCalls++; if (folderResult instanceof Error) throw folderResult; return folderResult; },
 		} : undefined,
 	});
@@ -81,7 +85,11 @@ async function fixture({ desktop = true } = {}) {
 		controller,
 		get pickerClicks() { return pickerClicks; },
 		get folderCalls() { return folderCalls; },
+		get fileCalls() { return fileCalls; },
 		get sends() { return sends; },
+		uploads,
+		setUpload(response: typeof upload) { upload = response; },
+		setFileResult(result: string[]) { fileResult = result; },
 		setFolderResult(result: typeof folderResult) { folderResult = result; },
 		async choice(label: string) {
 			await act(async () => { Array.from(doc.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((button) => button.textContent === label)!.click(); });
@@ -91,15 +99,6 @@ async function fixture({ desktop = true } = {}) {
 			const event = Object.assign(new win.Event("keydown", { bubbles: true, cancelable: true }), { key });
 			await act(async () => { controller.captureKeyDown(event as KeyboardEvent); doc.activeElement!.dispatchEvent(event); });
 			return event;
-		},
-		get byteReads() { return byteReads; },
-		file(name: string, path?: string) {
-			const result = new File(["synthetic bytes must never be read"], name, { type: "application/pdf" });
-			for (const method of ["text", "arrayBuffer", "stream"] as const) {
-				Object.defineProperty(result, method, { value: () => { byteReads++; throw new Error("No file content reads"); } });
-			}
-			if (path !== undefined) backingPaths.set(result, path);
-			return result;
 		},
 		caret(offset: number) {
 			editor.focus();
@@ -161,22 +160,12 @@ describe("composer attach button", () => {
 		modal.remove();
 	});
 
-	it("pathsForFiles keeps rooted paths and skips files the bridge can't place", () => {
-		const a = new File([""], "a.pdf");
-		const b = new File([""], "b.png");
-		const c = new File([""], "c.txt");
-		const paths = new Map<File, string>([[a, "/notes/a.pdf"], [b, "relative/b.png"]]);
-		const result = pathsForFiles([a, b, c], (file) => {
-			const path = paths.get(file);
-			if (!path) throw new Error("no path");
-			return path;
-		});
-		assert.deepEqual(result, { paths: ["/notes/a.pdf"], skipped: 2 });
-	});
-
-	it("server render is the browser case: a disabled-looking paperclip between the input and Send", () => {
+	it("server renders an enabled paperclip between the input and Send", () => {
 		const html = renderToStaticMarkup(<Composer busy={false} value="" onChange={() => {}} onSend={() => {}} onStop={() => {}} canSend={false} />);
-		assert.match(html, /aria-label="Attach files"[^>]*aria-disabled="true"|aria-disabled="true"[^>]*aria-label="Attach files"/);
+		const attachButton = html.match(/<button[^>]*data-testid="attach-files"[^>]*>/)?.[0];
+		assert.ok(attachButton);
+		assert.match(attachButton, /aria-label="Attach files"/);
+		assert.doesNotMatch(attachButton, /\bdisabled=/);
 		const editor = html.indexOf("data-file-path-input");
 		const attach = html.indexOf('data-testid="attach-files"');
 		const send = html.indexOf('aria-label="Send"');
@@ -184,19 +173,20 @@ describe("composer attach button", () => {
 		assert.ok(html.includes('type="file"') && !html.includes("accept="), "any file type");
 	});
 
-	it("desktop: the button offers Files/Folder, and Files keeps multi-file any-type chips at the caret", async () => {
+	it("desktop offers upload, native files and a native folder; local files insert multiple chips at the caret", async () => {
 		const f = await fixture();
-		assert.equal(f.button.getAttribute("aria-disabled"), "false");
+		assert.equal(f.button.disabled, false);
 		f.caret(4);
 		await act(async () => { f.button.click(); });
-		assert.equal(f.pickerClicks, 0);
-		assert.deepEqual(Array.from(f.doc.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent), ["Files", "Folder"]);
-		await f.choice("Files");
-		assert.equal(f.pickerClicks, 1);
+		assert.deepEqual(Array.from(f.doc.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent), ["Upload files", "Local files", "Local folder"]);
 		const paths = ["/course/week 3.pdf", "/photos/board.jpg"];
-		await f.pick([f.file("week 3.pdf", paths[0]), f.file("board.jpg", paths[1]), f.file("virtual.pdf")]);
+		f.setFileResult(paths);
+		await f.choice("Local files");
 		assert.equal(f.value, `read ${paths.map(quoteFilePath).join(" ")} this`);
-		assert.equal(f.byteReads, 0, "paths only — file contents are never read");
+		assert.equal(f.fileCalls, 1);
+		assert.equal(f.folderCalls, 0);
+		assert.equal(f.pickerClicks, 0);
+		assert.deepEqual(f.uploads, []);
 	});
 
 	it("Folder inserts exactly one directory path (including empty folders) at the saved caret, without file selection or submits", async () => {
@@ -204,12 +194,12 @@ describe("composer attach button", () => {
 		f.caret(4);
 		f.setFolderResult("/course/empty folder");
 		await act(async () => { f.button.click(); });
-		await f.choice("Folder");
+		await f.choice("Local folder");
 		assert.equal(f.value, "read `/course/empty folder/` this");
 		assert.ok(f.doc.querySelector(".lucide-folder"));
 		assert.equal(f.folderCalls, 1);
 		assert.equal(f.pickerClicks, 0);
-		assert.equal(f.byteReads, 0);
+		assert.deepEqual(f.uploads, []);
 		assert.equal(f.sends, 0);
 		assert.equal(f.doc.querySelector('[role="menu"]'), null);
 		assert.equal(f.doc.querySelector("[webkitdirectory]"), null);
@@ -220,11 +210,12 @@ describe("composer attach button", () => {
 		f.caret(4);
 		f.setFolderResult(result);
 		await act(async () => { f.button.click(); });
-		await f.choice("Folder");
+		await f.choice("Local folder");
 		assert.equal(f.value, "readthis");
 		assert.equal(f.sends, 0);
 		assert.equal(f.pickerClicks, 0);
-		assert.equal(f.doc.querySelector('[role="status"]') !== null, result !== null);
+		const reason = result instanceof Error ? result.message : result === null ? undefined : "Expected a single-line rooted file path";
+		assert.equal(f.doc.querySelector('[role="status"]')?.textContent, reason);
 	});
 
 	it("choices and errors portal outside the dock's clipping boundary, without removing dock clipping", async () => {
@@ -238,7 +229,7 @@ describe("composer attach button", () => {
 		assert.equal(menu.style.bottom, "204px");
 		assert.notEqual(menu.style.visibility, "hidden");
 		f.setFolderResult(new Error("fixture failure"));
-		await f.choice("Folder");
+		await f.choice("Local folder");
 		const notice = f.doc.querySelector<HTMLElement>('[role="status"]')!;
 		assert.equal(notice.parentElement, f.doc.body);
 		assert.equal(dock.contains(notice), false);
@@ -260,15 +251,15 @@ describe("composer attach button", () => {
 		const f = await fixture();
 		f.caret(4);
 		await act(async () => { f.button.click(); });
-		assert.equal(f.doc.activeElement!.textContent, "Files");
+		assert.equal(f.doc.activeElement!.textContent, "Upload files");
 		assert.equal((await f.key("ArrowDown")).defaultPrevented, true);
-		assert.equal(f.doc.activeElement!.textContent, "Folder");
-		await f.key("ArrowDown");
-		assert.equal(f.doc.activeElement!.textContent, "Files");
+		assert.equal(f.doc.activeElement!.textContent, "Local files");
+		await f.key("ArrowUp");
+		assert.equal(f.doc.activeElement!.textContent, "Upload files");
 		await f.key("End");
-		assert.equal(f.doc.activeElement!.textContent, "Folder");
+		assert.equal(f.doc.activeElement!.textContent, "Local folder");
 		await f.key("Home");
-		assert.equal(f.doc.activeElement!.textContent, "Files");
+		assert.equal(f.doc.activeElement!.textContent, "Upload files");
 		assert.equal((await f.key("Escape")).defaultPrevented, true);
 		assert.equal(f.doc.activeElement, f.button);
 		assert.equal(f.doc.querySelector('[role="menu"]'), null);
@@ -277,22 +268,48 @@ describe("composer attach button", () => {
 		assert.equal(f.sends, 0);
 	});
 
-	it("cancelled Files selection preserves draft and opens no folder chooser", async () => {
+	it("cancelled upload selection preserves the draft and sends no request", async () => {
 		const f = await fixture();
 		await act(async () => { f.button.click(); });
-		await f.choice("Files");
+		await f.choice("Upload files");
 		await f.pick([]);
 		assert.equal(f.value, "readthis");
-		assert.equal(f.folderCalls, 0);
+		assert.deepEqual(f.uploads, []);
 		assert.equal(f.sends, 0);
 	});
 
-	it("browser: the button stays inert and the picker never opens", async () => {
+	it("browser: native file selection uploads multiple files and inserts server paths after the busy state", async () => {
 		const f = await fixture({ desktop: false });
-		assert.equal(f.button.getAttribute("aria-disabled"), "true");
+		assert.equal(f.button.disabled, false);
+		f.caret(4);
 		await act(async () => { f.button.click(); });
-		assert.equal(f.pickerClicks, 0);
-		await f.pick([f.file("a.pdf", "/a.pdf")]);
+		assert.deepEqual(Array.from(f.doc.querySelectorAll('[role="menuitem"]'), (item) => item.textContent), ["Upload files"]);
+		assert.match(f.doc.querySelector('[role="menu"]')!.textContent!, /paste the full path/);
+		await f.choice("Upload files");
+		assert.equal(f.pickerClicks, 1);
+		const files = [new File(["pdf"], "讲义.pdf"), new File(["data"], "数据.xlsx")];
+		const paths = ["D:\\data\\attachments\\2026-12-01\\讲义.pdf", "D:\\data\\attachments\\2026-12-01\\数据.xlsx"];
+		const pending = Promise.withResolvers<Response>();
+		f.setUpload(() => pending.promise);
+		await f.pick(files);
+		assert.equal(f.button.getAttribute("aria-busy"), "true");
+		assert.equal(f.button.disabled, true);
+		assert.deepEqual(f.uploads, [files]);
+		assert.equal(f.value, "readthis");
+		await act(async () => { pending.resolve(Response.json({ paths })); });
+		assert.equal(f.button.disabled, false);
+		assert.equal(f.value, `read ${paths.map(quoteFilePath).join(" ")} this`);
+	});
+
+	it("upload errors display the server's original reason and preserve the draft", async () => {
+		const f = await fixture({ desktop: false });
+		const error = "EACCES: permission denied, open 'D:\\data\\attachments\\讲义.pdf'";
+		f.setUpload(async () => Response.json({ error }, { status: 500 }));
+		await act(async () => { f.button.click(); });
+		await f.choice("Upload files");
+		await f.pick([new File(["pdf"], "讲义.pdf")]);
+		assert.equal(f.doc.querySelector('[role="status"]')?.textContent, error);
+		assert.equal(f.button.disabled, false);
 		assert.equal(f.value, "readthis");
 	});
 });

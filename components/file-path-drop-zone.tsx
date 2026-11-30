@@ -8,10 +8,25 @@ import { appendToPrimaryInput } from "@/components/dictation";
 import { INSERT_FILE_PATHS_EVENT } from "@/components/path-input";
 import { offerHomeLibraryPaths } from "@/components/library-events"; // [recall]
 
-export const BROWSER_NOTICE = "Local file paths can only be attached in the desktop app. You can paste a full path instead.";
+export async function uploadAttachmentFiles(files: File[]): Promise<string[]> {
+	const body = new FormData();
+	for (const file of files) body.append("files", file);
+	const response = await fetch("/api/attachments", { method: "POST", body });
+	const result = await response.json();
+	if (!response.ok) throw new Error(result.error);
+	return result.paths;
+}
 
-/** The content area only: the sidebar is deliberately outside this zone.
- * Existing files stay where they are; only quoted path strings enter drafts. */
+function isDroppedDirectory(item: DataTransferItem | undefined): boolean {
+	try {
+		return item?.webkitGetAsEntry?.()?.isDirectory === true;
+	} catch {
+		// Without metadata the entry remains unmarked, as in a native path drop.
+		return false;
+	}
+}
+
+/** The content area only: the sidebar is deliberately outside this zone. */
 export function FilePathDropZone({ children, className, onContentRoot }: {
 	children: React.ReactNode;
 	className?: string;
@@ -42,6 +57,67 @@ export function FilePathDropZone({ children, className, onContentRoot }: {
 			window.removeEventListener("drop", preventOutsideNavigation);
 		};
 	}, []);
+	const dropFiles = async (event: React.DragEvent<HTMLElement>) => {
+		if (!hasFiles(event)) return;
+		event.preventDefault();
+		event.stopPropagation();
+		clearDrag();
+		const zone = event.currentTarget;
+		const active = document.activeElement?.closest<HTMLElement>("[data-file-path-input]");
+		const focused = active && zone.contains(active) ? active : null;
+		const entries = Array.from(event.dataTransfer.items).filter((item) => item.kind === "file");
+		const files = Array.from(event.dataTransfer.files);
+		const bridge = window.lh;
+		const messages: string[] = [];
+		const paths: string[] = [];
+		if (bridge) {
+			for (const [index, file] of files.entries()) {
+				try {
+					const original = bridge.getPathForFile?.(file);
+					if (!original) throw new Error(t("graph.no.local.file.path.returned"));
+					const path = isDroppedDirectory(entries[index]) ? directoryReferencePath(original) : original;
+					quoteFilePath(path);
+					paths.push(path);
+				} catch (error) {
+					messages.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+		} else {
+			// Read entry types and files synchronously while the drop data is available.
+			const uploadable: File[] = [];
+			if (entries.length) {
+				let hasDirectory = false;
+				for (const item of entries) {
+					if (isDroppedDirectory(item)) {
+						hasDirectory = true;
+					} else {
+						const file = item.getAsFile();
+						if (file) uploadable.push(file);
+					}
+				}
+				if (hasDirectory) messages.push(t("graph.drop.folders.desktop.only"));
+			} else {
+				uploadable.push(...files);
+			}
+			if (uploadable.length) {
+				try {
+					paths.push(...await uploadAttachmentFiles(uploadable));
+					paths.forEach(quoteFilePath);
+				} catch (error) {
+					setNotice([...messages, error instanceof Error ? error.message : String(error)].join("\n"));
+					return;
+				}
+			}
+		}
+		if (paths.length && !offerHomeLibraryPaths(paths)) {
+			if (focused && zone.contains(focused)) {
+				focused.dispatchEvent(new CustomEvent(INSERT_FILE_PATHS_EVENT, { detail: paths }));
+			} else if (focused || !appendToPrimaryInput(paths.map(quoteFilePath).join(" "))) {
+				messages.push(t("graph.open.a.chat.to.attach.file.paths"));
+			}
+		}
+		setNotice(messages.join("\n"));
+	};
 	return (
 		<main
 			ref={root}
@@ -65,47 +141,7 @@ export function FilePathDropZone({ children, className, onContentRoot }: {
 				if (depth.current === 0) setDragging(false);
 			}}
 			onDragEnd={clearDrag}
-			onDrop={(event) => {
-				if (!hasFiles(event)) return;
-				event.preventDefault();
-				event.stopPropagation();
-				clearDrag();
-				const resolve = window.lh?.getPathForFile;
-				if (!resolve) {
-					if (offerHomeLibraryPaths([])) return; // [recall] Browser home opens the paste-path surface.
-					setNotice(t("graph.local.file.paths.can.only.be.attached.in.the.desktop.app.you.can.paste.a.full.path.instead"));
-					return;
-				}
-				// Inspect only the dropped item's type, never traverse its entries.
-				// Positively known directories get a durable trailing separator.
-				const entries = Array.from(event.dataTransfer.items).filter((item) => item.kind === "file");
-				const paths: string[] = [];
-				let skipped = 0;
-				for (const [index, file] of Array.from(event.dataTransfer.files).entries()) {
-					try {
-						let directory = false;
-						try { directory = entries[index]?.webkitGetAsEntry?.()?.isDirectory === true; }
-						catch { /* Unknown type stays unmarked, not guessed. */ }
-						const original = resolve(file);
-						const path = directory ? directoryReferencePath(original) : original;
-						quoteFilePath(path); // Same rooted-path validity rule as typed chips.
-						paths.push(path);
-					} catch { skipped++; }
-				}
-				if (paths.length === 0) {
-					setNotice(t("graph.no.local.file.paths.were.available.drop.existing.files.or.folders.from.your.computer"));
-					return;
-				}
-				if (offerHomeLibraryPaths(paths)) return; // [recall] Home offers indexing before any attachment/extraction.
-				const focused = document.activeElement?.closest<HTMLElement>("[data-file-path-input]");
-				if (focused && event.currentTarget.contains(focused)) {
-					focused.dispatchEvent(new CustomEvent(INSERT_FILE_PATHS_EVENT, { detail: paths }));
-				} else if (!appendToPrimaryInput(paths.map(quoteFilePath).join(" "))) {
-					setNotice(t("graph.open.a.chat.to.attach.file.paths"));
-					return;
-				}
-				setNotice(skipped ? t("graph.some.dropped.items.had.no.available.file.path") : "");
-			}}
+			onDrop={dropFiles}
 		>
 			{children}
 			{dragging && (
@@ -115,13 +151,12 @@ export function FilePathDropZone({ children, className, onContentRoot }: {
 						{/* [recall] Home drops choose a library action instead of attaching to the composer. */}
 						<span className="font-ui text-sm">{root.current?.querySelector("[data-library-home]")
 							? t("recall.library.dropHint")
-							: window.lh?.getPathForFile ? t("graph.drop.to.attach.file.paths")
-								: t("graph.local.file.paths.can.only.be.attached.in.the.desktop.app.you.can.paste.a.full.path.instead")}</span>
+							: t(window.lh ? "graph.drop.to.attach.file.paths" : "graph.drop.to.upload.files")}</span>
 					</div>
 				</div>
 			)}
 			{notice && <div role="status" className="absolute bottom-2 left-1/2 z-50 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-md border bg-card px-3 py-2 font-ui text-xs shadow-sm">
-				<span>{notice}</span>
+				<span className="whitespace-pre-wrap break-words">{notice}</span>
 				<button type="button" aria-label={t("graph.dismiss.attachment.notice")} onClick={() => setNotice("")} className="shrink-0 rounded-sm p-1 hover:bg-accent"><XIcon className="size-3" aria-hidden /></button>
 			</div>}
 		</main>
