@@ -639,9 +639,9 @@ test('missing binary → error "claude CLI not found"', async () => {
 	await waitForRemoval(cwd);
 });
 
-test('signed-out fixture → error "not signed in"', async (t) => {
-	const { events, calls } = await runScenario(t, [...readFixtureLines("signed-out.jsonl"), exitWith(1, "")]);
-	assert.equal(getErrorMessage(events), ClaudeCodeError.NotSignedIn);
+test("a sign-in error keeps the existing hint and prefers the CLI message to stderr", async (t) => {
+	const { events, calls } = await runScenario(t, [...readFixtureLines("signed-out.jsonl"), exitWith(1, "unrelated stderr diagnostic")]);
+	assert.equal(getErrorMessage(events), `${ClaudeCodeError.NotSignedIn}（原始错误：Not logged in · Please run /login）`);
 	await assertCleanedUp(getOnlyCall(calls));
 });
 
@@ -751,20 +751,19 @@ test("a tool call from a non-streamed fallback answer is never admitted", async 
 	await assertCleanedUp(getOnlyCall(calls));
 });
 
-test("non-zero exit mid-stream → error naming the exit code, stderr logged not shown, process and temp dirs gone", async (t) => {
+test("non-zero exit preserves partial output and shows only the last 20 stderr lines in the stream", async (t) => {
 	const consoleError = t.mock.method(console, "error", () => {});
 	const midStream = readFixtureLines("text.jsonl").slice(0, 5);
-	const { events, calls } = await runScenario(t, [...midStream, exitWith(1, "Error: ENOENT /home/someone/.claude/x\n    at main\n")]);
+	const lines = Array.from({ length: 25 }, (_, index) => `stderr diagnostic ${index + 1}`);
+	lines.push("Error: ENOENT /home/someone/.claude/x", "    at main");
+	const { events, calls } = await runScenario(t, [...midStream, exitWith(1, lines.join("\n") + "\n")]);
 
 	assert.deepEqual(
 		events.map((event) => event.type),
 		["start", "text_start", "text_delta", "error"],
 	);
 
-	assert.equal(getErrorMessage(events), "claude CLI exited with code 1");
-	assert.ok(
-		consoleError.mock.calls.some((call) => call.arguments.some((argument) => String(argument).includes("ENOENT /home/someone/.claude/x"))),
-	);
+	assert.equal(getErrorMessage(events), `claude CLI exited with code 1（原始错误：${lines.slice(-20).join("\n")}）`);
 
 	const error = getLastEvent(events);
 	assert.ok(error.type === "error");
@@ -772,6 +771,7 @@ test("non-zero exit mid-stream → error naming the exit code, stderr logged not
 	assert.deepEqual(error.error.content, [{ type: "text", text: "hello there" }]);
 
 	await assertCleanedUp(getOnlyCall(calls));
+	assert.ok(consoleError.mock.calls.every(({ arguments: args }) => !String(args).includes("ENOENT /home/someone/.claude/x")));
 });
 
 test("exit without stderr names the exit code", async (t) => {
@@ -1482,7 +1482,8 @@ for (const asyncVersionFailure of [false, true]) test(`${asyncVersionFailure ? "
 		throw new Error("synthetic spawn failure");
 	});
 	const events = await collectEvents(stream(getModel(), normalizeContext({ messages: [HI] })));
-	assert.match(getErrorMessage(events) ?? "", asyncVersionFailure ? /requires an update/ : /failed to start/);
+	const original = asyncVersionFailure ? "Claude Code requires an update" : "synthetic spawn failure";
+	assert.equal(getErrorMessage(events), `claude CLI failed to start（原始错误：${original}）`);
 	assert.ok(resources);
 	assert.equal(existsSync(resources.cwd), false);
 	assert.equal(existsSync(resources.privateDir), false);
