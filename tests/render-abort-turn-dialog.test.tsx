@@ -1,47 +1,68 @@
-/**
- * SSR pins — abort-turn-dialog (ESC-abort guard, owner 2026-10-02):
- * the confirm popup EVERYWHERE ruling. AbortTurnBody is the pure seam
- * (the DeleteNodeBody pattern); the wrapper owns effects + portal.
- */
-
+import React, { act } from "react";
+(globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { renderToStaticMarkup } from "react-dom/server";
-import { AbortTurnBody } from "@/components/abort-turn-dialog";
+import { it } from "node:test";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { Chat } from "../components/chat.tsx";
+import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
-describe("AbortTurnBody", () => {
-	it("turn mode: names the turn, the partial-stays promise, Abort", () => {
-		const html = renderToStaticMarkup(
-			<AbortTurnBody mode="turn" onClose={() => {}} onConfirm={() => {}} />,
-		);
-		assert.ok(html.includes('data-testid="abort-turn-dialog"'));
-		assert.match(html, /Abort this turn\?/);
-		assert.match(html, /The partial answer stays in the transcript\./);
-		assert.match(html, /Cancel/);
-		assert.match(html, /Abort/);
-	});
+const question = fauxAssistantMessage([
+	fauxToolCall("explain", { question: "Why?", correctAnswer: "Because." }, { id: "question" }),
+], { stopReason: "toolUse" });
+const problem = fauxAssistantMessage([
+	fauxToolCall("problem", { statement: "Find the result.", mode: "recall", target: ["fixture"], modelSolution: "Result." }, { id: "problem" }),
+], { stopReason: "toolUse" });
 
-	it("question mode: names the dismissal, the skip, Dismiss", () => {
-		const html = renderToStaticMarkup(
-			<AbortTurnBody mode="question" onClose={() => {}} onConfirm={() => {}} />,
+for (const { label, messages, path, kind, inFlight, inputType } of [
+	{ label: "stops the running turn", messages: [], path: "/api/activity/abort", inFlight: true },
+	{ label: "skips the pending question", messages: [{ ...question, id: "a-question" }], path: "/api/chats/one/dismiss", inputType: "dismiss" },
+	{ label: "discards the active problem", messages: [
+		{ ...problem, id: "a-problem" },
+		{ id: "r-problem", role: "toolResult" as const, toolCallId: "problem", toolName: "problem", content: [{ type: "text" as const, text: "Problem posed" }], isError: false, timestamp: 2 },
+	], path: "/api/chats/one/dismiss", inputType: "dismiss-problem", kind: "practice" as const },
+]) {
+	it(`Esc ${label} on the first press, without confirmation`, async (t) => {
+		const requests: unknown[] = [];
+		const observer = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+		Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
+		t.after(() => {
+			if (observer) Object.defineProperty(globalThis, "ResizeObserver", observer);
+			else Reflect.deleteProperty(globalThis, "ResizeObserver");
+		});
+		const fixture = await mountPluginChrome({ activate() {} },
+			<Chat chatId="one" title="Fixture" kind={kind} initialMessages={messages} initiallyInFlight={inFlight} />,
+			{
+				pathname: "/chat/one",
+				prepareDom(dom) {
+					const values = new Map<string, string>();
+					const prototype = dom.window.HTMLElement.prototype;
+					Object.defineProperty(prototype, "getAnimations", { configurable: true, value: () => [] });
+					Object.defineProperty(prototype, "offsetWidth", { configurable: true, get() { return this.clientWidth; } });
+					Object.defineProperty(dom.window, "location", { configurable: true, value: new URL("http://fixture/chat/one") });
+					Object.defineProperty(dom.window, "localStorage", { configurable: true, value: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) } });
+				},
+				fetch: async (input, init) => {
+					const url = String(input);
+					if (url === path && init?.method === "POST") {
+						requests.push(JSON.parse(String(init.body)));
+						return Response.json({ ok: true });
+					}
+					if (url === "/api/chats/one") return Response.json({ id: "one", messages, turnInFlight: inFlight });
+					if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: inFlight });
+					if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
+					if (url === "/api/models") return Response.json({ providers: [], models: [], slots: {} });
+					return Response.json({});
+				},
+			},
 		);
-		assert.match(html, /Dismiss this question\?/);
-		assert.match(html, /Skipped — the teacher moves on without it\./);
-		assert.match(html, /Dismiss/);
-		// the abort copy must not leak into the dismissal mode
-		assert.ok(!html.includes("Abort this turn"));
+		try {
+			await act(async () => { window.dispatchEvent(new window.Event("lh:kbd-abort-turn")); });
+			assert.equal(fixture.document.querySelector('[data-testid="abort-turn-dialog"]'), null);
+			assert.equal(requests.length, 1);
+			if (inputType) assert.equal((requests[0] as { input: { type: string } }).input.type, inputType);
+			else assert.deepEqual(requests[0], { kind: "turn", id: "one" });
+		} finally {
+			await fixture.close();
+		}
 	});
-
-	it("the confirm action is the destructive pair, never the cancel", () => {
-		const html = renderToStaticMarkup(
-			<AbortTurnBody mode="turn" onClose={() => {}} onConfirm={() => {}} />,
-		);
-		const confirmAt = html.indexOf('data-testid="abort-turn-confirm"');
-		const cancelAt = html.indexOf('data-testid="abort-turn-cancel"');
-		assert.ok(confirmAt > -1 && cancelAt > -1);
-		const confirmBtn = html.slice(confirmAt, html.indexOf("</button>", confirmAt));
-		assert.match(confirmBtn, /destructive/);
-		const cancelBtn = html.slice(cancelAt, html.indexOf("</button>", cancelAt));
-		assert.ok(!cancelBtn.includes("destructive"));
-	});
-});
+}

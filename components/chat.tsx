@@ -75,14 +75,13 @@ import { PlanMarginalia, PlanWindow, planExists, usePlanProgressLabel } from "@/
 
 const ROUTE_PANEL_KEY = "lh.routePanel";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
-import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
 import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
 import { PluginQuestionPart } from "./plugin-question-part";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
-import { capturePluginQuestionDismissal, confirmPluginQuestionDismissal, type PluginQuestionDismissalTarget } from "./plugin-question-dismissal";
+import { capturePluginQuestionDismissal, confirmPluginQuestionDismissal } from "./plugin-question-dismissal";
 import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "@/src/core";
 import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
@@ -439,7 +438,7 @@ export function Chat({
 		async (next: string) => {
 			setRenaming(false);
 			const t = next.trim();
-			if (t === "" || t === titleText) return; // empty commit = discard
+			if (t === titleText) return;
 			try {
 				const res = await fetch(`/api/chats/${chatId}`, {
 					method: "PUT",
@@ -514,27 +513,14 @@ export function Chat({
 		// 409 not_running is the benign raced-settle: the stream's finish
 			// already settled the view (or the poll fallback adopts) — nothing owed.
 	}, [chatId, stop]);
-	// ESC-abort guard (owner, 2026-10-02): the abort chain opens a confirm
-	// popup EVERYWHERE (streams and pending questions alike). Both window
-	// listeners fire per Esc, so the state gate here — not stopPropagation
-	// ordering — is what keeps the popup's own Esc from chaining.
-	// LAYERED ESC (owner, 2026-10-04): an open overlay CLAIMS Esc — closing
-	// itself — before the abort chain may open its confirm. A mermaid focus,
-	// the plan popup, or the setup dialog over a pending question must not
-	// dismiss the question underneath.
-	const [abortAsk, setAbortAsk] = useState<AbortMode | null>(null);
-	const abortAskRef = useRef<AbortMode | null>(null);
-	abortAskRef.current = abortAsk;
-	const pluginAbortTarget = useRef<PluginQuestionDismissalTarget | null>(null);
+	// An open overlay claims Esc before it reaches the session underneath.
 	const pluginDismissal = useRef({ canonicalMessages, reconciliation, stop, dismissPluginQuestion });
 	pluginDismissal.current = { canonicalMessages, reconciliation, stop, dismissPluginQuestion };
-	const closeAbortAsk = useCallback(() => { pluginAbortTarget.current = null; setAbortAsk(null); }, []);
 	useEffect(() => {
 		const onAbort = () => {
 			if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
 			const pluginQuestion = capturePluginQuestionDismissal(pluginDismissal.current.canonicalMessages);
 			const target = escAbortTarget({
-				abortAsk: abortAskRef.current !== null,
 				sideThread: sideThreadOpenRef.current,
 				mermaidFocus: mermaidFocusRef.current !== null || figureFocusRef.current !== null,
 				planOpen: planOpenRef.current,
@@ -544,61 +530,33 @@ export function Chat({
 				busy: busyRef.current,
 			});
 			if (target === "side-thread") closeSideThreadRef.current();
-			else if (target === "question") { pluginAbortTarget.current = pluginQuestion; setAbortAsk("question"); }
-			else if (target === "problem") setAbortAsk("problem");
-			else if (target === "turn") setAbortAsk("turn");
 			else if (target === "mermaid") setMermaidFocus(null);
 			else if (target === "plan") setPlanOpen(false);
-			// setup closes itself; null = nothing to do — both claimed.
-		};
-		window.addEventListener("lh:kbd-abort-turn", onAbort);
-		return () => window.removeEventListener("lh:kbd-abort-turn", onAbort);
-	}, [controller]);
-	const confirmAbort = useCallback(
-		(mode: AbortMode) => {
-			const pluginQuestion = pluginAbortTarget.current;
-			closeAbortAsk();
-			if (mode === "question" && pluginQuestion) {
-				confirmPluginQuestionDismissal(pluginQuestion, pluginDismissal.current);
-				return;
-			}
-			if (mode === "turn") {
-				abortInFlightTurn();
-				return;
-			}
-			// From a pending question the dismiss is silent (A2, 2026-10-03):
-			// the skipped toolResult lands via the SILENT route, no turn, no
-			// wake — the next plain send is the wake. MID-TURN (owner,
-			// 2026-10-04 — the GLM loop): the question can only dangle because a
-			// turn is STILL RUNNING, so the discard ALSO kills that turn; the
-			// route parks the dismissal (202) and the settle applies it.
-			const p = pendingRef.current;
-			if (p) {
+			else if (target === "turn") abortInFlightTurn();
+			else if (target === "question") {
+				if (pluginQuestion) {
+					confirmPluginQuestionDismissal(pluginQuestion, pluginDismissal.current);
+					return;
+				}
+				// The silent route records the skip. If a turn is still running,
+				// aborting it lets the pending skip apply as the turn settles.
+				const p = pendingRef.current!;
 				const question = (p.input as { question?: string } | null)?.question ?? "";
 				const reading = readingThinkingRef.current.trim() || undefined;
 				clearReadingThinking();
 				void closeSideThreadRef.current(); // its note lands after the skip
 				const answer = dismissedAnswer(toolQuestionKind(p.tool), question);
-				void dismissQuestion(
-					p.toolCallId,
-					reading ? { ...answer, readingThinking: reading } : answer,
-					p.key,
-				);
+				void dismissQuestion(p.toolCallId, reading ? { ...answer, readingThinking: reading } : answer, p.key);
 				if (busyRef.current) abortInFlightTurn();
-				return;
-			}
-			// The practice discard (owner, 2026-10-04): ask-style — the
-			// silent marker route; the conclude synthesis rides the user's
-			// next input. The composer returns immediately. Mid-turn the
-			// discard also kills the running turn (same park + settle law).
-			const problem = activeProblemRef.current;
-			if (problem) {
-				void dismissProblem(problem.toolCallId);
+			} else if (target === "problem") {
+				void dismissProblem(activeProblemRef.current!.toolCallId);
 				if (busyRef.current) abortInFlightTurn();
 			}
-		},
-		[abortInFlightTurn, dismissQuestion, dismissProblem, closeAbortAsk],
-	);
+			// Setup closes itself.
+		};
+		window.addEventListener("lh:kbd-abort-turn", onAbort);
+		return () => window.removeEventListener("lh:kbd-abort-turn", onAbort);
+	}, [controller, abortInFlightTurn, dismissQuestion, dismissProblem]);
 	// Mount continuation: if the stored transcript ends with a fulfilled tool
 	// (a job result landed while no client was open), resume the lesson — the
 	// SDK's sendAutomaticallyWhen only fires inside addToolOutput, so reloads
@@ -1776,7 +1734,7 @@ export function Chat({
 							data-plugin-chrome-title
 							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 text-left font-title text-3xl tracking-tight transition-colors hover:bg-accent"
 						>
-							{displayTitle(titleText, kind)}
+							{displayTitle(titleText, kind) || t("main.untitledSession")}
 							</button>
 						</Hint>
 							{/* flex-1 spacer: keeps the chips at the right edge AND stays a
@@ -2321,7 +2279,6 @@ export function Chat({
 					/>
 				)}
 				</SurfaceRegion>
-				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
 				</div>
 			</div>
 			{hasPlan ? (
@@ -2413,7 +2370,6 @@ export function initialPromptOwed(messages: readonly { role: string }[], prompt:
 }
 
 export function escAbortTarget(s: {
-	abortAsk: boolean;
 	/** An open side thread (#16, F11): Esc closes (and commits) it before
 	 *  anything else on the ladder. */
 	sideThread?: boolean;
@@ -2421,15 +2377,10 @@ export function escAbortTarget(s: {
 	planOpen: boolean;
 	setupOpen: boolean;
 	pending: boolean;
-	/** An active practice problem (practice sessions, 2026-10-04): Esc
-	 *  opens the discard confirm — below a pending question (the two
-	 *  never coexist, but the layering stays strict), above the turn
-	 *  abort (a live turn can be running BEHIND an idle problem only in
-	 *  teaching sessions — practice problems end their pose turns). */
+	/** Practice discard sits below pending questions and above turn abort. */
 	problem: boolean;
 	busy: boolean;
 }): EscAbortTarget {
-	if (s.abortAsk) return null; // the popup's own Esc — claimed by the dialog
 	if (s.sideThread) return "side-thread";
 	if (s.mermaidFocus) return "mermaid";
 	if (s.planOpen) return "plan";
