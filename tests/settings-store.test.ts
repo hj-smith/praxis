@@ -23,7 +23,7 @@ fs.mkdirSync(process.env.HOME, { recursive: true });
 fs.mkdirSync(process.env.LH_DATA_DIR, { recursive: true });
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
 const { SETTINGS_FILE } = await import("../config.ts");
-const { readSettings, writeSettings } = await import("../src/store/settings.ts");
+const { readSettings, writeSettings, settingsFileNotice } = await import("../src/store/settings.ts");
 const { StoreFileError } = await import("../src/store/read-file.ts");
 const { readModelServices } = await import("../src/core/model-services.ts");
 const { resolveSettings } = await import("../src/core/settings-resolution.ts");
@@ -127,13 +127,18 @@ describe("the settings store", () => {
 		assert.deepEqual(out.graph, { enabled: true }); // siblings survive
 	});
 
-	it("rejects corrupt settings without changing the file", () => {
+	it("corrupt settings: factory settings now, a byte-for-byte copy of the original kept", () => {
 		const original = Buffer.from('{"version":1,');
 		fs.writeFileSync(SETTINGS_FILE, original);
-		const expected = (error: unknown) => error instanceof StoreFileError && error.file === SETTINGS_FILE && error.reason.startsWith("不是有效的 JSON");
-		assert.throws(() => readSettings(), expected);
-		assert.throws(() => writeSettings({ version: 1, appearance: { uiScale: 110 } }), expected);
-		assert.deepEqual(fs.readFileSync(SETTINGS_FILE), original);
+		assert.equal(readSettings(), null);
+		assert.match(settingsFileNotice() ?? "", /^读不了 .*不是有效的 JSON/);
+		writeSettings({ version: 1, appearance: { uiScale: 110 } });
+		assert.equal(settingsFileNotice(), null);
+		const dir = path.dirname(SETTINGS_FILE);
+		const copies = fs.readdirSync(dir).filter((name) => name.startsWith("settings.坏-"));
+		assert.equal(copies.length, 1);
+		assert.deepEqual(fs.readFileSync(path.join(dir, copies[0]!)), original);
+		assert.equal(readSettings()?.appearance?.uiScale, 110);
 	});
 
 	it("reads valid model providers independently and preserves the invalid entries during unrelated writes", () => {

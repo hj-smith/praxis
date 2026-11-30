@@ -17,12 +17,15 @@
 import { settingsStore, fileAccessConfigurationError } from "@/src/server";
 
 import { storeFileErrorResponse } from "@/src/store/read-file";
+import { settingsFileNotice } from "@/src/store/settings";
 
 export const dynamic = "force-dynamic";
 
 async function getSettings() {
 	const fileAccessError = fileAccessConfigurationError();
-	return Response.json({ settings: settingsStore.readSettings(), ...(fileAccessError ? { fileAccessError } : {}) });
+	const settings = settingsStore.readSettings();
+	const settingsNotice = settingsFileNotice();
+	return Response.json({ settings, ...(fileAccessError ? { fileAccessError } : {}), ...(settingsNotice ? { settingsNotice } : {}) });
 }
 
 export async function GET() {

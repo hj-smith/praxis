@@ -26,7 +26,7 @@ import {
 } from "../core/settings.ts";
 import type { SettingsStore } from "../core/ports.ts";
 import { writeFileAtomicSync } from "./atomic-write.ts";
-import { readJsonIfExists, StoreFileError } from "./read-file.ts";
+import { parseStoreJson, readTextIfExists, StoreFileError } from "./read-file.ts";
 import { parseFileAccessSettings, type FileAccessSettingsResult } from "../core/file-access.ts";
 
 const FILE_ACCESS_ERROR = "File-access configuration cannot be read reliably. Learner-file access is blocked. Repair File access in Settings → Agent → Tools.";
@@ -46,9 +46,54 @@ function fileAccessFromRecord(raw: unknown): FileAccessSettingsResult {
 	return parsed;
 }
 
+let notice: string | null = null;
+
+/** Why the app is on factory settings right now, until the next save. */
+export function settingsFileNotice(): string | null {
+	return notice;
+}
+
+function beijingStamp(): string {
+	const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+		timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+		hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+	}).formatToParts(new Date()).map((p) => [p.type, p.value]));
+	return `${parts.year}${parts.month}${parts.day}-${parts.hour}${parts.minute}${parts.second}`;
+}
+
+let copiedFor = "";
+
+/** settings.json as JSON, or undefined when there is none. Every page reads
+ *  settings, so content that cannot be parsed would take the whole app down.
+ *  Instead a byte-for-byte copy is kept next to it, the app runs on factory
+ *  settings, and Settings says where the copy is. Read errors (permissions,
+ *  a directory in its place) are still reported as they are. */
+function readSettingsJson(): unknown | undefined {
+	const text = readTextIfExists(SETTINGS_FILE);
+	if (text === undefined) return undefined;
+	let problem: StoreFileError;
+	try {
+		const raw = parseStoreJson(SETTINGS_FILE, text);
+		if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) return raw;
+		problem = new StoreFileError(SETTINGS_FILE, "不是 JSON 对象");
+	} catch (error) {
+		if (!(error instanceof StoreFileError)) throw error;
+		problem = error;
+	}
+	if (copiedFor !== text) {
+		const stamp = beijingStamp();
+		let copy = path.join(path.dirname(SETTINGS_FILE), `settings.坏-${stamp}.json`);
+		for (let n = 2; fs.existsSync(copy); n++) copy = path.join(path.dirname(SETTINGS_FILE), `settings.坏-${stamp}-${n}.json`);
+		fs.copyFileSync(SETTINGS_FILE, copy, fs.constants.COPYFILE_EXCL);
+		copiedFor = text;
+		notice = `${problem.message}。原文件已原样另存为 ${copy}，现在用的是出厂设置；改好后把它改回 settings.json 即可恢复。`;
+	}
+	return undefined;
+}
+
 export function readFileAccessSettings(): FileAccessSettingsResult {
 	try {
-		const raw = readJsonIfExists(SETTINGS_FILE);
+		const raw = readSettingsJson();
 		return raw === undefined
 			? { ok: true, settings: { restricted: false, folders: [] } }
 			: fileAccessFromRecord(raw);
@@ -60,7 +105,7 @@ export function readFileAccessSettings(): FileAccessSettingsResult {
 /** The persisted record, or null when none exists (first boot). Runs the
  *  migration chain on every read — cheap: a no-op file check when current. */
 export function readSettings(): UserSettings | null {
-	const raw = readJsonIfExists(SETTINGS_FILE);
+	const raw = readSettingsJson();
 	if (raw === undefined) return null;
 	const record = sanitizeUserSettings(raw);
 	if (!record) throw new StoreFileError(SETTINGS_FILE, "不是 JSON 对象");
@@ -74,10 +119,7 @@ export function readSettings(): UserSettings | null {
 export function writeSettings(raw: unknown): UserSettings {
 	const settings = sanitizeUserSettings(raw);
 	if (!settings) throw new Error("settings record must be a JSON object");
-	const previous = readJsonIfExists(SETTINGS_FILE);
-	if (previous !== undefined && (previous === null || typeof previous !== "object" || Array.isArray(previous))) {
-		throw new StoreFileError(SETTINGS_FILE, "不是 JSON 对象");
-	}
+	const previous = readSettingsJson();
 	const previousPolicy = (previous as { agent?: { fileAccess?: unknown } } | undefined)?.agent?.fileAccess;
 	// Leave an unedited malformed policy on disk so the strict reader can
 	// keep reporting it. The returned settings only contain validated values.
@@ -86,6 +128,7 @@ export function writeSettings(raw: unknown): UserSettings {
 		: settings;
 	fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
 	writeFileAtomicSync(SETTINGS_FILE, JSON.stringify(persisted, null, "\t"), { allowInPlaceFallback: true });
+	notice = null;
 	return settings;
 }
 

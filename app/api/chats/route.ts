@@ -4,6 +4,7 @@ import {
 	purposeDefault, backfillSessionTitles, compactionInFlight, createChat, isTurnRunning, listChats, readSettingsRecord, reviewView, stores, titleFromPrompt,
 } from "@/src/server";
 import type { ChatListItem } from "@/src/core";
+import { listChatsWithUnreadable } from "@/src/store/chats";
 
 /** The session picker's list: record-derived summaries (phase, pending
  *  question) + live liveness — a running turn marks the session busy
@@ -14,9 +15,9 @@ import type { ChatListItem } from "@/src/core";
  *  exactly "a teach turn is in flight". */
 export async function GET(req?: Request) {
 	const all = req && new URL(req.url).searchParams.get("scope") === "all";
-	const summaries = listChats().filter(c => all || (!c.archivedAt && !c.trashedAt));
+	const summaries = listChatsWithUnreadable().filter(c => all || (!c.archivedAt && !c.trashedAt));
 	// Sessions from before automatic naming get named in the background.
-	backfillSessionTitles(summaries);
+	backfillSessionTitles(summaries.filter((c) => !c.unreadable));
 	const chats: ChatListItem[] = summaries.map((c) => ({
 		...c,
 		busy: isTurnRunning(c.id),
