@@ -6,6 +6,7 @@ import type { ReviewEvent } from "../core/review.ts";
 import { collectReviewEvents } from "../core/review.ts";
 import { stores } from "./stores.ts";
 import { learningCardSummaries } from "./inbox-research.ts";
+import { storeFileErrorResponse } from "../store/read-file.ts";
 
 /** Bound actual bytes before JSON decoding (Content-Length is only a hint). */
 export async function captureRequest(req: Request, operation: "capture" | "flag", schedule?: () => unknown, store = captureStore) {
@@ -34,6 +35,14 @@ export async function captureRequest(req: Request, operation: "capture" | "flag"
 		return Response.json({ spoken: operation === "capture" ? "已保存到学习收件箱。" : "已标记为需要教学。", data });
 	} catch (error) {
 		const status = error instanceof CaptureError ? error.status : error instanceof SyntaxError ? 400 : 500;
+		if (operation === "flag") {
+			const message = error instanceof Error ? error.message : String(error);
+			return Response.json({
+				error: message,
+				spoken: "保存失败，请检查输入后重试。",
+				data: { code: error instanceof CaptureError ? error.code : "capture_failed", error: message },
+			}, { status: storeFileErrorResponse(error)?.status ?? status });
+		}
 		return Response.json({ spoken: "保存失败，请检查输入后重试。", data: { code: error instanceof CaptureError ? error.code : "capture_failed", error: status === 500 ? "Capture storage unavailable" : error instanceof CaptureError ? error.message : "Invalid JSON" } }, { status });
 	}
 }

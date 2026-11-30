@@ -21,7 +21,9 @@
  * in the after() hook; overrides reset in finally blocks).
  */
 
-import React from "react";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { parseHTML } from "linkedom";
 (globalThis as Record<string, unknown>).React = React; // tsx classic-JSX shim (see render-cards.test.tsx)
 
 import assert from "node:assert/strict";
@@ -38,6 +40,7 @@ import {
 	DEMO_BRIDGE_SCRIPT,
 	DemoCard,
 	DemoErrorChip,
+	DemoOutputCard,
 	INITIAL_DEMO_BRIDGE_STATE,
 	reduceDemoBridgeState,
 } from "../components/artifacts/demo-card.tsx";
@@ -49,6 +52,7 @@ import { DispatchCard } from "../components/artifacts/dispatch-card.tsx";
 import { JobCard, PdfJobCard } from "../components/artifacts/job-card.tsx";
 import { ToolCallCard } from "../components/artifacts/tool-call-card.tsx";
 import { JobsContext } from "../components/jobs-context.ts";
+import { ChatActionsContext } from "../components/chat.tsx";
 import { demoInputSchema, jobTools, pdfInputSchema, visualInputSchema } from "../src/agent/tools/jobs.ts";
 import { runDemoBuilder } from "../src/agent/subagents/demo-builder.ts";
 import { headlessOverride, realHeadless, type DemoRunResult, type HeadlessApi } from "../src/agent/subagents/headless.ts";
@@ -492,6 +496,47 @@ describe("steer card rendering (the delivered artifact)", () => {
 
 
 describe("artifact chrome — scrollbar, invert toggles, downloads (release polish 2026-10-07)", () => {
+	it("a failed invert save keeps the displayed figure and demo and shows the original error", async (t) => {
+		const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+		const globals = { window: dom.window, document: dom.document, IS_REACT_ACT_ENVIRONMENT: true };
+		const saved = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+		Object.assign(globalThis, globals);
+		const root = createRoot(dom.document.querySelector("#root")!);
+		const response = Promise.withResolvers<Response>();
+		let attempts = 0;
+		t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+			assert.equal(url, "/api/chats/chat_artifacts/artifact-ui");
+			assert.equal(JSON.parse(String(init.body)).input.inverted, true);
+			return ++attempts === 1 ? response.promise : attempts === 2
+				? Response.json({ error: "disk write denied" }, { status: 500 }) : Response.json({ ok: true });
+		});
+		try {
+			await act(async () => root.render(
+				<ChatActionsContext.Provider value={{ chatId: "chat_artifacts", syncFromServer: async () => {}, sendText() {}, openSetup() {} }}>
+					<VisualOutputCard messageId="figure" output={{ svg: '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>' }} />
+					<DemoOutputCard messageId="demo" output={{ html: DEMO_HTML, title: "Wave interference" }} />
+				</ChatActionsContext.Provider>,
+			));
+			const [figure, demo] = [...dom.document.querySelectorAll('button[role="switch"]')];
+			const click = (button: Element) => act(async () => { button.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+			await click(figure!);
+			assert.equal(figure!.hasAttribute("disabled"), true);
+			assert.equal(figure!.getAttribute("aria-checked"), "false");
+			await act(async () => response.resolve(Response.json({ error: "disk write denied" }, { status: 500 })));
+			await click(demo!);
+			assert.deepEqual([...dom.document.querySelectorAll('[role="alert"]')].map(node => node.textContent), Array(2).fill("Could not save color inversion: disk write denied"));
+			for (const button of [figure!, demo!]) {
+				assert.equal(button.getAttribute("aria-checked"), "false");
+				assert.equal(button.hasAttribute("disabled"), false);
+			}
+			await click(figure!);
+			assert.equal(figure!.getAttribute("aria-checked"), "true");
+			assert.equal(dom.document.querySelector('[data-testid="visual-card"] [role="alert"]'), null);
+		} finally {
+			await act(async () => root.unmount());
+			for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
+		}
+	});
 	it("demo iframe: scrolling OFF (the bridge auto-sizes; a scrollable iframe traps the wheel) and the invert + download buttons render", () => {
 		const steer = buildSubagentSteer(
 			{ id: "jd3", kind: "demo", toolCallId: "cd3" },

@@ -5,6 +5,8 @@ import { getGraph } from "../core/graph.ts";
 import { chainsForSelection, formatChainLine } from "../core/chains.ts";
 import { newGraphContextMessage, newPracticeContextMessage } from "../core/native-messages.ts";
 import { createT, type Locale } from "../../lib/i18n/translate.ts";
+import { ModelsNotConfiguredError, ProviderKeyMissingError } from "../core/settings.ts";
+import { storeFileErrorResponse } from "../store/read-file.ts";
 
 export interface PracticeBridgeResult {
 	id: string;
@@ -23,7 +25,7 @@ export interface PracticeBridgeDeps {
 }
 
 export class PracticeBridgeError extends Error {
-	constructor(public readonly status: 400 | 404, message: string) {
+	constructor(public readonly status: 400 | 404 | 503, message: string) {
 		super(message);
 		this.name = "PracticeBridgeError";
 	}
@@ -77,17 +79,13 @@ export function createPracticeBridge(deps: PracticeBridgeDeps) {
 		const initialCoverage = coverageOf(record.messages, deps.graphStore.readCoverage(), chatId);
 		let fallback = false;
 		if (initialCoverage.uncoveredCount > 0) {
-			try {
-				const deadline = now() + 120_000;
-				while (deps.extractionRunning?.(chatId)) {
-					if (now() >= deadline) throw new Error("Lesson extraction is still running");
-					await wait();
-				}
-				if (coverageOf(record.messages, deps.graphStore.readCoverage(), chatId).uncoveredCount > 0) await deps.runExtraction(chatId);
-				fallback = coverageOf(record.messages, deps.graphStore.readCoverage(), chatId).uncoveredCount > 0;
-			} catch {
-				fallback = true;
+			const deadline = now() + 120_000;
+			while (deps.extractionRunning?.(chatId)) {
+				if (now() >= deadline) throw new PracticeBridgeError(503, "Lesson extraction is still running");
+				await wait();
 			}
+			if (coverageOf(record.messages, deps.graphStore.readCoverage(), chatId).uncoveredCount > 0) await deps.runExtraction(chatId);
+			fallback = coverageOf(record.messages, deps.graphStore.readCoverage(), chatId).uncoveredCount > 0;
 		}
 		const latest = deps.chatStore.getChat(chatId);
 		if (!latest) throw new PracticeBridgeError(404, "This lesson no longer exists. Open another lesson and try again.");
@@ -148,7 +146,10 @@ export async function practiceBridgeResponse(
 		return Response.json(await start(chatId, locale));
 	} catch (error) {
 		if (error instanceof PracticeBridgeError) return Response.json({ error: error.message }, { status: error.status });
-		console.error(`[practice bridge ${chatId}] could not create practice:`, error);
-		return Response.json({ error: "Couldn’t create practice for this lesson. Please try again." }, { status: 500 });
+		if (error instanceof ModelsNotConfiguredError || error instanceof ProviderKeyMissingError) {
+			return Response.json({ error: error.message }, { status: 503 });
+		}
+		console.error(`[practice bridge ${chatId}] could not create practice:`, error instanceof Error ? error.name : typeof error);
+		return storeFileErrorResponse(error) ?? Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
 	}
 }

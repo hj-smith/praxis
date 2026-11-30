@@ -51,6 +51,14 @@ it("usage-only reads neither adopt a transcript nor supersede a canonical read",
 	assert.equal(await read, undefined, "ignore a late stats response even if the fetch completed despite cancellation");
 });
 
+it("keeps the canonical transcript and exposes the stats response body when a refresh fails", async () => {
+	const original = newUserMessage("Keep this transcript");
+	const reply = { error: "读不了 saved-session.json：不是有效的 JSON" };
+	const model = new SessionModel({ chatId: "chat_stats", initialMessages: [original], fetch: async () => Response.json(reply, { status: 500 }) });
+	await assert.rejects(model.readStats(), { message: JSON.stringify(reply) });
+	assert.deepEqual(model.getState().nativeMessages, [original]);
+});
+
 const realFetch = globalThis.fetch;
 afterEach(() => {
 	globalThis.fetch = realFetch;

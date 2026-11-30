@@ -8,6 +8,7 @@ import { InvertDiscIcon } from "@/components/artifacts/invert-disc";
 import { ChatActionsContext } from "@/components/chat";
 import { downloadFile, slugFilename } from "@/components/artifacts/download";
 import { DispatchCard } from "@/components/artifacts/dispatch-card";
+import { useArtifactInversion } from "@/components/artifacts/visual-card";
 import type { ArtifactPartProps, DemoResult } from "@/src/core";
 
 /**
@@ -142,23 +143,7 @@ function DemoFrame({
 	const actions = useContext(ChatActionsContext);
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
 	const [state, setState] = useState<DemoBridgeState>(INITIAL_DEMO_BRIDGE_STATE);
-	// Brightness inversion (owner, 2026-10-07): the switch state PERSISTS on
-	// the steer record (details.ui.inverted) — seeded here, written through
-	// the silent artifact-ui route on toggle. Without a chat page (tests,
-	// previews) the toggle stays local-only. The filter rides the iframe
-	// element, which carries the card's white backing, so one filter flips
-	// page + content together while hue-rotate(180deg) undoes invert's hue
-	// flip.
-	const [inverted, setInverted] = useState(initialInverted);
-	const toggleInverted = (next: boolean) => {
-		setInverted(next);
-		if (!actions?.chatId || !messageId) return;
-		void fetch(`/api/chats/${actions.chatId}/artifact-ui`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ input: { messageId, inverted: next } }),
-		}).catch(() => {});
-	};
+	const { inverted, saving, saveError, toggleInverted } = useArtifactInversion(initialInverted, messageId);
 	const srcDoc = useMemo(() => buildDemoSrcDoc(html), [html]);
 
 	useEffect(() => {
@@ -187,6 +172,7 @@ function DemoFrame({
 				<div className="flex shrink-0 items-center gap-1.5">
 					<Toggle
 						checked={inverted}
+						disabled={saving}
 						onChange={toggleInverted}
 						label={t("graph.invert.demo.brightness")}
 						title={t("graph.invert.colors")}
@@ -235,6 +221,7 @@ function DemoFrame({
 				}}
 				data-testid="demo-iframe"
 			/>
+			{saveError && <p role="alert" className="mt-1 break-words text-xs text-error">{t("graph.invert.saveFailed", { reason: saveError })}</p>}
 		</div>
 	);
 }

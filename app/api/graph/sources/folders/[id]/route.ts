@@ -1,5 +1,6 @@
 import { deleteFolderWithSessions, trashFolderWithSessions, SourceDeletionError } from "@/src/server/source-deletion";
 import type { ChatDeleteMode } from "@/src/core/graph-deletion";
+import { storeFileErrorResponse } from "@/src/store/read-file";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,6 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
 		return Response.json({ ok: true, ...result });
 	} catch (error) {
 		if (error instanceof SourceDeletionError) return Response.json({ error: error.message, code: error.code }, { status: error.status });
-		return Response.json({ error: "未能完成文件夹删除。", code: "error" }, { status: 500 });
+		return storeFileErrorResponse(error) ?? Response.json({ error: error instanceof Error ? error.message : String(error), code: "error" }, { status: 500 });
 	}
 }

@@ -20,7 +20,7 @@ function desktopConnected(): boolean {
 	return process.env.LH_DESKTOP_SERVER === "1" && (process.env.LH_DESKTOP_API_SECRET?.length ?? 0) >= 64 && typeof process.send === "function" && process.connected === true;
 }
 function runtimeConnected(): boolean { return desktopConnected() || webSubscriptionsEnabled(); }
-function notify(state: State) { for (const listener of state.listeners) { try { listener(); } catch { /* observer isolation */ } } }
+function notify(state: State) { for (const listener of state.listeners) listener(); }
 function invalidate(state: State, providerId?: NativeSubscriptionProviderId) {
 	for (const [controller, owner] of state.controllers) if (!providerId || owner.providerId === providerId) controller.abort("all");
 	if (providerId) { state.models.delete(providerId); state.statuses.delete(providerId); }
@@ -83,15 +83,21 @@ export function subscriptionRequest<T>(op: "snapshot" | "lease", fields: Record<
 		const timer = setTimeout(() => { state.pending.delete(id); reject(new Error("The subscription desktop connection timed out.")); }, 45000);
 		state.pending.set(id, { op, timer, resolve: (value) => resolve(value as T), reject });
 		process.send!({ ...fields, channel: "lh:subscriptions", id, op }, (error) => {
-			if (error) { clearTimeout(timer); state.pending.delete(id); reject(new Error("The subscription desktop connection closed.")); }
+			if (error) { clearTimeout(timer); state.pending.delete(id); reject(error); }
 		});
 	});
 }
 export async function refreshSubscriptionModels(): Promise<void> {
 	const state = bridge();
 	if (!runtimeConnected()) { invalidate(state); return; }
-	try { accept(state, await subscriptionRequest<NativeSubscriptionSnapshot>("snapshot")); }
-	catch { invalidate(state); notify(state); }
+	let snapshot: NativeSubscriptionSnapshot;
+	try { snapshot = await subscriptionRequest<NativeSubscriptionSnapshot>("snapshot"); }
+	catch (error) {
+		invalidate(state);
+		notify(state);
+		throw error;
+	}
+	accept(state, snapshot);
 }
 export function nativeSubscriptionStatus(providerId: NativeSubscriptionProviderId): NativeSubscriptionStatus | undefined { return bridge().statuses.get(providerId); }
 export function nativeSubscriptionConnected(providerId: NativeSubscriptionProviderId): boolean {
@@ -109,7 +115,12 @@ export function subscriptionScope(providerId: NativeSubscriptionProviderId, sele
 	return { providerId, connectionId: state.connectionId, epoch: state.epoch, authorityRevision: state.authorityRevision, selectedModelId };
 }
 export function subscriptionScopeCurrent(scope: NativeSubscriptionScope): boolean {
-	try { return JSON.stringify(subscriptionScope(scope.providerId, scope.selectedModelId)) === JSON.stringify(scope); } catch { return false; }
+	const status = nativeSubscriptionStatus(scope.providerId);
+	const descriptor = NATIVE_SUBSCRIPTIONS.find((p) => p.providerId === scope.providerId);
+	return !!descriptor && !!status && nativeSubscriptionConnected(scope.providerId)
+		&& status.connectionId === scope.connectionId && status.epoch === scope.epoch
+		&& status.authorityRevision === scope.authorityRevision
+		&& !!nativeSubscriptionModel(descriptor.logicalId, scope.selectedModelId);
 }
 /** Compatibility shape for the shared admission cycle; accountId is a local connection ID here. */
 export function subscriptionAdmissionScope(scope: NativeSubscriptionScope): AdmissionScope {

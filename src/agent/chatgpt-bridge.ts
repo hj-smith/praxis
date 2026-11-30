@@ -75,7 +75,7 @@ export function chatGPTRequest<T>(op: "status" | "models" | "lease", fields: Rec
   const timer = setTimeout(() => { state.pending.delete(id); reject(new Error("The ChatGPT desktop connection timed out.")); }, 45000);
   state.pending.set(id, { op, resolve: (v) => resolve(v as T), reject, timer });
   process.send!({ ...fields, channel: "lh:chatgpt", id, op }, (error) => {
-   if (error) { clearTimeout(timer); state.pending.delete(id); reject(new Error("The ChatGPT desktop connection closed.")); }
+   if (error) { clearTimeout(timer); state.pending.delete(id); reject(error); }
   });
  });
 }
@@ -106,8 +106,8 @@ export async function chatGPTDenial(scope: AdmissionScope | undefined, controlle
  if (!scope || !chatGPTScopeCurrent(scope)) return "other";
  if (controller.signal.reason === "background") return "background";
  if (!background) return "other";
- try { const value = await chatGPTRequest<StatusValue>("status"); acceptStatus(bridge(), value); }
- catch { return "other"; }
+ const value = await chatGPTRequest<StatusValue>("status");
+ acceptStatus(bridge(), value);
  if (controller.signal.reason === "all" || !chatGPTScopeCurrent(scope)) return "all";
  return !chatGPTBackgroundAllowed() ? "background" : "other";
 }
@@ -126,7 +126,10 @@ export async function refreshChatGPTModels(supported: Model<"openai-responses">[
    const known = supported.find((m) => m.id === entry.id && m.api === "openai-responses");
    return known ? [{ ...known, provider: "chatgpt", name: entry.name, headers: undefined, samplingParams: undefined, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] : [];
   });
- } catch { if (sequence === state.catalogRequest) clearCatalog(state); }
+ } catch (error) {
+  if (sequence === state.catalogRequest) clearCatalog(state);
+  throw error;
+ }
 }
 export function chatGPTAbortController(background = true): { controller: AbortController; release: () => void } {
  const state = bridge(); const controller = new AbortController(); state.controllers.set(controller, background);

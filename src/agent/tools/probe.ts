@@ -78,14 +78,7 @@ export function probeDoneTool(ctx: ProbeDoneContext): Record<string, AgentTool<a
 				if (probeConcluded(record.messages)) {
 					return { ok: false, error: "The probe is already concluded — probe_done fires exactly once." };
 				}
-				try {
-					ctx.deliver(buildProbeHandoffSteer(ctx.chatId));
-				} catch (err) {
-					console.error(`[chat ${ctx.chatId}] probe handoff queueing failed:`, err);
-					// The handoff is recoverable-by-design (the next client message
-					// constructs the teacher off the transcript seam) — record the
-					// assessment anyway; the wake is an optimization, not a gate.
-				}
+				ctx.deliver(buildProbeHandoffSteer(ctx.chatId));
 				// Context diet (owner, 2026-10-09): the assessment lives ONCE — as
 				// this call's arguments. content is the fixed ack (the agent never
 				// sees an echo); details = {ok:true} for the record/UI — the

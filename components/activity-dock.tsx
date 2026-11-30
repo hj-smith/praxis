@@ -95,7 +95,7 @@ const EMPTY_FEED: ActivityFeed = { jobs: [], pluginWorkers: [], extractions: [] 
 
 // ─── The activity feed (composition root: the root layout) ───────────────────
 
-const ActivityContext = createContext<{ feed: ActivityFeed; refresh: () => void }>({
+const ActivityContext = createContext<{ feed: ActivityFeed; refresh: () => void; feedError?: string }>({
 	feed: EMPTY_FEED,
 	refresh: () => {},
 });
@@ -114,6 +114,7 @@ const ActivityContext = createContext<{ feed: ActivityFeed; refresh: () => void 
  */
 export function ActivityProvider({ children }: { children: React.ReactNode }) {
 	const [feed, setFeed] = useState<ActivityFeed>(EMPTY_FEED);
+	const [feedError, setFeedError] = useState<string>();
 	const [nonce, setNonce] = useState(0);
 	const refresh = useCallback(() => setNonce((n) => n + 1), []);
 	const refreshRef = useRef(refresh);
@@ -125,13 +126,18 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
 		void (async () => {
 			try {
 				const res = await fetch("/api/activity");
-				if (res.ok) {
-					const data = (await res.json()) as Partial<ActivityFeed>;
-					if (alive)
-						setFeed({ jobs: data.jobs ?? [], pluginWorkers: data.pluginWorkers ?? [], extractions: data.extractions ?? [] });
+				if (!res.ok) {
+					const text = await res.text();
+					const body = res.headers.get("content-type")?.includes("application/json") ? JSON.parse(text) : null;
+					throw new Error(body?.error ?? (text || `HTTP ${res.status}`));
 				}
-			} catch {
-				// transport blip: keep the last feed, announce again next event
+				const data = (await res.json()) as Partial<ActivityFeed>;
+				if (alive) {
+					setFeed({ jobs: data.jobs ?? [], pluginWorkers: data.pluginWorkers ?? [], extractions: data.extractions ?? [] });
+					setFeedError(undefined);
+				}
+			} catch (error) {
+				if (alive) setFeedError(error instanceof Error ? error.message : String(error));
 			}
 		})();
 		return () => {
@@ -170,7 +176,7 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
 		[],
 	);
 
-	return <ActivityContext.Provider value={{ feed, refresh }}>{children}</ActivityContext.Provider>;
+	return <ActivityContext.Provider value={{ feed, refresh, feedError }}>{children}</ActivityContext.Provider>;
 }
 
 /** The activity feed seam for the rest of the shell: the dock's data +
@@ -380,6 +386,7 @@ export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
 				</span>
 				)}
 			</div>
+			{!feedProp && ctx.feedError && <p role="alert" className="mb-1 break-words text-xs text-destructive">{t("main.activitySyncFailed", { reason: ctx.feedError })}</p>}
 			{blobs.length > 0 && (
 				<div className="flex max-h-[40dvh] flex-col gap-1 overflow-y-auto">
 					{blobs.map((blob) => (
