@@ -139,8 +139,9 @@ if (process.argv.includes("--browser-service")) {
 	if (!app.requestSingleInstanceLock()) {
 		app.quit();
 	} else {
-		process.on("uncaughtException", fatalMainError);
-		process.on("unhandledRejection", fatalMainError);
+		// A stray error after startup is shown, not fatal: the windows stay open.
+		process.on("uncaughtException", (error) => reportMainError("Praxis 主进程出错", error));
+		process.on("unhandledRejection", (error) => reportMainError("Praxis 主进程出错", error));
 		const boot = main().catch(fatalMainError);
 		app.on("second-instance", async () => {
 			const openWindow = await boot;

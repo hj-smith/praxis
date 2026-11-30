@@ -323,6 +323,6 @@ it("packaged Praxis boots and opens another window without starting the updater 
 
 	processStub.emit("uncaughtException", new TypeError("fixture callback failed"));
 	assert.deepEqual(alerts, ["fixture callback failed"]);
-	assert.deepEqual(exits, [1]);
+	assert.deepEqual(exits, []); // shown, the app keeps running
 	assert.match(errors[0]!, /TypeError.*\bat /s);
 });
