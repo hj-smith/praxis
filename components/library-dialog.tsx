@@ -10,6 +10,7 @@ import { LibraryPanel } from "@/components/library-panel";
 import type { NamedLibraryRoot } from "@/src/server/library";
 
 export const LIBRARY_ADDED_EVENT = "lh-library-added";
+export const LIBRARY_CLOSED_EVENT = "lh-library-closed";
 
 type LibraryResult = { roots: NamedLibraryRoot[]; added: string[]; duplicates: string[] };
 
@@ -28,7 +29,11 @@ export function LibraryDialog({ title, onClose, children }: {
 	const t = useT();
 	const titleId = useId();
 	const content = useRef<HTMLDivElement>(null);
-	const backdrop = useBackdropDismiss(onClose);
+	const close = () => {
+		onClose();
+		window.dispatchEvent(new Event(LIBRARY_CLOSED_EVENT));
+	};
+	const backdrop = useBackdropDismiss(close);
 	const [unreadableCount, setUnreadableCount] = useState(0);
 	const [organizationError, setOrganizationError] = useState("");
 	const [duplicates, setDuplicates] = useState<string[]>([]);
@@ -89,7 +94,7 @@ export function LibraryDialog({ title, onClose, children }: {
 				className="flex max-h-[85dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border bg-card text-foreground shadow-xl"
 				onKeyDown={(event) => {
 					if (event.key === "Escape") {
-						event.preventDefault(); event.stopPropagation(); onClose();
+						event.preventDefault(); event.stopPropagation(); close();
 					}
 					if (event.key === "Tab") {
 						const fields = Array.from(content.current!.querySelectorAll<HTMLElement>(
@@ -104,7 +109,7 @@ export function LibraryDialog({ title, onClose, children }: {
 			>
 				<header className="flex items-center justify-between gap-3 border-b px-5 py-3">
 					<h2 id={titleId} className="text-lg font-semibold">{title}</h2>
-					<button type="button" onClick={onClose} aria-label={t("recall.library.close")} className="lh-icon-button">
+					<button type="button" onClick={close} aria-label={t("recall.library.close")} className="lh-icon-button">
 						<XIcon aria-hidden="true" className="size-4" />
 					</button>
 				</header>
