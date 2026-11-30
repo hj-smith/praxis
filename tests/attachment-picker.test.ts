@@ -22,10 +22,18 @@ it("native attachment picker owns the dialog parent/options and returns ONE orig
 	assert.equal(await pickAttachmentPath(f.event, "folder", f.deps), "/course/empty folder");
 	assert.deepEqual(f.calls, [[f.win, { properties: ["openDirectory"] }]]);
 });
-for (const [canceled, filePaths] of [[true, ["/ignored"]], [false, []]] as const) it(`native cancellation/empty result returns null (${canceled})`, async () => {
+it("native file selection returns all original paths using openFile and multiSelections", async () => {
+	const f = fixture();
+	const paths = ["/course/notes.pdf", "/course/source.txt"];
+	f.deps.dialog.showOpenDialog = async (...args) => { f.calls.push(args); return { canceled: false, filePaths: paths }; };
+	assert.deepEqual(await pickAttachmentPath(f.event, "file", f.deps), paths);
+	assert.deepEqual(f.calls, [[f.win, { properties: ["openFile", "multiSelections"] }]]);
+});
+for (const [canceled, filePaths] of [[true, ["/ignored"]], [false, []]] as const) it(`native cancellation/empty result leaves nothing to attach (${canceled})`, async () => {
 	const f = fixture();
 	f.deps.dialog.showOpenDialog = async () => ({ canceled, filePaths: [...filePaths] });
 	assert.equal(await pickAttachmentPath(f.event, "folder", f.deps), null);
+	assert.deepEqual(await pickAttachmentPath(f.event, "file", f.deps), []);
 });
 for (const mode of [undefined, null, "files", "openDirectory", { mode: "folder" }, { properties: ["openFile"] }]) it(`rejects unsupported renderer mode ${JSON.stringify(mode)} before opening a dialog`, async () => {
 	const f = fixture();
@@ -39,7 +47,9 @@ for (const kind of ["unregistered window", "foreign origin", "subframe", "malfor
 	if (kind === "malformed origin") f.mainFrame.url = "not-a-url";
 	if (kind === "subframe") f.event.senderFrame = { ...f.mainFrame };
 	if (kind === "unknown sender") f.deps.BrowserWindow.fromWebContents = () => null;
-	await assert.rejects(pickAttachmentPath(f.event, "folder", f.deps), kind === "malformed origin" ? /Invalid URL/ : /Untrusted desktop request/);
+	for (const mode of ["folder", "file"]) {
+		await assert.rejects(pickAttachmentPath(f.event, mode, f.deps), kind === "malformed origin" ? /Invalid URL/ : /Untrusted desktop request/);
+	}
 	assert.deepEqual(f.calls, []);
 });
 it("dialog errors propagate without manufacturing a path", async () => {
