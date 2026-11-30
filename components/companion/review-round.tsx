@@ -75,8 +75,8 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
       setQueue(result.data);
       setIndex(0);
       reset();
-    } catch {
-      setError(t("companion.requestFailed"));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
@@ -95,8 +95,8 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
           rung: `R${hints}`,
         }),
       );
-    } catch {
-      setError(t("companion.gradeFallback"));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
       setRevealed(true);
       setBusy(false);
@@ -127,8 +127,8 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
         }),
       );
       onRecorded?.();
-    } catch {
-      setError(t("companion.requestFailed"));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }

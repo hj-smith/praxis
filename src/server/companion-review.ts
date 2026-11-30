@@ -163,7 +163,11 @@ export function getReviewQueue(raw: unknown, now = Date.now()) {
 	return { spoken: items.length ? `准备好了，共${items.length}道题。我们一次做一道。` : "这次没有合适的到期复习题。", data: { queue_token, items } };
 }
 
-function companionEvents(input: RecordInput, item: CompanionItem, ids: Set<string>, occurred: number, now: number): ReviewEvent[] {
+function answerTime(occurredAt: string, createdAt: string, now: number) {
+	return Math.min(now, Math.max(Date.parse(createdAt), Date.parse(occurredAt)));
+}
+
+function companionEvents(input: RecordInput, item: CompanionItem, ids: Set<string>, occurred: number): ReviewEvent[] {
 		const confusionWith = item.confusion_with.find((id) => ids.has(id));
 		const correct = input.outcome === "solved" || input.outcome === "solvedWithHints";
 		const requested = ({ again: 1, hard: 2, good: 3, easy: 4 } as const)[input.grade];
@@ -172,7 +176,7 @@ function companionEvents(input: RecordInput, item: CompanionItem, ids: Set<strin
 		const grade = calibratedReviewGrade(rawGrade, correct, input.stated_confidence, input.miss_class);
 		return item.prop_ids.map((nodeId) => ({
 			nodeId, chatId: `xueban:${input.queue_token}`, concludeCallId: input.event_id,
-			at: Math.min(occurred, now), source: "xueban", channel: item.facet === "listen" ? "heard" : input.modality === "voice" ? "spoken" : "typed",
+			at: occurred, source: "xueban", channel: item.facet === "listen" ? "heard" : input.modality === "voice" ? "spoken" : "typed",
 			...(input.client ? { client: input.client } : {}),
 			grade, correct, missClass: input.miss_class, rung: input.rung, questionType: item.facet,
 			...(input.stated_confidence === undefined ? {} : { confidence: input.stated_confidence }),
@@ -184,24 +188,20 @@ function companionEvents(input: RecordInput, item: CompanionItem, ids: Set<strin
 export async function recordReview(raw: unknown, now = Date.now()): Promise<ReviewEnvelope<RecordResult>> {
 	const parsed = recordInput.safeParse(raw);
 	if (!parsed.success) {
-		if (parsed.error.issues.some((issue) => issue.path[0] === "occurred_at")) throw new ReviewError("invalid_time", 422);
+		if (parsed.error.issues.some((issue) => issue.path[0] === "occurred_at")) throw new ReviewError("invalid_time", 422, false, parsed.error.message);
 		throw parsed.error;
 	}
 	const input: RecordInput = parsed.data;
 	const replay = companionReviewStore.entries().find((entry) => entry.event_id === input.event_id);
 	if (replay) return replay.result;
-	const issued = companionReviewStore.queue(input.queue_token, now);
-	const requestedAt = Date.parse(input.occurred_at);
-	if (requestedAt < Date.parse(issued.created_at) - 120000 || requestedAt > now + 120000) throw new ReviewError("invalid_time", 422);
 	const evidence = reviewEvidence(), profile = readLearnerProfile();
 	const result = await companionReviewStore.record(input.event_id, (entries) => {
-		const queue = companionReviewStore.queue(input.queue_token, now);
-		const occurred = Date.parse(input.occurred_at);
-		if (occurred < Date.parse(queue.created_at) - 120000 || occurred > now + 120000) throw new ReviewError("invalid_time", 422);
-		const item = companionReviewStore.resolve(input.queue_token, input.item_id, now);
+		const queue = companionReviewStore.queue(input.queue_token);
+		const occurred = answerTime(input.occurred_at, queue.created_at, now);
+		const item = companionReviewStore.resolve(input.queue_token, input.item_id);
 		const ids = new Set(evidence.nodes.map((node) => node.id));
 		if (!item.prop_ids.every((id) => ids.has(id))) throw new ReviewError("unknown_item", 404);
-		const events = companionEvents(input, item, ids, occurred, now);
+		const events = companionEvents(input, item, ids, occurred);
 		const next = scheduledEvidence(evidence, now, [...entries.flatMap((entry) => entry.events), ...events], profile);
 		const due = next.scheduled.filter((card) => item.prop_ids.includes(card.id)).map((card) => card.due).sort();
 		const route = reviewRouting(events[0]);
@@ -210,8 +210,8 @@ export async function recordReview(raw: unknown, now = Date.now()): Promise<Revi
 		const { response_text, audio_ref, ...metadata } = input;
 		companionReviewStore.saveResponse(input.event_id, response_text, audio_ref);
 		return { event_id: input.event_id, source: "xueban", modality: input.modality,
-			input: { ...metadata, occurred_at: new Date(Math.min(occurred, now)).toISOString() }, events, result };
-	}, { queue_token: input.queue_token, item_id: input.item_id, now });
+			input: { ...metadata, occurred_at: new Date(occurred).toISOString() }, events, result };
+	}, input);
 	// Only committed graded events can resolve teaching tickets.
 	reconcileTeachingTickets(evidence.nodes, evidence.chats, [...collectReviewEvents(evidence.nodes, evidence.chats), ...companionReviewStore.events()], now);
 	return result;
@@ -259,19 +259,18 @@ export async function syncEvents(raw: unknown, now = Date.now()): Promise<Review
    if (!pack) { reject("unknown_pack"); continue; }
    const item = pack.items.find(i => i.item_id === input.item_id);
    if (!item || !item.prop_ids.every(id => ids.has(id))) { reject("unknown_item"); continue; }
-   const occurred = Date.parse(input.occurred_at);
-   if (occurred < Date.parse(pack.created_at) - 120000 || occurred > now + 120000) { reject("invalid_time"); continue; }
+   const occurred = answerTime(input.occurred_at, pack.created_at, now);
    if (all.some(e => e.input.queue_token === input.pack_id && e.input.item_id === input.item_id)) { output.duplicates.push(input.event_id); continue; }
    const { pack_id, response_text, audio_ref, ...metadata } = input;
    const record: RecordInput = { ...metadata, queue_token: pack_id, response_text, ...(audio_ref === undefined ? {} : { audio_ref }) };
-   const generated = companionEvents(record, item, ids, occurred, now), events: ReviewEvent[] = [], superseded: ReviewEvent[] = [];
+   const generated = companionEvents(record, item, ids, occurred), events: ReviewEvent[] = [], superseded: ReviewEvent[] = [];
    for (const e of generated) {
     if ((latest.get(e.nodeId) ?? -Infinity) >= e.at) superseded.push(e);
     else { events.push(e); latest.set(e.nodeId, e.at); }
    }
    companionReviewStore.saveResponse(input.event_id, response_text, audio_ref);
    const route = reviewRouting(generated[0]);
-   added.push({ event_id: input.event_id, source: "xueban", modality: input.modality, pack_id, synced_at: new Date(now).toISOString(), input: { ...metadata, queue_token: pack_id, occurred_at: new Date(Math.min(occurred, now)).toISOString() }, events, superseded,
+   added.push({ event_id: input.event_id, source: "xueban", modality: input.modality, pack_id, synced_at: new Date(now).toISOString(), input: { ...metadata, queue_token: pack_id, occurred_at: new Date(occurred).toISOString() }, events, superseded,
     result: { spoken: "已记录离线作答。", data: { next_due: "", routing: route === "teaching" ? "needsTeaching" : route === "discrimination" ? "confusion" : "recall" } } });
    output.accepted.push(input.event_id);
    if (superseded.length) output.no_interval_change.push(input.event_id);
@@ -286,27 +285,25 @@ export async function syncEvents(raw: unknown, now = Date.now()): Promise<Review
  return { spoken: `同步完成：收到 ${output.accepted.length} 条，其中 ${output.no_interval_change.length} 条电脑上已复习过，只记录不改间隔；重复 ${output.duplicates.length} 条，未收下 ${output.rejected.length} 条。`, data: output };
 }
 
-/** Bounded input and uniform spoken/data errors for all three app routes. */
+function reviewFailure(error: unknown, invalid = false) {
+	const status = error instanceof ReviewError ? error.status : invalid ? 400 : 500;
+	const retryable = error instanceof ReviewError ? error.retryable : !invalid;
+	const message = error instanceof Error ? error.message : String(error);
+	return Response.json({ spoken: message, data: { error: error instanceof ReviewError ? error.code : invalid ? "invalid_review_input" : message, retryable } },
+		{ status, headers: { "Cache-Control": "no-store", ...(retryable ? { "Retry-After": "1" } : {}) } });
+}
+
 export async function companionReviewResponse(request: Request, kind: "snapshot" | "queue" | "events" | "pack" | "sync") {
+	let input: unknown;
 	try {
-		let input: unknown;
-		if (kind === "snapshot") input = Object.fromEntries(new URL(request.url).searchParams);
-		else {
-			let bytes = 0, text = "";
-			if (request.body) {
-				const reader = request.body.getReader(), decoder = new TextDecoder();
-				for (;;) { const { done, value } = await reader.read(); if (done) break; bytes += value.length; if (bytes > (kind === "sync" ? 16 * 1024 * 1024 : 65536)) { await reader.cancel(); throw new Error("Review request too large"); } text += decoder.decode(value, { stream: true }); }
-				text += decoder.decode();
-			}
-			input = JSON.parse(text);
-		}
+		input = kind === "snapshot" ? Object.fromEntries(new URL(request.url).searchParams) : await request.json();
+	} catch (error) {
+		return reviewFailure(error, true);
+	}
+	try {
 		const result = kind === "snapshot" ? learnerSnapshot(input) : kind === "queue" ? getReviewQueue(input) : kind === "pack" ? exportOfflinePack(input) : kind === "sync" ? await syncEvents(input) : await recordReview(input);
 		return Response.json(result, { headers: { "Cache-Control": "no-store" } });
 	} catch (error) {
-		const invalid = error instanceof z.ZodError || error instanceof SyntaxError;
-		const status = error instanceof ReviewError ? error.status : invalid ? 400 : 503;
-		const retryable = error instanceof ReviewError ? error.retryable : !invalid;
-		return Response.json({ spoken: "暂时无法完成这次复习请求，请检查后重试。", data: { error: error instanceof ReviewError ? error.code : invalid ? "invalid_review_input" : "review_unavailable", retryable } },
-			{ status, headers: { "Cache-Control": "no-store", ...(retryable ? { "Retry-After": "1" } : {}) } });
+		return reviewFailure(error, error instanceof z.ZodError);
 	}
 }

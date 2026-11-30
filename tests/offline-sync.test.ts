@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test, after } from "node:test";
+import { test, beforeEach, after } from "node:test";
 import { seedCompanionReview } from "./helpers/companion-review-fixture.ts";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-offline-"));
 process.env.LH_DATA_DIR = path.join(root, "data");
 process.env.LH_AUTH_FILE = path.join(root, "empty-credentials-fixture");
-const { exportOfflinePack, getReviewQueue, recordReview, syncEvents } = await import("../src/server/companion-review.ts");
+const { companionReviewResponse, exportOfflinePack, getReviewQueue, recordReview, syncEvents } = await import("../src/server/companion-review.ts");
 const { companionReviewStore } = await import("../src/store/companion-review.ts");
 const { reviewView } = await import("../src/server/review.ts");
+beforeEach(() => fs.rmSync(path.join(root, "data"), { recursive: true, force: true }));
 after(() => { assert.ok(root.startsWith(path.join(os.tmpdir(), "lh-offline-"))); fs.rmSync(root, { recursive: true, force: true }); });
 test("offline packs include due cards from open lessons while online queues still exclude them", () => {
  const now = Date.now();
@@ -49,4 +50,30 @@ test("offline replay preserves newer PC reviews and retries change no intervals"
  assert.equal(second.accepted.length, 0);
  assert.equal(companionReviewStore.entries().length, count);
  assert.equal(due(a.prop_ids[0]!, now + 4 * hour), aDue);
+});
+
+test("an eight-day offline pack syncs more than 200 answers and clamps both ends of the clock", async (t) => {
+ const now = Date.now(), hour = 3600000;
+ t.mock.timers.enable({ apis: ["Date"], now });
+ seedCompanionReview(process.env.LH_DATA_DIR!, 12, now);
+ const pack = exportOfflinePack({ days: 8 }, now - hour).data;
+ assert.equal(pack.plan.length, 8);
+ const [a, b] = pack.items;
+ assert.ok(a && b);
+ const metadata = { pack_id: pack.pack_id, response_text: "answer", grade: "good", outcome: "solved", miss_class: null, rung: null, latency_s: 7, modality: "voice" };
+ const early = { ...metadata, event_id: "clock-early", item_id: a.item_id, occurred_at: new Date(now - 2 * hour).toISOString() };
+ const late = { ...metadata, event_id: "clock-late", item_id: b.item_id, occurred_at: new Date(now + hour).toISOString() };
+ const response = await companionReviewResponse(new Request("http://fixture/api/review/sync", {
+  method: "POST", body: JSON.stringify({ events: [early, late, ...Array(199).fill(late)] }),
+ }), "sync");
+ assert.equal(response.status, 200);
+ const { data } = await response.json();
+ assert.deepEqual(data.accepted, ["clock-early", "clock-late"]);
+ assert.equal(data.duplicates.length, 199);
+ assert.deepEqual(data.rejected, []);
+ for (const [id, at] of [[early.event_id, now - hour], [late.event_id, now]] as const) {
+  const entry = companionReviewStore.entries().find(e => e.event_id === id)!;
+  assert.equal(entry.input.occurred_at, new Date(at).toISOString());
+  assert.equal(entry.events[0]!.at, at);
+ }
 });

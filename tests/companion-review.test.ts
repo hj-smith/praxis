@@ -21,7 +21,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-companion-tests-"));
 process.env.LH_DATA_DIR = path.join(root, "data");
 process.env.LH_AUTH_FILE = path.join(root, "empty-credentials-fixture");
 const { learnerSnapshot, getReviewQueue, recordReview, companionReviewResponse } = await import("../src/server/companion-review.ts");
-const { companionReviewStore, CompanionReviewStore, QUEUE_TTL_MS, REVIEW_LOCK_STALE_MS } = await import("../src/store/companion-review.ts");
+const { companionReviewStore, CompanionReviewStore, REVIEW_LOCK_STALE_MS } = await import("../src/store/companion-review.ts");
 const { reviewView } = await import("../src/server/review.ts");
 const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
 const data = process.env.LH_DATA_DIR;
@@ -38,7 +38,7 @@ function answer(extra: Partial<RecordInput> = {}): RecordInput {
 	const round = queue();
 	return { event_id: "e1", queue_token: round.data.queue_token, item_id: round.data.items[0]!.item_id,
 		response_text: "My answer", grade: "good", outcome: "solved", miss_class: null, rung: null,
-		latency_s: 7, modality: "voice", occurred_at: new Date(now - 1000).toISOString(), ...extra };
+		latency_s: 7, modality: "voice", occurred_at: new Date(now).toISOString(), ...extra };
 }
 
 test("snapshot and queue have spoken/data envelopes, no spoken answers, deterministic persisted items and interleaving", () => {
@@ -145,11 +145,10 @@ test("easy remains easy and profile includes companion confidence without fittin
 	assert.equal(fs.readFileSync(path.join(data, "profile.json"), "utf8"), bytes);
 });
 
-test("queue membership, deleted propositions, malformed input and future events cannot write reviews", async () => {
+test("queue membership, deleted propositions and malformed input cannot write reviews", async () => {
 	const input = answer();
 	await assert.rejects(recordReview({ ...input, queue_token: "forged" }, now));
 	await assert.rejects(recordReview({ ...input, item_id: "../forged" }, now));
-	await assert.rejects(recordReview({ ...input, occurred_at: new Date(now + 120001).toISOString() }, now));
 	fs.writeFileSync(path.join(data, "graph", "nodes.jsonl"), "");
 	await assert.rejects(recordReview(input, now));
 	assert.equal(companionReviewStore.entries().length, 0);
@@ -211,19 +210,18 @@ test("a dead writer lock recovers, and a failed ledger commit can be retried exa
 	assert.equal(companionReviewStore.entries().length, 1);
 });
 
-test("queue time window accepts both boundaries and clamps an ahead phone clock", async () => {
-	const input = answer();
-	assert.equal(companionReviewStore.queue(input.queue_token, now).created_at, new Date(now).toISOString());
-	for (const occurred of [now - 120001, now + 120001]) {
-		await assert.rejects(recordReview({ ...input, occurred_at: new Date(occurred).toISOString() }, now), { code: "invalid_time", status: 422 });
-	}
-	await recordReview({ ...input, occurred_at: new Date(now + 120000).toISOString() }, now);
-	assert.equal(companionReviewStore.events()[0]!.at, now);
-	assert.equal(companionReviewStore.entries()[0]!.input.occurred_at, new Date(now).toISOString());
-	await assert.rejects(recordReview({ ...input, event_id: "invalid-duplicate", occurred_at: new Date(now + 120001).toISOString() }, now), { code: "invalid_time", status: 422 });
+test("queue answers clamp ahead times to now and early times to queue creation", async () => {
+	const input = answer(), received = now + 60000;
+	assert.equal(companionReviewStore.queue(input.queue_token).created_at, new Date(now).toISOString());
+	await recordReview({ ...input, occurred_at: new Date(received + 600000).toISOString() }, received);
+	assert.equal(companionReviewStore.events()[0]!.at, received);
+	assert.equal(companionReviewStore.entries()[0]!.input.occurred_at, new Date(received).toISOString());
+	const duplicate = await recordReview({ ...input, event_id: "skewed-duplicate", occurred_at: new Date(received + 600000).toISOString() }, received);
+	assert.equal(duplicate.data.duplicate_item, true);
 	const other = answer({ event_id: "lower-bound" });
-	await recordReview({ ...other, occurred_at: new Date(now - 120000).toISOString() }, now);
-	assert.equal(companionReviewStore.events().at(-1)!.at, now - 120000);
+	await recordReview({ ...other, occurred_at: new Date(now - 3600000).toISOString() }, received);
+	assert.equal(companionReviewStore.events().at(-1)!.at, now);
+	assert.equal(companionReviewStore.entries().at(-1)!.input.occurred_at, new Date(now).toISOString());
 });
 
 test("different concurrent event IDs for one queue item return its first result without new events", async () => {
@@ -240,23 +238,22 @@ test("different concurrent event IDs for one queue item return its first result 
 	assert.equal(JSON.parse(fs.readFileSync(path.join(data, "review", "responses", responses[0]!), "utf8")).response_text, input.response_text);
 });
 
-test("24-hour expiry prunes queue and orphaned item files and stays 410 after pruning", async () => {
-	const input = answer();
-	const queueDir = path.join(data, "review", "queues"), itemDir = path.join(data, "review", "items");
-	for (const file of fs.readdirSync(itemDir)) fs.utimesSync(path.join(itemDir, file), new Date(now), new Date(now));
-	await assert.rejects(recordReview(input, now + QUEUE_TTL_MS), { code: "queue_expired", status: 410 });
-	assert.equal(fs.readdirSync(queueDir).length, 0);
-	assert.equal(fs.readdirSync(itemDir).length, 0);
-	await assert.rejects(recordReview(input, now + QUEUE_TTL_MS + 1), { code: "queue_expired", status: 410 });
-	assert.equal(companionReviewStore.events().length, 0);
-});
-
-test("expired queue cleanup preserves items referenced by a newer queue", () => {
-	const first = queue();
-	const second = getReviewQueue({ budget_minutes: 10, modality: "voice", max_items: 10 }, now + 1000);
-	companionReviewStore.prune(now + QUEUE_TTL_MS);
-	assert.throws(() => companionReviewStore.resolve(first.data.queue_token, first.data.items[0]!.item_id, now + QUEUE_TTL_MS), { code: "queue_expired" });
-	assert.equal(companionReviewStore.resolve(second.data.queue_token, second.data.items[0]!.item_id, now + QUEUE_TTL_MS).item_id, second.data.items[0]!.item_id);
+test("a round can be resumed 30 hours later and opening a new round keeps it on disk", async () => {
+	const input = answer(), later = now + 30 * 3600000;
+	await recordReview(input, now);
+	const reviewDir = path.join(data, "review"), queueDir = path.join(reviewDir, "queues");
+	const [queueFile] = fs.readdirSync(queueDir);
+	const queuePath = path.join(queueDir, queueFile!);
+	const storedQueue = fs.readFileSync(queuePath, "utf8");
+	const oldItems = fs.readdirSync(path.join(reviewDir, "items"));
+	const itemId = companionReviewStore.queue(input.queue_token).item_ids[2]!;
+	getReviewQueue({ budget_minutes: 10, modality: "voice", max_items: 10 }, later);
+	const result = await recordReview({ ...input, event_id: "day-two", item_id: itemId, occurred_at: new Date(later).toISOString() }, later);
+	assert.ok(result.data.next_due);
+	assert.equal(companionReviewStore.entries().length, 2);
+	assert.equal(companionReviewStore.events().at(-1)!.at, later);
+	assert.equal(fs.readFileSync(queuePath, "utf8"), storedQueue);
+	assert.ok(oldItems.every(file => fs.existsSync(path.join(reviewDir, "items", file))));
 });
 
 test("stale live-PID locks and stale recovery directories both recover by mtime", async () => {
@@ -284,23 +281,46 @@ test("a replaced lock owner cannot commit or release the replacement writer's lo
 	} finally { fs.unlinkSync(path.join(lock, "pid")); fs.unlinkSync(path.join(lock, "owner")); fs.rmdirSync(lock); }
 });
 
-test("HTTP errors distinguish unknown items, invalid time, expired queues and retryable busy", async () => {
+test("HTTP errors distinguish unknown items, malformed time and retryable busy", async () => {
 	const input = answer();
 	const request = (body: unknown) => companionReviewResponse(new Request("http://fixture/api/review/events", { method: "POST", body: JSON.stringify(body) }), "events");
 	for (const [body, status, code] of [
 		[{ ...input, item_id: "missing" }, 404, "unknown_item"],
-		[{ ...input, occurred_at: new Date(now + 3600000).toISOString() }, 422, "invalid_time"],
 		[{ ...input, occurred_at: "yesterday" }, 422, "invalid_time"],
 	] as const) { const response = await request(body); assert.equal(response.status, status); assert.equal((await response.json()).data.error, code); }
-	const old = getReviewQueue({ budget_minutes: 1, modality: "voice", max_items: 1 }, now - QUEUE_TTL_MS);
-	const expired = await request({ ...input, queue_token: old.data.queue_token, item_id: old.data.items[0]!.item_id });
-	assert.equal(expired.status, 410); assert.equal((await expired.json()).data.error, "queue_expired");
 	const lock = path.join(data, "review", "events.lock"); fs.mkdirSync(lock); fs.writeFileSync(path.join(lock, "pid"), String(process.pid));
 	try {
 		const busy = await request(input);
 		assert.equal(busy.status, 503); assert.equal(busy.headers.get("Retry-After"), "1");
 		assert.deepEqual((await busy.json()).data, { error: "busy", retryable: true });
 	} finally { fs.unlinkSync(path.join(lock, "pid")); fs.rmdirSync(lock); }
+});
+
+test("review HTTP routes expose the cause of a read failure without writing to the ledger", async () => {
+	const input = answer(), url = "http://fixture/api/review/events";
+	const ledger = path.join(data, "review", "events.json");
+	fs.writeFileSync(ledger, "{");
+	const response = await companionReviewResponse(new Request(url, { method: "POST", body: JSON.stringify(input) }), "events");
+	assert.equal(response.status, 500);
+	assert.match((await response.json()).spoken, /JSON/);
+	assert.equal(fs.readFileSync(ledger, "utf8"), "{");
+});
+
+test("review and language requests accept long budgets, answers and topics", async () => {
+	const { drillInput, storyInput } = await import("../src/core/language-tools.ts");
+	const { gradeWebReview } = await import("../src/server/web-review.ts");
+	assert.equal(queue({ budget_minutes: 121 }).data.items.length, 10);
+	assert.equal(drillInput.parse({ lang: "en", budget_minutes: 121 }).budget_minutes, 121);
+	const topic = "题".repeat(301);
+	assert.equal(storyInput.parse({ lang: "en", topic }).topic, topic);
+	const input = answer({ response_text: "答".repeat(23000) });
+	const response = await companionReviewResponse(new Request("http://fixture/api/review/events", { method: "POST", body: JSON.stringify(input) }), "events");
+	assert.equal(response.status, 200);
+	const responses = path.join(data, "review", "responses");
+	assert.equal(JSON.parse(fs.readFileSync(path.join(responses, fs.readdirSync(responses)[0]!), "utf8")).response_text, input.response_text);
+	const grade = await gradeWebReview(new Request("http://fixture/api/review/grade", { method: "POST", body: JSON.stringify({ ...input, item_id: "missing", rung: "R0" }) }));
+	assert.equal(grade.status, 404);
+	assert.deepEqual(await grade.json(), { error: "unknown_item" });
 });
 
 test("best time needs five distinct question attempts, and deleted confusion partners are omitted", async () => {
@@ -363,7 +383,7 @@ test("teaching flags exclude companion and ordinary picks and a later graded rev
  const { captureStore } = await import("../src/store/capture.ts");
  const { captureRequest } = await import("../src/server/capture.ts");
  const input = answer({ event_id: "teaching-resolution", occurred_at: new Date(Date.now() + 1000).toISOString() });
- const item = companionReviewStore.resolve(input.queue_token, input.item_id, now);
+ const item = companionReviewStore.resolve(input.queue_token, input.item_id);
  const id = item.prop_ids[0]!;
  const response = await captureRequest(new Request("http://localhost/api/review/flag", { method: "POST", body: JSON.stringify({ prop_ids: [id], evidence: "Needs another explanation", severity: "high", event_id: "integration-flag" }) }), "flag");
  assert.equal(response.status, 200);
