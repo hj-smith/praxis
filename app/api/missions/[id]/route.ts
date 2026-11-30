@@ -1,5 +1,5 @@
 import { isMissionDeliverableType, type MissionFrontierItem } from "@/src/core";
-import { deleteMission, getMissionDetail, patchMissionRecord } from "@/src/server";
+import { deleteMission, getMissionDetail, patchMissionRecord, purgeMission } from "@/src/server";
 
 export async function GET(
 	_req: Request,
@@ -57,11 +57,12 @@ export async function PATCH(
 }
 
 export async function DELETE(
-	_req: Request,
+	req: Request,
 	{ params }: { params: Promise<{ id: string }> },
 ) {
 	const { id } = await params;
-	const removed = deleteMission(id);
+	const purge = new URL(req.url).searchParams.get("purge") === "1";
+	const removed = purge ? purgeMission(id) : deleteMission(id);
 	if (!removed) {
 		return Response.json({ error: "Mission not found", code: "not_found" }, { status: 404 });
 	}

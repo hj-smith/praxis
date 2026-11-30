@@ -1,8 +1,9 @@
 import { isMissionDeliverableType } from "@/src/core";
 import { createMissionRecord, listMissionsOverview } from "@/src/server";
 
-export async function GET() {
-	return Response.json(listMissionsOverview());
+export async function GET(req: Request) {
+	const trashed = new URL(req.url).searchParams.get("scope") === "trash";
+	return Response.json(listMissionsOverview({ trashed }));
 }
 
 export async function POST(req: Request) {
@@ -20,13 +21,6 @@ export async function POST(req: Request) {
 	const rawObjective = typeof body?.objective === "string" ? body.objective.trim() : "";
 	const rawTitle = typeof body?.title === "string" ? body.title.trim() : "";
 	const objective = rawObjective || rawTitle;
-
-	if (!objective) {
-		return Response.json(
-			{ error: "objective is required", code: "missing_objective" },
-			{ status: 400 },
-		);
-	}
 
 	if (body?.deliverableType !== undefined && !isMissionDeliverableType(body.deliverableType)) {
 		return Response.json(

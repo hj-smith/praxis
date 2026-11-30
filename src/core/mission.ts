@@ -73,6 +73,7 @@ export interface MissionRecord {
 	deliverableType: MissionDeliverableType;
 	createdAt: string;
 	updatedAt: string;
+	trashedAt?: string;
 	sourceIds: string[];
 	frontier: MissionFrontierItem[];
 	draftMarkdown: string;

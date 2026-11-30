@@ -97,6 +97,13 @@ const STUDIO_COPY = {
 		repruneBtn: "重新梳理关键点",
 		repruning: "梳理中…",
 		deleteMissionAria: "删除当前目标",
+		renameMission: "改名",
+		untitledMission: "未命名目标",
+		trashCount: (count: number) => `回收站（${count}）`,
+		emptyTrash: "回收站是空的",
+		restoreMission: "恢复",
+		purgeMission: "彻底删除",
+		confirmPurge: "彻底删除这个目标？删了就找不回来了。",
 		saveNowBtn: "保存",
 		savingState: "正在保存…",
 		savedState: "已自动保存",
@@ -226,6 +233,13 @@ const STUDIO_COPY = {
 		repruneBtn: "Re-prune Frontier",
 		repruning: "Pruning…",
 		deleteMissionAria: "Delete current mission",
+		renameMission: "Rename",
+		untitledMission: "Untitled Mission",
+		trashCount: (count: number) => `Recycle Bin (${count})`,
+		emptyTrash: "The recycle bin is empty",
+		restoreMission: "Restore",
+		purgeMission: "Delete Permanently",
+		confirmPurge: "Permanently delete this mission? You can’t recover it.",
 		saveNowBtn: "Save Draft",
 		savingState: "Saving…",
 		savedState: "Auto-saved",
@@ -482,6 +496,9 @@ export function MissionStudio({
 	const uid = useId();
 
 	const [missions, setMissions] = useState<MissionRecord[]>(() => initialData?.missions ?? []);
+	const [trashedMissions, setTrashedMissions] = useState<MissionRecord[]>([]);
+	const [showTrash, setShowTrash] = useState(false);
+	const [renamingMission, setRenamingMission] = useState<{ id: string; title: string } | null>(null);
 	const [availableNodes, setAvailableNodes] = useState<GraphNode[]>(
 		() => initialData?.availableNodes ?? [],
 	);
@@ -531,7 +548,7 @@ export function MissionStudio({
 	const editorRef = useRef<HTMLTextAreaElement | null>(null);
 	const frontierPaneRef = useRef<HTMLElement | null>(null);
 	const workbenchPaneRef = useRef<HTMLElement | null>(null);
-	const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const saveTimerRef = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null);
 
 	const activeMission = useMemo(
 		() => missions.find((m) => m.id === activeMissionId) ?? missions[0] ?? null,
@@ -601,9 +618,24 @@ export function MissionStudio({
 		}
 	}, [initialData, loadOverview]);
 
+	const loadTrash = useCallback(async () => {
+		try {
+			const res = await runFetch("/api/missions?scope=trash", { cache: "no-store" });
+			if (!res.ok) throw new Error("load_failed");
+			const payload = (await res.json()) as MissionOverviewData;
+			setTrashedMissions(payload.missions);
+		} catch {
+			setError(copy.loadError);
+		}
+	}, [runFetch, copy.loadError]);
+
+	useEffect(() => {
+		void loadTrash();
+	}, [loadTrash]);
+
 	useEffect(() => {
 		return () => {
-			if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+			if (saveTimerRef.current) clearTimeout(saveTimerRef.current.timer);
 		};
 	}, []);
 
@@ -644,16 +676,23 @@ export function MissionStudio({
 					body: JSON.stringify(patch),
 				});
 				if (!res.ok) throw new Error("patch_failed");
-				const body = (await res.json()) as { mission?: MissionRecord };
-				if (body.mission) {
-					setMissions((prev) =>
-						prev.map((m) => (m.id === body.mission!.id ? body.mission! : m)),
-					);
+				const { mission } = (await res.json()) as { mission?: MissionRecord };
+				if (mission) {
+					setMissions((prev) => prev.map((m) => m.id === mission.id ? {
+						...m,
+						...(patch.title !== undefined ? { title: mission.title } : {}),
+						...(patch.objective !== undefined ? { objective: mission.objective } : {}),
+						...(patch.frontier !== undefined ? { frontier: mission.frontier } : {}),
+						...(patch.draftMarkdown !== undefined ? { draftMarkdown: mission.draftMarkdown } : {}),
+						updatedAt: mission.updatedAt,
+					} : m));
 				}
 				setSaveStatus("saved");
+				return true;
 			} catch {
 				setSaveStatus("dirty");
 				setError(copy.saveError);
+				return false;
 			}
 		},
 		[runFetch, copy.saveError],
@@ -667,13 +706,16 @@ export function MissionStudio({
 				prev.map((m) => (m.id === targetId ? { ...m, draftMarkdown: nextDraft } : m)),
 			);
 			setSaveStatus("dirty");
-			if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+			if (saveTimerRef.current) clearTimeout(saveTimerRef.current.timer);
 			if (immediate) {
+				saveTimerRef.current = null;
 				void persistMissionPatch(targetId, { draftMarkdown: nextDraft });
 			} else {
-				saveTimerRef.current = setTimeout(() => {
+				const timer = setTimeout(() => {
+					saveTimerRef.current = null;
 					void persistMissionPatch(targetId, { draftMarkdown: nextDraft });
 				}, 450);
+				saveTimerRef.current = { id: targetId, timer };
 			}
 		},
 		[activeMission, persistMissionPatch],
@@ -752,7 +794,7 @@ export function MissionStudio({
 	const handleCreateMission = async (event: FormEvent) => {
 		event.preventDefault();
 		const objective = newObjective.trim();
-		if (!objective || creating) return;
+		if (creating) return;
 		setCreating(true);
 		setError(null);
 		try {
@@ -806,20 +848,66 @@ export function MissionStudio({
 		}
 	};
 
+	const handleRenameMission = async (event: FormEvent<HTMLFormElement>) => {
+		event.preventDefault();
+		if (renamingMission && await persistMissionPatch(renamingMission.id, { title: renamingMission.title })) {
+			setRenamingMission(null);
+		}
+	};
+
 	const handleDeleteMission = async () => {
 		if (!activeMission) return;
 		const targetId = activeMission.id;
+		if (saveTimerRef.current?.id === targetId) {
+			clearTimeout(saveTimerRef.current.timer);
+			saveTimerRef.current = null;
+			if (!(await persistMissionPatch(targetId, { draftMarkdown: activeMission.draftMarkdown }))) return;
+		} else if (!saveTimerRef.current && saveStatus !== "saved") {
+			if (!(await persistMissionPatch(targetId, {
+				draftMarkdown: activeMission.draftMarkdown,
+				frontier: activeMission.frontier,
+			}))) return;
+		}
 		try {
 			const res = await runFetch(`/api/missions/${encodeURIComponent(targetId)}`, {
 				method: "DELETE",
 			});
 			if (!res.ok) throw new Error("delete_failed");
-			setMissions((prev) => {
-				const remaining = prev.filter((m) => m.id !== targetId);
-				setActiveMissionId(remaining[0]?.id ?? null);
-				if (remaining.length === 0) setShowComposer(true);
-				return remaining;
-			});
+			const remaining = missions.filter((m) => m.id !== targetId);
+			setMissions((prev) => prev.filter((m) => m.id !== targetId));
+			setActiveMissionId(remaining[0]?.id ?? null);
+			setRenamingMission(null);
+			setExportedMarkdown(null);
+			if (remaining.length === 0) setShowComposer(true);
+			await loadTrash();
+		} catch {
+			setError(copy.saveError);
+		}
+	};
+
+	const handleRestoreMission = async (id: string) => {
+		try {
+			const res = await runFetch(`/api/missions/${encodeURIComponent(id)}/restore`, { method: "POST" });
+			if (!res.ok) throw new Error("restore_failed");
+			const { mission } = (await res.json()) as { mission: MissionRecord };
+			setTrashedMissions((prev) => prev.filter((m) => m.id !== id));
+			setMissions((prev) => [mission, ...prev.filter((m) => m.id !== id)]);
+			setActiveMissionId(id);
+			setShowComposer(false);
+			setShowTrash(false);
+			setRenamingMission(null);
+			setExportedMarkdown(null);
+		} catch {
+			setError(copy.saveError);
+		}
+	};
+
+	const handlePurgeMission = async (id: string) => {
+		if (!window.confirm(copy.confirmPurge)) return;
+		try {
+			const res = await runFetch(`/api/missions/${encodeURIComponent(id)}?purge=1`, { method: "DELETE" });
+			if (!res.ok) throw new Error("purge_failed");
+			setTrashedMissions((prev) => prev.filter((m) => m.id !== id));
 		} catch {
 			setError(copy.saveError);
 		}
@@ -922,7 +1010,8 @@ export function MissionStudio({
 		if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
 			event.preventDefault();
 			if (activeMission) {
-				if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+				if (saveTimerRef.current) clearTimeout(saveTimerRef.current.timer);
+				saveTimerRef.current = null;
 				void persistMissionPatch(activeMission.id, {
 					draftMarkdown: activeMission.draftMarkdown,
 				});
@@ -1010,30 +1099,73 @@ export function MissionStudio({
 					/>
 					<h1 className="font-title truncate text-base sm:text-lg">{copy.pageTitle}</h1>
 
-					{missions.length > 0 && (
-						<div className="min-w-0 max-w-xs flex-1 sm:max-w-sm">
-							<label htmlFor={`${uid}-mission-select`} className="sr-only">
-								{copy.selectMission}
-							</label>
-							<select
-								id={`${uid}-mission-select`}
-								data-testid="mission-selector"
-								value={activeMission?.id ?? ""}
-								onChange={(e) => {
-									setActiveMissionId(e.target.value);
-									setShowComposer(false);
-									setExportedMarkdown(null);
-								}}
-								className="lh-field h-9 w-full truncate py-1 text-sm"
-							>
-								{missions.map((m) => (
-									<option key={m.id} value={m.id}>
-										{m.title} ({copy.deliverableTypes[m.deliverableType]})
-									</option>
-								))}
-							</select>
+					{activeMission && (
+						<div className="flex min-w-0 max-w-xs flex-1 items-center gap-1 sm:max-w-sm">
+							{renamingMission?.id === activeMission.id ? (
+								<form
+									className="flex min-w-0 flex-1 items-center gap-1"
+									onSubmit={(e) => void handleRenameMission(e)}
+								>
+									<input
+										aria-label={copy.renameMission}
+										value={renamingMission.title}
+										onInput={(e) => setRenamingMission({ id: activeMission.id, title: e.currentTarget.value })}
+										placeholder={copy.untitledMission}
+										autoFocus
+										onKeyDown={(e) => {
+											if (e.key === "Escape") setRenamingMission(null);
+										}}
+										className="lh-field h-9 w-full min-w-0 py-1 text-sm"
+									/>
+									<button type="submit" className="lh-icon-button" aria-label={copy.saveNowBtn}>
+										<Check size={16} aria-hidden="true" />
+									</button>
+								</form>
+							) : (
+								<>
+									<label htmlFor={`${uid}-mission-select`} className="sr-only">
+										{copy.selectMission}
+									</label>
+									<select
+										id={`${uid}-mission-select`}
+										data-testid="mission-selector"
+										value={activeMission.id}
+										onChange={(e) => {
+											setActiveMissionId(e.target.value);
+											setShowComposer(false);
+											setShowTrash(false);
+											setExportedMarkdown(null);
+										}}
+										className="lh-field h-9 w-full min-w-0 truncate py-1 text-sm"
+									>
+										{missions.map((m) => (
+												<option key={m.id} value={m.id}>
+													{m.title || copy.untitledMission} ({copy.deliverableTypes[m.deliverableType]})
+												</option>
+										))}
+									</select>
+									<button
+										type="button"
+										onClick={() => setRenamingMission({ id: activeMission.id, title: activeMission.title })}
+										aria-label={copy.renameMission}
+										title={copy.renameMission}
+										className="lh-icon-button shrink-0"
+									>
+										<PenLine size={16} aria-hidden="true" />
+									</button>
+								</>
+							)}
 						</div>
 					)}
+					<button
+						type="button"
+						aria-expanded={showTrash}
+						aria-controls={`${uid}-mission-trash`}
+						onClick={() => setShowTrash((v) => !v)}
+						className="lh-button shrink-0 whitespace-nowrap"
+					>
+						{copy.trashCount(trashedMissions.length)}
+					</button>
 				</div>
 
 				<div className="flex shrink-0 items-center gap-2">
@@ -1063,10 +1195,13 @@ export function MissionStudio({
 					<button
 						type="button"
 						data-testid="toggle-new-mission-btn"
-						onClick={() => setShowComposer((v) => !v)}
-						className={showComposer ? "lh-button" : "lh-button lh-button-primary"}
+						onClick={() => {
+							setShowTrash(false);
+							setShowComposer((v) => showTrash || !v);
+						}}
+						className={showComposer && !showTrash ? "lh-button" : "lh-button lh-button-primary"}
 					>
-						{showComposer ? (
+						{showComposer && !showTrash ? (
 							<>
 								<X size={15} strokeWidth={1.85} aria-hidden="true" />
 								<span>{copy.cancelNewMission}</span>
@@ -1101,8 +1236,32 @@ export function MissionStudio({
 				</div>
 			)}
 
+			{showTrash && (
+				<section id={`${uid}-mission-trash`} className="max-h-[40dvh] shrink-0 overflow-y-auto border-b border-border bg-muted px-4 py-3">
+					{trashedMissions.length === 0 ? (
+						<p className="text-sm text-muted-foreground">{copy.emptyTrash}</p>
+					) : (
+						<ul className="space-y-2">
+							{trashedMissions.map((mission) => (
+								<li key={mission.id} className="flex items-center justify-between gap-2">
+									<span className="min-w-0 break-words text-sm">{mission.title || copy.untitledMission}</span>
+									<div className="flex shrink-0 gap-2">
+										<button type="button" className="lh-button" onClick={() => void handleRestoreMission(mission.id)}>
+											{copy.restoreMission}
+										</button>
+										<button type="button" className="lh-button text-destructive" onClick={() => void handlePurgeMission(mission.id)}>
+											{copy.purgeMission}
+										</button>
+									</div>
+								</li>
+							))}
+						</ul>
+					)}
+				</section>
+			)}
+
 			{/* Inline New Mission Composer (no modal interruption) */}
-			{showComposer && (
+			{showComposer && !showTrash && (
 				<section
 					data-testid="new-mission-composer"
 					aria-labelledby={`${uid}-composer-heading`}
@@ -1162,7 +1321,6 @@ export function MissionStudio({
 							<textarea
 								id={`${uid}-new-objective`}
 								data-testid="new-mission-objective"
-								required
 								rows={2}
 								value={newObjective}
 								onChange={(e) => setNewObjective(e.target.value)}
@@ -1224,7 +1382,7 @@ export function MissionStudio({
 							)}
 							<button
 								type="submit"
-								disabled={creating || newObjective.trim().length === 0}
+								disabled={creating}
 								data-testid="create-mission-submit"
 								className="lh-button lh-button-primary"
 							>
