@@ -20,6 +20,7 @@ export const recordInput = z.object({
 	stated_confidence: z.number().min(0).max(100).optional(), latency_s: z.number().nonnegative().max(86400),
 	modality: z.enum(["voice", "text"]), occurred_at: z.iso.datetime({ offset: true }),
 });
+export const correctionInput = recordInput.pick({ grade: true, miss_class: true }).partial();
 export const packInput = z.object({
  days: z.number().int().min(1).default(2), modality: z.enum(["voice", "text", "any"]).default("any"),
  max_items: z.number().int().min(1).max(100).default(30),
@@ -48,7 +49,7 @@ export interface CompanionItem {
 }
 export interface RecordResult { next_due: string; routing: "recall" | "confusion" | "needsTeaching"; duplicate_item?: true }
 export class ReviewError extends Error {
-	constructor(readonly code: "unknown_item" | "invalid_time" | "busy", readonly status: number, readonly retryable = false, message: string = code) { super(message); }
+	constructor(readonly code: "unknown_item" | "unknown_event" | "invalid_time" | "busy", readonly status: number, readonly retryable = false, message: string = code) { super(message); }
 }
 export interface CompanionLedgerEntry {
 	pack_id?: string; synced_at?: string; superseded?: ReviewEvent[];

@@ -80,6 +80,7 @@ export const en = {
   "companion.copy048": "Did not understand",
   "companion.copy049": "Recording…",
   "companion.copy050": "Confirm and record",
+  "companion.saveCorrection": "Save changes",
   "companion.copy051": "Next review:",
   "companion.copy052": "Next question",
   "companion.copy053": "Daily wrap-up",

@@ -81,6 +81,7 @@ export const zhCN: Dictionary = {
   "companion.copy048": "根本没懂",
   "companion.copy049": "正在记账…",
   "companion.copy050": "确认记账",
+  "companion.saveCorrection": "保存修改",
   "companion.copy051": "下次复习：",
   "companion.copy052": "下一题",
   "companion.copy053": "当日小结",

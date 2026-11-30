@@ -3,7 +3,7 @@ import { store } from "./daily-plan.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
-	packInput, syncInput, syncEventInput, type SyncEventInput, type SyncResult, type OfflinePack, type CompanionLedgerEntry, queueInput, recordInput, snapshotInput, type CompanionItem, type QueueInput,
+	correctionInput, packInput, syncInput, syncEventInput, type SyncEventInput, type SyncResult, type OfflinePack, type CompanionLedgerEntry, queueInput, recordInput, snapshotInput, type CompanionItem, type QueueInput,
 	ReviewError, type RecordInput, type RecordResult, type ReviewEnvelope,
 } from "../core/companion-review.ts";
 import { buildLearnerProfile } from "../core/learner-profile.ts";
@@ -167,7 +167,7 @@ function answerTime(occurredAt: string, createdAt: string, now: number) {
 	return Math.min(now, Math.max(Date.parse(createdAt), Date.parse(occurredAt)));
 }
 
-function companionEvents(input: RecordInput, item: CompanionItem, ids: Set<string>, occurred: number): ReviewEvent[] {
+function companionEvents(input: CompanionLedgerEntry["input"], item: Pick<CompanionItem, "facet" | "prop_ids" | "confusion_with">, ids: Set<string>, occurred: number): ReviewEvent[] {
 		const confusionWith = item.confusion_with.find((id) => ids.has(id));
 		const correct = input.outcome === "solved" || input.outcome === "solvedWithHints";
 		const requested = ({ again: 1, hard: 2, good: 3, easy: 4 } as const)[input.grade];
@@ -215,6 +215,45 @@ export async function recordReview(raw: unknown, now = Date.now()): Promise<Revi
 	// Only committed graded events can resolve teaching tickets.
 	reconcileTeachingTickets(evidence.nodes, evidence.chats, [...collectReviewEvents(evidence.nodes, evidence.chats), ...companionReviewStore.events()], now);
 	return result;
+}
+
+async function correctReview(eventId: string, raw: unknown, now = Date.now()): Promise<ReviewEnvelope<RecordResult>> {
+	const patch = correctionInput.parse(raw);
+	return companionReviewStore.correct(eventId, (original, entries) => {
+		const input = { ...original.input, ...patch };
+		if (input.grade !== original.input.grade) {
+			if (input.grade === "again") input.outcome = "movedOn";
+			else if (input.outcome === "movedOn" || input.outcome === "surrendered") {
+				input.outcome = input.rung && input.rung !== "R0" ? "solvedWithHints" : "solved";
+			}
+		}
+		const savedItem = original.pack_id
+			? companionReviewStore.pack(original.pack_id)?.items.find((item) => item.item_id === input.item_id)
+			: companionReviewStore.savedItem(input.item_id);
+		const previous = [...original.events, ...(original.superseded ?? [])];
+		const first = previous[0]!;
+		// Older versions could prune the question. The committed evidence still identifies its targets and facet.
+		const item = savedItem ?? {
+			prop_ids: previous.map((event) => event.nodeId),
+			facet: first.questionType as CompanionItem["facet"],
+			confusion_with: first.confusionPair?.filter((id) => id !== first.nodeId) ?? [],
+		};
+		const evidence = reviewEvidence(), ids = new Set(evidence.nodes.map((node) => node.id));
+		const generated = companionEvents(input, item, ids, Date.parse(original.input.occurred_at));
+		// Grading does not alter the target or time, so each event keeps its original sync eligibility.
+		const supersededIds = new Set(original.superseded?.map((event) => event.nodeId));
+		const events = generated.filter((event) => !supersededIds.has(event.nodeId));
+		const replay = entries.flatMap((entry) => entry === original ? events : entry.events);
+		const next = scheduledEvidence(evidence, now, replay);
+		const next_due = next.scheduled.filter((card) => item.prop_ids.includes(card.id)).map((card) => card.due).sort()[0] ?? "";
+		const route = reviewRouting(generated[0]);
+		const routing = route === "teaching" ? "needsTeaching" : route === "discrimination" ? "confusion" : "recall";
+		return {
+			...original, input, events,
+			...(original.superseded === undefined ? {} : { superseded: generated.filter((event) => supersededIds.has(event.nodeId)) }),
+			result: { spoken: "已更新评分和错因。", data: { next_due, routing } },
+		};
+	});
 }
 
 export function exportOfflinePack(raw: unknown, now = Date.now()): ReviewEnvelope<OfflinePack> {
@@ -293,7 +332,7 @@ function reviewFailure(error: unknown, invalid = false) {
 		{ status, headers: { "Cache-Control": "no-store", ...(retryable ? { "Retry-After": "1" } : {}) } });
 }
 
-export async function companionReviewResponse(request: Request, kind: "snapshot" | "queue" | "events" | "pack" | "sync") {
+export async function companionReviewResponse(request: Request, kind: "snapshot" | "queue" | "events" | "pack" | "sync" | { eventId: string }) {
 	let input: unknown;
 	try {
 		input = kind === "snapshot" ? Object.fromEntries(new URL(request.url).searchParams) : await request.json();
@@ -301,7 +340,9 @@ export async function companionReviewResponse(request: Request, kind: "snapshot"
 		return reviewFailure(error, true);
 	}
 	try {
-		const result = kind === "snapshot" ? learnerSnapshot(input) : kind === "queue" ? getReviewQueue(input) : kind === "pack" ? exportOfflinePack(input) : kind === "sync" ? await syncEvents(input) : await recordReview(input);
+		const result = typeof kind === "object" ? await correctReview(kind.eventId, input)
+			: kind === "snapshot" ? learnerSnapshot(input) : kind === "queue" ? getReviewQueue(input)
+			: kind === "pack" ? exportOfflinePack(input) : kind === "sync" ? await syncEvents(input) : await recordReview(input);
 		return Response.json(result, { headers: { "Cache-Control": "no-store" } });
 	} catch (error) {
 		return reviewFailure(error, error instanceof z.ZodError);

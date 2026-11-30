@@ -224,6 +224,46 @@ test("queue answers clamp ahead times to now and early times to queue creation",
 	assert.equal(companionReviewStore.entries().at(-1)!.input.occurred_at, new Date(now).toISOString());
 });
 
+test("PATCH replaces a review on the original clock and recalculates next due without appending", async () => {
+	const { PATCH } = await import("../app/api/review/companion/events/[eventId]/route.ts");
+	const input = answer(), first = await recordReview(input, now);
+	const ledger = path.join(data, "review", "events.json");
+	const before = JSON.parse(fs.readFileSync(ledger, "utf8")).entries[0];
+	const responses = path.join(data, "review", "responses");
+	const responseFile = path.join(responses, fs.readdirSync(responses)[0]!);
+	const savedAnswer = fs.readFileSync(responseFile, "utf8");
+	// Account for queues and items already pruned by earlier versions.
+	for (const directory of ["queues", "items"]) fs.rmSync(path.join(data, "review", directory), { recursive: true });
+	const patch = (body: unknown, eventId = input.event_id) => PATCH(new Request(`http://fixture/api/review/companion/events/${eventId}`, {
+		method: "PATCH", body: JSON.stringify(body),
+	}), { params: Promise.resolve({ eventId }) });
+	const forgot = await patch({ grade: "again", miss_class: "cue", occurred_at: new Date(now + 3600000).toISOString() });
+	assert.equal(forgot.status, 200);
+	const forgotResult = await forgot.json();
+	assert.ok(Date.parse(forgotResult.data.next_due) < Date.parse(first.data.next_due));
+	const entries = JSON.parse(fs.readFileSync(ledger, "utf8")).entries;
+	assert.equal(entries.length, 1);
+	assert.equal(entries[0].event_id, input.event_id);
+	assert.equal(entries[0].input.grade, "again");
+	assert.equal(entries[0].events[0].grade, 1);
+	assert.equal(entries[0].events[0].correct, false);
+	assert.equal(entries[0].events[0].missClass, "cue");
+	assert.equal(entries[0].events[0].at, before.events[0].at);
+	assert.equal(entries[0].input.occurred_at, before.input.occurred_at);
+	assert.deepEqual(await recordReview(input, now), forgotResult);
+	const cleared = await patch({ miss_class: null });
+	assert.equal(cleared.status, 200);
+	assert.equal(companionReviewStore.events()[0]!.missClass, null);
+	assert.equal(companionReviewStore.events()[0]!.grade, 1);
+	const remembered = await patch({ grade: "good" });
+	assert.equal(remembered.status, 200);
+	assert.equal((await remembered.json()).data.next_due, first.data.next_due);
+	assert.equal(reviewView(now).scheduled.find(card => card.id === before.events[0].nodeId)!.reps, 1);
+	assert.deepEqual(companionReviewStore.events(), before.events);
+	assert.equal(fs.readFileSync(responseFile, "utf8"), savedAnswer);
+	assert.equal((await patch({ grade: "good" }, "missing")).status, 404);
+});
+
 test("different concurrent event IDs for one queue item return its first result without new events", async () => {
 	const input = answer({ response_text: "答".repeat(5000), audio_ref: "fixture-audio" });
 	const results = await Promise.all(Array.from({ length: 10 }, (_, index) => recordReview({ ...input, event_id: `race-${index}` }, now)));
