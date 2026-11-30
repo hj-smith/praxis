@@ -160,7 +160,8 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
           const ticket = result.ticket;
           const { answer, actions, error } = question(ticket, cs, result.remaining === undefined ? undefined : flashcardText("{value1} ready", { value1: result.remaining }));
           let revealButton, retryButton, revealBusy = false, ratingBusy = false;
-          const requests = new Map();
+          const ratingButtons = [], requests = new Map();
+          const ratingLabel = (label, index, intervals) => intervals ? `${flashcardText(label)} · ${interval(intervals[index + 1])}` : flashcardText(label);
           const failed = cause => {
             if (cs.aborted) return;
             error.textContent = message(cause);
@@ -177,32 +178,8 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
               title.textContent = ticket.propositionName; title.hidden = false;
               markdown(answer, result.answer, cs);
               focusOwned();
-              revealButton.dispose(); actions.replaceChildren();
-              const ratingButtons = [];
-              rateAction = async rating => {
-                if (ratingBusy || cs.aborted) return;
-                focusOwned();
-                ratingBusy = true;
-                ratingButtons.forEach(handle => handle.update({ disabled: true }));
-                if (!requests.has(rating)) requests.set(rating, crypto.randomUUID());
-                let accepted = false;
-                try {
-                  // Do not cancel accepted work when the view closes. A transport
-                  // retry of the same rating uses the exact same request identity.
-                  await ctx.call("rate-review", { ticketId: ticket.id, rating, requestId: requests.get(rating) });
-                  accepted = true;
-                } catch (cause) {
-                  failed(cause);
-                  return;
-                } finally {
-                  ratingBusy = false;
-                  if (!cs.aborted && !accepted) ratingButtons.forEach(handle => handle.update({ disabled: false }));
-                }
-                // Refresh is independent of whether this surface still exists.
-                try { void Promise.resolve(onRated?.()).catch(() => {}); } catch { /* A refresh cannot undo an accepted grade. */ }
-                if (!cs.aborted) await nextReview();
-              };
-              ratings.forEach((label, index) => ratingButtons.push(control(actions, `${flashcardText(label)} · ${interval(result.intervals[index + 1])}`, () => rateAction?.(index + 1), cs, String(index + 1), ratingOptions(label))));
+              revealButton.dispose(); revealSlot.remove();
+              ratingButtons.forEach((handle, index) => handle.update({ label: ratingLabel(ratings[index], index, result.intervals) }));
             } catch (cause) { failed(cause); }
             finally {
               revealBusy = false;
@@ -211,7 +188,31 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
               }
             }
           };
-          revealButton = control(actions, flashcardText("Reveal answer"), () => revealAction?.(), cs, "Space", { variant: "outline" });
+          const revealSlot = el("div", "fc-reveal");
+          actions.append(revealSlot);
+          revealButton = control(revealSlot, flashcardText("Reveal answer"), () => revealAction?.(), cs, "Space", { variant: "outline" });
+          rateAction = async rating => {
+            if (ratingBusy || cs.aborted) return;
+            focusOwned();
+            ratingBusy = true;
+            ratingButtons.forEach(handle => handle.update({ disabled: true }));
+            if (!requests.has(rating)) requests.set(rating, crypto.randomUUID());
+            let accepted = false;
+            try {
+              // A transport retry of the same rating keeps its request identity.
+              await ctx.call("rate-review", { ticketId: ticket.id, rating, requestId: requests.get(rating) });
+              accepted = true;
+            } catch (cause) {
+              failed(cause);
+              return;
+            } finally {
+              ratingBusy = false;
+              if (!cs.aborted && !accepted) ratingButtons.forEach(handle => handle.update({ disabled: false }));
+            }
+            try { void Promise.resolve(onRated?.()).catch(() => {}); } catch { /* A refresh cannot undo an accepted grade. */ }
+            if (!cs.aborted) await nextReview();
+          };
+          ratings.forEach((label, index) => ratingButtons.push(control(actions, ratingLabel(label, index, result.intervals), () => rateAction?.(index + 1), cs, String(index + 1), ratingOptions(label))));
         } catch (cause) {
           if (pending.aborted) return;
           const cs = reset();
@@ -225,7 +226,7 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
         const space = event.code === "Space" || event.key === " ";
         // No Space chord may activate our scheduled rating controls, including
         // modified or repeated events. Editors and IME retain their own keys.
-        if (!practice && revealed && space && target?.closest?.(".fc-rating")) { event.preventDefault(); return; }
+        if (!practice && space && target?.closest?.(".fc-rating") && !target.closest(".fc-reveal")) { event.preventDefault(); return; }
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         // Unmodified scheduled Space reveals only, never rates.
         if (!practice && revealed && space) { event.preventDefault(); return; }
@@ -234,7 +235,7 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
           event.preventDefault();
           if (!revealed) void revealAction?.();
           else if (practice) advanceAction?.();
-        } else if (!practice && revealed && /^[1-4]$/.test(event.key)) {
+        } else if (!practice && /^[1-4]$/.test(event.key)) {
           event.preventDefault(); void rateAction?.(Number(event.key));
         }
       };

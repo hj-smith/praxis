@@ -28,13 +28,13 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
   let state = null, query = '', disposed = false;
   const live = () => !disposed && !signal.aborted;
   const cueToken = id => `cue:${id}`;
-  const propTokens = p => p.cues.filter(c => !c.deleted).map(c => cueToken(c.id));
+  const isActive = c => !c.deleted && !c.trashedAt;
+  const propTokens = p => p.cues.filter(isActive).map(c => cueToken(c.id));
   const leaves = p => { const ids = propTokens(p); return ids.length ? ids : [`proposition:${p.id}`]; };
   function selection() {
     const cueIds = [], propositionIds = [], emptyPropositionIds = [];
     for (const p of state?.propositions ?? []) {
-      if (p.archived) continue;
-      const cues = p.cues.filter(c => !c.deleted && selected.has(cueToken(c.id)));
+      const cues = p.cues.filter(c => isActive(c) && selected.has(cueToken(c.id)));
       if (cues.length) { propositionIds.push(p.id); cueIds.push(...cues.map(c => c.id)); }
       if (!propTokens(p).length && selected.has(`proposition:${p.id}`)) emptyPropositionIds.push(p.id);
     }
@@ -61,14 +61,14 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
   }
   const searchFolds = new Set();
   function menuItems(record) {
-    const { kind, deck, p, cue, archive } = record;
-    if (archive) return [];
+    const { kind, deck, p, cue } = record;
     const items = kind === 'deck' ? [
       { key: 'settings', label: flashcardText("Deck settings"), onSelect: run(() => onDeckSettings(record.deck)) },
     ]
       : kind === 'proposition' ? [{ key: 'memberships', label: flashcardText("Decks…"), onSelect: run(() => onMemberships(record.p)) }]
-      : [{ key: 'edit', label: flashcardText("Edit"), onSelect: run(() => onEdit(record.p, record.cue)) }, { key: 'delete', label: flashcardText("Delete"), disabled: ['running', 'cancelling'].includes(state.batch?.status), onSelect: run(() => onDelete(record.p, record.cue)) }];
-    const ids = kind === 'deck' ? state.decks.map(d => d.id) : kind === 'proposition' ? deck.propositionIds.filter(id => state.propositions.some(p => p.id === id && !p.archived)) : p.cues.filter(c => !c.deleted).map(c => c.id);
+      : [{ key: 'edit', label: flashcardText("Edit"), onSelect: run(() => onEdit(record.p, record.cue)) }, { key: 'delete', label: flashcardText("Delete"), onSelect: run(() => onDelete(record.p, record.cue)) }];
+    if (kind === 'proposition' && !deck) return items;
+    const ids = kind === 'deck' ? state.decks.map(d => d.id) : kind === 'proposition' ? deck.propositionIds.filter(id => state.propositions.some(p => p.id === id && !p.archived)) : p.cues.filter(isActive).map(c => c.id);
     const id = kind === 'deck' ? deck.id : kind === 'proposition' ? p.id : cue.id;
     for (const direction of [-1, 1]) items.push({ key: direction === -1 ? 'up' : 'down', label: direction === -1 ? flashcardText("Move up") : flashcardText("Move down"), disabled: !!query || ids.indexOf(id) + direction < 0 || ids.indexOf(id) + direction >= ids.length, onSelect: run(() => onReorder({ kind, id, ...(kind === 'proposition' ? { deckId: deck.id } : kind === 'cue' ? { propositionId: p.id } : {}), direction })) });
     return items;
@@ -80,7 +80,7 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
       const record = records.get(key);
       const root = el('div', 'fc-tree-row-content');
       root.dataset.fcOccurrence = key;
-      root.append(icon(record.kind === 'archive' ? 'deck' : record.kind));
+      root.append(icon(record.kind === 'archive' || record.kind === 'ungrouped' ? 'deck' : record.kind));
       const labelSlot = el('span', 'fc-tree-name'); root.append(labelSlot);
       const label = el(record.kind === 'deck' || record.kind === 'cue' ? 'button' : 'span', 'fc-tree-label');
       if (label.tagName === 'BUTTON') label.type = 'button';
@@ -95,7 +95,7 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
         const commit = async () => {
           if (!live() || mountSignal.aborted || !draft.editing || draft.saving) return;
           const value = draft.value.trim();
-          if (!value || value === record.deck.name) { draft.editing = false; draft.error = ''; refresh(); return; }
+          if (value === record.deck.name) { draft.editing = false; draft.error = ''; refresh(); return; }
           draft.saving = true; refresh();
           try { await onRename(record.deck.id, value); draft.editing = false; draft.error = ''; }
           catch (cause) { draft.error = cause instanceof Error ? cause.message : String(cause); }
@@ -112,9 +112,9 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
         labelSlot.append(error);
         button(root, flashcardText("Review"), run(() => onReview({ deckIds: [record.deck.id] })), mountSignal, { size: 'xs', variant: 'outline' });
       } else if (record.kind === 'cue') {
-        label.addEventListener('click', event => { event.stopPropagation(); onPreview(record.p, record.cue, record.archive); }, { signal: mountSignal });
+        label.addEventListener('click', event => { event.stopPropagation(); onPreview(record.p, record.cue); }, { signal: mountSignal });
       }
-      if (!record.archive && record.kind !== 'archive') {
+      if (record.kind !== 'archive' && record.kind !== 'ungrouped') {
         const more = el('span', 'fc-tree-more'); root.append(more);
         if (record.kind === 'deck' || record.kind === 'proposition') {
           const label = record.kind === 'deck' ? flashcardText("Create card") : flashcardText("Add cue");
@@ -125,10 +125,10 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
         button(more, actionsLabel, () => { ctx.ui.openMenu(more, { label: actionsLabel, items: menuItems(record) }, { signal: mountSignal }); }, mountSignal, { icon: settingsIcon, iconOnly: true, size: 'icon-sm', variant: 'ghost', title: actionsLabel });
       }
       function refresh() {
-        const title = record.kind === 'deck' ? record.deck.name : record.kind === 'proposition' ? record.p.name : record.kind === 'cue' ? record.cue.question.replace(/\s+/g, ' ').trim() || flashcardText("Cue") : flashcardText("Archive");
+        const title = record.kind === 'deck' ? record.deck.name || flashcardText("Untitled") : record.kind === 'proposition' ? record.p.name || flashcardText("Untitled") : record.kind === 'cue' ? record.cue.question.replace(/\s+/g, ' ').trim() || flashcardText("Cue") : flashcardText(record.kind === 'archive' ? "Archive" : "Ungrouped");
         label.textContent = title;
         label.title = record.kind === 'proposition' ? record.p.statement || title : record.kind === 'deck' ? flashcardText("Rename deck") : title;
-        metadata.textContent = record.kind === 'proposition' ? flashcardText("{value1} cues", { value1: record.p.cues.filter(c => !c.deleted).length }) : '';
+        metadata.textContent = record.kind === 'proposition' ? flashcardText("{value1} cues", { value1: record.p.cues.filter(isActive).length }) : record.kind === 'cue' && !record.cue.answer.trim() ? flashcardText("Draft") : '';
         if (draft) {
           label.hidden = draft.editing;
           if (draft.editing) { if (input.parentElement !== labelSlot) labelSlot.prepend(input); if (input.value !== draft.value) input.value = draft.value; }
@@ -153,9 +153,9 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
   function render() {
     if (!live() || !state) return;
     const liveProps = state.propositions.filter(p => !p.archived), byId = new Map(liveProps.map(p => [p.id, p]));
-    const allowed = new Set([...state.decks.filter(d => !d.propositionIds.some(id => byId.has(id))).map(d => `deck:${d.id}`), ...liveProps.flatMap(leaves)]);
+    const allowed = new Set([...state.decks.filter(d => !d.propositionIds.some(id => byId.has(id))).map(d => `deck:${d.id}`), ...state.propositions.flatMap(leaves)]);
     for (const key of selected) if (!allowed.has(key)) selected.delete(key);
-    const includes = p => !query || [p.name, p.statement, ...p.cues.filter(c => !c.deleted).flatMap(c => [c.question, c.answer])].some(text => String(text || '').toLocaleLowerCase().includes(query));
+    const includes = p => !query || [p.name, p.statement, ...p.cues.filter(isActive).flatMap(c => [c.question, c.answer])].some(text => String(text || '').toLocaleLowerCase().includes(query));
     const seen = new Set();
     function row(key, data, label, tokens, children) {
       seen.add(key);
@@ -163,26 +163,29 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
       if (branch.disclosure && query && searchFolds.has(key)) branch.disclosure.expanded = false;
       return { key, content: remember(key, data), ...(tokens ? { selection: rowSelection(tokens, label) } : {}), ...branch };
     }
-    function proposition(p, deck, archive) {
-      const key = archive ? `archive:p:${p.id}` : `deck:${deck.id}:p:${p.id}`;
-      const children = p.cues.filter(c => !c.deleted).map(cue => row(`${key}:cue:${cue.id}`, { kind: 'cue', p, cue, archive }, cue.question, archive ? null : [cueToken(cue.id)]));
-      return row(key, { kind: 'proposition', p, deck, archive }, p.name, archive ? null : leaves(p), children);
+    function proposition(p, deck, branch) {
+      const key = `${branch}:p:${p.id}`;
+      const children = p.cues.filter(isActive).map(cue => row(`${key}:cue:${cue.id}`, { kind: 'cue', p, cue }, cue.question || flashcardText("Cue"), [cueToken(cue.id)]));
+      return row(key, { kind: 'proposition', p, deck }, p.name || flashcardText("Untitled"), leaves(p), children);
     }
     const rows = [];
     for (const deck of state.decks) {
       const all = deck.propositionIds.map(id => byId.get(id)).filter(Boolean);
-      const deckMatches = !query || deck.name.toLocaleLowerCase().includes(query);
+      const title = deck.name || flashcardText("Untitled");
+      const deckMatches = !query || title.toLocaleLowerCase().includes(query);
       const matching = all.filter(p => deckMatches || includes(p));
       if (query && !deckMatches && !matching.length) continue;
       const key = `deck:${deck.id}`, tokens = all.length ? [...new Set(all.flatMap(leaves))] : [`deck:${deck.id}`];
-      const r = row(key, { kind: 'deck', deck, archive: false }, deck.name, tokens, matching.map(p => proposition(p, deck, false)));
+      const r = row(key, { kind: 'deck', deck }, title, tokens, matching.map(p => proposition(p, deck, key)));
       r.cells = { propositions: String(all.length), due: String(deck.due), new: `${deck.newToday} / ${deck.newLimit}` }; rows.push(r);
     }
-    const archived = state.propositions.filter(p => p.archived && includes(p));
-    if (archived.length) {
-      const r = row('archive', { kind: 'archive', archive: true }, flashcardText("Archive"), null, archived.map(p => proposition(p, null, true)));
-      r.cells = { propositions: String(archived.length) }; rows.push(r);
+    function section(key, title, targets) {
+      if (!targets.length) return;
+      const r = row(key, { kind: key }, flashcardText(title), targets.flatMap(leaves), targets.map(p => proposition(p, null, key)));
+      r.cells = { propositions: String(targets.length) }; rows.push(r);
     }
+    section('ungrouped', "Ungrouped", liveProps.filter(p => !p.memberships.length && includes(p)));
+    section('archive', "Archive", state.propositions.filter(p => p.archived && includes(p)));
     tree.update({ rows });
     for (const [key, refresh] of mounted) if (seen.has(key)) refresh();
     empty.textContent = rows.length ? '' : query ? flashcardText("No matching flashcards.") : flashcardText("No flashcards yet. Pick knowledge or upload a file above to generate your first cues.");
