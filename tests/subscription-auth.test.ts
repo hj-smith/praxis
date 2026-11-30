@@ -154,6 +154,22 @@ test("a malformed returned rotation fails closed and cannot retry with the pre-r
 		assert(!(await f.controller.status()).find((s: any) => s.providerId === "xai").available);
 	} finally { await f.cleanup(); }
 });
+test("subscription notification reports the callback failure without undoing the saved change", async () => {
+	const f = await fixture();
+	try {
+		const cause = new Error("fixture notification failed");
+		const errors: Error[] = [];
+		const controller = createSubscriptions({ directory: f.directory, sdk: f.sdk, onChange() { throw cause; }, onChangeError: (error: Error) => errors.push(error) });
+		await controller.ready;
+		errors.length = 0;
+		await controller.consent("xai", false);
+		assert.deepEqual(errors, [cause]);
+		assert.equal((await fileStore(path.join(f.directory, "xai-credentials.json"), "xai").read()).allowBackgroundUse, false);
+		await assert.rejects(subscriptionControl({ op: "unsupported", providerId: "xai" }, controller), /Unsupported subscription control/);
+		controller.close();
+	} finally { await f.cleanup(); }
+});
+
 test("renderer controls cannot obtain a request lease or internal snapshot", async () => {
 	const f = await fixture();
 	try { for (const op of ["lease", "snapshot", "read", "getAuth"]) await assert.rejects(subscriptionControl({ op }, f.controller)); }

@@ -10,12 +10,11 @@ const {
   app,
   BrowserWindow,
   WebContentsView,
-  ipcMain,
   Tray,
   Menu,
   nativeTheme,
   screen,
-  shell,
+  session,
 } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -30,7 +29,15 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const isLocal = (href) => LOCAL_HOSTS.has(new URL(href).hostname);
 const answers = async (href) => {
   try {
-    const response = await fetch(href, {
+    const url = new URL(href);
+    const headers = {};
+    if (url.username || url.password) {
+      const credentials = `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`;
+      headers.Authorization = `Basic ${Buffer.from(credentials).toString("base64")}`;
+      url.username = url.password = "";
+    }
+    const response = await fetch(url, {
+      headers,
       redirect: "manual",
       signal: AbortSignal.timeout(3000),
     });
@@ -40,16 +47,105 @@ const answers = async (href) => {
   }
 };
 
-module.exports = async function remoteShell(initialUrl) {
+function readConfig(file) {
+  let config;
+  try {
+    config = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    throw new Error(`${file}: ${error.message}`, { cause: error });
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error(`${file}: 窗口配置应为 JSON 对象`);
+  }
+  return config;
+}
+
+module.exports = async function remoteShell(initialUrl, { openExternalLink, allowedPermissions }) {
   const zh = app.getLocale().startsWith("zh");
   const text = (cn, en) => (zh ? cn : en);
-  const hidden = process.argv.includes("--hidden");
   const configFile = path.join(app.getPath("userData"), "remote-window.json");
-  let config = {};
-  try {
-    config = JSON.parse(fs.readFileSync(configFile, "utf8"));
-  } catch {}
-  const bounds = config.bounds ?? { width: 1440, height: 900 };
+  const config = readConfig(configFile);
+  const save = (changes) => {
+    Object.assign(config, changes);
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  };
+  let lastStart = 0;
+  const startService = () => {
+    if (Date.now() - lastStart < START_WAIT_MS) return;
+    lastStart = Date.now();
+    spawn(config.startCommand, {
+      shell: true,
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    }).unref();
+  };
+
+  const origins = new Map();
+  const permits = (wc, permission, origin) =>
+    origins.has(wc) && origins.get(wc) === origin && allowedPermissions.has(permission);
+  session.defaultSession.setPermissionCheckHandler(permits);
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    callback(permits(wc, permission, details.requestingUrl && new URL(details.requestingUrl).origin));
+  });
+
+  const icon = path.join(__dirname, "remote-icon.ico");
+  const tray = new Tray(icon);
+  let quitting = false;
+  const primary = await createRemoteWindow({
+    icon, config, save, origins, openExternalLink, startService,
+    url: initialUrl ?? config.url,
+    saveAddress: initialUrl !== undefined,
+    hidden: process.argv.includes("--hidden"),
+    hideOnClose(event, win) {
+      if (quitting) return;
+      event.preventDefault();
+      win.hide();
+      if (!config.trayHintShown) {
+        save({ trayHintShown: true });
+        tray.displayBalloon({
+          iconType: "info",
+          title: "Praxis",
+          content: text(
+            "Praxis 还在右下角托盘里，单击图标就能打开。要彻底退出，右键图标选“退出”。",
+            "Praxis is still in the tray. Click the icon to open it; right-click → Quit to exit.",
+          ),
+        });
+      }
+    },
+  });
+  const atLogin = { args: ["--hidden"] };
+  const trayMenu = () =>
+    Menu.buildFromTemplate([
+      { label: text("打开 Praxis", "Open Praxis"), click: primary.reveal },
+      { label: text("重新加载", "Reload"), click: primary.reload },
+      { label: text("更改服务地址", "Change service address"), click: primary.showAddress },
+      { type: "separator" },
+      {
+        label: text("开机时启动（在托盘待命）", "Start at login (in the tray)"),
+        type: "checkbox",
+        checked: app.getLoginItemSettings(atLogin).openAtLogin,
+        click: (item) => app.setLoginItemSettings({ ...atLogin, openAtLogin: item.checked }),
+      },
+      { type: "separator" },
+      { label: text("退出", "Quit"), click: () => app.quit() },
+    ]);
+  tray.setToolTip("Praxis");
+  tray.setContextMenu(trayMenu());
+  tray.on("right-click", () => tray.setContextMenu(trayMenu()));
+  tray.on("click", primary.reveal);
+  app.on("activate", primary.reveal);
+  app.on("before-quit", () => {
+    quitting = true;
+    tray.destroy();
+  });
+  return () => createRemoteWindow({ icon, config, save, origins, openExternalLink, startService, url: config.url });
+};
+
+async function createRemoteWindow({ icon, config, save, origins, openExternalLink, startService, url, saveAddress, hidden, hideOnClose }) {
+  const bounds = { ...(config.bounds ?? { width: 1440, height: 900 }) };
   if (
     bounds.x !== undefined &&
     !screen
@@ -65,11 +161,8 @@ module.exports = async function remoteShell(initialUrl) {
     delete bounds.x;
     delete bounds.y;
   }
-  const icon = path.join(__dirname, "remote-icon.ico");
   const win = new BrowserWindow({
     ...bounds,
-    minWidth: 640,
-    minHeight: 600,
     frame: false,
     roundedCorners: true,
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#142019" : "#f6f7f1",
@@ -91,11 +184,9 @@ module.exports = async function remoteShell(initialUrl) {
   });
   let current = "",
     connected = false,
-    quitting = false,
     revealed = false,
     connection = 0,
-    retryTimer = null,
-    lastStart = 0;
+    retryTimer = null;
   const send = (state) =>
     win.webContents.send("remote:state", {
       ...state,
@@ -118,16 +209,7 @@ module.exports = async function remoteShell(initialUrl) {
     }
     layout();
   };
-  const save = () => {
-    config = {
-      ...config,
-      url: current,
-      bounds: win.getNormalBounds(),
-      maximized: win.isMaximized(),
-    };
-    fs.mkdirSync(path.dirname(configFile), { recursive: true });
-    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
-  };
+  const saveWindow = () => save({ bounds: win.getNormalBounds(), maximized: win.isMaximized() });
   const reveal = () => {
     if (!revealed) {
       revealed = true;
@@ -151,26 +233,11 @@ module.exports = async function remoteShell(initialUrl) {
       if (generation === connection && current) void connect(current);
     }, RETRY_MS);
   };
-  const startService = () => {
-    if (Date.now() - lastStart < START_WAIT_MS) return;
-    lastStart = Date.now();
-    spawn(config.startCommand, {
-      shell: true,
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    }).unref();
-  };
-  const connect = async (raw) => {
+  const connect = async (raw, remember = false) => {
     let url;
     try {
       url = new URL(raw);
-      if (
-        !["http:", "https:"].includes(url.protocol) ||
-        url.username ||
-        url.password
-      )
-        throw Error();
+      if (!["http:", "https:"].includes(url.protocol)) throw Error();
     } catch {
       send({ status: "setup", url: raw, invalid: true });
       return;
@@ -178,9 +245,10 @@ module.exports = async function remoteShell(initialUrl) {
     cancel();
     const generation = connection;
     current = url.href;
+    origins.set(view.webContents, url.origin);
     detach();
     send({ status: "loading", url: current });
-    save();
+    if (remember) save({ url: current });
     if (config.startCommand && isLocal(current) && !(await answers(current))) {
       if (generation !== connection) return;
       send({ status: "starting", url: current });
@@ -228,28 +296,21 @@ module.exports = async function remoteShell(initialUrl) {
     if (isMainFrame && code !== -3) fail(connection);
   });
   view.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    openExternalLink(url);
     return { action: "deny" };
   });
   view.webContents.on("will-navigate", (event, url) => {
-    if (new URL(url).origin !== new URL(current).origin) {
+    if (new URL(url).origin !== origins.get(view.webContents)) {
       event.preventDefault();
-      void shell.openExternal(url);
+      openExternalLink(url);
     }
   });
-  view.webContents.session.setPermissionRequestHandler(
-    (wc, permission, callback) =>
-      callback(
-        wc === view.webContents &&
-          ["media", "clipboard-sanitized-write"].includes(permission),
-      ),
-  );
   // No browser chrome here, so the usual browser keys act on the page.
   const zoom = (step) => {
     const level = step === null ? 0 : view.webContents.getZoomLevel() + step;
-    config.zoom = Math.max(-3, Math.min(4, level));
-    view.webContents.setZoomLevel(config.zoom);
-    save();
+    const zoomLevel = Math.max(-3, Math.min(4, level));
+    view.webContents.setZoomLevel(zoomLevel);
+    save({ zoom: zoomLevel });
   };
   view.webContents.on("zoom-changed", (_e, direction) =>
     zoom(direction === "in" ? 0.5 : -0.5),
@@ -272,9 +333,9 @@ module.exports = async function remoteShell(initialUrl) {
     else return;
     event.preventDefault();
   });
-  ipcMain.on("remote:connect", (event, url) => {
+  win.webContents.ipc.on("remote:connect", (event, url) => {
     if (event.sender === win.webContents && typeof url === "string")
-      void connect(url);
+      void connect(url, true);
   });
   const showAddress = () => {
     cancel();
@@ -282,7 +343,7 @@ module.exports = async function remoteShell(initialUrl) {
     detach();
     send({ status: "setup", url: current });
   };
-  ipcMain.on("remote:control", (event, action) => {
+  win.webContents.ipc.on("remote:control", (event, action) => {
     if (event.sender !== win.webContents) return;
     if (action === "minimize") win.minimize();
     if (action === "maximize")
@@ -291,74 +352,28 @@ module.exports = async function remoteShell(initialUrl) {
     if (action === "address") showAddress();
   });
   win.on("resize", layout);
-  const tray = new Tray(icon);
   win.on("close", (event) => {
-    save();
-    if (quitting) return;
-    event.preventDefault();
-    win.hide();
-    if (!config.trayHintShown) {
-      config.trayHintShown = true;
-      save();
-      tray.displayBalloon({
-        iconType: "info",
-        title: "Praxis",
-        content: text(
-          "Praxis 还在右下角托盘里，单击图标就能打开。要彻底退出，右键图标选“退出”。",
-          "Praxis is still in the tray. Click the icon to open it; right-click → Quit to exit.",
-        ),
-      });
-    }
+    saveWindow();
+    hideOnClose?.(event, win);
   });
-  const atLogin = { args: ["--hidden"] };
-  const trayMenu = () =>
-    Menu.buildFromTemplate([
-      { label: text("打开 Praxis", "Open Praxis"), click: reveal },
-      {
-        label: text("重新加载", "Reload"),
-        click: () => {
-          reveal();
-          if (connected) view.webContents.reload();
-          else if (current) void connect(current);
-        },
-      },
-      { label: text("更改服务地址", "Change service address"), click: showAddress },
-      { type: "separator" },
-      {
-        label: text("开机时启动（在托盘待命）", "Start at login (in the tray)"),
-        type: "checkbox",
-        checked: app.getLoginItemSettings(atLogin).openAtLogin,
-        click: (item) =>
-          app.setLoginItemSettings({ ...atLogin, openAtLogin: item.checked }),
-      },
-      { type: "separator" },
-      {
-        label: text("退出", "Quit"),
-        click: () => {
-          quitting = true;
-          app.quit();
-        },
-      },
-    ]);
-  tray.setToolTip("Praxis");
-  tray.setContextMenu(trayMenu());
-  tray.on("right-click", () => tray.setContextMenu(trayMenu()));
-  tray.on("click", reveal);
-  app.on("second-instance", reveal);
-  app.on("activate", reveal);
-  app.on("before-quit", () => {
-    quitting = true;
+  const updateTheme = () => send({ status: connected ? "ready" : "setup", url: current });
+  nativeTheme.on("updated", updateTheme);
+  win.on("closed", () => {
     cancel();
-    save();
-    tray.destroy();
+    origins.delete(view.webContents);
+    nativeTheme.removeListener("updated", updateTheme);
     view.webContents.close();
   });
-  nativeTheme.on("updated", () =>
-    send({ status: connected ? "ready" : "setup", url: current }),
-  );
   await win.loadFile(path.join(__dirname, "remote-shell.html"));
   if (!hidden) reveal();
-  current = initialUrl ?? config.url ?? "";
-  if (current) void connect(current);
+  if (url) void connect(url, saveAddress);
   else send({ status: "setup", url: "" });
-};
+  return {
+    reveal, showAddress,
+    reload() {
+      reveal();
+      if (connected) view.webContents.reload();
+      else if (current) void connect(current);
+    },
+  };
+}

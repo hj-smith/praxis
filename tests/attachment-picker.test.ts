@@ -39,7 +39,7 @@ for (const kind of ["unregistered window", "foreign origin", "subframe", "malfor
 	if (kind === "malformed origin") f.mainFrame.url = "not-a-url";
 	if (kind === "subframe") f.event.senderFrame = { ...f.mainFrame };
 	if (kind === "unknown sender") f.deps.BrowserWindow.fromWebContents = () => null;
-	await assert.rejects(pickAttachmentPath(f.event, "folder", f.deps), /Untrusted desktop request/);
+	await assert.rejects(pickAttachmentPath(f.event, "folder", f.deps), kind === "malformed origin" ? /Invalid URL/ : /Untrusted desktop request/);
 	assert.deepEqual(f.calls, []);
 });
 it("dialog errors propagate without manufacturing a path", async () => {

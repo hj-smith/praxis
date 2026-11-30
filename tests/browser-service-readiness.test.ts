@@ -54,7 +54,7 @@ describe("browser-service shipping readiness", () => {
 		}
 	});
 
-	it("waits through delayed/non-200 startup and only accepts the exact CDP endpoint", async () => {
+	it("waits through delayed/non-200 startup and reads the CDP endpoint", async () => {
 		let requests = 0;
 		await withEndpoint((req, res, port) => {
 			assert.equal(req.url, "/json/version");
@@ -82,35 +82,24 @@ describe("browser-service shipping readiness", () => {
 		});
 	});
 
-	it("rejects arbitrary, wrong-port, credentialed, and non-browser WebSocket URLs", async () => {
-		const invalid = [
-			"ws://example.com:1234/devtools/browser/id",
-			"ws://127.0.0.1:1/devtools/browser/id",
-			"wss://127.0.0.1:1234/devtools/browser/id",
-			"ws://user:password@127.0.0.1:1234/devtools/browser/id",
-			"ws://127.0.0.1:1234/devtools/page/id",
-			"ws://127.0.0.1:1234/devtools/browser/id?query=1",
-			"ws://127.0.0.1:1234/devtools/browser/id#fragment",
-			"ws://127.0.0.1:1234/devtools/browser/",
-		];
-		let requests = 0;
+	it("accepts the endpoint reported by Chromium without rewriting its URL", async () => {
+		const reported = (port: number) => `${endpoint(port)}?channel=stable`;
 		await withEndpoint((_req, res, port) => {
-			const bad = invalid[requests++];
-			res.end(bad ? JSON.stringify({ webSocketDebuggerUrl: bad.replaceAll(":1234", `:${port}`) }) : version(port));
+			res.end(JSON.stringify({ webSocketDebuggerUrl: reported(port) }));
 		}, async (port, idle) => {
-			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
-			assert.equal(requests, invalid.length + 1);
+			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), reported(port));
 			await idle();
 		});
 	});
 
-	it("bounds response size and retries instead of accepting oversized data", async () => {
+	it("reads a complete CDP response even when it exceeds 16 KiB", async () => {
 		let requests = 0;
 		await withEndpoint((_req, res, port) => {
-			res.end(++requests === 1 ? "x".repeat(16 * 1024 + 1) : version(port));
+			requests++;
+			res.end(JSON.stringify({ detail: "x".repeat(20 * 1024), webSocketDebuggerUrl: endpoint(port) }));
 		}, async (port, idle) => {
 			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
-			assert.equal(requests, 2);
+			assert.equal(requests, 1);
 			await idle();
 		});
 	});

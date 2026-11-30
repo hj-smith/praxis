@@ -66,7 +66,7 @@ describe("desktop development startup", () => {
 		const context = {
 			require: (id: string) => {
 				if (id === "electron") return electron;
-				if (id === "node:fs") return { existsSync: () => false, mkdirSync() {}, appendFileSync() {} };
+				if (id === "node:fs") return { statSync: () => undefined };
 				if (id === "./dev-server-readiness.cjs") return { waitForDevServer: (url: string, options: { signal: AbortSignal }) => {
 					assert.equal(url, devUrl);
 					assert.equal(options.signal.aborted, false);
@@ -118,7 +118,7 @@ describe("desktop appearance boot and IPC", () => {
 					ipcMain: { handle() {}, on: (name: string, fn: (event: unknown, value: unknown) => void) => handlers.set(name, fn) },
 					session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
 				};
-				if (id === "node:fs") return { existsSync: () => false, mkdirSync() {}, appendFileSync() {} };
+				if (id === "node:fs") return { statSync: () => undefined };
 				if (id === "./appearance-chrome.cjs") return { ...chrome, readAppearance: (directory: string) => {
 					bootDirectory = directory; return { mode: "light", background: "#faf9f5" };
 				} };
