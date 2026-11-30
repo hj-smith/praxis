@@ -16,9 +16,21 @@
 
 import { settingsStore, fileAccessConfigurationError } from "@/src/server";
 
+import { storeFileErrorResponse } from "@/src/store/read-file";
+
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function getSettings() {
 	const fileAccessError = fileAccessConfigurationError();
 	return Response.json({ settings: settingsStore.readSettings(), ...(fileAccessError ? { fileAccessError } : {}) });
+}
+
+export async function GET() {
+	try {
+		return await getSettings();
+	} catch (error) {
+		const response = storeFileErrorResponse(error);
+		if (response) return response;
+		throw error;
+	}
 }

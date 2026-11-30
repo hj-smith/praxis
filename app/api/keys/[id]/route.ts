@@ -18,11 +18,13 @@
 import { isWritableAuthKey } from "@/src/server";
 import { deleteKey, saveKey } from "@/src/server";
 
+import { storeFileErrorResponse } from "@/src/store/read-file";
+
 export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ id: string }> };
 
-export async function PUT(req: Request, { params }: Params) {
+async function putKey(req: Request, { params }: Params) {
 	const { id } = await params;
 	if (!isWritableAuthKey(id)) {
 		return Response.json({ error: `unknown key "${id}"` }, { status: 404 });
@@ -41,10 +43,30 @@ export async function PUT(req: Request, { params }: Params) {
 	return Response.json({ status: result.status });
 }
 
-export async function DELETE(_req: Request, { params }: Params) {
+async function deleteKeyRoute(_req: Request, { params }: Params) {
 	const { id } = await params;
 	if (!isWritableAuthKey(id)) {
 		return Response.json({ error: `unknown key "${id}"` }, { status: 404 });
 	}
 	return Response.json({ status: deleteKey(id) });
+}
+
+export async function PUT(req: Request, ctx: Params) {
+	try {
+		return await putKey(req, ctx);
+	} catch (error) {
+		const response = storeFileErrorResponse(error);
+		if (response) return response;
+		throw error;
+	}
+}
+
+export async function DELETE(req: Request, ctx: Params) {
+	try {
+		return await deleteKeyRoute(req, ctx);
+	} catch (error) {
+		const response = storeFileErrorResponse(error);
+		if (response) return response;
+		throw error;
+	}
 }
