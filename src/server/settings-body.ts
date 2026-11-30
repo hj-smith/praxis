@@ -14,7 +14,7 @@
 import path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { isHexColor, type ChatSettings } from "../core";
-import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides, type ColorOverrideKey } from "../core/themes.ts";
+import { COLOR_OVERRIDE_KEYS, isThemeId, sanitizeBuiltinThemeSettings, type AppearanceColorOverrides, type ColorOverrideKey } from "../core/themes.ts";
 import type {
 	AgentSettings,
 	AppearanceSettings,
@@ -244,7 +244,7 @@ function parseHexOrNull(value: unknown, field: string): { color?: string | null;
 export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<AppearanceSettings> {
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
-	const settings: AppearanceSettings = {};
+	const settings: AppearanceSettings = sanitizeBuiltinThemeSettings(raw);
 	if (raw.uiScale !== undefined) {
 		if (typeof raw.uiScale !== "number" || !Number.isInteger(raw.uiScale) || raw.uiScale < 85 || raw.uiScale > 150) {
 			return { ok: false, error: "uiScale must be an integer between 85 and 150" };

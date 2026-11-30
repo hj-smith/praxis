@@ -320,6 +320,7 @@ export function SettingsDialogBody({
 			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction",
 			body: object,
 			confirms?: (stored: UserSettings) => boolean,
+			request?: () => Promise<Response>,
 		): Promise<boolean> => {
 			const authority = writeOrder.current;
 			while (authority.promptDeletion) await authority.promptDeletion;
@@ -327,7 +328,7 @@ export function SettingsDialogBody({
 			authority.pendingWrites++;
 			setError(null);
 			try {
-				const res = await fetch(`/api/settings/${section}`, {
+				const res = request ? await request() : await fetch(`/api/settings/${section}`, {
 					method: "PUT",
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify(body),
@@ -544,6 +545,7 @@ export function SettingsDialogBody({
 										onSectionChange={(next: AppearanceSettings) =>
 											write("appearance", next)
 										}
+										onThemeChange={(request) => write("appearance", {}, undefined, request)}
 									/>
 								</SettingsSection>
 							)}

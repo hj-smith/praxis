@@ -32,8 +32,10 @@ function servicesView() {
   const stored = readModelServices(readSettings()),
     collection = piModels(),
     catalog = modelCatalog();
+  const trashed = stored.trashed ?? [];
+  const trashedIds = new Set(trashed.map((service) => service.id));
   const ids = new Set([
-    ...catalog.providers.filter((p) => p.keyPresent).map((p) => p.id),
+    ...catalog.providers.filter((p) => p.keyPresent && !trashedIds.has(p.id)).map((p) => p.id),
     ...stored.providers.map((p) => p.id),
   ]);
   const providers = [...ids].map((id) => {
@@ -102,12 +104,13 @@ function servicesView() {
   });
   return {
     providers,
+    trashed,
     defaults: stored.defaults,
     available: catalog.models,
     addable: AUTH_PROVIDER_KEYS.map((p) => ({
       id: p.id,
       name: p.label,
-    })).filter((p) => !ids.has(p.id)),
+    })).filter((p) => !ids.has(p.id) && !trashedIds.has(p.id)),
   };
 }
 function writeServices(value: ReturnType<typeof readModelServices>) {
@@ -141,12 +144,11 @@ export async function modelServicesRequest(request: Request) {
       });
     }
     const body = await request.json(),
-      settings = readModelServices(readSettings());
+      record = readSettings() ?? { version: 1 },
+      settings = readModelServices(record, true);
     if (body.action === "defaults") {
-      settings.defaults = modelServicesSchema.shape.defaults.parse(
-        body.defaults,
-      );
-      for (const pin of Object.values(settings.defaults)) {
+      const defaults = modelServicesSchema.shape.defaults.parse(body.defaults);
+      for (const pin of Object.values(defaults)) {
         if (!pin) continue;
         if (
           !currentServicePolicy(pin.provider, pin.id).available ||
@@ -154,14 +156,42 @@ export async function modelServicesRequest(request: Request) {
         )
           return Response.json({ error: "model_unavailable" }, { status: 400 });
       }
+      // Keep existing assignments to trashed services until they are restored
+      // or the user explicitly chooses a replacement.
+      for (const [purpose, pin] of Object.entries(settings.defaults)) {
+        const key = purpose as keyof typeof defaults;
+        if (pin && !defaults[key] && settings.providers.some((p) => p.id === pin.provider && p.trashedAt)) {
+          defaults[key] = pin;
+        }
+      }
+      settings.defaults = defaults;
       writeServices(settings);
       return Response.json(servicesView());
     }
-    const view = servicesView(),
-      known = view.providers.find(
-        (p) => p.id === body.provider?.id || p.id === body.id,
-      );
-    if (body.action === "delete") {
+    const view = servicesView();
+    const known = view.providers.find((p) => p.id === body.provider?.id || p.id === body.id);
+    if (body.action === "delete" || body.action === "restore") {
+      const deleting = body.action === "delete";
+      const service = settings.providers.find((p) => p.id === body.id);
+      if (deleting ? !known : !service?.trashedAt) {
+        return Response.json({ error: "not_found" }, { status: 404 });
+      }
+      const existing = record.modelServices as { providers?: Array<{ id?: string; trashedAt?: string }> } | undefined;
+      const providers = [...(Array.isArray(existing?.providers) ? existing.providers : [])];
+      if (service) {
+        const index = providers.findIndex((p) => p?.id === service.id && modelServiceSchema.safeParse(p).success);
+        const entry = { ...providers[index] };
+        if (deleting) entry.trashedAt = new Date().toISOString();
+        else delete entry.trashedAt;
+        providers[index] = entry;
+      } else {
+        providers.push(modelServiceSchema.parse({ ...known, trashedAt: new Date().toISOString() }));
+      }
+      writeSettings({ ...record, modelServices: { ...existing, providers } });
+      return Response.json(servicesView());
+    }
+    if (body.action === "purge") {
+      const known = view.trashed.find((p) => p.id === body.id);
       if (!known) return Response.json({ error: "not_found" }, { status: 404 });
       if (known.managed) {
         settings.providers = settings.providers.filter(
@@ -173,7 +203,7 @@ export async function modelServicesRequest(request: Request) {
           (p) => p.id !== known.id,
         );
         settings.providers.push(
-          modelServiceSchema.parse({ ...known, enabled: false }),
+          modelServiceSchema.parse({ ...known, trashedAt: undefined, enabled: false }),
         );
         if (known.id === "custom") {
           const req = new Request(request.url, {
@@ -190,8 +220,11 @@ export async function modelServicesRequest(request: Request) {
           const name = AUTH_PROVIDER_KEYS.find(
             (p) => p.id === known.id,
           )?.envVar;
-          if (name && known.keySource !== "env") deleteKey(name);
+          if (name && keyStatuses().find((status) => status.id === name)?.source !== "env") deleteKey(name);
         }
+      }
+      for (const purpose of Object.keys(settings.defaults) as Array<keyof typeof settings.defaults>) {
+        if (settings.defaults[purpose]?.provider === known.id) delete settings.defaults[purpose];
       }
       writeServices(settings);
       return Response.json(servicesView());
@@ -199,6 +232,8 @@ export async function modelServicesRequest(request: Request) {
     if (body.action === "save") {
       const service = modelServiceSchema.parse({
         ...body.provider,
+        name: body.provider?.name?.trim() || body.provider?.baseUrl?.trim(),
+        trashedAt: undefined,
         id: known?.id ?? `service-${randomUUID()}`,
         managed: known?.managed ?? !body.builtin,
       });

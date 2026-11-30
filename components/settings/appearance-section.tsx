@@ -251,14 +251,16 @@ function ColorOverrideRow({
 export function AppearanceSection({
 	appearance,
 	onSectionChange,
+	onThemeChange,
 }: {
 	/** The record's appearance delta (absent = factory). */
 	appearance: AppearanceSettings | undefined;
 	/** PUT the whole appearance section; the page re-applies on success. */
 	onSectionChange: (next: AppearanceSettings) => boolean | Promise<boolean>;
+	onThemeChange?: (request: () => Promise<Response>) => Promise<boolean>;
 }) {
 	const t = useT();
-	const { appearance: resolved, activeTheme, colors, themes, refreshThemes } = useAppearance();
+	const { appearance: resolved, activeTheme, colors, themes, trashedThemes, refreshThemes } = useAppearance();
 	const { setLanguage } = useI18n();
 	const md = appearance?.mdRendering;
 
@@ -369,16 +371,16 @@ export function AppearanceSection({
 			</SettingsRow>
 			<ThemeCards
 				themes={themes}
+				trashed={trashedThemes}
 				active={activeTheme}
 				appearance={appearance}
 				onSelect={(id) => onSectionChange({ ...appearance, theme: id })}
-				onImported={() => void refreshThemes()}
-				onRemoved={(removed) => {
-					void refreshThemes();
-					// The server already fell back to Default; the write keeps the
-					// dialog's record mirror and the live vars in step with it.
-					if (removed.id === activeTheme.id) onSectionChange({ ...appearance, theme: undefined });
-				}}
+				onImported={refreshThemes}
+				onMutate={onThemeChange && (async (request) => {
+					if (!await onThemeChange(request)) return false;
+					await refreshThemes();
+					return true;
+				})}
 			/>
 			<div data-testid="group-colors" className="mt-5 flex flex-col gap-2">
 				<div className="flex items-end justify-between gap-4">
