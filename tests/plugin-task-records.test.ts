@@ -56,12 +56,20 @@ test("all falsy JSON results persist, while absent success and non-JSON data can
 
 test("corrupt JSON, unsupported versions and malformed known fields never disappear from get/list", t => {
 	const directory = fixture(t); const store = createPluginTaskRecordStore(directory); const file = join(directory, "task_one.json");
-	for (const value of ["{", JSON.stringify(record({ version: 2 } as never)), JSON.stringify(record({ id: "different" })), JSON.stringify(record({ purpose: "other" } as never)), JSON.stringify(record({ messages: [] })), JSON.stringify(record({ status: "succeeded" })), JSON.stringify(record({ options: { apiKey: "not allowed" } } as never)), JSON.stringify(record({ status: "failed", error: { code: "bogus", message: "x" } } as never))]) {
+	for (const value of ["{", JSON.stringify(record({ version: 2 } as never)), JSON.stringify(record({ id: "different" })), JSON.stringify(record({ purpose: "other" } as never)), JSON.stringify(record({ messages: [] })), JSON.stringify(record({ status: "succeeded" })), JSON.stringify(record({ status: "failed", error: { code: "bogus", message: "x" } } as never))]) {
 		writeFileSync(file, value); assert.throws(() => store.get("task_one"), /Corrupt|unsupported/); assert.throws(() => store.list(), /Corrupt|unsupported/);
 	}
 	for (const id of ["../escape", "with.dot", "", "a".repeat(129)]) {
 		assert.throws(() => store.get(id), /Invalid/); assert.throws(() => store.save(record({ id })), /Invalid/);
 	}
+});
+
+test("legacy task records with extra inference options remain readable", t => {
+	const directory = fixture(t);
+	const options = { temperature: -1, foo: 1 };
+	writeFileSync(join(directory, "task_one.json"), JSON.stringify({ ...record(), options }));
+	const store = createPluginTaskRecordStore(directory);
+	assert.deepEqual(store.get("task_one")?.options, options);
 });
 
 test("invalid save and failed rename preserve the previous file and remove temporary artifacts", t => {

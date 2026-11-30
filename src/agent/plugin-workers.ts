@@ -6,7 +6,7 @@ import type { PluginTaskRecordStore } from "../core/ports.ts";
 import type { PluginCallPurpose, PluginModelSpec } from "../core/plugin-agents.ts";
 import type { PluginInferenceOptions } from "../core/plugins.ts";
 import type { PluginTaskError, PluginTaskOutcome, PluginTaskRecord, PluginTaskSnapshot, PluginWorkerContext, PluginWorkerDefinition, PluginWorkerService, PluginWorkerStartOptions } from "../core/plugin-workers.ts";
-import { validatePluginInferenceOptions, validatePluginSchema } from "../core/plugin-validation.ts";
+import { Compile } from "typebox/compile";
 import { accumulateJobUsage, piUsageToStep } from "../core/contracts/jobs.ts";
 import type { PiEngine } from "./models.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
@@ -51,7 +51,13 @@ async function abortable<T>(value: T | Promise<T>, signal: AbortSignal): Promise
 	finally { signal.removeEventListener("abort", abort); }
 }
 const canonical = (value: unknown): string => JSON.stringify(value, (_k, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
-function acceptedOptions(value: PluginWorkerStartOptions): PluginWorkerStartOptions {
+function inferenceOptions(value?: PluginInferenceOptions): PluginInferenceOptions {
+	const { temperature, maxTokens, cacheRetention, reasoning, thinkingBudgets, toolChoice, timeoutMs, maxRetries, maxRetryDelayMs, metadata } = value ?? {};
+	return Object.fromEntries(Object.entries({
+		temperature, maxTokens, cacheRetention, reasoning, thinkingBudgets, toolChoice, timeoutMs, maxRetries, maxRetryDelayMs, metadata,
+	}).filter(([, option]) => option !== undefined));
+}
+function acceptedOptions(value: PluginWorkerStartOptions, liveOptions = inferenceOptions(value.options)): PluginWorkerStartOptions {
 	if (typeof value?.requestId !== "string" || !value.requestId.length) throw new Error("Invalid worker requestId");
 	if (typeof value.prompt !== "string") throw new Error("Explicit worker prompt required");
 	if (value.maxTurns !== undefined && (!Number.isSafeInteger(value.maxTurns) || value.maxTurns < 1)) throw new Error("Invalid worker maxTurns");
@@ -60,7 +66,8 @@ function acceptedOptions(value: PluginWorkerStartOptions): PluginWorkerStartOpti
 	const model = value.model;
 	if (!model || typeof model.provider !== "string" || !model.provider.trim() || typeof model.id !== "string" || !model.id.trim()) throw new Error("Explicit worker model required");
 	if (model.thinkingLevel !== undefined && !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(model.thinkingLevel)) throw new Error("Invalid worker thinkingLevel");
-	const options: PluginInferenceOptions = JSON.parse(JSON.stringify(validatePluginInferenceOptions(value.options)));
+	// Persistence keeps a JSON snapshot. Dispatch uses the original SDK option values.
+	const options: PluginInferenceOptions = JSON.parse(JSON.stringify(liveOptions));
 	return { requestId: value.requestId, input: json(value.input), prompt: value.prompt, model: { provider: model.provider, id: model.id, ...(model.thinkingLevel === undefined ? {} : { thinkingLevel: model.thinkingLevel }) }, purpose: value.purpose, ...(value.maxTurns === undefined ? {} : { maxTurns: value.maxTurns }),
 		...(Object.keys(options).length ? { options } : {}), ...(value.timeoutMs === undefined ? {} : { timeoutMs: value.timeoutMs }) };
 }
@@ -150,7 +157,7 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 	};
 	const expired = (t: Task) => t.record.timeoutMs !== undefined && Date.now() - Date.parse(t.record.createdAt) >= t.record.timeoutMs;
 	const timeoutError: PluginTaskError = { code: "timeout", message: "Worker task timed out" };
-	const execute = async (t: Task, d: PluginWorkerDefinition) => {
+	const execute = async (t: Task, d: PluginWorkerDefinition, liveOptions?: PluginInferenceOptions) => {
 		const active = () => {
 			if (disposed || t.closed || t.poisoned || t.controller.signal.aborted || t.record.status !== "running") throw t.poisoned ?? new Error("Task is no longer running");
 			if (expired(t)) { finish(t, "failed", timeoutError); throw new Error(timeoutError.message); }
@@ -159,15 +166,15 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 			if (disposed || terminal(t.record)) return;
 			commit(t, { ...t.record, status: "running", activity: "starting" });
 			active();
-			const engine = await abortable(deps.engineFor(clone(t.record.model), t.record.purpose, clone(t.record.options)), t.controller.signal);
+			const engine = await abortable(deps.engineFor(clone(t.record.model), t.record.purpose, liveOptions), t.controller.signal);
 			active();
 			const context: PluginWorkerContext = Object.freeze({ taskId: t.record.id, input: freeze(json(t.record.input)), signal: t.controller.signal });
-			const resultValidator = validatePluginSchema(d.resultSchema);
+			const resultValidator = Compile(d.resultSchema);
 			const names = new Set(["submit_result"]);
 			const tools = (d.tools?.(context) ?? []).map((tool): AgentTool<any> => {
 				if (typeof tool.name !== "string" || !tool.name.length) throw new Error("Worker tool name is required");
 				if (names.has(tool.name)) throw new Error(`Duplicate/reserved worker tool name: ${tool.name}`);
-				names.add(tool.name); validatePluginSchema(tool.parameters);
+				names.add(tool.name); Compile(tool.parameters);
 				if (typeof tool.execute !== "function") throw new Error(`Worker tool execute is required: ${tool.name}`);
 				return { ...tool, parameters: clone(tool.parameters),
 					...(tool.prepareArguments ? { prepareArguments: (...args) => { active(); return tool.prepareArguments!(...args); } } : {}),
@@ -252,13 +259,14 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 			open(); id(input.id, "worker id");
 			if (definitions.has(input.id)) throw new Error(`Worker already registered: ${input.id}`);
 			if (typeof input.instructions !== "string" || (input.tools !== undefined && typeof input.tools !== "function") || (input.validateResult !== undefined && typeof input.validateResult !== "function")) throw new Error("Invalid worker definition");
-			validatePluginSchema(input.resultSchema);
+			Compile(input.resultSchema);
 			const d = { ...input, resultSchema: clone(input.resultSchema) }; definitions.set(d.id, d);
 			return () => { if (definitions.get(d.id) !== d) return; definitions.delete(d.id); for (const t of tasks.values()) if (t.record.definitionId === d.id && !terminal(t.record)) finish(t, "interrupted", { code: "interrupted", message: "Worker definition unregistered" }); };
 		},
 		start(definitionId, input) {
 			open(); id(definitionId, "worker id");
-			const options = acceptedOptions(input);
+			const liveOptions = inferenceOptions(input?.options);
+			const options = acceptedOptions(input, liveOptions);
 			const existing = [...tasks.values()].find(t => t.record.requestId === options.requestId);
 			if (existing) {
 				if (existing.record.definitionId !== definitionId || canonical(acceptedOptions(existing.record)) !== canonical(options)) throw new Error("requestId was already used for a different worker request");
@@ -285,7 +293,7 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 				};
 				schedule();
 			}
-			notify(t); queueMicrotask(() => { void execute(t, d); });
+			notify(t); queueMicrotask(() => { void execute(t, d, options.options ? liveOptions : undefined); });
 			return snapshot(t);
 		},
 		list() { return [...tasks.values()].map(snapshot); },

@@ -11,7 +11,7 @@ import { createPluginHost } from "../src/server/plugin-host.ts";
 import type { PluginBackendContext, PluginInference, PluginLearningData, PluginToolContext } from "../src/core/plugins.ts";
 import type { PluginAgentService } from "../src/core/plugin-agents.ts";
 import type { PluginWorkerService } from "../src/core/plugin-workers.ts";
-import { validatePluginSchema, validatePluginInferenceOptions } from "../src/core/plugin-validation.ts";
+import { Compile } from "typebox/compile";
 import type { AgentBuildOptions } from "../src/agent/teacher-agent.ts";
 import type { PiEngine } from "../src/agent/models.ts";
 
@@ -291,28 +291,23 @@ test("invalid native names, duplicate names, and malformed factories isolate the
 	assert.equal(f.host.list()[0]!.status, "active");
 });
 
-test("basic native-schema hygiene preserves extensions/unions/refs and ignores annotation data", () => {
+test("TypeBox compilation preserves extensions, unions, references and annotations", () => {
 	const schema = {
 		type: "object", $defs: { choice: { type: ["string", "null"] } },
 		properties: { choice: { $ref: "#/$defs/choice" } }, required: ["choice"],
 		default: { type: "literal-data-not-a-type" }, examples: [{ properties: "literal-data" }],
 		"x-extension": { type: "extension-owned", anyOf: "not-a-schema-position" },
 	};
-	const validator = validatePluginSchema(schema);
+	const validator = Compile(schema);
 	assert.equal(validator.Check({ choice: null }), true);
 	assert.equal(validator.Check({ choice: "native" }), true);
 	assert.equal(validator.Check({ choice: 42 }), false);
-	assert.equal(validatePluginSchema(Type.BigInt()).Check(1n), true);
-	assert.equal(validatePluginSchema(Type.Function([Type.String()], Type.Boolean())).Check(() => true), true);
-	assert.equal(validatePluginSchema(true).Check("any data"), true);
-	assert.equal(validatePluginSchema(false).Check("any data"), false);
-	assert.doesNotThrow(() => validatePluginSchema({ enum: [{ type: "data" }, { properties: [] }] }));
-	assert.doesNotThrow(() => validatePluginSchema({ type: "string", required: false, exclusiveMinimum: false }));
-	for (const malformed of [
-		{ type: "not-a-json-schema-type" }, { properties: { nested: { type: "bogus" } } },
-		{ properties: { nested: { anyOf: "not-an-array" } } }, { properties: [] },
-		{ $defs: { nested: { items: 42 } } }, { required: "not-an-array" },
-	]) assert.throws(() => validatePluginSchema(malformed), /Malformed native schema/);
+	assert.equal(Compile(Type.BigInt()).Check(1n), true);
+	assert.equal(Compile(Type.Function([Type.String()], Type.Boolean())).Check(() => true), true);
+	assert.equal(Compile(true as never).Check("any data"), true);
+	assert.equal(Compile(false as never).Check("any data"), false);
+	assert.doesNotThrow(() => Compile({ enum: [{ type: "data" }, { properties: [] }] }));
+	assert.doesNotThrow(() => Compile({ type: "string", required: false, exclusiveMinimum: false }));
 });
 
 test("malformed parameter/output schemas omit the whole package; later valid packages and native core still run", async t => {
@@ -322,10 +317,8 @@ test("malformed parameter/output schemas omit the whole package; later valid pac
 	good.registerInstructions({ agents: ["teacher"], text: "Valid appendix" });
 	good.registerTools({ agents: ["teacher"], create: () => [native("shared_schema_tool")] });
 	for (const [field, schema] of [
-		["parameters", { type: "not-a-json-schema-type" }],
-		["parameters", { type: "object", properties: { nested: { anyOf: "not-an-array" } } }],
-		["outputSchema", { type: "not-a-json-schema-type" }],
-		["outputSchema", { type: "object", properties: { nested: { type: "bogus" } } }],
+		["parameters", { type: "string", pattern: "[" }],
+		["outputSchema", { type: "object", properties: { text: { type: "string", pattern: "[" } } }],
 	] as const) {
 		const off = bad.registerTools({ agents: ["teacher"], create: () => [{ ...native("shared_schema_tool"), [field]: schema }] });
 		const faux = createFauxCore({}); faux.setResponses([fauxAssistantMessage("Core remains usable")]);
@@ -334,21 +327,20 @@ test("malformed parameter/output schemas omit the whole package; later valid pac
 		assert.ok(agent.state.systemPrompt.includes("Valid appendix"));
 		assert.ok(!agent.state.systemPrompt.includes("Must not poison core"));
 		assert.equal(f.host.list()[0]!.status, "active");
-		assert.match(f.host.list()[0]!.error!, /Invalid native plugin tool schema/);
+		assert.match(f.host.list()[0]!.error!, /Invalid native plugin tool schema.*Invalid regular expression: .*Unterminated character class/);
 		assert.equal(f.host.list()[1]!.error, undefined);
 		await agent.prompt("Offline schema regression");
 		assert.equal(faux.state.callCount, 1); off();
 	}
 });
 
-test("shared inference-option validation preserves the exact existing generation allowlist", () => {
-	assert.deepEqual(validatePluginInferenceOptions(undefined), {});
-	for (const cacheRetention of ["none", "short", "long"] as const) {
-		const options = { cacheRetention, maxTokens: 12, temperature: 0, reasoning: "high" as const, thinkingBudgets: { high: 12 }, metadata: { nested: ["data"] } };
-		const safe = validatePluginInferenceOptions(options);
-		assert.deepEqual(safe, options); assert.notEqual(safe.metadata, options.metadata);
-	}
-	for (const options of [{ cacheRetention: "invalid" }, { maxTokens: 0 }, { signal: new AbortController().signal }, { apiKey: "not-allowed" }, { thinkingBudgets: { off: 1 } }]) assert.throws(() => validatePluginInferenceOptions(options as never));
+test("registers an unchanged tool schema that TypeBox accepts", async t => {
+	const f = fixture(t); f.plugin(); const context = await f.context();
+	const schema = { type: "object", properties: [], additionalProperties: false };
+	context.registerTools({ agents: ["teacher"], create: () => [{ ...native("native_shape"), parameters: schema }] });
+	const tool = f.host.agentContributions(turn(), []).tools[0]!;
+	assert.equal(tool.parameters, schema);
+	assert.equal(Compile(tool.parameters).Check({}), true);
 });
 
 test("captured executions combine caller/activation abort, fence late updates, and reject noncooperative late success", async t => {

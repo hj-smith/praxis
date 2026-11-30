@@ -241,16 +241,29 @@ test("denied usage is not accounted; accounting storage errors stop before tools
 	const g = good.service.start("worker", options()); const out = await good.service.wait(g.id); assert.equal(out.status, "failed"); assert.equal(out.error.code, "storage_error"); assert.equal(effects, 1);
 });
 
-test("definition/input/options/identifier hygiene rejects before acceptance", async t => {
+test("compiler, input and identifier errors surface before acceptance", async t => {
 	const f = fixture(t);
-	assert.throws(() => f.register({ resultSchema: { type: "object", properties: [] } as never }), /schema/);
+	assert.throws(() => f.register({ resultSchema: { type: "string", pattern: "[" } as never }), /Unterminated character class/);
 	f.register(); assert.throws(() => f.register(), /already registered/);
-	for (const patch of [{ requestId: "" }, { input: undefined }, { input: { bad: Infinity } }, { maxTurns: 0 }, { maxTurns: -1 }, { maxTurns: 1.5 }, { maxTurns: Infinity }, { maxTurns: NaN }, { maxTurns: null }, { maxTurns: "4" }, { maxTurns: Number.MAX_SAFE_INTEGER + 1 }, { model: { id: "offline" } }, { purpose: "other" }, { timeoutMs: -1 }, { options: { apiKey: "secret" } }, { options: { maxTokens: Infinity } }]) {
+	for (const patch of [{ requestId: "" }, { input: undefined }, { input: { bad: Infinity } }, { maxTurns: 0 }, { maxTurns: -1 }, { maxTurns: 1.5 }, { maxTurns: Infinity }, { maxTurns: NaN }, { maxTurns: null }, { maxTurns: "4" }, { maxTurns: Number.MAX_SAFE_INTEGER + 1 }, { model: { id: "offline" } }, { purpose: "other" }, { timeoutMs: -1 }]) {
 		assert.throws(() => f.service.start("worker", options(patch as never)));
 	}
 	assert.equal(f.service.list().length, 0); assert.equal(f.calls.length, 0);
 	assert.throws(() => f.service.get("../unsafe"), /id/);
 	assert.throws(() => f.service.start("missing", options()), /unavailable/);
+});
+
+test("worker dispatch retains SDK options and ignores unknown names", async t => {
+	const f = fixture(t, () => message([submit("answer")]));
+	f.register();
+	const metadata = { tag: "before", callback: () => "fixture" };
+	const started = f.service.start("worker", options({ options: { temperature: -1, maxTokens: Infinity, metadata, foo: 1 } as never }));
+	assert.equal((await f.service.wait(started.id)).status, "succeeded");
+	const forwarded = f.bound[0]?.[2] as { metadata: typeof metadata; maxTokens: number };
+	assert.equal(forwarded.metadata, metadata);
+	assert.equal(forwarded.maxTokens, Infinity);
+	assert.equal(Object.hasOwn(forwarded, "foo"), false);
+	assert.deepEqual(f.store.get(started.id)?.options, { temperature: -1, maxTokens: null, metadata: { tag: "before" } });
 });
 
 test("stream subscriptions coalesce current progress and reattach without replaying chunks", async t => {

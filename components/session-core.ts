@@ -39,7 +39,7 @@ import {
 	type SessionPricing,
 } from "../src/core";
 
-import { copyImmutableData, pendingPluginQuestionOf, pluginQuestionCallsOf } from "../src/core/index.ts";
+import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "../src/core/index.ts";
 import { pluginQuestionOccurrenceKey, samePluginQuestionOccurrence, type PluginQuestionAnswerState, type PluginQuestionSnapshot, type PluginQuestionOccurrence } from "../src/core/index.ts";
 
 import type { PluginProblemSnapshot, PluginProblemSubmissionState } from "../src/core/index.ts";
@@ -335,8 +335,7 @@ export class SessionModel {
 
 	constructor(opts: SessionModelOptions) {
 		this.chatId = opts.chatId;
-		this.base = copyImmutableData(opts.initialMessages);
-		this.tail = copyImmutableData(this.tail);
+		this.base = opts.initialMessages;
 		if (pluginQuestionCallsOf(this.base).some(call => call.status === "answerable" || call.status === "unreadable")) { this.reconciliationValue = "syncing"; this.readyRef = false; }
 		this.errorValue = opts.initialError === undefined ? null : { message: opts.initialError };
 		this.automaticContinuationBlocked = opts.initialError !== undefined;
@@ -356,11 +355,10 @@ export class SessionModel {
 		this.onReattachSettled = fn;
 	}
 
-	/** Status/dock updates do not change native history. Immutable message
-	 * identities let all historical question readers share the same analysis. */
+	/** Status and dock updates can reuse the same view of the native history. */
 	private nativeHistory(): LhMessage[] {
 		if (this.history?.base === this.base && this.history.tail === this.tail) return this.history.messages;
-		const messages = copyImmutableData([...this.base, ...this.tail]);
+		const messages = [...this.base, ...this.tail];
 		this.history = { base: this.base, tail: this.tail, messages };
 		return messages;
 	}
@@ -403,10 +401,6 @@ export class SessionModel {
 	/** Mutate model state + notify (the hook re-renders). */
 	private mutate(fn: () => void): void {
 		fn();
-		// Streaming SDK partials and POST inputs remain caller-owned. Detach only
-		// new data, retaining already immutable settled messages and contracts.
-		this.base = copyImmutableData(this.base);
-		this.tail = copyImmutableData(this.tail);
 		this.onChange?.();
 	}
 
@@ -661,7 +655,8 @@ export class SessionModel {
 				// unambiguous. An explicit message.id (if one ever appears on
 				// the wire) still wins.
 				const id = message.id ?? this.streamingMessageId ?? localId();
-				const withId = { ...message, id } as LhMessage;
+				// An SDK partial can be updated in place after this event.
+				const withId = { ...structuredClone(message), id } as LhMessage;
 				if (agent.type === "message_end") {
 					this.incompleteUsageIds.delete(id);
 					if (message.role === "assistant" && message.stopReason === "error") {
@@ -1208,7 +1203,6 @@ export class SessionModel {
 
 	private replaceMessages(record: LhMessage[], turnError?: string, availability?: PluginQuestionAvailability, problemAvailability?: PluginProblemAvailability): void {
 		if (this.imagePostOwner) return;
-		record = copyImmutableData(record);
 		this.mutate(() => {
 			this.base = record;
 			this.pluginQuestionAvailability = availability;
@@ -1243,7 +1237,6 @@ export class SessionModel {
 
 	private appendMessages(record: LhMessage[], availability?: PluginQuestionAvailability, updateAvailability = false, problemAvailability?: PluginProblemAvailability): boolean {
 		if (this.imagePostOwner) return false;
-		record = copyImmutableData(record);
 		const recordIds = new Set(record.map((m) => (m as { id?: string }).id));
 		const baseAbsorbed = this.base.some((m) => !recordIds.has((m as { id?: string }).id));
 		if (baseAbsorbed) return false; // not a pure append — the idle full sync is the net

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Type } from "typebox";
 import { preparePluginProblemType, createPluginProblemParameters, validatePluginProblemInput, validatePluginProblemSubmission, readPluginProblemSnapshot } from "../src/core/plugin-problems.ts";
-import { validatePluginSchema } from "../src/core/plugin-validation.ts";
+import { Compile } from "typebox/compile";
 
 const definition = () => preparePluginProblemType({ id: "code", label: "Coding problem", contractVersion: 1,
   tool: { toolName: "coding_problem", description: "Pose a coding practice problem." },
@@ -13,7 +13,7 @@ const snapshot = () => ({ protocolVersion: 1 as const, problemId: "problem-one",
   input, problemSchema: definition().problemSchema, submissionSchema: definition().submissionSchema, requiresSubmissionRefinement: false, requiresProcessing: false });
 
 test("plugin problems keep native common fields and independently validate their payload", () => {
-  const d = definition(), schema = validatePluginSchema(createPluginProblemParameters(d));
+  const d = definition(), schema = Compile(createPluginProblemParameters(d));
   assert.equal(schema.Check(input), true);
   for (const bad of [{ ...input, modelSolution: undefined }, { ...input, mode: "code" }, { ...input, payload: { starter: 1 } }, { ...input, target: [1] }, { ...input, extra: true }]) assert.equal(schema.Check(bad), false);
   const accepted = validatePluginProblemInput(d, { chatId: "chat", input });
