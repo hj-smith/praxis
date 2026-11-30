@@ -58,8 +58,11 @@ test("voice review: corrupt records are quarantined while valid records recover"
 test("voice review: unrecoverable voice startup errors disable voice without throwing", async () => {
 	const dir=directory(),messages:string[]=[];fs.writeFileSync(path.join(dir,"capability.key"),"invalid test key");
 	const service=startVoiceJobs(dir,dependencies(),m=>messages.push(m));
-	assert.throws(()=>service.status("j"),e=>e instanceof VoiceError&&e.code==="voice_unavailable");
-	await assert.rejects(service.prepare({session_id:"s"},base),/Voice is disabled/);await service.close();assert.equal(messages.length,1);
+	const reason = "Invalid voice capability key; restore the voice data directory.";
+	assert.throws(() => service.status("j"), e => e instanceof VoiceError && e.code === "voice_unavailable" && e.httpStatus === 503 && e.message === reason);
+	await assert.rejects(service.prepare({session_id:"s"}, base), { message: reason });
+	await service.close();
+	assert.deepEqual(messages, ["MCP startVoiceJobs Error"]);
 });
 test("voice review: expired records leave disk and memory after retention", async t => {
 	let now = 1000; const {jobs,dir}=setup(t,dependencies(),()=>now,DEFAULT_VOICE_RETENTION_MS);
