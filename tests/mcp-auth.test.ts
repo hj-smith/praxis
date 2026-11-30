@@ -473,6 +473,12 @@ test("real MCP voice tools restrict review sessions and keep accepting preparati
 	const repeated = await call(review, "prepare_audio_upload", { session_id: "tracked-voice" });
 	assert.equal(repeated.status, 200);
 	assert.equal(repeated.body.result.isError, undefined);
+	const submission = await call(review, "submit_spoken_answer", { session_id: "tracked-voice", audio_base64: Buffer.alloc(3 * 1024 * 1024).toString("base64") });
+	assert.equal(submission.status, 200);
+	assert.equal(submission.body.result.isError, undefined);
+	const recording = JSON.parse(submission.body.result.content[0].text);
+	assert.equal(recording.upload_used, true);
+	assert.equal(recording.upload_offset, 3 * 1024 * 1024);
 	const polled = await call(review, "get_spoken_result", { job_id: job.job_id });
 	assert.equal(polled.status, 200); assert.equal(polled.body.result.isError, undefined);
 	for (const token of [full, legacy]) {
