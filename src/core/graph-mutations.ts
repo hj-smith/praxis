@@ -33,6 +33,9 @@ export interface GraphMutationRecord {
 	deletedNodes?: GraphNode[];
 	/** Full snapshots of removed reasoning chains (`simplify` / `delete-node` / `delete-chain` / `delete-session`). */
 	deletedChains?: GraphChain[];
+	/** Raw ledger lines removed by `delete-node` / `delete-chain`, in ledger order (restore re-appends them verbatim). */
+	deletedNodeLines?: GraphNode[];
+	deletedChainLines?: GraphChain[];
 	/** Layout entries removed along with a node or argument. */
 	positions?: Record<string, Position>;
 	restoredMutationId?: string;
@@ -191,6 +194,8 @@ export function isGraphMutationRecord(v: unknown): v is GraphMutationRecord {
 	if (v.deletedChains !== undefined && (!Array.isArray(v.deletedChains) || !v.deletedChains.every(isSnapshotChain))) {
 		return false;
 	}
+	if (v.deletedNodeLines !== undefined && (!Array.isArray(v.deletedNodeLines) || !v.deletedNodeLines.every(isSnapshotNode))) return false;
+	if (v.deletedChainLines !== undefined && (!Array.isArray(v.deletedChainLines) || !v.deletedChainLines.every(isSnapshotChain))) return false;
 	if (v.positions !== undefined && (!isRecord(v.positions) || !Object.values(v.positions).every(
 		(p) => isRecord(p) && Number.isFinite(p.x) && Number.isFinite(p.y),
 	))) return false;
