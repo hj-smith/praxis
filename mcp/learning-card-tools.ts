@@ -13,7 +13,15 @@ export function registerLearningCardTools(server: McpServer, deps: {
 		try {
 			const read = async () => {
 				const response = await deps.request(pathname, { signal: controller.signal, cache: "no-store" });
-				if (!response.ok) throw new Error("Card read failed");
+				if (!response.ok) {
+					const raw = await response.text();
+					let message = raw;
+					try {
+						const body = JSON.parse(raw);
+						message = body?.error ?? body?.spoken ?? body?.data?.error ?? raw;
+					} catch { /* Keep the original plain-text response. */ }
+					return { isError: true, content: [{ type: "text" as const, text: message }], structuredContent: { spoken: message, data: { error: message } } };
+				}
 				const body = await response.json();
 				// Do not relay upstream spoken text, extra keys or answer-bearing prose for card reads.
 				const envelope = card ? { spoken: "Learning cards. Questions include answers only with review or full access.", data: {
@@ -23,9 +31,10 @@ export function registerLearningCardTools(server: McpServer, deps: {
 				return { content: [{ type: "text" as const, text: JSON.stringify(envelope) }], structuredContent: envelope };
 			};
 			return await Promise.race([read(), new Promise<never>((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error("Card read timeout")); }, 2600); })]);
-		} catch {
-			const envelope = { spoken: "Learning cards temporarily unavailable.", data: { error: "cards_unavailable" } };
-			return { isError: true, content: [{ type: "text" as const, text: JSON.stringify(envelope) }], structuredContent: envelope };
+		} catch (error) {
+			console.error("MCP registerLearningCardTools.invoke", error instanceof Error ? error.constructor.name : typeof error);
+			const message = error instanceof Error ? error.message : String(error);
+			return { isError: true, content: [{ type: "text" as const, text: message }], structuredContent: { spoken: message, data: { error: message } } };
 		} finally { clearTimeout(timer); }
 	}
 	server.registerTool("get_learning_card", {
