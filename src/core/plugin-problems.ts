@@ -4,11 +4,9 @@ import type { PluginCleanup } from "./plugins.ts";
 import type { LhMessage } from "./native-messages.ts";
 import { preparePluginProblemSubmissionImages, type PluginProblemSubmissionImages } from "./plugin-submissions.ts";
 import {
-  clonePluginQuestionJson, freezePluginQuestionValue, preparePluginQuestionType, preparePluginQuestionSchema, createPluginQuestionParameters,
+  clonePluginQuestionJson, compilePluginQuestionSchema, freezePluginQuestionValue, preparePluginQuestionType, preparePluginQuestionSchema, createPluginQuestionParameters,
   type JsonValue, type PluginQuestionEditorKey, type PluginQuestionOccurrence, type PluginQuestionValidationResult,
 } from "./plugin-questions.ts";
-import { checkPluginSchema, preparePluginSchema } from "./plugin-validation.ts";
-import { copyImmutableData, ImmutableReadCache } from "./immutable-data.ts";
 import { practiceProblemInputSchema } from "./practice-problems.ts";
 
 export interface PluginProblemInput<Q = JsonValue> {
@@ -124,17 +122,20 @@ export function preparePluginProblemType<Q extends TSchema, S extends TSchema>(d
     ...(definition.validateSubmission ? { validateSubmission: definition.validateSubmission } : {}),
     ...(definition.processSubmission ? { processSubmission: definition.processSubmission } : {}) });
 }
-const parameters = new ImmutableReadCache<TSchema>();
+const parameters = new WeakMap<TSchema, TSchema>();
 export function createPluginProblemParameters(definition: PluginProblemTypeDefinition): TSchema {
-  // Reuse the existing JSON-schema admission and local-reference rebasing.
   const base = createPluginQuestionParameters(questionAdapter(definition), "probe") as TSchema & { properties: Record<string, TSchema> };
-  return parameters.read(base, undefined, () => buildProblemParameters(base));
+  const cached = parameters.get(base);
+  if (cached) return cached;
+  const prepared = buildProblemParameters(base);
+  parameters.set(base, prepared);
+  return prepared;
 }
 function buildProblemParameters(base: TSchema & { properties: Record<string, TSchema> }): TSchema {
   const common = preparePluginQuestionSchema(practiceProblemInputSchema) as TSchema & { properties: Record<string, TSchema>; required: string[] };
-  const prepared = copyImmutableData({ ...common, additionalProperties: false,
-    properties: { ...common.properties, payload: base.properties.payload }, required: [...common.required, "payload"] }) as TSchema;
-  preparePluginSchema(prepared);
+  const prepared = { ...common, additionalProperties: false,
+    properties: { ...common.properties, payload: base.properties.payload }, required: [...common.required, "payload"] };
+  compilePluginQuestionSchema(prepared);
   return prepared;
 }
 function refinement(callback: ((context: never) => unknown) | undefined, context: unknown): string[] {
@@ -153,18 +154,12 @@ const failed = <T>(message: string): PluginQuestionValidationResult<T> => ({ ok:
 export function validatePluginProblemInput(definition: PluginProblemTypeDefinition, context: { chatId: string; input: unknown }): PluginQuestionValidationResult<PluginProblemInput> {
   try {
     const input = freezePluginQuestionValue(clonePluginQuestionJson(context.input)) as unknown as PluginProblemInput;
-    if (!checkPluginSchema(createPluginProblemParameters(definition), input)) return failed("Problem does not satisfy its input contract.");
+    if (!compilePluginQuestionSchema(createPluginProblemParameters(definition)).Check(input)) return failed("Problem does not satisfy its input contract.");
     const errors = refinement(definition.validateProblem as never, { chatId: context.chatId, contractVersion: definition.contractVersion, input });
     return errors.length ? { ok: false, problems: errors } : { ok: true, value: input };
   } catch { return failed("Problem must be finite JSON satisfying its input contract."); }
 }
-const snapshots = new ImmutableReadCache<PluginProblemSnapshot | null>();
 export function readPluginProblemSnapshot(value: unknown): PluginProblemSnapshot | null {
-  const saved = snapshots.read(value, undefined, () => readProblemSnapshot(value));
-  if (saved) snapshots.seed(saved, undefined, saved);
-  return saved;
-}
-function readProblemSnapshot(value: unknown): PluginProblemSnapshot | null {
   try {
     if (!value || typeof value !== "object" || Array.isArray(value) || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) return null;
     const fields: Record<string, unknown> = {};
@@ -177,8 +172,7 @@ function readProblemSnapshot(value: unknown): PluginProblemSnapshot | null {
         ? preparePluginQuestionSchema(descriptor.value) : descriptor.value });
     }
     const copy = clonePluginQuestionJson(fields) as unknown as PluginProblemSnapshot;
-    // These fields were already detached, checked and frozen above. Preserve
-    // their prepared identity instead of compiling a second clone of each.
+    // Keep the prepared schema objects so each validator remains associated with its contract.
     copy.problemSchema = fields.problemSchema as TSchema;
     copy.submissionSchema = fields.submissionSchema as TSchema;
     if (!copy || copy.protocolVersion !== 1 || typeof copy.problemId !== "string" || !copy.problemId.trim() ||
@@ -188,10 +182,10 @@ function readProblemSnapshot(value: unknown): PluginProblemSnapshot | null {
       tool: { toolName: "saved_problem", description: "Saved problem" }, problemSchema: copy.problemSchema, submissionSchema: copy.submissionSchema });
     const accepted = validatePluginProblemInput(definition, { chatId: "", input: copy.input });
     if (!accepted.ok) return null;
-    return copyImmutableData({ protocolVersion: 1, problemId: copy.problemId, pluginId: copy.pluginId,
+    return { protocolVersion: 1, problemId: copy.problemId, pluginId: copy.pluginId,
       typeId: definition.id, label: definition.label, contractVersion: definition.contractVersion, input: accepted.value,
       problemSchema: definition.problemSchema, submissionSchema: definition.submissionSchema,
-      requiresSubmissionRefinement: copy.requiresSubmissionRefinement, requiresProcessing: copy.requiresProcessing });
+      requiresSubmissionRefinement: copy.requiresSubmissionRefinement, requiresProcessing: copy.requiresProcessing };
   } catch { return null; }
 }
 export function validatePluginProblemSubmission(snapshot: PluginProblemSnapshot, context: { chatId: string; submission: unknown }, definition?: PluginProblemTypeDefinition): PluginQuestionValidationResult<JsonValue> {
@@ -199,7 +193,7 @@ export function validatePluginProblemSubmission(snapshot: PluginProblemSnapshot,
     const saved = readPluginProblemSnapshot(snapshot);
     if (!saved) return failed("Problem contract is unreadable.");
     const submission = freezePluginQuestionValue(clonePluginQuestionJson(context.submission));
-    if (!checkPluginSchema(saved.submissionSchema, submission)) return failed("Submission does not satisfy the saved problem contract.");
+    if (!compilePluginQuestionSchema(saved.submissionSchema).Check(submission)) return failed("Submission does not satisfy the saved problem contract.");
     if (saved.requiresSubmissionRefinement && (!definition || definition.id !== saved.typeId || definition.contractVersion !== saved.contractVersion || !definition.validateSubmission)) return failed("Required submission validation is unavailable.");
     const errors = saved.requiresSubmissionRefinement ? refinement(definition!.validateSubmission as never,
       { chatId: context.chatId, problemId: saved.problemId, contractVersion: saved.contractVersion, input: saved.input, submission }) : [];
@@ -207,11 +201,7 @@ export function validatePluginProblemSubmission(snapshot: PluginProblemSnapshot,
   } catch { return failed("Submission must be finite JSON satisfying its saved problem contract."); }
 }
 
-const submissions = new ImmutableReadCache<PluginProblemSubmission | null>();
 export function readPluginProblemSubmission(value: unknown): PluginProblemSubmission | null {
-  return submissions.read(value, undefined, () => readProblemSubmission(value));
-}
-function readProblemSubmission(value: unknown): PluginProblemSubmission | null {
   try {
     const copy = clonePluginQuestionJson(value) as unknown as PluginProblemSubmission;
     if (!copy || copy.kind !== "plugin-problem-submission" || typeof copy.problemId !== "string" || !copy.problemId ||

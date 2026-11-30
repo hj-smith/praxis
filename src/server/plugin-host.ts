@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { PLUGIN_ID_PATTERN, parsePluginManifest } from "../core/plugins.ts";
-import { validatePluginSchema } from "../core/plugin-validation.ts";
+import { Compile } from "typebox/compile";
 import { createPluginQuestionParameters, preparePluginQuestionType } from "../core/plugin-questions.ts";
 import type { PluginQuestionVariant } from "../core/plugin-questions.ts";
 import type { NativePluginQuestionDefinition } from "../agent/plugin-question-tools.ts";
@@ -435,8 +435,8 @@ export function createPluginHost(deps: PluginHostDependencies) {
 							(tool.executionMode !== undefined && tool.executionMode !== "parallel" && tool.executionMode !== "sequential") ||
 							(tool.replay !== undefined && tool.replay !== "safe" && tool.replay !== "never")) throw new Error(`Invalid native plugin tool definition: ${tool.name}`);
 						try {
-							validatePluginSchema(tool.parameters);
-							if (tool.outputSchema !== undefined) validatePluginSchema(tool.outputSchema);
+							Compile(tool.parameters);
+							if (tool.outputSchema !== undefined) Compile(tool.outputSchema);
 						} catch (error) { throw new Error(`Invalid native plugin tool schema (${tool.name}): ${errorText(error)}`); }
 						packageNames.add(tool.name);
 						const execute = tool.execute, prepare = tool.prepareArguments;
@@ -463,7 +463,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					const tool = definition[variant];
 					if (!tool) continue;
 					if (names.has(tool.toolName) || packageNames.has(tool.toolName)) throw new Error(`Plugin tool name collision: ${tool.toolName}`);
-					validatePluginSchema(createPluginQuestionParameters(definition, variant));
+					createPluginQuestionParameters(definition, variant);
 					packageNames.add(tool.toolName);
 					questionTypes.push(Object.freeze({
 						pluginId: pkg.info.id, definition, variant, signal: activation.controller.signal,
@@ -474,7 +474,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 				if (turn.agent === "practice") for (const definition of problems) {
 					const tool = definition.tool;
 					if (names.has(tool.toolName) || packageNames.has(tool.toolName)) throw new Error(`Plugin tool name collision: ${tool.toolName}`);
-					validatePluginSchema(createPluginProblemParameters(definition));
+					createPluginProblemParameters(definition);
 					packageNames.add(tool.toolName);
 					problemTypes.push(Object.freeze({ pluginId: pkg.info.id, definition,
 						signal: AbortSignal.any([activation.controller.signal, problemControllers.get(definition)!.signal]),
