@@ -18,7 +18,6 @@ import {
 	applyArenaVerdict,
 	createArenaSession,
 	formatScopedPropositionStatement,
-	interrogateArenaDeterministic,
 	validateScopedVerdict,
 	type ArenaEvidenceSlice,
 	type ArenaLocale,
@@ -141,11 +140,11 @@ function parseAgentJson(raw: string): unknown {
 	const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
 	try {
 		return JSON.parse(cleaned);
-	} catch {
+	} catch (error) {
 		const start = cleaned.indexOf("{");
 		const end = cleaned.lastIndexOf("}");
 		if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
-		throw new Error("Invalid JSON from Arena agent");
+		throw error;
 	}
 }
 
@@ -172,7 +171,8 @@ async function runPromptJson(engine: PiEngine, systemPrompt: string, userPrompt:
 		throw new Error("Arena agent returned no assistant reply");
 	}
 	if (message.stopReason === "error" || message.stopReason === "aborted") {
-		throw new Error(message.errorMessage || "Arena model generation failed");
+		const reason = message.errorMessage || "Arena model generation failed";
+		throw Object.assign(new Error(reason), { status: Number(/^(?:HTTP\s+)?([45]\d{2})\b/i.exec(reason)?.[1] ?? 502) });
 	}
 	const text = message.content
 		.filter((part) => part.type === "text")
@@ -199,107 +199,97 @@ function createSlotArenaLlm(settingsStore: Pick<SettingsStore, "readSettings">):
 	return {
 		async openingClash(session) {
 			const cheap = resolveCheap();
-			if (!cheap) return null;
-			try {
-				const langRule = session.locale === "zh-CN" ? "Write strictly in Simplified Chinese (zh-CN)." : "Write strictly in English.";
-				const parsed = await runPromptJson(
+			if (!cheap) throw new ArenaServiceError(503, "Arena requires a configured cheap model");
+			const langRule = session.locale === "zh-CN" ? "Write strictly in Simplified Chinese (zh-CN)." : "Write strictly in English.";
+			const parsed = await runPromptJson(
+				cheap,
+				[
+					"You generate opening statements for a two-counsel Socratic epistemic arena.",
+					"Advocate defends the primary mechanism of the contested claim using available evidence.",
+					"Critic challenges unstated boundary conditions, confounders, `[unverified source]` assumptions, and conflicts with existing graph propositions.",
+					"Keep each opening to 2–3 sharp, substantive sentences.",
+					langRule,
+					'Output ONLY JSON: {"advocateOpening":"...","criticOpening":"..."}',
+				].join("\n\n"),
+				JSON.stringify({
+					claim: session.claim,
+					isUnverifiedSource: session.isUnverifiedSource,
+					conflicts: session.conflicts,
+					evidence: session.evidence,
+				}),
+			);
+			if (Value.Check(openingClashSchema, parsed)) return parsed;
+			throw new ArenaServiceError(502, "Arena model returned invalid opening statements");
+		},
+
+		async interrogate(session, input) {
+			const cheap = resolveCheap();
+			if (!cheap) throw new ArenaServiceError(503, "Arena requires a configured cheap model");
+			const langRule = session.locale === "zh-CN" ? "Respond strictly in Simplified Chinese (zh-CN)." : "Respond strictly in English.";
+			const cited = session.evidence.filter((e) => input.citedEvidenceIds.includes(e.id));
+
+			let advocateReply: string | undefined;
+			let criticReply: string | undefined;
+
+			if (input.target === "advocate" || input.target === "both") {
+				const advRaw = await runPromptJson(
 					cheap,
 					[
-						"You generate opening statements for a two-counsel Socratic epistemic arena.",
-						"Advocate defends the primary mechanism of the contested claim using available evidence.",
-						"Critic challenges unstated boundary conditions, confounders, `[unverified source]` assumptions, and conflicts with existing graph propositions.",
-						"Keep each opening to 2–3 sharp, substantive sentences.",
+						`You are ${session.advocateName}, defending the core causal claim under cross-examination.`,
+						"Answer the Presiding Learner's question directly in 2–3 crisp sentences. Concede realistic parameter bounds where forced, while defending the core mechanism.",
 						langRule,
-						'Output ONLY JSON: {"advocateOpening":"...","criticOpening":"..."}',
+						'Output ONLY JSON: {"reply":"..."}',
+					].join("\n\n"),
+					JSON.stringify({
+						claim: session.claim,
+						question: input.question,
+						citedEvidence: cited,
+						recentTurns: session.turns.slice(-4),
+					}),
+				);
+				if (!Value.Check(singleRoleSchema, advRaw)) throw new ArenaServiceError(502, "Arena model returned an invalid advocate reply");
+				advocateReply = advRaw.reply;
+			}
+
+			if (input.target === "critic" || input.target === "both") {
+				const crtRaw = await runPromptJson(
+					cheap,
+					[
+						`You are ${session.criticName}, a rigorous peer-review critic exposing hidden assumptions, confounders, and [unverified source] risks.`,
+						"Answer the Presiding Learner's question in 2–3 sharp sentences, pinpointing the exact scope condition or fallacy that must be bounded.",
+						langRule,
+						'Output ONLY JSON: {"reply":"..."}',
 					].join("\n\n"),
 					JSON.stringify({
 						claim: session.claim,
 						isUnverifiedSource: session.isUnverifiedSource,
 						conflicts: session.conflicts,
-						evidence: session.evidence,
+						question: input.question,
+						advocateJustSaid: advocateReply,
+						citedEvidence: cited,
 					}),
 				);
-				if (Value.Check(openingClashSchema, parsed)) return parsed;
-				return null;
-			} catch {
-				return null;
+				if (!Value.Check(singleRoleSchema, crtRaw)) throw new ArenaServiceError(502, "Arena model returned an invalid critic reply");
+				criticReply = crtRaw.reply;
 			}
-		},
 
-		async interrogate(session, input) {
-			const cheap = resolveCheap();
-			if (!cheap) return null;
-			const langRule = session.locale === "zh-CN" ? "Respond strictly in Simplified Chinese (zh-CN)." : "Respond strictly in English.";
-			const cited = session.evidence.filter((e) => input.citedEvidenceIds.includes(e.id));
-
-			try {
-				let advocateReply: string | undefined;
-				let criticReply: string | undefined;
-
-				if (input.target === "advocate" || input.target === "both") {
-					const advRaw = await runPromptJson(
-						cheap,
-						[
-							`You are ${session.advocateName}, defending the core causal claim under cross-examination.`,
-							"Answer the Presiding Learner's question directly in 2–3 crisp sentences. Concede realistic parameter bounds where forced, while defending the core mechanism.",
-							langRule,
-							'Output ONLY JSON: {"reply":"..."}',
-						].join("\n\n"),
-						JSON.stringify({
-							claim: session.claim,
-							question: input.question,
-							citedEvidence: cited,
-							recentTurns: session.turns.slice(-4),
-						}),
-					);
-					if (Value.Check(singleRoleSchema, advRaw)) advocateReply = advRaw.reply;
-				}
-
-				if (input.target === "critic" || input.target === "both") {
-					const crtRaw = await runPromptJson(
-						cheap,
-						[
-							`You are ${session.criticName}, a rigorous peer-review critic exposing hidden assumptions, confounders, and [unverified source] risks.`,
-							"Answer the Presiding Learner's question in 2–3 sharp sentences, pinpointing the exact scope condition or fallacy that must be bounded.",
-							langRule,
-							'Output ONLY JSON: {"reply":"..."}',
-						].join("\n\n"),
-						JSON.stringify({
-							claim: session.claim,
-							isUnverifiedSource: session.isUnverifiedSource,
-							conflicts: session.conflicts,
-							question: input.question,
-							advocateJustSaid: advocateReply,
-							citedEvidence: cited,
-						}),
-					);
-					if (Value.Check(singleRoleSchema, crtRaw)) criticReply = crtRaw.reply;
-				}
-
-				let exposedTension: string | undefined;
-				const strong = resolveStrong();
-				if (strong && (advocateReply || criticReply)) {
-					try {
-						const refRaw = await runPromptJson(
-							strong,
-							[
-								"Extract the single sharpest scope condition (适用边界条件) surfaced in this cross-examination exchange, in <= 20 words.",
-								langRule,
-								'Output ONLY JSON: {"exposedTension":"..."}',
-							].join("\n\n"),
-							JSON.stringify({ question: input.question, advocateReply, criticReply }),
-						);
-						if (Value.Check(refereeTensionSchema, refRaw)) exposedTension = refRaw.exposedTension;
-					} catch {
-						// Referee tension extraction is optional; deterministic fallback supplies one if needed.
-					}
-				}
-
-				if (!advocateReply && !criticReply) return null;
-				return { advocateReply, criticReply, exposedTension };
-			} catch {
-				return null;
+			let exposedTension: string | undefined;
+			const strong = resolveStrong();
+			if (strong && (advocateReply || criticReply)) {
+				const refRaw = await runPromptJson(
+					strong,
+					[
+						"Extract the single sharpest scope condition (适用边界条件) surfaced in this cross-examination exchange, in <= 20 words.",
+						langRule,
+						'Output ONLY JSON: {"exposedTension":"..."}',
+					].join("\n\n"),
+					JSON.stringify({ question: input.question, advocateReply, criticReply }),
+				);
+				if (!Value.Check(refereeTensionSchema, refRaw)) throw new ArenaServiceError(502, "Arena model returned an invalid referee reply");
+				exposedTension = refRaw.exposedTension;
 			}
+
+			return { advocateReply, criticReply, exposedTension };
 		},
 	};
 }
@@ -400,7 +390,7 @@ export function createArenaService(deps: ArenaServiceDeps) {
 			}
 
 			const sessionId = `arena_${randomBytes(6).toString("hex")}`;
-			let session = createArenaSession({
+			const init = {
 				id: sessionId,
 				claim: request.claim?.trim() || targetNode?.statement || querySeed,
 				targetNodeId: targetNode?.id ?? (request.claim ? undefined : propositions[0]?.id),
@@ -412,20 +402,12 @@ export function createArenaService(deps: ArenaServiceDeps) {
 				evidence: evidenceSlices,
 				locale: inferredLocale,
 				now,
-			});
-
-			const llmOpening = await llm.openingClash?.(session);
-			if (llmOpening) {
-				session = {
-					...session,
-					turns: session.turns.map((t) => {
-						if (t.speaker === "advocate") return { ...t, text: llmOpening.advocateOpening.trim() };
-						if (t.speaker === "critic") return { ...t, text: llmOpening.criticOpening.trim() };
-						return t;
-					}),
-				};
+			};
+			const opening = await llm.openingClash?.(createArenaSession(init));
+			if (!opening?.advocateOpening.trim() || !opening.criticOpening.trim()) {
+				throw new ArenaServiceError(502, "Arena model did not return both opening statements");
 			}
-
+			const session = createArenaSession({ ...init, ...opening });
 			registry.set(session.id, session);
 			return { session };
 		},
@@ -450,29 +432,13 @@ export function createArenaService(deps: ArenaServiceDeps) {
 				: [];
 
 			const now = clock();
-			const fallbackReplies = interrogateArenaDeterministic(current, {
-				question,
-				target,
-				citedEvidenceIds,
-			});
-
-			const llmReplies = await llm.interrogate?.(current, {
-				question,
-				target,
-				citedEvidenceIds,
-			});
-
-			const replies = {
-				advocateReply:
-					target === "advocate" || target === "both"
-						? llmReplies?.advocateReply?.trim() || fallbackReplies.advocateReply
-						: undefined,
-				criticReply:
-					target === "critic" || target === "both"
-						? llmReplies?.criticReply?.trim() || fallbackReplies.criticReply
-						: undefined,
-				exposedTension: llmReplies?.exposedTension?.trim() || fallbackReplies.exposedTension,
-			};
+			const llmReplies = await llm.interrogate?.(current, { question, target, citedEvidenceIds });
+			const advocateReply = target === "critic" ? undefined : llmReplies?.advocateReply?.trim();
+			const criticReply = target === "advocate" ? undefined : llmReplies?.criticReply?.trim();
+			if ((target !== "critic" && !advocateReply) || (target !== "advocate" && !criticReply)) {
+				throw new ArenaServiceError(502, "Arena model did not return the requested reply");
+			}
+			const replies = { advocateReply, criticReply, exposedTension: llmReplies?.exposedTension?.trim() };
 
 			const updated = applyArenaInterrogation(current, {
 				question,
@@ -535,7 +501,7 @@ export function createArenaService(deps: ArenaServiceDeps) {
 					const freshId = `n_${randomBytes(6).toString("hex")}`;
 					deps.graphStore.appendNode({
 						id: freshId,
-						name: titleFromPrompt(current.topicTitle || validated.refinedStatement),
+						name: validated.refinedStatement ? titleFromPrompt(current.topicTitle || validated.refinedStatement) : current.locale === "zh-CN" ? "未命名命题" : "Untitled proposition",
 						statement: scopedStatement,
 						aliases: validated.scopeConditions,
 						createdAt: now,
@@ -630,9 +596,7 @@ export async function arenaResponse(
 				{ status: error.status },
 			);
 		}
-		return Response.json(
-			{ error: error instanceof Error ? error.message : "Arena service error" },
-			{ status: 500 },
-		);
+		const status = error instanceof Error && "status" in error && typeof error.status === "number" && Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status });
 	}
 }
