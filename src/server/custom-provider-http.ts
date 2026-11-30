@@ -1,49 +1,32 @@
-/** PR #62's connect/manual-model/offline-pin workflow, with host request,
- * credential-binding and optimistic-write boundaries. No secret reaches GET. */
-import { createHmac, randomBytes } from "node:crypto";
+/** PR #62's connect/manual-model/offline-pin workflow, with host request
+ * and credential-binding boundaries. No secret reaches GET. */
+import { randomBytes } from "node:crypto";
 import { normalizeBaseUrl, parseModelIds, sanitizeCustomModelOverrides, type CustomProviderSettings } from "../core/settings.ts";
 import { readSettings, writeSettings } from "../store/settings.ts";
 import { readCustomAuth } from "../store/auth.ts";
 import { customAuthState, customKeyAuthorized, persistCustomAuth } from "./custom-provider-auth.ts";
-import type { CustomAuthBinding } from "../core/custom-provider-auth.ts";
+import { CUSTOM_ADDRESS_CHANGED, type CustomAuthBinding } from "../core/custom-provider-auth.ts";
 import { desktopAPIAuthorized } from "./desktop-access.ts";
 import { subscriptionRequestOrigin } from "./web-subscription-http.ts";
 import { discoverModels, mergeManualModels, syncCustomProvider } from "./custom-provider.ts";
 import { parseCustomModelOverridesBody } from "./settings-body.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 
-const revisionKey = Symbol.for("learnharness.custom-provider-revision");
-const globals = globalThis as typeof globalThis & { [revisionKey]?: Buffer };
-const secret = globals[revisionKey] ??= randomBytes(32);
 const failure = (error: string, status = 400) => Response.json({ error }, { status });
-const stale = () => failure("Custom configuration or credentials changed. Reload configuration and retry.", 409);
-
-function snapshot(inspectKey = false) {
-	const record = readSettings() ?? { version: 1 };
-	const cp = record.customProvider;
-	// Keyless never looks up a key for authentication or revision generation.
-	// An explicit API-key inspection is used only after the user selects that mode.
-	const auth = customAuthState(inspectKey);
-	const key = auth.key;
-	// Public revisions contain configuration only, never credential material.
-	// Effective credentials are compared privately across the awaited probe.
-	const etag = `"${createHmac("sha256", secret).update(JSON.stringify([cp ?? null, auth.binding ?? null, auth.readable])).digest("base64url")}"`;
-	return { record, cp, auth, key, etag };
-}
 
 function response(body: object) {
-	return Response.json(body, { headers: { etag: snapshot().etag, "cache-control": "no-store" } });
+	return Response.json(body, { headers: { "cache-control": "no-store" } });
 }
 
 export function customProviderGet(request: Request): Response {
 	const inspect = new URL(request.url).searchParams.get("authMode") === "apiKey";
-	const current = snapshot();
-	const s = snapshot(inspect || current.cp?.authMode === "apiKey");
+	const cp = readSettings()?.customProvider;
+	const auth = customAuthState(inspect || cp?.authMode === "apiKey");
 	return response({
-		baseUrl: s.cp?.baseUrl ?? "", authMode: s.cp?.authMode ?? "keyless",
-		models: s.cp?.models ?? [], overrides: s.cp?.overrides ?? {}, manualModels: s.cp?.manualModels ?? [],
-		keyPresent: Boolean(s.key), keySource: s.auth.source,
-		keyReuseRequired: Boolean(s.key) && !customKeyAuthorized(s.cp, s.auth),
+		baseUrl: cp?.baseUrl ?? "", authMode: cp?.authMode ?? "keyless",
+		models: cp?.models ?? [], overrides: cp?.overrides ?? {}, manualModels: cp?.manualModels ?? [],
+		keyPresent: Boolean(auth.key), keySource: auth.source,
+		keyReuseRequired: Boolean(auth.key) && !customKeyAuthorized(cp, auth),
 	});
 }
 
@@ -81,7 +64,16 @@ function commit(cp: CustomProviderSettings | undefined, binding?: CustomAuthBind
 	syncCustomProvider();
 }
 
-export async function customProviderMutation(request: Request): Promise<Response> {
+export function customProviderMutation(request: Request): Promise<Response> {
+	return mutate(request, false);
+}
+
+export function customProviderServiceMutation(request: Request): Promise<Response> {
+	// The model-services panel can show a warning alongside a successful save.
+	return mutate(request, true);
+}
+
+async function mutate(request: Request, allowDiscoveryFailure: boolean): Promise<Response> {
 	if (!authorized(request)) return failure("Custom configuration requires a trusted same-origin request.", 403);
 	if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return failure("JSON content-type is required.", 415);
 	try {
@@ -90,9 +82,9 @@ export async function customProviderMutation(request: Request): Promise<Response
 		const body = await readBoundedJson(request, 64 * 1024, request.method === "DELETE");
 		if (!body || typeof body !== "object" || Array.isArray(body)) return failure("Invalid JSON body");
 		const raw = body as Record<string, unknown>;
-		const before = snapshot(raw.authMode === "apiKey");
-		if (!before.auth.readable) return failure("Custom authorization storage is unavailable. No changes were saved.", 500);
-		if (request.headers.get("if-match") !== before.etag) return stale();
+		const cp = readSettings()?.customProvider;
+		const auth = customAuthState(raw.authMode === "apiKey");
+		if (!auth.readable) return failure("Custom authorization storage is unavailable. No changes were saved.", 500);
 		if (request.method === "DELETE") {
 			commit(undefined, { version: 1, id: randomBytes(16).toString("hex"), authMode: "disabled" });
 			return response({ ok: true });
@@ -100,9 +92,9 @@ export async function customProviderMutation(request: Request): Promise<Response
 		if (request.method === "PATCH") {
 			const parsed = parseCustomModelOverridesBody(raw);
 			if (!parsed.ok) return failure(parsed.error);
-			if (!before.cp?.baseUrl) return failure("No custom endpoint configured", 409);
-			const overrides = sanitizeCustomModelOverrides(parsed.settings, before.cp.models?.map((m) => m.id));
-			commit({ ...before.cp, overrides });
+			if (!cp?.baseUrl) return failure("No custom endpoint configured", 400);
+			const overrides = sanitizeCustomModelOverrides(parsed.settings, cp.models?.map((m) => m.id));
+			commit({ ...cp, overrides });
 			return response({ ok: true, overrides });
 		}
 		if (request.method !== "POST") return failure("Unsupported method", 405);
@@ -113,36 +105,34 @@ export async function customProviderMutation(request: Request): Promise<Response
 		if (raw.key !== undefined && typeof raw.key !== "string") return failure("API key must be a string.");
 		const supplied = typeof raw.key === "string" ? raw.key.trim() : undefined;
 		if (authMode === "apiKey" && supplied === "") return failure("Choose Keyless to clear authentication.");
-		const envOwned = before.auth.source === "env";
+		const envOwned = auth.source === "env";
 		if (envOwned && supplied) return failure("Environment owns the effective key. Change the environment or explicitly reuse that key.");
-		// A shadowed file key is not the key that will run. Require consent for
-		// the actual environment key when authorizing a different endpoint.
+		// Explicit reuse authorizes the effective credential, not a shadowed file key.
 		const hasNewEffectiveKey = Boolean(supplied) && !envOwned;
-		const changedTarget = before.cp?.baseUrl !== base;
-		if (authMode === "apiKey" && (changedTarget || !customKeyAuthorized(before.cp, before.auth)) && !hasNewEffectiveKey && raw.reuseKey !== true) {
-			return failure("Enter a new key or explicitly allow reuse of the effective existing key for this URL.");
+		const changedTarget = cp?.baseUrl !== base;
+		if (authMode === "apiKey" && (changedTarget || !customKeyAuthorized(cp, auth)) && !hasNewEffectiveKey && raw.reuseKey !== true) {
+			return failure(CUSTOM_ADDRESS_CHANGED);
 		}
-		const effectiveKey = authMode === "apiKey" ? (envOwned ? before.key : supplied || before.key) : undefined;
+		const effectiveKey = authMode === "apiKey" ? (envOwned ? auth.key : supplied || auth.key) : undefined;
 		if (authMode === "apiKey" && !effectiveKey) return failure("API key mode requires an effective key.");
 		const manualModels = parseModelIds(raw.manualModels);
 		if (manualModels.length > 10_000) return failure("Model list exceeds 10000 entries");
 		const found = await discoverModels(base, effectiveKey);
-		if (!found.ok && (found.fatal || found.status === 401 || found.status === 403)) return failure(found.error, 502);
-		if (!found.ok && !manualModels.length) return failure(`${found.error}. If this endpoint has no /models list, add model IDs manually.`, 502);
-		// Discovery yields; both the custom record and the credential must still
-		// match. Unrelated settings edits are preserved by commit's fresh merge.
-		const now = snapshot(authMode === "apiKey");
-		if (before.etag !== now.etag || JSON.stringify(before.auth) !== JSON.stringify(now.auth)) return stale();
-		const discovered = found.ok ? found.models : !changedTarget ? before.cp?.models ?? [] : [];
+		if (!found.ok && (found.redirected || (!allowDiscoveryFailure && (found.fatal || found.status === 401 || found.status === 403)))) {
+			return failure(found.error, 502);
+		}
+		const latest = readSettings()?.customProvider;
+		const sameTarget = latest?.baseUrl === base ? latest : undefined;
+		const discovered = found.ok ? found.models : sameTarget?.models ?? [];
 		const models = mergeManualModels(discovered, manualModels);
 		if (models.length > 10_000) return failure("Model list exceeds 10000 entries");
-		const overrides = sanitizeCustomModelOverrides(!changedTarget ? before.cp?.overrides : undefined, models.map((m) => m.id));
+		const overrides = sanitizeCustomModelOverrides(sameTarget?.overrides, models.map((m) => m.id));
 		const id = randomBytes(16).toString("hex");
-		const fileKey = authMode === "keyless" ? undefined : supplied && !envOwned ? supplied : now.auth.fileKey;
-		const fileKeyBaseUrl = authMode === "apiKey" ? envOwned ? now.auth.binding?.fileKeyBaseUrl : base : undefined;
+		const fileKey = authMode === "keyless" ? undefined : supplied && !envOwned ? supplied : auth.fileKey;
+		const fileKeyBaseUrl = authMode === "apiKey" ? envOwned ? auth.binding?.fileKeyBaseUrl : base : undefined;
 		const binding: CustomAuthBinding = { version: 1, id, baseUrl: base, authMode, ...(fileKey && fileKeyBaseUrl ? { fileKeyBaseUrl } : {}) };
 		commit({ baseUrl: base, authMode, credentialBindingId: id, models, overrides, ...(manualModels.length ? { manualModels } : {}) }, binding, fileKey);
-		return response({ ok: true, models });
+		return response({ ok: true, models, ...(!found.ok ? { discoveryWarning: found.error } : {}) });
 	} catch (error) {
 		return failure(error instanceof CustomBodyLimitError ? "Configuration body exceeds 64 KiB." : error instanceof SyntaxError ? "Invalid JSON body." : "Unable to save custom configuration. Reload configuration and retry.", error instanceof CustomBodyLimitError ? 413 : error instanceof SyntaxError ? 400 : 500);
 	}

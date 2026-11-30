@@ -9,6 +9,7 @@ import { SetupDialog } from "../components/setup-dialog.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { AgentSection } from "../components/settings/agent-section.tsx";
 import { ModelServicesPanel } from "../components/settings/model-services.tsx";
+import { I18nProvider } from "../lib/i18n/index.ts";
 import { providerKeyLabel, classifyKeys } from "../components/settings/keys-section.tsx";
 import { useModelCatalog } from "../components/model-catalog.ts";
 import { notifySettingsSaved } from "../components/settings-signal.ts";
@@ -399,6 +400,24 @@ test("the Claude Code panel exposes tests, manual model entry and translation", 
 	const option = JSON.stringify([cli.provider, cli.id]);
 	const translation = panel.querySelector('select[aria-label="Reasoning translation"]');
 	assert.ok([...translation!.querySelectorAll("option")].some((item) => item.value === option));
+});
+
+test("model services shows the address-binding prompt and successful discovery warning", async () => {
+	const legacy = { id: "custom", name: "Legacy", type: "openai", authMode: "apiKey", baseUrl: "https://edited.example.test/v1", enabled: true, managed: false, models: [], keyNeedsReentry: true };
+	const view = { providers: [legacy], defaults: {}, available: [], addable: [] };
+	globalThis.fetch = async (input, init) => {
+		assert.equal(String(input), "/api/model-services");
+		return init?.method === "POST"
+			? Response.json({ ...view, providers: [{ ...legacy, keyNeedsReentry: false }], discoveryWarning: "Endpoint returned HTTP 500" })
+			: Response.json(view);
+	};
+	await render(<I18nProvider initialLocale="zh-CN"><ModelServicesPanel /></I18nProvider>);
+	const panel = element("model-services-panel");
+	assert.equal(panel.querySelector('[role="status"]')?.textContent, "地址改了，请重新填一次密钥");
+	const save = [...panel.querySelectorAll("button")].find((button) => button.textContent === "保存服务商");
+	assert.ok(save);
+	await act(async () => save.click());
+	assert.equal(panel.querySelector('[role="status"]')?.textContent, "已保存。探测模型失败：Endpoint returned HTTP 500");
 });
 
 test("an empty slot holds thinking and cache preferences before a model is picked", async () => {
