@@ -146,9 +146,12 @@ test("only matching identity/owner/contract and exact cancellation occurrence ca
 	assert.equal(pluginQuestionResultMatches(cancelled, snapshot(pose).occurrence, { status: "posed", snapshot: snapshot(pose) }), false);
 });
 
-test("pure input appends cannot bypass pending plugin contracts or accept plugin answers directly", () => {
+test("pure input appends skip the pending plugin question on text and reserve validation for plugin answers", () => {
 	const pose = assistant();
-	for (const input of [{ type: "text", text: "bypass" }, { type: "continue" }, { type: "retry" }, { type: "answer", toolCallId: "call_0", answer: {} }, { type: "retry-question", messageId: pose.id, contentIndex: 1, toolCallId: "call_0" }, { type: "thinking", problemCallId: "p", text: "bypass" }, { type: "next" }] as const) assert.throws(() => inputAppends({ messages: [pose] }, input as never));
+	const appends = inputAppends({ messages: [pose] }, { type: "text", text: "ordinary" });
+	assert.deepEqual(appends.map(message => message.role), ["toolResult", "user"]);
+	assert.equal(pendingPluginQuestionOf([pose, ...appends]), undefined);
+	for (const input of [{ type: "continue" }, { type: "retry" }, { type: "answer", toolCallId: "call_0", answer: {} }, { type: "retry-question", messageId: pose.id, contentIndex: 1, toolCallId: "call_0" }, { type: "thinking", problemCallId: "p", text: "bypass" }, { type: "next" }] as const) assert.throws(() => inputAppends({ messages: [pose] }, input as never));
 	assert.throws(() => dismissAppends({ messages: [pose] }, { type: "dismiss", toolCallId: "call_0", answer: { kind: "ask", dismissed: true } as never }));
 	assert.throws(() => questionRecoveryAppends([pose], { type: "retry-question", messageId: pose.id, contentIndex: 1, toolCallId: "call_0" }));
 	const input = parseChatInput({ type: "plugin-question-answer", questionId: snapshot(pose).questionId, occurrence: snapshot(pose).occurrence, answer: false, thinking: "" });

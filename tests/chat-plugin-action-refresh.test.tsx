@@ -2,10 +2,13 @@ import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Chat } from "../components/chat.tsx";
 import { KeyboardShortcuts } from "../components/keyboard-shortcuts.tsx";
 import { useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
+import { inputAppends } from "../src/core/input-events.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
+import type { PluginQuestionSnapshot } from "../src/core/plugin-questions.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
 // Exercise Chat -> DockOverlay -> QuestionDock, not a test-authored notification bridge.
@@ -89,6 +92,55 @@ for (const thinking of [false, true]) for (const overflow of [false, true]) test
     const context = mounted.owner.manager.shortcutPageContext();
     assert.equal(context?.surface, "session");
     if (context?.surface === "session") { assert.equal(context.view.input.type, "answer"); if (context.view.input.type === "answer") assert.equal(thinking ? context.view.input.draft.thinking : context.view.input.draft.text, ""); }
+  } finally {
+    await fixture?.close();
+    if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver); else Reflect.deleteProperty(globalThis, "ResizeObserver");
+  }
+});
+
+test("the visible composer sends one text request while a plugin question is pending", async () => {
+  const occurrence = { messageId: "pose", contentIndex: 0, toolCallId: "call", toolName: "plugin_code" };
+  const questionInput = { question: "Code?", payload: {} };
+  const question: PluginQuestionSnapshot = { protocolVersion: 1, questionId: "q1", pluginId: "fixture", typeId: "code", label: "Code", contractVersion: 1, variant: "probe", showThinking: false, requiresAnswerRefinement: false, occurrence, input: questionInput, questionSchema: { type: "object" }, answerSchema: { type: "string" } };
+  let messages: LhMessage[] = [{ ...fauxAssistantMessage([fauxToolCall(occurrence.toolName, questionInput, { id: occurrence.toolCallId })], { stopReason: "toolUse" }), id: occurrence.messageId, lhQuestions: { "0": question } }];
+  const text = "我想先问个别的";
+  const input = { type: "text" as const, text };
+  const posts: unknown[] = [];
+  const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+  Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
+  let fixture: Awaited<ReturnType<typeof mountPluginChrome>> | undefined;
+  try {
+    fixture = await mountPluginChrome({ activate() {} }, <Chat chatId="one" title="Synthetic lesson" initialMessages={messages} />, {
+      pathname: "/chat/one",
+      prepareDom({ window }) {
+        Object.defineProperty(window, "location", { configurable: true, value: new URL("http://fixture/chat/one") });
+        Object.defineProperty(window, "localStorage", { configurable: true, value: { getItem: () => null, setItem() {}, removeItem() {} } });
+        Object.defineProperty(window.HTMLElement.prototype, "getAnimations", { configurable: true, value: () => [] });
+        return () => { Reflect.deleteProperty(window, "location"); Reflect.deleteProperty(window, "localStorage"); Reflect.deleteProperty(window.HTMLElement.prototype, "getAnimations"); };
+      },
+      fetch: async (url, request) => {
+        if (request?.method === "POST") {
+          posts.push({ url, body: JSON.parse(String(request.body)) });
+          messages = [...messages, ...inputAppends({ messages }, input)];
+          return new Response("data: [DONE]\n\n");
+        }
+        if (url === "/api/models") return Response.json({ providers: [{ id: "fixture", name: "Fixture", keyPresent: true }], models: [], slots: {} });
+        if (url === "/api/settings") return Response.json({});
+        if (url === "/api/chats/one") return Response.json({ id: "one", messages, turnInFlight: false });
+        if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
+        if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: false });
+        assert.fail(`Unexpected fixture request: ${url}`);
+      },
+    });
+    const composer = fixture.document.querySelector<HTMLElement>('[data-testid="composer"]')!;
+    const editor = composer.querySelector<HTMLElement>("[data-file-path-input]")!;
+    const button = composer.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
+    assert.equal(button.disabled, true);
+    await act(async () => { editor.textContent = text; editor.dispatchEvent(new window.Event("input", { bubbles: true })); });
+    assert.equal(button.disabled, false);
+    await act(async () => { composer.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
+    assert.deepEqual(posts, [{ url: "/api/chat", body: { chatId: "one", input } }]);
+    assert.deepEqual(messages.slice(-2).map(message => message.role), ["toolResult", "user"]);
   } finally {
     await fixture?.close();
     if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver); else Reflect.deleteProperty(globalThis, "ResizeObserver");

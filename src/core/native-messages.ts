@@ -52,7 +52,7 @@ import { parseQuestionInput } from "./tool-parts.ts";
 import type { SceneLine, SceneTurnRequest, SceneTurnResponse } from "./contracts/language.ts";
 import { acousticNotesText } from "./speech.ts";
 import { expandCitationsForModel } from "./citations.ts";
-import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation, samePluginQuestionOccurrence, type PluginQuestionAnnotationRead, type PluginQuestionOccurrence, type PluginQuestionOccurrenceMap, type PluginQuestionSnapshot } from "./plugin-questions.ts";
+import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation, samePluginQuestionOccurrence, type PluginQuestionAnnotationRead, type PluginQuestionAnswer, type PluginQuestionCancellation, type PluginQuestionOccurrence, type PluginQuestionOccurrenceMap, type PluginQuestionSnapshot } from "./plugin-questions.ts";
 
 /** The hard-invariant wording for an aborted turn's unanswered calls —
  *  carried over verbatim from the pre-native era so the model's view
@@ -314,6 +314,22 @@ export function newAnswerResult(
 		isError: false,
 		timestamp: Date.now(),
 	};
+}
+
+export function newPluginQuestionResult(occurrence: PluginQuestionOccurrence, details: PluginQuestionAnswer | PluginQuestionCancellation, text: string): LhMessage & ToolResultMessage {
+	return {
+		id: newMessageId(), role: "toolResult", toolCallId: occurrence.toolCallId, toolName: occurrence.toolName,
+		lhQuestionOccurrence: occurrence, details: details as unknown as ToolResultMessage["details"],
+		content: nativeAnswerContent(text, details.kind === "plugin-question" ? details.images : undefined), isError: false, timestamp: Date.now(),
+	};
+}
+
+export function newPluginQuestionCancellation(occurrence: PluginQuestionOccurrence, questionId: string | undefined, reason: PluginQuestionCancellation["reason"]): LhMessage {
+	const details: PluginQuestionCancellation = { kind: "plugin-question-cancelled", ...(questionId ? { questionId } : {}), occurrence, reason };
+	const text = reason === "dismissed" ? "The learner dismissed this question without submitting an answer."
+		: reason === "incompatible" ? "The host cancelled this question because its plugin explicitly declared the saved contract incompatible."
+		: "The host cancelled this question because its saved host protocol is unreadable.";
+	return newPluginQuestionResult(occurrence, details, text);
 }
 
 /** The probe→teach handoff wake: scaffolding, not speech — the model reads
@@ -1035,7 +1051,7 @@ export type RequestCause = "foreground" | "background";
 export type ReconstructedCause = RequestCause | "ambiguous";
 export type NativeInputCause = "learner" | "automatic" | "neutral" | "unrecognizable";
 /** Native causes only: flattened user roles, IDs' prefixes and prose confer no permission. */
-export function nativeInputCause(message: AgentMessage, history: readonly AgentMessage[]): NativeInputCause {
+export function nativeInputCause(message: AgentMessage, history: readonly AgentMessage[], before = history.length): NativeInputCause {
 	if (message.role === "user") return "learner";
 	if (message.role === "system" || message.role === "assistant") return "neutral";
 	if (message.role === "custom") {
@@ -1048,48 +1064,62 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 	if (message.role === "toolResult") {
 		const pluginAnswer = readPluginQuestionAnswer(message.details);
 		if (pluginAnswer) {
-			return pluginQuestionCallsOf(history as readonly LhMessage[]).some(call => call.annotation.status === "posed" && pluginQuestionResultMatches(message as LhMessage, call.occurrence, call.annotation)) ? "learner" : "unrecognizable";
+			return pluginQuestionCallsOf((before === history.length ? history : history.slice(0, before)) as readonly LhMessage[]).some(call => call.annotation.status === "posed" && pluginQuestionResultMatches(message as LhMessage, call.occurrence, call.annotation)) ? "learner" : "unrecognizable";
 		}
 		if (readPluginQuestionCancellation(message.details)) return "neutral";
 		if (message.isError && (message.details as { questionRecovery?: unknown } | null)?.questionRecovery === true) {
-			return questionCallsOf(history as readonly LhMessage[]).some(call => call.status === "malformed" && call.toolCallId === message.toolCallId && call.tool === message.toolName) ? "learner" : "unrecognizable";
+			return questionCallsOf((before === history.length ? history : history.slice(0, before)) as readonly LhMessage[]).some(call => call.status === "malformed" && call.toolCallId === message.toolCallId && call.tool === message.toolName) ? "learner" : "unrecognizable";
 		}
 		if (!isQuestionToolResult(message.toolName, message.details) || message.isError || message.details == null || (message.details as { dismissed?: boolean }).dismissed) return "neutral"; // [recall]
 		const details = message.details as Partial<QuestionAnswerData>;
 		if (!["quiz", "ask", "explain"].includes(details.kind ?? "") || typeof details.questionText !== "string" || typeof details.dontKnow !== "boolean" || !Array.isArray(details.answers) || typeof details.answeredAt !== "string") return "unrecognizable";
-		const calls = history.flatMap((m) => m.role === "assistant" ? m.content.filter((b) => b.type === "toolCall" && b.id === message.toolCallId) : []);
-		return calls.length === 1 && calls[0]?.type === "toolCall" && calls[0].name === message.toolName ? "learner" : "unrecognizable";
+		let matched = false;
+		for (let index = before - 1; index >= 0; index--) {
+			const owner = history[index]!;
+			if (owner.role !== "assistant") continue;
+			for (const call of owner.content) {
+				if (call.type !== "toolCall" || call.id !== message.toolCallId) continue;
+				if (matched || call.name !== message.toolName) return "unrecognizable";
+				matched = true;
+			}
+		}
+		return matched ? "learner" : "unrecognizable";
 	}
 	return "unrecognizable";
 }
-/** Full persisted native record, including pre-compaction causes. Never guessed foreground. */
+function isResponseBoundary(message: LhMessage): boolean {
+	return message.role === "assistant" && !(message.provider === "synthetic" && message.api === "faux" && message.model === "synthetic-conclude" &&
+		message.content.some(block => block.type === "toolCall" && block.name === "conclude" && block.arguments?.outcome === "dismissed"));
+}
+
+/** Find the latest trigger, ignoring neutral replies and tool acknowledgments.
+ * An automatic message earlier in the same input batch still makes a later
+ * learner trigger ambiguous. Older completed batches cannot change its cause. */
 export function reconstructRequestCause(messages: readonly LhMessage[]): ReconstructedCause {
-	let inherited: ReconstructedCause = "ambiguous";
-	let triggers: NativeInputCause[] = [];
-	const seen = new Map<string, string>();
-	const history: AgentMessage[] = [];
-	const resolve = (): ReconstructedCause => {
-		if (triggers.includes("unrecognizable")) return "ambiguous";
-		const lastLearner = triggers.lastIndexOf("learner"), lastAutomatic = triggers.lastIndexOf("automatic");
-		if (lastLearner < 0 && lastAutomatic < 0) return inherited;
-		if (lastAutomatic < 0) return "foreground";
-		if (lastLearner < lastAutomatic) return "background";
-		return "ambiguous";
-	};
-	for (const message of messages) {
-		const cause = nativeInputCause(message, history);
-		const id = (message as { id?: string }).id;
-		if (id) {
-			const value = JSON.stringify(message);
-			if (seen.has(id)) { if (seen.get(id) !== value) triggers.push("unrecognizable"); continue; }
-			seen.set(id, value);
-		} else if (cause !== "neutral") triggers.push("unrecognizable");
-		if (message.role === "assistant" && !(message.provider === "synthetic" && message.api === "faux" && message.model === "synthetic-conclude" && message.content.some((b) => b.type === "toolCall" && b.name === "conclude" && b.arguments?.outcome === "dismissed"))) {
-			inherited = resolve(); triggers = [];
-		} else if (cause !== "neutral") triggers.push(cause);
-		history.push(message);
+	let cause: ReconstructedCause | undefined;
+	const batch = new Map<string, LhMessage>();
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index]!;
+		if (isResponseBoundary(message)) {
+			if (cause) return cause;
+			batch.clear();
+			continue;
+		}
+		if (message.id) {
+			const later = batch.get(message.id);
+			if (later) {
+				if (later !== message && JSON.stringify(later) !== JSON.stringify(message)) return "ambiguous";
+				continue;
+			}
+			batch.set(message.id, message);
+		}
+		const trigger = nativeInputCause(message, messages, index);
+		if (trigger === "neutral") continue;
+		if (!message.id || trigger === "unrecognizable") return "ambiguous";
+		if (trigger === "automatic" && cause === "foreground") return "ambiguous";
+		cause ??= trigger === "automatic" ? "background" : "foreground";
 	}
-	return resolve();
+	return cause ?? "ambiguous";
 }
 
 export function needsContinuation(record: readonly LhMessage[]): boolean {

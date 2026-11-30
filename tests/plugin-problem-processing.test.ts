@@ -7,7 +7,7 @@ import { prepareProblemSubmissionImageChannels } from "../src/server/submission-
 import { preparePluginProblemType, readPluginProblemSubmission, type PluginProblemTypeDefinition } from "../src/core/plugin-problems.ts";
 import { preparePluginProblemSubmission, pluginProblemAvailabilityOf } from "../src/server/plugin-problems.ts";
 import { activeProblemOf, toLlmMessages, type LhMessage } from "../src/core/native-messages.ts";
-import { inputAppends, parseChatInput } from "../src/core/input-events.ts";
+import { inputAppends, parseChatInput, resolveImageSubmissionTarget } from "../src/core/input-events.ts";
 import { preparePluginSubmission, type PluginSubmissionTarget } from "../src/core/plugin-submissions.ts";
 import { SessionModel } from "../components/session-core.ts";
 
@@ -105,9 +105,10 @@ test("intercepted practice submissions keep native images separate from JSON and
   const target = { type: "plugin-problem-submission", channels: ["submission", "thinking"], sessionKind: "practice", sessionId: "chat", surfaceTarget: {}, problem: { problemId: "problem-one", pluginId: "example", typeId: "code", label: "Code", contractVersion: 1, occurrence, statement: "Code" } } as unknown as PluginSubmissionTarget;
   const prepared = preparePluginSubmission({ type: "plugin-problem-submission", submission: "code", submissionImages: [image], thinking: { text: "Why it works", images: [image] } }, target);
   assert.equal(prepared.type, "plugin-problem-submission"); assert.ok(Object.isFrozen(prepared));
-  const posted = parseChatInput({ ...f.submission, images: { submission: [image], thinking: [image] } });
+  const posted = resolveImageSubmissionTarget(f.record, parseChatInput({ ...f.submission, occurrence: undefined, images: { submission: [image], thinking: [image] } }));
   assert.equal(posted.type, "plugin-problem-submission");
   if (posted.type !== "plugin-problem-submission") return;
+  assert.deepEqual(posted.occurrence, occurrence);
   const appends = preparePluginProblemSubmission(f.record, posted, f.resolve).finish(f.record);
   const wire = toLlmMessages(appends);
   assert.equal(wire[0]?.role, "user");

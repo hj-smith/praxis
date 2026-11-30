@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall, type ImageContent } from "@earendil-works/pi-ai";
-import { assertNativeSubmissionTarget, inputAppends, parseChatInput, parseUserSteerInput } from "../src/core/input-events.ts";
+import { assertNativeSubmissionTarget, inputAppends, parseChatInput, parseUserSteerInput, resolveImageSubmissionTarget } from "../src/core/input-events.ts";
 import { type LhMessage, activeProblemOf, activeProblemOccurrenceOf, newAnswerResult, newUserMessage, newUserSteer, newThinkingMessage, toLlmMessages } from "../src/core/native-messages.ts";
 import { dismissedAnswer } from "../src/core/question-core.ts";
 
@@ -31,16 +31,19 @@ test("native text and steer inputs accept image-only explicit data but never inf
 	assert.deepEqual(inputAppends({ messages: [] }, parsed)[0]!.content, [image]);
 });
 
-test("builtin images require exact occurrence while legacy text answers remain compatible", () => {
+test("builtin images bind the active occurrence while legacy text answers remain compatible", () => {
 	const answer = { ...dismissedAnswer("ask", "Why?"), images: { answer: [image], thinking: [] } };
-	assert.throws(() => parseChatInput({ type: "answer", toolCallId: "call", answer }));
-	const input = parseChatInput({ type: "answer", toolCallId: "call", occurrence, answer });
-	assert.equal(input.type, "answer");
-	assert.deepEqual(input.type === "answer" && input.answer.images, { answer: [image] });
-	assert.doesNotThrow(() => assertNativeSubmissionTarget([pose()], input));
-	assert.throws(() => assertNativeSubmissionTarget([pose("ask_user_question", "replacement")], input), /no longer active/);
-	assert.equal(inputAppends({ messages: [pose()] }, input)[0]!.role, "toolResult");
-	assert.doesNotThrow(() => inputAppends({ messages: [pose()] }, { type: "answer", toolCallId: "call", answer: dismissedAnswer("ask", "Why?") }));
+	const input = parseChatInput({ type: "answer", toolCallId: "call", answer });
+	const record = { messages: [pose()] };
+	const bound = resolveImageSubmissionTarget(record, input);
+	assert.equal(bound.type, "answer");
+	assert.deepEqual(bound.type === "answer" && bound.occurrence, occurrence);
+	assert.deepEqual(bound.type === "answer" && bound.answer.images, { answer: [image] });
+	assert.doesNotThrow(() => assertNativeSubmissionTarget(record.messages, bound));
+	assert.throws(() => assertNativeSubmissionTarget([pose("ask_user_question", "replacement")], bound), /no longer active/);
+	assert.equal(inputAppends(record, bound)[0]!.role, "toolResult");
+	assert.deepEqual(resolveImageSubmissionTarget({ messages: [] }, input), { type: "text", text: "", images: [image] });
+	assert.doesNotThrow(() => inputAppends(record, { type: "answer", toolCallId: "call", answer: dismissedAnswer("ask", "Why?") }));
 });
 
 test("practice thinking images bind canonical problem and survive stored model replay", () => {
@@ -49,7 +52,7 @@ test("practice thinking images bind canonical problem and survive stored model r
 	const messages = activeProblem();
 	assert.doesNotThrow(() => assertNativeSubmissionTarget(messages, input));
 	assert.throws(() => assertNativeSubmissionTarget([{ ...messages[0]!, id: "replacement" }, messages[1]!], input), /no longer active/);
-	assert.throws(() => parseChatInput({ ...raw, occurrence: undefined }));
+	assert.deepEqual(resolveImageSubmissionTarget({ messages }, parseChatInput({ ...raw, occurrence: undefined })), input);
 	const [marker] = inputAppends({ messages }, input);
 	assert.deepEqual((marker as { details: unknown }).details, { problemCallId: "call", text: "", images: [image] });
 	const replay = toLlmMessages(JSON.parse(JSON.stringify([marker])));
