@@ -227,9 +227,21 @@ test('file source survives deck trash and restore, and is removed on purge', asy
   assert.equal(fs.existsSync(sourceFile), false);
   assert.equal(h.disk().fileSources[batch.sourceId], undefined);
   assert.equal(h.state().decks.length, 0);
-  const card = h.state().trash.cards[0];
-  await h.call('restore-content', { cueIds: [card.id] });
-  assert.deepEqual(h.state().propositions[0].memberships, []);
+  // Cards that went into the bin with the deck are purged with it.
+  assert.deepEqual(h.state().trash.cards, []);
+  assert.deepEqual(Object.keys(h.disk().propositions), []);
+});
+
+test('deck purge removes only the cards that entered the bin with it', async t => {
+  const h = harness(t, graph('p1', 'p2'));
+  await h.generate(cards('p1', 'With deck', 'Alone'), cards('p2', 'Other'));
+  const d = h.state().decks[0], alone = h.state().propositions[0].cues[1];
+  await h.call('delete-content', { cueIds: [alone.id] });
+  await h.call('delete-content', { deckIds: [d.id] });
+  await h.call('purge-content', { deckIds: [d.id] });
+  assert.deepEqual(h.state().trash.cards.map(c => c.question), ['Alone']);
+  await h.call('restore-content', { cueIds: [alone.id] });
+  assert.deepEqual(h.state().propositions.map(p => [p.id, p.memberships, p.cues.map(c => c.question)]), [['p1', [], ['Alone']]]);
 });
 
 test('late outcomes skip trashed or purged graph targets and accept unaffected targets', async t => {
