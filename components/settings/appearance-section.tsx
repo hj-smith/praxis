@@ -35,10 +35,12 @@ import { useT, useI18n, type Language, englishT, type T, type TranslationKey } f
 
 import { useEffect, useRef, useState } from "react";
 import {
+	clamp,
 	EXTRACTION_CHUNK_TOKENS_FLOOR,
-	TRANSCRIPT_WIDTH_MAX_REM,
-	TRANSCRIPT_WIDTH_MIN_REM,
-	TRANSCRIPT_WIDTH_STEP_REM,
+	HEADING_WEIGHT_RANGE,
+	PROSE_FONT_RANGE,
+	TRANSCRIPT_WIDTH_RANGE,
+	UI_SCALE_RANGE,
 	resolveSettings,
 	THEME_COLOR_KEYS,
 	type AppearanceSettings,
@@ -54,7 +56,7 @@ import { ThemeCards } from "./theme-cards.tsx";
 import { CommitInput, SettingsMenuTrigger, SettingsRow, ThinSelect, Toggle } from "./controls.tsx";
 
 /** The slider position past the last width step: Full (no cap). */
-const TRANSCRIPT_FULL_POSITION = TRANSCRIPT_WIDTH_MAX_REM + TRANSCRIPT_WIDTH_STEP_REM;
+const TRANSCRIPT_FULL_POSITION = TRANSCRIPT_WIDTH_RANGE[1] + 1;
 
 /** The transcript width's label: px at the root's 16px rem, or Full.
  *  Exported for tests. */
@@ -94,9 +96,9 @@ function TranscriptWidthSlider({ value, onCommit }: { value: number | null; onCo
 				aria-label={t("upstream.transcriptWidth")}
 				aria-valuetext={transcriptWidthLabel(draftRem, t)}
 				data-testid="input-transcript-width"
-				min={TRANSCRIPT_WIDTH_MIN_REM}
+				min={TRANSCRIPT_WIDTH_RANGE[0]}
 				max={TRANSCRIPT_FULL_POSITION}
-				step={TRANSCRIPT_WIDTH_STEP_REM}
+				step={1}
 				value={draft}
 				onChange={(e) => setDraft(Number(e.target.value))}
 				className="h-1.5 w-40 accent-primary"
@@ -364,10 +366,15 @@ export function AppearanceSection({
 					<option value="light">{t("common.lightMode")}</option>
 				</ThinSelect>
 			</SettingsRow>
-			<SettingsRow label={t("common.interfaceScale")} testid="row-ui-scale">
-				<ThinSelect value={String(appearance?.uiScale ?? 100)} ariaLabel={t("common.interfaceScale")} testid="select-ui-scale" onChange={(value) => onSectionChange({ ...appearance, uiScale: Number(value) })}>
-					{[85, 100, 115, 130, 150].map((value) => <option key={value} value={value}>{value}%</option>)}
-				</ThinSelect>
+			<SettingsRow label={t("common.interfaceScale")} hint={`${appearance?.uiScale ?? 100}%`} testid="row-ui-scale">
+				<CommitInput
+					type="number"
+					value={String(appearance?.uiScale ?? "")}
+					placeholder="100"
+					ariaLabel={t("common.interfaceScale")}
+					testid="input-ui-scale"
+					onCommit={(v) => onSectionChange({ ...appearance, uiScale: v === "" ? undefined : clamp(Math.round(Number(v)), ...UI_SCALE_RANGE) })}
+				/>
 			</SettingsRow>
 			<ThemeCards
 				themes={themes}
@@ -486,7 +493,7 @@ export function AppearanceSection({
 						}
 						const n = Number(v);
 						if (!Number.isFinite(n)) return false; // bad input: no write, factory stays
-						return onSectionChange({ ...appearance, proseFontSize: Math.min(24, Math.max(12, Math.round(n))) });
+						return onSectionChange({ ...appearance, proseFontSize: clamp(Math.round(n), ...PROSE_FONT_RANGE) });
 					}}
 				/>
 			</SettingsRow>
@@ -528,7 +535,7 @@ export function AppearanceSection({
 						if (!Number.isFinite(n)) return false;
 						return onSectionChange({
 							...appearance,
-							mdRendering: { ...md, headingWeight: Math.min(900, Math.max(100, Math.round(n))) },
+							mdRendering: { ...md, headingWeight: clamp(Math.round(n), ...HEADING_WEIGHT_RANGE) },
 						});
 					}}
 				/>
@@ -638,12 +645,12 @@ export function GraphSection({
 							return onSectionChange({ ...graph, extractionChunkTokens: undefined });
 						}
 						const n = Number(v);
-						if (!Number.isFinite(n) || n <= 0) return false; // bad input: no write
+						if (!Number.isFinite(n)) return false; // bad input: no write
 						// Mirror the server sanitize exactly: floor only (cost
 						// protection), no ceiling — a big budget is the user's call.
 						return onSectionChange({
 							...graph,
-							extractionChunkTokens: Math.max(EXTRACTION_CHUNK_TOKENS_FLOOR, Math.round(n)),
+							extractionChunkTokens: clamp(Math.floor(n), EXTRACTION_CHUNK_TOKENS_FLOOR),
 						});
 					}}
 				/>

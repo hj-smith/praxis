@@ -50,7 +50,7 @@ describe("parseAgentSettingsBody", () => {
 		assert.deepEqual(parseAgentSettingsBody({ workerRequestConcurrency: undefined }), { ok: true, settings: {} });
 	});
 
-	it("models: valid roles with model pair and/or thinkingLevel; unknown role is a 400 with the list", () => {
+	it("models: valid roles with model pair and/or thinkingLevel; unknown roles are ignored", () => {
 		const r = parseAgentSettingsBody({
 			models: {
 				researcher: { model: { provider: "openrouter", id: "qwen/qwen3.8-flash" } },
@@ -62,9 +62,7 @@ describe("parseAgentSettingsBody", () => {
 			researcher: { model: { provider: "openrouter", id: "qwen/qwen3.8-flash" } },
 			auditor: { thinkingLevel: "high" },
 		});
-		const bad = parseAgentSettingsBody({ models: { teacher: {} } });
-		assert.equal(bad.ok, false);
-		if (!bad.ok) assert.match(bad.error, /unknown role "teacher" \(supported: researcher, demoBuilder, visualMaker, extractor, auditor, sideQuestion\)/);
+		assert.deepEqual(parseAgentSettingsBody({ models: { teacher: 1 } }), { ok: true, settings: {} });
 		const malformed = parseAgentSettingsBody({ models: { researcher: { model: { provider: 1, id: "x" } } } });
 		assert.equal(malformed.ok, false);
 	});
@@ -74,7 +72,7 @@ describe("parseAgentSettingsBody", () => {
 		assert.ok(r.ok);
 		assert.deepEqual(r.settings.tools, { research: false });
 		assert.deepEqual(r.settings.prompts, { "system-prompt.md": true });
-		assert.equal(parseAgentSettingsBody({ tools: { quiz: "no" } }).ok, false);
+		assert.equal(parseAgentSettingsBody({ tools: { research: "no" } }).ok, false);
 		assert.equal(parseAgentSettingsBody({ prompts: { "x.md": 1 } }).ok, false);
 		// switch validity (segment membership, file presence) is the ROUTE's
 		// cross-validation — the parser only sees shapes.
@@ -123,7 +121,7 @@ describe("parseAgentSettingsBody", () => {
 });
 
 describe("parseAppearanceSettingsBody", () => {
-	it("parses every field; hex-or-null colors; clamps happen at sanitize, rejects here", () => {
+	it("parses appearance fields and hex-or-null colors", () => {
 		const r = parseAppearanceSettingsBody({
 			theme: "catppuccin-latte",
 			background: "#ffffff",
@@ -143,17 +141,15 @@ describe("parseAppearanceSettingsBody", () => {
 		});
 	});
 
-	it("rejects bad enums, ranges, and colors — with specific messages, never clamps", () => {
+	it("rejects bad types, enums and colors", () => {
 		const cases: unknown[] = [
 			{ theme: "Sepia!" },
 			{ background: "blue" },
 			{ background: 42 },
 			{ fontFamily: "" },
 			{ fontFamily: 12 },
-			{ proseFontSize: 30 },
-			{ proseFontSize: 64.5 },
+			{ proseFontSize: "30" },
 			{ sessionNameSerif: 1 },
-			{ mdRendering: { headingWeight: 1000 } },
 			{ mdRendering: { boldColor: "red" } },
 		];
 		for (const body of cases) {
@@ -169,6 +165,12 @@ describe("parseAppearanceSettingsBody", () => {
 		assert.ok(parseAppearanceSettingsBody({ background: null, fontFamily: null }));
 	});
 
+	it("bounds numeric fields and ignores unfamiliar request keys", () => {
+		assert.deepEqual(parseAppearanceSettingsBody({ uiScale: 300, proseFontSize: 5, mdRendering: { headingWeight: 1000 }, foo: 1 }), {
+			ok: true, settings: { uiScale: 200, proseFontSize: 10, mdRendering: { headingWeight: 900 } },
+		});
+	});
+
 	it("accepts a theme id and color overrides, rejects bad values", () => {
 		const ok = parseAppearanceSettingsBody({ theme: "rose-pine-dawn", colors: { warning: "#f0f0f0", error: null } });
 		assert.ok(ok.ok);
@@ -176,9 +178,9 @@ describe("parseAppearanceSettingsBody", () => {
 		const badTheme = parseAppearanceSettingsBody({ theme: "Rosé Pine" });
 		assert.equal(badTheme.ok, false);
 		assert.match(!badTheme.ok ? badTheme.error : "", /theme must be a theme id/);
-		const unknownColor = parseAppearanceSettingsBody({ colors: { sepia: "#000000" } });
-		assert.equal(unknownColor.ok, false);
-		assert.match(!unknownColor.ok ? unknownColor.error : "", /unknown color "sepia"/);
+		assert.deepEqual(parseAppearanceSettingsBody({ colors: { sepia: 1, warning: "#fff" } }), {
+			ok: true, settings: { colors: { warning: "#fff" } },
+		});
 		assert.equal(parseAppearanceSettingsBody({ colors: { error: "red" } }).ok, false);
 		assert.equal(parseAppearanceSettingsBody({ colors: "red" }).ok, false);
 	});
@@ -231,10 +233,9 @@ describe("parseGraphSettingsBody", () => {
 		const fraction = parseGraphSettingsBody({ extractionChunkTokens: 1024.9 });
 		assert.ok(fraction.ok);
 		assert.equal(fraction.settings.extractionChunkTokens, 1024);
-		// below the cost floor: 400 with the floor named (penny-batches)
-		const tiny = parseGraphSettingsBody({ extractionChunkTokens: 100 });
-		assert.equal(tiny.ok, false, "below-floor rejected");
-		assert.match(tiny.ok === false ? tiny.error : "", /at least 500/);
+		assert.deepEqual(parseGraphSettingsBody({ extractionChunkTokens: 100 }), {
+			ok: true, settings: { extractionChunkTokens: 500 },
+		});
 		// junk shapes: 400
 		assert.equal(parseGraphSettingsBody({ extractionChunkTokens: "4096" }).ok, false);
 		assert.equal(parseGraphSettingsBody({ extractionChunkTokens: NaN }).ok, false);
@@ -272,11 +273,10 @@ describe("parseCompactionSettingsBody (owner round 14)", () => {
 		assert.ok(r.ok);
 		assert.equal(r.settings.thresholdTokens, 120000);
 	});
-	it("rejects below the 32k floor with the anti-churn rationale", () => {
-		const r = parseCompactionSettingsBody({ thresholdTokens: 20_000 });
-		assert.ok(!r.ok);
-		assert.match(r.error ?? "", /at least 32000/);
-		assert.match(r.error ?? "", /churn/);
+	it("clamps below the 32k floor", () => {
+		assert.deepEqual(parseCompactionSettingsBody({ thresholdTokens: 20_000 }), {
+			ok: true, settings: { thresholdTokens: 32_000 },
+		});
 	});
 	it("rejects non-numbers", () => {
 		const r = parseCompactionSettingsBody({ thresholdTokens: "big" });
@@ -325,10 +325,9 @@ describe("parseModelsSettingsBody (model slots wave, 2026-09-20)", () => {
 		assert.deepEqual(r.settings, {});
 	});
 
-	it("unknown slots are 400s with the supported list", () => {
-		const bad = parseModelsSettingsBody({ mega: { thinkingLevel: "high" } });
-		assert.equal(bad.ok, false);
-		if (!bad.ok) assert.match(bad.error, /unknown slot "mega" \(supported: strong, cheap, vision\)/);
+	it("ignores unknown slots before validating their shape", () => {
+		const strong = { model: { provider: "zai", id: "glm-5.3-flash" } };
+		assert.deepEqual(parseModelsSettingsBody({ strong, mega: 30 }), { ok: true, settings: { strong } });
 	});
 
 	it("a present-but-empty slot object is rejected (absent slot = unset)", () => {

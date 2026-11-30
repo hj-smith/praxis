@@ -374,8 +374,8 @@ describe("AppearanceSection (thin SSR)", () => {
 		const html = renderToStaticMarkup(<AppearanceSection appearance={{ mode: "light", uiScale: 130 }} onSectionChange={() => {}} />);
 		assert.ok(!tagOf(html, "select-mode").includes("disabled"));
 		assert.match(html, /<option value="light" selected="">Light<\/option>/);
-		assert.ok(html.includes('data-testid="select-ui-scale"'));
-		assert.match(html, /<option value="130" selected="">130%<\/option>/);
+		assert.ok(html.includes('data-testid="input-ui-scale"'));
+		assert.ok(tagOf(html, "input-ui-scale").includes('value="130"'));
 	});
 
 	it("each preview is outlined in its own theme's border, so a theme matching the page still shows", () => {

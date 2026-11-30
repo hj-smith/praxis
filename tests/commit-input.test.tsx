@@ -220,14 +220,17 @@ it("all built-in number adapters preserve normalization and empty/unset acknowle
 		return <AppearanceSection appearance={value} onSectionChange={next => { appearance.push(next); setValue(next); return true; }} />;
 	}
 	await f.render(<Appearance />);
-	let input = f.input('[data-testid="input-prose-size"]');
+	let input = f.input('[data-testid="input-ui-scale"]');
+	await f.type(input, "300"); await f.blur(input);
+	assert.equal(appearance.at(-1)?.uiScale, 200); assert.equal(input.value, "200");
+	input = f.input('[data-testid="input-prose-size"]');
 	await f.type(input, "-5"); await f.blur(input);
-	assert.equal(appearance.at(-1)?.proseFontSize, 12); assert.equal(input.value, "12");
+	assert.equal(appearance.at(-1)?.proseFontSize, 10); assert.equal(input.value, "10");
 	await f.type(input, ""); await f.blur(input);
 	assert.equal(appearance.at(-1)?.proseFontSize, undefined);
 	input = f.input('[data-testid="input-heading-weight"]');
 	await f.type(input, "2000"); await f.blur(input);
-	assert.equal(appearance.at(-1)?.mdRendering?.headingWeight, 900);
+	assert.equal(appearance.at(-1)?.mdRendering?.headingWeight, 900); assert.equal(input.value, "900");
 	await f.type(input, ""); await f.blur(input);
 	assert.equal(appearance.at(-1)?.mdRendering?.headingWeight, undefined);
 	const graph: GraphSettings[] = [];
@@ -238,7 +241,7 @@ it("all built-in number adapters preserve normalization and empty/unset acknowle
 	await f.render(<Graph />);
 	input = f.input('[data-testid="input-chunk-tokens"]');
 	await f.type(input, "1"); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, 500);
-	await f.type(input, "0"); await f.blur(input); assert.equal(graph.length, 1); assert.equal(input.value, "0");
+	await f.type(input, "0"); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, 500); assert.equal(input.value, "500");
 	await f.type(input, ""); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, undefined);
 }));
 
@@ -263,7 +266,7 @@ it("worker/compaction adapters acknowledge invalid, accepted and unset outcomes"
 	await f.type(input, ""); await f.blur(input); assert.equal(agent.at(-1)?.workerRequestConcurrency, undefined);
 	input = f.input('[data-testid="input-compaction-threshold"]');
 	await f.type(input, "1"); await f.blur(input); assert.equal(compaction.at(-1)?.thresholdTokens, 32000);
-	await f.type(input, "0"); await f.blur(input); assert.equal(compaction.length, 1); assert.equal(input.value, "0");
+	await f.type(input, "0"); await f.blur(input); assert.equal(compaction.at(-1)?.thresholdTokens, 32000); assert.equal(input.value, "32000");
 	await f.type(input, ""); await f.blur(input); assert.equal(compaction.at(-1)?.thresholdTokens, undefined);
 }));
 

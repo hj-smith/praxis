@@ -6,7 +6,6 @@ import { parseHTML } from "linkedom";
 import {
 	DEFAULT_THEME,
 	FACTORY_SETTINGS,
-	isTranscriptMaxWidth,
 	resolveSettings,
 	sanitizeUserSettings,
 	type AppearanceSettings,
@@ -30,9 +29,8 @@ it("factory: transcript width Full (absent), adaptive question layout ON", () =>
 	}
 });
 
-it("valid widths: even rem steps 46-120; writes round-trip through parse, sanitize and resolve", () => {
-	for (const width of [46, 48, 80, 118, 120]) {
-		assert.equal(isTranscriptMaxWidth(width), true, String(width));
+it("widths from 30 to 200 rem, including odd integers, round-trip", () => {
+	for (const width of [30, 46, 71, 118, 120, 200]) {
 		const appearance = { transcriptMaxWidth: width, adaptiveQuestions: false };
 		const parsed = parseAppearanceSettingsBody(appearance);
 		assert.ok(parsed.ok);
@@ -44,9 +42,13 @@ it("valid widths: even rem steps 46-120; writes round-trip through parse, saniti
 	}
 });
 
-it("invalid widths/toggles are rejected on save and dropped on read (= Full / on)", () => {
-	for (const value of [44, 47, 122, 64.5, 0, -46, null, "80", "Full", [], {}, Number.NaN, Infinity]) {
-		assert.equal(isTranscriptMaxWidth(value), false, String(value));
+it("numeric widths clamp and round; malformed widths/toggles are rejected on save and dropped on read", () => {
+	for (const [value, expected] of [[0, 30], [64.5, 65], [250, 200]]) {
+		const appearance = { transcriptMaxWidth: expected };
+		assert.deepEqual(parseAppearanceSettingsBody({ transcriptMaxWidth: value }), { ok: true, settings: appearance });
+		assert.deepEqual(sanitizeUserSettings({ version: 1, appearance: { transcriptMaxWidth: value } })?.appearance, appearance);
+	}
+	for (const value of [null, "80", "Full", [], {}, Number.NaN, Infinity]) {
 		const parsed = parseAppearanceSettingsBody({ transcriptMaxWidth: value });
 		assert.equal(parsed.ok, false, JSON.stringify(value));
 		const record = sanitizeUserSettings({ version: 1, appearance: { transcriptMaxWidth: value, proseFontSize: 20 } });
@@ -126,15 +128,15 @@ it("Appearance rows: the slider commits on release (Full = absent) and the toggl
 	const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Adapt question layout"]')!;
 	try {
 		await act(async () => root.render(<InteractionLayersProvider><AppearanceProvider initialAppearance={{ proseFontSize: 20 }} initialTheme={DEFAULT_THEME}><Panel /></AppearanceProvider></InteractionLayersProvider>));
-		assert.equal(slider().getAttribute("min"), "46");
-		assert.equal(slider().getAttribute("max"), "122", "one step past 120rem is Full");
-		assert.equal(slider().getAttribute("step"), "2");
+		assert.equal(slider().getAttribute("min"), "30");
+		assert.equal(slider().getAttribute("max"), "201", "one step past 200rem is Full");
+		assert.equal(slider().getAttribute("step"), "1");
 		assert.equal(label(), "Full");
-		await release(64);
-		assert.deepEqual(writes.at(-1), { proseFontSize: 20, transcriptMaxWidth: 64 });
-		assert.equal(document.documentElement.style.getPropertyValue("--lh-transcript-max"), "64rem");
-		assert.equal(label(), "1024px");
-		await release(122);
+		await release(71);
+		assert.deepEqual(writes.at(-1), { proseFontSize: 20, transcriptMaxWidth: 71 });
+		assert.equal(document.documentElement.style.getPropertyValue("--lh-transcript-max"), "71rem");
+		assert.equal(label(), "1136px");
+		await release(201);
 		assert.equal("transcriptMaxWidth" in JSON.parse(JSON.stringify(writes.at(-1))), false, "Full is absence");
 		assert.equal(document.documentElement.style.getPropertyValue("--lh-transcript-max"), "", "the stale cap is removed");
 		assert.equal(label(), "Full");

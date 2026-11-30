@@ -66,6 +66,7 @@ import { PromptSegmentDialog, type PromptDeleteOutcome, type PromptSaveOutcome }
 import { PromptSegmentRow, promptSegmentName } from "./prompt-segment-row";
 import type React from "react";
 import {
+	clamp,
 	COMPACTION_THRESHOLD_FLOOR,
 	MODEL_SLOTS,
 	SEARCH_ENGINES,
@@ -962,13 +963,13 @@ export function AgentSection({
 								return onCompactionChange({ ...compaction, thresholdTokens: undefined });
 							}
 							const n = Number(v);
-							if (!Number.isFinite(n) || n <= 0) return false; // bad input: no write
+							if (!Number.isFinite(n)) return false; // bad input: no write
 							// Mirror the server floor (anti-churn: each compaction
 							// keeps a ~20k-token tail); no ceiling — the effective
 							// trigger is min(threshold, contextWindow − 16k) anyway.
 							return onCompactionChange({
 								...compaction,
-								thresholdTokens: Math.max(COMPACTION_THRESHOLD_FLOOR, Math.round(n)),
+								thresholdTokens: clamp(Math.floor(n), COMPACTION_THRESHOLD_FLOOR),
 							});
 						}}
 					/>
