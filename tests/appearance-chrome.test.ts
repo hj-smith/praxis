@@ -43,6 +43,22 @@ it("selected custom files resolve before a renderer; missing or malformed files 
 	}
 });
 
+it("both desktop packages include the core theme module", () => {
+	for (const config of ["electron-builder.yml", "electron-builder.remote.yml"]) {
+		assert.match(fs.readFileSync(config, "utf8"), /^  - src\/core\/themes\.ts\s*$/m, config);
+	}
+});
+
+it("native boot accepts a Chinese theme name with missing colors using core defaults", () => {
+	const missingAccent = { name: "墨绿", colors: { background: "#145035" } };
+	fs.writeFileSync(path.join(data, "themes", "theme.json"), JSON.stringify(missingAccent));
+	record({ theme: "theme" });
+	const parsed = sanitizeThemeFile(missingAccent)!;
+	assert.equal(parsed.name, "墨绿");
+	assert.equal(parsed.colors.accent, DEFAULT_THEME.colors.accent);
+	assert.deepEqual(readAppearance(data), { mode: parsed.mode, background: "#145035" });
+});
+
 it("absent and corrupt records fall back; renderer reports are normalized", () => {
 	assert.deepEqual(readAppearance(data), { mode: "dark", background: "#141414" });
 	fs.writeFileSync(path.join(data, "settings.json"), "{");

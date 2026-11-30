@@ -2,14 +2,15 @@ import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { externalCliEnv } from "../../core/auth-env.ts";
 import { CLAUDE_CODE_MINIMUM_VERSION, type ClaudeCodeStatus } from "../../core/contracts/claude-code.ts";
-import { getClaudeBinary } from "./binary.ts";
+import { claudeCommand, getClaudeBinary } from "./binary.ts";
 
 export type ReadClaudeVersion = (binary: string) => Promise<string>;
 
-/** No shell, auth-status command, model call, or credential-file inspection. */
+/** Advisory version probe for Settings. */
 export const readClaudeVersion: ReadClaudeVersion = (binary) => new Promise((resolve, reject) => {
-	execFile(binary, ["--version"], {
-		cwd: tmpdir(), env: externalCliEnv(), windowsHide: true,
+	const { file, args, windowsVerbatimArguments } = claudeCommand(binary, ["--version"]);
+	execFile(file, args, {
+		cwd: tmpdir(), env: externalCliEnv(), windowsHide: true, windowsVerbatimArguments,
 		timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 4_096,
 	}, (error, stdout) => error ? reject(error) : resolve(stdout));
 });

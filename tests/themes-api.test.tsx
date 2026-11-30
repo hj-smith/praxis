@@ -10,6 +10,7 @@ import React from "react";
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, beforeEach, describe, it } from "node:test";
@@ -19,7 +20,7 @@ import { InteractionLayersProvider } from "../components/interaction-layers.tsx"
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-themes-"));
 process.env.LH_DATA_DIR = TMP_DATA;
 
-const { THEMES_DIR } = await import("../config.ts");
+const { SETTINGS_FILE, THEMES_DIR } = await import("../config.ts");
 const { PUT: putSection } = await import("../app/api/settings/[section]/route.ts");
 const { GET: getThemes, POST: postTheme } = await import("../app/api/themes/route.ts");
 const { DELETE: deleteTheme, PUT: putTheme } = await import("../app/api/themes/[id]/route.ts");
@@ -48,6 +49,16 @@ const edit = (id: string, body: unknown) => putTheme(new Request(`http://x/api/t
 const catalog = async () => (await getThemes()).json() as Promise<{ themes: Theme[]; trashed: Theme[] }>;
 const list = async () => (await catalog()).themes;
 
+function failRenameTo(destination: string, error: NodeJS.ErrnoException) {
+	const rename = fs.renameSync;
+	fs.renameSync = (source, target) => {
+		if (String(target) === destination) throw error;
+		rename(source, target);
+	};
+	syncBuiltinESMExports();
+	return () => { fs.renameSync = rename; syncBuiltinESMExports(); };
+}
+
 /** The Settings section exactly as the app mounts it after a reload. */
 function renderSection(): string {
 	const { appearance, theme } = readThemeBoot();
@@ -75,6 +86,37 @@ const ayu = {
 		error: "#f07178", success: "#aad94c", warning: "#ffb454",
 	},
 };
+
+it("appearance writes return the original disk error and preserve the saved theme", async () => {
+	await put("appearance", { theme: "catppuccin-mocha" });
+	const error = Object.assign(new Error("ENOSPC: settings write failure"), { code: "ENOSPC" });
+	const restoreRename = failRenameTo(SETTINGS_FILE, error);
+	try {
+		const response = await put("appearance", { theme: "catppuccin-latte" });
+		assert.equal(response.status, 500);
+		assert.deepEqual(await response.json(), { error: error.message });
+		assert.equal(readSettingsRecord()!.appearance!.theme, "catppuccin-mocha");
+	} finally { restoreRename(); }
+});
+
+it("active custom theme deletion saves the Default selection before writing the trash marker", async () => {
+	await post(ayu);
+	await put("appearance", { theme: "my-ayu" });
+	const file = path.join(THEMES_DIR, "my-ayu.json");
+	const before = fs.readFileSync(file);
+	for (const [destination, currentTheme] of [[SETTINGS_FILE, "my-ayu"], [file, DEFAULT_THEME.id]] as const) {
+		const error = Object.assign(new Error(`ENOSPC: could not write ${path.basename(destination)}`), { code: "ENOSPC" });
+		const restoreRename = failRenameTo(destination, error);
+		try {
+			const response = await del("my-ayu");
+			assert.equal(response.status, 500);
+			assert.deepEqual(await response.json(), { error: error.message });
+			assert.equal(readSettingsRecord()!.appearance!.theme, currentTheme);
+			assert.deepEqual(fs.readFileSync(file), before);
+			assert.ok((await list()).some(theme => theme.id === "my-ayu"));
+		} finally { restoreRename(); }
+	}
+});
 
 describe("picking a preset recolors the app and keeps my overrides", () => {
 	it("the background override survives the switch and paints over Latte", async () => {

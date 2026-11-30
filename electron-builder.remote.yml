@@ -17,6 +17,7 @@ directories:
 files:
   - '!**/*'
   - electron/**/*
+  - src/core/themes.ts
   - package.json
 win:
   icon: electron/remote-icon.ico
