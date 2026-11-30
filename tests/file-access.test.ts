@@ -284,12 +284,14 @@ describe("live policy and all learner-source surfaces", () => {
 });
 
 describe("settings parsing and UI", () => {
-	it("normalizes explicit mode/folders, preserves default OFF and rejects malformed policy", () => {
-		const parsed = parseAgentSettingsBody({ fileAccess: { restricted: true, folders: [" ~/Study ", a, "~/Study"] } });
+	it("preserves original folder text and duplicates, while rejecting malformed policy types", () => {
+		const fileAccess = { restricted: true, folders: [" ~/Study ", a, "Study", a] };
+		const parsed = parseAgentSettingsBody({ fileAccess: { ...fileAccess, future: 1 } });
 		assert.ok(parsed.ok);
-		assert.deepEqual(parsed.settings.fileAccess, { restricted: true, folders: ["~/Study", a] });
+		assert.deepEqual(parsed.settings.fileAccess, fileAccess);
+		assert.deepEqual(sanitizeUserSettings({ version: 1, agent: parsed.settings })?.agent?.fileAccess, fileAccess);
 		assert.deepEqual(parseAgentSettingsBody({ fileAccess: { folders: [a] } }), { ok: true, settings: { fileAccess: { restricted: false, folders: [a] } } });
-		for (const bad of [null, [], "on", { restricted: "yes" }, { folders: "~/Study" }, { folders: ["Study"] }, { folders: [3] }, { restricted: true, folders: [a, "bad"] }, { restrictd: true }]) {
+		for (const bad of [null, [], "on", { restricted: "yes" }, { folders: "~/Study" }, { folders: [3] }]) {
 			assert.equal(parseAgentSettingsBody({ fileAccess: bad }).ok, false);
 			assert.equal(sanitizeUserSettings({ version: 1, agent: { fileAccess: bad } })?.agent?.fileAccess, undefined);
 		}
@@ -300,15 +302,18 @@ describe("settings parsing and UI", () => {
 	it("UI composition preserves the switch, saved roots and unrelated agent preferences", () => {
 		assert.ok(isFolderEntry("~/Study")); assert.ok(isFolderEntry("C:\\Users\\learner")); assert.ok(!isFolderEntry("relative"));
 		const one = composeAddFolder({ tools: { pdf: false }, graphTools: { enabled: false } }, " ~/Study ");
-		assert.deepEqual(one.fileAccess, { restricted: false, folders: ["~/Study"] });
+		assert.deepEqual(one.fileAccess, { restricted: false, folders: [" ~/Study "] });
 		const on = composeFileRestriction(one, true);
-		assert.deepEqual(composeAddFolder(on, "~/Study"), on);
-		assert.deepEqual(composeAddFolder(on, "relative"), on);
-		const empty = composeRemoveFolder(on, "~/Study");
+		const twice = composeAddFolder(on, " ~/Study ");
+		assert.deepEqual(twice.fileAccess?.folders, [" ~/Study ", " ~/Study "]);
+		const relative = composeAddFolder(twice, "relative");
+		assert.deepEqual(relative.fileAccess?.folders, [" ~/Study ", " ~/Study ", "relative"]);
+		assert.deepEqual(composeRemoveFolder(relative, 1).fileAccess?.folders, [" ~/Study ", "relative"]);
+		const empty = composeRemoveFolder(on, 0);
 		assert.deepEqual(empty.fileAccess, { restricted: true, folders: [] });
 		assert.deepEqual(empty.tools, one.tools);
 		assert.deepEqual(empty.graphTools, one.graphTools);
-		assert.deepEqual(composeFileRestriction(on, false).fileAccess, { restricted: false, folders: ["~/Study"] });
+		assert.deepEqual(composeFileRestriction(on, false).fileAccess, { restricted: false, folders: [" ~/Study "] });
 	});
 	it("SSR makes OFF, empty ON, editable folders and fail-closed errors explicit", () => {
 		const render = (agent?: Parameters<typeof AgentSection>[0]["agent"], fileAccessError?: string) => renderToStaticMarkup(React.createElement(AgentSection, { agent, fileAccessError, models: undefined, graph: undefined, compaction: undefined, onSectionChange: () => true, onModelsChange: () => {}, onCompactionChange: () => true }));
@@ -323,6 +328,7 @@ describe("settings parsing and UI", () => {
 		assert.doesNotMatch(populated, /Protected locations remain blocked/);
 		assert.match(populated, /aria-checked="true"[^>]*aria-label="Restrict to listed folders"/);
 		assert.match(render({ fileAccess: { restricted: false, folders: [a] } }), /file-access-remove/);
+		assert.match(render({ fileAccess: { restricted: false, folders: ["relative", "relative"] } }), /Expected an absolute path or ~\/folder\./);
 		const failed = render(undefined, "File-access configuration error: blocked");
 		assert.match(failed, /file-access-config-error/);
 		assert.match(failed, /aria-checked="true"[^>]*aria-label="Restrict to listed folders"/);

@@ -138,11 +138,18 @@ describe("settings HTTP and safe repair", () => {
 	it("invalid writes return 400 without altering a valid restricted record", async () => {
 		await stored({ version: 1, agent: { fileAccess: { restricted: true, folders: [a] } } });
 		const before = await fs.readFile(SETTINGS_FILE, "utf8");
-		for (const fileAccess of [{ restricted: "true", folders: [b] }, { restricted: true, folders: ["relative"] }, { restricted: false, folders: [a, 2] }, []]) {
+		for (const fileAccess of [{ restricted: "true", folders: [b] }, { restricted: false, folders: [a, 2] }, []]) {
 			assert.equal((await put("agent", { fileAccess })).status, 400);
 			assert.equal(await fs.readFile(SETTINGS_FILE, "utf8"), before);
 		}
 		assert.throws(() => resolveSourcePath(path.join(b, "notes.md")), /allowed folders/);
+	});
+	it("folder preferences keep duplicates and relative paths in the PUT reply and on disk", async () => {
+		const fileAccess = { restricted: true, folders: [a, a, "relative"] };
+		const response = await put("agent", { fileAccess });
+		assert.equal(response.status, 200);
+		assert.deepEqual((await response.json()).settings.agent.fileAccess, fileAccess);
+		assert.deepEqual(JSON.parse(await fs.readFile(SETTINGS_FILE, "utf8")).agent.fileAccess, fileAccess);
 	});
 	it("unrelated writes leave malformed policy on disk and retain its diagnostic", async () => {
 		const fileAccess = { restricted: true, folders: [a, 7] };

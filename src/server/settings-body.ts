@@ -11,7 +11,6 @@
  * a different concern and are preserved by the sanitizer (core/settings.ts).
  */
 
-import path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { isHexColor, type ChatSettings } from "../core";
 import { COLOR_OVERRIDE_KEYS, isThemeId, sanitizeBuiltinThemeSettings, type AppearanceColorOverrides, type ColorOverrideKey } from "../core/themes.ts";
@@ -28,11 +27,10 @@ import type {
 	ModelSlot,
 	RoleModelOverride,
 } from "../core/settings.ts";
-import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, isTranscriptMaxWidth, MODEL_SLOTS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM } from "../core/settings.ts";
+import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, HEADING_WEIGHT_RANGE, MODEL_SLOTS, parseFileAccessPreferences, PROSE_FONT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE, WORKER_REQUEST_CONCURRENCY_RANGE } from "../core/settings.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
-import { parseFileAccessSettings } from "../core/file-access.ts";
 
 /** Parsed-or-rejected — `ok: false` carries the 400's error message. */
 export type SettingsBodyResult<T> =
@@ -75,8 +73,12 @@ export function parseSettingsBody(body: unknown): SettingsBodyResult<ChatSetting
 // ─── Section parsers (settings-storage wave, 2026-09-19) ────────────────────
 // One parser per settings.json section; the route maps the URL section to
 // its parser via SETTINGS_SECTIONS below. Same discipline as
-// parseSettingsBody: strict on every known field (a bad type/shape is a
-// 400, never a silent clamp/drop), unknown keys dropped.
+// parseSettingsBody: a bad type/shape is a 400; unknown keys are ignored
+// and numeric settings are clamped to their supported range.
+
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
 
 function asRecord(body: unknown): Record<string, unknown> | null {
 	if (!body || typeof body !== "object" || Array.isArray(body)) return null;
@@ -136,12 +138,13 @@ function parseRoleOverride(value: unknown, role: string): { ok: true; override: 
 }
 
 /** A boolean map (tools / prompts switches): every value must be boolean. */
-function parseBooleanMap(value: unknown, field: string): { map?: Record<string, boolean>; error?: string } {
+function parseBooleanMap(value: unknown, field: string, supported?: readonly string[]): { map?: Record<string, boolean>; error?: string } {
 	if (value === undefined) return {};
 	const raw = asRecord(value);
 	if (!raw) return { error: `${field} must be an object` };
 	const out: Record<string, boolean> = {};
 	for (const [key, entry] of Object.entries(raw)) {
+		if (supported && !supported.includes(key)) continue;
 		if (typeof entry !== "boolean") return { error: `${field}.${key} must be a boolean` };
 		out[key] = entry;
 	}
@@ -156,10 +159,8 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const settings: AgentSettings = {};
 	if (raw.workerRequestConcurrency !== undefined) {
-		if (typeof raw.workerRequestConcurrency !== "number" || !Number.isSafeInteger(raw.workerRequestConcurrency) || raw.workerRequestConcurrency <= 0) {
-			return { ok: false, error: "workerRequestConcurrency must be a positive, safely representable whole number" };
-		}
-		settings.workerRequestConcurrency = raw.workerRequestConcurrency;
+		if (!isFiniteNumber(raw.workerRequestConcurrency)) return { ok: false, error: "workerRequestConcurrency must be a number" };
+		settings.workerRequestConcurrency = clamp(Math.round(raw.workerRequestConcurrency), ...WORKER_REQUEST_CONCURRENCY_RANGE);
 	}
 	if (raw.models !== undefined) {
 		const models = asRecord(raw.models);
@@ -167,32 +168,16 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 		const known = BACKGROUND_MODEL_ROLES as readonly string[];
 		const parsed: NonNullable<AgentSettings["models"]> = {};
 		for (const [role, value] of Object.entries(models)) {
-			if (!known.includes(role)) {
-				return { ok: false, error: `unknown role "${role}" (supported: ${known.join(", ")})` };
-			}
+			if (!known.includes(role)) continue;
 			const override = parseRoleOverride(value, role);
 			if (!override.ok) return { ok: false, error: override.error };
 			if (Object.keys(override.override).length) parsed[role as BackgroundModelRole] = override.override;
 		}
 		if (Object.keys(parsed).length) settings.models = parsed;
 	}
-	const tools = parseBooleanMap(raw.tools, "tools");
+	const tools = parseBooleanMap(raw.tools, "tools", WRITABLE_TOOL_KEYS);
 	if (tools.error) return { ok: false, error: tools.error };
-	if (tools.map) {
-		// Unknown tool keys are rejected at WRITE time (user decision
-		// 2026-09-19): the delta is inert while unread, but once the bridge
-		// honors it a persisted bogus key would drift. The writable set is
-		// the job tools + the quizzing-mechanics switch (explain, owner
-		// 2026-09-27). The read-side sanitizer stays lenient for
-		// forward-compat.
-		const supported = WRITABLE_TOOL_KEYS as readonly string[];
-		for (const key of Object.keys(tools.map)) {
-			if (!supported.includes(key)) {
-				return { ok: false, error: `unknown tool "${key}" (supported: ${supported.join(", ")})` };
-			}
-		}
-		settings.tools = tools.map;
-	}
+	if (tools.map) settings.tools = tools.map;
 	const prompts = parseBooleanMap(raw.prompts, "prompts");
 	if (prompts.error) return { ok: false, error: prompts.error };
 	if (prompts.map) settings.prompts = prompts.map;
@@ -219,11 +204,8 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 		settings.graphTools = graphTools.enabled === undefined ? {} : { enabled: graphTools.enabled };
 	}
 	if (raw.fileAccess !== undefined) {
-		const parsed = parseFileAccessSettings(raw.fileAccess);
+		const parsed = parseFileAccessPreferences(raw.fileAccess);
 		if (!parsed.ok) return parsed;
-		if (parsed.settings.folders.some((folder) => folder !== "~" && !folder.startsWith("~/") && !path.isAbsolute(folder))) {
-			return { ok: false, error: "fileAccess.folders must be absolute on the server filesystem (or start with ~/)" };
-		}
 		settings.fileAccess = parsed.settings;
 	}
 	return { ok: true, settings };
@@ -246,10 +228,8 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const settings: AppearanceSettings = sanitizeBuiltinThemeSettings(raw);
 	if (raw.uiScale !== undefined) {
-		if (typeof raw.uiScale !== "number" || !Number.isInteger(raw.uiScale) || raw.uiScale < 85 || raw.uiScale > 150) {
-			return { ok: false, error: "uiScale must be an integer between 85 and 150" };
-		}
-		settings.uiScale = raw.uiScale;
+		if (!isFiniteNumber(raw.uiScale)) return { ok: false, error: "uiScale must be a number" };
+		settings.uiScale = clamp(Math.round(raw.uiScale), ...UI_SCALE_RANGE);
 	}
 	if (raw.language !== undefined) {
 		if (raw.language !== "auto" && raw.language !== "en" && raw.language !== "zh-CN") {
@@ -277,9 +257,7 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 		if (!colors) return { ok: false, error: "colors must be an object" };
 		const out: AppearanceColorOverrides = {};
 		for (const [key, value] of Object.entries(colors)) {
-			if (!(COLOR_OVERRIDE_KEYS as readonly string[]).includes(key)) {
-				return { ok: false, error: `unknown color "${key}" (supported: ${COLOR_OVERRIDE_KEYS.join(", ")})` };
-			}
+			if (!(COLOR_OVERRIDE_KEYS as readonly string[]).includes(key)) continue;
 			const parsed = parseHexOrNull(value, `colors.${key}`);
 			if (parsed.error) return { ok: false, error: parsed.error };
 			out[key as ColorOverrideKey] = parsed.color ?? null;
@@ -293,15 +271,8 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 		settings.fontFamily = raw.fontFamily as string | null;
 	}
 	if (raw.proseFontSize !== undefined) {
-		if (
-			typeof raw.proseFontSize !== "number" ||
-			!Number.isInteger(raw.proseFontSize) ||
-			raw.proseFontSize < 12 ||
-			raw.proseFontSize > 24
-		) {
-			return { ok: false, error: "proseFontSize must be an integer between 12 and 24" };
-		}
-		settings.proseFontSize = raw.proseFontSize;
+		if (!isFiniteNumber(raw.proseFontSize)) return { ok: false, error: "proseFontSize must be a number" };
+		settings.proseFontSize = clamp(Math.round(raw.proseFontSize), ...PROSE_FONT_RANGE);
 	}
 	if (raw.codeLigatures !== undefined) {
 		if (typeof raw.codeLigatures !== "boolean") {
@@ -322,13 +293,8 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 		settings.compactSessionList = raw.compactSessionList;
 	}
 	if (raw.transcriptMaxWidth !== undefined) {
-		if (!isTranscriptMaxWidth(raw.transcriptMaxWidth)) {
-			return {
-				ok: false,
-				error: `transcriptMaxWidth must be an even integer between ${TRANSCRIPT_WIDTH_MIN_REM} and ${TRANSCRIPT_WIDTH_MAX_REM} (rem); omit it for Full`,
-			};
-		}
-		settings.transcriptMaxWidth = raw.transcriptMaxWidth;
+		if (!isFiniteNumber(raw.transcriptMaxWidth)) return { ok: false, error: "transcriptMaxWidth must be a number; omit it for Full" };
+		settings.transcriptMaxWidth = clamp(Math.round(raw.transcriptMaxWidth), ...TRANSCRIPT_WIDTH_RANGE);
 	}
 	if (raw.adaptiveQuestions !== undefined) {
 		if (typeof raw.adaptiveQuestions !== "boolean") {
@@ -341,15 +307,8 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 		if (!md) return { ok: false, error: "mdRendering must be an object" };
 		const rendering: NonNullable<AppearanceSettings["mdRendering"]> = {};
 		if (md.headingWeight !== undefined) {
-			if (
-				typeof md.headingWeight !== "number" ||
-				!Number.isInteger(md.headingWeight) ||
-				md.headingWeight < 100 ||
-				md.headingWeight > 900
-			) {
-				return { ok: false, error: "mdRendering.headingWeight must be an integer between 100 and 900" };
-			}
-			rendering.headingWeight = md.headingWeight;
+			if (!isFiniteNumber(md.headingWeight)) return { ok: false, error: "mdRendering.headingWeight must be a number" };
+			rendering.headingWeight = clamp(Math.round(md.headingWeight), ...HEADING_WEIGHT_RANGE);
 		}
 		if (md.boldColor !== undefined) {
 			const parsed = parseHexOrNull(md.boldColor, "mdRendering.boldColor");
@@ -396,20 +355,8 @@ export function parseGraphSettingsBody(body: unknown): SettingsBodyResult<GraphS
 		settings.rendering = raw.rendering;
 	}
 	if (raw.extractionChunkTokens !== undefined) {
-		if (typeof raw.extractionChunkTokens !== "number" || !Number.isFinite(raw.extractionChunkTokens)) {
-			return { ok: false, error: "extractionChunkTokens must be a number" };
-		}
-		const floored = Math.floor(raw.extractionChunkTokens);
-		if (floored < EXTRACTION_CHUNK_TOKENS_FLOOR) {
-			// the floor's rationale lives on GraphSettings.extractionChunkTokens:
-			// every run pays the graph-carrying prompt overhead — penny-batches
-			// cost more per extracted token than the content is worth.
-			return {
-				ok: false,
-				error: `extractionChunkTokens must be at least ${EXTRACTION_CHUNK_TOKENS_FLOOR} (smaller batches waste the per-run graph overhead)`,
-			};
-		}
-		settings.extractionChunkTokens = floored;
+		if (!isFiniteNumber(raw.extractionChunkTokens)) return { ok: false, error: "extractionChunkTokens must be a number" };
+		settings.extractionChunkTokens = clamp(Math.floor(raw.extractionChunkTokens), EXTRACTION_CHUNK_TOKENS_FLOOR);
 	}
 	return { ok: true, settings };
 }
@@ -423,11 +370,8 @@ export function parseModelsSettingsBody(body: unknown): SettingsBodyResult<Model
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const settings: ModelsSettings = {};
-	for (const key of Object.keys(raw)) {
-		const known = MODEL_SLOTS as readonly string[];
-		if (!known.includes(key)) {
-			return { ok: false, error: `unknown slot "${key}" (supported: ${known.join(", ")})` };
-		}
+	for (const key of MODEL_SLOTS) {
+		if (raw[key] === undefined) continue;
 		const parsed = parseRoleOverride(raw[key], key);
 		if (!parsed.ok) return { ok: false, error: parsed.error };
 		// BYOK (owner, 2026-09-22): a slot IS a model choice — no factory
@@ -445,19 +389,16 @@ export function parseModelsSettingsBody(body: unknown): SettingsBodyResult<Model
 			}
 			slot.cacheRetention = retention as ModelSlot["cacheRetention"];
 		}
-		settings[key as (typeof MODEL_SLOTS)[number]] = slot;
+		settings[key] = slot;
 	}
 	return { ok: true, settings };
 }
 
 /** compaction: opt-in reasoning accounting (boolean, default off) and the
  *  projected-token budget over which a session summarizes its own history
- *  into the compaction marker. Strict write side: a present
- *  thresholdTokens must be a number at or above the floor (the floor is
- *  anti-churn: each compaction keeps a ~20k-token recent tail, so a
- *  smaller threshold would re-summarize the tail it just wrote). Absent =
- *  factory default 150k at resolution. Replace-whole, like every
- *  section. */
+ *  into the compaction marker. The threshold clamps to the floor to avoid
+ *  repeatedly summarizing the ~20k-token recent tail. Absent = factory
+ *  default at resolution. Replace-whole, like every section. */
 export function parseCompactionSettingsBody(body: unknown): SettingsBodyResult<CompactionSettings> {
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
@@ -469,17 +410,8 @@ export function parseCompactionSettingsBody(body: unknown): SettingsBodyResult<C
 		settings.includeReasoning = raw.includeReasoning;
 	}
 	if (raw.thresholdTokens !== undefined) {
-		if (typeof raw.thresholdTokens !== "number" || !Number.isFinite(raw.thresholdTokens)) {
-			return { ok: false, error: "thresholdTokens must be a number" };
-		}
-		const floored = Math.floor(raw.thresholdTokens);
-		if (floored < COMPACTION_THRESHOLD_FLOOR) {
-			return {
-				ok: false,
-				error: `thresholdTokens must be at least ${COMPACTION_THRESHOLD_FLOOR} (compaction keeps a ~20k-token recent tail — smaller budgets would churn it)`,
-			};
-		}
-		settings.thresholdTokens = floored;
+		if (!isFiniteNumber(raw.thresholdTokens)) return { ok: false, error: "thresholdTokens must be a number" };
+		settings.thresholdTokens = clamp(Math.floor(raw.thresholdTokens), COMPACTION_THRESHOLD_FLOOR);
 	}
 	return { ok: true, settings };
 }

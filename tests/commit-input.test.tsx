@@ -220,14 +220,17 @@ it("all built-in number adapters preserve normalization and empty/unset acknowle
 		return <AppearanceSection appearance={value} onSectionChange={next => { appearance.push(next); setValue(next); return true; }} />;
 	}
 	await f.render(<Appearance />);
-	let input = f.input('[data-testid="input-prose-size"]');
+	let input = f.input('[data-testid="input-ui-scale"]');
+	await f.type(input, "300"); await f.blur(input);
+	assert.equal(appearance.at(-1)?.uiScale, 200); assert.equal(input.value, "200");
+	input = f.input('[data-testid="input-prose-size"]');
 	await f.type(input, "-5"); await f.blur(input);
-	assert.equal(appearance.at(-1)?.proseFontSize, 12); assert.equal(input.value, "12");
+	assert.equal(appearance.at(-1)?.proseFontSize, 10); assert.equal(input.value, "10");
 	await f.type(input, ""); await f.blur(input);
 	assert.equal(appearance.at(-1)?.proseFontSize, undefined);
 	input = f.input('[data-testid="input-heading-weight"]');
 	await f.type(input, "2000"); await f.blur(input);
-	assert.equal(appearance.at(-1)?.mdRendering?.headingWeight, 900);
+	assert.equal(appearance.at(-1)?.mdRendering?.headingWeight, 900); assert.equal(input.value, "900");
 	await f.type(input, ""); await f.blur(input);
 	assert.equal(appearance.at(-1)?.mdRendering?.headingWeight, undefined);
 	const graph: GraphSettings[] = [];
@@ -238,7 +241,7 @@ it("all built-in number adapters preserve normalization and empty/unset acknowle
 	await f.render(<Graph />);
 	input = f.input('[data-testid="input-chunk-tokens"]');
 	await f.type(input, "1"); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, 500);
-	await f.type(input, "0"); await f.blur(input); assert.equal(graph.length, 1); assert.equal(input.value, "0");
+	await f.type(input, "0"); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, 500); assert.equal(input.value, "500");
 	await f.type(input, ""); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, undefined);
 }));
 
@@ -253,18 +256,16 @@ it("worker/compaction adapters acknowledge invalid, accepted and unset outcomes"
 			onCompactionChange={next => { compaction.push(next); setCompact(next); return true; }} />;
 	}
 	await f.render(<Agent />);
-	let input = f.input('[data-testid="input-worker-request-concurrency"]');
-	// linkedom has no native ValidityState.
-	Object.defineProperty(input, "validity", { value: { badInput: false } });
+	const input = f.input('[data-testid="input-worker-request-concurrency"]');
 	await f.type(input, "1.5"); await f.key(input, "Escape");
-	assert.equal(agent.length, 0); assert.equal(input.value, "1.5");
-	assert.ok(document.querySelector('[role="alert"]')?.textContent?.includes("positive, safely representable whole number"));
-	await f.type(input, "9"); await f.blur(input); assert.equal(agent.at(-1)?.workerRequestConcurrency, 9);
+	assert.equal(agent.at(-1)?.workerRequestConcurrency, 2); assert.equal(input.value, "2");
+	await f.type(input, "-1"); await f.blur(input);
+	assert.equal(agent.at(-1)?.workerRequestConcurrency, 1); assert.equal(input.value, "1");
 	await f.type(input, ""); await f.blur(input); assert.equal(agent.at(-1)?.workerRequestConcurrency, undefined);
-	input = f.input('[data-testid="input-compaction-threshold"]');
-	await f.type(input, "1"); await f.blur(input); assert.equal(compaction.at(-1)?.thresholdTokens, 32000);
-	await f.type(input, "0"); await f.blur(input); assert.equal(compaction.length, 1); assert.equal(input.value, "0");
-	await f.type(input, ""); await f.blur(input); assert.equal(compaction.at(-1)?.thresholdTokens, undefined);
+	const threshold = f.input('[data-testid="input-compaction-threshold"]');
+	await f.type(threshold, "1"); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, 32000);
+	await f.type(threshold, "0"); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, 32000); assert.equal(threshold.value, "32000");
+	await f.type(threshold, ""); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, undefined);
 }));
 
 for (const failure of ["http", "network", "missing", "malformed"] as const) {

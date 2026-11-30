@@ -65,6 +65,19 @@ describe("the settings store", () => {
 		}
 	});
 
+	it("bounds numeric PUT settings and preserves an existing unknown top-level field", async () => {
+		const { PUT } = await import("../app/api/settings/[section]/route.ts");
+		const initial = { version: 1, appearance: { uiScale: 125 }, future: { value: [1, 2] } };
+		writeSettings(initial);
+		const response = await PUT(new Request("http://localhost/api/settings/appearance", {
+			method: "PUT", body: JSON.stringify({ uiScale: 300, transcriptMaxWidth: 71, foo: 1 }),
+		}), { params: Promise.resolve({ section: "appearance" }) });
+		assert.equal(response.status, 200);
+		const expected = { ...initial, appearance: { uiScale: 200, transcriptMaxWidth: 71 } };
+		assert.deepEqual((await response.json()).settings, expected);
+		assert.deepEqual(readSettings(), expected);
+	});
+
 	it("compact session list is off by default and persists either checkbox state", () => {
 		assert.equal(resolveSettings(readSettings()).appearance.compactSessionList, false);
 		for (const compactSessionList of [true, false]) {
