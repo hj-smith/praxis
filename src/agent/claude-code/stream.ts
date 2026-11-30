@@ -27,7 +27,7 @@ import { parseStreamingJson, parseToolCallArguments } from "@earendil-works/pi-a
 import { externalCliEnv } from "../../core/auth-env.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
 import { offerWorkerContinuation } from "../worker-request-admission.ts";
-import { ClaudeLaunchError, createClaudeLauncher } from "./launch.ts";
+import { createClaudeLauncher } from "./launch.ts";
 import { parseCliLine, type CliBlock, type CliEvent, type CliUsage } from "./cli-events.ts";
 import { ClaudeCodeError } from "./constants.ts";
 import { ContextWindowProbe } from "./context-window.ts";
@@ -142,8 +142,13 @@ function createOutput(model: Model<Api>): AssistantMessage {
 	};
 }
 
+function withOriginalError(hint: string, detail: string): string {
+	return detail ? `${hint}（原始错误：${detail}）` : hint;
+}
+
 function getAssistantErrorMessage(error: string, text: string): string {
-	return error === NOT_SIGNED_IN_ERROR ? ClaudeCodeError.NotSignedIn : text || error;
+	const detail = text || error;
+	return error === NOT_SIGNED_IN_ERROR ? withOriginalError(ClaudeCodeError.NotSignedIn, detail) : detail;
 }
 
 class ClaudeTurn {
@@ -466,15 +471,17 @@ class ClaudeProcess implements LiveProcess {
 	) {}
 
 	start(stdinLine: string, signal: AbortSignal | undefined): void {
-		this.child.once("close", (code: number | null) => this.handleClose(`claude CLI exited with code ${code}`));
+		this.child.once("close", (code: number | null) => {
+			const detail = this.stderr.trimEnd().split(/\r?\n/).slice(-20).join("\n");
+			this.handleClose(withOriginalError(`claude CLI exited with code ${code}`, detail));
+		});
 		this.child.once("error", (error) => {
-			console.error("claude CLI process failed:", error);
-			this.turn.fail(START_FAILED_MESSAGE, "error");
-			this.handleClose(START_FAILED_MESSAGE);
+			console.error("claude CLI process failed:", error.name);
+			this.handleClose(withOriginalError(START_FAILED_MESSAGE, error.message));
 		});
 		this.child.stderr.setEncoding("utf8");
 		this.child.stderr.on("data", (chunk: string) => { this.stderr = (this.stderr + chunk).slice(-65_536); });
-		this.child.stdin.on("error", (error) => console.error("claude CLI stdin closed early:", error));
+		this.child.stdin.on("error", (error) => console.error("claude CLI stdin closed early:", error.name));
 		this.contextProbe = new ContextWindowProbe(
 			(line) => this.child.stdin.write(`${line}\n`),
 			() => { if (!this.stopping) this.child.stdin.write(`${stdinLine}\n`); },
@@ -668,10 +675,10 @@ class ClaudeProcess implements LiveProcess {
 		// A parked worker still owns the pending error after the child exits.
 		// Keep the abort listener until that error is consumed or retired.
 		if (!this.pendingError || !this.workerOwner) this.setSignal(undefined);
-		if (this.stderr.trim()) console.error("claude CLI stderr:", this.stderr.trim());
+		// A structured CLI failure already ended the stream, so exit diagnostics cannot replace it.
 		this.turn.fail(message, "error");
 		removeTurnResources(this.bridge, this.files).catch((error: unknown) => {
-			console.error("claude CLI cleanup failed:", error);
+			console.error("claude CLI cleanup failed:", error instanceof Error ? error.name : typeof error);
 		});
 	}
 }
@@ -775,8 +782,12 @@ export function createClaudeCodeStreamFunction(runClaude: RunClaude): StreamFunc
 		if (continueLiveProcess(turn, owner, options?.sessionId, configuration, context.messages, options?.signal)) return stream;
 
 		startProcess(runClaude, turn, model, context, options, owner, configuration, env).catch((error: unknown) => {
-			console.error("claude CLI turn failed:", error);
-			turn.fail(options?.signal?.aborted ? ABORT_MESSAGE : error instanceof ClaudeLaunchError ? error.message : START_FAILED_MESSAGE, options?.signal?.aborted ? "aborted" : "error");
+			console.error("claude CLI turn failed:", error instanceof Error ? error.name : typeof error);
+			if (options?.signal?.aborted) {
+				turn.fail(ABORT_MESSAGE, "aborted");
+				return;
+			}
+			turn.fail(withOriginalError(START_FAILED_MESSAGE, error instanceof Error ? error.message : String(error)), "error");
 		});
 
 		return stream;
