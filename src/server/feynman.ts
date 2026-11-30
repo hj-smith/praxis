@@ -11,8 +11,6 @@ import { resolveSlot } from "../core/settings-resolution.ts";
 import {
 	applyFeynmanTurn,
 	createFeynmanSession,
-	detectFeynmanLocale,
-	evaluateExplanationDeterministic,
 	feynmanTokens,
 	type FeynmanLocale,
 	type FeynmanSession,
@@ -100,13 +98,13 @@ function extractJsonObject(raw: string): unknown {
 	const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
 	try {
 		return JSON.parse(cleaned);
-	} catch {
+	} catch (error) {
 		const start = cleaned.indexOf("{");
 		const end = cleaned.lastIndexOf("}");
 		if (start >= 0 && end > start) {
 			return JSON.parse(cleaned.slice(start, end + 1));
 		}
-		throw new Error("Invalid JSON output from Feynman agent");
+		throw error;
 	}
 }
 
@@ -133,7 +131,8 @@ async function promptEngineJson(engine: PiEngine, systemPrompt: string, userProm
 		throw new Error("Feynman agent returned no assistant reply");
 	}
 	if (message.stopReason === "error" || message.stopReason === "aborted") {
-		throw new Error(message.errorMessage || "Feynman model generation failed");
+		const reason = message.errorMessage || "Feynman model generation failed";
+		throw Object.assign(new Error(reason), { status: Number(/^(?:HTTP\s+)?([45]\d{2})\b/i.exec(reason)?.[1] ?? 502) });
 	}
 	const text = message.content
 		.filter((part) => part.type === "text")
@@ -160,93 +159,81 @@ function createSlotFeynmanLlm(settingsStore: Pick<SettingsStore, "readSettings">
 	return {
 		async openingLine(session) {
 			const engine = resolveCheapEngine();
-			if (!engine) return null;
-			try {
-				const langNote = session.locale === "zh-CN" ? "Respond strictly in Simplified Chinese (zh-CN)." : "Respond strictly in English.";
-				const parsed = await promptEngineJson(
-					engine,
-					[
-						`You are ${session.persona.name}, an earnest learner apprentice who holds a specific misconception.`,
-						"Never lecture or teach the user. Express your honest confusion in 2 concise sentences and invite the user to teach you step by step.",
-						langNote,
-						'Output ONLY one JSON object: {"reply":"your opening line"}',
-					].join("\n\n"),
-					JSON.stringify({
-						topic: session.topicTitle,
-						flawedBelief: session.persona.activeDoubt,
-						misconceptions: session.persona.misconceptions.map((m) => m.flawedBelief),
-					}),
-				);
-				if (Value.Check(apprenticeReplySchema, parsed)) return parsed.reply;
-				return null;
-			} catch {
-				return null;
-			}
+			if (!engine) throw new FeynmanServiceError(503, "Feynman requires a configured cheap model");
+			const langNote = session.locale === "zh-CN" ? "Respond strictly in Simplified Chinese (zh-CN)." : "Respond strictly in English.";
+			const parsed = await promptEngineJson(
+				engine,
+				[
+					`You are ${session.persona.name}, an earnest learner apprentice who holds a specific misconception.`,
+					"Never lecture or teach the user. Express your honest confusion in 2 concise sentences and invite the user to teach you step by step.",
+					langNote,
+					'Output ONLY one JSON object: {"reply":"your opening line"}',
+				].join("\n\n"),
+				JSON.stringify({
+					topic: session.topicTitle,
+					flawedBelief: session.persona.activeDoubt,
+					misconceptions: session.persona.misconceptions.map((m) => m.flawedBelief),
+				}),
+			);
+			if (Value.Check(apprenticeReplySchema, parsed)) return parsed.reply;
+			throw new FeynmanServiceError(502, "Feynman model returned an invalid opening reply");
 		},
 
 		async evaluateStructure(session, explanation) {
 			const engine = resolveStrongEngine();
-			if (!engine) return null;
-			try {
-				const parsed = await promptEngineJson(
-					engine,
-					[
-						"You are a strict epistemic referee evaluating a learner's Feynman explanation of a logical hypergraph.",
-						"Determine which hidden propositions in `nodes` the learner genuinely explained (by mechanism/substance, not mere buzzword dropping).",
-						"If a joint chain (`premises.length >= 2`) has its conclusion claimed or implied while one of its co-premises was omitted, list the omitted premise IDs in `skippedCoPremiseIds` and formulate a Socratic reductio ad absurdum hint in `reductioHint`.",
-						"Set `circularJump: true` if the learner merely restated the target conclusion without explaining any upstream prerequisite.",
-						'Output ONLY JSON: {"explainedNodeIds":["..."],"skippedCoPremiseIds":["..."],"circularJump":false,"reductioHint":"..."}',
-					].join("\n\n"),
-					JSON.stringify({
-						targetNodeId: session.targetNodeId,
-						locale: session.locale,
-						nodes: session.subgraph.nodes.map((n) => ({
-							id: n.id,
-							name: n.name,
-							statement: n.statement,
-							role: n.role,
-							currentStatus: n.status,
-						})),
-						chains: session.subgraph.chains,
-						learnerExplanation: explanation,
-					}),
-				);
-				if (Value.Check(structuralSchema, parsed)) return parsed;
-				return null;
-			} catch {
-				return null;
-			}
+			if (!engine) throw new FeynmanServiceError(503, "Feynman requires a configured strong model to evaluate explanations");
+			const parsed = await promptEngineJson(
+				engine,
+				[
+					"You are a strict epistemic referee evaluating a learner's Feynman explanation of a logical hypergraph.",
+					"Determine which hidden propositions in `nodes` the learner genuinely explained (by mechanism/substance, not mere buzzword dropping).",
+					"If a joint chain (`premises.length >= 2`) has its conclusion claimed or implied while one of its co-premises was omitted, list the omitted premise IDs in `skippedCoPremiseIds` and formulate a Socratic reductio ad absurdum hint in `reductioHint`.",
+					"Set `circularJump: true` if the learner merely restated the target conclusion without explaining any upstream prerequisite.",
+					'Output ONLY JSON: {"explainedNodeIds":["..."],"skippedCoPremiseIds":["..."],"circularJump":false,"reductioHint":"..."}',
+				].join("\n\n"),
+				JSON.stringify({
+					targetNodeId: session.targetNodeId,
+					locale: session.locale,
+					nodes: session.subgraph.nodes.map((n) => ({
+						id: n.id,
+						name: n.name,
+						statement: n.statement,
+						role: n.role,
+						currentStatus: n.status,
+					})),
+					chains: session.subgraph.chains,
+					learnerExplanation: explanation,
+				}),
+			);
+			if (Value.Check(structuralSchema, parsed)) return parsed;
+			throw new FeynmanServiceError(502, "Feynman model returned an invalid structural evaluation");
 		},
 
 		async apprenticeReply(session, explanation, judgment) {
 			const engine = resolveCheapEngine();
-			if (!engine) return null;
-			try {
-				const langNote = session.locale === "zh-CN" ? "Speak in natural Simplified Chinese (zh-CN)." : "Speak in natural English.";
-				const parsed = await promptEngineJson(
-					engine,
-					[
-						`You are ${session.persona.name}, an inquisitive AI apprentice being taught by the user.`,
-						"Stay strictly in character as the student. Never grade the user or break the fourth wall.",
-						"If `skippedCoPremiseIds` is non-empty or `circularJump` is true, ask a sharp Socratic Reductio ad Absurdum question showing what absurd counterexample would happen if the omitted premise were false!",
-						"Do NOT give away the missing premise as a textbook lecture — ask about the extreme failure case so the teacher discovers what they skipped.",
-						"Keep your reply to 2–3 crisp sentences.",
-						langNote,
-						'Output ONLY JSON: {"reply":"your in-character response","activeDoubt":"1-line summary of remaining confusion"}',
-					].join("\n\n"),
-					JSON.stringify({
-						topic: session.topicTitle,
-						personaMisconceptions: session.persona.misconceptions,
-						recentDialogue: session.turns.slice(-4).map((t) => `${t.speaker}: ${t.text}`),
-						teacherExplanation: explanation,
-						structuralJudgment: judgment,
-					}),
-				);
-				if (Value.Check(apprenticeReplySchema, parsed)) return parsed;
-				return null;
-			} catch {
-				return null;
-			}
+			if (!engine) throw new FeynmanServiceError(503, "Feynman requires a configured cheap model");
+			const langNote = session.locale === "zh-CN" ? "Speak in natural Simplified Chinese (zh-CN)." : "Speak in natural English.";
+			const parsed = await promptEngineJson(
+				engine,
+				[
+					`You are ${session.persona.name}, an inquisitive AI apprentice being taught by the user.`,
+					"Stay strictly in character as the student. Never grade the user or break the fourth wall.",
+					"If `skippedCoPremiseIds` is non-empty or `circularJump` is true, ask a sharp Socratic Reductio ad Absurdum question showing what absurd counterexample would happen if the omitted premise were false!",
+					"Do NOT give away the missing premise as a textbook lecture — ask about the extreme failure case so the teacher discovers what they skipped.",
+					"Keep your reply to 2–3 crisp sentences.",
+					langNote,
+					'Output ONLY JSON: {"reply":"your in-character response","activeDoubt":"1-line summary of remaining confusion"}',
+				].join("\n\n"),
+				JSON.stringify({
+					topic: session.topicTitle,
+					personaMisconceptions: session.persona.misconceptions,
+					recentDialogue: session.turns.slice(-4).map((t) => `${t.speaker}: ${t.text}`),
+					teacherExplanation: explanation,
+					structuralJudgment: judgment,
+				}),
+			);
+			if (Value.Check(apprenticeReplySchema, parsed)) return parsed;
+			throw new FeynmanServiceError(502, "Feynman model returned an invalid apprentice reply");
 		},
 	};
 }
@@ -259,82 +246,6 @@ function collectReviewEvents(chatStore: Pick<ChatStore, "listChats" | "getChat">
 		out.push(...reviewEventsOf(record.id, record.messages));
 	}
 	return out;
-}
-
-function synthesizeTopicGraph(topic: string, locale: FeynmanLocale, now: string): {
-	targetNodeId: string;
-	nodes: GraphNode[];
-	chains: GraphChain[];
-} {
-	const p1Id = "n_feynman_p1";
-	const p2Id = "n_feynman_p2";
-	const targetId = "n_feynman_target";
-	const cleanTopic = topic.trim() || (locale === "zh-CN" ? "核心原理" : "Core Principle");
-	const nodes: GraphNode[] =
-		locale === "zh-CN"
-			? [
-					{
-						id: p1Id,
-						name: `${cleanTopic}·驱动机制`,
-						statement: `${cleanTopic}需要明确的物理或逻辑正向驱动机制才能启动变化。`,
-						aliases: ["驱动机制", "主因条件"],
-						createdAt: now,
-						provenance: [],
-					},
-					{
-						id: p2Id,
-						name: `${cleanTopic}·边界约束`,
-						statement: `只有在特定边界条件与耦合约束满足时，${cleanTopic}的效应才不会被抵消或反转。`,
-						aliases: ["边界约束", "适用条件", "隐含前提"],
-						createdAt: now,
-						provenance: [],
-					},
-					{
-						id: targetId,
-						name: cleanTopic,
-						statement: `当驱动机制与边界约束同时成立时，${cleanTopic}稳定展现其目标规律。`,
-						aliases: [cleanTopic],
-						createdAt: now,
-						provenance: [],
-					},
-				]
-			: [
-					{
-						id: p1Id,
-						name: `${cleanTopic}: Driving Mechanism`,
-						statement: `A primary causal driving mechanism initiates the effect behind ${cleanTopic}.`,
-						aliases: ["driving mechanism", "primary driver"],
-						createdAt: now,
-						provenance: [],
-					},
-					{
-						id: p2Id,
-						name: `${cleanTopic}: Boundary Constraint`,
-						statement: `A coupling boundary condition must simultaneously hold so ${cleanTopic} does not saturate or reverse.`,
-						aliases: ["boundary constraint", "co-premise", "coupling condition"],
-						createdAt: now,
-						provenance: [],
-					},
-					{
-						id: targetId,
-						name: cleanTopic,
-						statement: `When both the driving mechanism and boundary constraint hold jointly, ${cleanTopic} follows necessarily.`,
-						aliases: [cleanTopic],
-						createdAt: now,
-						provenance: [],
-					},
-				];
-
-	const chains: GraphChain[] = [
-		{
-			id: "arg_feynman_joint",
-			premises: [p1Id, p2Id],
-			conclusion: targetId,
-			provenance: [],
-			createdAt: now,
-		},
-	];
-	return { targetNodeId: targetId, nodes, chains };
 }
 
 function selectTargetFromGraph(
@@ -372,7 +283,6 @@ function selectTargetFromGraph(
 			}
 		}
 		if (bestId) return bestId;
-		// Topic explicitly given with zero match in existing graph -> let caller synthesize topic graph
 		return null;
 	}
 
@@ -407,12 +317,11 @@ export function createFeynmanService(deps: FeynmanServiceDeps) {
 				if (request.targetNodeId && !request.topic) {
 					throw new FeynmanServiceError(404, `Target node "${request.targetNodeId}" not found in knowledge graph`);
 				}
-				const topicLabel = request.topic?.trim() || "Feynman Target";
-				const inferredLocale = request.locale ?? detectFeynmanLocale(topicLabel, "en");
-				const synth = synthesizeTopicGraph(topicLabel, inferredLocale, now);
-				nodes = synth.nodes;
-				chains = synth.chains;
-				chosenTargetId = synth.targetNodeId;
+				const topic = request.topic?.trim();
+				if (!topic) throw new FeynmanServiceError(404, "Choose a graph proposition or enter a topic");
+				chosenTargetId = `feynman_topic_${randomBytes(6).toString("hex")}`;
+				nodes = [{ id: chosenTargetId, name: topic, statement: topic, aliases: [], createdAt: now, provenance: [] }];
+				chains = [];
 			}
 
 			const reviewEvents = collectReviewEvents(deps.chatStore);
@@ -428,18 +337,9 @@ export function createFeynmanService(deps: FeynmanServiceDeps) {
 				now,
 			});
 
-			const customOpening = await llm.openingLine?.(session);
-			if (customOpening && customOpening.trim()) {
-				session = {
-					...session,
-					turns: [
-						{
-							...session.turns[0]!,
-							text: customOpening.trim(),
-						},
-					],
-				};
-			}
+			const opening = (await llm.openingLine?.(session))?.trim();
+			if (!opening) throw new FeynmanServiceError(502, "Feynman model did not return an opening reply");
+			session = { ...session, turns: [{ ...session.turns[0]!, text: opening }] };
 
 			registry.set(session.id, session);
 			return { session };
@@ -458,33 +358,18 @@ export function createFeynmanService(deps: FeynmanServiceDeps) {
 			}
 
 			const now = clock();
-			const fallbackEval = evaluateExplanationDeterministic(current, explanation);
-
-			const llmJudgment = await llm.evaluateStructure?.(current, explanation);
-			const mergedJudgment: FeynmanStructuralJudgment = llmJudgment
-				? {
-						explainedNodeIds: llmJudgment.explainedNodeIds,
-						skippedCoPremiseIds: llmJudgment.skippedCoPremiseIds,
-						circularJump: llmJudgment.circularJump,
-						reductioHint: llmJudgment.reductioHint ?? fallbackEval.reductioQuestion,
-					}
-				: {
-						explainedNodeIds: fallbackEval.explainedNodeIds,
-						skippedCoPremiseIds: fallbackEval.skippedCoPremiseIds ?? [],
-						circularJump: Boolean(fallbackEval.circularJump),
-						reductioHint: fallbackEval.reductioQuestion,
-					};
-
-			const llmReply = await llm.apprenticeReply?.(current, explanation, mergedJudgment);
+			const judgment = await llm.evaluateStructure?.(current, explanation);
+			if (!judgment) throw new FeynmanServiceError(502, "Feynman model did not return a structural evaluation");
+			const llmReply = await llm.apprenticeReply?.(current, explanation, judgment);
+			const reply = llmReply?.reply.trim();
+			if (!reply) throw new FeynmanServiceError(502, "Feynman model did not return an apprentice reply");
 			const evaluation: FeynmanTurnEvaluation = {
-				explainedNodeIds: mergedJudgment.explainedNodeIds,
-				...(mergedJudgment.skippedCoPremiseIds.length > 0
-					? { skippedCoPremiseIds: mergedJudgment.skippedCoPremiseIds }
-					: {}),
-				...(mergedJudgment.circularJump ? { circularJump: true } : {}),
-				...(mergedJudgment.reductioHint ? { reductioQuestion: mergedJudgment.reductioHint } : {}),
-				apprenticeReply: llmReply?.reply?.trim() || fallbackEval.apprenticeReply,
-				activeDoubt: llmReply?.activeDoubt?.trim() || fallbackEval.activeDoubt,
+				explainedNodeIds: judgment.explainedNodeIds,
+				...(judgment.skippedCoPremiseIds.length > 0 ? { skippedCoPremiseIds: judgment.skippedCoPremiseIds } : {}),
+				...(judgment.circularJump ? { circularJump: true } : {}),
+				...(judgment.reductioHint ? { reductioQuestion: judgment.reductioHint } : {}),
+				apprenticeReply: reply,
+				activeDoubt: llmReply?.activeDoubt?.trim() ?? current.persona.activeDoubt,
 			};
 
 			const updated = applyFeynmanTurn(current, evaluation, {
@@ -544,9 +429,7 @@ export async function feynmanResponse(
 		if (error instanceof FeynmanServiceError) {
 			return Response.json({ error: error.message }, { status: error.status });
 		}
-		return Response.json(
-			{ error: error instanceof Error ? error.message : "Feynman service error" },
-			{ status: 500 },
-		);
+		const status = error instanceof Error && "status" in error && typeof error.status === "number" && Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status });
 	}
 }

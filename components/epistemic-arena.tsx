@@ -22,10 +22,6 @@ import {
 	XIcon,
 } from "lucide-react";
 import {
-	applyArenaInterrogation,
-	applyArenaVerdict,
-	createArenaSession,
-	interrogateArenaDeterministic,
 	validateScopedVerdict,
 	type ArenaEvidenceSlice,
 	type ArenaLocale,
@@ -287,27 +283,8 @@ export function EpistemicArena({
 	const fallacyInputId = useId();
 	const questionInputRef = useRef<HTMLTextAreaElement | null>(null);
 
-	const buildLocalSeed = useCallback((): ArenaSession | null => {
-		const hasInput = Boolean(
-			initialClaim?.trim() ||
-				initialSourceId?.trim() ||
-				(initialNodeId && nodes.some((n) => n.id === initialNodeId)),
-		);
-		if (!hasInput) return null;
-		return createArenaSession({
-			id: `arena_local_${initialNodeId ?? initialSourceId ?? "claim"}`,
-			claim: initialClaim,
-			targetNodeId: initialNodeId,
-			sourceId: initialSourceId,
-			isUnverifiedSource: initialSourceId ? true : undefined,
-			nodes,
-			chains,
-			evidence: initialEvidence,
-			locale: uiLocale,
-		});
-	}, [initialClaim, initialSourceId, initialNodeId, nodes, chains, initialEvidence, uiLocale]);
-
-	const [session, setSession] = useState<ArenaSession | null>(() => buildLocalSeed());
+	const [session, setSession] = useState<ArenaSession | null>(null);
+	const initialStart = useRef("");
 	const [seedClaimInput, setSeedClaimInput] = useState<string>(initialClaim ?? "");
 	const [evidenceOpen, setEvidenceOpen] = useState<boolean>(true);
 	const [verdictDrawerOpen, setVerdictDrawerOpen] = useState<boolean>(true);
@@ -364,23 +341,7 @@ export function EpistemicArena({
 				setRejectedFallacies([]);
 				setVerdictErrors([]);
 			} catch (err) {
-				if (err instanceof TypeError) {
-					const local = createArenaSession({
-						id: `arena_local_${Date.now()}`,
-						claim: params.claim,
-						targetNodeId: params.nodeId,
-						sourceId: params.sourceId,
-						isUnverifiedSource: params.sourceId ? true : undefined,
-						nodes,
-						chains,
-						evidence: initialEvidence,
-						locale: uiLocale,
-					});
-					setSession(local);
-					setRefinedStatement(local.claim);
-				} else {
-					setError(err instanceof Error ? err.message : String(err));
-				}
+				setError(err instanceof Error ? err.message : String(err));
 			} finally {
 				setBusy(false);
 			}
@@ -388,23 +349,13 @@ export function EpistemicArena({
 		[uiLocale, nodes, chains, initialEvidence],
 	);
 
-	// Auto-fetch from server when `initialNodeId` was passed without inline `nodes`.
 	useEffect(() => {
-		if (!session && initialNodeId && nodes.length === 0) {
-			void startArena({ nodeId: initialNodeId, sourceId: initialSourceId, claim: initialClaim });
-		}
-	}, [session, initialNodeId, initialSourceId, initialClaim, nodes.length, startArena]);
-
-	// Re-sync unopened local seed when UI locale switches before round 2.
-	useEffect(() => {
-		if (session && session.round === 1 && session.turns.length === 2 && session.locale !== uiLocale) {
-			const reseeded = buildLocalSeed();
-			if (reseeded) {
-				setSession(reseeded);
-				setRefinedStatement(reseeded.claim);
-			}
-		}
-	}, [uiLocale, session, buildLocalSeed]);
+		if (!initialNodeId && !initialSourceId && !initialClaim?.trim()) return;
+		const key = JSON.stringify([initialNodeId, initialSourceId, initialClaim]);
+		if (initialStart.current === key) return;
+		initialStart.current = key;
+		void startArena({ nodeId: initialNodeId, sourceId: initialSourceId, claim: initialClaim });
+	}, [initialNodeId, initialSourceId, initialClaim, startArena]);
 
 	useEffect(() => {
 		return () => {
@@ -437,48 +388,16 @@ export function EpistemicArena({
 		setBusy(true);
 		setError(null);
 		try {
-			let updated: ArenaSession;
-			try {
-				const res = await fetch("/api/arena", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						action: "interrogate",
-						sessionId: session.id,
-						session,
-						question,
-						target,
-						citedEvidenceIds: citedIds,
-						via: questionVia,
-					}),
-				});
-				if (!res.ok) {
-					const payload = (await res.json().catch(() => ({}))) as { error?: string };
-					throw new Error(payload.error || `HTTP ${res.status}`);
-				}
-				const data = (await res.json()) as { session: ArenaSession };
-				updated = data.session;
-			} catch (err) {
-				if (err instanceof TypeError) {
-					const det = interrogateArenaDeterministic(session, {
-						question,
-						target,
-						citedEvidenceIds: citedIds,
-					});
-					updated = applyArenaInterrogation(session, {
-						question,
-						target,
-						citedEvidenceIds: citedIds,
-						via: questionVia,
-						advocateReply: det.advocateReply,
-						criticReply: det.criticReply,
-						exposedTension: det.exposedTension,
-					});
-				} else {
-					throw err;
-				}
+			const res = await fetch("/api/arena", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ action: "interrogate", sessionId: session.id, session, question, target, citedEvidenceIds: citedIds, via: questionVia }),
+			});
+			if (!res.ok) {
+				const payload = (await res.json().catch(() => ({}))) as { error?: string };
+				throw new Error(payload.error || `HTTP ${res.status}`);
 			}
-
+			const { session: updated } = await res.json() as { session: ArenaSession };
 			setSession(updated);
 			setQuestionDraft("");
 			setQuestionVia("typed");
@@ -535,44 +454,17 @@ export function EpistemicArena({
 		setError(null);
 
 		try {
-			let finalSession: ArenaSession;
-			let committedNodeId: string | undefined;
-
-			try {
-				const res = await fetch("/api/arena", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						action: "verdict",
-						sessionId: session.id,
-						session,
-						verdict: validation.value,
-						commitToGraph,
-					}),
-				});
-				if (!res.ok) {
-					const payload = (await res.json().catch(() => ({}))) as { error?: string; errors?: string[] };
-					if (payload.errors?.length) setVerdictErrors(payload.errors);
-					throw new Error(payload.error || `HTTP ${res.status}`);
-				}
-				const data = (await res.json()) as {
-					session: ArenaSession;
-					verdict: ScopedEpistemicVerdict;
-					committedNodeId?: string;
-				};
-				finalSession = data.session;
-				committedNodeId = data.committedNodeId;
-			} catch (err) {
-				if (err instanceof TypeError) {
-					committedNodeId =
-						commitToGraph && validation.value.verdict !== "refuted"
-							? validation.value.targetNodeId ?? `n_local_${session.id}`
-							: undefined;
-					finalSession = applyArenaVerdict(session, validation.value, { committedNodeId });
-				} else {
-					throw err;
-				}
+			const res = await fetch("/api/arena", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ action: "verdict", sessionId: session.id, session, verdict: validation.value, commitToGraph }),
+			});
+			if (!res.ok) {
+				const payload = (await res.json().catch(() => ({}))) as { error?: string; errors?: string[] };
+				if (payload.errors?.length) setVerdictErrors(payload.errors);
+				throw new Error(payload.error || `HTTP ${res.status}`);
 			}
+			const { session: finalSession, committedNodeId } = await res.json() as { session: ArenaSession; committedNodeId?: string };
 
 			setScopeConditions(mergedScopes);
 			setRejectedFallacies(mergedFallacies);
@@ -794,8 +686,8 @@ export function EpistemicArena({
 					<form
 						onSubmit={(e) => {
 							e.preventDefault();
-							if (seedClaimInput.trim()) {
-								void startArena({ claim: seedClaimInput.trim(), sourceId: initialSourceId });
+							if (!busy && (seedClaimInput.trim() || initialNodeId || initialSourceId)) {
+								void startArena({ claim: seedClaimInput.trim(), sourceId: initialSourceId, nodeId: initialNodeId });
 							}
 						}}
 						className="flex w-full max-w-2xl flex-wrap items-center gap-2"
@@ -810,12 +702,8 @@ export function EpistemicArena({
 						/>
 						<button
 							type="button"
-							disabled={busy || !seedClaimInput.trim()}
-							onClick={() => {
-								if (seedClaimInput.trim()) {
-									void startArena({ claim: seedClaimInput.trim(), sourceId: initialSourceId });
-								}
-							}}
+							disabled={busy || !(seedClaimInput.trim() || initialNodeId || initialSourceId)}
+							onClick={() => void startArena({ claim: seedClaimInput.trim(), sourceId: initialSourceId, nodeId: initialNodeId })}
 							className="lh-button lh-button-primary min-h-11"
 						>
 							{copy.startArenaAction}
@@ -1215,7 +1103,7 @@ export function EpistemicArena({
 											{copy.committedHeading}
 										</strong>
 										<p className="mt-1 text-xs leading-relaxed text-foreground">
-											{session.verdict.refinedStatement}
+											{session.verdict.refinedStatement || (uiLocale === "zh-CN" ? "未命名命题" : "Untitled proposition")}
 										</p>
 									</div>
 								)}

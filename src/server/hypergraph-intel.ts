@@ -108,13 +108,13 @@ function parseJsonBlock(raw: string): unknown {
 	const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
 	try {
 		return JSON.parse(cleaned);
-	} catch {
+	} catch (error) {
 		const start = cleaned.indexOf("{");
 		const end = cleaned.lastIndexOf("}");
 		if (start >= 0 && end > start) {
 			return JSON.parse(cleaned.slice(start, end + 1));
 		}
-		throw new Error("Invalid JSON from hypergraph-intel model");
+		throw error;
 	}
 }
 
@@ -145,7 +145,8 @@ async function runStrongJsonPrompt(
 		throw new Error("Model returned no assistant message");
 	}
 	if (message.stopReason === "error" || message.stopReason === "aborted") {
-		throw new Error(message.errorMessage || "Model generation aborted or errored");
+		const reason = message.errorMessage || "Model generation aborted or errored";
+		throw Object.assign(new Error(reason), { status: Number(/^(?:HTTP\s+)?([45]\d{2})\b/i.exec(reason)?.[1] ?? 502) });
 	}
 	const text = message.content
 		.filter((part) => part.type === "text")
@@ -172,75 +173,67 @@ function createStrongSlotLlm(
 	return {
 		async synthesizeIsomorphism({ isomorphisms, mentalModels }) {
 			const engine = resolveStrongEngine();
-			if (!engine) return null;
-			try {
-				const topIso = isomorphisms[0];
-				const topModel = mentalModels[0];
-				const parsed = await runStrongJsonPrompt(
-					engine,
-					[
-						"You are a cross-disciplinary structural epistemologist.",
-						"Explain the deep mechanistic invariance linking the matched hypergraph reasoning sub-cones or archetype in 2–4 crisp sentences, without superficial metaphors.",
-						'Output ONLY JSON: {"synthesis":"..."}',
-					].join("\n\n"),
-					JSON.stringify({
-						topIsomorphism: topIso
-							? {
-									sinkA: topIso.coneA.sinkName,
-									sinkB: topIso.coneB.sinkName,
-									alignments: topIso.alignments,
-									bridgeSummary: topIso.bridgeSummary,
-							  }
-							: null,
-						topMentalModel: topModel
-							? {
-									archetype: topModel.archetype.fullLabel,
-									sink: topModel.cone.sinkName,
-									roleBindings: topModel.roleBindings,
-							  }
-							: null,
-					}),
-				);
-				if (Value.Check(isomorphismLlmSchema, parsed)) {
-					return { synthesis: parsed.synthesis.trim() };
-				}
-				return null;
-			} catch {
-				return null;
+			if (!engine) throw new HypergraphIntelError(503, "Hypergraph synthesis requires a configured strong model");
+			const topIso = isomorphisms[0];
+			const topModel = mentalModels[0];
+			const parsed = await runStrongJsonPrompt(
+				engine,
+				[
+					"You are a cross-disciplinary structural epistemologist.",
+					"Explain the deep mechanistic invariance linking the matched hypergraph reasoning sub-cones or archetype in 2–4 crisp sentences, without superficial metaphors.",
+					'Output ONLY JSON: {"synthesis":"..."}',
+				].join("\n\n"),
+				JSON.stringify({
+					topIsomorphism: topIso
+						? {
+								sinkA: topIso.coneA.sinkName,
+								sinkB: topIso.coneB.sinkName,
+								alignments: topIso.alignments,
+								bridgeSummary: topIso.bridgeSummary,
+						  }
+						: null,
+					topMentalModel: topModel
+						? {
+								archetype: topModel.archetype.fullLabel,
+								sink: topModel.cone.sinkName,
+								roleBindings: topModel.roleBindings,
+						  }
+						: null,
+				}),
+			);
+			if (Value.Check(isomorphismLlmSchema, parsed)) {
+				return { synthesis: parsed.synthesis.trim() };
 			}
+			throw new HypergraphIntelError(502, "The model returned an invalid isomorphism synthesis");
 		},
 
 		async synthesizeCounterfactual(perturbation) {
 			const engine = resolveStrongEngine();
-			if (!engine) return null;
-			try {
-				const parsed = await runStrongJsonPrompt(
-					engine,
-					[
-						"You are a causal hypergraph perturbation analyst.",
-						"Summarize how the counterfactual assumption ripples across waves, contrasting destabilized conclusions with reconfigured multi-premise conclusions where intact co-premises open invention opportunities.",
-						'Output ONLY JSON: {"narrative":"...","suggestedPrompts":["...","..."]}',
-					].join("\n\n"),
-					JSON.stringify({
-						targetNodeName: perturbation.targetNodeName,
-						assumptionText: perturbation.assumptionText,
-						summary: perturbation.summary,
-						impacts: perturbation.impacts.slice(0, 8),
-						inventionOpportunities: perturbation.inventionOpportunities.slice(0, 4),
-					}),
-				);
-				if (Value.Check(counterfactualLlmSchema, parsed)) {
-					return {
-						narrative: parsed.narrative.trim(),
-						...(parsed.suggestedPrompts?.length
-							? { suggestedPrompts: parsed.suggestedPrompts.map((s) => s.trim()).filter(Boolean) }
-							: {}),
-					};
-				}
-				return null;
-			} catch {
-				return null;
+			if (!engine) throw new HypergraphIntelError(503, "Hypergraph synthesis requires a configured strong model");
+			const parsed = await runStrongJsonPrompt(
+				engine,
+				[
+					"You are a causal hypergraph perturbation analyst.",
+					"Summarize how the counterfactual assumption ripples across waves, contrasting destabilized conclusions with reconfigured multi-premise conclusions where intact co-premises open invention opportunities.",
+					'Output ONLY JSON: {"narrative":"...","suggestedPrompts":["...","..."]}',
+				].join("\n\n"),
+				JSON.stringify({
+					targetNodeName: perturbation.targetNodeName,
+					assumptionText: perturbation.assumptionText,
+					summary: perturbation.summary,
+					impacts: perturbation.impacts.slice(0, 8),
+					inventionOpportunities: perturbation.inventionOpportunities.slice(0, 4),
+				}),
+			);
+			if (Value.Check(counterfactualLlmSchema, parsed)) {
+				return {
+					narrative: parsed.narrative.trim(),
+					...(parsed.suggestedPrompts?.length
+						? { suggestedPrompts: parsed.suggestedPrompts.map((s) => s.trim()).filter(Boolean) }
+						: {}),
+				};
 			}
+			throw new HypergraphIntelError(502, "The model returned an invalid counterfactual synthesis");
 		},
 	};
 }
@@ -379,10 +372,9 @@ export function createHypergraphIntelService(deps: HypergraphIntelDeps) {
 
 			if (input.synthesize !== false && (isomorphisms.length > 0 || mentalModels.length > 0)) {
 				const modelOut = await llm.synthesizeIsomorphism?.({ isomorphisms, mentalModels });
-				if (modelOut?.synthesis) {
-					synthesis = modelOut.synthesis;
-					synthesizedByModel = true;
-				}
+				if (!modelOut?.synthesis.trim()) throw new HypergraphIntelError(502, "The model did not return an isomorphism synthesis");
+				synthesis = modelOut.synthesis;
+				synthesizedByModel = true;
 			}
 
 			return {
@@ -427,13 +419,10 @@ export function createHypergraphIntelService(deps: HypergraphIntelDeps) {
 
 			if (input.synthesize !== false) {
 				const modelOut = await llm.synthesizeCounterfactual?.(perturbation);
-				if (modelOut?.narrative) {
-					narrative = modelOut.narrative;
-					if (modelOut.suggestedPrompts && modelOut.suggestedPrompts.length > 0) {
-						suggestedPrompts = modelOut.suggestedPrompts;
-					}
-					synthesizedByModel = true;
-				}
+				if (!modelOut?.narrative.trim()) throw new HypergraphIntelError(502, "The model did not return a counterfactual synthesis");
+				narrative = modelOut.narrative;
+				suggestedPrompts = modelOut.suggestedPrompts ?? perturbation.suggestedPrompts;
+				synthesizedByModel = true;
 			}
 
 			return {
@@ -552,11 +541,13 @@ export async function isomorphismResponse(
 		if (error instanceof HypergraphIntelError) {
 			return Response.json({ error: error.message }, { status: error.status });
 		}
-		return Response.json(
-			{ error: error instanceof Error ? error.message : "Isomorphism service error" },
-			{ status: 500 },
-		);
+		return synthesisErrorResponse(error);
 	}
+}
+
+function synthesisErrorResponse(error: unknown): Response {
+	const status = error instanceof Error && "status" in error && typeof error.status === "number" && Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
+	return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status });
 }
 
 export async function counterfactualResponse(
@@ -612,9 +603,6 @@ export async function counterfactualResponse(
 		if (error instanceof HypergraphIntelError) {
 			return Response.json({ error: error.message }, { status: error.status });
 		}
-		return Response.json(
-			{ error: error instanceof Error ? error.message : "Counterfactual service error" },
-			{ status: 500 },
-		);
+		return synthesisErrorResponse(error);
 	}
 }

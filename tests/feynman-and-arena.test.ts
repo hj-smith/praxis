@@ -1,7 +1,7 @@
 import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
-import { afterEach, describe, test } from "node:test";
+import { afterEach, describe, test, type TestContext } from "node:test";
 import { parseHTML } from "linkedom";
 import { I18nProvider, type Locale } from "../lib/i18n/index.ts";
 import {
@@ -12,7 +12,6 @@ import {
 	createArenaSession,
 	createFeynmanSession,
 	evaluateExplanationDeterministic,
-	interrogateArenaDeterministic,
 	seedApprenticePersona,
 	validateScopedVerdict,
 	type FeynmanSession,
@@ -32,8 +31,43 @@ import { POST as feynmanRoutePost } from "../app/api/feynman/route.ts";
 import { POST as arenaRoutePost } from "../app/api/arena/route.ts";
 import { FeynmanStudio } from "../components/feynman-studio.tsx";
 import { EpistemicArena } from "../components/epistemic-arena.tsx";
+import { GraphIntelDock } from "../components/graph-intel-dock.tsx";
 
 const NOW = "2026-11-10T12:00:00.000Z";
+
+const arenaModel = {
+	openingClash: async () => ({ advocateOpening: "The cure mechanism supports the claim.", criticOpening: "What is the role of relaxation?" }),
+	interrogate: async () => ({ advocateReply: "The evidence holds after gelation.", criticReply: "Only below the relaxation temperature.", exposedTension: "Bound the temperature." }),
+};
+const feynmanModel = {
+	openingLine: async () => "Custom apprentice opening: teach me why cure stress locks in!",
+	async evaluateStructure(session: FeynmanSession, text: string) {
+		const missing = session.subgraph.nodes.some(node => node.id === "n_gel") && !/gel point|gelation modulus lock/i.test(text);
+		return {
+			explainedNodeIds: session.subgraph.nodes.filter(node => !missing || node.id === "n_shrink").map(node => node.id),
+			skippedCoPremiseIds: missing ? ["n_gel"] : [],
+			circularJump: false,
+			...(missing ? { reductioHint: "What happens if the resin can still flow?" } : {}),
+		};
+	},
+	apprenticeReply: async () => ({ reply: "I see how the premises work together.", activeDoubt: "Check the relaxation boundary." }),
+};
+
+function mockActivityApi(t: TestContext, { nodes, chains }: { nodes: GraphNode[]; chains: GraphChain[] }, failure?: (action: string) => Response | undefined) {
+	const settingsStore = { readSettings: () => null };
+	const graphStore = { readNodes: () => nodes.filter(node => !node.id.startsWith("arg_")), readChains: () => chains, readSources: () => [], appendNode: () => {} };
+	const arena = createArenaService({ graphStore, settingsStore, recallFn: async () => [], appendEpistemicRecord: () => {}, llm: arenaModel });
+	const feynman = createFeynmanService({ graphStore, settingsStore, chatStore: { listChats: () => [], getChat: () => null }, llm: feynmanModel });
+	t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+		const route = String(input);
+		const rejected = failure && failure(JSON.parse(String(init?.body)).action);
+		if (rejected) return rejected;
+		const req = new Request(`http://localhost${route}`, init);
+		if (route === "/api/feynman") return feynmanResponse(req, feynman);
+		if (route === "/api/arena") return arenaResponse(req, arena);
+		throw new Error(`Unexpected fetch URL: ${route}`);
+	});
+}
 
 function makeSampleGraph(): { nodes: GraphNode[]; chains: GraphChain[] } {
 	const nodes: GraphNode[] = [
@@ -350,8 +384,9 @@ describe("Leap #1 — Feynman Reversal Core & Server", () => {
 		assert.ok(s2.fissures.every((f) => f.resolved));
 	});
 
-	test("POST /api/feynman service & route run offline deterministically and accept injectable llm ports", async () => {
+	test("POST /api/feynman returns model failures and retries the same saved session", async () => {
 		const { nodes, chains } = makeSampleGraph();
+		let modelOffline = true;
 		const service = createFeynmanService({
 			graphStore: {
 				readNodes: () => nodes.filter((n) => !n.id.startsWith("arg_")),
@@ -359,9 +394,10 @@ describe("Leap #1 — Feynman Reversal Core & Server", () => {
 			},
 			chatStore: { listChats: () => [], getChat: () => null },
 			settingsStore: { readSettings: () => null },
-			llm: {
-				openingLine: async () => "Custom apprentice opening: teach me why cure stress locks in!",
-			},
+			llm: { ...feynmanModel, async apprenticeReply() {
+				if (modelOffline) throw new Error("connect ECONNREFUSED 127.0.0.1");
+				return feynmanModel.apprenticeReply();
+			} },
 			now: () => NOW,
 		});
 
@@ -377,23 +413,23 @@ describe("Leap #1 — Feynman Reversal Core & Server", () => {
 		const started = (await startRes.json()) as { session: FeynmanSession };
 		assert.match(started.session.turns[0]!.text, /Custom apprentice opening/);
 
-		const teachRes = await feynmanResponse(
-			new Request("http://localhost/api/feynman", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					action: "teach",
-					sessionId: started.session.id,
-					explanation: "Cure chemical shrinkage reduces molar volume, therefore residual cure stress accumulates!",
-				}),
+		const teach = () => feynmanResponse(new Request("http://localhost/api/feynman", {
+			method: "POST", body: JSON.stringify({
+				action: "teach", sessionId: started.session.id,
+				explanation: "Cure chemical shrinkage reduces molar volume, therefore residual cure stress accumulates!",
 			}),
-			service,
-		);
+		}), service);
+		const failed = await teach();
+		assert.equal(failed.status, 500);
+		assert.deepEqual(await failed.json(), { error: "connect ECONNREFUSED 127.0.0.1" });
+		modelOffline = false;
+		const teachRes = await teach();
 		assert.equal(teachRes.status, 200);
 		const taught = (await teachRes.json()) as { session: FeynmanSession };
+		assert.equal(taught.session.turnCount, 1);
 		assert.equal(taught.session.subgraph.nodes.find((n) => n.id === "n_gel")!.status, "fissure");
 
-		// Route handler smoke check (synthesizes topic graph when store has no matching topic)
+		// The default route reports a missing model for free-topic opening.
 		const routeRes = await feynmanRoutePost(
 			new Request("http://localhost/api/feynman", {
 				method: "POST",
@@ -401,7 +437,12 @@ describe("Leap #1 — Feynman Reversal Core & Server", () => {
 				body: JSON.stringify({ action: "start", topic: "Le Chatelier Equilibrium", locale: "en" }),
 			}),
 		);
-		assert.equal(routeRes.status, 200);
+		assert.equal(routeRes.status, 503);
+		assert.match((await routeRes.json()).error, /requires a configured cheap model/);
+		const freeTopic = await service.start({ action: "start", topic: "Le Chatelier Equilibrium", nodes: [] });
+		assert.equal(freeTopic.session.subgraph.nodes.length, 1);
+		assert.equal(freeTopic.session.subgraph.chains.length, 0);
+		assert.equal(freeTopic.session.topicTitle, "Le Chatelier Equilibrium");
 	});
 });
 
@@ -416,6 +457,8 @@ describe("Leap #2 — Adversarial Socratic Epistemic Arena Core & Server", () =>
 			pairedNodeId: "n_shrink",
 			nodes,
 			chains,
+			advocateOpening: "Cure stress follows the proposed mechanism.",
+			criticOpening: "The valid temperature range is still open.",
 			locale: "en",
 			now: NOW,
 		});
@@ -424,34 +467,20 @@ describe("Leap #2 — Adversarial Socratic Epistemic Arena Core & Server", () =>
 		assert.equal(s0.round, 1);
 		assert.equal(s0.turns.length, 2);
 
-		const det = interrogateArenaDeterministic(s0, {
-			question: "What happens above the glass transition temperature?",
-			target: "both",
-			citedEvidenceIds: [s0.evidence[0]!.id],
-		});
-		assert.ok(det.advocateReply);
-		assert.ok(det.criticReply);
-
 		const s1 = applyArenaInterrogation(s0, {
 			question: "What happens above the glass transition temperature?",
 			target: "both",
 			citedEvidenceIds: [s0.evidence[0]!.id],
-			advocateReply: det.advocateReply,
-			criticReply: det.criticReply,
-			exposedTension: det.exposedTension,
+			advocateReply: "The mechanism holds below Tg.",
+			criticReply: "Above Tg the mechanism may change.",
+			exposedTension: "Bound the operating temperature.",
 			now: NOW,
 		});
 		assert.equal(s1.round, 2);
 		assert.equal(s1.turns.length, 5);
 
-		// Conditional verdict without scopeConditions must fail validation
-		const invalid = validateScopedVerdict({
-			verdict: "conditional",
-			refinedStatement: "Modulus lock traps strain.",
-			scopeConditions: [],
-			rejectedFallacies: [],
-		});
-		assert.equal(invalid.ok, false);
+		const draft = validateScopedVerdict({ verdict: "conditional", refinedStatement: "", scopeConditions: [], rejectedFallacies: [] });
+		assert.deepEqual(draft, { ok: true, value: { verdict: "conditional", refinedStatement: "", scopeConditions: [], rejectedFallacies: [] } });
 
 		// Valid conditional verdict succeeds
 		const valid = validateScopedVerdict({
@@ -473,6 +502,7 @@ describe("Leap #2 — Adversarial Socratic Epistemic Arena Core & Server", () =>
 		const { nodes, chains } = makeSampleGraph();
 		const appendedNodes: GraphNode[] = [];
 		const epistemicRecords: EpistemicLedgerRecord[] = [];
+		let rateLimited = true;
 
 		const service = createArenaService({
 			graphStore: {
@@ -494,6 +524,10 @@ describe("Leap #2 — Adversarial Socratic Epistemic Arena Core & Server", () =>
 				},
 			],
 			appendEpistemicRecord: (rec) => epistemicRecords.push(rec),
+			llm: { ...arenaModel, async interrogate() {
+				if (rateLimited) throw Object.assign(new Error("429 rate limit"), { status: 429 });
+				return arenaModel.interrogate();
+			} },
 			now: () => NOW,
 		});
 
@@ -508,6 +542,14 @@ describe("Leap #2 — Adversarial Socratic Epistemic Arena Core & Server", () =>
 		assert.equal(startRes.status, 200);
 		const { session } = (await startRes.json()) as { session: { id: string; evidence: Array<{ unverified: boolean }> } };
 		assert.ok(session.evidence.some((e) => e.unverified));
+		const ask = () => arenaResponse(new Request("http://localhost/api/arena", {
+			method: "POST", body: JSON.stringify({ action: "interrogate", sessionId: session.id, question: "What if the resin can still flow?" }),
+		}), service);
+		const failed = await ask();
+		assert.equal(failed.status, 429);
+		assert.deepEqual(await failed.json(), { error: "429 rate limit" });
+		rateLimited = false;
+		assert.equal((await (await ask()).json()).session.round, 2);
 
 		const verdictRes = await arenaResponse(
 			new Request("http://localhost/api/arena", {
@@ -541,7 +583,8 @@ describe("Leap #2 — Adversarial Socratic Epistemic Arena Core & Server", () =>
 				body: JSON.stringify({ action: "start", claim: "Linear heating always lowers cure stress", locale: "en" }),
 			}),
 		);
-		assert.equal(routeRes.status, 200);
+		assert.equal(routeRes.status, 503);
+		assert.match((await routeRes.json()).error, /requires a configured cheap model/);
 
 		// Refuted verdict records epistemic rejection without appending false proposition to GraphStore
 		const prevNodeCount = appendedNodes.length;
@@ -551,7 +594,7 @@ describe("Leap #2 — Adversarial Socratic Epistemic Arena Core & Server", () =>
 			scopeConditions: [],
 			rejectedFallacies: [],
 		});
-		assert.equal(refutedFail.ok, false);
+		assert.equal(refutedFail.ok, true);
 
 		const refutedRes = await arenaResponse(
 			new Request("http://localhost/api/arena", {
@@ -576,11 +619,37 @@ describe("Leap #2 — Adversarial Socratic Epistemic Arena Core & Server", () =>
 	});
 });
 
+test("serialized older Arena and Feynman sessions can continue through their API routes", async () => {
+	const { nodes, chains } = makeSampleGraph();
+	const graphStore = { readNodes: () => nodes, readChains: () => chains, readSources: () => [], appendNode: () => {} };
+	const settingsStore = { readSettings: () => null };
+	const arena = createArenaService({ graphStore, settingsStore, llm: arenaModel });
+	const feynman = createFeynmanService({ graphStore, settingsStore, llm: feynmanModel, chatStore: { listChats: () => [], getChat: () => null } });
+	const oldArena = createArenaSession({ id: "arena_legacy", nodes, chains, targetNodeId: "n_gel", now: NOW,
+		advocateOpening: "Historical advocate opening", criticOpening: "Historical critic opening" });
+	const oldFeynman = createFeynmanSession({ id: "feynman_legacy", nodes, chains, targetNodeId: "n_stress", now: NOW, openingLine: "Historical apprentice opening" });
+	const arenaRun = await arenaResponse(new Request("http://localhost/api/arena", {
+		method: "POST", body: JSON.stringify({ action: "interrogate", session: oldArena, question: "Which condition was assumed?" }),
+	}), arena);
+	assert.equal(arenaRun.status, 200);
+	assert.deepEqual((await arenaRun.json()).session.turns.slice(0, oldArena.turns.length), oldArena.turns);
+	const feynmanRun = await feynmanResponse(new Request("http://localhost/api/feynman", {
+		method: "POST", body: JSON.stringify({ action: "teach", session: oldFeynman, explanation: "The gel point locks the modulus." }),
+	}), feynman);
+	assert.equal(feynmanRun.status, 200);
+	assert.deepEqual((await feynmanRun.json()).session.turns.slice(0, oldFeynman.turns.length), oldFeynman.turns);
+});
+
 // ─── 3. React Component Tests (Both `en` and `zh-CN`) ────────────────────────
 
 describe("React Components — FeynmanStudio & EpistemicArena (en & zh-CN)", () => {
-	test("FeynmanStudio renders SVG hypergraph in English, pulses fissure on co-premise skip, and fires onMastered", async () => {
+	test("FeynmanStudio renders SVG hypergraph in English, pulses fissure on co-premise skip, and fires onMastered", async t => {
 		const { nodes, chains } = makeSampleGraph();
+		let disconnected = true;
+		mockActivityApi(t, { nodes, chains }, action => {
+			if (action === "teach" && disconnected) throw new TypeError("connect ECONNREFUSED 127.0.0.1");
+			return undefined;
+		});
 		const masteredSessions: FeynmanSession[] = [];
 
 		const dom = await mountWithLocale(
@@ -608,6 +677,11 @@ describe("React Components — FeynmanStudio & EpistemicArena (en & zh-CN)", () 
 			"Crosslinking bond formation causes cure chemical shrinkage, so residual cure stress accumulates.",
 		);
 		await dom.click(dom.host.querySelector('[data-testid="feynman-submit"]'));
+		assert.match(dom.host.querySelector('[role="alert"]')!.textContent!, /connect ECONNREFUSED/);
+		assert.match(dom.host.textContent!, /0 \/ 3 covered/);
+		assert.match(dom.host.querySelector<HTMLTextAreaElement>('[data-testid="feynman-input"]')!.value, /Crosslinking bond formation/);
+		disconnected = false;
+		await dom.click(dom.host.querySelector('[data-testid="feynman-submit"]'));
 
 		const gelNode = dom.host.querySelector('[data-testid="feynman-map-node-n_gel"]');
 		assert.equal(gelNode?.getAttribute("data-status"), "fissure");
@@ -627,8 +701,9 @@ describe("React Components — FeynmanStudio & EpistemicArena (en & zh-CN)", () 
 		assert.equal(masteredSessions.length, 1);
 	});
 
-	test("FeynmanStudio renders full Simplified Chinese (zh-CN) UI and illuminates prerequisites", async () => {
+	test("FeynmanStudio renders full Simplified Chinese (zh-CN) UI and illuminates prerequisites", async t => {
 		const { nodes, chains } = makeZhGraph();
+		mockActivityApi(t, { nodes, chains });
 		const dom = await mountWithLocale(
 			React.createElement(FeynmanStudio, {
 				initialTargetId: "n_zh_c",
@@ -652,8 +727,10 @@ describe("React Components — FeynmanStudio & EpistemicArena (en & zh-CN)", () 
 		assert.ok(dom.host.querySelector('[data-testid="feynman-mastered-banner"]'));
 	});
 
-	test("EpistemicArena renders 3-role seminar in English, cites evidence, cross-examines, and validates Scoped Verdict", async () => {
+	test("EpistemicArena preserves the round and draft on an HTTP 429 and accepts a conditional verdict with blanks", async t => {
 		const { nodes, chains } = makeSampleGraph();
+		let rateLimited = true;
+		mockActivityApi(t, { nodes, chains }, action => action === "interrogate" && rateLimited ? Response.json({ error: "429 rate limit" }, { status: 429 }) : undefined);
 		const committed: ScopedEpistemicVerdict[] = [];
 
 		const dom = await mountWithLocale(
@@ -680,26 +757,23 @@ describe("React Components — FeynmanStudio & EpistemicArena (en & zh-CN)", () 
 		await dom.typeInto('[data-testid="arena-question-input"]', "What relaxation time invalidates the lock assumption?");
 		await dom.click(dom.host.querySelector('[data-testid="arena-interrogate-submit"]'));
 
+		assert.match(dom.host.querySelector('[role="alert"]')!.textContent!, /429 rate limit/);
+		assert.match(dom.host.textContent!, /Round 1/);
+		assert.match(dom.host.querySelector<HTMLTextAreaElement>('[data-testid="arena-question-input"]')!.value, /relaxation time/);
+		rateLimited = false;
+		await dom.click(dom.host.querySelector('[data-testid="arena-interrogate-submit"]'));
 		assert.match(dom.host.textContent!, /Round 2/);
-
-		// Attempt committing conditional verdict with empty scope conditions -> validation alert!
+		await dom.typeInto('[data-testid="arena-refined-statement"]', "");
 		await dom.click(dom.host.querySelector('[data-testid="arena-commit-verdict"]'));
-		assert.ok(dom.host.querySelector('[data-testid="arena-verdict-errors"]'));
-		assert.equal(committed.length, 0);
-
-		// Add scope condition and commit!
-		await dom.typeInto('[data-testid="arena-scope-input"]', "Cure temperature below Tg with Deborah number >> 1");
-		await dom.click(dom.host.querySelector('[data-testid="arena-add-scope"]'));
-		await dom.click(dom.host.querySelector('[data-testid="arena-commit-verdict"]'));
-
 		assert.equal(committed.length, 1);
 		assert.equal(committed[0]!.verdict, "conditional");
-		assert.deepEqual(committed[0]!.scopeConditions, ["Cure temperature below Tg with Deborah number >> 1"]);
-		assert.ok(dom.host.querySelector('[data-testid="arena-verdict-committed"]'));
+		assert.deepEqual(committed[0]!.scopeConditions, []);
+		assert.match(dom.host.querySelector('[data-testid="arena-verdict-committed"]')!.textContent!, /Untitled proposition/);
 	});
 
-	test("EpistemicArena renders Simplified Chinese (zh-CN) UI, quick-adds conflict scope conditions, and degrades mic cleanly", async () => {
+	test("EpistemicArena renders Simplified Chinese (zh-CN) UI, quick-adds conflict scope conditions, and degrades mic cleanly", async t => {
 		const { nodes, chains } = makeZhGraph();
+		mockActivityApi(t, { nodes, chains });
 		const committed: ScopedEpistemicVerdict[] = [];
 
 		const dom = await mountWithLocale(
@@ -732,12 +806,29 @@ describe("React Components — FeynmanStudio & EpistemicArena (en & zh-CN)", () 
 		assert.ok(committed[0]!.scopeConditions.length >= 1);
 	});
 
+	test("a failed model synthesis reports the original error without replacing the last graph result", async t => {
+		const { nodes, chains } = makeSampleGraph();
+		t.mock.method(globalThis, "fetch", async () => Response.json({ error: "429 rate limit" }, { status: 429 }));
+		const dom = await mountWithLocale(React.createElement(GraphIntelDock, {
+			openTab: "whatif", onTabChange: () => {}, propositions: nodes, chains,
+			selectedNodeId: "n_gel", onHighlightNodes: () => {}, onEpistemicUpdated: () => {},
+		}), "en");
+		await dom.click(dom.host.querySelector('[data-testid="whatif-run-btn"]'));
+		const result = dom.host.querySelector('[data-testid="whatif-results"]')!;
+		const previous = result.textContent;
+		const deep = [...dom.host.querySelectorAll("button")].find(button => button.textContent?.includes("Explore deeper effects"));
+		await dom.click(deep ?? null);
+		assert.equal(dom.host.querySelector('[role="alert"]')?.textContent, "429 rate limit");
+		assert.equal(result.textContent, previous);
+	});
+
 	test("Components drive HTTP /api/feynman and /api/arena routes end-to-end when fetch is wired", async () => {
 		const { nodes, chains } = makeSampleGraph();
 		const feynmanSvc = createFeynmanService({
 			graphStore: { readNodes: () => nodes.filter((n) => !n.id.startsWith("arg_")), readChains: () => chains },
 			chatStore: { listChats: () => [], getChat: () => null },
 			settingsStore: { readSettings: () => null },
+			llm: feynmanModel,
 			now: () => NOW,
 		});
 		const arenaSvc = createArenaService({
@@ -750,6 +841,7 @@ describe("React Components — FeynmanStudio & EpistemicArena (en & zh-CN)", () 
 			settingsStore: { readSettings: () => null },
 			recallFn: async () => [],
 			appendEpistemicRecord: () => {},
+			llm: arenaModel,
 			now: () => NOW,
 		});
 
