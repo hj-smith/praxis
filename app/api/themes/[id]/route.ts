@@ -24,13 +24,12 @@ export async function DELETE(request: Request, { params }: ThemeContext) {
 		}
 		if (builtin) {
 			appearance.hiddenBuiltinThemes = [...new Set([...(appearance.hiddenBuiltinThemes ?? []), id])];
-		} else {
-			themeStore.deleteTheme(id);
 		}
 		if (appearance.theme === id) appearance.theme = DEFAULT_THEME_ID;
 		const settings = builtin || record.appearance?.theme === id
 			? writeSettingsRecord({ ...record, appearance })
 			: { ...record, appearance };
+		if (!builtin) themeStore.deleteTheme(id);
 		return Response.json({ theme, settings });
 	} catch (error) {
 		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
