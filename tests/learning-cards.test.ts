@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -127,13 +127,29 @@ test("worker persists cards and node index; single-flight and cross-instance ide
 	const snapshot = { clusters: [cluster], inbox: [item] };
 	const deps = { cards, snapshot: () => snapshot, model: async () => async () => { calls++; await gate; return interpretation(); }, createFetcher: () => async () => { fetches++; return { ...page }; } };
 	const worker = createInboxResearch(deps, {}), first = worker.run(); assert.equal(first, worker.run());
-	await new Promise(resolve => setTimeout(resolve, 10));
-	assert.equal((await createInboxResearch(deps, {}).run()).status, "busy");
-	release(); assert.equal((await first).ready, 1); assert.equal(calls, 1);
-	assert.equal((await createInboxResearch(deps, {}).run()).ready, 1); assert.equal(calls, 1); assert.equal(fetches, 1);
+	let secondFinished = false;
+	const second = createInboxResearch(deps, {}).run().then(value => { secondFinished = true; return value; });
+	try {
+		await new Promise(resolve => setTimeout(resolve, 130));
+		assert.equal(secondFinished, false);
+	} finally { release(); }
+	assert.equal((await first).ready, 1);
+	assert.equal((await second).ready, 1);
+	assert.equal(calls, 1); assert.equal(fetches, 1);
 	const index = JSON.parse(readFileSync(path.join(dir, "capture", "cards", "node-index.json"), "utf8")); assert.equal(index.n1[0].cluster_id, "c1");
 	snapshot.inbox = [{ ...item, text: "changed" }]; await worker.run(); assert.equal(calls, 2);
 	assert.equal(cards.read("c1", clusterVersion(cluster, [item]))?.status, "ready");
+});
+test("linked learning-card directories support card writes and node-index reads", async t => {
+	const { dir, cards } = fixture(t), { dir: destination } = fixture(t);
+	mkdirSync(path.join(dir, "capture"));
+	symlinkSync(destination, path.join(dir, "capture", "cards"), process.platform === "win32" ? "junction" : "dir");
+	const job = createInboxResearch({ cards, snapshot: () => ({ clusters: [cluster], inbox: [item] }), clock: () => Date.parse(item.created_at),
+		createFetcher: () => async () => page, model: async () => async () => interpretation() });
+	assert.equal((await job.run()).ready, 1);
+	const index = JSON.parse(readFileSync(path.join(destination, "node-index.json"), "utf8"));
+	assert.equal(index.n1[0].cluster_id, cluster.cluster_id);
+	assert.deepEqual(cards.read(cluster.cluster_id, clusterVersion(cluster, [item])), { ...ready(), created_at: new Date(item.created_at).toISOString() });
 });
 test("research completes 100 entries in one day and can read legacy pending cards and usage", async t => {
 	const { dir, cards } = fixture(t);

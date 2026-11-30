@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, utimesSync, existsSync } from "node:fs";
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createCaptureStore } from "../src/store/capture.ts";
@@ -29,11 +31,51 @@ test("stale capture locks recover after a killed writer, including an alive reus
 	writeFileSync(file, ""); utimesSync(file, old / 1000, old / 1000);
 	assert.ok(createCaptureStore(dir).flag({ prop_ids: ["p"], evidence: "Please teach it", severity: "low" }, new Set(["p"])).ticket_id);
 });
-test("fresh lease is exclusive; stale takeover fences the old owner and its release", t => {
+test("a fresh lease blocks until release and stale takeover fences the old owner", async t => {
 	const { dir } = fixture(t), file = path.join(dir, "lease"); let now = Date.now();
-	const first = acquireLease(file, 1000, () => now); assert.throws(() => acquireLease(file, 1000, () => now), LeaseBusy);
-	now += 1001; const second = acquireLease(file, 1000, () => now);
-	assert.throws(first.assertOwned, LeaseBusy); first.release(); second.assertOwned(); second.release(); assert.equal(existsSync(file), false);
+	const first = await acquireLease(file, 1000, () => now);
+	let entered = false;
+	const waiting = acquireLease(file, 1000, () => now).then(lease => { entered = true; return lease; });
+	await sleep(130);
+	assert.equal(entered, false);
+	now += 1001;
+	const second = await waiting;
+	assert.throws(first.assertOwned, LeaseBusy);
+	first.release(); second.assertOwned(); second.release();
+	assert.equal(existsSync(file), false);
+});
+test("a capture HTTP write waits for a held journal lock and saves after the other writer", async t => {
+	const { dir, store } = fixture(t);
+	const item = store.capture({ kind: "question", text: "Original", title: "" });
+	const journal = path.join(dir, "capture", "items.jsonl"), lock = path.join(dir, "capture", "write.lock");
+	const processed = { ...item, processed_at: new Date().toISOString() };
+	const worker = new Worker(`
+		const { parentPort, workerData } = require("node:worker_threads");
+		const fs = require("node:fs");
+		fs.writeFileSync(workerData.lock, JSON.stringify({ pid: process.pid, timestamp: Date.now(), nonce: "background" }), { flag: "wx" });
+		parentPort.postMessage("locked");
+		setTimeout(() => {
+			fs.appendFileSync(workerData.journal, workerData.line);
+			fs.unlinkSync(workerData.lock);
+		}, 230);
+	`, { eval: true, workerData: { journal, lock, line: JSON.stringify({ type: "inbox", item: processed, owner: "local" }) + "\n" } });
+	const exited = once(worker, "exit");
+	await once(worker, "message");
+	const response = await captureRequest(new Request("http://fixture/api/inbox", { method: "POST", body: JSON.stringify({ kind: "question", text: "While organizing", title: "" }) }), "capture", () => {}, store);
+	assert.equal(response.status, 200);
+	assert.deepEqual(await exited, [0]);
+	const inbox = createCaptureStore(dir).readPriorities().inbox;
+	assert.deepEqual(inbox.map(entry => entry.text), ["Original", "While organizing"]);
+	assert.equal(inbox[0]?.processed_at, processed.processed_at);
+});
+test("capture and organization can write through a linked data directory", t => {
+	const { dir, store } = fixture(t), { dir: destination } = fixture(t);
+	symlinkSync(destination, path.join(dir, "capture"), process.platform === "win32" ? "junction" : "dir");
+	const item = store.capture({ kind: "question", text: "Linked notes", title: "" });
+	const group = cluster("linked", [item.inbox_id]);
+	store.commitOrganization({ clusters: [group] }, new Set([item.inbox_id]), new Map(), () => {});
+	assert.equal(JSON.parse(readFileSync(path.join(destination, "organization.json"), "utf8")).clusters[0].cluster_id, group.cluster_id);
+	assert.equal(createCaptureStore(dir).readPriorities().inbox[0]?.cluster_id, group.cluster_id);
 });
 test("two identical phone starts without an event id create separate sessions within the same minute", async t => {
 	const { dir } = fixture(t);
@@ -127,7 +169,12 @@ test("debounce and in-process/cross-process single-flight process once, with sta
 	t.after(job.stop); job.schedule(); job.schedule(); job.schedule(); await sleep(35);
 	const a = job.organize(), b = job.organize(); assert.equal(a, b); assert.equal(calls, 1);
 	const other = createInboxOrganizer({ store }, { ...process.env }); t.after(other.stop);
-	assert.equal((await other.organize()).status, "busy"); release([[1, 0]]); assert.equal((await a).status, "done");
+	let secondFinished = false;
+	const queued = other.organize().then(result => { secondFinished = true; return result; });
+	try { await sleep(125); assert.equal(secondFinished, false); }
+	finally { release([[1, 0]]); }
+	assert.equal((await a).status, "done");
+	assert.equal((await queued).status, "done");
 	assert.ok(store.readPriorities().inbox[0]?.processed_at);
 	const old = Date.now() - 1000000; writeFileSync(store.organizerLockPath(), JSON.stringify({ pid: process.pid, timestamp: old, nonce: "crashed" }));
 	assert.equal((await other.organize()).status, "done"); assert.equal(store.readOrganization().clusters[0]?.item_count, 1);
