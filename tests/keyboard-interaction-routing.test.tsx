@@ -4,6 +4,7 @@ import { afterEach, it } from "node:test";
 import { createRoot, type Root } from "react-dom/client";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
 import { KeyboardShortcuts } from "../components/keyboard-shortcuts.tsx";
+import { saveOverrides } from "../src/core/keyboard.ts";
 import { parseHTML } from "linkedom";
 import {
 	InteractionLayersProvider, useInteractionLayers, type InteractionLayersController,
@@ -74,8 +75,8 @@ function fixture() {
 }
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; cleanup?.(); cleanup = undefined; });
 const get = (id: string) => document.querySelector<HTMLElement>(`[data-testid='${id}']`)!;
-function Shortcuts() {
-	const router = { bfcacheId: "keyboard-fixture", back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} };
+function Shortcuts({ push = () => {} }: { push?: (url: string) => void }) {
+	const router = { bfcacheId: "keyboard-fixture", back() {}, forward() {}, refresh() {}, push, replace() {}, prefetch() {} };
 	return <AppRouterContext.Provider value={router}><KeyboardShortcuts /></AppRouterContext.Provider>;
 }
 
@@ -110,6 +111,34 @@ it("Shift+Tab resolves a portaled plugin origin, while rebinding still receives 
 		const tab = await f.key(get("search"), "Tab");
 		assert.equal(tab.defaultPrevented, true); assert.equal(candidates, 1); assert.equal(fields, 0);
 	} finally { window.removeEventListener("lh:kbd-cycle-fields", onFields); off(); remove(); }
+});
+
+it("single-key new session and rebound thinking are active on the page, with typing left to the editor", async () => {
+	const f = fixture();
+	const storage = new Map<string, string>();
+	Object.assign(f.dom.window, { localStorage: {
+		getItem: (key: string) => storage.get(key) ?? null,
+		setItem: (key: string, value: string) => storage.set(key, value),
+	} });
+	saveOverrides({ "new-session": "n", "cycle-thinking": "t" });
+	const routes: string[] = [];
+	let cycles = 0;
+	await f.render(<><Shortcuts push={(url) => routes.push(url)} /><input data-testid="editor" /></>);
+	const onCycle = () => { cycles++; };
+	window.addEventListener("lh:kbd-cycle-thinking", onCycle);
+	try {
+		get("editor").focus();
+		assert.equal((await f.key(get("editor"), "N", { shiftKey: true })).defaultPrevented, false);
+		await f.key(get("editor"), "t");
+		await f.key(get("editor"), "Tab", { shiftKey: true });
+		assert.deepEqual(routes, []);
+		assert.equal(cycles, 0);
+		get("editor").blur();
+		await f.key(document.body, "N", { shiftKey: true });
+		await f.key(document.body, "t");
+		assert.deepEqual(routes, ["/chat/new"]);
+		assert.equal(cycles, 1);
+	} finally { window.removeEventListener("lh:kbd-cycle-thinking", onCycle); }
 });
 
 it("field cycling skips hidden, disabled and modal/popup/view-covered fields, while eligible explicit cycling wraps", async () => {
