@@ -1,28 +1,24 @@
-import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { learningCardSchema, type LearningCard } from "../core/learning-card.ts";
 import { readJsonIfExists, StoreFileError } from "./read-file.ts";
+import { dataPath, dataWriteTarget } from "./data-path.ts";
 
 export function createLearningCardStore(dataDir: string) {
-	const root = path.resolve(dataDir);
+	const directory = dataPath(dataDir, "capture", "cards");
 	function file(name: string) {
-		mkdirSync(root, { recursive: true });
-		const realRoot = realpathSync(root);
-		let current = root;
-		for (const part of ["capture", "cards", name]) {
-			current = path.join(current, part);
-			if (existsSync(current)) { const relative = path.relative(realRoot, realpathSync(current)); if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("Card path escapes data directory"); }
-			if (part !== name) mkdirSync(current, { recursive: true });
-		}
-		return current;
+		mkdirSync(directory, { recursive: true });
+		return dataPath(directory, name);
 	}
 	const name = (id: string, version: string) => {
 		if (!/^[a-f0-9]{64}$/.test(version) || !id || id.length > 256) throw new Error("Invalid card identity");
 		return `${encodeURIComponent(id).replace(/\./g, "%2E")}.${version}.json`;
 	};
 	function write(filename: string, value: unknown, fence: () => void) {
-		fence(); const target = file(filename), temporary = file(`${randomUUID()}.tmp`);
+		fence();
+		const target = dataWriteTarget(file(filename));
+		const temporary = dataPath(path.dirname(target), `${randomUUID()}.tmp`);
 		writeFileSync(temporary, JSON.stringify(value), { flag: "wx", mode: 0o600 }); fence(); renameSync(temporary, target);
 	}
 	return {

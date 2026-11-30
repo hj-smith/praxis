@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { positiveCaptureSetting } from "../core/capture-settings.ts";
-import { acquireLease, LeaseBusy } from "./lease-lock.ts";
+import { acquireLeaseSync } from "./lease-lock.ts";
+import { dataPath, dataWriteTarget } from "./data-path.ts";
 import { PATHS } from "../../config.ts";
 import { captureSchema, teachingFlagSchema, type CaptureInput, type TeachingFlagInput, type TeachingPriorities, type InboxItem, type TeachingTicket, type InboxOrganization } from "../core/capture.ts";
 import { CaptureError, sha, decodeAttachment } from "./capture-validation.ts";
@@ -19,11 +20,7 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
  const inbox = new Map<string, InboxItem>(), tickets = new Map<string, TeachingTicket>();
  const events = new Map<string, Event>(), owners = new Map<string, string>();
  let loadedSize = -1, needsNewline = false;
- function inside(...segments: string[]) {
-  mkdirSync(root, { recursive: true }); const realRoot = realpathSync(root); let current = root;
-  for (const segment of segments) { current = path.join(current, segment); if (existsSync(current)) { const relative = path.relative(realRoot, realpathSync(current)); if (relative.startsWith("..") || path.isAbsolute(relative)) throw new CaptureError("Capture path escapes data directory"); } }
-  return current;
- }
+ const inside = (...segments: string[]) => dataPath(root, ...segments);
  function apply(entry: Entry) {
   const id = entry.type === "inbox" ? (entry.item as InboxItem).inbox_id : (entry.item as TeachingTicket).ticket_id;
   if (entry.type === "inbox") inbox.set(id, entry.item as InboxItem); else tickets.set(id, entry.item as TeachingTicket);
@@ -64,9 +61,12 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
  }
  function transaction<T>(fn: () => T): T {
   mkdirSync(inside("capture"), { recursive: true }); const lock = inside("capture", "write.lock");
-  let lease: ReturnType<typeof acquireLease>;
-  try { lease = acquireLease(lock, staleMs, clock); } catch (error) { if (error instanceof LeaseBusy) throw new CaptureError("Capture store busy; retry", 503, "store_busy"); throw error; }
+  const lease = acquireLeaseSync(lock, staleMs, clock);
   try { lease.assertOwned(); fence = lease.assertOwned; load(); return fn(); } finally { fence = undefined; lease.release(); }
+ }
+ function loadForRead() {
+  if (existsSync(inside("capture", "state.json"))) transaction(() => {});
+  else load();
  }
  function prior(operation: string, owner: string, eventId: string | undefined, fingerprint: string) {
   for (const [expiredKey, event] of events) { if (event.expires > clock()) break; events.delete(expiredKey); }
@@ -90,7 +90,8 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as InboxOrganization : { clusters: [] };
  }
  function saveOrganization(value: InboxOrganization) {
-  const file = inside("capture", "organization.json"), temp = inside("capture", `${randomUUID()}.tmp`);
+  const file = dataWriteTarget(inside("capture", "organization.json"));
+  const temp = dataPath(path.dirname(file), `${randomUUID()}.tmp`);
   const raw = JSON.stringify(value); fence?.();
   writeFileSync(temp, raw, { mode: 0o600, flag: "wx" }); fence?.(); renameSync(temp, file);
  }
@@ -107,8 +108,8 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
     }
    });
   },
-  readPriorities(): TeachingPriorities { load(); return { inbox: [...inbox.values()].filter(item => !item.status || item.status === "open"), needsTeaching: [...tickets.values()].filter(item => !item.status || item.status === "open") }; },
-  reconcile(covered: ReadonlyMap<string, number>, _now?: number) { load(); if ([...tickets.values()].some(item => !item.status || item.status === "open")) transaction(() => reconcile(covered)); },
+  readPriorities(): TeachingPriorities { loadForRead(); return { inbox: [...inbox.values()].filter(item => !item.status || item.status === "open"), needsTeaching: [...tickets.values()].filter(item => !item.status || item.status === "open") }; },
+  reconcile(covered: ReadonlyMap<string, number>, _now?: number) { loadForRead(); if ([...tickets.values()].some(item => !item.status || item.status === "open")) transaction(() => reconcile(covered)); },
   closeInbox(id: string) { transaction(() => { const item = inbox.get(id); if (item) append({ type: "inbox", item: { ...item, status: "resolved" }, owner: owners.get(id)! }); }); },
   capture(raw: CaptureInput, owner = "local"): InboxItem {
    const parsed = captureSchema.safeParse(raw);

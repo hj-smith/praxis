@@ -1,4 +1,4 @@
-import { acquireLease, LeaseBusy } from "../store/lease-lock.ts";
+import { acquireLease } from "../store/lease-lock.ts";
 import { captureStore } from "../store/capture.ts";
 import { organizeCapturedItems, type OrganizeDependencies } from "../core/inbox-organizer.ts";
 import type { InboxCluster } from "../core/capture.ts";
@@ -30,9 +30,7 @@ export function createInboxOrganizer(deps: OrganizerDependencies, env: NodeJS.Pr
 	const organize = () => {
 		if (running) return running;
 		const pass = async () => {
-			let lease: ReturnType<typeof acquireLease>;
-			try { lease = acquireLease(deps.store.organizerLockPath(), staleMs, now); }
-			catch (error) { if (error instanceof LeaseBusy) return { status: "busy", clusters: 0 }; throw error; }
+			const lease = await acquireLease(deps.store.organizerLockPath(), staleMs, now);
 			try {
 				const snapshot = deps.store.readPriorities(), previous: OrganizationWithSummaryErrors = deps.store.readOrganization();
 				const result = await organizeCapturedItems(snapshot.inbox, previous, { ...deps, nodeNames: deps.getNodeNames?.() ?? deps.nodeNames, batchSize });
