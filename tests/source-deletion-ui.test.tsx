@@ -15,6 +15,7 @@ import type { GraphNode, SourceDirectory } from "../src/core/index.ts";
 const dom = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { window: dom.window, document: dom.document, Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, CustomEvent: dom.window.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true });
 const restoreDom = installModalDom(dom);
+dom.window.HTMLInputElement.prototype.select = function () {};
 after(restoreDom);
 // linkedom does not implement native checkbox activation. Preserve click
 // dispatch while supplying the browser's pre-click checked-state transition.
@@ -40,6 +41,34 @@ async function click(id: string) {
 	const element = document.querySelector<HTMLElement>(`[data-testid="${id}"]`); assert.ok(element, id);
 	await act(async () => { element.click(); });
 }
+it("the source tree lists unreadable library files and saves their folder's display name", async () => {
+	const folder = { id: "library", path: "D:\\papers", files: [{ filePath: "D:\\papers\\damaged.pdf", status: "failed", reason: "PDF 读取失败：缺少尾部索引" }] };
+	const saves: unknown[] = [];
+	globalThis.fetch = async (input, init) => {
+		if (String(input) !== "/api/library") return Response.json(directory());
+		if (init?.method === "PATCH") {
+			const action = JSON.parse(String(init.body));
+			saves.push(action);
+			return Response.json({ roots: [{ ...folder, displayName: action.displayName }] });
+		}
+		return Response.json({ roots: [folder] });
+	};
+	await mount(<I18nProvider initialLocale="zh-CN"><ChainTableOverlay open nodes={[]} chains={[]} sessions={{}} fileSources={{}} onClose={() => {}} /></I18nProvider>);
+	await click("library-source-toggle");
+	const root = document.querySelector('[data-testid="library-source-folder-library"]')!;
+	assert.match(root.querySelector("summary")!.textContent!, /damaged\.pdf.*读取失败/);
+	await act(async () => { root.querySelector("details")!.setAttribute("open", ""); });
+	assert.match(root.querySelector("details[open]")!.textContent!, /缺少尾部索引/);
+	await act(async () => { root.querySelector("button")!.click(); });
+	const editor = root.querySelector<HTMLInputElement>('[data-testid="source-name-input"]')!;
+	editor.value = "论文";
+	const enter = new window.Event("keydown", { bubbles: true, cancelable: true });
+	Object.assign(enter, { key: "Enter" });
+	await act(async () => { editor.dispatchEvent(enter); });
+	assert.deepEqual(saves, [{ id: "library", displayName: "论文" }]);
+	assert.equal(root.querySelector("button")!.textContent, "论文");
+});
+
 it("a failed direct deletion shows the error and refreshes partial results", async () => {
 	let current = directory(), revisions = 0;
 	const requests: { sourceIds: string[]; folderIds: string[]; deleteSessions: boolean }[] = [];

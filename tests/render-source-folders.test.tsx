@@ -103,11 +103,11 @@ it("folder selection means all its graph contents even while a search hides some
 	assert.doesNotMatch(checkbox, /checked/);
 	assert.match(html, />2<\/span>/, "full folder count, not only matched node a");
 });
-it("empty folder selection enables Delete outside practice, and practice never selects organizational folders", () => {
+it("empty folders are selectable in both graph selection modes", () => {
 	const html = render({ selectedFolders: new Set(["empty"]) });
 	assert.match(html, /1 folder/); assert.match(html, /data-testid="chain-delete"/);
 	const practice = render({ selectMode: true });
-	assert.match(practice, /data-testid="folder-checkbox-empty"[^>]*disabled|disabled=""[^>]*data-testid="folder-checkbox-empty"/);
+	assert.doesNotMatch(practice.match(/<input[^>]*data-testid="folder-checkbox-empty"[^>]*>/)?.[0] ?? "", /\sdisabled(?:=|\s|>)/);
 	assert.doesNotMatch(practice, /data-testid="chain-delete"/);
 });
 it("ordinary browsing offers source/folder checks, including empty ones, but only practice offers fine-grained node checks", () => {

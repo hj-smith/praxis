@@ -22,10 +22,11 @@ test("a late POST acknowledgement never overwrites a more recent event-driven hi
 	const reconcile = deferred<Response>();
 	let reconciliationReads = 0;
 	let latest = snapshot("Initial");
-	let holdRead = false;
+	let holdRead = false, failRead = false;
 	const values = { React, window: dom.window, document: dom.document, IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (_url: unknown, init?: RequestInit) => {
 			if (init?.method === "POST") return acknowledge.promise;
+			if (failRead) return Response.json({ error: "资料组织文件读取失败：权限不足" }, { status: 500 });
 			if (holdRead) { reconciliationReads++; return reconcile.promise; }
 			return Response.json(latest);
 		},
@@ -42,7 +43,7 @@ test("a late POST acknowledgement never overwrites a more recent event-driven hi
 		const state = useSourceDirectory(true);
 		change = state.change;
 		useLayoutEffect(() => { seen.push(state.directory?.organization.folders[0]?.name); }, [state.directory]);
-		return null;
+		return <p role="status">{state.failure}</p>;
 	}
 	try {
 		await act(async () => { root.render(<ServerEventsProvider connect={connect}><Probe /></ServerEventsProvider>); });
@@ -68,6 +69,9 @@ test("a late POST acknowledgement never overwrites a more recent event-driven hi
 		assert.equal(reconciliationReads, 1);
 		assert.equal(seen.at(-1), "Newest directory");
 		assert.ok(!seen.includes("Sidebar write"));
+		await act(async () => { failRead = true; callbacks.get("sources-changed")!("{}"); });
+		assert.equal(seen.at(-1), "Newest directory");
+		assert.equal(dom.document.querySelector('[role="status"]')?.textContent, "资料组织文件读取失败：权限不足");
 	} finally {
 		await act(async () => { root.unmount(); });
 		for (const [key, descriptor] of saved) {

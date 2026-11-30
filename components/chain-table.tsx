@@ -70,6 +70,7 @@ import { chainsForSelection, chainSourceDirectory, folderEntryCheck, toggleSourc
 import type { GraphChain, GraphNode, SourceDirectory, SourceEntrySelection } from "@/src/core";
 import type { SourceTrashEntry } from "@/src/core/source-trash";
 import { EditableSourceName, SourceDragRow, sourceNameMatches, SourceFolderTree, type OrganizationChange } from "./source-folder-tree";
+import { sourceResponseError } from "./source-directory";
 import { chainRow, useChainNavigation } from "./chain-navigation";
 import { useServerEvent, useServerResync } from "./server-events";
 import { TopBar } from "@/components/top-bar";
@@ -134,7 +135,9 @@ export function ChainTableBody({
 	keyboardActive = true,
 	sourceInventoryPending = false,
 	pickerChrome = false,
+	showLibrary = false,
 }: {
+	showLibrary?: boolean;
 	sourceInventoryPending?: boolean;
 	pickerChrome?: boolean;
 	keyboardActive?: boolean;
@@ -174,6 +177,7 @@ export function ChainTableBody({
 }) {
 	const t = useT();
 	const [creatingFolder, setCreatingFolder] = useState(false);
+	const [emptySources, setEmptySources] = useState<ReadonlySet<string>>(new Set());
 	const tableRef = useRef<HTMLDivElement>(null);
 	const searchRef = useRef<HTMLInputElement>(null);
 	const navigation = useChainNavigation(tableRef, searchRef, keyboardActive);
@@ -406,11 +410,12 @@ export function ChainTableBody({
 					</div>
 				)}
 
-				<SourceFolderTree groups={groups} directory={directory} query={query} sort={sort} onAction={onOrganizationChange}
+					{directory?.organization.unreadableCount ? <p role="status" className="px-3 py-1 text-xs text-error">{t("recall.library.unreadable", { n: directory.organization.unreadableCount })}</p> : null}
+				<SourceFolderTree groups={groups} directory={directory} query={query} sort={sort} onAction={onOrganizationChange} showLibrary={showLibrary}
 					sourceTrash={sourceTrash} onSourceTrashChange={onSourceTrashChange}
 					sourceSelection={selectMode ? undefined : { sources: selectedSources, folders: selectedFolders }}
 					expanded={expandedClusters} collapsedForSearch={foldedClusters} onToggleExpanded={toggleCluster} selection={selection} selectedFolders={selectedFolders}
-					onToggleNodes={onToggleNodes} onToggleFolder={onToggleFolder} allowEmptySelection={!selectMode} allSourceNodes={allSourceNodes}
+					onToggleNodes={onToggleNodes} onToggleFolder={onToggleFolder} allSourceNodes={allSourceNodes}
 					renderSource={(group, depth) => {
 					const open = searching ? !foldedClusters.has(group.key) : expandedClusters.has(group.key);
 					const selectedCount = group.nodeIds.filter((id) => selection.has(id)).length;
@@ -436,20 +441,27 @@ export function ChainTableBody({
 							)}
 							{/* The cluster row: birth-session group header. */}
 							<SourceDragRow {...chainRow(["source", group.key], depth, open)} kind="source" id={group.key} name={group.label ?? t("graph.unlabeled")} enabled={Boolean(onOrganizationChange && group.birth)} {...treeRowLayout()}>
-								<RowCheckbox
-									disabled={selectMode ? group.nodeIds.length === 0 : !directory?.sources.some((s) => s.id === group.birth)}
-									checked={selectMode ? selectedCount === group.nodeIds.length && group.nodeIds.length > 0 : group.birth !== null && selectedSources.has(group.birth)}
-									indeterminate={selectMode ? selectedCount > 0 && selectedCount < group.nodeIds.length : false}
-									onToggle={(next) => { if (selectMode) onToggleNodes(group.nodeIds, next); else if (group.birth) onToggleSource(group.birth, next); }}
+								{(selectMode || group.birth !== null) ? <RowCheckbox
+									checked={selectMode ? (group.nodeIds.length ? selectedCount === group.nodeIds.length : emptySources.has(group.key)) : selectedSources.has(group.birth!)}
+									indeterminate={selectMode && selectedCount > 0 && selectedCount < group.nodeIds.length}
+									onToggle={(next) => {
+										if (!selectMode) onToggleSource(group.birth!, next);
+										else if (group.nodeIds.length) onToggleNodes(group.nodeIds, next);
+										else setEmptySources(previous => {
+											const selection = new Set(previous);
+											if (next) selection.add(group.key); else selection.delete(group.key);
+											return selection;
+										});
+									}}
 									testid={`cluster-checkbox-${group.key}`}
 									label={selectMode ? t("graph.select.born", { name: group.label ?? t("graph.unlabeled") }) : t("graph.select.source", { name: group.label ?? t("graph.unlabeled") })}
-								/>
+								/> : <TreeSelectionSpacer />}
 								<Expander open={open} onClick={() => toggleCluster(group.key)} testid={`cluster-toggle-${group.key}`} label={t("graph.expand.cluster", { name: group.label ?? t("graph.unlabeled") })} />
 								<button type="button" data-source-icon data-testid={`source-icon-${group.key}`} aria-expanded={open} aria-label={t("graph.expand.source", { name: group.label ?? t("graph.unlabeled") })}
 									onClick={() => toggleCluster(group.key)} className={`flex h-5 w-3.5 shrink-0 items-center justify-center rounded ${empty ? "text-muted-foreground/60" : "text-muted-foreground"} transition-colors hover:bg-accent hover:text-foreground`}>
 									{open ? <BookOpenIcon className="size-3.5 shrink-0" /> : <BookIcon className="size-3.5 shrink-0" />}
 								</button>
-								{onOrganizationChange && group.birth && group.kind !== null
+								{onOrganizationChange && group.birth && sourceRecords.has(group.birth)
 									? <EditableSourceName name={group.label ?? ""} muted={empty} onSave={(name) => onOrganizationChange({ action: "rename-source", id: group.birth!, name })} />
 									: <span className={`min-w-0 flex-1 truncate text-sm font-medium${empty ? " text-muted-foreground/60" : ""}`}>{group.label ?? <span className="text-muted-foreground/60">{t("graph.unlabeled")}</span>}</span>}
 								{group.kind === "notes" && <span className="text-[11px] uppercase tracking-widest text-muted-foreground/60">{t("graph.notes")}</span>}
@@ -633,21 +645,19 @@ function Expander({ open, onClick, testid, label }: { open: boolean; onClick: ()
  *  property set via ref (React does not expose `indeterminate`). */
 function RowCheckbox({
 	checked,
-	disabled = false,
 	indeterminate = false,
 	onToggle,
 	testid,
 	label,
 }: {
 	checked: boolean;
-	disabled?: boolean;
 	indeterminate?: boolean;
 	onToggle: (next: boolean) => void;
 	testid: string;
 	label: string;
 }) {
 	return (
-		<TreeCheckbox disabled={disabled} checked={checked} indeterminate={indeterminate}
+		<TreeCheckbox checked={checked} indeterminate={indeterminate}
 			data-testid={testid} aria-label={label} onChange={(e) => onToggle(e.target.checked)} />
 	);
 }
@@ -726,13 +736,18 @@ export function ChainTableOverlay({
 		directoryRequest.current = request;
 		try {
 			const response = await fetch("/api/graph/sources", { cache: "no-store", signal: request.signal });
-			if (!response.ok) throw new Error(t("graph.could.not.read.source.organization"));
+			if (!response.ok) throw await sourceResponseError(response);
 			const body = await response.json() as SourceDirectory & { sourceTrash?: SourceTrashEntry[] };
 			if (!request.signal.aborted && version === requestVersion.current) {
 				setDirectory(body); setSourceTrash(body.sourceTrash ?? []); setDirectoryPending(false); setDirectoryFailure("");
 			}
-		} catch (error) { if (!request.signal.aborted && version === requestVersion.current) setDirectoryFailure(error instanceof Error ? error.message : String(error)); }
-	}, [t]);
+		} catch (error) {
+			if (!request.signal.aborted && version === requestVersion.current) {
+				setDirectoryFailure(error instanceof Error ? error.message : String(error));
+				setDirectoryPending(false);
+			}
+		}
+	}, []);
 	useEffect(() => {
 		if (open) void readDirectory();
 		return () => {
@@ -862,6 +877,7 @@ export function ChainTableOverlay({
 						{ method: restore ? "POST" : "DELETE" },
 					)}
 					directory={directory}
+					showLibrary={!selectMode}
 					onOrganizationChange={directory ? changeOrganization : undefined}
 					selectedFolders={selectedFolders}
 					selectedSources={selectedSources}

@@ -19,6 +19,9 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { after, describe, it } from "node:test";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { AuditVerdicts, GraphChain, GraphNode, SessionFindings } from "../src/core/contracts.ts";
 import type { QuestionAnswerData } from "../src/core/question-core.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
@@ -29,6 +32,19 @@ import { graphStore } from "../src/store/graph.ts";
 import { chatStore } from "../src/store/chats.ts";
 import { GRAPH_FORMAT_FILE, LEDGER_FILES, PATHS, SOURCES_FILE } from "../config.ts";
 import { CURRENT_GRAPH_FORMAT_VERSION } from "../src/core/contracts/graph.ts";
+
+it("loading the graph store preserves both older ledger files", t => {
+	const data = fs.mkdtempSync(path.join(tmpdir(), "graph-legacy-load-"));
+	t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+	const graph = path.join(data, "graph");
+	fs.mkdirSync(graph);
+	for (const name of ["edges.jsonl", "events.jsonl"]) fs.writeFileSync(path.join(graph, name), name + "\n");
+	const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", "await import('./src/store/graph.ts')"], {
+		env: { ...process.env, LH_DATA_DIR: data }, encoding: "utf8",
+	});
+	assert.equal(result.status, 0, result.stderr);
+	for (const name of ["edges.jsonl", "events.jsonl"]) assert.equal(fs.readFileSync(path.join(graph, name), "utf8"), name + "\n");
+});
 
 /** The wired fs adapters, exactly what src/server/stores.ts passes in production. */
 const graphDeps = { chatStore, graphStore } as const satisfies GraphDeps;

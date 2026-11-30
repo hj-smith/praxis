@@ -78,14 +78,7 @@ export function hasRecordedReviewTimestamp(review: ReviewEvent, messages: readon
 export function createGraphHistory(input: GraphHistoryInput): GraphHistoryPayload {
 	const { nodeLines, chainLines, nodes, chats, sources } = input;
 	const events: GraphHistoryEvent[] = [];
-	const limitations = [
-		"History is incomplete: past deletions and chain simplification can remove records; only surviving evidence is shown.",
-		"Graph positions are the current layout, not historical positions.",
-		"Records without a valid recorded timestamp are omitted; no times are estimated or interpolated.",
-		"Session and import links reflect current surviving provenance, not the graph or knowledge present at session creation or import time.",
-		"Source records retain the latest import timestamp; earlier imports may no longer be recoverable.",
-		"Extraction events show recorded merges, including re-encounters and chain assertions, not measured learning progress.",
-	];
+	const limitations: string[] = [];
 	const chatsById = new Map(chats.map((chat) => [chat.id, chat]));
 	const sourcesById = new Map(sources.map((source) => [source.id, source]));
 	const labelOf = (id: string): string => {

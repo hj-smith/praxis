@@ -112,6 +112,8 @@ export interface MergeSource {
 	 *  extracted batch — undefined (notes path / coverage-less callers) →
 	 *  the legacy whole-chat checkpoint is written instead. */
 	coverage?: CoverageEntry[];
+	/** Manual re-extraction updates the existing source fingerprints after a successful merge. */
+	reextract?: boolean;
 }
 
 /** The run's provenance point. Chat-level by default (submit-schema slim,
@@ -165,7 +167,16 @@ export function mergeFindings(
 	//    dropped propositions and welded wrong edges). Dedupe across runs
 	//    is the coverage ledger (nothing re-extracts) and the auditor's
 	//    equivalence links (re-encountered knowledge merges in).
-	const existingIds = new Set(ledgers.readNodes().map((n) => n.id));
+	const existingNodes = ledgers.readNodes();
+	const existingIds = new Set(existingNodes.map((n) => n.id));
+	const sameSourceStatements = new Map<string, string>();
+	if (source.reextract) {
+		for (const node of existingNodes) {
+			if (!node.provenance.some(point => point.chatId === chatId)) continue;
+			const statement = node.statement.trim();
+			if (!sameSourceStatements.has(statement)) sameSourceStatements.set(statement, node.id);
+		}
+	}
 	const mapping = new Map<string, string>();
 	const now = new Date().toISOString();
 	const linkOf = new Map(verdicts.links.map((l) => [l.id, l.linkTo]));
@@ -182,7 +193,7 @@ export function mergeFindings(
 		// line (each re-encounter anchors to ITS passage); absent (notes,
 		// legacy/core callers) → "", chat-level as before.
 		const points = pointOf(chatId, p.messageId);
-		const linkTo = linkOf.get(p.id);
+		const linkTo = sameSourceStatements.get(p.statement.trim()) ?? linkOf.get(p.id);
 		let graphNodeId: string;
 		if (linkTo !== undefined && existingIds.has(linkTo)) {
 			// Identity verdict: this proposition IS that node. Append a link
@@ -216,6 +227,7 @@ export function mergeFindings(
 			addedNodeIds.push(graphNodeId);
 		}
 		mapping.set(p.id, graphNodeId);
+		if (source.reextract) sameSourceStatements.set(p.statement.trim(), graphNodeId);
 	}
 
 	// 2. Chains — the extractor's alone since the digest-aware redesign
@@ -306,7 +318,13 @@ export function mergeFindings(
 	//    batch's messages uncovered); the notes path keeps the whole-file
 	//    checkpoint (a file is one shot).
 	if (source.coverage !== undefined) {
-		for (const entry of source.coverage) ledgers.appendCoverage(entry);
+		if (source.reextract) {
+			const refreshed = new Set(source.coverage.map(entry => entry.fp));
+			const retained = ledgers.readCoverage().filter(entry => entry.chatId !== chatId || !refreshed.has(entry.fp));
+			ledgers.rewriteLedgers({ coverage: [...retained, ...source.coverage] });
+		} else {
+			for (const entry of source.coverage) ledgers.appendCoverage(entry);
+		}
 	} else {
 		ledgers.appendCheckpoint({ chatId, foldedAt: source.foldedAt });
 	}
