@@ -1,6 +1,5 @@
 import { languageTools } from "./language-tools.ts";
 import { registerPlanTools } from "./plan-tools.ts";
-import { positiveCaptureSetting } from "../src/core/capture-settings.ts";
 /**
  * LearnHarness as a remote MCP server (Streamable HTTP, scoped Bearer tokens).
  *
@@ -14,7 +13,6 @@ import { positiveCaptureSetting } from "../src/core/capture-settings.ts";
  * Env:  LH_MCP_PORT (3790)  LH_MCP_TOKEN_FILE (~/.learnharness-mcp/token)
  *       LH_URL (skip discovery)  LH_WAIT_MS (120000)  CHROME_PATH
  */
-import { CaptureByteBudget } from "./capture-budget.ts";
 import { randomUUID } from "node:crypto";
 import { registerCaptureTools } from "./capture-tools.ts";
 import { registerLearningCardTools } from "./learning-card-tools.ts";
@@ -325,7 +323,7 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 	installToolPolicy(server, context, auth);
 	const request = (pathname: string, init?: RequestInit) => lh(pathname, init, true);
 	registerReviewTools(server, request);
-	registerCaptureTools(server, { request: lh, owner: () => context.identity!.key, budget: captureBudget });
+	registerCaptureTools(server, { request: (pathname, init) => lh(pathname, init, true), owner: () => context.identity!.key });
 	registerLearningCardTools(server, { request, scope: () => context.identity?.scope ?? "read" });
 	registerPlanTools(server, { request });
  language.register(server, publicBaseUrl(requestHost));
@@ -391,7 +389,7 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 
 	server.registerTool("start_session", {
 		title: "Start a new learning session",
-		description: "Phone clients MUST always send a unique event_id and reuse it on retries, especially after timeouts. Without it only identical starts within 60 seconds are deduplicated. Start a new session and return the tutor's complete first reply (it may take up to a couple of minutes). Phone clients should use wait=false and poll get_session(wait=false); render=voice returns a short spoken summary. "
+		description: "Phone clients can send an event_id and reuse it with the same lesson content after an unconfirmed response. Without it every request starts a new session. Start a new session and return the tutor's complete first reply (it may take up to a couple of minutes). Phone clients should use wait=false and poll get_session(wait=false); render=voice returns a short spoken summary. "
 			+ "mode=lesson: the tutor first checks what the learner knows, then teaches `topic` step by step. "
 			+ "mode=practice: practice problems on `topic`. "
 			+ "mode=language: learn a foreign language (target_language, e.g. en/ja/ko/fr/de/es); `topic` is the situation or goal to practise. "
@@ -399,7 +397,7 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 		inputSchema: {
 			wait: z.boolean().default(true).describe("Phone clients: use false for an immediate status and poll get_session. True preserves the long wait."),
 			render: z.enum(["text", "voice"]).default("text"),
-			event_id: z.string().min(1).max(256).optional().describe("Client request id: retries recover the same session (7 days)."),
+			event_id: z.string().min(1).max(256).optional().describe("Client request id: retries with the same lesson content recover the original session (7 days)."),
 			mode: z.enum(["lesson", "practice", "language", "review"]),
 			topic: z.string().optional().describe("Lesson/practice topic, or the language situation, in the learner's own words. Required for lesson and practice."),
 			target_language: z.string().optional().describe("mode=language: language code to learn (default en)."),
@@ -408,7 +406,6 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 		},
 	}, run(async args => {
 		const { mode, topic, target_language, native_language, review_group, wait, render } = args;
-		const event_id = args.event_id ?? auth.startRequests.automaticEvent(context.identity!.key, args);
 		const work = async (identified?: (id: string) => void): Promise<Content[] | ToolPayload> => {
 		if (mode === "review") {
 			const review = await getJson<ReviewSnapshot>("/api/review");
@@ -423,7 +420,7 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 		if (!topic?.trim()) return [{ type: "text", text: `Ask the learner what topic they want for this ${mode} first, then call start_session again with topic.` }];
 		return startSession({ title: topic.trim(), ...(mode === "practice" ? { kind: "practice" as const } : {}) }, undefined, wait, render, identified);
 		};
-		return auth.startRequests.execute(context.identity!.key, { ...args, event_id }, work, async id => {
+		return auth.startRequests.execute(context.identity!.key, args, work, async id => {
 			if (context.identity?.scope === "review" && !await auth.reviewSessions.has(id)) throw new ReviewRegistryUnavailable("Created review is not registered; retry after registry recovery.");
 			const turn = sessionTurns.get(id);
 			if (turn?.status === "pending") return accepted(id, turn);
@@ -597,21 +594,12 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 
 async function readBody(req: IncomingMessage): Promise<unknown> {
 	const chunks: Buffer[] = [];
-	let size = 0;
-	for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-		size += (chunk as Buffer).length;
-		if (size > 20 * 1024 * 1024) {
-			req.resume();
-			throw Object.assign(new Error("request too large"), { status: 413 });
-		}
-		chunks.push(chunk as Buffer);
-	}
+	for await (const chunk of req) chunks.push(chunk as Buffer);
 	try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
 	catch (error) { throw Object.assign(error as SyntaxError, { status: 400, rpcCode: -32700 }); }
 }
 
 const auth = new Auth();
-const captureBudget = new CaptureByteBudget(path.join(auth.dataDir, "capture-bytes"), positiveCaptureSetting(process.env, "LH_CAPTURE_DAILY_BYTES", 1024 ** 3));
 const voiceJobs = startVoiceJobs(process.env.LH_VOICE_DATA_DIR ?? path.join(os.homedir(), ".learnharness-mcp", "voice"), speechDependencies({
 	getChat: async id => (await lh(`/api/chats/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10_000) })).json(),
 	request: (pathname, init = {}) => lh(pathname, { ...init, signal: init.signal ?? AbortSignal.timeout(10_000) }),
