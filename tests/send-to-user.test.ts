@@ -109,7 +109,11 @@ describe("send_to_user model gate", () => {
 					assert.equal(typeof output!.prepareArguments, "function", "standard argument healing is wired");
 				}
 				const composed = composeInstructions(kind as keyof typeof factories);
-				assert.equal(agent.state.systemPrompt, composed);
+				// The teacher keeps the instruction on how its prose reaches the learner; nothing blocks its questions.
+				if (offered && kind === "teacher") {
+					assert.ok(agent.state.systemPrompt.startsWith(`${composed}\n\n---\n\n## Delivering your prose`));
+					assert.ok(!agent.state.systemPrompt.includes("may be rejected"));
+				} else assert.equal(agent.state.systemPrompt, composed);
 			}
 		});
 	}

@@ -212,6 +212,12 @@ function makeQuestionStopper(kind: AgentKind) {
 	};
 }
 
+const PROSE_DELIVERY =
+	"## Delivering your prose\n\n" +
+	"Deliver learner-facing prose through `send_to_user`; ordinary response text may be converted into summarized thinking instead of reaching the learner. " +
+	"Send the complete explanation, example, or commentary before calling the accompanying question tool. " +
+	"Question-only turns do not require an extra message.";
+
 function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: AgentTool<any, any>[], nodeExists?: (nodeId: string) => boolean,
 	practice?: { gate: PracticeGate; graphNodes: PracticeToolContext["graphNodes"] }) {
 	// Practice never reaches the role fallback (the handler ALWAYS injects
@@ -226,7 +232,11 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const profileFile = path.join(PATHS.data, "profile.json"); // [review]
 	const profileSummary = existsSync(profileFile) // [review]
 		? learnerProfileSummary(JSON.parse(readFileSync(profileFile, "utf8")) as LearnerProfile) : ""; // [review]
-	const builtinPrompt = profileSummary ? `${composedPrompt}\n\n---\n\n${profileSummary}` : composedPrompt; // [review]
+	const profiledPrompt = profileSummary ? `${composedPrompt}\n\n---\n\n${profileSummary}` : composedPrompt; // [review]
+	// Where send_to_user applies, plain response text can end up as summarized
+	// thinking; tell the teacher how its explanations reach the learner.
+	const builtinPrompt = kind === "teacher" && sendToUserApplies(kind, engine.model, opts.tools !== undefined)
+		? `${profiledPrompt}\n\n---\n\n${PROSE_DELIVERY}` : profiledPrompt;
 	// Bind native read and preserve the kind/model-aware Claude output gate
 	// before resolving additive plugins. Explicit registries remain caller-owned.
 	const builtinTools = [
