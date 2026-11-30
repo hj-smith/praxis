@@ -1,4 +1,4 @@
-import React from "react";
+import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -52,5 +52,39 @@ describe("CitationCommentEditor", () => {
 		assert.equal(save.textContent, "Shorten comment");
 		assert.ok(save.hasAttribute("disabled"));
 		assert.match(document.body.textContent!, /Comments can contain up to 8,000 characters\./);
+	});
+	it("shows the original save error, retains the draft and can still cancel", async () => {
+		const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+		const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true };
+		const prior = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+		Object.assign(globalThis, globals);
+		const { createRoot } = await import("react-dom/client");
+		const root = createRoot(document.getElementById("root")!);
+		const comment = "批注正文";
+		const saved: string[] = [];
+		try {
+			function Harness() {
+				const [open, setOpen] = React.useState(true);
+				return open && <CitationCommentEditor initial={comment} onDraftChange={() => {}} onSave={(text) => {
+					saved.push(text);
+					throw new Error("The cited paragraph was removed.");
+				}} onCancel={() => setOpen(false)} />;
+			}
+			await act(async () => root.render(<Harness />));
+			const [cancel, save] = Array.from(document.querySelectorAll("button"));
+			assert.equal(save!.disabled, false);
+			await act(async () => save!.click());
+			assert.deepEqual(saved, [comment]);
+			assert.equal(document.querySelector("textarea")!.value, comment);
+			assert.equal(document.querySelector('[role="alert"]')!.textContent, "The cited paragraph was removed.");
+			await act(async () => cancel!.click());
+			assert.equal(document.querySelector("textarea"), null);
+		} finally {
+			await act(async () => root.unmount());
+			for (const [key, descriptor] of prior) {
+				if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+				else Reflect.deleteProperty(globalThis, key);
+			}
+		}
 	});
 });

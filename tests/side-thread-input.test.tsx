@@ -9,7 +9,7 @@ import type { SideThreadState } from "../components/use-side-thread.ts";
 let dispose: (() => Promise<void>) | undefined;
 afterEach(async () => { await dispose?.(); dispose = undefined; });
 
-async function fixture(recording: boolean, mode: "popover" | "panel" = "popover") {
+async function fixture(recording: boolean, mode: "popover" | "panel" = "popover", initialDraft = "") {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	// Linkedom has no native oninput property; advertise modern input
 	// support so React does not select its legacy IE value-change polyfill.
@@ -23,7 +23,7 @@ async function fixture(recording: boolean, mode: "popover" | "panel" = "popover"
 	const { createRoot } = await import("react-dom/client");
 	const root = createRoot(document.getElementById("root")!);
 	const sent: string[] = [];
-	let saved = ""; let toggles = 0; let finishes = 0; let mainSubmits = 0;
+	let saved = initialDraft; let toggles = 0; let finishes = 0; let mainSubmits = 0;
 	const levelRef = { current: 0 };
 	const state: SideThreadState = { threadId: "side_lesson", segmentId: "lesson", messages: [], answering: false,
 		streamText: "", mode, anchor: { kind: "composer" } };
@@ -58,6 +58,15 @@ test("side Send finishes speech before reading the authoritative draft, even bef
 	assert.equal(f.finishes(), 1);
 	assert.deepEqual(f.sent, ["Dictated clarification"]);
 	assert.equal(f.saved(), "");
+});
+
+test("the side composer submits a long question without an input length limit", async () => {
+	const question = "问".repeat(12_000);
+	const f = await fixture(false, "popover", question);
+	const area = document.querySelector<HTMLTextAreaElement>("textarea")!;
+	assert.equal(area.hasAttribute("maxlength"), false);
+	await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Send side question"]')!.click());
+	assert.deepEqual(f.sent, [question]);
 });
 
 test("the dictate chord in the side composer is consumed locally, not also sent to the main recorder", async () => {
