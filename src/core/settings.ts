@@ -38,7 +38,7 @@ import type { ChatSettings } from "./contracts/chat.ts";
 import { isSearchEngineId, type SearchEngineId } from "./search.ts";
 import { isDictationLanguage, type DictationLanguage } from "./dictation.ts";
 import { parseFileAccessSettings, type FileAccessSettings } from "./file-access.ts";
-import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides } from "./themes.ts";
+import { COLOR_OVERRIDE_KEYS, isThemeId, sanitizeBuiltinThemeSettings, type AppearanceColorOverrides, type ThemeColors } from "./themes.ts";
 
 /** The schema version this code understands. Bump ONLY for breaking shape
  *  changes (a field renamed/meaning changed); pure additions never bump. */
@@ -412,6 +412,8 @@ export interface AppearanceSettings {
 	 *  mode (dark/light) — the old `mode`/`lightBackground` keys are no
 	 *  longer read (theme wave, 2026-11-04). */
 	theme?: string;
+	hiddenBuiltinThemes?: string[];
+	builtinOverrides?: Record<string, ThemeColors>;
 	/** The background override (null = the theme's). Kept at its pre-theme
 	 *  key so existing records keep their color. */
 	background?: string | null;
@@ -828,7 +830,7 @@ function sanitizeMdRendering(raw: unknown): MdRenderingSettings {
 }
 
 function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
-	const out: AppearanceSettings = {};
+	const out: AppearanceSettings = sanitizeBuiltinThemeSettings(raw);
 	if (raw.language === "auto" || raw.language === "en" || raw.language === "zh-CN") out.language = raw.language;
 	if (raw.mode === "dark" || raw.mode === "light" || raw.mode === "system") out.mode = raw.mode;
 	if (typeof raw.uiScale === "number" && Number.isFinite(raw.uiScale)) out.uiScale = clamp(Math.round(raw.uiScale), 85, 150);

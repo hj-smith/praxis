@@ -22,9 +22,10 @@ process.env.LH_DATA_DIR = TMP_DATA;
 const { THEMES_DIR } = await import("../config.ts");
 const { PUT: putSection } = await import("../app/api/settings/[section]/route.ts");
 const { GET: getThemes, POST: postTheme } = await import("../app/api/themes/route.ts");
-const { DELETE: deleteTheme } = await import("../app/api/themes/[id]/route.ts");
+const { DELETE: deleteTheme, PUT: putTheme } = await import("../app/api/themes/[id]/route.ts");
+const { POST: restoreTheme } = await import("../app/api/themes/[id]/restore/route.ts");
 const { readSettingsRecord, writeSettingsRecord, readThemeBoot, themeStore } = await import("../src/server/index.ts");
-const { BUILTIN_THEMES, exportThemeFile, themeVars, effectiveColors } = await import("../src/core/index.ts");
+const { BUILTIN_THEMES, DEFAULT_THEME, exportThemeFile, themeVars, effectiveColors } = await import("../src/core/index.ts");
 const { AppearanceProvider, appearanceVars, resolveAppearance } = await import("../components/settings/appearance.tsx");
 const { AppearanceSection } = await import("../components/settings/appearance-section.tsx");
 type Theme = import("../src/core/index.ts").Theme;
@@ -40,8 +41,12 @@ const json = (body: unknown) => ({ method: "POST", headers: { "content-type": "a
 const put = (section: string, body: unknown) =>
 	putSection(new Request(`http://x/api/settings/${section}`, { ...json(body), method: "PUT" }), { params: Promise.resolve({ section }) });
 const post = (body: unknown) => postTheme(new Request("http://x/api/themes", json(body)));
-const del = (id: string) => deleteTheme(new Request(`http://x/api/themes/${id}`, { method: "DELETE" }), { params: Promise.resolve({ id }) });
-const list = async () => ((await (await getThemes()).json()) as { themes: Theme[] }).themes;
+const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
+const del = (id: string, purge = false) => deleteTheme(new Request(`http://x/api/themes/${id}${purge ? "?purge=1" : ""}`, { method: "DELETE" }), ctx(id));
+const restore = (id: string) => restoreTheme(new Request(`http://x/api/themes/${id}/restore`, { method: "POST" }), ctx(id));
+const edit = (id: string, body: unknown) => putTheme(new Request(`http://x/api/themes/${id}`, { ...json(body), method: "PUT" }), ctx(id));
+const catalog = async () => (await getThemes()).json() as Promise<{ themes: Theme[]; trashed: Theme[] }>;
+const list = async () => (await catalog()).themes;
 
 /** The Settings section exactly as the app mounts it after a reload. */
 function renderSection(): string {
@@ -172,13 +177,14 @@ describe("importing a theme file makes it a selectable card; a bad file leaves n
 		}
 	});
 
-	it("a file missing colors.error → 400 naming it, nothing written", async () => {
-		const { error: _drop, ...colors } = ayu.colors;
-		const res = await post({ ...ayu, colors });
-		assert.equal(res.status, 400);
-		assert.match(((await res.json()) as { error: string }).error, /colors\.error/);
-		assert.equal(fs.existsSync(THEMES_DIR) && fs.readdirSync(THEMES_DIR).length > 0, false);
-		assert.deepEqual((await list()).map((t) => t.id), BUILTIN_THEMES.map((t) => t.id));
+	it("a Chinese name and two missing colors import with a valid id and default colors", async () => {
+		const { error: _error, warning: _warning, ...colors } = ayu.colors;
+		const res = await post({ name: "护眼绿", colors });
+		assert.equal(res.status, 201);
+		const { theme } = (await res.json()) as { theme: Theme };
+		assert.match(theme.id, /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+		assert.deepEqual(theme.colors, { ...colors, error: DEFAULT_THEME.colors.error, warning: DEFAULT_THEME.colors.warning });
+		assert.equal((await post({ name: "护眼绿", colors })).status, 201);
 	});
 
 	it("a name taken by a preset or an earlier import gets a numbered id", async () => {
@@ -189,22 +195,57 @@ describe("importing a theme file makes it a selectable card; a bad file leaves n
 	});
 });
 
-describe("removing the active custom theme falls back to Default without losing anything else", () => {
-	it("file gone, record on default, the warning override intact", async () => {
+describe("theme recycle bin", () => {
+	it("trash keeps the file and its id; restore keeps its colors; purge removes the file", async () => {
 		await post(ayu);
 		await put("appearance", { theme: "my-ayu", colors: { warning: "#123456" } });
-		const res = await del("my-ayu");
-		assert.equal(res.status, 200);
-		assert.ok(!fs.existsSync(path.join(THEMES_DIR, "my-ayu.json")));
-		const stored = readSettingsRecord()!.appearance!;
-		assert.equal(stored.theme, "default");
-		assert.deepEqual(stored.colors, { warning: "#123456" });
+		const filename = path.join(THEMES_DIR, "my-ayu.json");
+		fs.writeFileSync(filename, JSON.stringify({ ...ayu, author: "legacy" }));
+		assert.equal((await del("my-ayu")).status, 200);
+		const { trashedAt, ...contents } = JSON.parse(fs.readFileSync(filename, "utf8"));
+		assert.equal(new Date(trashedAt).toISOString(), trashedAt);
+		assert.deepEqual(contents, { ...ayu, author: "legacy" });
+		assert.ok(!(await list()).some((t) => t.id === "my-ayu"));
+		assert.deepEqual((await catalog()).trashed.map((t) => t.id), ["my-ayu"]);
+		assert.equal(readSettingsRecord()!.appearance!.theme, "default");
+		assert.deepEqual(readSettingsRecord()!.appearance!.colors, { warning: "#123456" });
 		assert.ok(pressed(renderSection(), "default"));
+		assert.equal((await (await post(ayu)).json()).theme.id, "my-ayu-2");
+		assert.equal((await restore("my-ayu")).status, 200);
+		assert.deepEqual(JSON.parse(fs.readFileSync(filename, "utf8")), contents);
+		assert.deepEqual((await list()).find((t) => t.id === "my-ayu")?.colors, ayu.colors);
+		assert.equal((await edit("my-ayu", { ...ayu, name: "Edited Ayu" })).status, 200);
+		assert.equal((await list()).find((t) => t.id === "my-ayu")?.name, "Edited Ayu");
+		await del("my-ayu");
+		assert.equal((await del("my-ayu", true)).status, 200);
+		assert.equal(fs.existsSync(filename), false);
+		assert.deepEqual((await catalog()).trashed, []);
 	});
 
-	it("presets cannot be removed; unknown ids are a 404", async () => {
-		assert.equal((await del("catppuccin-mocha")).status, 400);
+	it("built-ins hide and restore; only custom themes can be purged; unknown ids are a 404", async () => {
+		assert.equal((await del(mocha.id)).status, 200);
+		assert.ok(!(await list()).some((theme) => theme.id === mocha.id));
+		assert.deepEqual((await catalog()).trashed.map((t) => t.id), [mocha.id]);
+		assert.equal((await del(mocha.id, true)).status, 400);
+		assert.equal((await restore(mocha.id)).status, 200);
+		assert.ok((await list()).some((theme) => theme.id === mocha.id));
 		assert.equal((await del("nope")).status, 404);
+	});
+
+	it("built-in edits paint on first load and reset clears overrides and all hidden entries", async () => {
+		assert.equal((await edit("praxis", { colors: { accent: "#017642" } })).status, 200);
+		assert.equal(readThemeBoot().vars["--primary"], "#017642");
+		assert.equal((await list()).find((theme) => theme.id === "praxis")?.colors.accent, "#017642");
+		await del("praxis");
+		await del(mocha.id);
+		assert.notEqual(readThemeBoot().theme.id, "praxis");
+		assert.equal((await put("appearance", { ...readSettingsRecord()!.appearance, uiScale: 110 })).status, 200);
+		assert.equal(readSettingsRecord()!.appearance!.builtinOverrides?.praxis?.accent, "#017642");
+		assert.deepEqual(readSettingsRecord()!.appearance!.hiddenBuiltinThemes, ["praxis", mocha.id]);
+		assert.equal((await put("appearance", { language: "zh-CN" })).status, 200);
+		assert.deepEqual(readSettingsRecord()!.appearance, { language: "zh-CN" });
+		assert.deepEqual(await list(), BUILTIN_THEMES);
+		assert.deepEqual((await catalog()).trashed, []);
 	});
 });
 

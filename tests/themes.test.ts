@@ -32,13 +32,11 @@ describe("theme files — the import validator", () => {
 	});
 
 	it("names the first bad field", () => {
-		const { error: _drop, ...noError } = validFile.colors;
 		const cases: Array<[unknown, RegExp]> = [
 			[[1], /JSON object/],
 			[{ ...validFile, name: "  " }, /name/],
 			[{ ...validFile, mode: "sepia" }, /mode/],
 			[{ ...validFile, colors: "red" }, /colors must be an object/],
-			[{ ...validFile, colors: noError }, /colors\.error/],
 			[{ ...validFile, colors: { ...validFile.colors, text: "white" } }, /colors\.text/],
 		];
 		for (const [raw, message] of cases) {
@@ -51,6 +49,7 @@ describe("theme files — the import validator", () => {
 	it("ids are name slugs, accents folded", () => {
 		assert.equal(themeIdFromName("Rosé Pine Moon"), "rose-pine-moon");
 		assert.equal(themeIdFromName("  My   Ayu!! "), "my-ayu");
+		assert.equal(themeIdFromName("护眼绿"), "theme");
 		assert.equal(themeIdFromName("!!!"), "");
 		assert.equal(themeIdFromName(`${"a".repeat(63)} b`), "a".repeat(63), "trim after truncation");
 		assert.equal(themeIdFromName("a".repeat(100)), "a".repeat(64));
