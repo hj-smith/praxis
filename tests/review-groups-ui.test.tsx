@@ -5,7 +5,10 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
-import { ReviewGroups, reviewHint, reviewSessionBody, reviewLessonBody, startReviewGroup } from "../components/review-button.tsx";
+import { ReviewButton, ReviewGroups, reviewHint, reviewSessionBody, reviewLessonBody, startReviewGroup } from "../components/review-button.tsx";
+import { ReviewRound } from "../components/companion/review-round.tsx";
+import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
+import type { CompanionItem } from "../src/core/companion-review.ts";
 import { createT, I18nProvider } from "../lib/i18n/index.ts";
 import type { ReviewItem, ReviewSnapshot } from "../src/core/index.ts";
 
@@ -124,4 +127,77 @@ it("shows the next scheduled review time when nothing is due", () => {
 	const next = snapshot({ scheduled: [{ ...item, due: "2026-11-10T12:00:00Z" }],
 		stats: { onTimeReviews: 0, scheduledReviews: 0, dailyNewLimit: 20, scheduled: 1, reviewedToday: 0, newStartedToday: 0, totalReviews: 0 } });
 	assert.match(reviewHint(next, createT("en"), "en"), /11\/10\/2026/);
+});
+
+function reviewMedia() {
+	Object.assign(globalThis, { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
+	return () => { Reflect.deleteProperty(globalThis, "matchMedia"); };
+}
+
+it("opens an early practice session from the sidebar with zero due items", async () => {
+	const next = { ...item, due: "2026-11-10T12:00:00Z" };
+	const view = snapshot({ groups: [{ key: "knowledge", picks: [], due: 0 }], scheduled: [next],
+		stats: { ...snapshot().stats, scheduled: 1 } });
+	let request: unknown;
+	const fixture = await mountPluginChrome({ activate() {} }, <ReviewButton />, {
+		prepareDom: reviewMedia,
+		fetch: async (url, init) => {
+			if (url === "/api/review") return Response.json(view);
+			assert.equal(url, "/api/chats");
+			request = JSON.parse(String(init!.body));
+			return Response.json({ id: "c_early_review" });
+		},
+	});
+	try {
+		const trigger = fixture.document.querySelector<HTMLButtonElement>('[data-testid="start-review"]')!;
+		assert.equal(trigger.disabled, false);
+		assert.equal(fixture.document.querySelector('[data-testid="review-due-count"]'), null);
+		await fixture.click(trigger);
+		assert.deepEqual(request, reviewSessionBody({ key: "knowledge", due: 0, picks: [next] }));
+	} finally { await fixture.close(); }
+});
+
+it("starts another round with an unsaved question and PATCHes a saved grade and miss reason", async () => {
+	const question: CompanionItem = { item_id: "item", prop_ids: ["n1"], facet: "recall", prompt_spoken: "Recall?", prompt_text: "Recall?", expected: "Answer", rubric: [], hints: { R1: "one", R2: "two", R3: "three" }, confusion_with: [], due: item.due, retrievability: null };
+	let rounds = 0, recorded = 0, eventId = "";
+	const fixture = await mountPluginChrome({ activate() {} }, <ReviewRound onRecorded={() => { recorded++; }} />, {
+		prepareDom: reviewMedia,
+		fetch: async (url, init) => {
+			if (url === "/api/review") return Response.json(snapshot());
+			if (url === "/api/review/queue") return Response.json({ data: { queue_token: `round-${++rounds}`, items: [question] } });
+			const body = JSON.parse(String(init!.body));
+			if (url === "/api/review/events") {
+				assert.equal(init!.method, "POST");
+				assert.equal(body.queue_token, "round-2");
+				eventId = body.event_id;
+				return Response.json({ data: { routing: "recall", next_due: "2026-11-10T12:00:00Z" } });
+			}
+			assert.equal(url, `/api/review/companion/events/${eventId}`);
+			assert.equal(init!.method, "PATCH");
+			assert.deepEqual(body, { grade: "good", miss_class: "cue" });
+			return Response.json({ data: { routing: "recall", next_due: "2026-11-11T12:00:00Z" } });
+		},
+	});
+	try {
+		const button = (label: string) => [...fixture.document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.trim() === label)!;
+		const start = button("Start a round · 10 minutes");
+		await fixture.click(start);
+		assert.match(fixture.document.body.textContent!, /Recall\?/);
+		assert.equal(start.disabled, false);
+		await fixture.click(start);
+		assert.equal(rounds, 2);
+		await fixture.click(button("I don’t know"));
+		await fixture.click(button("Confirm and record"));
+		const grade = button("Remembered"), reason = fixture.document.querySelector<HTMLSelectElement>("select")!;
+		assert.equal(grade.disabled, false);
+		assert.equal(reason.disabled, false);
+		await fixture.click(grade);
+		await React.act(async () => {
+			Object.defineProperty(reason, "value", { configurable: true, writable: true, value: "cue" });
+			reason.dispatchEvent(new window.Event("change", { bubbles: true }));
+		});
+		await fixture.click(button("Save changes"));
+		assert.equal(recorded, 2);
+		assert.match(fixture.document.body.textContent!, /11\/11\/2026/);
+	} finally { await fixture.close(); }
 });

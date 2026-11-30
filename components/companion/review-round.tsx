@@ -50,6 +50,7 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
   const item = queue?.items[index];
   const reset = () => {
     setVoice(false);
+    setMicBusy(false);
     setAnswer("");
     setHints(0);
     setAssessment(undefined);
@@ -75,8 +76,8 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
       setQueue(result.data);
       setIndex(0);
       reset();
-    } catch {
-      setError(t("companion.requestFailed"));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
@@ -95,8 +96,8 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
           rung: `R${hints}`,
         }),
       );
-    } catch {
-      setError(t("companion.gradeFallback"));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
       setRevealed(true);
       setBusy(false);
@@ -107,8 +108,17 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
     setBusy(true);
     setError("");
     try {
-      setSaved(
-        await companionAPI<ReviewEnvelope<RecordResult>>("/api/review/events", {
+      if (saved) {
+        const response = await fetch(`/api/review/companion/events/${encodeURIComponent(eventId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ grade: assessment.grade, miss_class: miss }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.spoken);
+        setSaved(result);
+      } else {
+        setSaved(await companionAPI<ReviewEnvelope<RecordResult>>("/api/review/events", {
           event_id: eventId,
           queue_token: queue.queue_token,
           item_id: item.item_id,
@@ -124,11 +134,11 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
           modality: voice ? "voice" : "text",
           occurred_at: new Date().toISOString(),
           client: "web",
-        }),
-      );
+        }));
+      }
       onRecorded?.();
-    } catch {
-      setError(t("companion.requestFailed"));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
@@ -139,7 +149,7 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
       <div className="flex flex-wrap items-center gap-3">
         <button
           className="lh-button lh-button-primary"
-          disabled={busy || Boolean(item && !saved)}
+          disabled={busy}
           onClick={start}
         >
           {t("companion.copy024")}
@@ -189,6 +199,7 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
                 onChange={(event) => setAnswer(event.target.value)}
               />
               <MicrophoneInput
+                key={eventId}
                 lang={locale}
                 context={item.prompt_text}
                 analyse
@@ -269,7 +280,7 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
                     key={grade}
                     className={`lh-button ${assessment?.grade === grade ? "lh-button-primary" : ""}`}
                     aria-pressed={assessment?.grade === grade}
-                    disabled={busy || !!saved}
+                    disabled={busy}
                     onClick={() =>
                       setAssessment({
                         grade: grade as RecordInput["grade"],
@@ -291,7 +302,7 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
                 {t("companion.copy042")}
                 <select
                   className="lh-field ml-2 max-w-full"
-                  disabled={busy || !!saved}
+                  disabled={busy}
                   value={miss ?? ""}
                   onChange={(event) =>
                     setMiss(
@@ -309,15 +320,13 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
                   <option value="structural">{t("companion.copy048")}</option>
                 </select>
               </label>
-              {!saved && (
-                <button
-                  className="lh-button lh-button-primary"
-                  disabled={busy || !assessment}
-                  onClick={save}
-                >
-                  {busy ? t("companion.copy049") : t("companion.copy050")}
-                </button>
-              )}
+              <button
+                className="lh-button lh-button-primary"
+                disabled={busy || !assessment}
+                onClick={save}
+              >
+                {busy ? t("companion.copy049") : saved ? t("companion.saveCorrection") : t("companion.copy050")}
+              </button>
             </>
           )}
           {saved && (
@@ -330,11 +339,13 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
                       ? "companion.confusion"
                       : "companion.recorded",
                 )}
-                {t("companion.copy051")}
-                {new Date(saved.data.next_due).toLocaleString(locale)}
+                {saved.data.next_due && (
+                  <> {t("companion.copy051")} {new Date(saved.data.next_due).toLocaleString(locale)}</>
+                )}
               </p>
               <button
-                className="lh-button lh-button-primary"
+                className="lh-button"
+                disabled={busy}
                 onClick={() => {
                   setIndex(index + 1);
                   reset();
