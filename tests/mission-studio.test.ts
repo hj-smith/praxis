@@ -6,6 +6,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, test } from "node:test";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { piModels } from "../src/agent/models.ts";
+import { createClaudeCodeProvider } from "../src/agent/claude-code/provider.ts";
+import { createClaudeCodeStreamFunction } from "../src/agent/claude-code/stream.ts";
 import { parseHTML } from "linkedom";
 import { I18nProvider, type Locale } from "../lib/i18n/index.ts";
 import {
@@ -570,6 +575,76 @@ describe("Server API routes (/api/missions, /api/missions/[id], /api/missions/[i
 		assert.equal(restored.status, 200);
 		assert.deepEqual(await restored.json(), { mission: prunedBody.mission });
 	});
+});
+
+test("the Claude Code adapter supplies JSON prerequisites to the mission route and returns parse errors", async t => {
+	const models = piModels(), previous = models.getProvider("claude-code")!;
+	t.after(() => { models.setProvider(previous); });
+	t.mock.method(stores.settingsStore, "readSettings", () => ({ models: { strong: { model: { provider: "claude-code", id: "haiku" } } } }));
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-mission-claude-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const scenario = path.join(dir, "scenario.jsonl");
+	const fixture = fs.readFileSync(new URL("./fixtures/claude-code/text.jsonl", import.meta.url), "utf8");
+	const executable = fileURLToPath(new URL("./fixtures/claude-code/fake-claude.mjs", import.meta.url));
+	models.setProvider(createClaudeCodeProvider(createClaudeCodeStreamFunction((args, options) => spawn(process.execPath, [executable, ...args], {
+		cwd: options.cwd,
+		env: { ...options.env, FAKE_CLAUDE_SCENARIO: scenario },
+		stdio: ["pipe", "pipe", "pipe", "ipc"],
+	}) as ChildProcessWithoutNullStreams)));
+	const create = (objective: string) => missionsRoute.POST(new Request("http://fixture/api/missions", { method: "POST", body: JSON.stringify({ objective }) }));
+	const reply = (text: string) => fs.writeFileSync(scenario, fixture.replaceAll("hello there", () => JSON.stringify(text).slice(1, -1)));
+	reply(JSON.stringify([{ title: "辨识维希响应系数", statement: "测量每个输入方向的独立响应系数。" }]));
+	const response = await create("辨识维希样品的独立响应");
+	assert.equal(response.status, 201);
+	const saved = await response.json();
+	assert.ok(saved.mission.frontier.some((entry: MissionFrontierItem) => entry.title === "辨识维希响应系数"), JSON.stringify(saved));
+	reply("Invalid fixture JSON");
+	const failed = await (await create("辨识湍流跃迁条件")).json();
+	assert.ok(failed.analysisErrors?.some((message: string) => /JSON|Unexpected token/.test(message)), JSON.stringify(failed));
+});
+
+test("a damaged mastery ledger reaches the existing studio and all mission write routes without rewriting it", async t => {
+	const created = await missionsRoute.POST(new Request("http://fixture/api/missions", {
+		method: "POST", body: JSON.stringify({ objective: "保留以前的任务", synthesizeGaps: false }),
+	}));
+	assert.equal(created.status, 201);
+	const existing = (await created.json()).mission as MissionRecord;
+	const data = process.env.LH_DATA_DIR!;
+	const file = path.join(data, "graph", "epistemic.jsonl");
+	const previous = fs.existsSync(file) ? fs.readFileSync(file) : undefined;
+	t.after(() => { if (previous) fs.writeFileSync(file, previous); else fs.rmSync(file, { force: true }); });
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, JSON.stringify({ id: "legacy-mastered-proposition", state: "verified" }) + "\n");
+	const previousOverview = await (await missionsRoute.GET(new Request("http://fixture/api/missions"))).json();
+	assert.equal(previousOverview.epistemicStates["legacy-mastered-proposition"].status, "verified");
+	const damaged = '{"broken":';
+	fs.writeFileSync(file, damaged);
+	const response = await missionsRoute.GET(new Request("http://fixture/api/missions"));
+	assert.equal(response.status, 200);
+	const overview = await response.json();
+	assert.match(overview.epistemicError, /epistemic\.jsonl.*Line 1/i);
+	assert.ok(overview.missions.some((mission: MissionRecord) => mission.id === existing.id));
+	const params = { params: Promise.resolve({ id: existing.id }) };
+	const url = `http://fixture/api/missions/${existing.id}`;
+	for (const attempt of [
+		missionsRoute.POST(new Request("http://fixture/api/missions", { method: "POST", body: JSON.stringify({ objective: "新任务" }) })),
+		missionIdRoute.PATCH(new Request(url, { method: "PATCH", body: JSON.stringify({ draftMarkdown: "不能覆盖原稿" }) }), params),
+		missionPruneRoute.POST(new Request(`${url}/prune`, { method: "POST", body: "{}" }), params),
+	]) {
+		const failure = await attempt;
+		assert.equal(failure.status, 500);
+		assert.deepEqual(await failure.json(), { error: overview.epistemicError });
+	}
+	assert.equal(fs.readFileSync(file, "utf8"), damaged);
+	const detail = await (await missionIdRoute.GET(new Request(url), params)).json();
+	assert.deepEqual(detail.mission, existing);
+	assert.equal(detail.epistemicError, overview.epistemicError);
+	const ui = await mountStudio({ initialData: overview, initialMissionId: existing.id,
+		fetcher: async () => Response.json({ missions: [] }),
+	});
+	assert.match(ui.host.querySelector('[role="alert"]')?.textContent ?? "", /掌握记录读取失败：.*epistemic\.jsonl/);
+	assert.ok(ui.host.querySelector('[data-testid="deliverable-markdown-editor"]'));
+	assert.equal(ui.host.querySelector('[data-testid="grounding-audit-strip"]'), null);
 });
 
 describe("MissionStudio 3-pane Orienteering UI (zh-CN & en)", () => {

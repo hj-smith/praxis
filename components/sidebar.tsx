@@ -7,7 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { BookOpenTextIcon, DumbbellIcon, FolderPlusIcon, LanguagesIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, TrendingUpIcon } from "lucide-react";
+import { BookOpenTextIcon, DumbbellIcon, FlaskConicalIcon, FolderPlusIcon, HeadphonesIcon, LanguagesIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, TrendingUpIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { ReviewButton } from "@/components/review-button";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -965,6 +965,14 @@ function SessionsSidebar() {
 					<Link href="/read" data-testid="reader-entry" className={DOOR}>
 						<BookOpenTextIcon className="size-4" />
 						{t("read.entry")}
+					</Link>
+					<Link href="/studio" className={DOOR} data-testid="studio-entry">
+						<FlaskConicalIcon className="size-4" />
+						{t("shell.studioEntry")}
+					</Link>
+					<Link href="/walk" className={DOOR} data-testid="walk-entry">
+						<HeadphonesIcon className="size-4" />
+						{t("shell.walkEntry")}
 					</Link>
 				</PluginSidebarActions>
 

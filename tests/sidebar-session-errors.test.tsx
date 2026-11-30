@@ -89,6 +89,12 @@ test("sidebar retains its last list and reports load, rename and drag failures",
 	const find = (id: string) => doc.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 	const refresh = async () => { await act(async () => { window.dispatchEvent(new CustomEvent("lh:turn-state", { detail: { id: "one", running: false } })); }); };
 	try {
+		for (const [id, href, label] of [["studio-entry", "/studio", "工作室"], ["walk-entry", "/walk", "音频漫步"]] as const) {
+			const entry = find(id);
+			assert.equal(entry?.getAttribute("href"), href);
+			assert.equal(entry?.textContent, label);
+			assert.ok(entry?.querySelector("svg"));
+		}
 		assert.match(doc.querySelector('[role="alert"]')?.textContent ?? "", /加载失败：会话目录无法读取/);
 		assert.doesNotMatch(find("session-list")?.textContent ?? "", /加载中|暂无会话/);
 		loadFailed = false;

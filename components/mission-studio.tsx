@@ -40,7 +40,6 @@ import {
 	effectiveFrontierReadiness,
 	exportGroundedDeliverableMarkdown,
 	MISSION_DELIVERABLE_TYPES,
-	tokenize,
 	type GroundedClaim,
 	type GroundingClaimStatus,
 	type GraphNode,
@@ -71,8 +70,21 @@ export interface MissionWorkbenchSlotContext {
 	onPreviewSource?: (sourceRef: MissionSourceRef, item: MissionFrontierItem) => void;
 }
 
+type StudioOverview = MissionOverviewData & { epistemicError?: string };
+
+async function readMissionResponse<T>(response: Response): Promise<T> {
+	if (response.ok) return response.json() as Promise<T>;
+	const body = await response.text();
+	let reason = body || `HTTP ${response.status} ${response.statusText}`;
+	try {
+		const payload = JSON.parse(body) as { error?: unknown } | null;
+		if (typeof payload?.error === "string") reason = payload.error;
+	} catch { /* Keep the response text. */ }
+	throw new Error(reason);
+}
+
 export interface MissionStudioProps {
-	initialData?: MissionOverviewData;
+	initialData?: StudioOverview;
 	initialMissionId?: string;
 	/** Optional render slot for Leap #3 Predict-Observe-Explain Micro-Lab (`micro-lab-card.tsx`). */
 	renderMicroLab?: (ctx: MissionWorkbenchSlotContext) => ReactNode;
@@ -171,34 +183,7 @@ const STUDIO_COPY = {
 		epistemicDisputedDesc: "注意：关于这一点目前有互相矛盾的说法，引用前请先辨析清楚。",
 		sourceInspectHeading: "原文出处",
 		closeSourceInspect: "收起出处",
-		// Built-in Micro-Lab fallback
-		labHeading: "先猜再看：条件变化时会怎么走",
-		labPrompt: "拉动滑块之前，先猜一猜主要条件变强时，结果会怎么变：",
-		labPredictUp: "一路跟着变大",
-		labPredictThreshold: "过了某个临界点突然剧变",
-		labPredictDamped: "变到一定程度就趋于平缓",
-		labSliderLabel: "调节条件强弱",
-		labResponseReadout: (val: number, regime: string) => `变化幅度 ${val}% · ${regime}`,
-		labRegimeLow: "平缓变化段",
-		labRegimeMid: "敏感变化段",
-		labRegimeHigh: "趋于定型段",
-		labObservationLabel: "记下你的发现",
-		labObservationPlaceholder: "随手记下关键条件和范围，方便直接贴进右边正文…",
-		labCommitToDraft: "贴进右边正文",
-		// Built-in Feynman fallback
-		feynmanHeading: "用自己的话说一遍",
-		feynmanPrompt: "假设给身边同事解释这一点：为什么会这样？少了哪个条件就不灵了？",
-		feynmanPlaceholder: "用大白话写下前因后果，看看关键点有没有漏掉…",
-		feynmanCoverage: (hit: number, total: number) => `提到关键点 ${hit} / ${total}`,
-		feynmanMissingTerms: "还没提到的关键词：",
-		feynmanPassHint: "关键原因都提到了，可以标为已弄懂，或直接贴进正文。",
-		feynmanInsertDraft: "贴进右边正文",
-		// Built-in Arena fallback
-		arenaHeading: "核对成立条件（别把局部经验当万能规律）",
-		arenaPrompt: "书上和文献里的结论往往有前提限制。请记下这条结论在什么范围和条件下才算数：",
-		arenaScopeLabel: "成立条件",
-		arenaScopePlaceholder: "例如：只在凝胶化之前、升温不太快的时候成立…",
-		arenaInsertScoped: "连同成立条件一起贴进正文",
+		masteryError: (reason: string) => `掌握记录读取失败：${reason}`,
 		// Right pane: Deliverable
 		deliverableHeading: "方案与笔记正文",
 		viewSplit: "分栏",
@@ -307,34 +292,7 @@ const STUDIO_COPY = {
 		epistemicDisputedDesc: "Warning: Active contradiction recorded on this proposition. Citing it flags a conflict in your deliverable.",
 		sourceInspectHeading: "Source Page Provenance",
 		closeSourceInspect: "Close Provenance",
-		// Built-in Micro-Lab fallback
-		labHeading: "Predict-Observe-Explain (POE) Micro-Lab",
-		labPrompt: "Before sweeping the control parameter, commit to a directional prediction for the response:",
-		labPredictUp: "Monotonic increase",
-		labPredictThreshold: "Nonlinear threshold transition",
-		labPredictDamped: "Bounded saturation / damping",
-		labSliderLabel: "Normalized Driving Parameter",
-		labResponseReadout: (val: number, regime: string) => `Response index ${val}% · ${regime}`,
-		labRegimeLow: "Sub-critical linear regime",
-		labRegimeMid: "Sensitive transition window",
-		labRegimeHigh: "Locked / asymptotic plateau",
-		labObservationLabel: "Mechanism & Boundary Takeaway",
-		labObservationPlaceholder: "Summarize the operating window or physical intuition to append with citation…",
-		labCommitToDraft: "Append Finding with Anchor to Draft",
-		// Built-in Feynman fallback
-		feynmanHeading: "Feynman Plain-Language Check",
-		feynmanPrompt: "Explain why this proposition holds—and what condition would break it—without skipping causal steps:",
-		feynmanPlaceholder: "Write your causal explanation to check key term coverage…",
-		feynmanCoverage: (hit: number, total: number) => `Concept coverage ${hit} / ${total}`,
-		feynmanMissingTerms: "Key terms not yet addressed:",
-		feynmanPassHint: "Core terms covered. You can mark this checkpoint verified or insert your synthesis into the draft.",
-		feynmanInsertDraft: "Insert Synthesis with Anchor",
-		// Built-in Arena fallback
-		arenaHeading: "Adversarial Scope & Source Cross-Examination",
-		arenaPrompt: "External documents are never assumed infallible. Specify the scope conditions under which this claim remains valid:",
-		arenaScopeLabel: "Explicit Scope Conditions",
-		arenaScopePlaceholder: "e.g. Valid only below gel conversion α < 0.62 at heating rates ≤ 2 °C/min…",
-		arenaInsertScoped: "Insert Scope-Qualified Claim into Draft",
+		masteryError: (reason: string) => `Could not read mastery records: ${reason}`,
 		// Right pane: Deliverable
 		deliverableHeading: "Grounded Deliverable Draft",
 		viewSplit: "Split",
@@ -509,6 +467,7 @@ export function MissionStudio({
 		() => initialData?.epistemicStates ?? {},
 	);
 	const [loading, setLoading] = useState<boolean>(!initialData);
+	const [epistemicError, setEpistemicError] = useState(initialData?.epistemicError);
 	const [error, setError] = useState<string | null>(null);
 
 	const [activeMissionId, setActiveMissionId] = useState<string | null>(() => {
@@ -537,13 +496,6 @@ export function MissionStudio({
 	const [inlineSourcePreview, setInlineSourcePreview] = useState<MissionSourceRef | null>(null);
 	const [exportedMarkdown, setExportedMarkdown] = useState<string | null>(null);
 	const [copiedExport, setCopiedExport] = useState(false);
-
-	// Built-in interactive workbench local states
-	const [labPrediction, setLabPrediction] = useState<"up" | "threshold" | "damped" | null>(null);
-	const [labParam, setLabParam] = useState<number>(55);
-	const [labTakeaway, setLabTakeaway] = useState<string>("");
-	const [feynmanText, setFeynmanText] = useState<string>("");
-	const [arenaScopeText, setArenaScopeText] = useState<string>("");
 
 	const editorRef = useRef<HTMLTextAreaElement | null>(null);
 	const frontierPaneRef = useRef<HTMLElement | null>(null);
@@ -575,12 +527,7 @@ export function MissionStudio({
 		}
 	}, [activeMission, selectedFrontierId]);
 
-	// Reset local per-node scratchpads when switching frontier item
 	useEffect(() => {
-		setLabPrediction(null);
-		setLabTakeaway("");
-		setFeynmanText("");
-		setArenaScopeText("");
 		setInlineSourcePreview(null);
 	}, [selectedFrontierId]);
 
@@ -590,12 +537,12 @@ export function MissionStudio({
 		setError(null);
 		try {
 			const res = await runFetch("/api/missions", { cache: "no-store" });
-			if (!res.ok) throw new Error("load_failed");
-			const payload = (await res.json()) as MissionOverviewData;
+			const payload = await readMissionResponse<StudioOverview>(res);
 			setMissions(payload.missions ?? []);
 			setAvailableNodes(payload.availableNodes ?? []);
 			setAvailableSources(payload.availableSources ?? []);
-			setEpistemicStates(payload.epistemicStates ?? {});
+			setEpistemicError(payload.epistemicError);
+			if (!payload.epistemicError) setEpistemicStates(payload.epistemicStates);
 			if ((payload.missions ?? []).length === 0) {
 				setShowComposer(true);
 			} else {
@@ -605,12 +552,12 @@ export function MissionStudio({
 						: (payload.missions[0]?.id ?? null),
 				);
 			}
-		} catch {
-			setError(copy.loadError);
+		} catch (error) {
+			setError(error instanceof Error ? error.message : String(error));
 		} finally {
 			setLoading(false);
 		}
-	}, [runFetch, copy.loadError]);
+	}, [runFetch]);
 
 	useEffect(() => {
 		if (!initialData) {
@@ -675,8 +622,7 @@ export function MissionStudio({
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify(patch),
 				});
-				if (!res.ok) throw new Error("patch_failed");
-				const { mission } = (await res.json()) as { mission?: MissionRecord };
+				const { mission } = await readMissionResponse<{ mission?: MissionRecord }>(res);
 				if (mission) {
 					setMissions((prev) => prev.map((m) => m.id === mission.id ? {
 						...m,
@@ -689,13 +635,13 @@ export function MissionStudio({
 				}
 				setSaveStatus("saved");
 				return true;
-			} catch {
+			} catch (error) {
 				setSaveStatus("dirty");
-				setError(copy.saveError);
+				setError(error instanceof Error ? error.message : String(error));
 				return false;
 			}
 		},
-		[runFetch, copy.saveError],
+		[runFetch],
 	);
 
 	const updateDraftMarkdown = useCallback(
@@ -809,8 +755,8 @@ export function MissionStudio({
 					locale,
 				}),
 			});
-			if (!res.ok) throw new Error("create_failed");
-			const data = (await res.json()) as { mission: MissionRecord };
+			const data = await readMissionResponse<{ mission: MissionRecord; analysisErrors?: string[] }>(res);
+			if (data.analysisErrors?.length) setError(data.analysisErrors.join("\n"));
 			setMissions((prev) => [data.mission, ...prev.filter((m) => m.id !== data.mission.id)]);
 			setActiveMissionId(data.mission.id);
 			setSelectedFrontierId(data.mission.frontier[0]?.id ?? null);
@@ -819,8 +765,8 @@ export function MissionStudio({
 			setNewObjective("");
 			setNewSourceIds([]);
 			setSaveStatus("saved");
-		} catch {
-			setError(copy.saveError);
+		} catch (error) {
+			setError(error instanceof Error ? error.message : String(error));
 		} finally {
 			setCreating(false);
 		}
@@ -836,13 +782,13 @@ export function MissionStudio({
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({}),
 			});
-			if (!res.ok) throw new Error("prune_failed");
-			const data = (await res.json()) as { mission: MissionRecord };
+			const data = await readMissionResponse<{ mission: MissionRecord; analysisErrors?: string[] }>(res);
+			if (data.analysisErrors?.length) setError(data.analysisErrors.join("\n"));
 			setMissions((prev) =>
 				prev.map((m) => (m.id === data.mission.id ? data.mission : m)),
 			);
-		} catch {
-			setError(copy.saveError);
+		} catch (error) {
+			setError(error instanceof Error ? error.message : String(error));
 		} finally {
 			setRepruning(false);
 		}
@@ -1031,34 +977,6 @@ export function MissionStudio({
 		}
 	};
 
-	// Compute Feynman concept coverage for the built-in Feynman self-check
-	const feynmanCoverageStats = useMemo(() => {
-		if (!selectedFrontierItem) return { covered: 0, total: 0, missing: [] as string[] };
-		const targetTokens = [
-			...new Set(tokenize(`${selectedFrontierItem.title} ${selectedFrontierItem.statement}`)),
-		].filter((tok) => tok.length >= 2).slice(0, 8);
-		const learnerSet = new Set(tokenize(feynmanText));
-		const missing = targetTokens.filter((tok) => !learnerSet.has(tok));
-		return {
-			covered: targetTokens.length - missing.length,
-			total: targetTokens.length,
-			missing: missing.slice(0, 5),
-		};
-	}, [selectedFrontierItem, feynmanText]);
-
-	// Nonlinear curve readout for the built-in Predict-Observe-Explain Micro-Lab
-	const labReadout = useMemo(() => {
-		const x = labParam / 100;
-		const logistic = Math.round(100 / (1 + Math.exp(-8 * (x - 0.52))));
-		const regime =
-			labParam < 38
-				? copy.labRegimeLow
-				: labParam <= 72
-					? copy.labRegimeMid
-					: copy.labRegimeHigh;
-		return { responsePct: logistic, regime };
-	}, [labParam, copy.labRegimeLow, copy.labRegimeMid, copy.labRegimeHigh]);
-
 	const selectedEffectiveState = selectedFrontierItem
 		? effectiveFrontierReadiness(selectedFrontierItem, epistemicStates)
 		: "missing_gap";
@@ -1216,6 +1134,11 @@ export function MissionStudio({
 				</div>
 			</TopBar>
 
+			{epistemicError && (
+				<p role="alert" className="border-b border-border px-4 py-2 text-sm text-destructive">
+					{copy.masteryError(epistemicError)}
+				</p>
+			)}
 			{error && (
 				<div
 					role="alert"
@@ -1439,12 +1362,12 @@ export function MissionStudio({
 							[
 								{
 									key: "frontier" as const,
-									label: `${copy.tabFrontier} (${grounding.frontierClearedCount}/${grounding.frontierTotalCount})`,
+									label: epistemicError ? copy.tabFrontier : `${copy.tabFrontier} (${grounding.frontierClearedCount}/${grounding.frontierTotalCount})`,
 								},
 								{ key: "workbench" as const, label: copy.tabWorkbench },
 								{
 									key: "deliverable" as const,
-									label: `${copy.tabDeliverable} (${grounding.verifiedClaims})`,
+									label: epistemicError ? copy.tabDeliverable : `${copy.tabDeliverable} (${grounding.verifiedClaims})`,
 								},
 							] as const
 						).map((tab) => {
@@ -1485,12 +1408,12 @@ export function MissionStudio({
 									<h2 id={`${uid}-frontier-heading`} className="text-base font-semibold">
 										{copy.frontierHeading}
 									</h2>
-									<span className="lh-label text-xs text-[var(--lh-course-ink)] tabular-nums">
+									{!epistemicError && <span className="lh-label text-xs text-[var(--lh-course-ink)] tabular-nums">
 										{copy.frontierCountSummary(
 											grounding.frontierClearedCount,
 											grounding.frontierTotalCount,
 										)}
-									</span>
+									</span>}
 								</div>
 								<p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
 									{activeMission.objective}
@@ -1775,245 +1698,14 @@ export function MissionStudio({
 										</div>
 									)}
 
-									{/* Mode 2: Micro-Lab (render slot or built-in Predict-Observe-Explain panel) */}
-									{workbenchMode === "microlab" && (
-										<div data-testid="workbench-panel-microlab">
-											{renderMicroLab ? (
-												renderMicroLab(slotContext)
-											) : (
-												<div className="space-y-4">
-													<h4 className="text-base font-semibold">{copy.labHeading}</h4>
-													<p className="text-sm leading-relaxed text-muted-foreground">
-														{copy.labPrompt}
-													</p>
-													<div className="flex flex-wrap gap-2">
-														{(
-															[
-																{ id: "up" as const, label: copy.labPredictUp },
-																{ id: "threshold" as const, label: copy.labPredictThreshold },
-																{ id: "damped" as const, label: copy.labPredictDamped },
-															] as const
-														).map((choice) => (
-															<button
-																key={choice.id}
-																type="button"
-																aria-pressed={labPrediction === choice.id}
-																onClick={() => setLabPrediction(choice.id)}
-																className={`lh-button text-xs ${
-																	labPrediction === choice.id
-																		? "border-[var(--lh-course)] bg-[var(--lh-course-surface)] text-[var(--lh-course-ink)]"
-																		: ""
-																}`}
-															>
-																{choice.label}
-															</button>
-														))}
-													</div>
-
-													<div className="space-y-2 border-t border-border pt-4">
-														<div className="flex items-center justify-between gap-2 text-sm">
-															<label htmlFor={`${uid}-lab-slider`} className="font-medium">
-																{copy.labSliderLabel}
-															</label>
-															<span className="lh-label text-xs text-[var(--lh-course-ink)] tabular-nums">
-																{copy.labResponseReadout(
-																	labReadout.responsePct,
-																	labReadout.regime,
-																)}
-															</span>
-														</div>
-														<input
-															id={`${uid}-lab-slider`}
-															type="range"
-															min={0}
-															max={100}
-															value={labParam}
-															onChange={(e) => setLabParam(Number(e.target.value))}
-															className="w-full"
-														/>
-													</div>
-
-													<div className="space-y-2">
-														<label
-															htmlFor={`${uid}-lab-takeaway`}
-															className="block text-sm font-medium"
-														>
-															{copy.labObservationLabel}
-														</label>
-														<textarea
-															id={`${uid}-lab-takeaway`}
-															rows={3}
-															value={labTakeaway}
-															onChange={(e) => setLabTakeaway(e.target.value)}
-															placeholder={copy.labObservationPlaceholder}
-															className="lh-field w-full text-sm"
-														/>
-														<button
-															type="button"
-															disabled={labTakeaway.trim().length === 0}
-															onClick={() => {
-																insertCitationIntoDraft(
-																	selectedFrontierItem.id,
-																	labTakeaway,
-																);
-																setLabTakeaway("");
-															}}
-															className="lh-button lh-button-primary"
-														>
-															<Link2 size={14} strokeWidth={1.8} aria-hidden="true" />
-															<span>{copy.labCommitToDraft}</span>
-														</button>
-													</div>
-												</div>
-											)}
-										</div>
+									{workbenchMode === "microlab" && renderMicroLab && (
+										<div data-testid="workbench-panel-microlab">{renderMicroLab(slotContext)}</div>
 									)}
-
-									{/* Mode 3: Feynman Check (render slot or built-in causal coverage check) */}
-									{workbenchMode === "feynman" && (
-										<div data-testid="workbench-panel-feynman">
-											{renderFeynman ? (
-												renderFeynman(slotContext)
-											) : (
-												<div className="space-y-4">
-													<div className="flex items-center justify-between gap-2">
-														<h4 className="text-base font-semibold">{copy.feynmanHeading}</h4>
-														<span className="lh-label text-xs text-[var(--lh-course-ink)] tabular-nums">
-															{copy.feynmanCoverage(
-																feynmanCoverageStats.covered,
-																feynmanCoverageStats.total,
-															)}
-														</span>
-													</div>
-													<p className="text-sm leading-relaxed text-muted-foreground">
-														{copy.feynmanPrompt}
-													</p>
-													<label htmlFor={`${uid}-feynman-input`} className="sr-only">
-														{copy.feynmanHeading}
-													</label>
-													<textarea
-														id={`${uid}-feynman-input`}
-														rows={4}
-														value={feynmanText}
-														onChange={(e) => setFeynmanText(e.target.value)}
-														placeholder={copy.feynmanPlaceholder}
-														className="lh-field w-full text-sm"
-													/>
-													{feynmanCoverageStats.missing.length > 0 ? (
-														<div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-															<span>{copy.feynmanMissingTerms}</span>
-															{feynmanCoverageStats.missing.map((term) => (
-																<span
-																	key={term}
-																	className="rounded-sm bg-muted px-2 py-0.5 font-mono text-foreground"
-																>
-																	{term}
-																</span>
-															))}
-														</div>
-													) : (
-														feynmanText.trim().length > 0 && (
-															<p className="text-xs text-[var(--lh-success)]">
-																{copy.feynmanPassHint}
-															</p>
-														)
-													)}
-													<div className="flex flex-wrap items-center gap-2">
-														<button
-															type="button"
-															disabled={feynmanText.trim().length === 0}
-															onClick={() => {
-																insertCitationIntoDraft(
-																	selectedFrontierItem.id,
-																	feynmanText,
-																);
-																setFeynmanText("");
-															}}
-															className="lh-button lh-button-primary"
-														>
-															<Link2 size={14} strokeWidth={1.8} aria-hidden="true" />
-															<span>{copy.feynmanInsertDraft}</span>
-														</button>
-														{selectedEffectiveState !== "verified" && (
-															<button
-																type="button"
-																onClick={() =>
-																	handleMarkFrontierVerified(selectedFrontierItem.id)
-																}
-																className="lh-button"
-															>
-																<Check size={14} strokeWidth={1.85} aria-hidden="true" />
-																<span>{copy.markVerifiedBtn}</span>
-															</button>
-														)}
-													</div>
-												</div>
-											)}
-										</div>
+									{workbenchMode === "feynman" && renderFeynman && (
+										<div data-testid="workbench-panel-feynman">{renderFeynman(slotContext)}</div>
 									)}
-
-									{/* Mode 4: Epistemic Arena (render slot or built-in scope & contradiction audit) */}
-									{workbenchMode === "arena" && (
-										<div data-testid="workbench-panel-arena">
-											{renderArena ? (
-												renderArena(slotContext)
-											) : (
-												<div className="space-y-4">
-													<h4 className="text-base font-semibold">{copy.arenaHeading}</h4>
-													<p className="text-sm leading-relaxed text-muted-foreground">
-														{copy.arenaPrompt}
-													</p>
-													<div className="space-y-2">
-														<label
-															htmlFor={`${uid}-arena-scope`}
-															className="block text-sm font-medium"
-														>
-															{copy.arenaScopeLabel}
-														</label>
-														<textarea
-															id={`${uid}-arena-scope`}
-															rows={3}
-															value={arenaScopeText}
-															onChange={(e) => setArenaScopeText(e.target.value)}
-															placeholder={copy.arenaScopePlaceholder}
-															className="lh-field w-full text-sm"
-														/>
-													</div>
-													<div className="flex flex-wrap items-center gap-2">
-														<button
-															type="button"
-															disabled={arenaScopeText.trim().length === 0}
-															onClick={() => {
-																insertCitationIntoDraft(
-																	selectedFrontierItem.id,
-																	`${selectedFrontierItem.statement}（${arenaScopeText.trim()}）`,
-																);
-																setArenaScopeText("");
-															}}
-															className="lh-button lh-button-primary"
-														>
-															<Scale size={14} strokeWidth={1.8} aria-hidden="true" />
-															<span>{copy.arenaInsertScoped}</span>
-														</button>
-														{selectedFrontierItem.sourceRef && (
-															<button
-																type="button"
-																onClick={() =>
-																	handlePreviewSourceTrigger(
-																		selectedFrontierItem.sourceRef!,
-																		selectedFrontierItem,
-																	)
-																}
-																className="lh-button"
-															>
-																<BookOpen size={14} strokeWidth={1.8} aria-hidden="true" />
-																<span>{copy.viewSourceBtn}</span>
-															</button>
-														)}
-													</div>
-												</div>
-											)}
-										</div>
+									{workbenchMode === "arena" && renderArena && (
+										<div data-testid="workbench-panel-arena">{renderArena(slotContext)}</div>
 									)}
 								</div>
 							) : (
@@ -2078,7 +1770,7 @@ export function MissionStudio({
 								</div>
 
 								{/* Grounding Audit Strip */}
-								<div
+								{!epistemicError && <div
 									data-testid="grounding-audit-strip"
 									className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border pt-2.5 text-xs tabular-nums"
 								>
@@ -2118,7 +1810,7 @@ export function MissionStudio({
 											{copy.auditUnanchored} {grounding.unanchoredClaims}
 										</span>
 									</span>
-								</div>
+								</div>}
 
 								{/* Quick-Insert Citation Bar */}
 								{activeMission.frontier.length > 0 && (
@@ -2165,7 +1857,7 @@ export function MissionStudio({
 									</div>
 								)}
 
-								{(deliverableView === "split" || deliverableView === "audit") && (
+								{!epistemicError && (deliverableView === "split" || deliverableView === "audit") && (
 									<div className="px-4 py-4" data-testid="deliverable-audit-list">
 										<div className="mx-auto max-w-[72ch] space-y-3">
 											<h3 className="text-sm font-semibold">{copy.auditListHeading}</h3>
