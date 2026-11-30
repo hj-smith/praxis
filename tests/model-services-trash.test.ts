@@ -16,6 +16,7 @@ const { serviceKeyName } = await import("../src/server/model-service-runtime.ts"
 const { createClaudeCodeProvider } = await import("../src/agent/claude-code/provider.ts");
 const { piModels } = await import("../src/agent/models.ts");
 const { authorizeFixture } = await import("./helpers/custom-provider-auth.ts");
+const { CUSTOM_PROVIDER } = await import("../src/core/auth-keys.ts");
 const { writeSettings } = await import("../src/store/settings.ts");
 const settingsFile = path.join(data, "settings.json");
 const stored = () => JSON.parse(fs.readFileSync(settingsFile, "utf8"));
@@ -117,6 +118,63 @@ test("legacy provider can be opened after a manual URL edit and must bind a new 
 	assert.equal(custom(saved).keyNeedsReentry, false);
 	assert.equal(custom(saved).keyPresent, true);
 	assert.equal(new Headers(upstream.mock.calls.at(-1)?.arguments[1]?.headers).get("authorization"), "Bearer replacement-fixture-key");
+});
+
+test("model services saves and purges the legacy custom provider without constructing an internal Request", async (t) => {
+	const baseUrl = "http://127.0.0.1:9/v1";
+	const fixture = authorizeFixture({ baseUrl, authMode: "apiKey", models: [{ id: "original" }] }, "initial-fixture-key");
+	writeSettings({ version: 1, customProvider: fixture });
+	const provider = { id: "custom", name: "Custom fixture", baseUrl, authMode: "apiKey", type: "openai", models: [{ id: "manual-model", enabled: true }] };
+	const key = "replacement-route-key";
+	const save = new Request(url, { method: "POST", headers: { origin: "http://local.test", "x-service-fixture": "browser-only" }, body: JSON.stringify({ action: "save", provider, key }) });
+	const trash = new Request(url, { method: "POST", body: JSON.stringify({ action: "delete", id: "custom" }) });
+	const purge = new Request(url, { method: "POST", headers: { origin: "http://local.test" }, body: JSON.stringify({ action: "purge", id: "custom" }) });
+	const constructor = t.mock.method(globalThis, "Request", function () { throw new Error("Internal Request constructor called"); });
+	const upstream = t.mock.method(globalThis, "fetch", async (_url: string, _init: RequestInit) => { throw new Error("connect ECONNREFUSED 127.0.0.1:9"); });
+
+	const result = await POST(save);
+	const saved = await result.json();
+	assert.equal(result.status, 200, JSON.stringify(saved));
+	assert.equal(saved.discoveryWarning, "connect ECONNREFUSED 127.0.0.1:9");
+	assert.equal(stored().customProvider.baseUrl, baseUrl);
+	assert.deepEqual(stored().customProvider.manualModels, ["manual-model"]);
+	assert.equal(auth()[CUSTOM_PROVIDER.envVar], key);
+	assert.equal(upstream.mock.calls[0]?.arguments[0], `${baseUrl}/models`);
+	const headers = new Headers(upstream.mock.calls[0]?.arguments[1]?.headers);
+	assert.equal(headers.get("authorization"), `Bearer ${key}`);
+	assert.equal(headers.get("x-service-fixture"), null);
+	assert.doesNotMatch(JSON.stringify(saved), /replacement-route-key/);
+
+	assert.equal((await POST(trash)).status, 200);
+	assert.equal(auth()[CUSTOM_PROVIDER.envVar], key);
+	const purged = await POST(purge);
+	assert.equal(purged.status, 200, await purged.text());
+	assert.equal(stored().customProvider, undefined);
+	assert.equal(auth()[CUSTOM_PROVIDER.envVar], undefined);
+	assert.equal(constructor.mock.callCount(), 0);
+});
+
+test("model services preserves the same-origin rule and reports the original write failure", async (t) => {
+	const baseUrl = "https://legacy-existing.example.test/v1";
+	const initialKey = "old-fixture-key";
+	const original = authorizeFixture({ baseUrl, authMode: "apiKey", models: [{ id: "m" }] }, initialKey);
+	writeSettings({ version: 1, customProvider: original });
+	const key = "new-fixture-key";
+	const body = { action: "save", provider: { id: "custom", type: "openai", name: "Custom", authMode: "apiKey", baseUrl }, key };
+	const upstream = t.mock.method(globalThis, "fetch", async () => Response.json({ data: [{ id: "m" }] }));
+	const rejected = await POST(new Request(url, { method: "POST", body: JSON.stringify(body), headers: { origin: "http://different.test" } }));
+	assert.equal(rejected.status, 403);
+	assert.equal(upstream.mock.callCount(), 0);
+	const rename = fs.renameSync;
+	t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+		if (to === settingsFile) throw new Error(`ENOSPC: disk is full while saving ${key}`);
+		return rename(from, to);
+	});
+	const failed = await post(body);
+	assert.equal(failed.status, 500);
+	assert.deepEqual(await failed.json(), { error: "ENOSPC: disk is full while saving [redacted]" });
+	assert.deepEqual(stored().customProvider, original);
+	assert.equal(auth()[CUSTOM_PROVIDER.envVar], initialKey);
 });
 
 test("invalid service configuration returns the original field error", async () => {
