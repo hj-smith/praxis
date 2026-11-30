@@ -48,7 +48,6 @@ export const enModelServices = {
   "services.defaultsSave": "Save assignments",
   "services.saved": "Saved",
   "services.savedDiscoveryWarning": "Saved. Could not fetch models: {reason}",
-  "services.legacyEditor": "Other connections and legacy editor",
   "services.cliNote":
     "Tests send a short prompt through the CLI. Enter a model alias or full name to add it manually.",
   "services.cliUnavailable": "Enable Claude Code in Settings and check that it is installed.",
@@ -130,7 +129,6 @@ export const zhModelServices: Record<keyof typeof enModelServices, string> = {
   "services.defaultsSave": "保存默认分配",
   "services.saved": "已保存",
   "services.savedDiscoveryWarning": "已保存。探测模型失败：{reason}",
-  "services.legacyEditor": "其他连接与原有编辑器",
   "services.cliNote":
     "测试会通过 CLI 发送一句短提示。输入模型别名或完整名称即可手动添加。",
   "services.cliUnavailable": "请在设置中启用 Claude Code，并确认已安装。",

@@ -318,14 +318,14 @@ describe("keyStatusLine — the minimal at-a-glance state", () => {
 	it("present file key: tail + chars, no source suffix", () => {
 		assert.equal(
 			keyStatusLine({ id: "X", info: null, present: true, masked: "…ab12 (64 chars)", source: "file", shadowedByEnv: false }),
-			"…ab12 · 64",
+			"…ab12 · 64 · Entered in settings",
 		);
 	});
 
 	it("env-owned key carries the 'env' marker (the row renders read-only)", () => {
 		assert.equal(
 			keyStatusLine({ id: "X", info: null, present: true, masked: "…ca10 (73 chars)", source: "env", shadowedByEnv: false }),
-			"…ca10 · 73 · env",
+			"…ca10 · 73 · Environment variable",
 		);
 	});
 

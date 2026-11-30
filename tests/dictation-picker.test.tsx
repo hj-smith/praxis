@@ -245,14 +245,14 @@ for (const source of ["none", "file", "env"] as const) test(`Language is below t
 	assert.match(rows[1]!.querySelector(".font-prose")!.className, /text-\(length:--lh-prose-size\)/);
 	assert.equal(trigger().disabled, false, "language is independent of key ownership");
 	await click(byTest("key-deepgram_api_key-row"));
-	if (source !== "env") assert.ok(byTest("key-deepgram_api_key-editor"));
+	assert.ok(byTest("key-deepgram_api_key-editor"));
 	assert.ok(byTest("dictation-setup-hint"), "guidance remains visible while the key is edited");
 	await click(trigger());
 	assert(menu());
 	await key(input(), "Escape");
 	assert.equal(menu(), null);
 	assert.equal(f.state.outerEscapes, 0);
-	if (source !== "env") assert.ok(byTest("key-deepgram_api_key-editor"), "first Escape closes only the menu");
+	assert.ok(byTest("key-deepgram_api_key-editor"), "first Escape closes only the menu");
 });
 
 test("the shared model menu preserves ranking, provider identity, keyboard clamping, and row content", async () => {

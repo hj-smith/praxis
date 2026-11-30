@@ -5,10 +5,8 @@
  * zero migration). 0600, atomic writes, hand-edits keep working (the file
  * is re-read from disk on every access).
  *
- * The server (src/server/keys.ts) is the only intended writer: it applies
- * shape validation before setAuthVar and env precedence on top of
- * authVars(). Only a missing file means no keys yet. Reads project the
- * string values; writes carry every unrelated JSON value through unchanged.
+ * Reads project string values. Writes carry every unrelated JSON value
+ * through unchanged. Only a missing file means no keys yet.
  */
 
 import fs from "node:fs";
@@ -39,21 +37,22 @@ function writeMap(map: Record<string, unknown>): void {
 	writeFileAtomicSync(AUTH_FILE, `${JSON.stringify(map, null, "\t")}\n`, { mode: 0o600 });
 }
 
+/** Status readers report the file error instead of presenting an empty inventory. */
+export function readAuthVars(): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(readMap()).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+	);
+}
+
 export const authStore: AuthStore = {
 	authVars() {
-		// Keys for use only. A broken auth.json must not stop the app from
-		// starting: environment keys keep working, the file stays untouched,
-		// and saving a key (setAuthVar below) reports why it cannot.
-		let map: Record<string, unknown>;
+		// Runtime consumers keep using the environment if auth.json cannot be read.
 		try {
-			map = readMap();
+			return readAuthVars();
 		} catch (error) {
 			if (error instanceof StoreFileError) return {};
 			throw error;
 		}
-		return Object.fromEntries(
-			Object.entries(map).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-		);
 	},
 	setAuthVar(name, value) {
 		assertOrdinaryVar(name);

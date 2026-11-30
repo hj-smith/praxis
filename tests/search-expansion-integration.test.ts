@@ -33,7 +33,7 @@ const engines = [
 ] as const;
 
 for (const { id, envVar, url, header, prefix, payload } of engines) {
-	it(`${id}: saving, rotating, env override, pinning and deleting use the live shared composition`, async () => {
+	it(`${id}: saving, rotating, environment precedence, pinning and deleting use the live shared composition`, async () => {
 		const fake = id === "firecrawl" ? "fc-fake-key-1234567890" : `${id}-fake-key-1234567890`;
 		assert.equal(searchStatus().available, false);
 		assert.equal(saveKey(envVar, fake).ok, true);
@@ -56,10 +56,9 @@ for (const { id, envVar, url, header, prefix, payload } of engines) {
 		expectedKey = `${fake}-rotated`;
 		assert.equal(saveKey(envVar, expectedKey).ok, true);
 		await search();
-		process.env[envVar] = expectedKey = `${fake}-environment`;
-		await search();
+		process.env[envVar] = `${fake}-environment`;
+		await search(); // The stored key still supplies the outbound request.
 		delete process.env[envVar];
-		expectedKey = `${fake}-rotated`;
 		await search();
 		writeSettings({ version: 1, agent: { search: { engine: id } } });
 		assert.equal(readSettings()?.agent?.search?.engine, id);
