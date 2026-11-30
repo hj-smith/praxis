@@ -253,13 +253,14 @@ describe("home and companion request errors", () => {
 
 	it("shows original companion request and plan failures, and wires the plan editing controls", async t => {
 		const plan = { date: "2026-11-30", status: "failed", error: "Error: inbox locked", items: [
-			{ item_id: "teach:demo", title: "旧标题", reason: "", kind: "teach", order: 1, refs: {}, status: "open" },
+			{ item_id: "teach:demo", title: "旧标题", reason: "", kind: "inbox_followup", order: 1, refs: {}, status: "open" },
 		] as PlanItem[] };
+		let organizationErrors: { embed: string; recall: string } | undefined = { embed: "connect ECONNREFUSED 127.0.0.1:11434", recall: "bad source index" };
 		let failEdit = true;
 		const requests: Record<string, unknown>[] = [];
 		globalThis.fetch = async (input, init) => {
 			switch (String(input)) {
-				case "/api/plan?include_trashed=1": return Response.json({ data: plan });
+				case "/api/plan?include_trashed=1": return Response.json({ data: { ...plan, organization_errors: organizationErrors } });
 				case "/api/plan/wrapup": return Response.json({ data: { error: "wrapup reason" } }, { status: 500 });
 				case "/api/review/weekly": return new Response("weekly reason", { status: 503 });
 				case "/api/review": return Response.json({ stats: { scheduled: 0 }, scheduled: [], dueReviews: [], dueNew: [], groups: [], sessionPicks: [] });
@@ -307,6 +308,13 @@ describe("home and companion request errors", () => {
 		};
 		assert.match(host.textContent!, /wrapup reason · weekly reason/);
 		assert.match(host.textContent!, /计划失败：Error: inbox locked/);
+		assert.match(host.textContent!, /整理时向量服务出错：connect ECONNREFUSED 127\.0\.0\.1:11434/);
+		assert.match(host.textContent!, /召回出错：bad source index/);
+		assert.match(host.querySelector("ol")!.textContent!, /旧标题/);
+		organizationErrors = undefined;
+		await press(createT("zh-CN")("companion.copy003"));
+		assert.doesNotMatch(host.textContent!, /ECONNREFUSED|bad source index/);
+		assert.match(host.querySelector("ol")!.textContent!, /旧标题/);
 		await press("加一条");
 		await save("读第 3 章");
 		assert.deepEqual(requests.at(-1), { date: plan.date, action: "create", title: "读第 3 章" });

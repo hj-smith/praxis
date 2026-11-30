@@ -19,9 +19,6 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
  let diskCache: { at: number; free: number } | undefined;
  let fence: (() => void) | undefined;
  const ttl = positive("LH_CAPTURE_EVENT_TTL_DAYS", 7) * 86400000;
- const ticketTtl = positive("LH_CAPTURE_TICKET_TTL_DAYS", 14) * 86400000;
- const maxTickets = positive("LH_CAPTURE_MAX_ACTIVE_TICKETS", 100);
- const perTokenTickets = positive("LH_CAPTURE_MAX_TOKEN_TICKETS", 20);
  const inbox = new Map<string, InboxItem>(), tickets = new Map<string, TeachingTicket>();
  const events = new Map<string, Event>(), owners = new Map<string, string>();
  let loadedSize = -1, blobBytes = 0, needsNewline = false;
@@ -64,7 +61,7 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
   if (existsSync(legacy)) {
    const state = JSON.parse(readFileSync(legacy, "utf8")) as TeachingPriorities;
    for (const item of state.inbox) if (!inbox.has(item.inbox_id)) append({ type: "inbox", item: { ...item, status: "open" }, owner: "legacy" });
-   for (const item of state.needsTeaching) if (!tickets.has(item.ticket_id)) append({ type: "ticket", item: { ...item, status: "open" }, owner: "legacy" });
+   for (const item of state.needsTeaching) if (!tickets.has(item.ticket_id)) append({ type: "ticket", item: { ...item, status: item.status ?? "open" }, owner: "legacy" });
    renameSync(legacy, inside("capture", "state.migrated.json"));
   }
   const blobs = inside("capture", "blobs");
@@ -84,12 +81,12 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
   if (previous && previous.fingerprint !== fingerprint) throw new CaptureError("event_id already used with different input", 409, "event_conflict");
   return { key, previous };
  }
- function reconcile(covered: ReadonlyMap<string, number> = new Map(), now = clock()) {
+ function reconcile(covered: ReadonlyMap<string, number>) {
   for (const ticket of tickets.values()) {
    if (ticket.status && ticket.status !== "open") continue;
    const born = Date.parse(ticket.created_at);
    const resolved = ticket.prop_ids.filter(id => ticket.resolved_prop_ids?.includes(id) || (covered.get(id) ?? 0) > born);
-   const status = now - born >= ticketTtl ? "expired" : resolved.length === ticket.prop_ids.length ? "resolved" : "open";
+   const status = resolved.length === ticket.prop_ids.length ? "resolved" : "open";
    if (status !== (ticket.status ?? "open") || resolved.length !== (ticket.resolved_prop_ids?.length ?? 0)) append({ type: "ticket", item: { ...ticket, status, resolved_prop_ids: resolved }, owner: owners.get(ticket.ticket_id)! });
   }
  }
@@ -122,8 +119,8 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
     }
    });
   },
-  readPriorities(): TeachingPriorities { load(); if ([...tickets.values()].some(item => (!item.status || item.status === "open") && clock() - Date.parse(item.created_at) >= ticketTtl)) transaction(() => reconcile()); return { inbox: [...inbox.values()].filter(item => !item.status || item.status === "open"), needsTeaching: [...tickets.values()].filter(item => !item.status || item.status === "open") }; },
-  reconcile(covered: ReadonlyMap<string, number>, now = clock()) { load(); if ([...tickets.values()].some(item => !item.status || item.status === "open")) transaction(() => reconcile(covered, now)); },
+  readPriorities(): TeachingPriorities { load(); return { inbox: [...inbox.values()].filter(item => !item.status || item.status === "open"), needsTeaching: [...tickets.values()].filter(item => !item.status || item.status === "open") }; },
+  reconcile(covered: ReadonlyMap<string, number>, _now?: number) { load(); if ([...tickets.values()].some(item => !item.status || item.status === "open")) transaction(() => reconcile(covered)); },
   closeInbox(id: string) { transaction(() => { const item = inbox.get(id); if (item) append({ type: "inbox", item: { ...item, status: "resolved" }, owner: owners.get(id)! }); }); },
   capture(raw: CaptureInput, owner = "local"): InboxItem {
    const parsed = captureSchema.safeParse(raw);
@@ -156,8 +153,6 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
    return transaction(() => {
     const { key, previous } = prior("flag", owner, input.event_id, fingerprint); if (previous) return tickets.get(previous.id)!;
     if (input.prop_ids.some(id => !knownIds.has(id))) throw new CaptureError("Unknown proposition id", 404);
-    reconcile(); const active = [...tickets.values()].filter(item => !item.status || item.status === "open");
-    if (active.length >= maxTickets || active.filter(item => owners.get(item.ticket_id) === owner).length >= perTokenTickets) throw new CaptureError("Active teaching-ticket quota exceeded", 429, "quota_exceeded");
     const item: TeachingTicket = { ...input, ticket_id: randomUUID(), created_at: new Date(clock()).toISOString(), status: "open" };
     append({ type: "ticket", item, owner, ...(input.event_id ? { event: { key, fingerprint, id: item.ticket_id, expires: clock() + ttl } } : {}) }); return item;
    });
