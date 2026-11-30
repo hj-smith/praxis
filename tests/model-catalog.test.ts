@@ -213,7 +213,7 @@ describe("the model slots surface (model slots wave, 2026-09-20)", () => {
 });
 
 describe("the models-section validation gate", () => {
-	it("accepts a valid slot and rejects unknown provider/model", () => {
+	it("accepts catalog and manual IDs for known providers", () => {
 		assert.equal(
 			validateModelsSettings({ strong: { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } } }).ok,
 			true,
@@ -223,8 +223,8 @@ describe("the models-section validation gate", () => {
 			false,
 		);
 		assert.equal(
-			validateModelsSettings({ vision: { model: { provider: "openrouter", id: "nope/nope" } } }).ok,
-			false,
+			validateModelsSettings({ vision: { model: { provider: "openrouter", id: "foo/bar-1" } } }).ok,
+			true,
 		);
 	});
 
@@ -268,6 +268,9 @@ describe("the models-section validation gate", () => {
 		assert.deepEqual(clampModelsLevels({ strong: { model: glm.model } }), {
 			strong: { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } },
 		});
+		assert.deepEqual(clampModelsLevels({ cheap: { thinkingLevel: "high", cacheRetention: "long" } }), {
+			cheap: { thinkingLevel: "high", cacheRetention: "long" },
+		});
 	});
 
 	it("accepts empty settings (the clear-slots write)", () => {
@@ -301,9 +304,9 @@ describe("the settings validation gate", () => {
 		assert.deepEqual(clampChatLevel({ model: { ...glm } }, strong), { model: { ...glm } });
 	});
 
-	it("rejects unknown providers and models", () => {
+	it("rejects unknown providers and accepts manual model IDs", () => {
 		assert.equal(validateChatSettings({ model: { provider: "nope", id: "x/y" } }).ok, false);
-		assert.equal(validateChatSettings({ model: { provider: "openrouter", id: "nope/nope" } }).ok, false);
+		assert.equal(validateChatSettings({ model: { provider: "openrouter", id: "foo/bar-1" } }).ok, true);
 	});
 
 	it("accepts empty settings (the clear-overrides write)", () => {
