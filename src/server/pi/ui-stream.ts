@@ -237,9 +237,9 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 			const mapped = (uniquifier?.remapSettled(settled_) as AgentMessage[]) ?? settled_;
 			onFinish(questions?.settled(settled_, mapped) ?? mapped, sawAbort);
 		} catch (err) {
-			console.error("[turn] settlement failed:", err);
+			console.error("[turn] settlement failed:", err instanceof Error ? err.name : typeof err);
 			try { onSettleFailure?.(err, reportedErrorText); }
-			catch (cleanupError) { console.error("[turn] settlement cleanup failed:", cleanupError); }
+			catch (cleanupError) { console.error("[turn] settlement cleanup failed:", cleanupError instanceof Error ? cleanupError.name : typeof cleanupError); }
 			if (reportedErrorText === undefined) {
 				reportedErrorText = onSettleError?.(err) ?? "An error occurred.";
 				send({ type: "error", errorText: reportedErrorText });
@@ -296,10 +296,10 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 			// agent already settled (agent_end reached before the throw),
 			// the seam has run — never settle twice.
 			if (settled) {
-				console.error("[turn] error after settlement:", err);
+				console.error("[turn] error after settlement:", err instanceof Error ? err.name : typeof err);
 				return;
 			}
-			console.error("[turn] agent loop failed:", err);
+			console.error("[turn] agent loop failed:", err instanceof Error ? err.name : typeof err);
 			reportedErrorText = onError?.(err) ?? "An error occurred.";
 			send({ type: "error", errorText: reportedErrorText });
 			settleWith();

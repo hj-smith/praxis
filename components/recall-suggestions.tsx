@@ -9,24 +9,44 @@ import { SessionStarter } from "@/components/start-session";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { useT } from "@/lib/i18n";
 
+function errorReason(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+async function fetchRecall(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+	const response = await fetch(input, init);
+	if (response.ok) return response;
+	const text = await response.text();
+	let reason = text || `HTTP ${response.status}`;
+	if (text && response.headers.get("content-type")?.includes("application/json")) {
+		try {
+			const body = JSON.parse(text) as { error?: unknown } | null;
+			if (typeof body?.error === "string") reason = body.error;
+		} catch { /* A malformed JSON response is still useful as plain text. */ }
+	}
+	throw new Error(reason);
+}
+
+type LoadState = { status: "loading" | "ready" } | { status: "failed"; reason: string };
+type ActionError = { action: "feedback" | "start"; reason: string };
+
 export function RecallSuggestions() {
 	const t = useT();
 	const router = useRouter();
 	const [starter] = useState(() => new SessionStarter());
 	const [results, setResults] = useState<RecallResult[]>([]);
 	const [dismissed, setDismissed] = useState<string[]>([]);
-	const [loadState, setLoadState] = useState<"loading" | "ready" | "failed">("loading");
-	const [actionError, setActionError] = useState<"feedback" | "start" | null>(null);
+	const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
+	const [actionError, setActionError] = useState<ActionError | null>(null);
 	const [starting, setStarting] = useState<string | null>(null);
 
 	const refresh = useCallback(async () => {
 		try {
-			const response = await fetch("/api/recall/suggestions", { cache: "no-store" });
-			if (!response.ok) throw new Error("Recall suggestions request failed");
+			const response = await fetchRecall("/api/recall/suggestions", { cache: "no-store" });
 			setResults(await response.json() as RecallResult[]);
-			setLoadState("ready");
-		} catch {
-			setLoadState("failed");
+			setLoadState({ status: "ready" });
+		} catch (error) {
+			setLoadState({ status: "failed", reason: errorReason(error) });
 		}
 	}, []);
 	useEffect(() => { void refresh(); }, [refresh]);
@@ -38,15 +58,14 @@ export function RecallSuggestions() {
 		setDismissed((items) => [...items, id]);
 		setActionError(null);
 		try {
-			const response = await fetch("/api/recall/feedback", {
+			await fetchRecall("/api/recall/feedback", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ id }),
 			});
-			if (!response.ok) throw new Error("Recall feedback request failed");
-		} catch {
+		} catch (error) {
 			setDismissed((items) => items.filter((item) => item !== id));
-			setActionError("feedback");
+			setActionError({ action: "feedback", reason: errorReason(error) });
 		}
 	};
 
@@ -59,30 +78,30 @@ export function RecallSuggestions() {
 				snippet: result.snippet,
 				source: recallSourceLabel(result, t),
 			});
-			const target = await starter.start({ title: goal }, fetch);
+			const target = await starter.start({ title: goal }, fetchRecall);
 			router.push(target);
-		} catch {
-			setActionError("start");
+		} catch (error) {
+			setActionError({ action: "start", reason: errorReason(error) });
 		} finally {
 			setStarting(null);
 		}
 	};
 
 	const visible = results.filter((result) => !dismissed.includes(result.id)).slice(0, 3);
-	if (loadState === "ready" && visible.length === 0 && !actionError) return null;
+	if (loadState.status === "ready" && visible.length === 0 && !actionError) return null;
 	return (
 		<section aria-label={t("recall.suggestions")} data-testid="recall-suggestions" className="mt-4 border-t border-border pt-3">
 			<h3 className="text-xs font-medium text-muted-foreground">{t("recall.suggestions")}</h3>
-			{loadState === "loading" && <p role="status" className="mt-2 text-xs text-muted-foreground">{t("recall.loading")}</p>}
-			{loadState === "failed" && (
+			{loadState.status === "loading" && <p role="status" className="mt-2 text-xs text-muted-foreground">{t("recall.loading")}</p>}
+			{loadState.status === "failed" && (
 				<div className="mt-2 text-xs text-muted-foreground">
-					<p role="status">{t("recall.loadFailed")}</p>
+					<p role="alert" className="whitespace-pre-wrap break-words text-destructive">{t("recall.loadFailed", { reason: loadState.reason })}</p>
 					<button type="button" className="lh-button mt-1" onClick={() => void refresh()}>{t("recall.retry")}</button>
 				</div>
 			)}
 			{actionError && (
-				<p role="alert" className="mt-2 text-xs text-destructive">
-					{t(actionError === "feedback" ? "recall.feedbackFailed" : "recall.startFailed")}
+				<p role="alert" className="mt-2 whitespace-pre-wrap break-words text-xs text-destructive">
+					{t(actionError.action === "feedback" ? "recall.feedbackFailed" : "recall.startFailed", { reason: actionError.reason })}
 				</p>
 			)}
 			<ul className="mt-1 divide-y divide-border">

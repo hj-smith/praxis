@@ -87,7 +87,7 @@ export function persistTurn(
 		chatStore.saveMessages(chatId, [...record.messages, ...stamped, ...blocks]);
 		return stamped;
 	} catch (err) {
-		console.error(`[chat ${chatId}] persist failed:`, err, { isAborted });
+		console.error(`[chat ${chatId}] persist failed:`, err instanceof Error ? err.name : typeof err);
 		throw new TurnPersistenceError(err);
 	}
 }
@@ -131,9 +131,9 @@ export function triggerExtraction(
 				console.info(`[chat ${chatId}] extraction skipped — ${err.envelope.error} (provider: ${err.envelope.provider})`);
 				return;
 			}
-			console.error(`[chat ${chatId}] extraction pipeline failed:`, err);
+			console.error(`[chat ${chatId}] extraction pipeline failed:`, err instanceof Error ? err.name : typeof err);
 		});
 	} catch (err) {
-		console.error(`[chat ${chatId}] extraction trigger failed:`, err);
+		console.error(`[chat ${chatId}] extraction trigger failed:`, err instanceof Error ? err.name : typeof err);
 	}
 }

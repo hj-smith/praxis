@@ -379,11 +379,11 @@ describe("home recall recommendations", () => {
 	});
 
 	it("restores a row and shows the feedback error when saving fails", async () => {
-		feedback = async () => new Response(null, { status: 500 });
+		feedback = async () => Response.json({ error: "写不了 recall-feedback.json：磁盘空间不足" }, { status: 500 });
 		const host = await mount(<RecallSuggestions />);
 		await click(host, '[aria-label^="不相关："]');
 		assert.ok(host.querySelector("[data-recall-id]"));
-		assert.match(host.querySelector('[role="alert"]')!.textContent!, /反馈没保存成功/);
+		assert.equal(host.querySelector('[role="alert"]')!.textContent, "反馈没保存成功：写不了 recall-feedback.json：磁盘空间不足");
 	});
 
 	it("creates a lesson with title, original snippet, quoted path, page and heading, keeping them out of the URL", async () => {
@@ -400,21 +400,38 @@ describe("home recall recommendations", () => {
 	});
 
 	it("reports a refused session creation without navigating", async () => {
-		create = async () => new Response(null, { status: 503 });
+		create = async () => new Response("session store unavailable", { status: 503 });
 		const host = await mount(<RecallSuggestions />);
 		await click(host, '[data-recall-id] > button');
 		assert.deepEqual(pushes, []);
-		assert.match(host.querySelector('[role="alert"]')!.textContent!, /课程没打开/);
+		assert.ok(host.querySelector("[data-recall-id]"));
+		assert.equal(host.querySelector('[role="alert"]')!.textContent, "课程没打开：session store unavailable");
 	});
 
 	it("offers a retry after a failed suggestions request", async () => {
 		globalThis.fetch = async () => new Response(null, { status: 500 });
 		const host = await mount(<RecallSuggestions />, "en");
-		assert.match(host.textContent!, /Couldn’t load suggestions/);
+		assert.equal(host.querySelector('[role="alert"]')!.textContent, "Couldn’t load suggestions: HTTP 500");
 		globalThis.fetch = async () => Response.json([source]);
 		await click(host, "button");
 		assert.ok(host.querySelector("[data-recall-id]"));
+		assert.equal(host.querySelector('[role="alert"]'), null);
 		assert.match(host.textContent!, /Related to your recent lesson “环氧树脂课”/);
+	});
+
+	it("keeps loaded suggestions on refresh failure and clears the exact error after retry", async () => {
+		const host = await mount(<RecallSuggestions />);
+		const row = host.querySelector("[data-recall-id]");
+		assert.ok(row);
+		const reason = "读不了 sources.json：不是有效的 JSON";
+		globalThis.fetch = async () => Response.json({ error: reason }, { status: 500 });
+		await act(async () => { sourceEvents.get("sources-changed")!("{}"); });
+		assert.equal(host.querySelector("[data-recall-id]"), row);
+		assert.equal(host.querySelector('[role="alert"]')?.textContent, `推荐没加载出来：${reason}`);
+		globalThis.fetch = async () => Response.json([{ ...source, title: "更新后的推荐" }]);
+		await click(host, "button");
+		assert.equal(host.querySelector('[role="alert"]'), null);
+		assert.match(host.textContent!, /更新后的推荐/);
 	});
 });
 
