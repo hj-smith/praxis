@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import path from "node:path";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, it } from "node:test";
 import {
@@ -20,6 +20,7 @@ import { runPdfReaderAgent } from "../src/agent/subagents/pdf-reader.ts";
 import type { HeadlessApi } from "../src/agent/subagents/headless.ts";
 import { AUTH_PROVIDER_KEYS } from "../src/core/auth-keys.ts";
 import { providerEventsDir } from "../src/agent/provider-events.ts";
+import { backgroundCaptureDir } from "../src/agent/background-capture.ts";
 
 const OR_KEY = "dummy-openrouter-MUST-NOT-REACH-other-endpoints";
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20"><rect width="20" height="20" fill="white"/></svg>';
@@ -48,20 +49,23 @@ const TRANSPORTS: Transport[] = [
 // Replacing rather than extending env also isolates secondary tokens (including
 // ANTHROPIC_AUTH_TOKEN/OAUTH_TOKEN and CLAUDE_CODE_OAUTH_TOKEN), SDK base-URL
 // overrides, cloud credentials, profiles, and LH_IGNORE_ENV_KEYS. No .env loads.
-async function isolated<T>(env: Record<string, string>, run: () => Promise<T>): Promise<T> {
+async function isolated<T>(env: Record<string, string>, run: (dir: string) => Promise<T>): Promise<T> {
 	const previous = process.env;
 	const fetch = globalThis.fetch;
 	const previousEventsDir = providerEventsDir.current;
+	const previousCapturesDir = backgroundCaptureDir.current;
 	const eventsDir = mkdtempSync(path.join(tmpdir(), "lh-provider-neutral-"));
 	providerEventsDir.current = eventsDir;
+	backgroundCaptureDir.current = eventsDir;
 	globalThis.fetch = async () => { throw new Error("CLOSED: unexpected fetch"); };
 	process.env = { NODE_ENV: "test", HOME: "/nonexistent/provider-neutral-test-home", ...env };
 	try {
-		return await run();
+		return await run(eventsDir);
 	} finally {
 		process.env = previous;
 		globalThis.fetch = fetch;
 		providerEventsDir.current = previousEventsDir;
+		backgroundCaptureDir.current = previousCapturesDir;
 		rmSync(eventsDir, { recursive: true, force: true });
 	}
 }
@@ -104,7 +108,6 @@ async function runLoop(loop: Loop, engine: PiEngine, signal = new AbortControlle
 		engine, headless: fakeHeadless(renders), abortSignal: signal,
 		onActivity: (line: string) => activities.push(line),
 		onUsage: (usage: Usage) => usages.push(usage),
-		// Direct recording cases enable the observer into an isolated temp dir.
 		chatId: "provider-neutral-offline",
 	};
 	const result = loop === "visual"
@@ -132,8 +135,10 @@ function assertSuccess(loop: Loop, run: Awaited<ReturnType<typeof runLoop>>) {
 // All global/env cases in this file are deliberately serial.
 describe("provider-neutral raw agent loops", { concurrency: false }, () => {
 	for (const loop of LOOPS) {
-		it(`${loop}: every actual stream request has NO credential override (recording faux engine)`, async () => {
-			await isolated({ OPENROUTER_API_KEY: OR_KEY, LH_PROVIDER_EVENTS: "1" }, async () => {
+		it(`${loop}: streams without credential overrides or debug files, even with the old flags set`, async () => {
+			await isolated({ OPENROUTER_API_KEY: OR_KEY, LH_PROVIDER_EVENTS: "1", LH_BACKGROUND_CAPTURE: "all" }, async (dir) => {
+				const old = path.join(dir, "old-events.jsonl");
+				writeFileSync(old, '{"note":"older trace"}\n');
 				const faux = createFauxCore({ tokenSize: { min: 64, max: 64 } });
 				faux.setResponses([0, 1, 2, 0, 1, 2].map((round) => {
 					const calls = callsFor(loop, round);
@@ -164,7 +169,7 @@ describe("provider-neutral raw agent loops", { concurrency: false }, () => {
 					assert.equal(options.reasoning, "medium");
 					assert.ok(options.signal instanceof AbortSignal, "admission supplies a request-scoped cancellation signal");
 					assert.equal(signal.aborted, false, "finishing a model request must not abort its caller");
-					assert.equal(typeof options.onProviderStreamEvent, "function");
+					assert.equal(options.onProviderStreamEvent, undefined);
 				}
 				assert.match(JSON.stringify(requests[2]!.context), /image\/png/);
 				assert.match(JSON.stringify(requests[2]!.context), /toolResult/);
@@ -174,6 +179,8 @@ describe("provider-neutral raw agent loops", { concurrency: false }, () => {
 				const secondId = requests[3]!.options.sessionId;
 				assert.notEqual(secondId, sessionId, "a separate unsaved operation must not reuse a conversation");
 				for (const request of requests.slice(3)) assert.equal(request.options.sessionId, secondId);
+				assert.deepEqual(readdirSync(dir), ["old-events.jsonl"]);
+				assert.equal(readFileSync(old, "utf8"), '{"note":"older trace"}\n');
 			});
 		});
 
