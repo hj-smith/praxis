@@ -2633,7 +2633,7 @@ describe("notes import completion and retry reliability", () => {
 		assert.equal(ledgers.readSources()[0]!.extractions?.length, 2);
 	});
 
-	it("overlapping identical or different contents are busy BEFORE source metadata changes, across pipeline instances", async () => {
+	it("queues overlapping imports per source across pipeline instances and processes every submission", async () => {
 		const ledgers = memoryLedgers();
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -2641,15 +2641,15 @@ describe("notes import completion and retry reliability", () => {
 		const tracked = { ...ledgers, upsertSource: (source: NotesSource) => { upserts++; ledgers.upsertSource(source); } };
 		const first = make(tracked, gatedSubmitModel("submit_findings", NOTES_FINDINGS, gate)).importNotes(input);
 		const sourceBefore = structuredClone(ledgers.readSources());
+		const second = make(tracked).importNotes(input);
+		const third = make(tracked).importNotes({ ...input, text: "changed" });
 		try {
-			await assert.rejects(make(tracked).importNotes(input), incomplete("busy", 0));
-			await assert.rejects(make(tracked).importNotes({ ...input, text: "changed" }), incomplete("busy", 0));
-			assert.equal(upserts, 1, "busy calls cannot even attempt source metadata writes");
+			assert.equal(upserts, 1, "queued imports leave the current source metadata alone");
 			assert.deepEqual(ledgers.readSources(), sourceBefore);
 		} finally { release(); }
-		await first;
-		assert.deepEqual(await make(ledgers).importNotes(input), { nodes: 1, chains: 0 }, "lock released after lifecycle");
-		assert.equal(ledgers.readSources()[0]!.extractions?.length, 2);
+		assert.deepEqual(await Promise.all([first, second, third]), Array.from({ length: 3 }, () => ({ nodes: 1, chains: 0 })));
+		assert.equal(upserts, 3);
+		assert.equal(ledgers.readSources()[0]!.extractions?.length, 3);
 	});
 
 	it("a fulfilled zero-node chunk plus a failed chunk is partial, not failed or completed", async () => {

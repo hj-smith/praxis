@@ -19,8 +19,8 @@
  */
 import { convertPdf, extraction, joinPages, NotesImportError, sourceDirectory } from "@/src/server";
 import { notesFileFormat, validNotesPath } from "@/lib/notes-import-limits.ts";
-import { extractOfficePages } from "@/src/server/office-ocr.ts";
-import { readBoundedFormData } from "@/lib/bounded-form-data.ts";
+import { extractOfficePages, ocrUploadedPdfPages } from "@/src/server/office-ocr.ts";
+import { readUploadFormData } from "@/lib/bounded-form-data.ts";
 import {
 	emit,
 	ModelsNotConfiguredError,
@@ -78,11 +78,23 @@ async function readNotesFile(file: File): Promise<NotesFile> {
 		case "too-long":
 			throw new Error(`Could not convert PDF (${pdf.pageCount} pages).`);
 		case "converted": {
-			const text = joinPages(pdf.pages);
-			if (!text) return { kind: "refused", error: "OCR not supported yet." };
-			const skipped = pdf.pages.filter((page) => page.kind === "image-only").length;
-			const omission = skipped > 0 ? ` Skipped ${skipped} image-only ${skipped === 1 ? "page" : "pages"}; OCR is not supported.` : "";
-			return { kind: "notes", text, notice: `Scanned pages may have errors.${omission}` };
+			const imagePages = pdf.pages.filter((page) => page.kind === "image-only").map((page) => page.number);
+			const failures: string[] = [];
+			let pages = pdf.pages;
+			if (imagePages.length > 0) {
+				try {
+					const recognized = await ocrUploadedPdfPages(file, imagePages, (message) => failures.push(message));
+					pages = pages.map((page) => {
+						const markdown = recognized.get(page.number);
+						return markdown ? { kind: "text", number: page.number, markdown } : page;
+					});
+				} catch (error) {
+					failures.push(`Image-only pages ${imagePages.join(", ")}: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+			const text = joinPages(pages);
+			if (!text) return { kind: "refused", error: failures.join("\n") || "This PDF is blank or contains no extractable text." };
+			return { kind: "notes", text, notice: ["Scanned pages may have errors.", ...failures].join("\n") };
 		}
 	}
 }
@@ -90,7 +102,7 @@ async function readNotesFile(file: File): Promise<NotesFile> {
 export async function POST(request: Request) {
 	let form: FormData;
 	try {
-		form = await readBoundedFormData(request);
+		form = await readUploadFormData(request);
 	} catch (err) {
 		return Response.json({ results: [] as ImportResult[], error: `Could not read the upload: ${err instanceof Error ? err.message : String(err)}` }, { status: 400 });
 	}
