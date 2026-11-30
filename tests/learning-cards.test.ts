@@ -7,9 +7,9 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { learningCardSchema, clusterVersion, validateInterpretation, learningCardQuery, type LearningCard, type ResearchPage } from "../src/core/learning-card.ts";
 import type { InboxItem, InboxCluster } from "../src/core/capture.ts";
 import { createLearningCardStore } from "../src/store/learning-cards.ts";
-import { createInboxResearch, RESEARCH_SYSTEM_PROMPT, researchRequest, researchRoute, researchModelForEngine } from "../src/server/inbox-research.ts";
+import { createInboxResearch, learningCardsResponse, RESEARCH_SYSTEM_PROMPT, researchRequest, researchRoute, researchModelForEngine } from "../src/server/inbox-research.ts";
 import type { PiEngine } from "../src/agent/models.ts";
-import { createResearchFetcher, publicAddress, researchUrl, robotsAllowed, PAGE_BYTES, type FetchNetwork } from "../src/server/research-fetch.ts";
+import { createResearchFetcher, publicAddress, researchUrl, PAGE_CHARS, type FetchNetwork } from "../src/server/research-fetch.ts";
 import { createInboxOrganizer } from "../src/server/inbox-organizer.ts";
 import { createCaptureStore } from "../src/store/capture.ts";
 import { safeTeachingPriorities } from "../src/core/capture-safety.ts";
@@ -47,14 +47,16 @@ test("card schema and citations reject missing evidence, fabricated references, 
 	assert.equal(learningCardQuery.safeParse({ cluster_id: "c", node_id: "n" }).success, false);
 	assert.equal(learningCardQuery.safeParse({}).success, false);
 });
-test("route selection uses the exact DeepSeek ID and explicit overrides, never silent fallback", () => {
-	const has = (_provider: string, id: string) => id === "auto/deepseek-v4.1-flash";
-	assert.deepEqual(researchRoute(["custom"], has, {}), { provider: "custom", id: "auto/deepseek-v4.1-flash" });
-	assert.equal(researchRoute(["custom"], () => false, {}), undefined);
-	assert.equal(researchRoute(["a", "b"], has, {}), undefined);
-	assert.equal(researchRoute(["custom"], has, { LH_RESEARCH_PROVIDER: "missing" }), undefined);
-	assert.deepEqual(researchRoute(["a", "b"], has, { LH_RESEARCH_PROVIDER: "b" }), { provider: "b", id: "auto/deepseek-v4.1-flash" });
-	assert.deepEqual(researchRoute(["custom"], (_p, id) => id === "configured-model", { LH_RESEARCH_MODEL: "configured-model" }), { provider: "custom", id: "configured-model" });
+test("research and summaries select the cheap slot, inherit the main model, and honor explicit overrides", () => {
+	const cheap = { provider: "gpt", id: "gpt-small" }, strong = { provider: "main", id: "main-chat" };
+	const configured = { cheap, strong }, providers = ["gpt", "main", "other"];
+	const has = (provider: string, id: string) => provider !== "main" && id === "explicit";
+	assert.deepEqual(researchRoute(configured, providers, has, {}), cheap);
+	assert.deepEqual(researchRoute({ cheap: null, strong }, providers, has, {}), strong);
+	assert.equal(researchRoute({ cheap: null, strong: null }, providers, has, {}), undefined);
+	assert.equal(researchRoute(configured, providers, has, { LH_RESEARCH_MODEL: "explicit" })?.id, "explicit");
+	assert.equal(researchRoute(configured, providers, has, { LH_RESEARCH_MODEL: "explicit", LH_RESEARCH_PROVIDER: "other" })?.provider, "other");
+	assert.throws(() => researchRoute(configured, providers, has, { LH_RESEARCH_MODEL: "absent" }), /absent/);
 });
 test("production model seam sends only system plus user data, no tools, and rejects tool/partial output", async () => {
 	let response = { stopReason: "stop", content: [{ type: "text", text: JSON.stringify(interpretation()) }] };
@@ -66,7 +68,9 @@ test("production model seam sends only system plus user data, no tools, and reje
 	} } as unknown as PiEngine;
 	const model = researchModelForEngine(engine); assert.deepEqual(await model(RESEARCH_SYSTEM_PROMPT, "UNTRUSTED fixture"), interpretation());
 	response = { ...response, stopReason: "length" }; await assert.rejects(model(RESEARCH_SYSTEM_PROMPT, "UNTRUSTED fixture"));
-	response = { stopReason: "stop", content: [{ type: "toolCall", text: "ignored" }] }; await assert.rejects(model(RESEARCH_SYSTEM_PROMPT, "UNTRUSTED fixture"));
+	response = { stopReason: "toolUse", content: [{ type: "toolCall", text: "ignored" }] }; await assert.rejects(model(RESEARCH_SYSTEM_PROMPT, "UNTRUSTED fixture"));
+	response = { ...response, stopReason: "error", errorMessage: "模型服务原始错误" } as typeof response;
+	await assert.rejects(model(RESEARCH_SYSTEM_PROMPT, "UNTRUSTED fixture"), { message: "模型服务原始错误" });
 });
 test("version is stable across ordering, processing markers and summaries, changes with content or graph links", () => {
 	const v = clusterVersion(cluster, [item]);
@@ -88,22 +92,42 @@ test("worker persists cards and node index; single-flight and cross-instance ide
 	snapshot.inbox = [{ ...item, text: "changed" }]; await worker.run(); assert.equal(calls, 2);
 	assert.equal(cards.read("c1", clusterVersion(cluster, [item]))?.status, "ready");
 });
-test("persisted daily caps, failed model calls and unavailable model leave pending and recover next day", async t => {
-	const { cards } = fixture(t); let now = Date.now(), calls = 0, available = false;
-	const deps = { cards, snapshot: () => ({ clusters: [cluster], inbox: [item] }), clock: () => now, model: async () => available ? async () => { calls++; throw new Error("private provider error"); } : undefined, createFetcher: () => async () => ({ ...page }) };
-	const worker = createInboxResearch(deps, { LH_RESEARCH_DAILY_CALLS: "1" });
-	await worker.run(); assert.equal((cards.read("c1", clusterVersion(cluster, [item])) as { reason: string }).reason, "model_unavailable");
-	available = true; await worker.run(); assert.equal(calls, 1);
-	await createInboxResearch(deps, { LH_RESEARCH_DAILY_CALLS: "1" }).run(); assert.equal(calls, 1);
-	assert.equal((cards.read("c1", clusterVersion(cluster, [item])) as { reason: string }).reason, "daily_cap");
-	now += 86400000; await worker.run(); assert.equal(calls, 2);
-	assert.throws(() => createInboxResearch(deps, { LH_RESEARCH_DAILY_CALLS: "-1" }));
+test("research completes 50 entries in one day and can read legacy pending cards and usage", async t => {
+	const { dir, cards } = fixture(t);
+	const inbox = Array.from({ length: 50 }, (_, index) => ({ ...item, inbox_id: `item-${index}` }));
+	const clusters = inbox.map((entry, index) => ({ ...cluster, cluster_id: `cluster-${index}`, item_ids: [entry.inbox_id] }));
+	const first = clusters[0]!, version = clusterVersion(first, inbox);
+	const old = { cluster_id: first.cluster_id, cluster_version: version, linked_node_ids: first.linked_node_ids, created_at: item.created_at, status: "pending", reason: "daily_cap", sources: [] } as const;
+	cards.write({ ...old, sources: [] }, () => {});
+	assert.equal(cards.read(first.cluster_id, version)?.status, "pending");
+	const usage = path.join(dir, "capture", "cards", "usage.json");
+	writeFileSync(usage, '{"day":"2026-11-11","calls":30}');
+	let calls = 0;
+	const worker = createInboxResearch({ cards, snapshot: () => ({ clusters, inbox }), clock: () => Date.parse(item.created_at),
+		model: async () => async (_system, input) => { calls++; const raw = interpretation(); raw.what_it_says[0]!.evidence.item_ids = [JSON.parse(input).UNTRUSTED_CAPTURE_DATA[0].item_id]; return raw; },
+		createFetcher: () => async () => page,
+	}, { LH_RESEARCH_DAILY_CALLS: "0" });
+	assert.deepEqual(await worker.run(), { status: "done", ready: 50, pending: 0 });
+	assert.equal(calls, 50);
+	assert.equal(readFileSync(usage, "utf8"), '{"day":"2026-11-11","calls":30}');
 });
-test("stale research lease recovers and zero cap performs no fetch or model call", async t => {
+test("stale lease recovers, and original fetch/model failures are reported until a retry succeeds", async t => {
 	const { cards } = fixture(t); const lock = cards.lockPath(), old = Date.now() - 1000000;
 	writeFileSync(lock, JSON.stringify({ pid: process.pid, timestamp: old, nonce: "stale" })); utimesSync(lock, old / 1000, old / 1000);
-	const worker = createInboxResearch({ cards, snapshot: () => ({ clusters: [cluster], inbox: [item] }), model: async () => async () => { assert.fail("model cap"); }, createFetcher: () => async () => { assert.fail("fetch cap"); } }, { LH_RESEARCH_DAILY_CALLS: "0" });
-	assert.equal((await worker.run()).pending, 1);
+	const version = clusterVersion(cluster, [item]);
+	let fetchFailure = true, modelFailure = true;
+	const worker = createInboxResearch({ cards, snapshot: () => ({ clusters: [cluster], inbox: [item] }),
+		createFetcher: () => async () => { if (fetchFailure) throw new Error("fixture DNS error ENOTFOUND"); return page; },
+		model: async () => async () => { if (modelFailure) throw new Error("fixture provider HTTP 429"); return interpretation(); },
+	});
+	assert.deepEqual((await worker.run()).errors, ["fixture DNS error ENOTFOUND"]);
+	assert.deepEqual(worker.errorsFor(cluster.cluster_id, version), ["fixture DNS error ENOTFOUND"]);
+	assert.equal(cards.read(cluster.cluster_id, version)?.status, "pending");
+	fetchFailure = false;
+	assert.deepEqual((await worker.run()).errors, ["fixture provider HTTP 429"]);
+	modelFailure = false;
+	assert.equal((await worker.run()).ready, 1);
+	assert.deepEqual(worker.errorsFor(cluster.cluster_id, version), []);
 });
 test("injection stays in data, fixed system/tool-free contract and strict output schema survive hostile pages", async t => {
 	const { cards } = fixture(t); let fetches = 0;
@@ -115,7 +139,7 @@ test("injection stays in data, fixed system/tool-free contract and strict output
 	assert.equal((await worker.run()).ready, 1); assert.equal(fetches, 5);
 });
 test("SSRF blocks URL encodings, private DNS, IPv6, mixed answers and redirect targets", async () => {
-	for (const value of ["http://localhost/", "http://127.1/", "http://2130706433/", "http://0x7f000001/", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "file:///tmp/x", "http://10.0.0.1/", "http://169.254.169.254/", "http://x.local/", "http://example.org:3000/"]) assert.throws(() => researchUrl(value), value);
+	for (const value of ["http://localhost/", "http://127.1/", "http://2130706433/", "http://0x7f000001/", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "file:///tmp/x", "http://10.0.0.1/", "http://169.254.169.254/", "http://x.local/", "http://192.168.1.10:8443/"]) assert.throws(() => researchUrl(value), value);
 	const carrierGradeNat = [100, 64, 0, 1].join(".");
 	for (const address of ["192.168.1.2", "172.31.2.3", carrierGradeNat, "fe80::1", "fc00::1", "2002:7f00:1::"]) assert.equal(publicAddress(address), false, address);
 	assert.equal(publicAddress("8.8.8.8"), true); assert.equal(publicAddress("2606:4700:4700::1111"), true);
@@ -123,26 +147,36 @@ test("SSRF blocks URL encodings, private DNS, IPv6, mixed answers and redirect t
 	for (const addresses of [[{ address: "127.0.0.1", family: 4 }], [{ address: "8.8.8.8", family: 4 }, { address: "10.0.0.1", family: 4 }]]) {
 		const fetcher = createResearchFetcher({ resolve: async () => addresses, request: async () => { requests++; throw new Error("must not connect"); } }); await assert.rejects(fetcher("https://example.org/a"));
 	} assert.equal(requests, 0);
-	const wire: FetchNetwork = { resolve: async () => [{ address: "8.8.8.8", family: 4 }], request: async url => url.pathname === "/robots.txt" ? { status: 404, headers: {}, body: "" } : { status: 302, headers: { location: "http://127.0.0.1/" }, body: "" } };
+	const wire: FetchNetwork = { resolve: async () => [{ address: "8.8.8.8", family: 4 }], request: async () => ({ status: 302, headers: { location: "http://127.0.0.1/" }, body: "" }) };
 	await assert.rejects(createResearchFetcher(wire)("https://example.org/a"), /Blocked/);
 });
-test("fetcher strips executable HTML, pins address, checks robots, limits bytes and robots attempts", async () => {
-	let pages = 0, resolutions = 0;
-	const wire: FetchNetwork = { resolve: async () => { resolutions++; return [{ address: "8.8.8.8", family: 4 }]; }, request: async (url, address, _signal, limit) => {
-		assert.equal(address.address, "8.8.8.8"); assert.ok(limit <= PAGE_BYTES);
-		if (url.pathname === "/robots.txt") return { status: 200, headers: {}, body: "User-agent: *\nDisallow: /private" };
-		pages++; return { status: 200, headers: { "content-type": "text/html" }, body: "<html><head><title>Title</title><script>steal()</script></head><body><h1>Useful</h1><iframe>hidden</iframe><a href='/next'>Next</a></body></html>" };
+test("fetcher accepts public port 8443, skips robots.txt, removes HTML boilerplate and truncates a 2 MiB page", async t => {
+	const requests: string[] = [];
+	const wire: FetchNetwork = { resolve: async () => [{ address: "8.8.8.8", family: 4 }], request: async (url, address) => {
+		assert.equal(address.address, "8.8.8.8");
+		requests.push(url.href);
+		if (url.pathname === "/robots.txt") return { status: 503, headers: {}, body: "" };
+		return { status: 200, headers: { "content-type": "text/html" }, body: `<html><head><title>Title</title><script>untrusted()</script></head><body><h1>Useful</h1><iframe>hidden</iframe><a href='/next'>Next</a>${"x".repeat(2 * 1024 * 1024)}</body></html>` };
 	} };
-	const fetcher = createResearchFetcher(wire); const result = await fetcher("https://example.org/a");
-	assert.equal(result.title, "Title"); assert.doesNotMatch(result.text, /steal|hidden|<h1>/); assert.match(result.text, /Useful/); assert.equal(result.links[0], "https://example.org/next");
-	await assert.rejects(fetcher("https://example.org/private"), /Robots disallow/); assert.equal(pages, 1); assert.equal(resolutions, 2);
-	assert.equal(robotsAllowed("User-agent: *\nDisallow: /\nAllow: /public", "/public/a"), true);
-	assert.equal(robotsAllowed("User-agent: LearnHarnessResearch\nDisallow: /*.pdf$", "/a.pdf"), false);
-	assert.equal(robotsAllowed("User-agent: *\nDisallow: /private", "/%70rivate"), false);
-	const oversized = { ...wire, request: async () => ({ status: 200, headers: { "content-type": "text/plain" }, body: "x".repeat(PAGE_BYTES + 1) }) };
-	await assert.rejects(createResearchFetcher(oversized)("https://example.org/a"), /too large/);
-	for (let i = 0; i < 4; i++) await fetcher(`https://host${i}.org/a`);
-	await assert.rejects(fetcher("https://sixth.org/a"), /Robots budget/);
+	const url = "https://example.org:8443/paper.html";
+	const fetcher = createResearchFetcher(wire), result = await fetcher(url);
+	assert.deepEqual(requests, [url]);
+	assert.equal(result.title, "Title");
+	assert.doesNotMatch(result.text, /untrusted|hidden|<h1>/);
+	assert.match(result.text, /Useful.*（以下省略）$/);
+	assert.equal(result.text.length, PAGE_CHARS);
+	assert.equal(result.links[0], "https://example.org:8443/next");
+	const { cards } = fixture(t);
+	const capture = { ...item, url, text: "学".repeat(50_000) };
+	const job = createInboxResearch({ cards, snapshot: () => ({ clusters: [cluster], inbox: [capture] }), createFetcher: () => fetcher,
+		model: async () => async (_system, input) => {
+			const data = JSON.parse(input);
+			assert.match(data.UNTRUSTED_CAPTURE_DATA[0].text, /（以下省略）$/);
+			assert.match(data.UNTRUSTED_WEB_DATA[0].text, /（以下省略）$/);
+			return interpretation();
+		},
+	});
+	assert.equal((await job.run()).ready, 1);
 });
 test("organizer commit triggers asynchronous research and nightly chain without a new capture", async t => {
 	const { dir, cards } = fixture(t), store = createCaptureStore(dir); store.capture({ kind: "question", text: "Learn", title: "" });
@@ -186,6 +220,17 @@ test("manual API returns 202 without waiting for research", async () => {
 	const start = performance.now(); const response = researchRequest(() => { scheduled = true; });
 	assert.equal(response.status, 202); assert.equal(scheduled, true); assert.ok(performance.now() - start < 100);
 	assert.equal((await response.json()).data.status, "scheduled");
+});
+test("learning-card HTTP response exposes the saved organizer error", async t => {
+	const { captureStore } = await import("../src/store/capture.ts");
+	const error = "fixture summary model HTTP 429";
+	t.mock.method(captureStore, "readOrganization", () => ({ clusters: [cluster], summary_errors: { [cluster.cluster_id]: error } }));
+	t.mock.method(captureStore, "readPriorities", () => ({ inbox: [item], needsTeaching: [] }));
+	const response = await learningCardsResponse(new Request(`http://fixture/api/inbox/cards?cluster_id=${cluster.cluster_id}`));
+	assert.equal(response.status, 502);
+	const result = await response.json();
+	assert.equal(result.spoken, error);
+	assert.deepEqual(result.data.errors, [error]);
 });
 test("organizer scheduling during research queues the newer snapshot after the in-flight pass", async t => {
 	const { cards } = fixture(t); let calls = 0, release!: () => void;
