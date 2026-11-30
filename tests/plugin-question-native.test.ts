@@ -159,7 +159,7 @@ test("saved contract validation accepts false/zero/null/empty verbatim values an
 test("new protocol blocks legacy bypasses; missing/undeclared versions keep pending, explicit incompatibility and dismissal are honest silent cancellations", async () => {
 	const { canonical } = await nativePose();
 	const snapshot = pendingPluginQuestionOf(canonical)!;
-	for (const type of ["text", "continue", "retry", "retry-question", "answer", "dismiss", "dismiss-problem", "steers"])
+	for (const type of ["continue", "retry", "retry-question", "answer", "dismiss", "dismiss-problem", "steers"])
 		assert.throws(() => assertPluginQuestionInputAllowed(canonical, { type }));
 	assert.deepEqual(pluginQuestionCompatibilityAppends({ messages: canonical }, () => ({ status: "unavailable" })), []);
 	const cancelled = pluginQuestionCompatibilityAppends({ messages: canonical }, () => ({ status: "incompatible" }));
@@ -187,7 +187,7 @@ test("unreadable explicit dismissal binds actual occurrence, quiet cancellation 
 	assert.equal((quiet[0] as any).details.reason, "unreadable-protocol");
 	assert.equal((quiet[0] as any).details.questionId, undefined);
 	const forged = { ...explicit[0], details: {}, lhQuestionOccurrence: snapshot.occurrence } as LhMessage;
-	assert.throws(() => assertPluginQuestionInputAllowed([...malformed, forged], { type: "text" }));
+	assert.throws(() => assertPluginQuestionInputAllowed([...malformed, forged], { type: "continue" }));
 	assert.equal(preparePluginQuestionDismissal({ messages: [...malformed, forged] }, { type: "dismiss-plugin-question", occurrence: snapshot.occurrence }).length, 1);
 });
 
@@ -249,6 +249,29 @@ test("chat-handler saves the genuine native answer before teacher construction, 
 		assert.equal(result.status, 200);
 		assert.equal(isTurnRunning(dismissedChat.id), false);
 		assert.equal((stores.chatStore.getChat(dismissedChat.id)!.messages.at(-1) as any).details.kind, "plugin-question-cancelled");
+		const plainChat = stores.chatStore.createChat("Reopen a saved pending question and send text");
+		stores.chatStore.saveSettings(plainChat.id, { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } });
+		stores.chatStore.saveMessages(plainChat.id, JSON.parse(JSON.stringify(canonical)));
+		const reopened = await (await recordRoute.GET(new Request("http://fixture/chat"), { params: Promise.resolve({ id: plainChat.id }) })).json();
+		assert.equal(pendingPluginQuestionOf(reopened.messages)?.questionId, snapshot.questionId);
+		faux.setResponses([fauxAssistantMessage("Answer the new question.")]);
+		const plain = await handleChatInput(plainChat.id, { type: "text", text: "我想先问个别的" }, options => {
+			const durable = stores.chatStore.getChat(plainChat.id)!.messages;
+			assert.deepEqual(durable.slice(0, canonical.length), canonical);
+			const wire = toLlmMessages(durable);
+			const result = wire.at(-2);
+			assert.equal(result?.role, "toolResult");
+			if (result?.role !== "toolResult") assert.fail("expected a result for the saved call");
+			assert.equal(result.toolCallId, snapshot.occurrence.toolCallId);
+			assert.deepEqual(result.details, (stores.chatStore.getChat(dismissedChat.id)!.messages.at(-1) as any).details);
+			assert.equal(wire.at(-1)?.content, "我想先问个别的");
+			assert.equal(pendingPluginQuestionOf(durable), undefined);
+			return createTeacherAgent(undefined, { ...options, engine: { model: faux.getModel(), streamFn: faux.streamSimple } });
+		});
+		assert.equal(plain.status, 200, await plain.text());
+		const plainTurn = runningTurn(plainChat.id);
+		if (plainTurn) await new Response(plainTurn.subscribe()).text();
+		assert.equal(faux.state.callCount, 2);
 		const compatChat = stores.chatStore.createChat("Isolated compatibility boundary");
 		stores.chatStore.saveMessages(compatChat.id, canonical);
 		resolutionStatus = "unavailable";

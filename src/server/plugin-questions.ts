@@ -1,10 +1,9 @@
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { ChatInputError } from "../core/input-events.ts";
-import { newMessageId, nativeAnswerContent, pendingPluginQuestionOf, pluginQuestionCallsOf, type LhMessage } from "../core/native-messages.ts";
+import { newPluginQuestionCancellation, newPluginQuestionResult, pendingPluginQuestionOf, pluginQuestionCallsOf, type LhMessage } from "../core/native-messages.ts";
 import { validatePluginSubmissionImages, type PluginSubmissionImages } from "../core/plugin-submissions.ts";
 import {
 	samePluginQuestionOccurrence, validatePluginQuestionAnswer, clonePluginQuestionJson, freezePluginQuestionValue,
-	type PluginQuestionAnswer, type PluginQuestionCancellation, type PluginQuestionOccurrence,
+	type PluginQuestionAnswer, type PluginQuestionOccurrence,
 	type PluginQuestionSnapshot, type PluginQuestionGradingOutcome,
 } from "../core/plugin-questions.ts";
 import type { NativePluginQuestionDefinition } from "../agent/plugin-question-tools.ts";
@@ -32,13 +31,6 @@ export interface PluginQuestionDismissInput {
 	occurrence: PluginQuestionOccurrence;
 }
 
-function nativeResult(occurrence: PluginQuestionOccurrence, details: PluginQuestionAnswer | PluginQuestionCancellation, text: string): LhMessage {
-	return {
-		id: newMessageId(), role: "toolResult", toolCallId: occurrence.toolCallId, toolName: occurrence.toolName,
-		lhQuestionOccurrence: occurrence, details: details as unknown as ToolResultMessage["details"],
-		content: nativeAnswerContent(text, details.kind === "plugin-question" ? details.images : undefined), isError: false, timestamp: Date.now(),
-	} as LhMessage;
-}
 function requireCurrent(messages: readonly LhMessage[], input: { questionId?: string; occurrence: PluginQuestionOccurrence }): PluginQuestionSnapshot {
 	const pending = pendingPluginQuestionOf(messages);
 	if (!pending || input.questionId !== pending.questionId || !samePluginQuestionOccurrence(input.occurrence, pending.occurrence))
@@ -151,7 +143,7 @@ export function preparePluginQuestionSubmission(record: { id: string; messages: 
 			const outcome = requiresGrading(snapshot) ? gradingOutcome(grading) : undefined;
 			const envelope: PluginQuestionAnswer = { ...accepted,
 				...(outcome ? { grading: outcome } : {}), answeredAt: new Date().toISOString() };
-			return [nativeResult(snapshot.occurrence, envelope, JSON.stringify({ ...envelope, images: undefined }))];
+			return [newPluginQuestionResult(snapshot.occurrence, envelope, JSON.stringify({ ...envelope, images: undefined }))];
 		},
 	};
 }
@@ -161,14 +153,6 @@ export function preparePluginQuestionAnswer(record: { id: string; messages: LhMe
 	const prepared = preparePluginQuestionSubmission(record, input, resolve);
 	if (prepared.grade) throw new ChatInputError("This question requires grading before acceptance");
 	return prepared.finish(record);
-}
-
-function cancellation(occurrence: PluginQuestionOccurrence, questionId: string | undefined, reason: PluginQuestionCancellation["reason"]): LhMessage {
-	const details: PluginQuestionCancellation = { kind: "plugin-question-cancelled", ...(questionId ? { questionId } : {}), occurrence, reason };
-	const text = reason === "dismissed" ? "The learner dismissed this question without submitting an answer."
-		: reason === "incompatible" ? "The host cancelled this question because its plugin explicitly declared the saved contract incompatible."
-		: "The host cancelled this question because its saved host protocol is unreadable.";
-	return nativeResult(occurrence, details, text);
 }
 
 /** Projection verifies real native occurrence and genuine bound results, never metadata alone. */
@@ -190,13 +174,13 @@ export function preparePluginQuestionDismissal(record: { messages: LhMessage[] }
 	const pending = pendingPluginQuestionOf(record.messages);
 	if (pending) {
 		const snapshot = requireCurrent(record.messages, input);
-		return [cancellation(snapshot.occurrence, snapshot.questionId, "dismissed")];
+		return [newPluginQuestionCancellation(snapshot.occurrence, snapshot.questionId, "dismissed")];
 	}
 	const unreadable = unreadablePending(record.messages);
 	if (!unreadable || !samePluginQuestionOccurrence(unreadable.occurrence, input.occurrence) ||
 		(input.questionId !== undefined && input.questionId !== unreadable.questionId))
 		throw new ChatInputError("This question is no longer pending. Sync the saved session before trying again.");
-	return [cancellation(unreadable.occurrence, unreadable.questionId, "dismissed")];
+	return [newPluginQuestionCancellation(unreadable.occurrence, unreadable.questionId, "dismissed")];
 }
 
 /** Response-only readiness. Never persisted and never grants authority independently. */
@@ -218,10 +202,10 @@ export function pluginQuestionCompatibilityAppends(record: { messages: LhMessage
 	const pending = pendingPluginQuestionOf(record.messages);
 	if (pending) {
 		const resolution = resolve(pending.pluginId, pending.typeId, pending.contractVersion);
-		return resolution.status === "incompatible" ? [cancellation(pending.occurrence, pending.questionId, "incompatible")] : [];
+		return resolution.status === "incompatible" ? [newPluginQuestionCancellation(pending.occurrence, pending.questionId, "incompatible")] : [];
 	}
 	const unreadable = unreadablePending(record.messages);
-	return unreadable?.quietEligible ? [cancellation(unreadable.occurrence, unreadable.questionId, "unreadable-protocol")] : [];
+	return unreadable?.quietEligible ? [newPluginQuestionCancellation(unreadable.occurrence, unreadable.questionId, "unreadable-protocol")] : [];
 }
 
 /** Re-read after startup awaits; never write over an active native turn. No migration or wake. */

@@ -1,6 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { type Model } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { AgentEvent, AgentMessage } from "@earendil-works/pi-agent-core";
 import { piModels, piEngineForSpec, APP_IDENTITY } from "../src/agent/models.ts";
@@ -240,4 +240,13 @@ test("full native record reconstruction preserves original causes and reports ge
  assert.equal(reconstructRequestCause([auto, question, { ...newAnswerResult("question", "quiz", {}), details: null }]), "background");
  assert.equal(reconstructRequestCause([auto, question, newAnswerResult("orphan", "quiz", {})]), "ambiguous");
  assert.equal(reconstructRequestCause([user, { ...user, content: "conflict" }]), "ambiguous");
+});
+
+test("long histories resolve the latest trigger without reading completed older batches", () => {
+ const old = Array.from({ length: 297 }, () => ({ ...newUserMessage("old"), toJSON() { assert.fail("old history was serialized"); } }));
+ const reply = { ...fauxAssistantMessage("previous reply"), id: "previous-reply" } as LhMessage;
+ const latest = newUserMessage("new question");
+ const messages = [...old, reply, latest, { ...reply, id: "latest-reply" }];
+ Object.defineProperty(messages, 296, { get() { assert.fail("scan crossed the previous response boundary"); } });
+ assert.equal(reconstructRequestCause(messages), "foreground");
 });
