@@ -81,6 +81,16 @@ function readSettingsJson(): unknown | undefined {
 		problem = error;
 	}
 	if (copiedFor !== text) {
+		// The page renderer and the API routes are separate module instances:
+		// reuse a copy that already holds exactly these bytes.
+		const dir = path.dirname(SETTINGS_FILE);
+		const bytes = fs.readFileSync(SETTINGS_FILE);
+		const existing = fs.readdirSync(dir).find((name) => name.startsWith("settings.坏-") && fs.readFileSync(path.join(dir, name)).equals(bytes));
+		if (existing) {
+			copiedFor = text;
+			notice = `${problem.message}。原文件已原样另存为 ${path.join(dir, existing)}，现在用的是出厂设置；改好后把它改回 settings.json 即可恢复。`;
+			return undefined;
+		}
 		const stamp = beijingStamp();
 		let copy = path.join(path.dirname(SETTINGS_FILE), `settings.坏-${stamp}.json`);
 		for (let n = 2; fs.existsSync(copy); n++) copy = path.join(path.dirname(SETTINGS_FILE), `settings.坏-${stamp}-${n}.json`);
