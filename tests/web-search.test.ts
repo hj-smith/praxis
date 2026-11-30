@@ -106,6 +106,24 @@ describe("web_search on the injected port (web.ts)", () => {
 			safeFetchOverride.current = undefined;
 		}
 	});
+	it("web_fetch returns the extraction error without sending the URL to r.jina.ai", async t => {
+		const url = "https://example.org/client-rendered";
+		const requested: string[] = [];
+		t.mock.method(globalThis, "fetch", (input: RequestInfo | URL) => {
+			requested.push(String(input));
+			return Promise.reject(new Error("unexpected request"));
+		});
+		safeFetchOverride.current = async input => {
+			requested.push(input);
+			return new Response("<html><body><div id='app'></div></body></html>", { headers: { "Content-Type": "text/html" } });
+		};
+		try {
+			const { web_fetch } = createWebTools(() => null);
+			const result = await web_fetch!.execute!("empty", { url });
+			assert.equal(result.details, `web_fetch failed for ${url}: Could not extract readable content (the page may be JavaScript-rendered)`);
+			assert.deepEqual(requested, [url]);
+		} finally { safeFetchOverride.current = undefined; }
+	});
 });
 
 describe("keyless researcher loop", () => {
