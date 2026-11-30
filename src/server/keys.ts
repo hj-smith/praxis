@@ -62,6 +62,7 @@ import { CUSTOM_AUTH_BINDING } from "../core/custom-provider-auth.ts";
 // Shared HMR-stable provenance lets external CLIs exclude file-only injections
 // without importing this store-backed module into the agent layer.
 import { authEnvRecord as boot } from "../core/auth-env.ts";
+import { StoreFileError } from "../store/read-file.ts";
 
 /** Ordinary writable key names. Custom auth writes must use the atomic
  * endpoint-binding seam, never the generic single-key API. */
@@ -90,9 +91,20 @@ export function envKeysIgnored(): boolean {
  * vars still unset in the env, so a var deleted through the API never
  * resurrects (its file entry is gone too).
  */
+function fileAuthVars(): Record<string, string> {
+	try {
+		return authStore.authVars();
+	} catch (error) {
+		if (error instanceof StoreFileError) return {};
+		throw error;
+	}
+}
+
 export function initAuthEnv(): void {
 	const record = boot();
-	const fileVars = Object.fromEntries(Object.entries(authStore.authVars()).filter(([name]) => name !== CUSTOM_AUTH_BINDING));
+	// Startup must not die on a broken auth.json: keys from the environment
+	// still work, the file stays as it is, and saving a key reports why.
+	const fileVars = Object.fromEntries(Object.entries(fileAuthVars()).filter(([name]) => name !== CUSTOM_AUTH_BINDING));
 	const managed = new Set<string>([
 		...Object.keys(fileVars),
 		...AUTH_KEYS.map((k) => k.id),
