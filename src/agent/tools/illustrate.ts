@@ -27,11 +27,11 @@ export function createIllustrateTool(
 			if (input.mode !== "generate" && input.mode !== "search") {
 				problems.push("mode must be 'generate' or 'search'.");
 			}
-			if (promptOrQuery.length < 3) {
-				problems.push("promptOrQuery must be at least 3 non-whitespace characters.");
+			if (!promptOrQuery) {
+				problems.push("promptOrQuery is required.");
 			}
-			if (caption.length < 2) {
-				problems.push("caption must be at least 2 non-whitespace characters.");
+			if (!caption) {
+				problems.push("caption is required.");
 			}
 			if (problems.length > 0) {
 				return invalidInputResult("illustrate", problems) as unknown as ReturnType<typeof toToolResult> & {

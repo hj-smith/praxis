@@ -653,6 +653,30 @@ describe("Audio Walk episode planning, voice assignment, and checkpoint review l
 		assert.equal(env.chats.size, count);
 	});
 
+	it("returns eight real checkpoints when requested and five by default", async () => {
+		const env = makeInMemoryWalkDeps();
+		const service = createAudioWalkService({
+			chatStore: env.chatStore, graphStore: env.graphStore, settingsStore: env.settingsStore,
+			readLibraryDocs: () => Array.from({ length: 10 }, (_, i) => ({
+				kind: "source" as const,
+				id: `fixture_source_${i}`,
+				title: `Reference ${i}`,
+				text: `Reference ${i} discusses distinct physical assumptions behind the claim.`,
+			})),
+			now: () => env.nowMs,
+		});
+		for (const [options, expectedStops] of [[{ maxStops: 8 }, 8], [{}, 5]] as const) {
+			const response = await audioWalkPostResponse(new Request("http://fixture/api/walk", {
+				method: "POST", body: JSON.stringify({ action: "plan", fast: true, ...options }),
+			}), service);
+			assert.equal(response.status, 200);
+			const { episode } = (await response.json()) as { episode: WalkEpisode };
+			const checkpoints = episode.segments.filter(segment => segment.kind === "checkpoint");
+			assert.equal(checkpoints.length, expectedStops);
+			assert.equal(new Set(checkpoints.map(checkpoint => checkpoint.stopId)).size, expectedStops);
+		}
+	});
+
 	it("exposes GET and POST handlers on app/api/walk/route.ts", async () => {
 		const getRes = await walkGet(new Request("http://localhost/api/walk?maxStops=2"));
 		assert.equal(getRes.status, 200);
@@ -793,6 +817,7 @@ describe("AudioWalkView and SayBlock UI", () => {
 			if (url.endsWith("/api/walk") && init?.method === "POST") {
 				const body = JSON.parse(String(init.body)) as { action?: string; fast?: boolean };
 				if (body.action === "plan") {
+					assert.equal(Object.hasOwn(body, "maxStops"), false);
 					return body.fast ? Response.json({ episode }) : Response.json({ error: "fixture model disconnected on rebuild" }, { status: 502 });
 				}
 				return audioWalkPostResponse(

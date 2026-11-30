@@ -1057,9 +1057,9 @@ export async function illustrateResponse(
 			? payload.model
 			: undefined;
 
-	if ((mode !== "generate" && mode !== "search") || promptOrQuery.length < 3 || caption.length < 2) {
+	if ((mode !== "generate" && mode !== "search") || !promptOrQuery || !caption) {
 		return Response.json(
-			{ ok: false, error: "Requires mode ('generate' | 'search'), promptOrQuery (>=3 chars), and caption (>=2 chars)" },
+			{ ok: false, error: "Requires mode ('generate' | 'search'), promptOrQuery, and caption" },
 			{ status: 400 },
 		);
 	}

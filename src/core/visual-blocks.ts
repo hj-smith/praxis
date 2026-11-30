@@ -229,12 +229,12 @@ export const illustrateInputSchema = Type.Object({
 			"'generate' creates a bespoke educational diagram/illustration using the configured image generation model (default codex/gpt-image-2 via Magpie); 'search' retrieves verified open-license scientific figures from Wikimedia Commons / PubChem.",
 	}),
 	promptOrQuery: Type.String({
-		minLength: 3,
+		minLength: 1,
 		description:
 			"For 'generate': detailed visual prompt describing the scientific/engineering illustration, clean white/light background, clear visual structure, minimal text clutter. For 'search': concise English scientific search keywords (e.g. 'epoxide ring opening mechanism' or 'bisphenol A diglycidyl ether').",
 	}),
 	caption: Type.String({
-		minLength: 2,
+		minLength: 1,
 		description: "Clear caption in the learner's language explaining what to observe in the illustration.",
 	}),
 	model: Type.Optional(
