@@ -18,7 +18,7 @@ test("shortcut scope is explicit, validated and detached from author arrays", ()
 	const definition = preparePluginShortcut({ scope: { sessions, views } });
 	sessions.push("practice"); views.push("other");
 	assert.deepEqual(definition, { scope: { sessions: ["teaching"], views: ["board"] } });
-	assert.ok(Object.isFrozen(definition)); assert.ok(Object.isFrozen(definition.scope));
+	assert.equal(Object.isFrozen(definition), false); assert.equal(Object.isFrozen(definition.scope), false);
 	assert.deepEqual(preparePluginShortcut({ scope: "app" }), { scope: "app" });
 	for (const value of [{}, { scope: {} }, { scope: { sessions: [] } }, { scope: "global" }, { scope: { sessions: ["quiz"] } }, { scope: { views: [""] } }, { scope: "app", defaultBinding: "d" }, { scope: "app", defaultBinding: "" }]) assert.throws(() => preparePluginShortcut(value), /shortcut/i);
 });

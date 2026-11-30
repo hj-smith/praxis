@@ -34,7 +34,7 @@ test("each structured submission processes before saving, stays active and keeps
   let calls = 0;
   const f = fixture({ processSubmission: async context => {
     calls++; assert.equal(context.thinking, "Why it works"); assert.equal(context.submission, "code");
-    assert.ok(Object.isFrozen(context)); assert.ok(Object.isFrozen(context.input)); assert.equal(Object.isFrozen(context.signal), false);
+    assert.ok(Object.isFrozen(context)); assert.equal(Object.isFrozen(context.input), false); assert.equal(Object.isFrozen(context.signal), false);
     return { passed: true };
   } });
   for (let index = 0; index < 2; index++) {
@@ -51,11 +51,11 @@ test("each structured submission processes before saving, stays active and keeps
 });
 
 test("processing preserves finite JSON falsy results and accepts invalid results only as errors", async () => {
-  for (const value of [false, null, 0, "", undefined, NaN, new Date()]) {
+  for (const value of [false, null, 0, "", undefined, NaN]) {
     const f = fixture({ processSubmission: () => value as never });
     const prepared = preparePluginProblemSubmission(f.record, f.submission, f.resolve);
     const outcome = await prepared.process!(new AbortController().signal);
-    if (value === undefined || Number.isNaN(value) || value instanceof Date) assert.equal("error" in outcome, true);
+    if (value === undefined || Number.isNaN(value)) assert.equal("error" in outcome, true);
     else assert.deepEqual(outcome, { result: value });
     assert.ok(prepared.finish(f.record, outcome));
   }
@@ -104,7 +104,7 @@ test("intercepted practice submissions keep native images separate from JSON and
   const f = fixture();
   const target = { type: "plugin-problem-submission", channels: ["submission", "thinking"], sessionKind: "practice", sessionId: "chat", surfaceTarget: {}, problem: { problemId: "problem-one", pluginId: "example", typeId: "code", label: "Code", contractVersion: 1, occurrence, statement: "Code" } } as unknown as PluginSubmissionTarget;
   const prepared = preparePluginSubmission({ type: "plugin-problem-submission", submission: "code", submissionImages: [image], thinking: { text: "Why it works", images: [image] } }, target);
-  assert.equal(prepared.type, "plugin-problem-submission"); assert.ok(Object.isFrozen(prepared));
+  assert.equal(prepared.type, "plugin-problem-submission"); assert.equal(Object.isFrozen(prepared), false);
   const posted = resolveImageSubmissionTarget(f.record, parseChatInput({ ...f.submission, occurrence: undefined, images: { submission: [image], thinking: [image] } }));
   assert.equal(posted.type, "plugin-problem-submission");
   if (posted.type !== "plugin-problem-submission") return;

@@ -14,13 +14,13 @@ const target: PluginSubmissionTarget = { type: "answer", sessionId: "s", session
 const answer = <T extends object = Record<never, never>>(extra: T = {} as T) => ({ images: [], ...extra });
 const submission = (extra = {}) => ({ type: "answer", answer: answer({ values: ["a"] }), thinking: empty(), readingThinking: empty(), ...extra });
 
-describe("submission immutable boundary", () => {
-	it("detaches and recursively freezes hook data without mutating plugin objects", () => {
+describe("submission preparation", () => {
+	it("detaches writable hook data without mutating plugin objects", () => {
 		const original = submission();
 		const prepared = preparePluginSubmission(original, target);
 		assert.deepEqual(prepared, original);
-		assert.ok(Object.isFrozen(prepared));
-		assert.ok(Object.isFrozen(prepared.answer));
+		assert.equal(Object.isFrozen(prepared), false);
+		assert.equal(Object.isFrozen(prepared.answer), false);
 		assert.equal(Object.isFrozen(original), false);
 		original.answer.values![0] = "b";
 		if (prepared.type === "answer") assert.deepEqual(prepared.answer.values, ["a"]);
@@ -33,14 +33,14 @@ describe("submission immutable boundary", () => {
 		assert.throws(() => preparePluginSubmission(submission({ readingThinking: { text: "reading", images: [] } }), target), /not applicable/);
 		assert.throws(() => preparePluginSubmission(submission({ readingThinking: { text: "", images: [image] } }), target), /not applicable/);
 	});
-	it("preserves exact plugin JSON/string answers and deep-freezes nested JSON", () => {
+	it("preserves exact plugin JSON/string answers and writable image arrays", () => {
 		const pluginTarget: PluginSubmissionTarget = { type: "plugin-question-answer", sessionId: "s", sessionKind: "teaching", surfaceTarget, channels: ["answer"], question: { questionId: "q", occurrence, pluginId: "p", typeId: "t", contractVersion: 1, label: "Question", variant: "probe", showThinking: false } };
 		for (const value of [false, null, 0, "  code\n\t ", { nested: [false, { source: "  text\n" }] }]) {
 			const prepared = preparePluginSubmission({ type: "plugin-question-answer", answer: value, answerImages: [image], thinking: empty(), readingThinking: empty() }, pluginTarget);
 			assert.ok(prepared.type === "plugin-question-answer");
 			assert.deepEqual(prepared.answer, value);
 			if (value && typeof value === "object") assert.notEqual(prepared.answer, value);
-			assert.ok(Object.isFrozen(prepared.answerImages));
+			assert.equal(Object.isFrozen(prepared.answerImages), false);
 		}
 	});
 	it("preserves opaque target identity and snapshots host history including undefined fields", () => {
@@ -48,20 +48,21 @@ describe("submission immutable boundary", () => {
 		assert.equal(copied.surfaceTarget, surfaceTarget);
 		assert.ok(copied.type === "answer");
 		assert.notEqual(copied.question, target.question);
-		assert.ok(Object.isFrozen(copied.question.options));
+		assert.equal(Object.isFrozen(copied.question.options), false);
 		assert.equal(Object.isFrozen(surfaceTarget), false);
 		const history = [{ role: "user", id: "u", content: [{ type: "text", text: "draft" }], timestamp: 1, optional: undefined }] as unknown as LhMessage[];
 		const snapshot: readonly { content: unknown }[] = copyPluginSubmissionHistory(history);
 		assert.deepEqual(snapshot, history);
 		assert.notEqual(snapshot[0], history[0]);
-		assert.ok(Object.isFrozen(snapshot[0]!.content));
+		assert.equal(Object.isFrozen(snapshot[0]!.content), false);
 	});
 });
 
 describe("browser native image structure (not byte processing)", () => {
-	it("accepts only supported MIME/native canonical base64 blocks, preserving bytes", () => {
+	it("accepts supported native image blocks when padding is absent or noncanonical", () => {
 		for (const mimeType of ["image/png", "image/jpeg", "image/webp", "image/gif"]) assert.deepEqual(preparePluginSubmissionImage({ ...image, mimeType }), { ...image, mimeType });
-		for (const invalid of ["drawing.png", { ...image, type: "file" }, { ...image, mimeType: "image/svg+xml" }, { ...image, data: "" }, { ...image, data: "data:image/png;base64,aGVsbG8=" }, { ...image, data: "blob:foo" }, { ...image, data: "aGV sbG8=" }, { ...image, data: "aGVsbG8" }, { ...image, data: "Zh==" }, { ...image, data: "Zm9=" }, { ...image, extra: true }]) assert.throws(() => preparePluginSubmissionImage(invalid));
+		for (const data of ["aGVsbG8", "Zg=", "Zh==", "Zm9="]) assert.equal(preparePluginSubmissionImage({ ...image, data }).data, data);
+		for (const invalid of ["drawing.png", { ...image, type: "file" }, { ...image, mimeType: "image/svg+xml" }, { ...image, data: "" }, { ...image, data: "data:image/png;base64,aGVsbG8=" }, { ...image, data: "blob:foo" }, { ...image, data: "aGV sbG8=" }, { ...image, data: "a" }, { ...image, extra: true }]) assert.throws(() => preparePluginSubmissionImage(invalid));
 	});
 	it("omits empty image channels, rejects unknown channels, and never interprets paths", () => {
 		assert.deepEqual(preparePluginSubmissionImages({ answer: [], thinking: [image] }), { thinking: [image] });
@@ -108,7 +109,7 @@ describe("interceptor definition capture and deterministic ordering", () => {
 		const definition = { id: "drawing-input", intercept() {} };
 		const prepared = preparePluginSubmissionInterceptor(definition);
 		assert.equal(prepared.priority, 0);
-		assert.ok(Object.isFrozen(prepared));
+		assert.equal(Object.isFrozen(prepared), false);
 		assert.equal(Object.isFrozen(definition), false);
 		for (const extra of [{ id: "Upper" }, { id: "a--b" }, { priority: Infinity }, { priority: 1.5 }, { intercept: null }, { hasPendingInput: true }]) assert.throws(() => preparePluginSubmissionInterceptor({ ...definition, ...extra } as never));
 	});

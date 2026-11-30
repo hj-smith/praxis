@@ -62,7 +62,7 @@ test("question registration generates only explicitly declared agent variants an
 	assert.equal(contribution.definition.teach!.toolName, "plugin_question");
 	assert.equal((contribution.definition.questionSchema as typeof schema).properties.instruction.type, "string");
 	assert.ok(Object.isFrozen(contribution));
-	assert.ok(Object.isFrozen(contribution.definition));
+	assert.equal(Object.isFrozen(contribution.definition), false);
 	assert.equal(f.host.agentContributions(turn("prober"), []).questionTypes?.[0]?.variant, "probe");
 	assert.deepEqual(f.host.agentContributions(turn("practice"), []), { instructions: [], tools: [] });
 });

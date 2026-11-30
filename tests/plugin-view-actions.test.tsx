@@ -18,9 +18,9 @@ function source(): Parameters<typeof capturePluginSessionView>[0] {
     input: { type: "text", sessionId: "one", sessionKind: "teaching", surfaceTarget, channels: ["content"] } };
 }
 for (const overflow of [false, true]) test(`top-bar ${overflow ? "overflow" : "inline"} actions freshly capture the whole view before await`, async () => {
-  const data = source(); let context!: PluginFrontendContext, captured: PluginSessionViewContext | undefined, after: PluginSessionViewContext | undefined;
+  const data = source(); let composer = data.composer; let context!: PluginFrontendContext, captured: PluginSessionViewContext | undefined, after: PluginSessionViewContext | undefined;
   let resolve!: () => void; const pending = new Promise<void>(yes => { resolve = yes; });
-  const make = () => createPluginSessionActionContext({ placement: "top-bar", surface: "session", sessionId: "one", kind: "teaching", surfaceTarget }, () => data);
+  const make = () => createPluginSessionActionContext({ placement: "top-bar", surface: "session", sessionId: "one", kind: "teaching", surfaceTarget }, () => ({ ...data, composer }));
   function Chrome() {
     usePlugins(); // Like Chat, consume host publication to refresh render-time predicates.
     return <TopBar><h1 data-plugin-chrome-title>Session</h1><div className="flex-1" /><PluginTopBarActions context={make()} captureContext={() => { const fresh = make(); void fresh.view; return fresh; }} /></TopBar>;
@@ -31,13 +31,13 @@ for (const overflow of [false, true]) test(`top-bar ${overflow ? "overflow" : "i
   } }); ctx.placeAction({ id: "view", actionId: "view", location: "top-bar", sessions: ["teaching"] }); } }, <Chrome />);
   try {
     if (overflow) { await fixture.resize(120); await fixture.click(fixture.document.querySelector<HTMLElement>('[aria-label="More plugin actions"]')!); }
-    (data.composer as { text: string }).text = "newer draft, without a render";
+    composer = { text: "newer draft, without a render" };
     await fixture.click(fixture.document.querySelector<HTMLElement>('[data-plugin-action="fixture/view"]')!);
     assert.equal(captured?.composer.text, "newer draft, without a render"); assert.equal(captured?.sessionId, "one");
-    (data.composer as { text: string }).text = "later draft";
+    composer = { text: "later draft" };
     await act(async () => { context.refreshActions(); resolve(); await pending; });
     assert.equal(after, captured); assert.equal(after?.composer.text, "newer draft, without a render");
-    assert.ok(Object.isFrozen(after?.composer));
+    assert.equal(Object.isFrozen(after?.composer), false);
   } finally { resolve(); await fixture.close(); }
 });
 

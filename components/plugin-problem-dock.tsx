@@ -3,7 +3,7 @@ import { useT } from "@/lib/i18n";
 
 
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
-import { clonePluginQuestionJson, freezePluginQuestionValue, pluginQuestionOccurrenceKey,
+import { clonePluginQuestionJson, pluginQuestionOccurrenceKey,
   type ChatInput, type PluginProblemSnapshot, type PluginProblemMountContext, type PluginSubmissionOccurrence } from "@/src/core";
 import { PracticeDock } from "./practice-dock";
 import type { PluginProblemDraft } from "./session-core";
@@ -18,7 +18,7 @@ import type { PreparePluginProblemSubmission } from "./plugin-submission-adapter
 
 export function problemMountContext(snapshot: PluginProblemSnapshot, chatId: string, signal: AbortSignal): PluginProblemMountContext {
   return Object.freeze({ chatId, problemId: snapshot.problemId, contractVersion: snapshot.contractVersion,
-    input: freezePluginQuestionValue(clonePluginQuestionJson(snapshot.input)) as unknown as PluginProblemSnapshot["input"], signal });
+    input: clonePluginQuestionJson(snapshot.input) as unknown as PluginProblemSnapshot["input"], signal });
 }
 export interface PluginProblemDockProps {
   viewReader?: import("./session-view-readers").ViewReaderRef<{ available: boolean }>;

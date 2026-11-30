@@ -2,7 +2,6 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { randomUUID } from "node:crypto";
 import { createPluginProblemParameters, validatePluginProblemInput, readPluginProblemSnapshot,
   type NativePluginProblemDefinition, type PluginProblemSnapshot } from "../core/plugin-problems.ts";
-import { freezePluginQuestionValue } from "../core/plugin-questions.ts";
 import { resolveTargetId } from "../core/chains.ts";
 import { admitPracticeProblem, type PracticeGate, type PracticeToolContext } from "./tools/practice.ts";
 import { healEncodedArguments } from "./tools/heal.ts";
@@ -33,13 +32,16 @@ export function pluginProblemTools(contributions: readonly NativePluginProblemCo
         contribution.requireActive();
         if (signal?.aborted || contribution.signal.aborted) throw new Error("Operation aborted");
         const accepted = validatePluginProblemInput(definition, { chatId, input });
-        if (!accepted.ok) return invalidInputResult(definition.tool.toolName, accepted.problems);
-        const pluginProblem: PluginProblemSnapshot = freezePluginQuestionValue({
+        if (!accepted.ok) {
+          const failure = invalidInputResult(definition.tool.toolName, accepted.problems);
+          return { ...failure, details: { ...failure.details, pluginPose: true } };
+        }
+        const pluginProblem: PluginProblemSnapshot = {
           protocolVersion: 1, problemId: randomUUID(), pluginId, typeId: definition.id, label: definition.label,
           contractVersion: definition.contractVersion, input: accepted.value,
           problemSchema: definition.problemSchema, submissionSchema: definition.submissionSchema,
           requiresSubmissionRefinement: !!definition.validateSubmission, requiresProcessing: !!definition.processSubmission,
-        });
+        };
         contribution.requireActive();
         const refused = admitPracticeProblem(gate, accepted.value, graphNodes, definition.tool.toolName);
         return refused ?? { ...problemResult(), details: { pluginProblem } };

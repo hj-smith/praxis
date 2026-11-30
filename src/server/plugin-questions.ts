@@ -2,7 +2,7 @@ import { ChatInputError } from "../core/input-events.ts";
 import { newPluginQuestionCancellation, newPluginQuestionResult, pendingPluginQuestionOf, pluginQuestionCallsOf, type LhMessage } from "../core/native-messages.ts";
 import { validatePluginSubmissionImages, type PluginSubmissionImages } from "../core/plugin-submissions.ts";
 import {
-	samePluginQuestionOccurrence, validatePluginQuestionAnswer, clonePluginQuestionJson, freezePluginQuestionValue,
+	samePluginQuestionOccurrence, validatePluginQuestionAnswer, clonePluginQuestionJson,
 	type PluginQuestionAnswer, type PluginQuestionOccurrence,
 	type PluginQuestionSnapshot, type PluginQuestionGradingOutcome,
 } from "../core/plugin-questions.ts";
@@ -45,18 +45,11 @@ function hasRequiredGrader(snapshot: PluginQuestionSnapshot, definition: NativeP
 	return !requiresGrading(snapshot) || (definition.id === snapshot.typeId && definition.contractVersion === snapshot.contractVersion && typeof definition.gradeAnswer === "function");
 }
 function gradingOutcome(value: unknown): PluginQuestionGradingOutcome {
-	let copy;
-	try { copy = clonePluginQuestionJson(value); }
-	catch { throw new ChatInputError("Invalid question grading outcome"); }
+	const copy = clonePluginQuestionJson(value);
 	if (!copy || typeof copy !== "object" || Array.isArray(copy) || Object.keys(copy).length !== 1 ||
 		!(Object.hasOwn(copy, "result") || (Object.hasOwn(copy, "error") && typeof copy.error === "string")))
 		throw new ChatInputError("Invalid question grading outcome");
-	return freezePluginQuestionValue(copy) as PluginQuestionGradingOutcome;
-}
-function gradingError(error: unknown): string {
-	// A plugin may throw any value, including an object with a throwing message getter.
-	try { if (error instanceof Error && typeof error.message === "string") return error.message; } catch { /* safe generic below */ }
-	return "An error occurred.";
+	return copy as PluginQuestionGradingOutcome;
 }
 
 export interface PreparedPluginQuestionSubmission {
@@ -118,17 +111,17 @@ export function preparePluginQuestionSubmission(record: { id: string; messages: 
 			requireAuthority(combined);
 			let outcome: PluginQuestionGradingOutcome;
 			try {
-				// Freeze only our owned JSON. Deep freezing this context would freeze a LIVE AbortSignal.
+				// The grader gets its own working input. The saved answer remains the learner's submission.
 				const context = Object.freeze({ chatId, questionId: snapshot.questionId, variant: snapshot.variant,
-					contractVersion: snapshot.contractVersion, input: snapshot.input, answer: answer.value, signal: combined });
+					contractVersion: snapshot.contractVersion, input: clonePluginQuestionJson(snapshot.input) as PluginQuestionSnapshot["input"], answer: clonePluginQuestionJson(answer.value), signal: combined });
 				// Do not race cancellation: ownership must remain held until the underlying callback settles.
 				const result = await gradeAnswer!(context);
 				requireAuthority(combined);
-				outcome = { result: freezePluginQuestionValue(clonePluginQuestionJson(result)) };
+				outcome = { result: clonePluginQuestionJson(result) };
 			} catch (error) {
 				// Only our signal/authority determines cancellation, never a callback error's name.
 				requireAuthority(combined);
-				outcome = { error: gradingError(error) };
+				outcome = { error: error instanceof Error ? error.message : String(error) };
 			}
 			requireAuthority(combined);
 			gradingSettled = true;

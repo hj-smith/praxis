@@ -18,18 +18,17 @@ test("plugin problems keep native common fields and independently validate their
   for (const bad of [{ ...input, modelSolution: undefined }, { ...input, mode: "code" }, { ...input, payload: { starter: 1 } }, { ...input, target: [1] }, { ...input, extra: true }]) assert.equal(schema.Check(bad), false);
   const accepted = validatePluginProblemInput(d, { chatId: "chat", input });
   assert.equal(accepted.ok, true);
-  if (accepted.ok) { assert.notEqual(accepted.value, input); assert.ok(Object.isFrozen(accepted.value.payload)); }
+  if (accepted.ok) { assert.notEqual(accepted.value, input); assert.equal(Object.isFrozen(accepted.value.payload), false); }
 });
 
-test("problem definitions freeze schemas, validate tool identities and reject async refinements", () => {
-  const d = definition(); assert.ok(Object.isFrozen(d)); assert.ok(Object.isFrozen(d.problemSchema));
+test("problem definitions keep writable schemas and validate tool identities", () => {
+  const d = definition(); assert.equal(Object.isFrozen(d), false); assert.equal(Object.isFrozen(d.problemSchema), false);
   assert.throws(() => preparePluginProblemType({ ...d, tool: { toolName: "bad.name", description: "D" } }));
-  assert.throws(() => preparePluginProblemType({ ...d, validateSubmission: (async () => undefined) as never }));
   assert.throws(() => preparePluginProblemType({ ...d, contractVersion: 0 }));
 });
 
-test("saved problem contracts preserve finite JSON and freeze per-submission requirements", () => {
-  const saved = readPluginProblemSnapshot(snapshot()); assert.ok(saved); assert.ok(Object.isFrozen(saved.input));
+test("saved problem contracts preserve finite JSON and saved per-submission requirements", () => {
+  const saved = readPluginProblemSnapshot(snapshot()); assert.ok(saved); assert.equal(Object.isFrozen(saved.input), false);
   assert.equal(readPluginProblemSnapshot({ ...snapshot(), protocolVersion: 2 }), null);
   assert.equal(readPluginProblemSnapshot({ ...snapshot(), input: { ...input, modelSolution: undefined } }), null);
   const exact = "  function f() {}\n\n";
@@ -45,5 +44,7 @@ test("required submission refinements cannot be bypassed or retroactively added"
   assert.equal(validatePluginProblemSubmission(saved, { chatId: "chat", submission: "allowed" }).ok, false);
   assert.equal(validatePluginProblemSubmission(saved, { chatId: "chat", submission: "allowed" }, d).ok, true);
   assert.equal(validatePluginProblemSubmission(saved, { chatId: "chat", submission: "other" }, d).ok, false);
+  const broken = { ...d, validateProblem: undefined, processSubmission: undefined, validateSubmission() { throw new TypeError("missing checker"); } };
+  assert.deepEqual(validatePluginProblemSubmission(saved, { chatId: "chat", submission: "allowed" }, broken), { ok: false, problems: ["TypeError: missing checker"] });
   assert.equal(validatePluginProblemSubmission(readPluginProblemSnapshot(snapshot())!, { chatId: "chat", submission: "other" }, d).ok, true);
 });

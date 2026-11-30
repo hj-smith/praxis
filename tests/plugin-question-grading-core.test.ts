@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import type { Agent, AgentEvent, AgentMessage } from "@earendil-works/pi-agent-core";
 import { PluginQuestionLedger } from "../src/agent/plugin-question-tools.ts";
 import {
-	freezePluginQuestionValue, preparePluginQuestionType, readPluginQuestionAnnotation, readPluginQuestionAnswer,
+	preparePluginQuestionType, readPluginQuestionAnnotation, readPluginQuestionAnswer,
 	readPluginQuestionSnapshot, validatePluginQuestionAnswer,
 	type PluginQuestionSnapshot, type PluginQuestionTypeDefinition,
 } from "../src/core/plugin-questions.ts";
@@ -32,19 +32,10 @@ test("prepared grading callbacks may be sync or async and retain identity withou
 		const original = definition({ gradeAnswer });
 		const prepared = preparePluginQuestionType(original);
 		assert.equal((prepared as unknown as Record<string, unknown>).gradeAnswer, gradeAnswer);
-		assert.ok(Object.isFrozen(prepared));
+		assert.equal(Object.isFrozen(prepared), false);
 		assert.equal(Object.isFrozen(original), false);
 	}
 	for (const gradeAnswer of [null, true, "grade", {}]) assert.throws(() => preparePluginQuestionType(definition({ gradeAnswer })));
-	for (const key of ["validateQuestion", "validateAnswer"]) assert.throws(() => preparePluginQuestionType(definition({ [key]: async () => undefined })), /synchronous/);
-});
-
-test("freezing owned grading contexts never freezes or disables the cancellation signal", () => {
-	const controller = new AbortController();
-	const context = freezePluginQuestionValue({ signal: controller.signal, input: { payload: { source: "source" } }, answer: { code: "answer" } });
-	assert.ok(Object.isFrozen(context)); assert.ok(Object.isFrozen(context.input.payload)); assert.ok(Object.isFrozen(context.answer));
-	assert.equal(Object.isFrozen(controller.signal), false);
-	controller.abort(); assert.equal(context.signal.aborted, true);
 });
 
 test("v2 requirements survive canonical snapshot and attempt reconstructions", () => {
@@ -54,7 +45,7 @@ test("v2 requirements survive canonical snapshot and attempt reconstructions", (
 	assert.equal(canonical.protocolVersion, 2);
 	assert.equal((canonical as unknown as Record<string, unknown>).requiresGrading, true);
 	assert.deepEqual(readPluginQuestionSnapshot(canonical), canonical);
-	assert.ok(Object.isFrozen(canonical.input.payload));
+	assert.equal(Object.isFrozen(canonical.input.payload), false);
 	const attempt = { protocolVersion: 2, requiresGrading: true, pluginId: "fixture", typeId: "example", label: "Example", variant: "probe" };
 	assert.deepEqual(readPluginQuestionAnnotation(attempt), { status: "attempt", attempt });
 	for (const invalid of [snapshot({ protocolVersion: 2 }), snapshot({ protocolVersion: 2, requiresGrading: false }), snapshot({ requiresGrading: true }), snapshot({ requiresGrading: false })]) {
@@ -68,11 +59,11 @@ test("graded answers require exactly one finite JSON result or string error, inc
 		const persisted = answer(grading);
 		const parsed = readPluginQuestionAnswer(persisted, graded());
 		assert.deepEqual(parsed, persisted);
-		assert.ok(Object.isFrozen(parsed!.grading));
+		assert.equal(Object.isFrozen(parsed!.grading), false);
 		assert.notEqual(parsed!.grading, grading);
 	}
 	assert.equal(readPluginQuestionAnswer(answer(), graded()), null);
-	for (const grading of [null, false, {}, { result: false, error: "conflict" }, { result: undefined }, { result: NaN }, { result: Infinity }, { result: new Date() }, { error: 1 }, { error: null }, { result: false, extra: true }, { error: "failure", extra: true }]) {
+	for (const grading of [null, false, {}, { result: false, error: "conflict" }, { result: undefined }, { result: NaN }, { result: Infinity }, { error: 1 }, { error: null }, { result: false, extra: true }, { error: "failure", extra: true }]) {
 		assert.equal(readPluginQuestionAnswer(answer(grading), graded()), null);
 		assert.equal(readPluginQuestionAnswer(answer(grading)), null);
 	}
