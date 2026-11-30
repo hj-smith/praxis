@@ -3,7 +3,7 @@ const { randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { createRequire, registerHooks } = require("node:module");
 const { pathToFileURL } = require("node:url");
-const { PROVIDERS, fileStore, validateCredential, safeHttps, failure } = require("./subscription-store.cjs");
+const { PROVIDERS, fileStore, validateCredential, safeHttps, failure, storageError } = require("./subscription-store.cjs");
 
 const LABELS = { "github-copilot": "GitHub Copilot", xai: "Grok" };
 const APIS = new Set(["openai-responses", "openai-completions", "anthropic-messages"]);
@@ -18,7 +18,10 @@ const MESSAGES = {
 	stale: "The connection or model catalog changed. Select an available model and retry.",
 	interaction: "This sign-in action is no longer available.",
 };
-function publicError(error) { return MESSAGES[error?.code] ?? MESSAGES.unavailable; }
+function publicError(error) {
+	if (error?.code === "storage" && error.reason) return `${MESSAGES.storage} ${error.reason}`;
+	return MESSAGES[error?.code] ?? MESSAGES.unavailable;
+}
 /** Resolve the SAME SDK installation as the standalone server, through public exports. */
 async function loadSubscriptionSDK(baseDirectory) {
 	const resolve = createRequire(path.join(baseDirectory, "package.json"));
@@ -58,11 +61,14 @@ function createSubscriptions(options) {
 	function statusOf(entry) {
 		const available = entry.ready && !closed && !paused && !entry.fatal;
 		const attempt = entry.attempt;
+		const error = entry.readFailure && !attempt
+			? `Sign in again. ${entry.readFailure.reason ?? publicError(entry.readFailure)}${entry.error ? ` ${entry.error}` : ""}`
+			: entry.error;
 		return {
 			providerId: entry.providerId, available, connected: !!(available && entry.state.credential && !entry.blocked && !entry.authFailed), pending: !!attempt, committing: attempt?.committing === true,
 			allowBackgroundUse: entry.state.allowBackgroundUse, connectionId: entry.state.connectionId ?? null,
 			epoch: entry.epoch, authorityRevision: entry.authorityRevision, revision: entry.revision,
-			...(entry.error ? { error: entry.error } : {}),
+			...(error ? { error } : {}),
 			...(attempt ? { interaction: clone(attempt.public) } : {}),
 		};
 	}
@@ -93,11 +99,19 @@ function createSubscriptions(options) {
 		}
 		if (entry.endpoint !== endpoint) { entry.endpoint = endpoint; entry.authorityRevision++; }
 	}
-	function storageFailed(entry) { entry.fatal = true; entry.blocked = true; entry.epoch++; entry.error = MESSAGES.storage; changed(entry); }
-	async function save(entry, state) {
-		try { await entry.disk.write(state); } catch { storageFailed(entry); throw failure("storage"); }
+	function storageFailed(entry, error) { entry.fatal = true; entry.blocked = true; entry.epoch++; entry.error = publicError(error); changed(entry); }
+	async function save(entry, state, fromLogin = false) {
+		if (entry.readFailure && !fromLogin) throw entry.readFailure;
+		try { await entry.disk.write(state, !!entry.readFailure); }
+		catch (error) {
+			const problem = storageError(error);
+			if (entry.readFailure) { entry.error = publicError(problem); changed(entry); }
+			else storageFailed(entry, problem);
+			throw problem;
+		}
 		entry.state = clone(state);
-		try { await updateEndpoint(entry); catalog(entry); } catch { storageFailed(entry); throw failure("storage"); }
+		entry.readFailure = undefined;
+		try { await updateEndpoint(entry); catalog(entry); } catch { const problem = failure("storage"); storageFailed(entry, problem); throw problem; }
 		changed(entry);
 	}
 	const ready = (async () => {
@@ -105,7 +119,8 @@ function createSubscriptions(options) {
 		catch { for (const entry of entries.values()) { entry.error = MESSAGES.unavailable; entry.fatal = true; changed(entry); } return; }
 		await Promise.all([...entries.values()].map(async (entry) => {
 			try {
-				entry.state = clone(await entry.disk.read());
+				try { entry.state = clone(await entry.disk.read()); }
+				catch (error) { entry.readFailure = storageError(error); }
 				const native = entry.providerId === "github-copilot" ? sdk.githubCopilotProvider() : sdk.xaiProvider();
 				// No API-key auth method exists in this collection: ambient keys cannot become a fallback.
 				entry.provider = { ...native, auth: { oauth: native.auth.oauth } };
@@ -119,7 +134,7 @@ function createSubscriptions(options) {
 						// refresh was in flight. Admission is rechecked after resolution;
 						// queued logout deletes only after this serialized durable write.
 						if (next !== undefined && JSON.stringify(next) !== JSON.stringify(entry.state.credential)) {
-							try { validateCredential(id, next); } catch { storageFailed(entry); throw failure("storage"); }
+							try { validateCredential(id, next); } catch (error) { storageFailed(entry, error); throw error; }
 							await save(entry, { ...entry.state, credential: next });
 						}
 						return clone(entry.state.credential);
@@ -134,8 +149,8 @@ function createSubscriptions(options) {
 			} catch { entry.fatal = true; entry.error = MESSAGES.storage; changed(entry); }
 		}));
 	})();
-	function current(entry, scope) {
-		return statusOf(entry).connected && scope?.providerId === entry.providerId && scope.connectionId === entry.state.connectionId && scope.epoch === entry.epoch && scope.authorityRevision === entry.authorityRevision && entry.catalog.some((m) => m.id === scope.selectedModelId);
+	function current(entry, modelId) {
+		return statusOf(entry).connected && entry.catalog.some((m) => m.id === modelId);
 	}
 	async function consent(providerId, enabled) {
 		await ready; const entry = entryFor(providerId);
@@ -183,12 +198,12 @@ function createSubscriptions(options) {
 			await serialized(entry, async () => {
 				if (!active() || entry.fatal) throw failure("cancel");
 				attempt.committing = true; entry.blocked = true; entry.epoch++; changed(entry);
-				await save(entry, { version: 1, allowBackgroundUse: enabled ?? entry.state.allowBackgroundUse, connectionId: randomUUID(), credential });
+				await save(entry, { version: 1, allowBackgroundUse: enabled ?? entry.state.allowBackgroundUse, connectionId: randomUUID(), credential }, true);
 				entry.blocked = false; entry.authFailed = false; entry.error = undefined;
 			});
 		} catch (error) {
-			if (active() && !entry.fatal) entry.error = error?.code === "cancel" ? undefined : MESSAGES.login;
-			if (!abort.signal.aborted) throw failure(entry.fatal ? "storage" : "login");
+			if (active() && !entry.fatal && error?.code !== "storage") entry.error = error?.code === "cancel" ? undefined : MESSAGES.login;
+			if (!abort.signal.aborted) throw error?.code === "storage" ? error : failure("login");
 		} finally { attempt.prompt?.reject(); if (entry.attempt === attempt) { entry.attempt = null; changed(entry); } }
 	}
 	function cancel(providerId) { const entry = entryFor(providerId); if (entry.attempt && !entry.attempt.committing) { entry.attempt.abort.abort(); entry.attempt = null; if (entry.authFailed && !entry.error) entry.error = MESSAGES.refresh; changed(entry); } }
@@ -232,10 +247,10 @@ function createSubscriptions(options) {
 		},
 		async lease(scope, background) {
 			await ready; const entry = entryFor(scope?.providerId);
-			if (!current(entry, scope)) throw failure("stale");
+			if (!current(entry, scope.selectedModelId)) throw failure("stale");
 			if (background && !entry.state.allowBackgroundUse) throw failure("background");
 			const auth = await resolveAuth(entry, scope.selectedModelId);
-			if (!current(entry, scope)) throw failure("stale");
+			if (!current(entry, scope.selectedModelId)) throw failure("stale");
 			if (background && !entry.state.allowBackgroundUse) throw failure("background");
 			return { scope: clone(scope), auth: clone(auth) };
 		},

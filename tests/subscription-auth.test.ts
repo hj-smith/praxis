@@ -76,12 +76,15 @@ test("parallel expired-token requests refresh once, preserve native extension me
 		assert.equal(saved.credential.refresh, "rotated-single-writer"); assert.equal(saved.credential.extraNativeField, "retained");
 	} finally { await f.cleanup(); }
 });
-test("background changes retain foreground scope; replacement and disconnect invalidate old leases", async () => {
+test("lease uses the current connection without a matching caller snapshot, and checks background and disconnect", async () => {
 	const f = await fixture();
 	try {
 		await f.controller.login("xai", true); const scope = await f.scope("xai");
 		await f.controller.consent("xai", false); await f.controller.lease(scope, false); await assert.rejects(f.controller.lease(scope, true));
-		await f.controller.login("xai", false); assert.notEqual((await f.scope("xai")).connectionId, scope.connectionId); await assert.rejects(f.controller.lease(scope, false));
+		await f.controller.login("xai", false); assert.notEqual((await f.scope("xai")).connectionId, scope.connectionId);
+		await f.controller.lease({ ...scope, epoch: 0, authorityRevision: 0 }, false);
+		await assert.rejects(f.controller.lease({ ...scope, selectedModelId: "missing-model" }, false));
+		await f.controller.disconnect("xai"); await assert.rejects(f.controller.lease(scope, false));
 	} finally { await f.cleanup(); }
 });
 test("device interaction exposes only public code and opaque browser action; cancellation cannot commit late success", async () => {
@@ -136,11 +139,12 @@ test("Copilot native enterprise prompt is answered only through the current opaq
 		assert(!(await f.controller.status()).find((s: any) => s.providerId === "github-copilot").interaction);
 	} finally { await f.cleanup(); }
 });
-test("account endpoint rotation invalidates older scopes without losing the durable refreshed credential", async () => {
+test("account endpoint rotation resolves the allowed endpoint for the current lease and persists the refreshed credential", async () => {
 	const next = { ...credential("github-copilot"), access: "tid=fixture;proxy-ep=proxy.business.githubcopilot.com;" };
 	const f = await fixture({ login: async (id) => credential(id, 0), refresh: async () => next });
 	try {
-		await f.controller.login("github-copilot"); const old = await f.scope("github-copilot"); await assert.rejects(f.controller.lease(old, false));
+		await f.controller.login("github-copilot"); const old = await f.scope("github-copilot");
+		assert.equal((await f.controller.lease(old, false)).auth.baseUrl, "https://api.business.githubcopilot.com");
 		const scope = await f.scope("github-copilot"); assert(scope.authorityRevision > old.authorityRevision); assert.equal(scope.connectionId, old.connectionId);
 		assert.equal((await f.controller.lease(scope, false)).auth.baseUrl, "https://api.business.githubcopilot.com"); assert.equal(f.refreshes, 1);
 		assert.equal(JSON.parse(await fs.readFile(path.join(f.directory, "github-copilot-credentials.json"), "utf8")).credential.access, next.access);
@@ -180,8 +184,18 @@ test("corrupt files isolate providers and are preserved; malformed Copilot model
 	try {
 		const file = path.join(f.directory, "github-copilot-credentials.json"); await fs.writeFile(file, "{broken", { mode: 0o600 });
 		const reloaded = createSubscriptions({ directory: f.directory, sdk: f.sdk, openExternal: async () => {} }); await reloaded.ready;
-		const statuses = await reloaded.status(); assert(!statuses.find((s: any) => s.providerId === "github-copilot").available); assert(statuses.find((s: any) => s.providerId === "xai").available);
-		await assert.rejects(reloaded.login("github-copilot", true)); assert.equal(await fs.readFile(file, "utf8"), "{broken"); reloaded.close();
+		const status = (await reloaded.status()).find((s: any) => s.providerId === "github-copilot");
+		assert(status.available); assert(!status.connected); assert.match(status.error, /Sign in again.*SyntaxError/);
+		assert((await reloaded.status()).find((s: any) => s.providerId === "xai").available);
+		await assert.rejects(reloaded.consent("github-copilot", false), /storage/);
+		assert.equal(await fs.readFile(file, "utf8"), "{broken");
+		await reloaded.login("github-copilot", true);
+		assert((await reloaded.status()).find((s: any) => s.providerId === "github-copilot").connected);
+		const backup = (await fs.readdir(f.directory)).find((name) => name.startsWith("github-copilot-credentials.json.坏-"))!;
+		assert.equal(await fs.readFile(path.join(f.directory, backup), "utf8"), "{broken");
+		await fs.chmod(file, 0o644);
+		assert((await fileStore(file, "github-copilot").read()).credential);
+		reloaded.close();
 		assert.throws(() => validateState("github-copilot", { version: 1, allowBackgroundUse: true, connectionId: "b5ac22b7-dfe3-4e52-ae0a-6da2990d4aef", credential: { ...credential("github-copilot"), availableModelIds: [123] } }));
 	} finally { await f.cleanup(); }
 });

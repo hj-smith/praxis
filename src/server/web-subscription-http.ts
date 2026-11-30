@@ -1,3 +1,4 @@
+import { jsonErrorReason, storageError } from "../../electron/subscription-store.cjs";
 import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
 import { subscriptionRequestOrigin } from "./desktop-access.ts";
 import { webSubscriptionOwner, webSubscriptionsEnabled, webSubscriptionStatus } from "./web-subscriptions.ts";
@@ -35,16 +36,26 @@ export async function subscriptionControlsResponse(request: Request): Promise<Re
 				chunks.push(next.value);
 			}
 		} finally { reader.releaseLock(); }
-		const command: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+		let command: unknown;
+		try { command = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+		catch (cause) { return error(jsonErrorReason(cause), 400); }
 		if (!command || typeof command !== "object" || Array.isArray(command)) return error("Invalid command.", 400);
 		const fields = command as Record<string, unknown>;
 		const providerId = fields.providerId;
 		if (providerId !== "chatgpt" && !NATIVE_SUBSCRIPTIONS.some((provider) => provider.providerId === providerId)) return error("Unsupported connection.", 400);
 		const allowed = providerId === "chatgpt" ? ["login", "cancel", "select", "disconnect", "logout", "consent"] : ["login", "cancel", "respond", "open", "retry", "disconnect", "consent"];
 		if (typeof fields.op !== "string" || !allowed.includes(fields.op)) return error("Unsupported control.", 400);
-		return Response.json(await webSubscriptionOwner().control(providerId as string, fields, subscriptionRequestOrigin(request)!), { headers: HEADERS });
-	} catch {
-		return error("The subscription connection could not be changed. Retry or reconnect in Providers.", 400);
+		const owner = webSubscriptionOwner();
+		let reply;
+		try {
+			reply = await owner.control(providerId as string, fields, subscriptionRequestOrigin(request)!);
+		} catch (cause) {
+			// Subscription controls already project provider errors to public messages.
+			return error(cause instanceof Error ? `${cause.name}: ${cause.message}` : "Subscription control failed.", 400);
+		}
+		return Response.json(reply, { headers: HEADERS });
+	} catch (cause) {
+		return error(`Subscription request failed. ${storageError(cause).reason ?? "Error"}`, 500);
 	}
 }
 /** One-use same-origin navigation. Full provider authorization URLs go only to

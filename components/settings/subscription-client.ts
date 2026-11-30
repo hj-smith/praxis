@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import type { T } from "@/lib/i18n";
 import type { ChatGPTControlBridge, ChatGPTStatus, NativeSubscriptionControlBridge, NativeSubscriptionProviderId, NativeSubscriptionStatus } from "@/src/core";
 import { useNotifyHub, type createNotifyHub } from "@/components/server-events";
 
@@ -9,15 +10,25 @@ type Reply<T> = { value: T; browserAction?: string; error?: string };
 const PATH = "/api/subscriptions";
 const headers = { "Content-Type": "application/json", "x-learnharness-subscriptions": "1" };
 
+class SubscriptionRequestError extends Error {}
+export function subscriptionStatusError(message: string, t: T): string {
+	return message.replace(/^Sign in again\./, t("settings.subscriptionSignInRequired"));
+}
+export function subscriptionError(cause: unknown, fallback: string): string {
+	return cause instanceof SubscriptionRequestError ? cause.message : fallback;
+}
+async function readReply<T>(response: Response): Promise<T> {
+	if (response.ok) return response.json() as Promise<T>;
+	const body = await response.json().catch(() => null);
+	throw new SubscriptionRequestError(typeof body?.error === "string" ? body.error : `HTTP ${response.status} ${response.statusText}`.trim());
+}
 async function status() {
 	const response = await fetch(PATH, { headers, cache: "no-store" });
-	if (!response.ok) throw new Error("Subscription status is unavailable.");
-	return response.json() as Promise<{ chatgpt: ChatGPTStatus; native: NativeSubscriptionStatus[] }>;
+	return readReply<{ chatgpt: ChatGPTStatus; native: NativeSubscriptionStatus[] }>(response);
 }
 async function control<T>(providerId: string, op: string, fields: Record<string, unknown> = {}): Promise<Reply<T>> {
 	const response = await fetch(PATH, { method: "POST", headers, body: JSON.stringify({ providerId, op, ...fields }) });
-	if (!response.ok) throw new Error("The subscription connection could not be changed.");
-	return response.json() as Promise<Reply<T>>;
+	return readReply<Reply<T>>(response);
 }
 function onChange(hub: Hub, listener: () => void): () => void {
 	const offEvent = hub?.subscribe("subscriptions-changed", listener);

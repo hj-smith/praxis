@@ -18,14 +18,14 @@ async function signed(client: string, nonce: string, subject = "scratch-user", o
 	return new SignJWT({ nonce, email: "dummy@example.invalid", ...overrides }).setProtectedHeader({ alg: "RS256", kid: "scratch-key" }).setIssuer("https://auth.openai.com").setSubject(subject).setAudience(client).setIssuedAt().setExpirationTime("1h").sign(privateKey);
 }
 function deferred<T = void>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { resolve, promise }; }
-function fixture(options: { state?: any; expires?: number; timeoutMs?: number; token?: (form: URLSearchParams, url: URL) => Promise<Response>; write?: (next: any) => Promise<void>; read?: () => void; change?: (push: any) => void; provider?: (target: string, init: RequestInit) => Promise<Response | undefined> } = {}) {
+function fixture(options: { state?: any; expires?: number; timeoutMs?: number; token?: (form: URLSearchParams, url: URL) => Promise<Response>; write?: (next: any) => Promise<void>; read?: () => void; store?: ReturnType<typeof fileStore>; change?: (push: any) => void; provider?: (target: string, init: RequestInit) => Promise<Response | undefined> } = {}) {
 	let saved = structuredClone(options.state ?? initial());
 	let url!: URL;
 	let writeCount = 0;
 	const changed = deferred();
 	const requests: { url: string; form?: URLSearchParams }[] = [];
 	const service = createChatGPT({
-		store: { async read() { options.read?.(); return structuredClone(saved); }, async write(next: any) { writeCount++; await options.write?.(next); saved = structuredClone(next); } },
+		store: options.store ?? { async read() { options.read?.(); return structuredClone(saved); }, async write(next: any) { writeCount++; await options.write?.(next); saved = structuredClone(next); } },
 		openExternal: async (value: string) => { url = new URL(value); },
 		timeoutMs: options.timeoutMs ?? 5000,
 		onChange: (push: any) => { options.change?.(push); if (!push.status.pending) changed.resolve(); },
@@ -472,7 +472,13 @@ test("strict JSON schema rejects malformed marker/duplicates/token/active identi
 			const bytes = JSON.stringify(state);
 			await fs.writeFile(file, bytes);
 			const service = createChatGPT({ store: fileStore(file), openExternal: () => assert.fail("no OAuth"), fetch: () => assert.fail("no provider") });
-			try { assert.equal((await service.status()).available, false); await assert.rejects(service.login()); assert.equal(await fs.readFile(file, "utf8"), bytes); }
+			try {
+				const status = await service.status();
+				assert.equal(status.available, true);
+				assert.match(status.error, /Sign in again.*Invalid ChatGPT credential format/);
+				await assert.rejects(service.consent(false), /storage/);
+				assert.equal(await fs.readFile(file, "utf8"), bytes);
+			}
 			finally { service.close(); }
 		}
 	} finally { await fs.rm(dir, { recursive: true, force: true }); }
@@ -743,13 +749,43 @@ for (const holdToken of [false, true]) test(`one app-wide background preference 
 	} finally { releaseToken.resolve(); f.service.close(); }
 });
 
-test("private leases bind active account, authority revision and raw visible model membership", async () => {
+test("a verified ChatGPT sign-in replaces unreadable credentials and preserves the original bytes", async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lh-chatgpt-relogin-"));
+	const filename = "chatgpt-credentials.json";
+	const file = path.join(dir, filename);
+	const bytes = Buffer.from('not-valid-json-fixture-secret\r\n');
+	const f = fixture({ store: fileStore(file) });
+	try {
+		await fs.writeFile(file, bytes);
+		const status = await f.service.status();
+		assert.equal(status.available, true);
+		assert.match(status.error, /Sign in again.*SyntaxError/);
+		assert.doesNotMatch(status.error, /fixture-secret/);
+		assert.deepEqual(await fs.readdir(dir), [filename]);
+		await f.service.login();
+		assert.deepEqual(await fs.readFile(file), bytes);
+		assert.equal((await f.callback()).status, 200);
+		await f.changed.promise;
+		const next = await f.service.status();
+		assert.equal(next.error, null);
+		assert(next.accounts[0].connected);
+		const backup = (await fs.readdir(dir)).find((name) => name.startsWith(`${filename}.坏-`))!;
+		assert.match(backup, /\.坏-\d{4}-\d{2}-\d{2}-\d{6}$/);
+		assert.deepEqual(await fs.readFile(path.join(dir, backup)), bytes);
+		assert.equal((await fileStore(file).read()).activeId, next.activeId);
+		assert.equal((await f.service.lease(false)).accessToken, "scratch-oauth-token");
+	} finally { f.service.close(); await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("private leases use the current account and still require visible model membership", async () => {
 	const f = await loggedIn();
 	try {
 		const catalog = await f.service.models();
 		const expected = { expectedAccountId: catalog.accountId, expectedAuthorityRevision: catalog.authorityRevision, selectedModelId: "gpt-5" };
 		await assert.rejects(f.rawLease(false));
-		for (const mutation of [{ expectedAccountId: "another" }, { expectedAuthorityRevision: catalog.authorityRevision - 1 }, { selectedModelId: "hidden" }]) await assert.rejects(f.rawLease(false, { ...expected, ...mutation }));
-		assert.equal((await f.rawLease(false, expected)).accountId, catalog.accountId);
+		await assert.rejects(f.rawLease(false, { ...expected, selectedModelId: "hidden" }));
+		for (const mutation of [{ expectedAccountId: "another" }, { expectedAuthorityRevision: catalog.authorityRevision - 1 }]) {
+			assert.equal((await f.rawLease(false, { ...expected, ...mutation })).accountId, catalog.accountId);
+		}
 	} finally { f.service.close(); }
 });
