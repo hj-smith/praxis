@@ -39,6 +39,20 @@ function post(): Promise<Response> {
 }
 
 describe("POST /api/chats — the birth stamp", () => {
+	it("creates a session without a body, but does not create one when JSON parsing fails", async () => {
+		const url = "http://test/api/chats";
+		const before = chatStore.listChats().length;
+		const invalid = await POST(new Request(url, { method: "POST", body: "{bad json" }));
+		assert.equal(invalid.status, 400);
+		assert.match((await invalid.json()).error, /JSON/);
+		assert.equal(chatStore.listChats().length, before);
+
+		const empty = await POST(new Request(url, { method: "POST" }));
+		assert.equal(empty.status, 200);
+		assert.ok(chatStore.getChat((await empty.json()).id));
+		assert.equal(chatStore.listChats().length, before + 1);
+	});
+
 	it("stamps the newborn verbatim from the strong slot (model + thinking level)", async () => {
 		writeSettings({
 			version: 1,

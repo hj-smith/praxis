@@ -1,7 +1,7 @@
 import { chainsForSelection, formatChainLine, isLanguageContext } from "@/src/core";
 import { newGraphContextMessage, type GraphContextPick } from "@/src/core";
 import {
-	purposeDefault, backfillSessionTitles, compactionInFlight, createChat, isTurnRunning, listChats, readSettingsRecord, reviewView, stores, titleFromPrompt,
+	purposeDefault, backfillSessionTitles, compactionInFlight, createChat, isTurnRunning, readSettingsRecord, reviewView, stores, titleFromPrompt,
 } from "@/src/server";
 import type { ChatListItem } from "@/src/core";
 import { listChatsWithUnreadable } from "@/src/store/chats";
@@ -14,22 +14,30 @@ import { listChatsWithUnreadable } from "@/src/store/chats";
  *  (a running spinner per row would double-signal them), so busy means
  *  exactly "a teach turn is in flight". */
 export async function GET(req?: Request) {
-	const all = req && new URL(req.url).searchParams.get("scope") === "all";
-	const summaries = listChatsWithUnreadable().filter(c => all || (!c.archivedAt && !c.trashedAt));
-	// Sessions from before automatic naming get named in the background.
-	backfillSessionTitles(summaries.filter((c) => !c.unreadable));
-	const chats: ChatListItem[] = summaries.map((c) => ({
-		...c,
-		busy: isTurnRunning(c.id),
-		compacting: compactionInFlight(c.id),
-	}));
-	return Response.json({ chats });
+	try {
+		const all = req && new URL(req.url).searchParams.get("scope") === "all";
+		const summaries = listChatsWithUnreadable().filter(c => all || (!c.archivedAt && !c.trashedAt));
+		// Sessions from before automatic naming get named in the background.
+		backfillSessionTitles(summaries.filter((c) => !c.unreadable));
+		const chats: ChatListItem[] = summaries.map((c) => ({
+			...c,
+			busy: isTurnRunning(c.id),
+			compacting: compactionInFlight(c.id),
+		}));
+		return Response.json({ chats });
+	} catch (error) {
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+	}
 }
 
 export async function POST(req: Request) {
-	const body = (await req.json().catch(() => ({}))) as {
-		title?: unknown; kind?: unknown; graphContext?: unknown; language?: unknown;
-	};
+	let body: { title?: unknown; kind?: unknown; graphContext?: unknown; language?: unknown };
+	try {
+		const text = await req.text();
+		body = text === "" ? {} : JSON.parse(text);
+	} catch (error) {
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 });
+	}
 	if (body.language !== undefined && !isLanguageContext(body.language)) {
 		return Response.json({ error: "Invalid language context" }, { status: 400 });
 	}
