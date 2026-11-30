@@ -13,20 +13,30 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { PATHS } from "../../config.ts";
+import { writeFileAtomicSync } from "../store/atomic-write.ts";
+import { readJsonIfExists, StoreFileError } from "../store/read-file.ts";
 import { purposeDefault } from "./model-service-runtime.ts";
 import { APP_IDENTITY, piEngineForSpec } from "../agent/models.ts";
 
-export interface GlossaryTerm { source: string; target: string; note?: string }
+export interface GlossaryTerm { source: string; target: string; note?: string; trashedAt?: string }
 
 const glossaryFile = () => path.join(PATHS.data, "language", "glossary.json");
+/** Every row, including unfinished ones and those in the recycle bin. */
 export function readGlossary(): GlossaryTerm[] {
-	return fs.existsSync(glossaryFile()) ? (JSON.parse(fs.readFileSync(glossaryFile(), "utf8")) as { terms: GlossaryTerm[] }).terms : [];
+	const raw = readJsonIfExists(glossaryFile()) as { terms?: unknown } | undefined;
+	if (raw === undefined) return [];
+	if (!raw || typeof raw !== "object" || !Array.isArray(raw.terms)) throw new StoreFileError(glossaryFile(), "内容格式不对");
+	return raw.terms as GlossaryTerm[];
 }
+/** The whole list as the user left it: unfinished rows are drafts, kept. */
 export function writeGlossary(terms: GlossaryTerm[]): GlossaryTerm[] {
-	const clean = terms.map((t) => ({ source: t.source.trim(), target: t.target.trim(), ...(t.note?.trim() ? { note: t.note.trim() } : {}) }))
-		.filter((t) => t.source && t.target);
+	const clean = terms.map((t) => ({
+		source: (t.source ?? "").trim(), target: (t.target ?? "").trim(),
+		...(t.note?.trim() ? { note: t.note.trim() } : {}),
+		...(t.trashedAt ? { trashedAt: t.trashedAt } : {}),
+	}));
 	fs.mkdirSync(path.dirname(glossaryFile()), { recursive: true });
-	fs.writeFileSync(glossaryFile(), JSON.stringify({ terms: clean }, null, 1), "utf8");
+	writeFileAtomicSync(glossaryFile(), JSON.stringify({ terms: clean }, null, 1));
 	return clean;
 }
 
@@ -34,7 +44,7 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Terms that occur in the text: Latin terms as whole words, case-insensitive; others as substrings. */
 export function matchGlossary(text: string, terms = readGlossary()): GlossaryTerm[] {
 	const lower = text.toLocaleLowerCase();
-	return terms.filter((term) => /[A-Za-z]/.test(term.source)
+	return terms.filter((term) => term.source && term.target && !term.trashedAt).filter((term) => /[A-Za-z]/.test(term.source)
 		? new RegExp(`(?<![A-Za-z])${escapeRegExp(term.source)}(?![A-Za-z])`, "i").test(text)
 		: lower.includes(term.source.toLocaleLowerCase()));
 }
