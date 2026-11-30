@@ -290,7 +290,7 @@ export function AudioWalkView() {
 			const res = await fetch("/api/walk", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ action: "plan", locale: targetLocale, maxStops: 3, ...(fast ? { fast: true } : {}) }),
+				body: JSON.stringify({ action: "plan", locale: targetLocale, ...(fast ? { fast: true } : {}) }),
 			});
 			const payload = await readWalkResponse<{ episode: WalkEpisode }>(res);
 			setEpisode(payload.episode);

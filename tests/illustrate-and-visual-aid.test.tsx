@@ -34,6 +34,20 @@ const TINY_PNG_BYTES = Buffer.from(
 const TINY_PNG_B64 = TINY_PNG_BYTES.toString("base64");
 
 describe("Server: Magpie Image Generation, Fallback, & Asset Route", () => {
+	it("accepts one-character prompt and caption through the illustration API", async () => {
+		const response = await illustrateResponse(new Request("http://fixture/api/illustrate", {
+			method: "POST", body: JSON.stringify({ mode: "generate", promptOrQuery: "画", caption: "图" }),
+		}), {
+			magpieBaseUrl: "http://127.0.0.1:3425/v1",
+			fetchImpl: async (_input, init) => {
+				assert.equal(JSON.parse(String(init?.body)).prompt, "画");
+				return Response.json({ model: "codex/gpt-image-2", data: [{ b64_json: TINY_PNG_B64, mime_type: "image/png" }] });
+			},
+		});
+		assert.equal(response.status, 200);
+		assert.equal((await response.json()).items[0].caption, "图");
+	});
+
 	it("generates via codex/gpt-image-2, persists atomically to PATHS.illustrations, and serves binary via GET /api/illustrate/[id]", async () => {
 		const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
 		const mockFetch: typeof fetch = async (input, init) => {
@@ -277,6 +291,10 @@ describe("Agent Tool: createIllustrateTool", () => {
 		assert.equal((result.details as { kind: string }).kind, "illustrate");
 		assert.equal((result.details as { items: IllustrateItem[] }).items.length, 1);
 		assert.equal((result.details as { items: IllustrateItem[] }).items[0]!.caption, "SN2 背面进攻示意图");
+
+		const short = await tool.execute("call_ill_short", { mode: "generate", promptOrQuery: "画", caption: "图" }, undefined, undefined);
+		assert.equal(short.isError, undefined);
+		assert.deepEqual(seenInputs[1], { mode: "generate", promptOrQuery: "画", caption: "图" });
 
 		const invalid = await tool.execute(
 			"call_ill_bad",

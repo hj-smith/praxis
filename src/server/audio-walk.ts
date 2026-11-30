@@ -456,7 +456,7 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		};
 	};
 
-	function getOverview(maxStops = 3): WalkOverview {
+	function getOverview(maxStops = 5): WalkOverview {
 		const nowMs = nowFn();
 		const graph = getGraph(deps.graphStore as GraphStore);
 		const review = computeReview(nowMs);
@@ -484,7 +484,7 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 
 	async function planEpisode(request: WalkPlanRequest = {}): Promise<WalkEpisode> {
 		const locale: WalkLocale = request.locale === "en" ? "en" : "zh-CN";
-		const maxStops = Math.max(1, Math.min(5, request.maxStops ?? 3));
+		const maxStops = Math.max(1, Math.trunc(request.maxStops ?? 5));
 		const nowMs = nowFn();
 		const overview = getOverview(maxStops);
 		const fallback = buildDeterministicWalkEpisode({
@@ -680,8 +680,8 @@ export async function audioWalkOverviewResponse(
 	service: ReturnType<typeof createAudioWalkService> = defaultAudioWalkService,
 ): Promise<Response> {
 	const url = new URL(req.url);
-	const rawMax = Number(url.searchParams.get("maxStops") ?? "3");
-	const maxStops = Number.isFinite(rawMax) ? Math.max(1, Math.min(5, Math.trunc(rawMax))) : 3;
+	const rawMax = Number(url.searchParams.get("maxStops") ?? "5");
+	const maxStops = Number.isFinite(rawMax) ? Math.max(1, Math.trunc(rawMax)) : 5;
 	return Response.json(service.getOverview(maxStops), {
 		headers: { "Cache-Control": "no-store" },
 	});
@@ -719,8 +719,8 @@ export async function audioWalkPostResponse(
 	if (action === "plan") {
 		const locale: WalkLocale = payload.locale === "en" ? "en" : "zh-CN";
 		const maxStops = typeof payload.maxStops === "number" && Number.isFinite(payload.maxStops)
-			? Math.max(1, Math.min(5, Math.trunc(payload.maxStops)))
-			: 3;
+			? Math.max(1, Math.trunc(payload.maxStops))
+			: 5;
 		return audioWalkActionResponse(async () => ({ episode: await service.planEpisode({
 			action: "plan",
 			locale,

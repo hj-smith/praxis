@@ -315,7 +315,7 @@ describe("visual maker with a learner image (fake model + fake headless)", () =>
 		assert.match(text(requests[0]!), /ANNOTATING THE LEARNER'S IMAGE/, "the image doctrine joins the system prompt");
 		assert.match(text(requests[0]!), /The learner's image follows: 40×30 px/);
 		assert.equal(images(requests[0]!).length, 1, "the maker sees the picture up front");
-		assert.match(text(requests[1]!), /must place the learner's image exactly once .*\(found 0\)/, "an unplaced SVG is refused");
+		assert.match(text(requests[1]!), /ERROR: missing <image href="learner-image"/, "an unplaced SVG is refused");
 
 		const dataUri = `data:image/png;base64,${image.data}`;
 		assert.equal(headless.svgCalls.length, 1);
@@ -343,7 +343,7 @@ describe("visual maker with a learner image (fake model + fake headless)", () =>
 			fauxAssistantMessage([fauxText("Kept the original placement.")]),
 		]);
 		const result = await runVisualMaker({ brief: "b", image }, { engine, headless });
-		assert.match(text(requests[2]!), /ERROR: edit not applied — the image must use exactly one href/);
+		assert.match(text(requests[2]!), /ERROR: edit not applied — missing <image href="learner-image"/);
 		assert.equal(result.svg, MARKED_SVG, "the delivered SVG still references the picture");
 		assert.equal(headless.svgCalls.length, 1, "no re-render: the SVG never changed");
 	});
