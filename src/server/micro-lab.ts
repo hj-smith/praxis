@@ -15,7 +15,6 @@ import {
 } from "../core/micro-lab.ts";
 import { resolveSlot } from "../core/settings-resolution.ts";
 import { APP_IDENTITY, piEngineForSpec, type PiEngine } from "../agent/models.ts";
-import { providerKeyPresent } from "./keys.ts";
 import { stores } from "./stores.ts";
 
 export interface MicroLabRequest {
@@ -78,31 +77,9 @@ function normalizeCandidateSpec(raw: unknown, fallbackId: string, anchorNodeId?:
 }
 
 function defaultStrongEngineResolver(): PiEngine | null {
-	const record = stores.settingsStore.readSettings();
-	const strong = resolveSlot(record?.models?.strong);
-	if (strong && providerKeyPresent(strong.provider)) {
-		try {
-			return piEngineForSpec(
-				strong,
-				true,
-				undefined,
-				() => stores.settingsStore.readSettings()?.models?.strong?.cacheRetention,
-			);
-		} catch {
-			return null;
-		}
-	}
-	// If customProvider is configured with Magpie's approved group/smart-split model, resolve it cleanly.
-	const customModels = record?.customProvider?.models ?? [];
-	const smartSplit = customModels.find((m) => m.id === "group/smart-split");
-	if (smartSplit && providerKeyPresent("custom")) {
-		try {
-			return piEngineForSpec({ provider: "custom", id: "group/smart-split" }, true);
-		} catch {
-			return null;
-		}
-	}
-	return null;
+	const strong = resolveSlot(stores.settingsStore.readSettings()?.models?.strong);
+	return strong ? piEngineForSpec(strong, true, undefined,
+		() => stores.settingsStore.readSettings()?.models?.strong?.cacheRetention) : null;
 }
 
 async function runMicroLabAuthorAgent(
@@ -147,8 +124,11 @@ async function runMicroLabAuthorAgent(
 	});
 
 	const reply = agent.state.messages.findLast((m) => m.role === "assistant");
-	if (!reply || reply.role !== "assistant" || reply.stopReason === "error" || reply.stopReason === "aborted") {
-		throw new Error(reply?.role === "assistant" ? reply.errorMessage || "Model generation failed" : "No assistant reply");
+	if (!reply || reply.role !== "assistant") throw new Error("No assistant reply");
+	if (reply.stopReason !== "stop") {
+		const message = reply.errorMessage || `Model generation stopped: ${reply.stopReason}`;
+		const status = /(?:^|\bHTTP\s+)([45]\d{2})\b|\(([45]\d{2})\):/i.exec(message);
+		throw Object.assign(new Error(message), { status: Number(status?.[1] ?? status?.[2] ?? 502) });
 	}
 	const text = reply.content
 		.filter((part) => part.type === "text")
@@ -183,6 +163,7 @@ export async function createOrResolveMicroLab(
 		request.nodeId?.trim() || request.topic?.trim() || request.statement?.trim(),
 	);
 	if (!hasTarget) {
+		if (request.generate) throw Object.assign(new Error("A topic or knowledge point is required to generate a Micro-Lab"), { status: 400 });
 		const fallbackPreset =
 			(request.presetId ? getBuiltinMicroLab(request.presetId, locale) : undefined) ??
 			localizeMicroLabSpec(BUILTIN_MICRO_LABS[0]!, locale);
@@ -204,34 +185,18 @@ export async function createOrResolveMicroLab(
 	};
 
 	if (request.generate) {
-		try {
-			const rawCandidate = deps.authorWithModel
-				? await deps.authorWithModel({ ...nodeDescriptor, locale })
-				: await (async () => {
-						const resolveEngine = deps.resolveEngine ?? defaultStrongEngineResolver;
-						const engine = resolveEngine();
-						if (!engine) return null;
-						return runMicroLabAuthorAgent(engine, { ...nodeDescriptor, locale });
-					})();
-
-			if (rawCandidate !== null && rawCandidate !== undefined) {
-				const normalized = normalizeCandidateSpec(
-					rawCandidate,
-					`generated--${nodeDescriptor.id}`,
-					matchedNode?.id ?? request.nodeId?.trim(),
-				);
-				const check = validateMicroLabSpec(normalized);
-				if (check.ok) {
-					const validSpec = normalized as MicroLabSpec;
-					const dryRun = evaluateMicroLabSeries(validSpec, defaultParameterValues(validSpec), 120);
-					if (dryRun.length >= 2 && dryRun.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))) {
-						return { ok: true, spec: localizeMicroLabSpec(validSpec, locale), source: "generated" };
-					}
-				}
-			}
-		} catch {
-			// Fall back cleanly to deterministic synthesis when LLM is unavailable or produces invalid math.
-		}
+		const input = { ...nodeDescriptor, locale };
+		const raw = deps.authorWithModel ? await deps.authorWithModel(input) : await (async () => {
+			const engine = (deps.resolveEngine ?? defaultStrongEngineResolver)();
+			if (!engine) throw Object.assign(new Error("Set a strong model in Settings to generate a Micro-Lab"), { status: 503 });
+			return runMicroLabAuthorAgent(engine, input);
+		})();
+		const normalized = normalizeCandidateSpec(raw, `generated--${nodeDescriptor.id}`, matchedNode?.id ?? request.nodeId?.trim());
+		const check = validateMicroLabSpec(normalized);
+		if (!check.ok) throw Object.assign(new Error(check.problems.join("\n")), { status: 422 });
+		const spec = normalized as MicroLabSpec;
+		evaluateMicroLabSeries(spec, defaultParameterValues(spec), 120);
+		return { ok: true, spec: localizeMicroLabSpec(spec, locale), source: "generated" };
 	}
 
 	return {
@@ -278,6 +243,12 @@ export async function microLabPostResponse(
 		generate: payload.generate === true,
 	};
 
-	const result = await createOrResolveMicroLab(request, deps);
-	return Response.json(result);
+	try { return Response.json(await createOrResolveMicroLab(request, deps)); }
+	catch (error) {
+		console.error("micro-lab.generate", error instanceof Error ? error.constructor.name : typeof error);
+		const status = (error as { status?: unknown } | null)?.status;
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, {
+			status: typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500,
+		});
+	}
 }

@@ -20,10 +20,10 @@ import {
 	type MicroLabSpec,
 } from "../src/core/micro-lab.ts";
 import { microLabTool } from "../src/agent/tools/micro-lab.ts";
-import { createOrResolveMicroLab } from "../src/server/micro-lab.ts";
+import { createOrResolveMicroLab, microLabPostResponse } from "../src/server/micro-lab.ts";
 import { GET as microLabGet, POST as microLabPost } from "../app/api/micro-lab/route.ts";
 import { I18nProvider } from "../lib/i18n/provider.tsx";
-import { MicroLabCard } from "../components/micro-lab-card.tsx";
+import { MicroLabCard, MicroLabWorkbench } from "../components/micro-lab-card.tsx";
 
 (globalThis as Record<string, unknown>).React = React;
 
@@ -210,7 +210,7 @@ describe("Built-in Presets, Node Synthesis, Tool & Route API", () => {
 		assert.match((errNonFinite.content[0] as { text: string }).text, /non-finite/i);
 	});
 
-	it("serves GET /api/micro-lab and POST /api/micro-lab with LLM authoring + deterministic fallback", async () => {
+	it("serves presets and generated labs, and reports invalid model output", async () => {
 		const getRes = await microLabGet(new Request("http://localhost/api/micro-lab?language=en"));
 		assert.equal(getRes.status, 200);
 		const list = (await getRes.json()) as MicroLabSpec[];
@@ -234,7 +234,7 @@ describe("Built-in Presets, Node Synthesis, Tool & Route API", () => {
 		assert.equal(postPayload.source, "synthesized");
 		assert.ok(postPayload.spec.id.startsWith("arrhenius-diffusion-regime--"));
 
-		// Verify LLM generation path + fallback on invalid LLM output
+		// Verify both successful generation and invalid model output.
 		const generated = await createOrResolveMicroLab(
 			{ topic: "Damped Oscillator", statement: "Amplitude decays exponentially", language: "en", generate: true },
 			{
@@ -256,16 +256,15 @@ describe("Built-in Presets, Node Synthesis, Tool & Route API", () => {
 		assert.equal(generated.source, "generated");
 		assert.equal(generated.spec.id, "damped-osc");
 
-		const fallbackOnBadModel = await createOrResolveMicroLab(
+		await assert.rejects(createOrResolveMicroLab(
 			{ topic: "Le Chatelier pulse", generate: true },
-			{
-				authorWithModel: async () => ({
-					...BUILTIN_MICRO_LABS[0],
-					model: { expression: "broken_func(x)" },
-				}),
-			},
-		);
-		assert.equal(fallbackOnBadModel.source, "synthesized");
+			{ authorWithModel: async () => ({ ...BUILTIN_MICRO_LABS[0], model: { expression: "broken_func(x)" } }) },
+		), /broken_func/);
+		const failure = await microLabPostResponse(new Request("http://fixture/api/micro-lab", {
+			method: "POST", body: JSON.stringify({ topic: "Le Chatelier pulse", generate: true }),
+		}), { authorWithModel: async () => { throw Object.assign(new Error("fixture provider rejected the key"), { status: 401 }); } });
+		assert.equal(failure.status, 401);
+		assert.deepEqual(await failure.json(), { error: "fixture provider rejected the key" });
 	});
 });
 
@@ -368,7 +367,7 @@ describe("MicroLabCard DOM Interaction: Phase 1 → Phase 2 → Live Sliders →
 		assert.equal(card.getAttribute("data-phase"), "predict");
 
 		const runBtn = byTestId<HTMLButtonElement>("micro-lab-run-btn");
-		assert.equal(runBtn.disabled, true, "Run button must be disabled until a prediction is drawn");
+		assert.equal(runBtn.disabled, false, "A prediction is optional");
 
 		// Activate 5-Point Keyboard Stepper and sculpt a prediction curve
 		await clickEl(byTestId("micro-lab-keyboard-toggle"));
@@ -422,6 +421,40 @@ describe("MicroLabCard DOM Interaction: Phase 1 → Phase 2 → Live Sliders →
 		// Click proposition node badge
 		await clickEl(byTestId("micro-lab-node-epoxy-gel-point"));
 		assert.deepEqual(selectedNodes, ["epoxy-gel-point"]);
+	});
+
+	it("runs simulation with zero prediction points and reports formulas that cannot be evaluated", async () => {
+		host = document.createElement("div") as unknown as HTMLDivElement;
+		document.body.appendChild(host);
+		root = createRoot(host);
+		const render = async (spec: MicroLabSpec) => act(async () => {
+			root!.render(createElement(I18nProvider, { initialLocale: "zh-CN", children: createElement(MicroLabCard, { spec }) }));
+		});
+		await render(BUILTIN_MICRO_LABS[0]!);
+		await clickEl(byTestId("micro-lab-run-btn"));
+		assert.ok(byTestId("micro-lab-simulated-curve").getAttribute("d")?.includes("L"));
+		assert.ok(byTestId("micro-lab-sliders"));
+		assert.equal(host.querySelector('[data-testid="micro-lab-metric-correlation"]'), null);
+		assert.equal(host.querySelector('[data-testid="micro-lab-predicted-curve"]'), null);
+		const broken = { ...BUILTIN_MICRO_LABS[0]!, id: "fixture-formula", model: { expression: "sin(x" } };
+		let reason = "";
+		assert.throws(() => parseMathExpression("sin(x"), error => { reason = (error as Error).message; return true; });
+		await render(broken);
+		assert.equal(byTestId("micro-lab-formula-error").textContent?.trim(), `公式错误：model.expression: ${reason}`);
+		assert.equal(host.querySelector('[data-testid="micro-lab-simulated-curve"]'), null);
+		assert.throws(() => evaluateMicroLabSeries({ ...broken, model: { expression: "0 / 0" } }, {}), /model.expression: No finite sample values/);
+	});
+
+	it("shows the original custom Micro-Lab request error", async t => {
+		host = document.createElement("div") as unknown as HTMLDivElement;
+		document.body.appendChild(host);
+		root = createRoot(host);
+		t.mock.method(globalThis, "fetch", async () => Response.json({ error: "fixture generation service rejected request" }, { status: 500 }));
+		await act(async () => { root!.render(createElement(I18nProvider, { initialLocale: "zh-CN", children: createElement(MicroLabWorkbench) })); });
+		const generate = Array.from(host.querySelectorAll("button")).find(button => button.textContent?.trim() === "按当前知识点生成");
+		assert.ok(generate);
+		await clickEl(generate);
+		assert.match(host.querySelector('[role="alert"]')?.textContent ?? "", /fixture generation service rejected request/);
 	});
 
 	it("supports freehand pointer strokes and English localization", async () => {

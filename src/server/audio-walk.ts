@@ -120,13 +120,13 @@ function extractJsonObject(raw: string): unknown {
 	const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
 	try {
 		return JSON.parse(trimmed);
-	} catch {
+	} catch (error) {
 		const start = trimmed.indexOf("{");
 		const end = trimmed.lastIndexOf("}");
 		if (start >= 0 && end > start) {
 			return JSON.parse(trimmed.slice(start, end + 1));
 		}
-		throw new Error("Response contained no valid JSON object");
+		throw error;
 	}
 }
 
@@ -150,8 +150,10 @@ async function promptSingleJsonTurn(engine: PiEngine, systemPrompt: string, user
 	});
 	const last = agent.state.messages.findLast((m) => m.role === "assistant");
 	if (!last || last.role !== "assistant") throw new Error("Model returned no assistant message");
-	if (last.stopReason === "error" || last.stopReason === "aborted") {
-		throw new Error(last.errorMessage || "Model generation aborted");
+	if (last.stopReason !== "stop") {
+		const message = last.errorMessage || `Model generation stopped: ${last.stopReason}`;
+		const status = /(?:^|\bHTTP\s+)([45]\d{2})\b|\(([45]\d{2})\):/i.exec(message);
+		throw Object.assign(new Error(message), { status: Number(status?.[1] ?? status?.[2] ?? 502) });
 	}
 	const text = last.content.filter((part) => part.type === "text").map((part) => part.text).join("");
 	return extractJsonObject(text);
@@ -298,9 +300,8 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		locale,
 		fallback,
 	}) => {
-		if (candidates.length === 0) return null;
 		const engine = selectCheapOrStrongEngine();
-		if (!engine) return null;
+		if (!engine) throw Object.assign(new Error("Set a cheap or strong model in Settings for Audio Walk"), { status: 503 });
 
 		const zh = locale === "zh-CN";
 		const systemPrompt = [
@@ -328,41 +329,33 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 			}),
 		);
 
-		if (!Value.Check(modelEpisodePayloadSchema, raw)) return null;
-		const byStopId = new Map(raw.stops.map((s) => [s.stopId, s]));
+		if (!Value.Check(modelEpisodePayloadSchema, raw)) {
+			throw new Error(`Audio Walk script: ${Value.Errors(modelEpisodePayloadSchema, raw)[0]?.message ?? "Invalid episode"}`);
+		}
+		const byStopId = new Map(raw.stops.map((stop) => [stop.stopId, stop]));
 		const mergedSegments: WalkSegment[] = [];
 
-		candidates.forEach((cand, index) => {
-			const scripted = byStopId.get(cand.id);
-			const fallbackDial = fallback.segments.filter((s) => s.stopId === cand.id && s.kind === "dialogue");
-			const fallbackChk = fallback.segments.find(
-				(s): s is WalkCheckpointSegment => s.stopId === cand.id && s.kind === "checkpoint",
+		candidates.forEach((candidate, index) => {
+			const scripted = byStopId.get(candidate.id);
+			const checkpoint = fallback.segments.find(
+				(segment): segment is WalkCheckpointSegment => segment.stopId === candidate.id && segment.kind === "checkpoint",
 			);
-			if (!fallbackChk) return;
+			if (!scripted || !checkpoint) throw new Error(`Audio Walk script is missing stop ${candidate.id}`);
 
-			if (scripted) {
-				scripted.dialogue.forEach((turn, tIdx) => {
-					mergedSegments.push({
-						id: `${fallback.id}_${index + 1}_m${tIdx + 1}`,
-						kind: "dialogue",
-						speaker: turn.speaker,
-						text: turn.text.trim(),
-						stopId: cand.id,
-						lang: fallbackChk.lang,
-						...(cand.kind === "library" ? { unverifiedSource: true } : {}),
-					});
-				});
+			scripted.dialogue.forEach((turn, turnIndex) => {
 				mergedSegments.push({
-					...fallbackChk,
-					question: scripted.question.trim(),
-					scaffoldHint: scripted.scaffoldHint.trim(),
+					id: `${fallback.id}_${index + 1}_m${turnIndex + 1}`,
+					kind: "dialogue",
+					speaker: turn.speaker,
+					text: turn.text.trim(),
+					stopId: candidate.id,
+					lang: checkpoint.lang,
+					...(candidate.kind === "library" ? { unverifiedSource: true } : {}),
 				});
-			} else {
-				mergedSegments.push(...fallbackDial, fallbackChk);
-			}
+			});
+			mergedSegments.push({ ...checkpoint, question: scripted.question.trim(), scaffoldHint: scripted.scaffoldHint.trim() });
 		});
 
-		const fallbackOutro = fallback.segments.at(-1);
 		if (raw.outro?.trim()) {
 			mergedSegments.push({
 				id: `${fallback.id}_outro`,
@@ -372,8 +365,6 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 				lang: fallback.speechLang,
 				text: raw.outro.trim(),
 			});
-		} else if (fallbackOutro && fallbackOutro.kind === "dialogue") {
-			mergedSegments.push(fallbackOutro);
 		}
 
 		return {
@@ -391,7 +382,7 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		locale,
 	}) => {
 		const engine = selectCheapOrStrongEngine();
-		if (!engine) return null;
+		if (!engine) throw Object.assign(new Error("Set a cheap or strong model in Settings for Audio Walk"), { status: 503 });
 
 		const zh = locale === "zh-CN" || checkpoint.lang === "zh";
 		const systemPrompt = [
@@ -417,7 +408,9 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 			}),
 		);
 
-		if (!Value.Check(modelEvalPayloadSchema, raw)) return null;
+		if (!Value.Check(modelEvalPayloadSchema, raw)) {
+			throw new Error(`Audio Walk evaluation: ${Value.Errors(modelEvalPayloadSchema, raw)[0]?.message ?? "Invalid checkpoint response"}`);
+		}
 		const deterministic = evaluateCheckpointDeterministically({ checkpoint, replyText, attempt, locale });
 
 		if (raw.verdict === "solid") {
@@ -501,19 +494,11 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 			nowIso: new Date(nowMs).toISOString(),
 		});
 
-		if (request.fast) return fallback;
+		if (request.fast || !overview.candidates.length) return fallback;
 		const generator = deps.generateEpisodeWithModel ?? defaultGenerateWithModel;
-		try {
-			const enriched = await generator({
-				candidates: overview.candidates,
-				locale,
-				fallback,
-			});
-			if (enriched) return enriched;
-		} catch {
-			// Fall back cleanly to deterministic episode over real graph nodes & library sources.
-		}
-		return fallback;
+		const episode = await generator({ candidates: overview.candidates, locale, fallback });
+		if (!episode) throw new Error("Audio Walk model returned no episode");
+		return episode;
 	}
 
 	async function respondToCheckpoint(request: WalkCheckpointRespondRequest): Promise<WalkCheckpointRespondResult> {
@@ -521,21 +506,12 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		const attempt = Math.max(1, Math.trunc(request.attempt ?? 1));
 		const replyText = (request.replyText ?? "").trim();
 
-		let evaluation: WalkCheckpointEvaluation | null = null;
+		let evaluation: WalkCheckpointEvaluation | null;
 		if (!request.forceReveal && replyText) {
 			const evaluator = deps.evaluateReplyWithModel ?? defaultEvaluateWithModel;
-			try {
-				evaluation = await evaluator({
-					checkpoint: request.checkpoint,
-					replyText,
-					attempt,
-					locale,
-				});
-			} catch {
-				evaluation = null;
-			}
-		}
-		if (!evaluation) {
+			evaluation = await evaluator({ checkpoint: request.checkpoint, replyText, attempt, locale });
+			if (!evaluation) throw new Error("Audio Walk model returned no checkpoint evaluation");
+		} else {
 			evaluation = evaluateCheckpointDeterministically({
 				checkpoint: request.checkpoint,
 				replyText,
@@ -711,6 +687,18 @@ export async function audioWalkOverviewResponse(
 	});
 }
 
+async function audioWalkActionResponse(action: () => Promise<unknown>): Promise<Response> {
+	try {
+		return Response.json(await action(), { headers: { "Cache-Control": "no-store" } });
+	} catch (error) {
+		console.error("audio-walk.action", error instanceof Error ? error.constructor.name : typeof error);
+		const status = (error as { status?: unknown } | null)?.status;
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, {
+			status: typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500,
+		});
+	}
+}
+
 export async function audioWalkPostResponse(
 	req: Request,
 	service: ReturnType<typeof createAudioWalkService> = defaultAudioWalkService,
@@ -733,13 +721,12 @@ export async function audioWalkPostResponse(
 		const maxStops = typeof payload.maxStops === "number" && Number.isFinite(payload.maxStops)
 			? Math.max(1, Math.min(5, Math.trunc(payload.maxStops)))
 			: 3;
-		const episode = await service.planEpisode({
+		return audioWalkActionResponse(async () => ({ episode: await service.planEpisode({
 			action: "plan",
 			locale,
 			maxStops,
 			fast: payload.fast === true,
-		});
-		return Response.json({ episode }, { headers: { "Cache-Control": "no-store" } });
+		}) }));
 	}
 
 	if (action === "respond") {
@@ -756,7 +743,7 @@ export async function audioWalkPostResponse(
 		if (!forceReveal && !replyText.trim()) {
 			return Response.json({ error: "replyText must be non-empty unless forceReveal is true" }, { status: 400 });
 		}
-		const result = await service.respondToCheckpoint({
+		return audioWalkActionResponse(() => service.respondToCheckpoint({
 			action: "respond",
 			episodeTitle: typeof payload.episodeTitle === "string" ? payload.episodeTitle : undefined,
 			locale: payload.locale === "en" ? "en" : "zh-CN",
@@ -766,8 +753,7 @@ export async function audioWalkPostResponse(
 			via,
 			attempt: typeof payload.attempt === "number" ? payload.attempt : 1,
 			forceReveal,
-		});
-		return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+		}));
 	}
 
 	return Response.json({ error: `Unknown action: ${String(action)}` }, { status: 400 });
