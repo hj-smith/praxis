@@ -88,10 +88,12 @@ function spokenLabel(text: string, limit = 100) {
 function wordItem(card: ReviewItem, word: NonNullable<ReturnType<typeof notebookEntry>>, input: QueueInput): CompanionItem {
 	const prompt = word.sentence ? `“${word.word}”在这句话里是什么意思？
 ${word.sentence}` : `“${word.word}”是什么意思？`;
+	// No meaning saved yet: judge by the original sentence (or the usual sense).
+	const expected = word.meaning || (word.sentence ? `按原句理解“${word.word}”：${word.sentence}` : `“${word.word}”的通常意思`);
 	const content = {
 		prop_ids: [word.id], facet: (input.modality === "text" ? "recall" : "speak") as CompanionItem["facet"],
-		prompt_spoken: `“${word.word}”是什么意思？`, prompt_text: prompt, expected: word.meaning, rubric: [word.meaning],
-		hints: { R1: word.sentence ? "回到原句，看它前后在说什么。" : "回想你是在哪里遇到这个词的。", R2: "先想它在句子里是什么词性，再说意思。", R3: `参考答案：${word.meaning}` },
+		prompt_spoken: `“${word.word}”是什么意思？`, prompt_text: prompt, expected, rubric: [word.meaning || "说出这个词在原句里的意思。"],
+		hints: { R1: word.sentence ? "回到原句，看它前后在说什么。" : "回想你是在哪里遇到这个词的。", R2: "先想它在句子里是什么词性，再说意思。", R3: word.meaning ? `参考答案：${word.meaning}` : "还没记下释义，可以在生词本里补上。" },
 		confusion_with: [] as string[],
 	};
 	const item_id = "ri_" + createHash("sha256").update(JSON.stringify(content)).digest("hex").slice(0, 32);
