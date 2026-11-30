@@ -228,12 +228,14 @@ export interface DemoToolInput {
 	brief: string;
 }
 
+export const DEMO_UNTESTED_NO_BROWSER = "未自测（没有浏览器）";
+
 export interface DemoResult {
 	title: string;
 	/** Self-contained single-file HTML/JS document (sandboxed-iframe ready). */
 	html: string;
 	/** The builder sub-agent headlessly executed the demo before delivery. */
-	tested: true;
+	tested: boolean;
 	notes?: string;
 }
 
@@ -391,10 +393,15 @@ function steerText(kind: JobKind, result: JobResult): string {
 		return `Research complete — the researcher's full brief follows. Weave it into the lesson and cite its sources when you use its findings:\n\n${(result as ResearchResult).brief}`;
 	if (kind === "pdf")
 		return `PDF reading complete — the reader's brief on "${(result as PdfResult).path}" follows, with page citations. Weave it into the lesson and cite pages when you use it:\n\n${(result as PdfResult).brief}`;
-	if (kind === "demo")
-		return `The demo "${(result as DemoResult).title}" is built, headlessly tested, and rendered in the lesson. Builder notes: ${
-			(result as DemoResult).notes ?? "(none)"
-		}.\nTeach with it — reference its controls by name and point the learner at what to try.`;
+	if (kind === "demo") {
+		const demo = result as DemoResult;
+		const delivery = demo.tested ? "built, headlessly tested, and rendered" : "built and rendered";
+		let notes = demo.notes ?? "";
+		if (!demo.tested && !notes.startsWith(DEMO_UNTESTED_NO_BROWSER)) {
+			notes = [DEMO_UNTESTED_NO_BROWSER, notes].filter(Boolean).join("\n");
+		}
+		return `The demo "${demo.title}" is ${delivery} in the lesson. Builder notes: ${notes || "(none)"}.\nTeach with it — reference its controls by name and point the learner at what to try.`;
+	}
 	if ((result as VisualResult).image)
 		return `The annotated image is drawn, verified by inspection, and rendered in the lesson. Maker notes: ${
 			(result as VisualResult).notes ?? "(none)"

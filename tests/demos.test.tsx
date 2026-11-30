@@ -717,11 +717,20 @@ describe("demo builder (fake model + fake headless)", () => {
 		assert.match(result.notes ?? "", /ReferenceError/);
 	});
 
-	it("fails fast with a clear message when no Chrome is available (never skips testing)", async () => {
-		const model = scriptedModel([{ text: "should never be reached" }]);
+	it("delivers without a browser and reports the actual verification state", async () => {
+		const model = scriptedModel([
+			{ toolCalls: [{ toolCallId: "w1", toolName: "write_demo", input: { html: GOOD_HTML } }] },
+			{ text: "Use the slider to compare the curves." },
+		]);
 		const result = await runDemoBuilder({ title: "T", brief: "b" }, { engine: model, headless: noChromeHeadless() });
-		assert.equal(result.html, "");
-		assert.match(result.notes ?? "", /^FAILED: .*Chrome/);
+		assert.equal(result.html, GOOD_HTML);
+		assert.equal(result.tested, false);
+		assert.match(result.notes ?? "", /^未自测（没有浏览器）\nUse the slider/);
+		const job = { id: "jd", kind: "demo", toolCallId: "cd" } as const;
+		const steer = buildSubagentSteer(job, result);
+		assert.match(steer.content, /未自测（没有浏览器）/);
+		assert.doesNotMatch(steer.content, /headlessly tested/);
+		assert.match(buildSubagentSteer(job, { title: "T", html: GOOD_HTML, tested: true }).content, /headlessly tested/);
 	});
 
 	it("fails when the model never writes a demo", async () => {

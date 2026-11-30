@@ -4,7 +4,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 import { serverExecute } from "../tool-execute.ts";
 import type { PiEngine } from "../models.ts";
 import { runSubagent } from "./pi-run.ts";
-import type { DemoResult } from "../../core/contracts.ts";
+import { DEMO_UNTESTED_NO_BROWSER, type DemoResult } from "../../core/contracts/jobs.ts";
 import { getHeadless, type DemoRunResult, type HeadlessApi } from "./headless.ts";
 import { healToolRecord } from "../tools/heal.ts";
 
@@ -63,17 +63,17 @@ Build quality:
 - Smooth enough interaction; requestAnimationFrame for animation, not setInterval when it matters.
 - Dark-mode neutral: pick a clean light background for the demo area so it reads on any card.
 
-THE HOUSE RULE — never deliver untested:
+SELF-TEST:
 1. Call write_demo with the complete HTML document.
 2. Call run_demo. It loads the file in a headless browser, waits ~2s, and reports console errors, uncaught
    errors (window.onerror), and failed requests. Optionally pass a probe: a JS expression evaluated in
    the page (e.g. "typeof window.simulate === 'function'" or a state assertion) to check deeper.
 3. If run_demo reports problems, FIX the document and call write_demo again, then run_demo again.
    Iterate until run_demo reports PASSED.
-4. Only then finish. Your final message is 1-3 sentences of NOTES for the teacher (what the demo shows,
+4. Finish after a passing test or if run_demo reports that no browser is available. Your final message is 1-3 sentences of NOTES for the teacher (what the demo shows,
    its controls, what to try) — NEVER the HTML itself.
 
-Never claim success you did not see: a PASSED run_demo is the only definition of done.`;
+Only describe a test as passed when run_demo reported PASSED.`;
 
 interface BuilderState {
 	html: string | null;
@@ -113,7 +113,7 @@ export function createDemoBuilderTools(
 				if (!html || html.trim().length === 0) return "ERROR: empty document — write the full HTML.";
 				state.html = html;
 				onActivity?.(`write_demo: ${(html.length / 1024).toFixed(1)} KB`);
-				return `Saved (${html.length} bytes). Now call run_demo to test it — never deliver untested.`;
+				return `Saved (${html.length} bytes). Call run_demo to test it if a browser is available.`;
 			}),
 		},
 		run_demo: {
@@ -187,11 +187,7 @@ export async function runDemoBuilder(input: DemoBuilderInput, opts: DemoBuilderO
 	const brief = input.brief.trim() || "(no brief)";
 	const notes = (text: string) => (text.trim() ? text.trim() : undefined);
 
-	const reason = headless.unavailableReason();
-	if (reason) {
-		return { title, html: "", tested: true, notes: `FAILED: ${reason}` };
-	}
-
+	const browserUnavailable = headless.unavailableReason();
 	const state: BuilderState = { html: null, testedHtml: null, lastResult: null };
 
 	const prompt = [
@@ -199,7 +195,9 @@ export async function runDemoBuilder(input: DemoBuilderInput, opts: DemoBuilderO
 		`Brief (all you know about the lesson — this comes from the teacher, verbatim):`,
 		brief,
 		"",
-		"Build the demo, test it with run_demo, iterate until PASSED, then finish with your notes.",
+		browserUnavailable
+			? "No test browser is installed. Write the demo and finish with your notes."
+			: "Build the demo, test it with run_demo, iterate until PASSED, then finish with your notes.",
 	].join("\n");
 
 	let finalText = "";
@@ -231,9 +229,11 @@ export async function runDemoBuilder(input: DemoBuilderInput, opts: DemoBuilderO
 		};
 	}
 
-	// The verify gate: the delivered html must have a clean headless run —
-	// even when the model claims success or forgets the final run_demo.
+	// Verify the final HTML with a browser whenever one is available.
 	if (state.testedHtml !== state.html || !state.lastResult?.ok) {
+		if (headless.unavailableReason()) {
+			return { title, html: state.html, tested: false, notes: [DEMO_UNTESTED_NO_BROWSER, notes(finalText)].filter(Boolean).join("\n") };
+		}
 		opts.onActivity?.("final verification");
 		let verify: DemoRunResult;
 		try {
