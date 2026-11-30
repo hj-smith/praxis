@@ -37,7 +37,6 @@ after(() => {
 
 const { sendToUserTool } = await import("../src/agent/tools/send-to-user.ts");
 const { practiceTools } = await import("../src/agent/tools/practice.ts");
-const { NARRATION_BLOCK_REASON, NARRATION_GUARD_MAX_BLOCKS, SEND_TO_USER_DELIVERY_RULE } = await import("../src/agent/narration-guard.ts");
 const { bareQuestionTools, createProberAgent, createTeacherAgent, createPracticeAgent, composeInstructions } = await import("../src/agent/teacher-agent.ts");
 const { SEND_TO_USER_TOOL, activeProblemOf, asAgentMessages, danglingQuestionOf, newUserMessage, sendToUserText, toLlmMessages, userFacingTextOf } = await import("../src/core/native-messages.ts");
 const { coverageOf, messageFingerprint, messageViewLines, teacherProseBlocks } = await import("../src/core/coverage.ts");
@@ -103,7 +102,6 @@ describe("send_to_user model gate", () => {
 			for (const [kind, factory] of Object.entries(factories)) {
 				const agent = factory({ engine });
 				const offered = enabled && kind !== "practice";
-				const guarded = offered && kind === "teacher";
 				const output = agent.state.tools.find((tool) => tool.name === SEND_TO_USER_TOOL);
 				assert.equal(Boolean(output), offered, kind);
 				if (offered) {
@@ -111,7 +109,7 @@ describe("send_to_user model gate", () => {
 					assert.equal(typeof output!.prepareArguments, "function", "standard argument healing is wired");
 				}
 				const composed = composeInstructions(kind as keyof typeof factories);
-				assert.equal(agent.state.systemPrompt, guarded ? `${composed}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : composed);
+				assert.equal(agent.state.systemPrompt, composed);
 			}
 		});
 	}
@@ -121,7 +119,6 @@ describe("send_to_user model gate", () => {
 		for (const factory of [factories.teacher, factories.practice]) {
 			const agent = factory({ engine, tools: {} });
 			assert.deepEqual(agent.state.tools, []);
-			assert.ok(!agent.state.systemPrompt.includes(SEND_TO_USER_DELIVERY_RULE));
 		}
 	});
 
@@ -408,28 +405,19 @@ const narration = () => ({
 });
 const guardQuestion = (id: string) => fauxToolCall("quiz", guardQuizInput, { id });
 
-describe("narration guard native flow (offline)", () => {
+describe("teacher delivery without the narration guard (offline)", () => {
 	for (const [provider, id] of [
 		["anthropic", "claude-sonnet-5-5"],
 		["openrouter", "anthropic/claude-sonnet-5.5"],
 		["amazon-bedrock", "us.anthropic.claude-sonnet-5-5-v1:0"],
 		["claude-code", "sonnet"],
 	] as const) {
-		it(`${provider}: rejects undelivered narration, retries, persists errors, then stops on the delivered question`, async () => {
-			const lesson = "**Synthetic delivered lesson:** two pairs make four.";
+		it(`${provider}: runs the first question even if its narration was not delivered`, async () => {
 			const { engine, faux } = scripted(provider, id, [
-				fauxAssistantMessage([narration(), guardQuestion("blocked-question")], { stopReason: "toolUse" }),
-				(context) => {
-					const rejection = context.messages.find((m) => m.role === "toolResult" && m.toolCallId === "blocked-question");
-					assert.equal(rejection?.role, "toolResult");
-					if (rejection?.role !== "toolResult") assert.fail("missing retry error");
-					assert.equal(rejection.isError, true);
-					assert.deepEqual(rejection.content, [{ type: "text", text: NARRATION_BLOCK_REASON }]);
-					return fauxAssistantMessage([narration(), outputCall(lesson), guardQuestion("delivered-question")], { stopReason: "toolUse" });
-				},
+				fauxAssistantMessage([narration(), guardQuestion("first-question")], { stopReason: "toolUse" }),
 				fauxAssistantMessage("Must not continue past a successfully posed question."),
 			]);
-			const chat = chatStore.createChat("Synthetic guarded delivery");
+			const chat = chatStore.createChat("Synthetic question delivery");
 			const user = newUserMessage("Explain synthetic addition.");
 			chatStore.saveMessages(chat.id, [user]);
 			const agent = createTeacherAgent(undefined, { engine, messages: asAgentMessages([user]) });
@@ -439,19 +427,30 @@ describe("narration guard native flow (offline)", () => {
 			});
 			const wire = await new Response(handle.subscribe()).text();
 			assert.ok(wire.endsWith("data: [DONE]\n\n"));
-			assert.equal(faux.state.callCount, 2);
+			assert.equal(faux.state.callCount, 1);
 			const saved = chatStore.getChat(chat.id)!.messages;
-			assert.ok(saved.some((m) => m.role === "toolResult" && m.toolCallId === "blocked-question" && m.isError));
-			assert.equal(danglingQuestionOf(saved)?.toolCallId, "delivered-question");
-			assert.deepEqual(prose(projectView(saved)), [lesson]);
-			assert.deepEqual(prose(projectView(JSON.parse(JSON.stringify(saved)))), [lesson]);
-			assert.deepEqual(teacherProseBlocks(saved), [lesson]);
-			assert.equal(sessionMarkdown(saved).split(lesson).length - 1, 1);
+			assert.equal(danglingQuestionOf(saved)?.toolCallId, "first-question");
+			assert.ok(!saved.some((m) => m.role === "toolResult" && m.isError));
 		});
 	}
 
+	it("streams and persists ordinary prose when the teacher promises a question without calling a tool", async () => {
+		const lesson = "下面我出一道题。";
+		const { engine, faux } = scripted("anthropic", "claude-sonnet-5-5", [fauxAssistantMessage([narration(), fauxText(lesson)])]);
+		const chat = chatStore.createChat("Synthetic lesson");
+		const user = newUserMessage("Continue teaching.");
+		chatStore.saveMessages(chat.id, [user]);
+		const agent = createTeacherAgent(undefined, { engine, messages: asAgentMessages([user]) });
+		const handle = runPiTurn({ agent, onFinish: (messages, aborted) => { persistTurn(chatStore, chat.id, 1, messages, aborted); } });
+		assert.match(await new Response(handle.subscribe()).text(), /data: \[DONE\]/);
+		assert.equal(faux.state.callCount, 1);
+		const saved = chatStore.getChat(chat.id)!.messages;
+		assert.deepEqual(prose(projectView(saved)), [lesson]);
+		assert.equal(danglingQuestionOf(saved), null);
+	});
+
 	for (const outputFirst of [true, false]) {
-		it(`requires successful preceding output in the same batch (${outputFirst ? "output first" : "question first"})`, async () => {
+		it(`delivers both outputs in one batch (${outputFirst ? "output first" : "question first"})`, async () => {
 			const output = outputCall("A synthetic lesson.");
 			const question = guardQuestion("ordered-question");
 			const { engine, faux } = scripted("anthropic", "claude-sonnet-5-5", [
@@ -460,29 +459,27 @@ describe("narration guard native flow (offline)", () => {
 			]);
 			const agent = createTeacherAgent(undefined, { engine });
 			await agent.prompt("Pose a synthetic check.");
-			assert.equal(faux.state.callCount, outputFirst ? 1 : 2);
+			assert.equal(faux.state.callCount, 1);
 			const questionResult = agent.state.messages.find((m) => m.role === "toolResult" && m.toolCallId === "ordered-question");
-			assert.equal(questionResult?.role === "toolResult" && questionResult.isError, !outputFirst);
-			assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolName === SEND_TO_USER_TOOL && !m.isError), "a blocked question does not cancel its sibling output");
+			assert.equal(questionResult?.role === "toolResult" && questionResult.isError, false);
+			assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolName === SEND_TO_USER_TOOL && !m.isError));
 		});
 	}
 
-	it("does not let a failed output call end the run behind a successful question", async () => {
+	it("finishes on a successful question even if a sibling output call fails", async () => {
 		const { engine, faux } = scripted("anthropic", "claude-sonnet-5-5", [
 			fauxAssistantMessage([narration(), outputCall(" \n "), guardQuestion("undelivered-question")], { stopReason: "toolUse" }),
 			fauxAssistantMessage([narration(), outputCall("A repaired lesson.", "repaired-output"), guardQuestion("repaired-question")], { stopReason: "toolUse" }),
 		]);
 		const agent = createTeacherAgent(undefined, { engine });
 		await agent.prompt("Pose a synthetic check.");
-		assert.equal(faux.state.callCount, 2);
-		for (const callId of ["send-1", "undelivered-question"]) {
-			assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolCallId === callId && m.isError));
-		}
+		assert.equal(faux.state.callCount, 1);
+		assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolCallId === "send-1" && m.isError));
+		assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolCallId === "undelivered-question" && !m.isError));
 		const messages = agent.state.messages.map((m, i) => ({ ...m, id: `repair-${i}` })) as LhMessage[];
-		assert.deepEqual(prose(projectView(messages)), ["A repaired lesson."]);
-	});
+		assert.deepEqual(prose(projectView(messages)), []);	});
 
-	it("does not borrow an earlier response's output to satisfy new narration", async () => {
+	it("runs the question normally after an earlier response delivered prose", async () => {
 		const { engine, faux } = scripted("anthropic", "claude-sonnet-5-5", [
 			fauxAssistantMessage([outputCall("An earlier synthetic explanation.")], { stopReason: "toolUse" }),
 			fauxAssistantMessage([narration(), guardQuestion("new-narration")], { stopReason: "toolUse" }),
@@ -490,8 +487,8 @@ describe("narration guard native flow (offline)", () => {
 		]);
 		const agent = createTeacherAgent(undefined, { engine });
 		await agent.prompt("Continue synthetic teaching.");
-		assert.equal(faux.state.callCount, 3);
-		assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolCallId === "new-narration" && m.isError));
+		assert.equal(faux.state.callCount, 2);
+		assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolCallId === "new-narration" && !m.isError));
 	});
 
 	it("keeps explicitly injected registries free of delivery instructions and enforcement", async () => {
@@ -499,24 +496,10 @@ describe("narration guard native flow (offline)", () => {
 			fauxAssistantMessage([narration(), guardQuestion("caller-owned-question")], { stopReason: "toolUse" }),
 		]);
 		const agent = createTeacherAgent(undefined, { engine, tools: bareQuestionTools() });
-		assert.ok(!agent.state.systemPrompt.includes(SEND_TO_USER_DELIVERY_RULE));
 		assert.ok(!agent.state.tools.some((tool) => tool.name === SEND_TO_USER_TOOL));
 		await agent.prompt("Pose a synthetic caller-owned check.");
 		assert.equal(faux.state.callCount, 1);
 		assert.ok(agent.state.messages.some((m) => m.role === "toolResult" && m.toolCallId === "caller-owned-question" && !m.isError));
-	});
-
-	it("stands down after two blocked calls and resets on reconstruction", async () => {
-		assert.equal(NARRATION_GUARD_MAX_BLOCKS, 2);
-		for (let run = 0; run < 2; run++) {
-			const { engine, faux } = scripted("anthropic", "claude-sonnet-5-5", Array.from({ length: 3 }, (_, i) =>
-				fauxAssistantMessage([narration(), guardQuestion(`budget-${i}`)], { stopReason: "toolUse" })));
-			const agent = createTeacherAgent(undefined, { engine });
-			await agent.prompt("Pose a synthetic check.");
-			assert.equal(faux.state.callCount, 3);
-			const results = agent.state.messages.filter((m) => m.role === "toolResult" && m.toolName === "quiz");
-			assert.deepEqual(results.map((m) => m.role === "toolResult" && m.isError), [true, true, false]);
-		}
 	});
 
 	for (const type of ["predict", "check"] as const) {
