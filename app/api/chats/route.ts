@@ -27,9 +27,13 @@ export async function GET(req?: Request) {
 }
 
 export async function POST(req: Request) {
-	const body = (await req.json().catch(() => ({}))) as {
-		title?: unknown; kind?: unknown; graphContext?: unknown; language?: unknown;
-	};
+	let body: { title?: unknown; kind?: unknown; graphContext?: unknown; language?: unknown };
+	try {
+		const text = await req.text();
+		body = text === "" ? {} : JSON.parse(text);
+	} catch (error) {
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 });
+	}
 	if (body.language !== undefined && !isLanguageContext(body.language)) {
 		return Response.json({ error: "Invalid language context" }, { status: 400 });
 	}

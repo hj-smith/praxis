@@ -371,7 +371,7 @@ export function SessionRow({
 		>
 			<SessionStatus busy={chat.busy || chat.compacting} />
 			<span className="min-w-0 flex-1">
-				<span className={cn("block truncate", sidebarNameFont(compact))}>{displayTitle(chat.title, chat.kind)}</span>
+				<span className={cn("block truncate", sidebarNameFont(compact))}>{displayTitle(chat.title, chat.kind) || t("main.untitledSession")}</span>
 				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat, t)}</span>}
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —
@@ -690,11 +690,10 @@ function SessionsSidebar() {
 	// commit rides the SAME plumbing as the header rename — PUT the title,
 	// then lh:chat-renamed patches every listener (this sidebar's own
 	// listener patches the snapshot instantly; an open chat header hears
-	// it too). Esc discards; empty commit discards (the header's rules).
+	// it too). Esc discards the edit.
 	const commitRename = useCallback(async (id: string, next: string) => {
 		setRenamingId(null);
 		const t = next.trim();
-		if (t === "") return;
 		try {
 			const res = await fetch(`/api/chats/${id}`, {
 				method: "PUT",

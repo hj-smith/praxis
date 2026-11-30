@@ -1,12 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stores } from "../src/server/stores.ts";
-import { PATCH, DELETE } from "../app/api/chats/[id]/route.ts";
+import { PATCH, PUT, DELETE } from "../app/api/chats/[id]/route.ts";
 import { GET } from "../app/api/chats/route.ts";
 
 const move = (id: string, action: string) => PATCH(new Request(`http://localhost/api/chats/${id}`, {
  method: "PATCH", body: JSON.stringify({ action }),
 }), { params: Promise.resolve({ id }) });
+
+test("PATCH and PUT can clear a session title without reordering it", async () => {
+ const chat = stores.chatStore.createChat("A title to clear");
+ const url = `http://localhost/api/chats/${chat.id}`;
+ const ctx = { params: Promise.resolve({ id: chat.id }) };
+ const rename = (method: "PUT" | "PATCH", title: string) => (method === "PUT" ? PUT : PATCH)(new Request(url, {
+  method, body: JSON.stringify({ title }),
+ }), ctx);
+ for (const method of ["PATCH", "PUT"] as const) {
+  await rename("PUT", "Restored title");
+  const response = await rename(method, "");
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { title: "" });
+  assert.equal(stores.chatStore.getChat(chat.id)?.title, "");
+  assert.equal(stores.chatStore.getChat(chat.id)?.updatedAt, chat.updatedAt);
+ }
+});
 
 test("archive and trash are reversible, preserve content and graph, and permanent delete keeps existing modes", async () => {
  const chat = stores.chatStore.createChat("Lifecycle fixture");

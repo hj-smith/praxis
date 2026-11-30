@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SessionRow, timeAgo } from "../components/sidebar.tsx";
+import { I18nProvider } from "../lib/i18n/index.ts";
 import type { ChatListItem } from "../src/core/index.ts";
 
 function item(overrides: Partial<ChatListItem>): ChatListItem {
@@ -39,6 +40,10 @@ function render(chat: ChatListItem, active = false) {
 }
 
 describe("SessionRow", () => {
+	it("displays 未命名 for a cleared title in the Chinese sidebar", () => {
+		const html = renderToStaticMarkup(<I18nProvider initialLocale="zh-CN"><SessionRow chat={item({ title: "" })} active={false} onOpen={() => {}} /></I18nProvider>);
+		assert.match(html, />未命名<\/span>/);
+	});
 	it("no phase strips, no phase colors — the retired decoration", () => {
 		const html = render(item({ phase: "teach" }));
 		assert.ok(!html.includes("phase-strip"), "strip removed by design (too busy)");

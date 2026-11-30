@@ -51,23 +51,25 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	});
 }
 
-/**
- * Rename (2026-09-17): the header's click-to-edit title commits here.
- * Validation is a single rule — a non-empty string after trim (the store's
- * "Untitled session" floor is never reached from this route). updatedAt is
- * deliberately NOT bumped: a rename must not reorder the sidebar (same
- * rule as the settings PUT).
- */
+/** A rename leaves updatedAt alone to preserve sidebar order. */
+function renameSession(id: string, title: unknown): Response {
+	if (typeof title !== "string") return Response.json({ error: "title must be a string" }, { status: 400 });
+	try {
+		if (!getChat(id)) return Response.json({ error: "Not found" }, { status: 404 });
+		return Response.json({ title: stores.chatStore.renameChat(id, title).title });
+	} catch (error) {
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+	}
+}
+
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
-	if (!getChat(id)) return Response.json({ error: "Not found" }, { status: 404 });
-	const body = (await req.json().catch(() => null)) as { title?: unknown } | null;
-	if (typeof body?.title !== "string" || body.title.trim() === "") {
-		return Response.json({ error: "title must be a non-empty string" }, { status: 400 });
+	try {
+		const body = await req.json();
+		return renameSession(id, body?.title);
+	} catch (error) {
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 });
 	}
-	const title = body.title.trim();
-	const record = stores.chatStore.renameChat(id, title);
-	return Response.json({ title: record.title });
 }
 
 /**
@@ -123,10 +125,11 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
 }
 
 
-/** Reversible organization; permanent deletion remains the explicit DELETE route. */
+/** Rename or change reversible organization. */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
-	const { action } = await req.json();
+	const { action, title } = await req.json();
+	if (action === undefined && title !== undefined) return renameSession(id, title);
 	if (!["archive", "unarchive", "trash", "restore"].includes(action)) return Response.json({ error: "Unknown action" }, { status: 400 });
 	const record = moveChat(id, action);
 	return record ? Response.json({ ok: true, archivedAt: record.archivedAt, trashedAt: record.trashedAt }) : Response.json({ error: "Not found" }, { status: 404 });

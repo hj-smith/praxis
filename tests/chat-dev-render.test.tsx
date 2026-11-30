@@ -19,7 +19,7 @@ import { DEFAULT_THEME } from "../src/core/themes.ts";
 // Production builds skip the seal, so only dev broke. This renders the chat
 // the same way, inside the providers app/layout.tsx and AppShell give it.
 describe("chat server render (React development build)", () => {
-	it("renders an empty teaching chat without throwing", () => {
+	for (const title of ["Dev render", ""]) it(`renders a teaching chat with title ${JSON.stringify(title)}`, () => {
 		const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
 		const html = renderToString(
 			<AppRouterContext.Provider value={router}>
@@ -31,7 +31,7 @@ describe("chat server render (React development build)", () => {
 							<ActivityProvider>
 								<InteractionLayersProvider>
 									<SettingsDialogProvider>
-										<Chat chatId="chat_dev_render" title="Dev render" kind="teach" initialMessages={[]} initialConfigured={false} />
+										<Chat chatId="chat_dev_render" title={title} kind="teach" initialMessages={[]} initialConfigured={false} />
 									</SettingsDialogProvider>
 								</InteractionLayersProvider>
 							</ActivityProvider>
@@ -42,6 +42,6 @@ describe("chat server render (React development build)", () => {
 			</PathnameContext.Provider>
 			</AppRouterContext.Provider>,
 		);
-		assert.match(html, /Dev render/);
+		assert.ok(html.includes(`>${title || "Untitled session"}</button>`));
 	});
 });

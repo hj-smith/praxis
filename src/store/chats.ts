@@ -215,15 +215,12 @@ function saveSettings(id: string, settings: ChatSettings): void {
 	writeChat(record);
 }
 
-/** Rename a session (the header's click-to-edit title, 2026-09-17). Like
- * saveSettings, a rename is NOT conversation activity: updatedAt stays put
- * so sidebar order never churns. Same fallback as createChat — the empty
- * string becomes "Untitled session" (the API gate rejects it first; this
- * is the honest floor for any other caller). */
+/** A manual rename keeps its exact meaning, including a cleared title.
+ * Like saveSettings, it leaves updatedAt alone to preserve sidebar order. */
 function renameChat(id: string, title: string): ChatRecord {
 	const record = getChat(id);
 	if (!record) throw new Error(`Chat not found: ${id}`);
-	record.title = title.trim() || "Untitled session";
+	record.title = title.trim();
 	record.titleSource = "user";
 	writeChat(record);
 	emit("chats-changed", {});

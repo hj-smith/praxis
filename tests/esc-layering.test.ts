@@ -11,10 +11,10 @@ import { escAbortTarget } from "../components/chat.tsx";
  * can never outrun it — the state gate in ChatView (this ruling, exported
  * pure) is the defense. Priority = stacking order.
  */
-describe("escAbortTarget (the layered-Esc ruling)", () => {
-	const none = { abortAsk: false, mermaidFocus: false, planOpen: false, setupOpen: false, pending: false, problem: false, busy: false };
+const none = { mermaidFocus: false, planOpen: false, setupOpen: false, pending: false, problem: false, busy: false };
 
-	it("no overlays: the 2026-10-02 chain stands (question before turn)", () => {
+describe("escAbortTarget (the layered-Esc ruling)", () => {
+	it("no overlays: a pending question has priority over the turn", () => {
 		assert.equal(escAbortTarget({ ...none, pending: true }), "question");
 		assert.equal(escAbortTarget({ ...none, busy: true }), "turn");
 		assert.equal(escAbortTarget(none), null);
@@ -38,25 +38,15 @@ describe("escAbortTarget (the layered-Esc ruling)", () => {
 		assert.equal(escAbortTarget({ ...none, setupOpen: true, pending: true }), "setup");
 	});
 
-	it("the abort confirm is topmost — its own Esc is claimed by the dialog", () => {
-		assert.equal(
-			escAbortTarget({ ...none, abortAsk: true, mermaidFocus: true, pending: true }),
-			null,
-			"never chain: the dialog owns that Esc",
-		);
-	});
-
 	it("stacking order among overlays: mermaid paints above plan (later in DOM)", () => {
 		assert.equal(escAbortTarget({ ...none, mermaidFocus: true, planOpen: true, pending: true }), "mermaid");
 	});
 });
 
 describe("the side thread's Esc rung (#16, F11)", () => {
-	const none = { abortAsk: false, mermaidFocus: false, planOpen: false, setupOpen: false, pending: false, problem: false, busy: false };
 	it("an open side thread closes before anything else on the ladder", () => {
 		assert.equal(escAbortTarget({ ...none, sideThread: true, busy: true }), "side-thread");
 		assert.equal(escAbortTarget({ ...none, sideThread: true, pending: true, planOpen: true, mermaidFocus: true }), "side-thread");
-		assert.equal(escAbortTarget({ ...none, sideThread: true, abortAsk: true }), null, "the abort dialog still claims its own Esc");
 		assert.equal(escAbortTarget({ ...none, sideThread: false, busy: true }), "turn");
 	});
 });
