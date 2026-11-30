@@ -316,7 +316,7 @@ describe("settings parsing and UI", () => {
 		assert.deepEqual(composeFileRestriction(on, false).fileAccess, { restricted: false, folders: [" ~/Study "] });
 	});
 	it("SSR makes OFF, empty ON, editable folders and fail-closed errors explicit", () => {
-		const render = (agent?: Parameters<typeof AgentSection>[0]["agent"], fileAccessError?: string) => renderToStaticMarkup(React.createElement(AgentSection, { agent, fileAccessError, models: undefined, graph: undefined, compaction: undefined, onSectionChange: () => true, onModelsChange: () => {}, onCompactionChange: () => true }));
+		const render = (agent?: Parameters<typeof AgentSection>[0]["agent"], fileAccessError?: Parameters<typeof AgentSection>[0]["fileAccessError"]) => renderToStaticMarkup(React.createElement(AgentSection, { agent, fileAccessError, models: undefined, graph: undefined, compaction: undefined, onSectionChange: () => true, onModelsChange: () => {}, onCompactionChange: () => true }));
 		const off = render();
 		assert.match(off, /Broad local source access/);
 		assert.match(off, /aria-checked="false"[^>]*aria-label="Restrict to listed folders"/);
@@ -329,6 +329,14 @@ describe("settings parsing and UI", () => {
 		assert.match(populated, /aria-checked="true"[^>]*aria-label="Restrict to listed folders"/);
 		assert.match(render({ fileAccess: { restricted: false, folders: [a] } }), /file-access-remove/);
 		assert.match(render({ fileAccess: { restricted: false, folders: ["relative", "relative"] } }), /Expected an absolute path or ~\/folder\./);
+		const missing = path.join(a, "not-present");
+		const mixed = render({ fileAccess: { restricted: true, folders: [` ${a} `, "relative", missing] } }, [
+			{ index: 1, reason: "expected an absolute path" }, { index: 2, reason: "ENOENT: no such file or directory" },
+		]);
+		assert.equal(mixed.match(/data-testid="file-access-folder-error"/g)?.length, 2);
+		assert.match(mixed, /Expected an absolute path or ~\/folder\./);
+		assert.match(mixed, /ENOENT: no such file or directory/);
+		assert.doesNotMatch(mixed, /file-access-config-error/);
 		const failed = render(undefined, "File-access configuration error: blocked");
 		assert.match(failed, /file-access-config-error/);
 		assert.match(failed, /aria-checked="true"[^>]*aria-label="Restrict to listed folders"/);

@@ -40,10 +40,7 @@ function fileAccessFromRecord(raw: unknown): FileAccessSettingsResult {
 	const value = (agent as Record<string, unknown>).fileAccess;
 	if (value === undefined) return { ok: true, settings: { restricted: false, folders: [] } };
 	const parsed = parseFileAccessSettings(value);
-	if (!parsed.ok || parsed.settings.folders.some((folder) => folder !== "~" && !folder.startsWith("~/") && !path.isAbsolute(folder))) {
-		return { ok: false, error: FILE_ACCESS_ERROR };
-	}
-	return parsed;
+	return parsed.ok ? parsed : { ok: false, error: `${FILE_ACCESS_ERROR} ${parsed.error}` };
 }
 
 let notice: string | null = null;
@@ -103,12 +100,12 @@ function readSettingsJson(): unknown | undefined {
 
 export function readFileAccessSettings(): FileAccessSettingsResult {
 	try {
-		const raw = readSettingsJson();
-		return raw === undefined
+		const text = readTextIfExists(SETTINGS_FILE);
+		return text === undefined
 			? { ok: true, settings: { restricted: false, folders: [] } }
-			: fileAccessFromRecord(raw);
-	} catch {
-		return { ok: false, error: FILE_ACCESS_ERROR };
+			: fileAccessFromRecord(parseStoreJson(SETTINGS_FILE, text));
+	} catch (error) {
+		return { ok: false, error: `${FILE_ACCESS_ERROR} ${error instanceof Error ? error.message : String(error)}` };
 	}
 }
 
