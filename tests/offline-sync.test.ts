@@ -27,7 +27,7 @@ test("offline packs include due cards from open lessons while online queues stil
  assert.equal(pack.items.length, 12);
  assert.equal(queue.items.length, 8);
 });
-test("offline replay preserves newer PC reviews and retries change no intervals", async () => {
+test("offline replay preserves newer PC reviews and retries change no intervals", async (t) => {
  const now = Date.now(), hour = 3600000;
  seedCompanionReview(process.env.LH_DATA_DIR!, 12, now);
  const pack = exportOfflinePack({}, now).data, [a,b] = pack.items;
@@ -50,6 +50,20 @@ test("offline replay preserves newer PC reviews and retries change no intervals"
  assert.equal(second.accepted.length, 0);
  assert.equal(companionReviewStore.entries().length, count);
  assert.equal(due(a.prop_ids[0]!, now + 4 * hour), aDue);
+ const { PATCH } = await import("../app/api/review/companion/events/[eventId]/route.ts");
+ t.mock.timers.enable({ apis: ["Date"], now: now + 4 * hour });
+ const correction = await PATCH(new Request("http://fixture/api/review/companion/events/u2", {
+  method: "PATCH", body: JSON.stringify({ grade: "again", miss_class: "cue" }),
+ }), { params: Promise.resolve({ eventId: "u2" }) });
+ assert.equal(correction.status, 200);
+ assert.equal((await correction.json()).data.next_due, bDue);
+ assert.equal(companionReviewStore.entries().length, count);
+ const corrected = companionReviewStore.entries().find(e => e.event_id === "u2")!;
+ assert.deepEqual(corrected.events, []);
+ assert.equal(corrected.superseded![0]!.grade, 1);
+ assert.equal(corrected.superseded![0]!.missClass, "cue");
+ assert.equal(corrected.superseded![0]!.at, now + hour);
+ assert.equal(due(b.prop_ids[0]!, now + 4 * hour), bDue);
 });
 
 test("an eight-day offline pack syncs more than 200 answers and clamps both ends of the clock", async (t) => {

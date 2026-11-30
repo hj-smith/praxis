@@ -73,9 +73,12 @@ export class CompanionReviewStore {
 		if (!queue || !Number.isFinite(Date.parse(queue.created_at))) throw new ReviewError("unknown_item", 404);
 		return queue;
 	}
+	savedItem(itemId: string) {
+		return this.read<CompanionItem | null>(`items/${key(itemId)}.json`, null);
+	}
 	resolve(token: string, itemId: string): CompanionItem {
 		const queue = this.queue(token);
-		const item = this.read<CompanionItem | null>(`items/${key(itemId)}.json`, null);
+		const item = this.savedItem(itemId);
 		if (!queue.item_ids.includes(itemId) || !item || item.item_id !== itemId) throw new ReviewError("unknown_item", 404);
 		return item;
 	}
@@ -98,6 +101,18 @@ export class CompanionReviewStore {
 			this.write("events.json", { version: 1, entries: [...entries, entry] });
 			return entry.result;
 
+		});
+	}
+	async correct(eventId: string, build: (original: CompanionLedgerEntry, entries: CompanionLedgerEntry[]) => CompanionLedgerEntry) {
+		return this.locked((assertOwner) => {
+			const entries = this.entries();
+			const index = entries.findIndex((entry) => entry.event_id === eventId);
+			if (index === -1) throw new ReviewError("unknown_event", 404);
+			const entry = build(entries[index]!, entries);
+			entries[index] = entry;
+			assertOwner();
+			this.write("events.json", { version: 1, entries });
+			return entry.result;
 		});
 	}
 	async recordMany<T>(build: (entries: CompanionLedgerEntry[]) => { added: CompanionLedgerEntry[]; output: T }) {
