@@ -11,7 +11,6 @@ import type { VisualResult } from "../../core/contracts.ts";
 import type { LearnerImage } from "../tools/learner-image.ts";
 import type { PdfFigureImage, PdfFigureSource } from "../tools/pdf-figure.ts";
 import { embedLearnerImage, LEARNER_IMAGE_HREF } from "../../core/learner-image-svg.ts";
-import { annotationPlacementProblem } from "./annotation-svg.ts";
 import { getHeadless, type HeadlessApi } from "./headless.ts";
 
 /**
@@ -208,11 +207,6 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 	const pdf = input.pdf;
 	const maxIterations = opts.maxIterations;
 
-	const reason = headless.unavailableReason();
-	if (reason) {
-		return { svg: "", notes: `FAILED: ${reason}` };
-	}
-
 	const tools = createVisualTools({ pdf: Boolean(pdf) });
 	const toolDeclarations = Object.values(tools);
 	const engine = opts.engine ?? piEngineFor("visualMaker");
@@ -268,11 +262,10 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 	/** Render-only embedding; persisted SVGs keep the small placeholder. */
 	const embed = (svg: string): string => learnerImage ? embedLearnerImage(svg, learnerImage) : svg;
 	const render = (svg: string) => headless.renderSvg(embed(svg), learnerImage ? { nativeOnly: true } : undefined);
-	/** Image mode: the problem with an SVG that doesn't place the picture
-	 *  exactly once (null = fine, and always fine without an image). */
+	/** The learner's picture must be embeddable in the submitted SVG. */
 	const placementProblem = (svg: string): string | null => {
-		if (!learnerImage) return null;
-		return annotationPlacementProblem(svg, learnerImage.width, learnerImage.height);
+		if (!learnerImage || embed(svg) !== svg) return null;
+		return `missing <image href="${LEARNER_IMAGE_HREF}" …/>`;
 	};
 	let currentSvg: string | null = null;
 	/** The svg shown in the most recent render (null = never rendered). */

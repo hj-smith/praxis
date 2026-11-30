@@ -18,7 +18,6 @@ import {
 	createChemRouteHandler,
 	looksLikeCompoundName,
 	renderChemImage,
-	synthesizeChemFallbackSvg,
 } from "../src/server/index.ts";
 import { GET as chemRouteGet } from "../app/api/chem/route.ts";
 import { MessageResponse, ToolContentResponse } from "../components/ai-elements/message.tsx";
@@ -208,48 +207,45 @@ describe("server chem-render & /api/chem route", () => {
 		}
 	});
 
-	it("synthesizes deterministic textbook 2D fallback SVGs when offline or given Markush R-groups", async () => {
+	it("reports the original render error and still serves legacy SVG cache entries", async () => {
 		const cacheDir = makeTempCacheDir();
-		const offlineFetch: typeof fetch = async () => {
-			throw new TypeError("fetch failed: network unreachable");
-		};
-		const rejectFetch: typeof fetch = async () => new Response("Not found", { status: 404 });
+		const offlineFetch: typeof fetch = async () => { throw new TypeError("fetch failed: network unreachable"); };
+		const rejectFetch: typeof fetch = async () => new Response("PubChem cannot resolve R-NH2", { status: 404 });
 
 		try {
-			// Offline network failure still yields 200 crisp SVG (never broken <img>)
 			const handlerOffline = createChemRouteHandler({ cacheDir, fetchImpl: offlineFetch });
-			const oxiraneRes = await handlerOffline(
-				new Request("http://127.0.0.1:3000/api/chem?smiles=CC1CO1&label=%E7%8E%AF%E6%B0%A7%E5%9F%BA"),
-			);
-			assert.equal(oxiraneRes.status, 200);
-			assert.match(oxiraneRes.headers.get("Content-Type") ?? "", /^image\/svg\+xml/);
-			const oxiraneSvg = await oxiraneRes.text();
-			assert.ok(oxiraneSvg.includes("<svg"), "returns valid SVG document");
-			assert.ok(oxiraneSvg.includes(">O<"), "oxirane ring draws oxygen apex");
-
-			// 404 Markush R-NH2 caches deterministic <hash>.svg via writeFileAtomicSync
+			const offline = await handlerOffline(new Request("http://fixture/api/chem?smiles=CC1CO1"));
+			assert.equal(offline.status, 502);
+			assert.deepEqual(await offline.json(), { error: "fetch failed: network unreachable" });
 			const handler404 = createChemRouteHandler({ cacheDir, fetchImpl: rejectFetch });
-			const amineRes = await handler404(
-				new Request("http://127.0.0.1:3000/api/chem?smiles=R-NH2&label=Primary%20amine"),
-			);
-			assert.equal(amineRes.status, 200);
-			assert.equal(amineRes.headers.get("Cache-Control"), "public, max-age=86400");
-			const amineSvg = await amineRes.text();
-			assert.ok(amineSvg.includes("NH") && amineSvg.includes(">2<"), "renders R-NH2 with subscripted 2");
+			const request = new Request("http://fixture/api/chem?smiles=R-NH2&label=Primary%20amine");
+			const rejected = await handler404(request);
+			assert.equal(rejected.status, 404);
+			assert.deepEqual(await rejected.json(), { error: "PubChem cannot resolve R-NH2" });
+			assert.deepEqual(fs.readdirSync(cacheDir), []);
 
-			const cachedFiles = fs.readdirSync(cacheDir);
-			assert.ok(cachedFiles.some((f) => f.endsWith(".svg")), "404 fallback persisted as <hash>.svg");
+			const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><text x="1" y="15">R</text></svg>';
+			fs.writeFileSync(path.join(cacheDir, `${chemCacheKey("R-NH2", "Primary amine")}.svg`), svg);
+			const cached = await handlerOffline(request);
+			assert.equal(cached.status, 200);
+			assert.equal(cached.headers.get("X-Chem-Source"), "cache-svg");
+			assert.equal(await cached.text(), svg);
+		} finally {
+			fs.rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
 
-			// Direct synthesis checks for benzene, C=C double bond, and arbitrary XML-escaped formulas
-			const benzeneSvg = synthesizeChemFallbackSvg("c1ccccc1", "Benzene");
-			assert.ok(benzeneSvg.includes("<polygon"), "benzene hexagon polygon rendered");
-
-			const alkeneSvg = synthesizeChemFallbackSvg("C=C", "Ethylene");
-			assert.ok((alkeneSvg.match(/<line /g) ?? []).length >= 6, "alkene double bond and C-H bonds rendered");
-
-			const arbitrarySvg = synthesizeChemFallbackSvg("Fe2O3<script>", "Iron(III) oxide");
-			assert.ok(!arbitrarySvg.includes("<script>"), "XML special characters escaped safely");
-			assert.ok(arbitrarySvg.includes("&lt;script&gt;"), "escaped literal preserved");
+	it("forwards all 3000 SMILES characters to the renderer", async () => {
+		const cacheDir = makeTempCacheDir();
+		const smiles = "C".repeat(3000);
+		try {
+			const handler = createChemRouteHandler({ cacheDir, fetchImpl: async (_input, init) => {
+				assert.equal(new URLSearchParams(String(init?.body)).get("smiles"), smiles);
+				return new Response(VALID_PNG_BYTES, { status: 200 });
+			} });
+			const response = await handler(new Request(`http://fixture/api/chem?smiles=${smiles}`));
+			assert.equal(response.status, 200);
+			assert.deepEqual(new Uint8Array(await response.arrayBuffer()), VALID_PNG_BYTES);
 		} finally {
 			fs.rmSync(cacheDir, { recursive: true, force: true });
 		}

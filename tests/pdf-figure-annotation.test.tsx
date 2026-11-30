@@ -458,7 +458,7 @@ describe("visual maker with a PDF page (fake model + fake source)", () => {
 		assert.equal(result.image?.snapshotId, finalCrop!.snapshotId);
 	});
 
-	it("re-cropping discards the SVG and switches the placement size", async () => {
+	it("re-cropping discards the old SVG and accepts an image placeholder sized by the maker", async () => {
 		const { source, crops } = await fakeSource();
 		const { engine, requests } = scripted([
 			fauxAssistantMessage([fauxToolCall("crop_page", { x: 40, y: 30, width: 40, height: 30 }, { id: "c1" })], { stopReason: "toolUse" }),
@@ -467,9 +467,8 @@ describe("visual maker with a PDF page (fake model + fake source)", () => {
 				{ stopReason: "toolUse" },
 			),
 			fauxAssistantMessage([fauxToolCall("crop_page", { x: 20, y: 15, width: 60, height: 45 }, { id: "c2" })], { stopReason: "toolUse" }),
-			fauxAssistantMessage([fauxToolCall("write_svg", { svg: marked(40, 30) }, { id: "w2" })], { stopReason: "toolUse" }),
 			fauxAssistantMessage(
-				[fauxToolCall("write_svg", { svg: marked(60, 45) }, { id: "w3" }), fauxToolCall("render_svg", {}, { id: "r3" })],
+				[fauxToolCall("write_svg", { svg: marked(40, 30) }, { id: "w2" }), fauxToolCall("render_svg", {}, { id: "r2" })],
 				{ stopReason: "toolUse" },
 			),
 			fauxAssistantMessage([fauxText("Re-cropped to include the legend.")]),
@@ -477,8 +476,8 @@ describe("visual maker with a PDF page (fake model + fake source)", () => {
 		const result = await runVisualMaker({ brief: "b", pdf: source }, { engine, headless: fakeHeadless() });
 		assert.equal(crops.length, 2);
 		assert.match(text(requests[3]!), /Cropped: 60×45 px .*Your earlier SVG was discarded; write_svg again\./);
-		assert.match(text(requests[4]!), /place the image at its natural 60×45 pixel size/, "the old size is refused");
-		assert.equal(result.svg, marked(60, 45));
+		assert.match(text(requests[4]!), /Saved \(/, "an existing placeholder is accepted regardless of source dimensions");
+		assert.equal(result.svg, marked(40, 30));
 		assert.deepEqual(result.image?.crop, { x: 0.25, y: 0.25, width: 0.75, height: 0.75 });
 		assert.equal(source.imageFor(result.image!.snapshotId)?.width, 60);
 	});
