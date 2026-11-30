@@ -56,8 +56,25 @@ it("preserves the local timeout error without calling Edge", async (test) => {
 	const response = await proxy(ttsRequest({ text: "Hello", lang: "en" }), "tts");
 	assert.equal(response.status, 503);
 	assert.deepEqual(await response.json(), {
-		error: "The local speech service took too long to respond. Please try again once the speech models have loaded.",
+		error: "Speech request timed out after 5 ms",
 		code: "speech_unavailable",
 	});
 	assert.equal(edge.mock.callCount(), 0);
+});
+
+it("uses escaped UTF-8 chunks in order and leaves a local synthesis error on the local engine", async (test) => {
+	const ssml = mockEdge(test);
+	const proxy = createSpeechProxy({ fetch: async () => Response.json({ detail: "VoxCPM2: out of memory" }, { status: 503 }) });
+	const failed = await proxy(ttsRequest({ text: "Hello", lang: "en" }), "tts");
+	assert.equal(failed.status, 503);
+	assert.deepEqual(await failed.json(), { detail: "VoxCPM2: out of memory" });
+	assert.equal(ssml.length, 0);
+
+	const text = "原&文😀".repeat(500);
+	const response = await proxy(ttsRequest({ text, lang: "zh-TW", engine: "edge" }), "tts");
+	assert.equal((await response.arrayBuffer()).byteLength, mp3.byteLength * ssml.length);
+	const parts = ssml.map((body) => body.match(/<prosody[^>]+>(.*)<\/prosody>/u)![1]!);
+	assert.ok(parts.length > 1);
+	assert.ok(parts.every((part) => Buffer.byteLength(part) <= 1800));
+	assert.equal(parts.join("").replaceAll("&amp;", "&"), text);
 });

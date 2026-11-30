@@ -100,7 +100,45 @@ export function isShortSelection(text: string) {
 }
 
 export interface SelectionTranslation { translation: string; meaning: string; lang: string }
-export async function translateSelection(input: { text: string; context?: string; title?: string; target?: string }) {
+type SelectionInput = { text: string; context?: string; title?: string; target?: string };
+
+// The custom route's default 4096 output tokens must fit the translation and its JSON envelope.
+const SELECTION_CHARS_PER_CALL = 1800;
+
+function* selectionChunks(text: string): Generator<string> {
+	const chars = Array.from(text);
+	for (let start = 0; start < chars.length;) {
+		let end = Math.min(start + SELECTION_CHARS_PER_CALL, chars.length);
+		if (end < chars.length) {
+			const halfway = start + SELECTION_CHARS_PER_CALL / 2;
+			let space: number | undefined;
+			for (let i = end - 1; i >= halfway; i--) {
+				if (/[。！？\n]/u.test(chars[i]!) || (/[.!?]/.test(chars[i]!) && /\s/u.test(chars[i + 1]!))) {
+					end = i + 1;
+					break;
+				}
+				if (space === undefined && /\s/u.test(chars[i]!)) space = i + 1;
+			}
+			if (end === start + SELECTION_CHARS_PER_CALL && space !== undefined) end = space;
+		}
+		const chunk = chars.slice(start, end).join("").trim();
+		if (chunk) yield chunk;
+		start = end;
+	}
+}
+
+export async function translateSelection(input: SelectionInput, translate = translateSelectionChunk) {
+	const text = input.text.trim();
+	if (Array.from(text).length <= SELECTION_CHARS_PER_CALL) return translate({ ...input, text });
+	const parts = [];
+	for (const chunk of selectionChunks(text)) parts.push(await translate({ text: chunk, title: input.title, target: input.target }));
+	return {
+		translation: parts.map((part) => part.translation).join("\n"), meaning: "", lang: parts[0]!.lang,
+		cached: parts.every((part) => part.cached),
+	};
+}
+
+async function translateSelectionChunk(input: SelectionInput) {
 	const text = input.text.trim();
 	const target = input.target ?? "zh-CN";
 	const short = isShortSelection(text);

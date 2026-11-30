@@ -10,14 +10,11 @@ export interface SpeechProxyOptions {
 	timeoutMs?: number;
 }
 
-const unavailableMessage = "The local speech service is unavailable. Start the speech service and try again. Browser playback is available as a fallback.";
-const timeoutMessage = "The local speech service took too long to respond. Please try again once the speech models have loaded.";
-
-function unavailable(timedOut: boolean, detail?: string): Response {
-	return Response.json(
-		{ error: timedOut ? timeoutMessage : unavailableMessage, code: "speech_unavailable", ...(detail ? { detail } : {}) },
-		{ status: 503, headers: { "Cache-Control": "no-store" } },
-	);
+function speechFailure(error: unknown): Response {
+	const reason = error instanceof Error ? error.message : String(error);
+	const cause = error instanceof Error && error.cause instanceof Error ? error.cause.message : undefined;
+	return Response.json({ error: cause ? `${reason}: ${cause}` : reason, code: "speech_unavailable" },
+		{ status: 503, headers: { "Cache-Control": "no-store" } });
 }
 
 async function edgePlayback(input: Parameters<typeof synthesizeEdge>[0]): Promise<Response> {
@@ -30,13 +27,11 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 	return async function speechProxy(request: Request, endpoint: SpeechEndpoint): Promise<Response> {
 		const controller = new AbortController();
 		const timeoutMs = options.timeoutMs ?? (endpoint === "health" || endpoint === "voices" ? 5_000 : 300_000);
-		let timedOut = false;
 		let timer: ReturnType<typeof setTimeout>;
 		const deadline = new Promise<never>((_, reject) => {
 			timer = setTimeout(() => {
-				timedOut = true;
+				reject(new Error(`Speech request timed out after ${timeoutMs} ms`));
 				controller.abort();
-				reject(new Error("Speech request timed out"));
 			}, timeoutMs);
 		});
 
@@ -92,18 +87,12 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 				}
 				throw error;
 			}
-			if (upstream.status >= 500) {
-				// Keep the service's own reason (e.g. "only 900 MiB free VRAM") for the settings panel.
-				const detail = await upstream.json().then((body: { detail?: unknown }) => body.detail, () => undefined);
-				return unavailable(false, typeof detail === "string" ? detail : undefined);
-			}
-
 			const responseHeaders = new Headers({ "Cache-Control": "no-store" });
 			for (const name of ["Content-Type", "Content-Disposition", "X-Engine", "X-Cache"]) {
 				const value = upstream.headers.get(name);
 				if (value) responseHeaders.set(name, value);
 			}
-			// Read inside the deadline: a stalled WAV/JSON body must also become a friendly 503.
+			// Read inside the deadline: the body can stall even after the headers arrive.
 			if (endpoint === "voices" && upstream.status === 200) {
 				const voices = await upstream.json() as unknown[];
 				return Response.json([...voices, ...edgeVoices()], { status: upstream.status, headers: responseHeaders });
@@ -129,8 +118,8 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 		};
 		try {
 			return await Promise.race([forward(), deadline]);
-		} catch {
-			return unavailable(timedOut);
+		} catch (error) {
+			return speechFailure(error);
 		} finally {
 			clearTimeout(timer!);
 		}
