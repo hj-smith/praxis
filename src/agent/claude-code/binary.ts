@@ -22,9 +22,7 @@ function getWindowsSearchSpec(env: BinaryLookup["env"], homeDir: string): Search
 
 	return {
 		paths,
-		// Direct spawn deliberately uses no shell. A .cmd-only npm install
-		// is not runnable and must not count as an available provider.
-		names: ["claude.exe"],
+		names: ["claude.exe", "claude.cmd"],
 		knownDirs: [
 			paths.join(homeDir, ".local", "bin"),
 			paths.join(homeDir, ".claude", "local"),
@@ -84,6 +82,28 @@ function isExecutableFile(filePath: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+// Quote a Windows argv token before escaping cmd metacharacters. The npm
+// shim forwards those arguments through %* to the actual CLI.
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
+const escapeCmd = (value: string) => value.replace(CMD_META, "^$1");
+
+export function claudeCommand(binary: string, args: string[]) {
+	if (process.platform !== "win32" || !binary.toLowerCase().endsWith(".cmd")) {
+		return { file: binary, args };
+	}
+	// cmd parses the command line and then parses the shim's %* forwarding.
+	const quoted = args.map(arg => {
+		const value = arg.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+		return escapeCmd(escapeCmd(`"${value}"`));
+	});
+	const command = [escapeCmd(path.win32.normalize(binary)), ...quoted].join(" ");
+	return {
+		file: process.env.ComSpec ?? "cmd.exe",
+		args: ["/d", "/s", "/v:off", "/c", `"${command}"`],
+		windowsVerbatimArguments: true,
+	};
 }
 
 export function getClaudeBinary(): string | null {

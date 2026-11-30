@@ -34,6 +34,7 @@ import { useT, useI18n, type Language, englishT, type T, type TranslationKey } f
  */
 
 import { useEffect, useRef, useState } from "react";
+import { isHexColor } from "@/src/core/settings";
 import {
 	clamp,
 	EXTRACTION_CHUNK_TOKENS_FLOOR,
@@ -226,6 +227,7 @@ function ColorOverrideRow({
 	onCommit: (next: string) => boolean | Promise<boolean>;
 }) {
 	const t = useT();
+	const [invalid, setInvalid] = useState(false);
 	const copy = COLOR_LABELS[colorKey];
 	const label = t(copy.label);
 	const empty = t("upstream.colorEmpty", { themeColor });
@@ -243,8 +245,13 @@ function ColorOverrideRow({
 					placeholder={themeColor}
 					ariaLabel={t("upstream.colorHex", { value1: label.toLowerCase() })}
 					testid={LEGACY_TESTIDS[colorKey] ?? `input-color-${colorKey}`}
-					onCommit={onCommit}
+					onCommit={(next) => {
+						const rejected = colorKey === "background" && next !== "" && !isHexColor(next);
+						setInvalid(rejected);
+						return rejected ? false : onCommit(next);
+					}}
 				/>
+				{invalid && <span role="alert" className="text-xs text-error">{t("upstream.colorUnknown")}</span>}
 			</span>
 		</SettingsRow>
 	);
