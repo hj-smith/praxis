@@ -4,8 +4,6 @@ import { randomUUID } from "node:crypto";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "../models.ts";
 import { usageWasAdmitted } from "../subscription-request-cycle.ts";
 import { createWorkerRequestScope } from "../worker-request-admission.ts";
-import { providerEventObserver } from "../provider-events.ts";
-import { backgroundCaptureStream, createBackgroundCapture } from "../background-capture.ts";
 import type { ModelRole } from "../../../config.ts";
 
 /**
@@ -21,7 +19,7 @@ import type { ModelRole } from "../../../config.ts";
  */
 
 export interface SubagentRunOptions {
-	/** Named core role for engine resolution and opt-in captures. Optional when
+	/** Named core role for engine resolution. Optional when
 	 * an explicit engine is supplied; plugin runs do not invent core roles. */
 	role?: ModelRole;
 	/** Explicit engine (also the off-network test seam); required without a role. */
@@ -49,10 +47,7 @@ export interface SubagentRunOptions {
 	onAssistantMessage?: (message: AssistantMessage, step: number) => void;
 	/** Extra stop rule (extractor: stop after a clean submit). */
 	shouldStop?: (message: AssistantMessage, toolResults: ToolResultMessage[]) => boolean;
-	/** Debug: when set AND LH_PROVIDER_EVENTS=1, raw provider stream
-	 *  events append to data/debug/provider-events/<chatId>.jsonl (context
-	 *  "job:<role>"). Absent or env-off → no observer.
-	 *  Also identifies the source in opt-in LH_BACKGROUND_CAPTURE captures. */
+	/** Source chat identity accepted from callers. */
 	chatId?: string;
 }
 
@@ -76,12 +71,7 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 	if (opts.abortSignal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
 	const engine = subagentEngine(opts.role, opts.engine);
 	let turns = 0;
-	// Debug recorder (owner, 2026-10-04): raw provider events per job run.
-	const providerEvents = opts.chatId && opts.role ? providerEventObserver(opts.chatId, `job:${opts.role}`) : undefined;
 	const sessionId = randomUUID();
-	// Captures have a core-role identity. Explicit plugin engines have no such
-	// role; do not misattribute them or invent a new capture product surface.
-	const capture = opts.role ? createBackgroundCapture({ role: opts.role, runId: sessionId, sourceId: opts.chatId }) : undefined;
 	const requests = opts.bypassWorkerRequestAdmission ? undefined : createWorkerRequestScope(engine.streamFn, opts.abortSignal);
 	const agent = new Agent({
 		identity: APP_IDENTITY,
@@ -94,12 +84,11 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 			tools,
 			messages: opts.messages ?? [],
 		},
-		streamFn: backgroundCaptureStream(requests?.streamFn ?? engine.streamFn, capture),
+		streamFn: requests?.streamFn ?? engine.streamFn,
 		prepareRequest: async () => {
 			if (opts.abortSignal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
 			await opts.beforeRequest?.();
 		},
-		...(providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
 		// 0.87.1: shouldStopAfterTurn → finishTurn (same call point; "end"
 		// exits before the steering poll, exactly the old boolean-true).
 		finishTurn: (turn) => {
@@ -117,7 +106,6 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 	let step = 0;
 	let errorMessage: string | undefined;
 	let aborted = false;
-	let runFailure: unknown;
 
 	try {
 		agent.subscribe(async (event: AgentEvent) => {
@@ -126,7 +114,6 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 				case "message_end":
 					if ((event.message as { role?: string }).role === "assistant") {
 						const m = event.message as AssistantMessage;
-						capture?.reply(m);
 						if (m.stopReason === "aborted") {
 							// The call was cancelled — no completed step, no billed
 							// usage (the abort path asserts zero steps).
@@ -138,8 +125,6 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 						opts.onUsage?.(m.usage);
 						opts.onAssistantMessage?.(m, step);
 						if (m.stopReason === "error") errorMessage = m.errorMessage ?? "Subagent provider error";
-					} else if (event.message.role === "toolResult") {
-						capture?.toolResult(event.message);
 					}
 					break;
 				case "tool_execution_start":
@@ -153,19 +138,14 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 			timestamp: Date.now(),
 		});
 		else await agent.continue();
-	} catch (error) {
-		runFailure = error;
-		throw error;
 	} finally {
 		opts.abortSignal?.removeEventListener("abort", onAbort);
 		requests?.close();
-		capture?.finish(runFailure);
 	}
 
 	if (aborted || opts.abortSignal?.aborted) {
 		const err = new Error("aborted");
 		err.name = "AbortError";
-		capture?.finish(err);
 		throw err;
 	}
 	if (errorMessage !== undefined) throw new Error(errorMessage);

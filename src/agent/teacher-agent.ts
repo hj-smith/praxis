@@ -4,7 +4,6 @@ import path from "node:path"; // [review]
 import { learnerProfileSummary, type LearnerProfile } from "../core/learner-profile.ts"; // [review]
 import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { invalidInputResult, questionResult } from "./tool-execute.ts";
-import { providerEventObserver } from "./provider-events.ts";
 import type { Usage } from "@earendil-works/pi-ai";
 import { PATHS } from "../../config.ts";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "./models.ts";
@@ -21,7 +20,6 @@ import { practiceTools, createPracticeGate, type PracticeGate, type PracticeTool
 import { pluginProblemTools, isPluginProblemPoseAcknowledgment, type NativePluginProblemContribution } from "./plugin-problem-tools.ts";
 import { healToolRecord, withArgumentHeal } from "./tools/heal.ts";
 import { sendToUserApplies, sendToUserTool } from "./tools/send-to-user.ts";
-import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE } from "./narration-guard.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
 import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, isQuestionToolCall, type EnabledTools } from "../core/pending.ts";
@@ -166,12 +164,7 @@ export interface AgentBuildOptions {
 	 *  fresh per turn, honoring enabled overrides (switch on + file
 	 *  exists); absent → the cached pure-source composition. */
 	promptSwitches?: Record<string, boolean>;
-	/** Native conversation identity: the existing persisted chat id, reused
-	 * across reconstructed prober, teacher, and practice Agents.
-	 * Debug: when set AND LH_PROVIDER_EVENTS=1, raw provider stream events
-	 *  (pre-normalization) append to data/debug/provider-events/
-	 *  <chatId>.jsonl via providerEventObserver — the GLM-truncation /
-	 *  DeepSeek-id incident layer. Absent or env-off → no observer. */
+	/** Native conversation identity reused across reconstructed agents. */
 	chatId?: string;
 }
 
@@ -227,16 +220,13 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	// ("practice" is not a ModelRole) honest about that.
 	const engine = opts.engine ?? piEngineFor(kind as "prober" | "teacher");
 	const stopper = makeQuestionStopper(kind);
-	const narrationGuard = narrationGuardApplies(kind, engine.model, opts.tools !== undefined);
-	const narrationHooks = narrationGuard ? makeNarrationGuard() : undefined;
 	const composedPrompt = opts.promptSwitches || opts.language
 		? composeInstructions(kind, opts.promptSwitches, opts.language)
 		: composedInstructions[kind]!;
 	const profileFile = path.join(PATHS.data, "profile.json"); // [review]
 	const profileSummary = existsSync(profileFile) // [review]
 		? learnerProfileSummary(JSON.parse(readFileSync(profileFile, "utf8")) as LearnerProfile) : ""; // [review]
-	const profiledPrompt = profileSummary ? `${composedPrompt}\n\n---\n\n${profileSummary}` : composedPrompt; // [review]
-	const builtinPrompt = narrationGuard ? `${profiledPrompt}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : profiledPrompt;
+	const builtinPrompt = profileSummary ? `${composedPrompt}\n\n---\n\n${profileSummary}` : composedPrompt; // [review]
 	// Bind native read and preserve the kind/model-aware Claude output gate
 	// before resolving additive plugins. Explicit registries remain caller-owned.
 	const builtinTools = [
@@ -260,10 +250,6 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const systemPrompt = contributions?.instructions.length
 		? [builtinPrompt, ...contributions.instructions].join("\n\n---\n\n")
 		: builtinPrompt;
-	// Debug recorder (owner, 2026-10-04): raw provider events when
-	// LH_PROVIDER_EVENTS=1 and the caller handed a chatId; undefined is
-	// the normal no-observer path (tests, env-off).
-	const providerEvents = opts.chatId ? providerEventObserver(opts.chatId, kind) : undefined;
 	const seenInputs = new Set((opts.messages ?? []).map((m) => (m as { id?: string }).id).filter(Boolean));
 	const agent = new Agent({
 		identity: APP_IDENTITY,
@@ -276,15 +262,9 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			messages: opts.messages ?? [],
 		},
 		streamFn: engine.streamFn,
-		...(providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
-		// Both policies share the SDK hook: preserve delivered-prose tracking
-		// and exact plugin occurrence binding rather than overwriting either.
-		...(questionLedger || narrationHooks ? {
-			...narrationHooks,
+		...(questionLedger ? {
 			beforeToolCall: async (context: import("@earendil-works/pi-agent-core").BeforeToolCallContext) => {
-				const guarded = await narrationHooks?.beforeToolCall?.(context);
-				if (guarded?.block) return guarded;
-				questionLedger?.validatedCall(context);
+				questionLedger.validatedCall(context);
 				return undefined;
 			},
 		} : {}),

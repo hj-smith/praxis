@@ -9,7 +9,7 @@ import { runSubagent } from "../src/agent/subagents/pi-run.ts";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { backgroundCaptureDir, backgroundCaptureStream, createBackgroundCapture } from "../src/agent/background-capture.ts";
+import { backgroundCaptureDir } from "../src/agent/background-capture.ts";
 
 const originalSend = Object.getOwnPropertyDescriptor(process, "send"), originalConnected = Object.getOwnPropertyDescriptor(process, "connected");
 const marker = process.env.LH_DESKTOP_SERVER, secret = process.env.LH_DESKTOP_API_SECRET;
@@ -58,15 +58,13 @@ for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport
 		if (apis.has(native.api)) continue; apis.add(native.api);
 		const engine = piEngineForSpec({ provider: p.logicalId, id: native.id }, false);
 		let requests = 0, payloadObserved = false;
-		let actualBody: unknown;
-		const runId = `${p.providerId}-${native.api}`;
-		const capture = createBackgroundCapture({ role: "researcher", runId })!;
-		const result = await backgroundCaptureStream(engine.streamFn, capture)(engine.model, context, {
+		const result = await engine.streamFn(engine.model, context, {
 			onPayload: (raw, selected) => { payloadObserved = true; assert.equal(selected.provider, p.providerId); return { ...raw as object, model: "caller-cannot-replace-selected" }; },
 			fetch: async (input, init) => {
-				requests++; const request = new Request(input, init), body = await request.json(); actualBody = body;
+				requests++; const request = new Request(input, init), body = await request.json();
 				assert.equal(request.headers.get("authorization"), "Bearer fixture-oauth-only");
 				assert.equal(body.model, native.id);
+				assert.doesNotMatch(JSON.stringify(body), /fixture-oauth-only|native-retained/);
 				if (p.providerId === "github-copilot") { assert.equal(new URL(request.url).origin, "https://api.business.githubcopilot.com"); assert.equal(request.headers.get("x-fixture-auth"), "native-retained"); }
 				else assert.equal(new URL(request.url).origin, "https://api.x.ai");
 				return new Response('{"error":{"message":"private-fixture-provider-detail"}}', { status: 401, headers: { "content-type": "application/json" } });
@@ -75,14 +73,40 @@ for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport
 		assert(payloadObserved); assert.equal(requests, 1); assert.equal(result.provider, p.logicalId); assert.equal(result.stopReason, "error");
 		assert.match(result.errorMessage ?? "", /（原始错误：/);
 		assert.match(result.errorMessage ?? "", /private-fixture-provider-detail/);
-		capture.reply(result); capture.finish();
-		const record = JSON.parse(fs.readFileSync(path.join(dir, `researcher-${runId}.json`), "utf8"));
-		assert.deepEqual(record.request.payload, actualBody, "Observe after the selected model is enforced, not the caller replacement");
-		assert.equal(record.request.model.provider, p.logicalId);
-		assert(!JSON.stringify(record).includes("fixture-oauth-only"));
-		assert(!JSON.stringify(record).includes("native-retained"));
 	}
+	assert.deepEqual(fs.readdirSync(dir), []);
 });
+test("native subscription delivers both text chunks with debugging flags enabled", async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-subscription-stream-"));
+	const previousDir = backgroundCaptureDir.current;
+	const previousFlag = process.env.LH_BACKGROUND_CAPTURE;
+	backgroundCaptureDir.current = dir;
+	process.env.LH_BACKGROUND_CAPTURE = "all";
+	t.after(() => {
+		backgroundCaptureDir.current = previousDir;
+		if (previousFlag === undefined) delete process.env.LH_BACKGROUND_CAPTURE;
+		else process.env.LH_BACKGROUND_CAPTURE = previousFlag;
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+	const native = piModels().getModels("github-copilot").find((m) => m.api === "openai-completions")!;
+	const engine = piEngineForSpec({ provider: "github-copilot-subscription", id: native.id }, false);
+	const deltas = ["第一段", "第二段"];
+	const chunks = [
+		...deltas.map((content) => ({ choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }] })),
+		{ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } },
+	];
+	const stream = engine.streamFn(engine.model, context, {
+		fetch: async () => new Response(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n", {
+			headers: { "content-type": "text/event-stream" },
+		}),
+	});
+	const delivered: string[] = [];
+	for await (const event of stream) if (event.type === "text_delta") delivered.push(event.delta);
+	assert.deepEqual(delivered, deltas);
+	assert.equal((await stream.result()).stopReason, "stop");
+	assert.deepEqual(fs.readdirSync(dir), []);
+});
+
 test("failed OAuth lease never dispatches despite valid-looking ambient keys; forbidden auth overrides do not dispatch", async () => {
 	let requests = 0; denied = true;
 	try {

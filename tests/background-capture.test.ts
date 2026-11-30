@@ -72,17 +72,14 @@ const tools = ["list_sessions", "submit_review"].map((name) => ({
 	name, label: name, description: "Offline fixture", parameters: Type.Object({}),
 	execute: async () => ({ content: [{ type: "text" as const, text: name === "list_sessions" ? "SYNTHETIC_SESSION_INDEX" : "Review accepted." }], details: {} }),
 }));
-function fakeEngine(failSecond = false, fixtureModel = model): PiEngine {
+function fakeEngine(failSecond = false, fixtureModel = model, payloads?: Array<{ messages: Array<{ role: string; reasoning_content?: string; tool_calls: Array<{ function: { name: string } }>; content: string }> }>): PiEngine {
 	let calls = 0;
 	return { model: fixtureModel, level: "high", streamFn: (selected, context, options) => streamSimple(selected as typeof model, context, {
 		...options, apiKey: "NEVER_RECORD_THIS_FAKE_KEY",
 		fetch: async (_url, init) => {
 			const request = JSON.parse(String(init?.body));
 			assert.equal(request.stream, true);
-			// Exercise the final prepared observer inside asynchronous transport
-			// work as well, so parallel workers test async-local association.
-			await Promise.resolve();
-			capturePreparedBackgroundPayload(request, fixtureModel);
+			payloads?.push(request);
 			calls++;
 			if (calls === 2 && failSecond) throw Object.assign(new TypeError("fetch failed"), {
 				cause: Object.assign(new Error("Headers Timeout Error"), { code: "UND_ERR_HEADERS_TIMEOUT" }),
@@ -136,99 +133,58 @@ test("only latest request remains; snapshots do not mutate inputs and redact tra
 	}
 });
 
-test("real native adapter captures replayed thinking, tool results AND the final tool call/reasoning", async (t) => {
+test("real native adapter replays thinking and tool results without writing a capture", async (t) => {
 	const dir = setup(t);
-	await runSubagent(tools, {
-		role: "auditor", engine: fakeEngine(), systemPrompt: "Synthetic audit instructions.", prompt: "Synthetic findings.",
+	const payloads: NonNullable<Parameters<typeof fakeEngine>[2]> = [];
+	const result = await runSubagent(tools, {
+		role: "auditor", engine: fakeEngine(false, model, payloads), systemPrompt: "Synthetic audit instructions.", prompt: "Synthetic findings.",
 		chatId: "src_fixture", maxTurns: 3, shouldStop: (message) => message.content.some((part) => part.type === "toolCall" && part.name === "submit_review"),
 	});
-	const result = readCapture(dir);
-	assert.equal(result.role, "auditor");
-	assert.equal(result.sourceId, "src_fixture");
-	assert.equal(result.request.turn, 2);
-	assert.equal(result.request.format, "provider");
-	const previous = result.request.payload.messages.find((message: { role: string }) => message.role === "assistant");
+	assert.equal(payloads.length, 2);
+	const previous = payloads[1]!.messages.find((message) => message.role === "assistant")!;
 	assert.equal(previous.reasoning_content, "FIRST_THINKING");
-	assert.equal(previous.tool_calls[0].function.name, "list_sessions");
-	assert.match(result.request.payload.messages.at(-1).content, /SYNTHETIC_SESSION_INDEX/);
-	assert.ok(result.response.message.content.some((part: { type: string; thinking?: string }) => part.type === "thinking" && part.thinking === "FINAL_THINKING"));
-	assert.ok(result.response.message.content.some((part: { type: string; name?: string }) => part.type === "toolCall" && part.name === "submit_review"));
-	assert.equal(result.toolResults.length, 1);
-	assert.match(JSON.stringify(result.toolResults), /Review accepted/);
-	assert.equal(result.error, null);
-	assert.equal(result.timings.length, 2);
-	for (const timing of result.timings) {
-		assert.equal(timing.responseStatus, 200);
-		assert.ok(timing.headersReceivedAt >= timing.startedAt);
-		assert.ok(timing.finishedAt >= timing.headersReceivedAt);
-	}
-	const serialized = JSON.stringify(result);
-	assert.ok(!serialized.includes("NEVER_RECORD_THIS_FAKE_KEY"));
-	assert.ok(!serialized.includes("NEVER_RECORD_THIS_HEADER"));
+	assert.equal(previous.tool_calls[0]?.function.name, "list_sessions");
+	assert.match(payloads[1]!.messages.at(-1)!.content, /SYNTHETIC_SESSION_INDEX/);
+	const reply = result.newMessages.findLast((m) => m.role === "assistant") as AssistantMessage;
+	assert.ok(reply.content.some((part) => part.type === "thinking" && part.thinking === "FINAL_THINKING"));
+	assert.ok(reply.content.some((part) => part.type === "toolCall" && part.name === "submit_review"));
+	assert.match(JSON.stringify(result.newMessages), /Review accepted/);
+	assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 for (const id of ["chat:xiaomi/mimo-v2.6-pro", "chat:deepseek/deepseek-v4.1-flash"]) {
-	test(`OpenRouter ${id}: returned thinking and final submit survive capture`, async (t) => {
+	test(`OpenRouter ${id}: returned thinking and final submit reach the worker`, async (t) => {
 		const dir = setup(t);
 		const catalog = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "../node_modules/@earendil-works/pi-ai/dist/providers/data/openrouter.json"), "utf8"));
 		const fixtureModel = catalog["openai-completions"][id] as typeof model;
 		assert.ok(fixtureModel, "Use the actual installed model definition, never a live provider");
-		await runSubagent(tools, {
-			role: "auditor", engine: fakeEngine(false, fixtureModel), systemPrompt: "Fixture", prompt: "Fixture", maxTurns: 2,
+		const payloads: NonNullable<Parameters<typeof fakeEngine>[2]> = [];
+		const result = await runSubagent(tools, {
+			role: "auditor", engine: fakeEngine(false, fixtureModel, payloads), systemPrompt: "Fixture", prompt: "Fixture", maxTurns: 2,
 		});
-		const result = readCapture(dir);
-		assert.equal(result.request.model.provider, "openrouter");
-		assert.equal(result.request.model.id, fixtureModel.id);
-		assert.match(JSON.stringify(result.request.payload), /FIRST_THINKING/);
-		assert.match(JSON.stringify(result.request.payload), /SYNTHETIC_SESSION_INDEX/);
-		assert.match(JSON.stringify(result.response), /FINAL_THINKING/);
-		assert.match(JSON.stringify(result.response), /submit_review/);
-		assert.equal(result.error, null);
+		assert.match(JSON.stringify(payloads[1]), /FIRST_THINKING/);
+		assert.match(JSON.stringify(payloads[1]), /SYNTHETIC_SESSION_INDEX/);
+		assert.match(JSON.stringify(result.newMessages), /FINAL_THINKING/);
+		assert.match(JSON.stringify(result.newMessages), /submit_review/);
+		assert.deepEqual(fs.readdirSync(dir), []);
 	});
 }
 
-test("a failed continuation retains its request/error, not the previous reply or tool result", async (t) => {
+test("a failed continuation reports the provider error without writing a capture", async (t) => {
 	const dir = setup(t);
 	await assert.rejects(runSubagent(tools, { role: "auditor", engine: fakeEngine(true), systemPrompt: "Fixture", prompt: "Fixture", maxTurns: 3 }), /waiting for response headers/);
-	const result = readCapture(dir);
-	assert.equal(result.request.turn, 2);
-	assert.match(JSON.stringify(result.request.payload), /SYNTHETIC_SESSION_INDEX/);
-	assert.equal(result.response.message.stopReason, "error");
-	assert.match(result.error.message, /waiting for response headers/);
-	assert.deepEqual(result.toolResults, []);
-	assert.equal(result.timings[1].responseStatus, undefined);
-	assert.ok(result.finishedAt >= result.startedAt);
+	assert.deepEqual(fs.readdirSync(dir), []);
 });
 
-test("all records other workers separately; adapters without payload hooks use labeled context", async (t) => {
-	const dir = setup(t, "all");
-	const faux = createFauxCore({});
-	faux.setResponses([fauxAssistantMessage([fauxText("Offline researcher response.")])]);
-	await runSubagent([], { role: "researcher", engine: { model: faux.getModel(), streamFn: faux.streamSimple }, systemPrompt: "Fixture instructions", prompt: "Fixture question", maxTurns: 1 });
-	const result = readCapture(dir);
-	assert.equal(result.role, "researcher");
-	assert.equal(result.request.format, "context");
-	assert.match(JSON.stringify(result.request.payload), /Fixture instructions/);
-	assert.match(JSON.stringify(result.request.payload), /Fixture question/);
-	assert.match(JSON.stringify(result.response), /Offline researcher response/);
-	assert.equal(result.error, null);
-});
-
-test("concurrent workers retain independent per-run captures", async (t) => {
+test("workers run concurrently with the old all flag set", async (t) => {
 	const dir = setup(t, "all");
 	await Promise.all((["researcher", "extractor"] as const).map(async (role) => {
-		await runSubagent(tools, { role, engine: fakeEngine(), systemPrompt: "Fixture", prompt: `Request for ${role}`, maxTurns: 2 });
+		const payloads: NonNullable<Parameters<typeof fakeEngine>[2]> = [];
+		const result = await runSubagent(tools, { role, engine: fakeEngine(false, model, payloads), systemPrompt: "Fixture", prompt: `Request for ${role}`, maxTurns: 2 });
+		assert.match(JSON.stringify(payloads[1]), new RegExp(`Request for ${role}`));
+		assert.match(JSON.stringify(result.newMessages), /FINAL_THINKING/);
 	}));
-	const files = fs.readdirSync(dir);
-	assert.equal(files.length, 2);
-	const records = files.map((file) => JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")));
-	assert.equal(new Set(records.map((record) => record.runId)).size, 2);
-	for (const record of records) {
-		assert.match(JSON.stringify(record.request), new RegExp(`Request for ${record.role}`));
-		assert.match(JSON.stringify(record.response), /FINAL_THINKING/);
-		const other = record.role === "researcher" ? "extractor" : "researcher";
-		assert.ok(!JSON.stringify(record.request).includes(`Request for ${other}`));
-	}
+	assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test("prepared-payload observer uses the process-wide context shared by route module instances", async (t) => {
@@ -247,7 +203,7 @@ test("prepared-payload observer uses the process-wide context shared by route mo
 	assert.equal(record.request.payload.model, "final-prepared-model");
 });
 
-test("cancelled requests retain their input and abort outcome", async (t) => {
+test("cancelled requests report abort without writing a capture", async (t) => {
 	const dir = setup(t);
 	const controller = new AbortController();
 	let entered!: () => void;
@@ -266,11 +222,7 @@ test("cancelled requests retain their input and abort outcome", async (t) => {
 	await fetchEntered;
 	controller.abort();
 	await rejected;
-	const result = readCapture(dir);
-	assert.match(JSON.stringify(result.request.payload), /Cancelled fixture/);
-	assert.equal(result.error.name, "AbortError");
-	assert.equal(result.response.message.stopReason, "aborted");
-	assert.ok(result.finishedAt >= result.startedAt);
+	assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test("unselected background roles produce no captures while running normally", async (t) => {
@@ -283,7 +235,7 @@ test("unselected background roles produce no captures while running normally", a
 
 for (const role of ["pdfReader", "visualMaker"] as const) {
 	for (const selection of [role, "all", "auditor"]) {
-		test(`${role} actual entrypoint honors ${selection} and records its rendered-image session`, async (t) => {
+		test(`${role} streams a rendered-image session without disk logging with ${selection} enabled`, async (t) => {
 			const dir = setup(t, selection);
 			const faux = createFauxCore({});
 			const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>';
@@ -293,7 +245,11 @@ for (const role of ["pdfReader", "visualMaker"] as const) {
 					: [fauxToolCall("write_svg", { svg }, { id: "write" }), fauxToolCall("render_svg", {}, { id: "render" })], { stopReason: "toolUse" }),
 				fauxAssistantMessage([fauxText(`FINAL_${role}_REPLY`)]),
 			]);
-			const engine = { model: faux.getModel(), streamFn: faux.streamSimple };
+			const requests: string[] = [];
+			const engine: PiEngine = { model: faux.getModel(), streamFn: (selected, context, options) => {
+				requests.push(JSON.stringify(context));
+				return faux.streamSimple(selected, context, options);
+			} };
 			let calls = 0;
 			const opts = { engine, headless, chatId: `fixture_${role}`, onUsage: () => { calls++; } };
 			if (role === "pdfReader") {
@@ -305,19 +261,10 @@ for (const role of ["pdfReader", "visualMaker"] as const) {
 				assert.equal(result.svg, svg);
 				assert.equal(result.notes, "FINAL_visualMaker_REPLY");
 			}
-			assert.equal(calls, 2, "Instrumentation never adds model calls");
-			if (selection === "auditor") { assert.deepEqual(fs.readdirSync(dir), []); return; }
-			const record = readCapture(dir);
-			assert.equal(record.role, role);
-			assert.equal(record.sourceId, `fixture_${role}`);
-			assert.equal(record.request.turn, 2);
-			assert.equal(record.request.format, "context");
-			assert.ok(record.request.payload.messages.some((message: { role: string; content: { type: string }[] }) =>
-				message.role === "user" && Array.isArray(message.content) && message.content.some((part) => part.type === "image")));
-			assert.match(JSON.stringify(record.request.payload), role === "pdfReader" ? /pdf_render/ : /render_svg/);
-			assert.match(JSON.stringify(record.response), new RegExp(`FINAL_${role}_REPLY`));
-			assert.equal(record.error, null);
-			assert.ok(record.finishedAt >= record.startedAt);
+			assert.equal(calls, 2);
+			assert.match(requests[1]!, /image\/png/);
+			assert.match(requests[1]!, role === "pdfReader" ? /pdf_render/ : /render_svg/);
+			assert.deepEqual(fs.readdirSync(dir), []);
 		});
 	}
 	test(`${role} actual entrypoint retains provider failures`, async (t) => {
@@ -327,10 +274,7 @@ for (const role of ["pdfReader", "visualMaker"] as const) {
 			? await runPdfReaderAgent({ path: path.join(import.meta.dirname, "fixtures/sample-3page.pdf"), question: "Fixture?" }, opts)
 			: await runVisualMaker({ brief: "Fixture" }, opts);
 		assert.match(JSON.stringify(result), /waiting for response headers/);
-		const record = readCapture(dir);
-		assert.equal(record.request.turn, 2);
-		assert.equal(record.response.message.stopReason, "error");
-		assert.match(record.error.message, /waiting for response headers/);
+		assert.deepEqual(fs.readdirSync(dir), []);
 	});
 }
 
@@ -355,7 +299,7 @@ test("recording failures and unserializable payloads never throw into a worker",
 	assert.equal(warnings, 1, "One warning per run, no endless debug-log errors");
 });
 
-test("named core captures retain session identity while awaited worker hooks fence tools and continuation", async t => {
+test("named core workers retain session identity and await checkpoint hooks", async t => {
 	const dir = setup(t, "all");
 	const faux = createFauxCore({});
 	faux.setResponses([
@@ -381,7 +325,7 @@ test("named core captures retain session identity while awaited worker hooks fen
 		},
 	});
 	assert.equal(requests, 2); assert.equal(sessions.length, 2); assert.equal(typeof sessions[0], "string"); assert.equal(sessions[1], sessions[0]);
-	const record = readCapture(dir); assert.equal(record.role, "researcher"); assert.equal(record.runId, sessions[0]); assert.equal(record.request.turn, 2);
+	assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test("explicit plugin engines have native per-run sessions but no fabricated role capture even under all", async t => {
