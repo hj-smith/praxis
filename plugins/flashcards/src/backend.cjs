@@ -376,21 +376,18 @@ function activate(ctx) {
         const affectedBatch = running && (running.kind === 'file' ? running.sourceId === p.sourceId : !isLocal(p));
         const target = p.origin === 'file' ? fingerprint(p.statement.trim()) : p.id;
         p.cues = p.cues.filter(c => {
-          if (c.trashedAt && selection.cues.has(c.id)) {
+          // Cards that entered the bin with a purged deck leave with it (like folder purge).
+          if (c.trashedAt && (selection.cues.has(c.id) || removedIds.has(c.trashedWith))) {
             if (affectedBatch) (running.removedCues ??= []).push([target, fingerprint(c.question.trim())]);
             return false;
           }
-          if (removedIds.has(c.trashedWith)) delete c.trashedWith;
           return true;
         });
-        if (!p.cues.length && (oldCount || (p.trashedAt && selection.targets.has(p.id)))) {
+        if (!p.cues.length && (oldCount || (p.trashedAt && (selection.targets.has(p.id) || removedIds.has(p.trashedWith))))) {
           if (affectedBatch) (running.removedTargets ??= []).push(target);
           delete s.propositions[p.id];
           for (const d of s.decks) d.propositionIds = d.propositionIds.filter(id => id !== p.id);
-        } else {
-          if (removedIds.has(p.trashedWith)) delete p.trashedWith;
-          if (p.cues.length !== oldCount && p.learningCueId && !p.cues.some(c => c.id === p.learningCueId)) p.learningCueId = null;
-        }
+        } else if (p.cues.length !== oldCount && p.learningCueId && !p.cues.some(c => c.id === p.learningCueId)) p.learningCueId = null;
       }
       for (const source of Object.values(s.fileSources ?? {})) if (removedIds.has(source.deckId)) {
         delete s.fileSources[source.id];
