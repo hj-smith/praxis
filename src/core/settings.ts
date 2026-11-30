@@ -37,7 +37,7 @@ import type { ModelRole } from "../../config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
 import { isSearchEngineId, type SearchEngineId } from "./search.ts";
 import { isDictationLanguage, type DictationLanguage } from "./dictation.ts";
-import { parseFileAccessSettings, type FileAccessSettings } from "./file-access.ts";
+import type { FileAccessSettings, FileAccessSettingsResult } from "./file-access.ts";
 import { COLOR_OVERRIDE_KEYS, isThemeId, sanitizeBuiltinThemeSettings, type AppearanceColorOverrides, type ThemeColors } from "./themes.ts";
 
 /** The schema version this code understands. Bump ONLY for breaking shape
@@ -447,6 +447,7 @@ export const UI_SCALE_RANGE = [50, 200] as const;
 export const PROSE_FONT_RANGE = [10, 32] as const;
 export const HEADING_WEIGHT_RANGE = [100, 900] as const;
 export const TRANSCRIPT_WIDTH_RANGE = [30, 200] as const;
+export const WORKER_REQUEST_CONCURRENCY_RANGE = [1, Number.MAX_SAFE_INTEGER] as const;
 
 /** Knowledge-graph settings — a strict dependency ladder (owner decision
  *  2026-09-19): graph → embedding → clustering → labeling, each rung only
@@ -758,6 +759,17 @@ function sanitizeBooleanMap(raw: unknown): Record<string, boolean> | undefined {
 	return Object.keys(out).length ? out : undefined;
 }
 
+/** Save folder preferences as entered. The file-access policy interprets them separately. */
+export function parseFileAccessPreferences(raw: unknown): FileAccessSettingsResult {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "fileAccess must be an object" };
+	const { restricted = false, folders = [] } = raw as Record<string, unknown>;
+	if (typeof restricted !== "boolean") return { ok: false, error: "fileAccess.restricted must be a boolean" };
+	if (!Array.isArray(folders) || !folders.every((entry): entry is string => typeof entry === "string")) {
+		return { ok: false, error: "fileAccess.folders must be an array of strings" };
+	}
+	return { ok: true, settings: { restricted, folders } };
+}
+
 function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
 	const out: AgentSettings = {};
 	// Invalid disk values drop: absence resolves to 8, never a silent clamp.
@@ -794,7 +806,7 @@ function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
 		else if (typeof enabled === "boolean") out.graphTools = { enabled };
 	}
 	if (raw.fileAccess !== undefined) {
-		const parsed = parseFileAccessSettings(raw.fileAccess);
+		const parsed = parseFileAccessPreferences(raw.fileAccess);
 		if (parsed.ok) out.fileAccess = parsed.settings;
 	}
 	return out;

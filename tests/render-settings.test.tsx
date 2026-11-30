@@ -247,14 +247,14 @@ describe("AgentSection (thin SSR)", () => {
 		assert.ok(!rowHtml.includes("opacity-40"), "lit while the graph is on (the search row may dim — no keys in SSR)");
 	});
 
-	it("graph disabled dims the graph-tools row with the honest hint (the predicate composes)", () => {
+	it("graph tools remain editable while the graph is off", () => {
 		const html = renderToStaticMarkup(
 			<AgentSection agent={undefined} models={undefined} graph={{ enabled: false }} onSectionChange={() => true} onModelsChange={() => {}} />,
 		);
 		const row = html.split('data-testid="graph-tools-row"')[1]?.split('data-testid="tool-row-')[0] ?? "";
-		assert.ok(row.includes("opacity-40"), "row dims when the graph is off");
-		assert.ok(row.includes("Graph is disabled"), "the reason hint replaces the description");
-		assert.ok(row.includes("disabled"), "toggle untouchable while the graph is off");
+		assert.ok(!row.includes("opacity-40"));
+		assert.ok(row.includes("This preference takes effect when the knowledge graph is enabled."));
+		assert.ok(!row.includes("disabled"));
 	});
 
 	it("an explicit graphTools off shows stored-off (the record never lies)", () => {

@@ -130,7 +130,7 @@ export function KeyboardSection() {
 						<p className="mb-1 text-xs uppercase tracking-widest text-muted-foreground/70">{t(({ global: "settings.global", chat: "settings.chat", graph: "settings.graph" } as const)[scope])}</p>
 						<div className="flex flex-col gap-2">
 							{actions.map((def) => {
-								const effective = overrides[def.id] ?? def.binding;
+								const effective = def.displayOnly ? def.binding : overrides[def.id] ?? def.binding;
 								return (
 									<SettingsRow
 										key={def.id}

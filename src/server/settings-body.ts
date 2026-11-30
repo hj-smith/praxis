@@ -11,7 +11,6 @@
  * a different concern and are preserved by the sanitizer (core/settings.ts).
  */
 
-import path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { isHexColor, type ChatSettings } from "../core";
 import { COLOR_OVERRIDE_KEYS, isThemeId, sanitizeBuiltinThemeSettings, type AppearanceColorOverrides, type ColorOverrideKey } from "../core/themes.ts";
@@ -28,11 +27,10 @@ import type {
 	ModelSlot,
 	RoleModelOverride,
 } from "../core/settings.ts";
-import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, HEADING_WEIGHT_RANGE, MODEL_SLOTS, PROSE_FONT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE } from "../core/settings.ts";
+import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, HEADING_WEIGHT_RANGE, MODEL_SLOTS, parseFileAccessPreferences, PROSE_FONT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE, WORKER_REQUEST_CONCURRENCY_RANGE } from "../core/settings.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
-import { parseFileAccessSettings } from "../core/file-access.ts";
 
 /** Parsed-or-rejected — `ok: false` carries the 400's error message. */
 export type SettingsBodyResult<T> =
@@ -161,10 +159,8 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const settings: AgentSettings = {};
 	if (raw.workerRequestConcurrency !== undefined) {
-		if (typeof raw.workerRequestConcurrency !== "number" || !Number.isSafeInteger(raw.workerRequestConcurrency) || raw.workerRequestConcurrency <= 0) {
-			return { ok: false, error: "workerRequestConcurrency must be a positive, safely representable whole number" };
-		}
-		settings.workerRequestConcurrency = raw.workerRequestConcurrency;
+		if (!isFiniteNumber(raw.workerRequestConcurrency)) return { ok: false, error: "workerRequestConcurrency must be a number" };
+		settings.workerRequestConcurrency = clamp(Math.round(raw.workerRequestConcurrency), ...WORKER_REQUEST_CONCURRENCY_RANGE);
 	}
 	if (raw.models !== undefined) {
 		const models = asRecord(raw.models);
@@ -208,11 +204,8 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 		settings.graphTools = graphTools.enabled === undefined ? {} : { enabled: graphTools.enabled };
 	}
 	if (raw.fileAccess !== undefined) {
-		const parsed = parseFileAccessSettings(raw.fileAccess);
+		const parsed = parseFileAccessPreferences(raw.fileAccess);
 		if (!parsed.ok) return parsed;
-		if (parsed.settings.folders.some((folder) => folder !== "~" && !folder.startsWith("~/") && !path.isAbsolute(folder))) {
-			return { ok: false, error: "fileAccess.folders must be absolute on the server filesystem (or start with ~/)" };
-		}
 		settings.fileAccess = parsed.settings;
 	}
 	return { ok: true, settings };

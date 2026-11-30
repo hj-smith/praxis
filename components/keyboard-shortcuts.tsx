@@ -28,11 +28,9 @@ import { HostDialog } from "@/components/host-dialog";
 import { useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { useRouter } from "next/navigation";
 import {
-	actionForBinding,
+	actionForKeyEvent,
 	bindingForAction,
-	eventBinding,
 	formatBinding,
-	isTypingSurface,
 	kbdEventForAction,
 	KEYBOARD_ACTIONS,
 } from "@/src/core";
@@ -67,22 +65,16 @@ export function KeyboardShortcuts() {
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (pluginQuestionKeySuppressed(e) || composingQuestionKey(e)) return;
-			// Provider capture already suppressed native Tab without stopping
-			// target propagation. Keep the legacy unprovided fixture fallback.
+			const action = actionForKeyEvent(e);
+			// Provider capture suppresses native Tab, leaving leaf handlers the
+			// first claim. If no binding owns it, plain Tab cycles text fields.
 			if (e.key === "Tab") {
 				if (!controller) e.preventDefault();
-				if (e.shiftKey) {
-					if (!dispatchFocusedPluginShortcut("cycle-thinking", controller))
-						window.dispatchEvent(new CustomEvent("lh:kbd-cycle-thinking"));
+				if (!action) {
+					if (!e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey)
+						window.dispatchEvent(new CustomEvent("lh:kbd-cycle-fields"));
+					return;
 				}
-				// Plain Tab cycles the active surface's text fields (owner,
-				// keyboard round 2026-10-06) — forward-only, wrapping; each
-				// composer-bearing page answers with its own chain. The quiz
-				// dock's rows↔thinking claim stops propagation at document
-				// level, so a claimed Tab never reaches this dispatch.
-				else if (!e.metaKey && !e.ctrlKey && !e.altKey)
-					window.dispatchEvent(new CustomEvent("lh:kbd-cycle-fields"));
-				return;
 			}
 
 			if (e.key === "Escape") {
@@ -111,14 +103,9 @@ export function KeyboardShortcuts() {
 			}
 
 			// ── Registry dispatch. Leaf editors/rebinding keep their claims.
-			if (e.defaultPrevented) return;
-			const action = actionForBinding(eventBinding(e));
+			if (e.defaultPrevented && e.key !== "Tab") return;
 			if (!action) { dispatchPluginActionShortcut(e, manager, controller); return; }
-
-			// The input guard: inside a typing surface only mod/alt combos
-			// fire (they never type a character). Bare keys — "?" included —
-			// pass through so the field keeps them. Tab already returned above.
-			if (isTypingSurface(e) && !(e.metaKey || e.ctrlKey || e.altKey)) return;
+			if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) e.preventDefault();
 
 			// Dispatch: global commands we own run here; surface commands
 			// ride the window event for the mounted surface to catch.
