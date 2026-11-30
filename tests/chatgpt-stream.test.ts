@@ -5,7 +5,7 @@ import { Type } from "typebox";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { backgroundCaptureDir, backgroundCaptureStream, createBackgroundCapture } from "../src/agent/background-capture.ts";
+import { backgroundCaptureDir } from "../src/agent/background-capture.ts";
 import { piModels, piEngineForSpec } from "../src/agent/models.ts";
 import { chatGPTAbortController, chatGPTModels, refreshChatGPTModels } from "../src/agent/chatgpt-bridge.ts";
 import { chatGPTHistory, chatGPTPayload } from "../src/agent/chatgpt-stream.ts";
@@ -167,7 +167,7 @@ test("native identity/session/cache/fetch and awaited caller observers survive e
 	assert.equal((await failed.result()).errorMessage, "private observer detail");
 });
 
-test("background capture matches final ChatGPT transport body without changing awaited callbacks or foreground", async (t) => {
+test("ChatGPT sends the final transport body and awaits callbacks without writing a debug capture", async (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-chatgpt-capture-"));
 	const previousDir = backgroundCaptureDir.current, previousFlag = process.env.LH_BACKGROUND_CAPTURE;
 	backgroundCaptureDir.current = dir; process.env.LH_BACKGROUND_CAPTURE = "all";
@@ -177,11 +177,9 @@ test("background capture matches final ChatGPT transport body without changing a
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
 	const engine = piEngineForSpec({ provider: "chatgpt", id: model.id }, true);
-	const capture = createBackgroundCapture({ role: "auditor", runId: "chatgpt-final" })!;
-	const observed = backgroundCaptureStream(engine.streamFn, capture);
-	let callbackFinished = false, responseObserved = false, actualBody: unknown;
+	let callbackFinished = false, responseObserved = false;
 	responseEvents = [complete()];
-	const result = await observed(engine.model, context(), {
+	const result = await engine.streamFn(engine.model, context(), {
 		onPayload: async (raw, native) => {
 			await Promise.resolve(); assert.equal(native.provider, "openai"); callbackFinished = true;
 			return { ...raw as object, model: "must-not-survive", metadata: { private: "must-not-survive" }, dangerous: true };
@@ -191,24 +189,18 @@ test("background capture matches final ChatGPT transport body without changing a
 			assert(callbackFinished);
 			const request = new Request(input, init);
 			assert.equal(request.headers.get("authorization"), "Bearer scratch-oauth-only");
-			actualBody = JSON.parse(await request.text());
+			const body = await request.json();
+			assert.equal(body.model, model.id);
+			assert.equal(body.input[0].role, "developer");
+			assert.equal(body.tools[0].type, "namespace");
+			assert.equal(body.metadata, undefined);
+			assert.equal(body.dangerous, undefined);
+			assert.doesNotMatch(JSON.stringify(body), /scratch-oauth-only|must-not-survive/);
 			return new Response(`data: ${JSON.stringify(complete())}\n\n`, { headers: { "content-type": "text/event-stream" } });
 		},
 	}).result();
-	capture.reply(result); capture.finish();
 	assert(responseObserved); assert.equal(result.stopReason, "stop");
-	const record = JSON.parse(fs.readFileSync(path.join(dir, "auditor-chatgpt-final.json"), "utf8"));
-	assert.deepEqual(record.request.payload, actualBody);
-	assert.equal(record.request.format, "provider");
-	assert.equal(record.request.model.provider, "chatgpt");
-	assert.equal(record.request.payload.input[0].role, "developer");
-	assert.equal(record.request.payload.tools[0].type, "namespace");
-	assert.equal(record.request.payload.metadata, undefined);
-	assert.equal(record.request.payload.dangerous, undefined);
-	assert(!JSON.stringify(record).includes("scratch-oauth-only"));
-	assert(!JSON.stringify(record).includes("must-not-survive"));
-	await engine.streamFn(engine.model, context()).result();
-	assert.equal(fs.readdirSync(dir).length, 1, "No async-local observer leaks into ordinary foreground/direct calls");
+	assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test("case-insensitive Authorization overrides including null are refused before native fetch", async () => {

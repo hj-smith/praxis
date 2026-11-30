@@ -19,11 +19,8 @@
  */
 
 import path from "node:path";
-import { randomUUID } from "node:crypto";
-import { normalizeContext, type AssistantMessage, type Message, type Usage } from "@earendil-works/pi-ai";
-import { backgroundCaptureStream, createBackgroundCapture } from "./background-capture.ts";
+import { normalizeContext, type AssistantMessage, type Message, type SimpleStreamOptions, type Usage } from "@earendil-works/pi-ai";
 import { CLAUDE_CODE_PROVIDER } from "./claude-code/constants.ts";
-import { providerEventObserver } from "./provider-events.ts";
 import { PATHS } from "../../config.ts";
 import type { SideModelTurn } from "../core/side-chat.ts";
 import type { PiEngine } from "./models.ts";
@@ -84,7 +81,7 @@ export async function streamSideAnswer(opts: {
 	turns: readonly SideModelTurn[];
 	signal?: AbortSignal;
 	onText?: (text: string) => void;
-	/** Existing opt-in diagnostic identity, NOT a reusable provider session. */
+	/** Chat identity for provider session routing. */
 	chatId?: string;
 	runId?: string;
 }): Promise<SideAnswerResult> {
@@ -104,20 +101,17 @@ export async function streamSideAnswer(opts: {
 				} as AssistantMessage),
 	);
 	let text = "";
-	let failure: unknown;
-	const capture = createBackgroundCapture({ role: "sideQuestion", runId: opts.runId ?? randomUUID(), sourceId: opts.chatId });
-	const providerEvents = opts.chatId ? providerEventObserver(opts.chatId, "sideQuestion") : undefined;
 	// OpenCode Go rejects requests without `x-opencode-session`; pi-ai derives
 	// it from this option. Claude Code treats it as a live process to resume,
 	// which a side question must never do.
 	const sessionId = opts.chatId && opts.engine.model.provider !== CLAUDE_CODE_PROVIDER ? opts.chatId : undefined;
 	try {
-		const stream = backgroundCaptureStream(opts.engine.streamFn, capture)(opts.engine.model, normalizeContext({ systemPrompt: opts.instructions, messages, tools: [] }), {
+		const options: SimpleStreamOptions = {
 			signal: opts.signal,
 			reasoning: opts.engine.level === "off" ? undefined : opts.engine.level,
 			...(sessionId ? { sessionId } : {}),
-			...(providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
-		});
+		};
+		const stream = opts.engine.streamFn(opts.engine.model, normalizeContext({ systemPrompt: opts.instructions, messages, tools: [] }), options);
 		for await (const event of stream) {
 			if (event.type === "text_delta" || event.type === "text_end") {
 				const next = textOf(event.partial);
@@ -126,23 +120,16 @@ export async function streamSideAnswer(opts: {
 					opts.onText?.(text);
 				}
 			} else if (event.type === "done") {
-				capture?.reply(event.message);
 				return { text: textOf(event.message) || text, usage: event.message.usage, outcome: "done" };
 			} else if (event.type === "error") {
-				capture?.reply(event.error);
-				failure = new Error(event.error.errorMessage ?? event.reason);
 				const partial = textOf(event.error) || text;
 				if (event.reason === "aborted") return { text: partial, usage: event.error.usage, outcome: "aborted" };
 				return { text: partial, usage: event.error.usage, outcome: "error", errorMessage: event.error.errorMessage ?? "The model call failed." };
 			}
 		}
-		failure = new Error("The model stream ended without a result.");
-		return { text, outcome: "error", errorMessage: (failure as Error).message };
+		return { text, outcome: "error", errorMessage: "The model stream ended without a result." };
 	} catch (err) {
-		failure = err;
 		if (opts.signal?.aborted) return { text, outcome: "aborted" };
 		return { text, outcome: "error", errorMessage: err instanceof Error ? err.message : String(err) };
-	} finally {
-		capture?.finish(failure);
 	}
 }
