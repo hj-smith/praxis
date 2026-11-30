@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import path from "node:path";
 import TurndownService from "turndown";
 import { getGraph } from "../core/graph.ts";
@@ -7,7 +8,7 @@ import type { ChatRecord } from "../core/contracts/chat.ts";
 import type { ChatStore, GraphStore } from "../core/ports.ts";
 import { failedOutputCallIds, userFacingTextOf } from "../core/native-messages.ts";
 import {
-	chunkSource, searchRecall, tokenize,
+	iterateSourceChunks, searchRecallAsync, tokenize,
 	type Embedder, type RecallDocument, type RecallEmbeddings, type RecallResult,
 } from "../core/recall.ts";
 import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
@@ -117,7 +118,15 @@ export function createOllamaEmbedder(
 }
 
 const embeddingText = (document: RecallDocument) => `${document.title}\n${document.text}`;
-const embeddingKey = (document: RecallDocument) => fingerprint(embeddingText(document));
+const embeddingKeys = new WeakMap<RecallDocument, string>();
+function embeddingKey(document: RecallDocument): string {
+	let key = embeddingKeys.get(document);
+	if (key === undefined) {
+		key = fingerprint(embeddingText(document));
+		embeddingKeys.set(document, key);
+	}
+	return key;
+}
 const htmlMarkdown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
 htmlMarkdown.remove(["script", "style", "noscript"]);
 
@@ -143,9 +152,40 @@ function teachingDocuments(chat: ChatRecord): RecallDocument[] {
 	});
 }
 
+async function sourceDocuments(source: { id: string; filePath: string }, pages: Array<{ text: string; page?: number }>): Promise<RecallDocument[]> {
+	const documents: RecallDocument[] = [];
+	for (const page of pages) {
+		for (const chunk of iterateSourceChunks(page.text)) {
+			const pageNumber = page.page ?? chunk.page;
+			documents.push({
+				kind: "source",
+				id: `${source.id}:${page.page ?? 0}:${fingerprint(chunk.text).slice(0, 16)}`,
+				title: chunk.heading ?? chunk.text.split("\n").find(line => line.trim())!.slice(0, 80),
+				text: chunk.text,
+				groupId: source.id,
+				location: {
+					filePath: source.filePath,
+					...(pageNumber === undefined ? {} : { page: pageNumber }),
+					...(chunk.heading === undefined ? {} : { heading: chunk.heading }),
+				},
+			});
+			if (documents.length % 128 === 0) await yieldTurn();
+		}
+	}
+	return documents;
+}
+
+function sameEmbeddings(left: RecallCache["embeddings"], right: RecallCache["embeddings"]): boolean {
+	if (left === right) return true;
+	if (!left || !right || left.identity !== right.identity) return false;
+	const keys = Object.keys(left.vectors);
+	return keys.length === Object.keys(right.vectors).length && keys.every(key => left.vectors[key] === right.vectors[key]);
+}
+
 export function createRecallService(deps: RecallDependencies) {
 	let vectorAvailable: boolean | undefined;
 	let lastError: string | null = null;
+	let building: Promise<RecallCache> | undefined;
 	async function probeEmbedding(): Promise<boolean> {
 		if (!deps.embedding) return false;
 		try {
@@ -161,29 +201,42 @@ export function createRecallService(deps: RecallDependencies) {
 	async function addEmbeddings(current: RecallCache, previous: RecallCache | null): Promise<void> {
 		if (!deps.embedding) return;
 		const identity = `${deps.embedding.url}:${deps.embedding.model}`;
-		const vectors = previous?.embeddings?.identity === identity ? previous.embeddings.vectors : {};
-		current.embeddings = { identity, vectors: Object.fromEntries(current.documents
-			.filter((document) => vectors[embeddingKey(document)] !== undefined)
-			.map((document) => [embeddingKey(document), vectors[embeddingKey(document)]!])) };
-		if (!(vectorAvailable ?? await probeEmbedding())) return;
-		const missing = [...new Map(current.documents.filter((document) => !vectors[embeddingKey(document)])
-			.map((document) => [embeddingKey(document), document])).values()];
+		const saved = previous?.embeddings?.identity === identity ? previous.embeddings.vectors : {};
+		const vectors: Record<string, number[]> = {};
+		const pending = new Map<string, RecallDocument>();
+		const available = vectorAvailable ?? await probeEmbedding();
+		for (const [i, document] of current.documents.entries()) {
+			const key = embeddingKey(document);
+			if (saved[key] !== undefined) vectors[key] = saved[key];
+			else if (available) pending.set(key, document);
+			if (i % 256 === 255) await yieldTurn();
+		}
+		current.embeddings = { identity, vectors };
 		try {
-			const added = missing.length > 0 ? await deps.embedding.embedder.embed(missing.map(embeddingText)) : [];
-			current.embeddings = { identity, vectors: Object.fromEntries(current.documents.map((document) => {
-				const key = embeddingKey(document);
-				const index = missing.findIndex((entry) => embeddingKey(entry) === key);
-				return [key, index === -1 ? vectors[key]! : added[index]!];
-			})) };
+			let keys: string[] = [];
+			let texts: string[] = [];
+			const embedBatch = async () => {
+				const added = await deps.embedding!.embedder.embed(texts);
+				for (const [i, key] of keys.entries()) vectors[key] = added[i]!;
+				keys = [];
+				texts = [];
+				await yieldTurn();
+			};
+			for (const [key, document] of pending) {
+				keys.push(key);
+				texts.push(embeddingText(document));
+				if (keys.length === 32) await embedBatch();
+			}
+			if (keys.length > 0) await embedBatch();
 		} catch (error) {
 			vectorAvailable = false;
 			lastError = (error as Error).message;
 		}
 	}
 
-	async function index(force = false, vectors = true): Promise<RecallCache> {
+	async function buildIndex(force: boolean, vectors: boolean): Promise<RecallCache> {
 		if (force && deps.embedding) await probeEmbedding();
-		const saved = deps.cache.readIndex();
+		const saved = await deps.cache.readIndexAsync();
 		const previous = force ? null : saved;
 		const shards: Record<string, RecallShard> = {};
 		const skipped: RecallCache["skipped"] = [];
@@ -271,25 +324,16 @@ export function createRecallService(deps: RecallDependencies) {
 				shards[key] = {
 					fingerprint: stamp,
 					skipped: sourceSkipped,
-					documents: pages.flatMap((page) => chunkSource(page.text).map((chunk): RecallDocument => ({
-						kind: "source",
-						id: `${source.id}:${page.page ?? 0}:${fingerprint(chunk.text).slice(0, 16)}`,
-						title: chunk.heading ?? chunk.text.split("\n").find((line) => line.trim())!.slice(0, 80),
-						text: chunk.text,
-						groupId: source.id,
-						location: {
-							filePath: source.filePath,
-							...((page.page ?? chunk.page) === undefined ? {} : { page: page.page ?? chunk.page }),
-							...(chunk.heading === undefined ? {} : { heading: chunk.heading }),
-						},
-					}))),
+					documents: await sourceDocuments(source, pages),
 				};
 				skipped.push(...sourceSkipped);
 			} catch (error) {
 				skipped.push({ filePath: source.filePath, reason: (error as Error).message.split("\n")[0]! });
 			}
 		}
-		const unchanged = previous && JSON.stringify(shards) === JSON.stringify(previous.shards) &&
+		const entries = Object.entries(shards);
+		const unchanged = previous && entries.length === Object.keys(previous.shards).length &&
+			entries.every(([name, shard]) => previous.shards[name] === shard) &&
 			JSON.stringify(skipped) === JSON.stringify(previous.skipped);
 		const result: RecallCache = {
 			documents: Object.values(shards).flatMap((shard) => shard.documents),
@@ -303,21 +347,51 @@ export function createRecallService(deps: RecallDependencies) {
 			if (saved?.embeddings && saved.embeddings.identity === identity) result.embeddings = saved.embeddings;
 		} else {
 			// Persist the lexical index before waiting for the embedding service.
-			if (!unchanged) deps.cache.writeIndex(result);
+			if (!unchanged) await deps.cache.writeIndex({ ...result });
 			await addEmbeddings(result, saved);
 		}
-		if (unchanged && JSON.stringify(result.embeddings) === JSON.stringify(previous.embeddings)) return previous;
+		if (unchanged && sameEmbeddings(result.embeddings, previous.embeddings)) return previous;
 		for (const _ of skipped) console.warn("[recall] source indexing skipped");
-		deps.cache.writeIndex(result);
+		await deps.cache.writeIndex(result);
 		return result;
+	}
+
+	function index(force = false, vectors = true): Promise<RecallCache> {
+		if (building) return building.then(() => index(force, vectors), () => index(force, vectors));
+		const result = buildIndex(force, vectors).finally(() => { building = undefined; });
+		building = result;
+		return result;
+	}
+
+	function readableIndex(): RecallCache | Promise<RecallCache> {
+		if (!building) return index();
+		const snapshot = deps.cache.committedIndex();
+		if (!snapshot) return { builtAt: "", documents: [], chains: [], shards: {}, skipped: [] };
+		const policy = resolvePolicy(deps.policy());
+		const excluded = new Set(deps.libraryExclusions?.());
+		const allowed = new Map<string, boolean>();
+		const documents = snapshot.documents.filter(document => {
+			if (document.kind !== "source" || !document.location || !("filePath" in document.location)) return true;
+			const filePath = document.location.filePath;
+			const cached = allowed.get(filePath);
+			if (cached !== undefined) return cached;
+			let readable = false;
+			if (!excluded.has(filePath)) {
+				try { resolveSourcePath(filePath, policy); readable = true; }
+				catch { /* Access changes also apply while the committed snapshot is in use. */ }
+			}
+			allowed.set(filePath, readable);
+			return readable;
+		});
+		return { ...snapshot, documents };
 	}
 
 	async function recall(query: string, limitOrOptions: number | RecallOptions = 6, deep = false): Promise<RecallResult[]> {
 		const limit = typeof limitOrOptions === "number" ? limitOrOptions : limitOrOptions.limit ?? 6;
 		const evidenceMode = typeof limitOrOptions === "number" ? deep : limitOrOptions.deep === true;
-		const current = await index();
-		const candidates = searchRecall(current, query, evidenceMode ? 15 : limit,
-			deps.cache.readFeedback(), await queryEmbeddings(current, query));
+		const current = await readableIndex();
+		const candidates = await searchRecallAsync(current, query, evidenceMode ? 15 : limit,
+			deps.cache.readFeedback(), await queryEmbeddings(current, query), yieldTurn);
 		if (!evidenceMode || !deps.judge || candidates.length === 0) return candidates.slice(0, limit);
 		const controller = new AbortController();
 		let timer: ReturnType<typeof setTimeout>;
@@ -354,7 +428,7 @@ export function createRecallService(deps: RecallDependencies) {
 	}
 
 	async function suggestions(): Promise<RecallResult[]> {
-		const current = await index();
+		const current = await readableIndex();
 		const recent = deps.chatStore.listChats().filter((chat) => chat.kind !== "practice").slice(0, 3);
 		const sourceIndex = { documents: current.documents.filter((doc) => doc.kind === "source"), chains: [] };
 		const propositions = current.documents.filter((doc) => doc.kind === "proposition" && !doc.id.startsWith("arg_"));
@@ -365,7 +439,8 @@ export function createRecallService(deps: RecallDependencies) {
 			const firstUser = record.messages.find((message) => message.role === "user");
 			const goal = [chat.title, firstUser ? userFacingTextOf(firstUser.content).join(" ") : ""].join(" ");
 			const embeddings = await queryEmbeddings({ ...current, ...sourceIndex }, goal);
-			for (const result of searchRecall(sourceIndex, goal, sourceIndex.documents.length, feedback, embeddings)) {
+			const matches = await searchRecallAsync(sourceIndex, goal, sourceIndex.documents.length, feedback, embeddings, yieldTurn);
+			for (const result of matches) {
 				const tokens = new Set(tokenize(result.title + " " + result.snippet));
 				const represented = propositions.some((node) => {
 					const label = tokenize(node.title);
@@ -383,13 +458,13 @@ export function createRecallService(deps: RecallDependencies) {
 	}
 
 	async function feedback(id: string): Promise<void> {
-		const current = await index();
+		const current = await readableIndex();
 		const document = current.documents.find((doc) => doc.id === id)!;
 		deps.cache.appendFeedback({ id, at: new Date().toISOString(), tokens: tokenize(document.title + " " + document.text) });
 	}
 
 	async function status() {
-		const current = await refreshVectors();
+		const current = await (building ? readableIndex() : refreshVectors());
 		return {
 			available: vectorAvailable === true,
 			model: deps.embedding?.model ?? null,

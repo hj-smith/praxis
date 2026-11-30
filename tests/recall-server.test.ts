@@ -66,6 +66,45 @@ async function fixture(
 }
 
 describe("recall index and local feedback", () => {
+	it("reads legacy indexes and reopens the streamed snapshot with the same search result", async (t) => {
+		const f = await fixture();
+		t.after(() => fs.rm(f.directory, { recursive: true, force: true }));
+		const file = await f.source("reference.md", "# Material fatigue\nA fatigue crack lengthens with repeated loading.");
+		const index = await f.service.index(false, false);
+		const cacheDirectory = path.join(f.directory, "cache");
+		const indexFile = path.join(cacheDirectory, "index.json");
+		await fs.writeFile(indexFile, JSON.stringify(index) + "\n");
+		const legacy = createRecallStore(cacheDirectory);
+		assert.deepEqual(legacy.readIndex(), index);
+		assert.deepEqual(await createRecallStore(cacheDirectory).readIndexAsync(), index);
+		await legacy.writeIndex(index);
+		assert.deepEqual(createRecallStore(cacheDirectory).readIndex(), index);
+		assert.deepEqual(await createRecallStore(cacheDirectory).readIndexAsync(), index);
+		const results = await f.service.recall("fatigue crack");
+		assert.ok(results.some(result => result.location && "filePath" in result.location && result.location.filePath === file));
+	});
+
+	it("searches the committed lexical snapshot while vector generation is pending", async (t) => {
+		const pending = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const f = await fixture({
+			available: async () => true, model: "fixture", url: "fixture",
+			embedder: { embed: async texts => {
+				pending.resolve();
+				await release.promise;
+				return texts.map(() => [1, 0]);
+			} },
+		});
+		t.after(() => fs.rm(f.directory, { recursive: true, force: true }));
+		await f.source("pending.txt", "Thermal conduction changes the temperature gradient.");
+		const build = f.service.index();
+		await pending.promise;
+		try {
+			const hits = await f.service.recall("thermal conduction");
+			assert.match(hits[0]?.snippet ?? "", /Thermal conduction/);
+		} finally { release.resolve(); }
+		assert.equal(Object.keys((await build).embeddings!.vectors).length, 1);
+	});
 	it("returns the original store error from recall and source organization without changing the index file", async (t) => {
 		const { directory } = await fixture();
 		const file = path.join(directory, "sources.json");

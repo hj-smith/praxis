@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { GET as healthGET } from "../app/api/health/route.ts";
+import { GET as notebookGET } from "../app/api/language/notebook/route.ts";
 import { PATHS } from "../config.ts";
 import { createLibraryService, type LibraryIndexSummary } from "../src/server/library.ts";
 import { headlessOverride, realHeadless } from "../src/agent/subagents/headless.ts";
@@ -54,6 +58,73 @@ const request = (body: object) => new Request("http://test/api/library", {
 });
 
 describe("local library scanning", () => {
+	it("answers health and library requests within one second while indexing a 40 MiB text", async (t) => {
+		const directory = await fs.mkdtemp(path.join(PATHS.data, "library-latency-"));
+		const materials = path.join(directory, "materials");
+		await fs.mkdir(materials);
+		t.after(() => fs.rm(directory, { recursive: true, force: true }));
+		const file = path.join(materials, "large.txt");
+		const handle = await fs.open(file, "w");
+		const block = Buffer.alloc(64 * 1024, "A thermal boundary layer changes the temperature gradient. ");
+		try {
+			for (let i = 0; i < 640; i++) await handle.write(block);
+			const marker = Buffer.from(" Unique search term interstitialmagnetometry. ");
+			await handle.write(marker, 0, marker.length, 40 * 1024 ** 2 - marker.length);
+		} finally { await handle.close(); }
+		const dataRead = Promise.withResolvers<void>();
+		const cache = createRecallStore(path.join(directory, "index"));
+		const service = createRecallService({
+			chatStore: { listChats: () => [], getChat: () => null },
+			graphStore: { readNodes: () => [], readChains: () => [], readSources: () => [] },
+			cache, policy: () => ({ restricted: false, folders: [] }),
+			librarySources: () => library.readLibrarySources(),
+			readSource: async (source) => {
+				const text = await fs.readFile(source);
+				dataRead.resolve();
+				return text;
+			},
+		});
+		const library = createLibraryService({
+			file: path.join(directory, "roots.json"),
+			policy: () => ({ restricted: false, folders: [] }),
+			indexer: async () => {
+				const index = await service.index(false, false);
+				return [{ filePath: file, chunks: index.documents.length }];
+			},
+		});
+		const server = createServer(async (request, response) => {
+			const routes = { "/api/health": healthGET, "/api/language/notebook": notebookGET, "/api/library": library.response };
+			const handler = routes[request.url as keyof typeof routes];
+			const result = handler();
+			response.writeHead(result.status, Object.fromEntries(result.headers));
+			response.end(await result.text());
+		});
+		server.listen(0, "127.0.0.1");
+		await once(server, "listening");
+		t.after(() => { server.closeAllConnections(); server.close(); });
+		const port = (server.address() as { port: number }).port;
+		library.add([materials]);
+		let finished = false;
+		const settled = library.settled().then(() => { finished = true; });
+		await dataRead.promise;
+		const started = performance.now();
+		const [health, overview, notebook] = await Promise.all(["/api/health", "/api/library", "/api/language/notebook"].map(async (route) => {
+			const response = await fetch(`http://127.0.0.1:${port}${route}`, { signal: AbortSignal.timeout(1000) });
+			assert.equal(response.status, 200);
+			return response.json();
+		}));
+		assert.deepEqual(health, { ok: true });
+		assert.equal(overview.roots[0].status, "embedding");
+		assert.ok(Array.isArray(notebook.entries));
+		assert.ok(!finished && performance.now() - started < 1000);
+		await settled;
+		const [root] = library.list();
+		assert.equal(root!.status, "idle");
+		assert.ok(root!.files[0]!.chunks > 50_000);
+		const results = await service.recall("interstitialmagnetometry");
+		assert.match(results[0]?.snippet ?? "", /interstitialmagnetometry/);
+	});
+
 	it("adds a directory asynchronously, keeps only metadata, and uses extraction-compatible stable source ids", async () => {
 		const f = await fixture();
 		const filePath = await f.source("notes.md", "# 交联\n交联导致收缩。全文不应写入 libraries.json。");
