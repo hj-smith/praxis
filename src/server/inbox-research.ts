@@ -168,8 +168,7 @@ async function initializedResearcher() {
 	if (worker) return worker;
 	worker = createInboxResearch({ cards, snapshot: () => ({ clusters: captureStore.readOrganization().clusters, inbox: captureStore.readPriorities().inbox }), model: gatewayModel,
 		search: async query => (await searchProvider()?.search(query, 5) ?? []).map(hit => hit.url),
-		...(process.env.LH_WEB_RESEARCH_MODEL || process.env.LH_RESEARCH_GATEWAY_URL
-			? { research: async (query: string) => (await gatewayWebResearch(query)).pages } : {}),
+		research: async (query: string) => (await gatewayWebResearch(query)).pages,
 	});
 	return worker;
 }
