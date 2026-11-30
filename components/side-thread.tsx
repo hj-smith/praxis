@@ -4,7 +4,7 @@ import { useT, englishT, type T } from "@/lib/i18n";
 
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, CornerDownLeft, GripVertical, MessageCircleQuestion, Mic, Pin, PinOff, Square, X } from "lucide-react";
-import { actionForBinding, collectCitations, eventBinding, type TextSelector, type TutorCitation } from "@/src/core";
+import { actionForKeyEvent, collectCitations, type TextSelector, type TutorCitation } from "@/src/core";
 import { rmsToMeter, type DictationPhase } from "./dictation";
 import { CitationActionsContext } from "./citation-chip";
 import { MessageResponse } from "./ai-elements/message";
@@ -111,7 +111,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 	return (
 		<div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="side-thread" onKeyDown={(event) => {
 				if (!isInteractionScopeEligible(event.currentTarget, controller)) return;
-				if (dictation && actionForBinding(eventBinding(event.nativeEvent)) === "toggle-dictation") {
+				if (dictation && actionForKeyEvent(event.nativeEvent) === "toggle-dictation") {
 					event.preventDefault(); event.stopPropagation(); dictation.toggle();
 				} else if (event.key === "Enter") {
 					// This companion owns its controls even when docked. Preserve

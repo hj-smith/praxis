@@ -146,7 +146,7 @@ export function bindingForAction(id: KeyAction): string {
 	const overrides = loadOverrides();
 	const def = KEYBOARD_ACTIONS.find((a) => a.id === id);
 	if (!def) return "";
-	return overrides[id] ?? def.binding;
+	return def.displayOnly ? def.binding : overrides[id] ?? def.binding;
 }
 
 /**
@@ -206,6 +206,16 @@ export function isTypingSurface(e: KeyboardEvent): boolean {
 	return target.isContentEditable;
 }
 
+/** Resolve a live shortcut, leaving unmodified keystrokes to the active editor.
+ * Shift+Tab is the default thinking command and does not type into the field. */
+export function actionForKeyEvent(e: KeyboardEvent): KeyAction | undefined {
+	const action = actionForBinding(eventBinding(e));
+	if (isTypingSurface(e) && !(e.metaKey || e.ctrlKey || e.altKey)) {
+		return e.key === "Tab" && e.shiftKey && action === "cycle-thinking" ? action : undefined;
+	}
+	return action;
+}
+
 /** macOS styling for binding display ("⌘D", "⇧⇥", "⌥↑"). */
 export const IS_MAC =
 	typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
@@ -229,7 +239,7 @@ const KEY_GLYPH: Record<string, string> = {
 /** Format a binding for display: "mod+shift+f" → "⌘⇧F". */
 export function formatBinding(binding: string): string {
 	const parts = binding.split("+");
-	const key = parts.pop()!; // last part is always the key
+	const key = parts.pop() || (binding.endsWith("+") ? "+" : "");
 	const glyphs: string[] = [];
 	for (const part of parts) {
 		if (part === "mod") glyphs.push(MOD_GLYPH);

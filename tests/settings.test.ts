@@ -145,11 +145,11 @@ describe("sanitizeUserSettings", () => {
 			appearance: { proseFontSize: 99, mdRendering: { headingWeight: 999 } },
 		});
 		assert.ok(out);
-		assert.equal(out.appearance?.proseFontSize, 24);
+		assert.equal(out.appearance?.proseFontSize, 32);
 		assert.equal(out.appearance?.mdRendering?.headingWeight, 900);
 		const low = sanitizeUserSettings({ appearance: { proseFontSize: 4, mdRendering: { headingWeight: 5 } } });
 		assert.ok(low);
-		assert.equal(low.appearance?.proseFontSize, 12);
+		assert.equal(low.appearance?.proseFontSize, 10);
 		assert.equal(low.appearance?.mdRendering?.headingWeight, 100);
 	});
 

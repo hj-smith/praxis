@@ -66,7 +66,9 @@ import { PromptSegmentDialog, type PromptDeleteOutcome, type PromptSaveOutcome }
 import { PromptSegmentRow, promptSegmentName } from "./prompt-segment-row";
 import type React from "react";
 import {
+	clamp,
 	COMPACTION_THRESHOLD_FLOOR,
+	WORKER_REQUEST_CONCURRENCY_RANGE,
 	MODEL_SLOTS,
 	SEARCH_ENGINES,
 	resolveSettings,
@@ -147,8 +149,7 @@ export function composeTool(agent: AgentSettings | undefined, id: string, on: bo
 	return { ...agent, tools: { ...agent?.tools, [id]: on } };
 }
 
-/** A file-access folder entry the server will accept: absolute (POSIX or
- *  Windows drive/UNC) or "~"-anchored. Pure — exported for tests. */
+/** Portable path syntax for the editor's hint. */
 export function isFolderEntry(folder: string): boolean { return isFileAccessFolder(folder); }
 
 /** The switch changes ONLY restriction, never discards saved folders. */
@@ -156,50 +157,24 @@ export function composeFileRestriction(agent: AgentSettings | undefined, restric
 	return { ...agent, fileAccess: { restricted, folders: agent?.fileAccess?.folders ?? [] } };
 }
 
-/** Compose: add one allowed folder (trimmed; duplicates and invalid entries
- *  are no-ops). Pure — exported for tests. */
+/** Compose: append the folder as entered. */
 export function composeAddFolder(agent: AgentSettings | undefined, folder: string): AgentSettings {
-	const next = folder.trim();
 	const folders = agent?.fileAccess?.folders ?? [];
 	const restricted = agent?.fileAccess?.restricted ?? false;
-	if (!isFolderEntry(next) || folders.includes(next)) return { ...agent, fileAccess: { restricted, folders } };
-	return { ...agent, fileAccess: { restricted, folders: [...folders, next] } };
+	return { ...agent, fileAccess: { restricted, folders: [...folders, folder] } };
 }
 
-/** Removing the last folder NEVER changes the restriction switch. */
-export function composeRemoveFolder(agent: AgentSettings | undefined, folder: string): AgentSettings {
-	return { ...agent, fileAccess: { restricted: agent?.fileAccess?.restricted ?? false, folders: (agent?.fileAccess?.folders ?? []).filter((f) => f !== folder) } };
+/** Remove only the chosen entry, including when paths repeat. */
+export function composeRemoveFolder(agent: AgentSettings | undefined, index: number): AgentSettings {
+	return { ...agent, fileAccess: { restricted: agent?.fileAccess?.restricted ?? false, folders: (agent?.fileAccess?.folders ?? []).filter((_, i) => i !== index) } };
 }
 
-/** Parse the numeric draft and compose the WHOLE agent section. Empty
- *  removes the override; invalid input never writes, rounds, or clamps.
- *  Pure — exported for tests. */
-export function composeWorkerRequestConcurrency(
-	agent: AgentSettings | undefined,
-	value: string,
-): { ok: true; settings: AgentSettings } | { ok: false; error: string } {
+/** Empty removes the override. Numeric drafts round to the nearest in-range integer. */
+export function composeWorkerRequestConcurrency(agent: AgentSettings | undefined, value: string): AgentSettings {
 	const next = { ...agent };
-	const draft = value.trim();
-	if (draft === "") {
-		delete next.workerRequestConcurrency;
-		return { ok: true, settings: next };
-	}
-	const invalid = { ok: false as const, error: "Enter a positive, safely representable whole number." };
-	const concurrency = Number(draft);
-	if (!Number.isSafeInteger(concurrency) || concurrency <= 0) return invalid;
-	// Preserve native decimal/exponent syntax, but check fractional digits
-	// BEFORE accepting Number's result: e.g. 8.0000000000000001 rounds to 8.
-	// Trailing coefficient zeroes cancel negative decimal places exactly;
-	// this needs no arbitrary-precision arithmetic or unbounded powers.
-	const decimal = draft.match(/^\+?(\d+(?:\.\d*)?|\.\d+)(?:e([+-]?\d+))?$/i);
-	if (!decimal) return invalid;
-	const mantissa = decimal[1]!;
-	const fractionalPlaces = mantissa.split(".")[1]?.length ?? 0;
-	const coefficient = mantissa.replace(".", "");
-	const trailingZeroes = coefficient.length - coefficient.replace(/0+$/, "").length;
-	if (Number(decimal[2] ?? 0) - fractionalPlaces + trailingZeroes < 0) return invalid;
-	next.workerRequestConcurrency = concurrency;
-	return { ok: true, settings: next };
+	if (value.trim() === "") delete next.workerRequestConcurrency;
+	else next.workerRequestConcurrency = clamp(Math.round(Number(value)), ...WORKER_REQUEST_CONCURRENCY_RANGE);
+	return next;
 }
 
 /** The quizzing mechanics (owner 2026-09-27): a segmented control, not a
@@ -380,9 +355,7 @@ export function AgentSection({
 	fileAccessError?: string | null;
 	/** The `models` section (slot pins — engine-level, PUT /api/settings/models). */
 	models: ModelsSettings | undefined;
-	/** The `graph` section — READ ONLY here: the graphTools row composes its
-	 *  master switch (graph.enabled off dims + disables the row; the
-	 *  effective gate is server-side, per-turn fresh). */
+	/** The graph master switch controls when the saved graph-tools preference takes effect. */
 	graph: GraphSettings | undefined;
 	/** The `compaction` section — its own PUT (the threshold is engine
 	 *  behavior, not an agent-section key; owner round 14, Agent tab). */
@@ -401,13 +374,11 @@ export function AgentSection({
 	const { catalog: body, error: catalogError, refresh: refreshCatalog } = useModelCatalog();
 	const catalog = body?.models;
 	const slots = body?.slots;
-	/** The live search state (/api/search) — the row's reason line. */
 	const [folderInput, setFolderInput] = useState("");
-	const [folderError, setFolderError] = useState<string | null>(null);
+	const [addingFolder, setAddingFolder] = useState(false);
 	const [search, setSearch] = useState<{ available: boolean; engine: string | null; reason: string } | null>(null);
-	/** Which search engines have a key (/api/keys) — the no-keys-anywhere
-	 *  state grays the row; per-engine marks ride the menu rows. */
 	const [engineKeys, setEngineKeys] = useState<Partial<Record<SearchEngineId, boolean>>>({});
+	const [engineKeysError, setEngineKeysError] = useState<string | null>(null);
 	const [prompts, setPrompts] = useState<PromptView | null>(null);
 	const [promptListStatus, setPromptListStatus] = useState<"loading" | "ready" | "failed">("loading");
 	const promptRead = useRef<AbortController | null>(null);
@@ -421,7 +392,6 @@ export function AgentSection({
 	 *  row), which kind. */
 	const [openMenu, setOpenMenu] = useState<{ target: ModelSlotName | "search"; kind: "model" | "thinking" | "engine" | "cache" } | null>(null);
 	const [advancedModels, setAdvancedModels] = useState(false);
-	const [workerConcurrencyError, setWorkerConcurrencyError] = useState<string | null>(null);
 	const menuAnchorRef = useRef<HTMLSpanElement>(null);
 	const interactions = useInteractionLayers();
 
@@ -468,15 +438,22 @@ export function AgentSection({
 	useEffect(() => {
 		void readPrompts();
 		fetch("/api/keys")
-			.then((r) => r.json())
-			.then((body: { keys: { id: string; present: boolean }[] }) => {
+			.then(async (response) => {
+				if (!response.ok) {
+					const body = await response.json().catch(() => null) as { error?: string } | null;
+					throw new Error(body?.error ?? `HTTP ${response.status} ${response.statusText}`.trim());
+				}
+				return response.json() as Promise<{ keys: { id: string; present: boolean }[] }>;
+			})
+			.then(({ keys }) => {
 				const present: Partial<Record<SearchEngineId, boolean>> = {};
 				for (const { id, envVar } of SEARCH_ENGINES) {
-					present[id] = body.keys.some((k) => k.id === envVar && k.present);
+					present[id] = keys.some((key) => key.id === envVar && key.present);
 				}
 				setEngineKeys(present);
+				setEngineKeysError(null);
 			})
-			.catch(() => {});
+			.catch((error: Error) => setEngineKeysError(error.message));
 		return () => promptRead.current?.abort();
 	}, [readPrompts]);
 
@@ -761,34 +738,16 @@ export function AgentSection({
 					hint={t("upstream.agentConcurrentHint")}
 					testid="worker-request-concurrency-row"
 				>
-					<div
-						className="flex flex-col items-end gap-1"
-						onChangeCapture={() => setWorkerConcurrencyError(null)}
-						onBlurCapture={(event) => {
-							// Browsers expose incomplete numeric input (e.g. "1e")
-							// as an empty value. It is INVALID, not a blank reset.
-							if (event.target instanceof HTMLInputElement && event.target.validity.badInput) {
-								event.stopPropagation();
-								setWorkerConcurrencyError(t("upstream.agentConcurrencyError"));
-							}
-						}}
-					>
-						<CommitInput
-							type="number"
-							min={1}
-							step={1}
-							value={String(agent?.workerRequestConcurrency ?? "")}
-							placeholder={String(resolvedAgent.workerRequestConcurrency)}
-							ariaLabel={t("upstream.agentConcurrentWorkers")}
-							testid="input-worker-request-concurrency"
-							onCommit={(value) => {
-								const next = composeWorkerRequestConcurrency(agent, value);
-								setWorkerConcurrencyError(next.ok ? null : next.error);
-								return next.ok ? onSectionChange(next.settings) : false;
-							}}
-						/>
-						{workerConcurrencyError && <p role="alert" className="text-xs text-error">{workerConcurrencyError}</p>}
-					</div>
+					<CommitInput
+						type="number"
+						min={WORKER_REQUEST_CONCURRENCY_RANGE[0]}
+						step={1}
+						value={String(agent?.workerRequestConcurrency ?? "")}
+						placeholder={String(resolvedAgent.workerRequestConcurrency)}
+						ariaLabel={t("upstream.agentConcurrentWorkers")}
+						testid="input-worker-request-concurrency"
+						onCommit={(value) => onSectionChange(composeWorkerRequestConcurrency(agent, value))}
+					/>
 				</SettingsRow>
 			</SettingsGroup>
 
@@ -807,11 +766,9 @@ export function AgentSection({
 							label={t("settings.graphTools")}
 							hint={graphOn ? t("settings.graphToolsHint") : t("settings.graphDisabled")}
 							testid="graph-tools-row"
-							dimmed={!graphOn}
 						>
 							<Toggle
 								checked={agent?.graphTools?.enabled ?? true}
-								disabled={!graphOn}
 								label={t("settings.graphToolsAccessible")}
 								onChange={(on) => onSectionChange(composeGraphTools(agent, on))}
 							/>
@@ -851,14 +808,18 @@ export function AgentSection({
 				))}
 				{(() => {
 					const folders = agent?.fileAccess?.folders ?? [];
-					const restricted = Boolean(fileAccessError) || agent?.fileAccess?.restricted === true;
-					const effectiveAgent = fileAccessError ? { ...agent, fileAccess: { restricted: true, folders } } : agent;
-					const addFolder = () => {
-						const next = folderInput.trim();
-						if (!isFolderEntry(next)) { setFolderError(t("settings.absolutePathError")); return; }
-						if (!folders.includes(next)) onSectionChange(composeAddFolder(effectiveAgent, next));
-						setFolderInput("");
-						setFolderError(null);
+					const restricted = agent?.fileAccess?.restricted ?? Boolean(fileAccessError);
+					const effectiveAgent = agent?.fileAccess ? agent : { ...agent, fileAccess: { restricted, folders } };
+					const addFolder = async () => {
+						if (addingFolder) return;
+						setAddingFolder(true);
+						try {
+							if (await onSectionChange(composeAddFolder(effectiveAgent, folderInput))) {
+								setFolderInput((current) => current === folderInput ? "" : current);
+							}
+						} finally {
+							setAddingFolder(false);
+						}
 					};
 					return (
 						<div data-testid="file-access-row" className="flex flex-col gap-2">
@@ -874,17 +835,17 @@ export function AgentSection({
 							{fileAccessError && <p role="alert" data-testid="file-access-config-error" className="text-xs text-error">{fileAccessError}</p>}
 							<div className="flex gap-2 pl-3">
 								<input value={folderInput} aria-label={t("settings.allowedFolder")} data-testid="file-access-add" placeholder={t("settings.absolutePath")}
-									onChange={(event) => { setFolderInput(event.target.value); setFolderError(null); }}
-									onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addFolder(); } }}
+									onChange={(event) => setFolderInput(event.target.value)}
+									onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void addFolder(); } }}
 									className="min-w-0 flex-1 rounded-sm border border-border bg-background px-2 py-1 font-ui text-xs" />
-								<button type="button" data-testid="file-access-add-button" disabled={!folderInput.trim()} onClick={addFolder} className="rounded-sm border border-border px-2 text-xs disabled:opacity-40">{t("settings.addFolder")}</button>
+								<button type="button" data-testid="file-access-add-button" disabled={addingFolder} onClick={() => void addFolder()} className="rounded-sm border border-border px-2 text-xs disabled:opacity-40">{t("settings.addFolder")}</button>
 							</div>
-							{folderError && <p role="alert" data-testid="file-access-input-error" className="pl-3 text-xs text-error">{folderError}</p>}
-							{folders.map((folder) => (
-								<div key={folder} data-testid="file-access-folder" className="flex items-center justify-between gap-4 pl-3 text-xs">
-									<span title={folder} className="min-w-0 truncate font-ui text-muted-foreground">{folder}</span>
+							{folders.map((folder, index) => (
+								<div key={index} data-testid="file-access-folder" className="flex items-center justify-between gap-4 pl-3 text-xs">
+									<span title={folder} className="min-w-0 truncate font-ui text-muted-foreground">{folder || "—"}</span>
+									{!isFolderEntry(folder) && <span className="text-warning">{t("settings.absolutePathWarning")}</span>}
 									<button type="button" aria-label={t("settings.removeFolder", { folder })} data-testid="file-access-remove"
-										onClick={() => onSectionChange(composeRemoveFolder(effectiveAgent, folder))}
+										onClick={() => onSectionChange(composeRemoveFolder(effectiveAgent, index))}
 										className="rounded-sm px-1.5 text-muted-foreground hover:text-foreground">{t("settings.remove")}</button>
 								</div>
 							))}
@@ -893,18 +854,17 @@ export function AgentSection({
 				})()}
 				{(() => {
 					const engine = agent?.search?.engine ?? null;
-					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true);
 					const open = openMenu?.target === "search";
 					return (
 						<SettingsRow
 							label={t("settings.searchEngine")}
-							hint={locale === "en" ? search?.reason ?? undefined : search ? search.available
+							hint={engineKeysError ? <span role="alert" className="text-error">{t("settings.searchKeysReadFailed", { reason: engineKeysError })}</span>
+								: locale === "en" ? search?.reason ?? undefined : search ? search.available
 								? t(agent?.search?.engine ? "settings.searchChosen" : "settings.searchAuto", { engine: search.engine! })
 								: agent?.search?.engine
 									? t("settings.searchMissing", { engine: agent.search.engine, key: SEARCH_ENGINES.find(({ id }) => id === agent.search!.engine)!.envVar })
 									: t("settings.noSearch") : undefined}
 							testid="search-engine-row"
-							dimmed={!anyKey}
 						>
 							<span ref={open ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
 								<MenuTrigger
@@ -915,7 +875,6 @@ export function AgentSection({
 									open={open}
 									onClick={() => setOpenMenu(open ? null : { target: "search", kind: "engine" })}
 									widthClass="min-w-20"
-									disabled={!anyKey}
 								/>
 								{open && (
 									<MenuShell
@@ -930,7 +889,7 @@ export function AgentSection({
 											setOpenMenu(null);
 										})}
 										{SEARCH_ENGINES.map(({ id, label }) =>
-											engineOption(id, label, engine === id, engineKeys[id] ?? false, () => {
+											engineOption(id, label, engine === id, engineKeys[id] ?? null, () => {
 												onSectionChange(composeSearchEngine(agent, id));
 												setOpenMenu(null);
 											}),
@@ -962,13 +921,13 @@ export function AgentSection({
 								return onCompactionChange({ ...compaction, thresholdTokens: undefined });
 							}
 							const n = Number(v);
-							if (!Number.isFinite(n) || n <= 0) return false; // bad input: no write
+							if (!Number.isFinite(n)) return false; // bad input: no write
 							// Mirror the server floor (anti-churn: each compaction
 							// keeps a ~20k-token tail); no ceiling — the effective
 							// trigger is min(threshold, contextWindow − 16k) anyway.
 							return onCompactionChange({
 								...compaction,
-								thresholdTokens: Math.max(COMPACTION_THRESHOLD_FLOOR, Math.round(n)),
+								thresholdTokens: clamp(Math.floor(n), COMPACTION_THRESHOLD_FLOOR),
 							});
 						}}
 					/>

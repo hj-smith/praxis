@@ -77,7 +77,7 @@ describe("keyboard rebind shares layout normalization with dispatch", () => {
 		assert.equal(actionForBinding(binding({ key: "k", code: "KeyK", altKey: true })), "open-model-picker");
 	});
 
-	it("still ignores modifier-only keydowns, cancels with Escape, and preserves bare rebinds", async () => {
+	it("cancels with Escape and records a bare N for New session; fixed question keys have no editor", async () => {
 		const host = await mount();
 		await click(host, "kbd-rebind-find");
 		await press({ key: "Control", code: "ControlLeft", ctrlKey: true });
@@ -86,8 +86,9 @@ describe("keyboard rebind shares layout normalization with dispatch", () => {
 		await press({ key: "Escape", code: "Escape" });
 		assert.deepEqual(loadOverrides(), {});
 		assert.ok(!host.textContent!.includes("Press keys…"));
-		await click(host, "kbd-rebind-find");
-		await press({ key: "л", code: "KeyK" });
-		assert.deepEqual(loadOverrides(), { find: "л" });
+		assert.equal(host.querySelector('[data-testid="kbd-rebind-question-submit"]'), null);
+		await click(host, "kbd-rebind-new-session");
+		await press({ key: "N", code: "KeyN", shiftKey: true });
+		assert.deepEqual(loadOverrides(), { "new-session": "n" });
 	});
 });
