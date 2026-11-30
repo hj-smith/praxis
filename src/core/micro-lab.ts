@@ -715,27 +715,25 @@ function evaluateExpressionGrid(
 	axes: MicroLabAxes,
 	paramValues: Readonly<Record<string, number>>,
 	samples: number,
+	field: string,
 ): MicroLabPoint[] {
 	const count = Math.max(2, Math.min(1000, Math.floor(samples)));
-	let fn: (vars: Readonly<Record<string, number>>) => number;
 	try {
-		fn = compileMathExpression(expression);
-	} catch {
-		const fallbackY = Math.min(Math.max(0, Math.min(axes.yMin, axes.yMax)), Math.max(axes.yMin, axes.yMax));
-		return Array.from({ length: count }, (_, idx) => ({
-			x: axes.xMin + ((axes.xMax - axes.xMin) * idx) / (count - 1),
-			y: fallbackY,
-		}));
+		const fn = compileMathExpression(expression);
+		const vars: Record<string, number> = { ...paramValues, x: axes.xMin };
+		const raw: MicroLabPoint[] = [];
+		for (let i = 0; i < count; i++) {
+			const x = axes.xMin + ((axes.xMax - axes.xMin) * i) / (count - 1);
+			vars.x = x;
+			raw.push({ x, y: fn(vars) });
+		}
+		if (!raw.some(point => Number.isFinite(point.y))) {
+			throw new Error(`No finite sample values (${count} NaN/Infinity results)`);
+		}
+		return sanitizeSampledSeries(raw, axes.yMin, axes.yMax);
+	} catch (error) {
+		throw new Error(`${field}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 	}
-
-	const vars: Record<string, number> = { ...paramValues, x: axes.xMin };
-	const raw: Array<{ x: number; y: number }> = [];
-	for (let i = 0; i < count; i++) {
-		const x = axes.xMin + ((axes.xMax - axes.xMin) * i) / (count - 1);
-		vars.x = x;
-		raw.push({ x, y: fn(vars) });
-	}
-	return sanitizeSampledSeries(raw, axes.yMin, axes.yMax);
 }
 
 export function evaluateMicroLabSeries(
@@ -744,7 +742,7 @@ export function evaluateMicroLabSeries(
 	samples = 120,
 ): Array<{ x: number; y: number }> {
 	const merged = { ...defaultParameterValues(spec), ...paramValues };
-	return evaluateExpressionGrid(spec.model.expression, spec.axes, merged, samples);
+	return evaluateExpressionGrid(spec.model.expression, spec.axes, merged, samples, "model.expression");
 }
 
 export function evaluateMicroLabSecondarySeries(
@@ -755,7 +753,8 @@ export function evaluateMicroLabSecondarySeries(
 	const secondary = resolveSecondarySeries(spec);
 	if (!secondary) return null;
 	const merged = { ...defaultParameterValues(spec), ...paramValues };
-	return evaluateExpressionGrid(secondary.expression, spec.axes, merged, samples);
+	const field = spec.secondarySeries ? "secondarySeries.expression" : "model.secondarySeries.expression";
+	return evaluateExpressionGrid(secondary.expression, spec.axes, merged, samples, field);
 }
 
 export interface MicroLabValidationResult {

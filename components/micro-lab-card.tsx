@@ -80,6 +80,8 @@ interface CopyTable {
 	clearCurveBtn: string;
 	confidenceLabel: string;
 	runSimulationBtn: string;
+	formulaError: string;
+	generationError: string;
 	redrawPredictionBtn: string;
 	revealExplanationBtn: string;
 	resetParamsBtn: string;
@@ -122,6 +124,8 @@ const COPY: Record<MicroLabLocale, CopyTable> = {
 		clearCurveBtn: "重画",
 		confidenceLabel: "把握程度",
 		runSimulationBtn: "看看真实走势",
+		formulaError: "公式错误",
+		generationError: "定制微实验失败",
 		redrawPredictionBtn: "回去重猜一次",
 		revealExplanationBtn: "查看原因分析",
 		resetParamsBtn: "恢复默认参数",
@@ -162,6 +166,8 @@ const COPY: Record<MicroLabLocale, CopyTable> = {
 		clearCurveBtn: "Clear curve",
 		confidenceLabel: "Confidence",
 		runSimulationBtn: "Run simulation & compare",
+		formulaError: "Formula error",
+		generationError: "Could not generate the Micro-Lab",
 		redrawPredictionBtn: "Redraw prediction",
 		revealExplanationBtn: "Reveal causal mechanism",
 		resetParamsBtn: "Reset defaults",
@@ -315,21 +321,22 @@ export function MicroLabCard({
 		return [0, 0.25, 0.5, 0.75, 1].map((t) => xMin + t * (xMax - xMin));
 	}, [spec.axes]);
 
-	const baselineSeries = useMemo(
-		() => evaluateMicroLabSeries(spec, defaults, 120),
-		[spec, defaults],
-	);
-
-	const liveSimulatedSeries = useMemo(
-		() => evaluateMicroLabSeries(spec, paramValues, 120),
-		[spec, paramValues],
-	);
-
 	const secondarySeriesMeta = useMemo(() => resolveSecondarySeries(spec), [spec]);
-	const liveSecondarySeries = useMemo(
-		() => evaluateMicroLabSecondarySeries(spec, paramValues, 120),
-		[spec, paramValues],
-	);
+	const { baselineSeries, liveSimulatedSeries, liveSecondarySeries, formulaError } = useMemo(() => {
+		try {
+			return {
+				baselineSeries: evaluateMicroLabSeries(spec, defaults, 120),
+				liveSimulatedSeries: evaluateMicroLabSeries(spec, paramValues, 120),
+				liveSecondarySeries: evaluateMicroLabSecondarySeries(spec, paramValues, 120),
+				formulaError: null,
+			};
+		} catch (error) {
+			return {
+				baselineSeries: [], liveSimulatedSeries: [], liveSecondarySeries: null,
+				formulaError: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}, [spec, defaults, paramValues]);
 
 	const paramsModified = useMemo(
 		() =>
@@ -343,13 +350,13 @@ export function MicroLabCard({
 	const xSpan = Math.max(1e-9, spec.axes.xMax - spec.axes.xMin);
 
 	const comparison = useMemo<MicroLabComparison | null>(() => {
-		if (phase === "predict" || drawnPoints.length < 2) return null;
+		if (phase === "predict" || formulaError || drawnPoints.length < 2) return null;
 		// Compare learner's prediction against the initial default simulation curve honestly.
 		return comparePredictionCurve(drawnPoints, baselineSeries, ySpan, {
 			markedInflectionX,
 			locale: activeLocale,
 		});
-	}, [phase, drawnPoints, baselineSeries, ySpan, markedInflectionX, activeLocale]);
+	}, [phase, formulaError, drawnPoints, baselineSeries, ySpan, markedInflectionX, activeLocale]);
 
 	const sortedDrawnPoints = useMemo(
 		() => [...drawnPoints].sort((a, b) => a.x - b.x),
@@ -437,17 +444,15 @@ export function MicroLabCard({
 		}
 	};
 
-	const canRunSimulation = sortedDrawnPoints.length >= 2;
-
 	const handleRunSimulation = () => {
-		if (!canRunSimulation) return;
+		if (formulaError) return;
 		setPinningInflection(false);
 		setPhase("observe");
 	};
 
 	const handleRevealExplanation = () => {
 		setPhase("explain");
-		if (!completedOnce && sortedDrawnPoints.length >= 2) {
+		if (!formulaError && !completedOnce && sortedDrawnPoints.length >= 2) {
 			const finalComparison = comparePredictionCurve(sortedDrawnPoints, baselineSeries, ySpan, {
 				markedInflectionX,
 				locale: activeLocale,
@@ -585,6 +590,12 @@ export function MicroLabCard({
 					})}
 				</ol>
 			</header>
+
+			{formulaError && (
+				<p role="alert" data-testid="micro-lab-formula-error" className="px-5 py-2 text-sm text-destructive">
+					{copy.formulaError}：{formulaError}
+				</p>
+			)}
 
 			{/* Phenomenon & Prediction Prompt */}
 			<div className="border-t border-[var(--border)] px-5 py-3.5">
@@ -1053,7 +1064,7 @@ export function MicroLabCard({
 
 						<button
 							type="button"
-							disabled={!canRunSimulation}
+							disabled={Boolean(formulaError)}
 							onClick={handleRunSimulation}
 							data-testid="micro-lab-run-btn"
 							className="lh-button lh-button-primary min-h-[2.75rem] sm:min-h-[2.25rem]"
@@ -1066,8 +1077,9 @@ export function MicroLabCard({
 			) : null}
 
 			{/* Phase 2 & 3: Honest Geometric Curve Comparison + Live Parameter Sliders */}
-			{phase !== "predict" && comparison ? (
+			{phase !== "predict" ? (
 				<div className="border-t border-[var(--border)]" data-testid="micro-lab-observe-panel">
+					{comparison && <>
 					{/* Flat Orienteering Comparison Readout Strip */}
 					<div className="grid grid-cols-1 divide-y divide-[var(--border)] border-b border-[var(--border)] bg-[var(--muted)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
 						<div className="flex flex-col justify-center gap-1 px-4 py-3">
@@ -1152,6 +1164,7 @@ export function MicroLabCard({
 							{comparison.diagnostics[activeLocale]}
 						</p>
 					</div>
+					</>}
 
 					{/* Live Parameter Sliders */}
 					<div
@@ -1333,6 +1346,7 @@ export function MicroLabWorkbench({
 		initialSpecId ?? BUILTIN_MICRO_LABS[0]!.id,
 	);
 	const [generating, setGenerating] = useState(false);
+	const [generationError, setGenerationError] = useState<string | null>(null);
 
 	const activeSpec = useMemo(() => {
 		if (customSpec) return localizeMicroLabSpec(customSpec, activeLocale);
@@ -1342,6 +1356,7 @@ export function MicroLabWorkbench({
 
 	const handleGenerateBespoke = async () => {
 		setGenerating(true);
+		setGenerationError(null);
 		try {
 			const res = await fetch("/api/micro-lab", {
 				method: "POST",
@@ -1354,12 +1369,12 @@ export function MicroLabWorkbench({
 					generate: true,
 				}),
 			});
-			if (res.ok) {
-				const data = (await res.json()) as { spec?: MicroLabSpec };
-				if (data.spec) setCustomSpec(data.spec);
-			}
-		} catch {
-			// Keep deterministic activeSpec on offline/network error.
+			const data = (await res.json()) as { spec?: MicroLabSpec; error?: string };
+			if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+			if (!data.spec) throw new Error("Response is missing the Micro-Lab specification");
+			setCustomSpec(data.spec);
+		} catch (error) {
+			setGenerationError(error instanceof Error ? error.message : String(error));
 		} finally {
 			setGenerating(false);
 		}
@@ -1404,6 +1419,9 @@ export function MicroLabWorkbench({
 				</button>
 			</div>
 
+			{generationError && (
+				<p role="alert" className="text-sm text-destructive">{copy.generationError}：{generationError}</p>
+			)}
 			<MicroLabCard
 				spec={activeSpec}
 				onComplete={onComplete}
