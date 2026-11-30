@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { type ChildProcessWithoutNullStreams, type spawn } from "node:child_process";
+import { spawnSync, type ChildProcessWithoutNullStreams, type spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { inspectClaudeInstallation } from "../src/agent/claude-code/installation.ts";
 import { ClaudeLaunchError, createClaudeLauncher } from "../src/agent/claude-code/launch.ts";
@@ -33,18 +37,31 @@ test("probe failures expose neither raw errors nor binary paths", async () => {
 	assert.deepEqual(status, { state: "version-unchecked", version: null, minimumVersion: "2.1.259" });
 });
 
-for (const output of ["2.1.258", "garbage", null]) test(`launcher refuses ${output ?? "failed"} version check before model work`, async () => {
-	const launch = createClaudeLauncher({ findBinary: () => binary,
-		readVersion: async () => { if (output === null) throw new Error("failed probe"); return output; },
-		spawnProcess: (() => { assert.fail("must not start model work"); }) as typeof spawn,
-	});
-	await assert.rejects(launch(["-p"], options) as Promise<unknown>, ClaudeLaunchError);
+test("Windows npm shim starts with literal arguments even when the advisory version is unreadable", { skip: process.platform !== "win32" }, async t => {
+	const dir = mkdtempSync(path.join(tmpdir(), "lh-npm & shim-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const work = path.join(dir, "isolated work");
+	mkdirSync(work);
+	const shim = path.join(dir, "claude.cmd");
+	writeFileSync(path.join(dir, "fixture.cjs"), 'const args = process.argv.slice(2); process.stdout.write(args[0] === "--version" ? "unknown version output" : JSON.stringify(args));');
+	writeFileSync(shim, `@echo off\r\nsetlocal\r\nset "_prog=${process.execPath}"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%~dp0fixture.cjs" %*\r\n`);
+	assert.equal((spawnSync(shim, ["--version"]).error as NodeJS.ErrnoException | undefined)?.code, "EINVAL");
+	assert.equal((await inspectClaudeInstallation(() => shim)).state, "version-unchecked");
+	const args = ["-p", "--tools", "", path.join(work, "prompt & config.md"), '{"env":"%LH_FAKE% ! ^"}', "C:\\some path\\"];
+	const child = await createClaudeLauncher({ findBinary: () => shim })(args, { cwd: work, env: { ...process.env, LH_FAKE: "NOT PART OF ARGV" } });
+	assert.ok(child);
+	const closed = once(child, "close");
+	let stdout = "", stderr = "";
+	child.stdout.on("data", chunk => { stdout += chunk; });
+	child.stderr.on("data", chunk => { stderr += chunk; });
+	assert.deepEqual(await closed, [0, null], stderr);
+	assert.deepEqual(JSON.parse(stdout), args);
 });
 
-test("launcher uses the verified executable directly and preserves model args and native env", async () => {
+test("launcher directly preserves executable args and native env", async () => {
 	const child = {} as ChildProcessWithoutNullStreams;
 	let calls = 0;
-	const launch = createClaudeLauncher({ findBinary: () => binary, readVersion: async () => "2.1.310 (Claude Code)",
+	const launch = createClaudeLauncher({ findBinary: () => binary,
 		spawnProcess: ((path: string, args: string[], opts: unknown) => {
 			calls++;
 			assert.equal(path, binary);
@@ -57,16 +74,16 @@ test("launcher uses the verified executable directly and preserves model args an
 	assert.equal(calls, 1);
 });
 
-test("aborting during a version check prevents model process creation", async () => {
+test("an already aborted request prevents process creation", () => {
 	const controller = new AbortController();
+	controller.abort();
 	const launch = createClaudeLauncher({ findBinary: () => binary,
-		readVersion: async () => { controller.abort(); return "2.1.310"; },
 		spawnProcess: (() => { assert.fail("must not start after abort"); }) as typeof spawn,
 	});
-	await assert.rejects(launch([], { ...options, signal: controller.signal }) as Promise<unknown>, /aborted/);
+	assert.throws(() => launch([], { ...options, signal: controller.signal }), ClaudeLaunchError);
 });
 
-test("missing executable is not mistaken for an unchecked version", async () => {
-	const launch = createClaudeLauncher({ findBinary: () => null, readVersion: async () => assert.fail("must not probe") });
+test("missing executable returns null", async () => {
+	const launch = createClaudeLauncher({ findBinary: () => null });
 	assert.equal(await launch([], options), null);
 });

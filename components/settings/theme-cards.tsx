@@ -18,6 +18,7 @@ import { useI18n } from "@/lib/i18n";
 import { useRef, useState } from "react";
 import { CheckIcon, DownloadIcon, PencilIcon, PlusIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { sourceResponseError } from "@/components/source-directory";
 import { exportThemeFile, THEME_COLOR_KEYS, type AppearanceSettings, type Theme, type ThemeFile } from "@/src/core";
 
 const COLOR_LABELS = {
@@ -161,13 +162,13 @@ export function ThemeCards({
 		}
 	};
 	const mutate = async (id: string, suffix: string, options: RequestInit) => {
-		const request = () => fetch(`/api/themes/${encodeURIComponent(id)}${suffix}`, options);
+		const request = async () => {
+			const res = await fetch(`/api/themes/${encodeURIComponent(id)}${suffix}`, options);
+			if (!res.ok) throw await sourceResponseError(res);
+			return res;
+		};
 		if (onMutate) return onMutate(request);
-		const res = await request();
-		if (!res.ok) {
-			const out = (await res.json().catch(() => ({}))) as { error?: string };
-			throw new Error(out.error ?? `HTTP ${res.status}`);
-		}
+		await request();
 		await onImported();
 		return true;
 	};
