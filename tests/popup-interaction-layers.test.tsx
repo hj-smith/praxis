@@ -228,116 +228,56 @@ async function type(id: string, value: string) {
 		input.dispatchEvent(new window.Event("input", { bubbles: true }));
 	});
 }
-async function chooseProvider(id: string) {
-	await click('[data-testid="add-provider"]');
-	await click(`[data-testid="provider-option-${id}"]`);
-}
 function mockKeys() {
 	const original = globalThis.fetch;
-	const writes: { path: string; body: unknown }[] = [];
+	const writes: { path: string; method: string; body?: unknown }[] = [];
+	let readError: string | undefined;
 	globalThis.fetch = async (input, init) => {
 		const path = String(input);
 		if (init?.method && init.method !== "GET") {
-			writes.push({ path, body: JSON.parse(String(init.body)) });
+			writes.push({ path, method: init.method, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
+			if (init.method === "DELETE") return Response.json({ error: "auth.json: permission denied" }, { status: 500 });
 			return Response.json({ ok: true });
 		}
 		if (path === "/api/model-services") return Response.json({ providers: [], defaults: {}, configured: {}, available: [], catalog: [] });
-		if (path.startsWith("/api/custom-provider")) return Response.json({ baseUrl: "http://fixture.invalid/v1", authMode: "keyless", keySource: "none", keyPresent: false, models: [{ id: "fixture-model" }], overrides: {}, manualModels: [] }, { headers: { etag: '"fixture"' } });
-		return Response.json({ keys: [], providers: [
-			{ id: "alpha", envVar: "ALPHA_API_KEY", label: "Alpha" }, { id: "beta", envVar: "BETA_API_KEY", label: "Beta" },
-		] });
+		if (path === "/api/keys" && readError) return Response.json({ error: readError }, { status: 500 });
+		return Response.json({ keys: [{ id: "ALPHA_API_KEY", info: null, present: true, masked: "…abcd (8 chars)", source: "file", overridesEnv: true, shadowedByEnv: false }], providers: [{ id: "alpha", envVar: "ALPHA_API_KEY", label: "Alpha" }] });
 	};
-	return { writes, restore: () => { globalThis.fetch = original; } };
+	return { writes, failRead: (cause: string) => { readError = cause; }, restore: () => { globalThis.fetch = original; } };
 }
 
-test("Keys popup precedes editor Escape; per-provider drafts last until Settings closes, with explicit Save/Cancel unchanged", async () => withDom(async (controller, render) => {
+test("Keys shows the active source, writes through the remaining editor and handles Escape", async () => withDom(async (controller, render) => {
 	const mock = mockKeys();
 	try {
 		await render(<KeysSettings />);
-		const legacy = byTest("group-provider-keys").closest("details");
-		assert.ok(legacy);
-		assert.equal(legacy.parentElement?.className, "contents", "ownership metadata must preserve SettingsSection's flex gaps around the legacy editor");
-		legacy.setAttribute("open", "");
-		await chooseProvider("alpha");
-		await type("key-alpha-input", "draft-alpha");
-		const alpha = byTest("key-alpha-input") as HTMLInputElement;
-		await click('[data-testid="add-provider"]');
-		await key(controller(), byTest("provider-search"), "Escape");
-		assert.equal(document.querySelector('[data-testid="add-provider-menu"]'), null);
-		assert.equal(byTest("key-alpha-editor").hidden, false, "child popup closes before the editor folds");
-		await key(controller(), alpha, "Escape");
-		assert.equal(byTest("key-alpha-editor").hidden, true);
-		assert.equal(controller().isElementEligible(alpha), false);
-		assert(document.querySelector('[role="dialog"]'));
-		await chooseProvider("beta");
-		const beta = byTest("key-beta-input") as HTMLInputElement;
-		assert.equal(beta.value, "", "provider A's typing never leaks to B");
-		assert.equal(document.activeElement, beta);
-		await type("key-beta-input", "draft-beta");
-		await chooseProvider("alpha");
-		assert.equal(byTest("key-alpha-input"), alpha, "same cached editor/input instance");
-		assert.equal(alpha.value, "draft-alpha");
-		assert.equal(beta.value, "draft-beta");
-		assert.equal(byTest("key-beta-editor").hidden, true);
-		assert.equal(document.activeElement, alpha, "only the explicitly reopened editor regains typing focus");
-		assert.equal(mock.writes.length, 0, "Escape, provider switches and reopening cannot save credentials");
-		await click('[data-testid="key-alpha-cancel"]');
-		assert.equal(document.querySelector('[data-testid="key-alpha-input"]'), null, "Add-provider Cancel keeps its old discard behavior");
-		await chooseProvider("alpha");
-		assert.equal((byTest("key-alpha-input") as HTMLInputElement).value, "");
-		await type("key-alpha-input", "saved-alpha");
-		await click('[data-testid="key-alpha-save"]');
-		assert.deepEqual(mock.writes, [{ path: "/api/keys/ALPHA_API_KEY", body: { value: "saved-alpha" } }]);
-		assert.equal(document.querySelector('[data-testid="key-alpha-input"]'), null);
-		await chooseProvider("beta");
-		assert.equal((byTest("key-beta-input") as HTMLInputElement).value, "draft-beta");
-		await key(controller(), byTest("key-beta-input"), "Escape");
-		await key(controller(), document.body, "Escape");
-		assert.equal(document.querySelector('[role="dialog"]'), null);
-		await render(<KeysSettings key="fresh-settings" />);
-		await chooseProvider("beta");
-		assert.equal((byTest("key-beta-input") as HTMLInputElement).value, "", "Settings unmount destroys the draft cache");
+		assert.equal(byTest("group-provider-keys").closest("details"), null);
+		assert.equal(byTest("add-provider"), null);
+		assert.equal(byTest("custom-endpoint-editor"), null);
+		assert.match(byTest("key-alpha_api_key-status").textContent ?? "", /Entered in settings \(overrides environment variable\)/);
+		await click('[data-testid="key-alpha_api_key-row"]');
+		await type("key-alpha_api_key-input", "xyz-123");
+		await key(controller(), byTest("key-alpha_api_key-input"), "Escape");
+		assert.ok(document.querySelector('[role="dialog"]'));
+		assert.equal(byTest("key-alpha_api_key-input"), null);
+		assert.equal(mock.writes.length, 0);
+		await click('[data-testid="key-alpha_api_key-row"]');
+		await click('[data-testid="key-alpha_api_key-save"]');
+		assert.deepEqual(mock.writes, [{ path: "/api/keys/ALPHA_API_KEY", method: "PUT", body: { value: "xyz-123" } }]);
+		assert.equal(byTest("key-alpha_api_key-input"), null);
 	} finally { mock.restore(); }
 }));
 
-test("Keys custom and ordinary row drafts survive editor-first Escape even with focus elsewhere", async () => withDom(async (controller, render) => {
+test("Keys preserves the editor on failed deletion and displays an unreadable file's reason", async () => withDom(async (_controller, render) => {
 	const mock = mockKeys();
 	try {
 		await render(<KeysSettings />);
-		await click('[data-testid="custom-endpoint-row-btn"]');
-		await type("custom-baseurl-input", "http://draft.invalid/v1");
-		await type("custom-models-input", "draft-model");
-		await act(async () => {
-			const select = byTest("custom-auth-mode");
-			Object.defineProperty(select, "value", { configurable: true, value: "apiKey" });
-			select.dispatchEvent(new window.Event("change", { bubbles: true }));
-		});
-		await type("custom-key-input", "unsaved-custom-key");
-		const customInput = byTest("custom-baseurl-input");
-		await key(controller(), document.querySelector('[data-testid="group-search"]')!, "Escape");
-		assert(customInput.closest("[hidden][inert]"));
-		assert(document.querySelector('[role="dialog"]'), "an open editor owns Escape even when focus is elsewhere in Settings");
-		await chooseProvider("beta");
-		assert.equal(controller().isElementEligible(customInput), false);
-		await key(controller(), byTest("key-beta-input"), "Escape");
-		await click('[data-testid="custom-endpoint-row-btn"]');
-		assert.equal(byTest("custom-baseurl-input"), customInput);
-		assert.equal((customInput as HTMLInputElement).value, "http://draft.invalid/v1");
-		assert.equal((byTest("custom-models-input") as HTMLInputElement).value, "draft-model");
-		assert.equal((byTest("custom-key-input") as HTMLInputElement).value, "unsaved-custom-key");
-		assert.equal(document.activeElement, customInput);
-		assert.equal(mock.writes.length, 0);
-		await click('[data-testid="custom-cancel"]');
-		assert.equal(document.querySelector('[data-testid="custom-endpoint-editor"]'), null);
-		await click('[data-testid="custom-endpoint-row-btn"]');
-		assert.equal((byTest("custom-baseurl-input") as HTMLInputElement).value, "http://fixture.invalid/v1");
-		assert.equal((byTest("custom-models-input") as HTMLInputElement).value, "");
-		await key(controller(), byTest("custom-baseurl-input"), "Escape");
-		await click('[data-testid="key-deepgram_api_key-row"]');
-		await type("key-deepgram_api_key-input", "ordinary-row-draft");
-		await click('[data-testid="key-deepgram_api_key-cancel"]');
-		await click('[data-testid="key-deepgram_api_key-row"]');
-		assert.equal((byTest("key-deepgram_api_key-input") as HTMLInputElement).value, "ordinary-row-draft", "ordinary row Cancel still folds without clearing its existing local state");
-		assert.equal(mock.writes.length, 0);
+		await click('[data-testid="key-alpha_api_key-row"]');
+		await click('[data-testid="key-alpha_api_key-delete"]');
+		assert.equal(byTest("key-alpha_api_key-error").textContent, "auth.json: permission denied");
+		assert.ok(byTest("key-alpha_api_key-input"));
+		mock.failRead("读不了 auth.json：不是有效的 JSON");
+		await render(<KeysSettings key="broken-file" />);
+		assert.ok(Array.from(document.querySelectorAll('[role="alert"]')).some(node => node.textContent === "读不了 auth.json：不是有效的 JSON"));
+		assert.equal(byTest("key-alpha_api_key-row"), null);
 	} finally { mock.restore(); }
 }));

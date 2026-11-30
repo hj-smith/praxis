@@ -2,29 +2,8 @@
 
 import { ModelServicesPanel } from "./model-services";
 import { useT, englishT, type T } from "@/lib/i18n";
-/**
- * The Keys section (wave-5 polish, 2026-09-21 — owner design): a MINIMAL
- * key-value table. Provider left, masked key right, no description hints
- * (they took too much space), the "Get a key ↗" link a tiny muted guest.
- * Clicking a writable row unfolds a paste field + Save (+ Delete for a
- * file-sourced value) beneath it; Esc or a second click folds it away.
- * The Add-provider control is the LAST ROW of the table and uses the
- * app's shared dropdown look (ProviderMenuList — fuzzy search over the
- * 33 pi-ai providers).
- *
- * Owner rulings carried in:
- *  - Env-owned rows (a real environment variable owns the name — dev
- *    .env.local or launch env) render READ-ONLY + dimmed, no paste field:
- *    a paste box on a key the UI cannot make live would mislead.
- *  - OpenRouter is NOT special: one provider among 33, a row only when
- *    stored, otherwise it lives in the Add dropdown like everyone else.
- *  - Providers groups API keys, subscriptions, dictation and search.
- *    Unknown variables stay masked/read-only at the end of Model API keys.
- *
- * API: GET /api/keys (masked statuses + the providers array), PUT
- * /api/keys/:id (shape-gated 400s land inline), DELETE. Saves take
- * effect immediately. Plaintext never returns from the store.
- */
+/** Credential inventory and tool settings below the model-services panel.
+ * Upstream legacy editor helpers remain in this file without a live mount. */
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -44,7 +23,7 @@ import { ProviderMenuList } from "./model-menu.tsx";
 import { useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { MenuShell } from "@/components/menu-shell";
-import { notifySettingsSaved } from "@/components/settings-signal";
+import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { DictationLanguageSetting } from "@/components/dictation-language";
 
 /** One pi-ai provider with plain API-key auth (the Platform seam —
@@ -106,7 +85,7 @@ export function classifyKeys(
 	/** The curated tools rows (synthesized when absent — always shown,
 	 *  they carry the docs links a first boot needs). */
 	toolRows: AuthKeyStatus[];
-	/** Unknown file vars — preserved, read-only. */
+	/** Existing ordinary file keys with no catalog entry. */
 	unknownRows: AuthKeyStatus[];
 	/** Providers without a stored key — the Add dropdown's options. */
 	addable: ProviderKeyInfo[];
@@ -181,7 +160,7 @@ function KeyTableRow({
 	expanded: boolean;
 	onToggle: () => void;
 	onSave: (value: string) => Promise<string | null>;
-	onDelete?: () => Promise<void>;
+	onDelete?: () => Promise<string | null>;
 	/** Folds the editor (owner, fix wave: the way OUT of a paste prompt
 	 *  must be visible — Cancel beside Save/Delete, not only Esc). */
 	onCancel: () => void;
@@ -244,7 +223,11 @@ function KeyTableRow({
 					{status.present && status.source === "file" && onDelete && (
 						<button
 							type="button"
-							onClick={() => void onDelete()}
+							onClick={async () => {
+								setBusy(true);
+								setError(await onDelete());
+								setBusy(false);
+							}}
 							disabled={busy}
 							data-testid={`${testid}-delete`}
 							className="shrink-0 text-xs text-muted-foreground/70 underline-offset-2 hover:text-error hover:underline"
@@ -372,35 +355,16 @@ export function KeysSection({
 	const [providers, setProviders] = useState<ProviderKeyInfo[] | undefined>(undefined);
 	const [loading, setLoading] = useState(true);
 	const [readError, setReadError] = useState<string | null>(null);
-	/** The unfolded row (its id), null = all folded. Seeded by the
-	 *  deep-link (initialRow) and re-followed when it retargets. */
 	const [openRow, setOpenRow] = useState<string | null>(initialRow ?? null);
-	/** The paste editor for a freshly chosen Add-provider target. */
-	const [adding, setAdding] = useState<ProviderKeyInfo | null>(null);
-	// Only previously opened providers are cached. Escape folds their editors
-	// without destroying drafts; explicit Save/Cancel still discard them.
-	const [addingEditors, setAddingEditors] = useState<ProviderKeyInfo[]>([]);
-	const [addError, setAddError] = useState<string | null>(null);
-	/** The custom endpoint's status + whether its connect editor is open. */
-	const [custom, setCustom] = useState<CustomStatus | null>(null);
-	const [addingCustom, setAddingCustom] = useState(false);
-	const [customEditorMounted, setCustomEditorMounted] = useState(false);
 	const editorScopeRef = useRef<HTMLDivElement>(null);
 	useInteractionLayer({
 		kind: "view", rootRef: editorScopeRef,
-		enabled: openRow !== null || adding !== null || addingCustom,
+		enabled: openRow !== null,
 		onClose: () => {
 			setOpenRow(null);
-			setAdding(null);
-			setAddingCustom(false);
 			return "closed";
 		},
 	});
-	const discardCustomEditor = () => { setAddingCustom(false); setCustomEditorMounted(false); };
-	const discardProviderEditor = (id: string) => {
-		setAdding(null);
-		setAddingEditors(editors => editors.filter(provider => provider.id !== id));
-	};
 
 	const reload = async () => {
 		try {
@@ -415,18 +379,14 @@ export function KeysSection({
 		} finally {
 			setLoading(false);
 		}
-		// Best-effort and independent: the custom endpoint's status must never
-		// blank the provider-key list above if its fetch fails.
-		try {
-			setCustom(await readCustomStatus());
-		} catch {
-			/* custom status unavailable — leave it unset */
-		}
 	};
 
 	useEffect(() => {
 		void reload();
 	}, []);
+	useSettingsSaved(section => {
+		if (section === "models") void reload();
+	});
 
 	// The deep-link follow: a retarget while the section is open (the
 	// same while-open pattern the dialog's section nav uses) unfolds the
@@ -435,159 +395,57 @@ export function KeysSection({
 		if (initialRow !== undefined) setOpenRow(initialRow);
 	}, [initialRow]);
 
-	async function saveKey(id: string, value: string): Promise<string | null> {
-		const res = await fetch(`/api/keys/${encodeURIComponent(id)}`, {
-			method: "PUT",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ value }),
-		});
-		if (!res.ok) {
-			const body = (await res.json().catch(() => ({}))) as { error?: string };
-			return body.error ?? t("settings.saveStatus", { status: res.status });
+	async function writeKey(id: string, value?: string): Promise<string | null> {
+		try {
+			const response = await fetch(`/api/keys/${encodeURIComponent(id)}`, value === undefined ? {
+				method: "DELETE",
+			} : {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ value }),
+			});
+			if (!response.ok) {
+				const body = await response.json() as { error?: string };
+				return body.error ?? `HTTP ${response.status}`;
+			}
+			setOpenRow(null);
+			await reload();
+			notifySettingsSaved("keys");
+			return null;
+		} catch (error) {
+			return (error as Error).message;
 		}
-		await reload();
-		// The cross-surface keys signal (zero-keys wave): the zero-keys pill,
-		// the setup dialog's stage advance, and any other keys reader hear
-		// that a key landed — deletions included (see deleteKey below).
-		notifySettingsSaved("keys");
-		return null;
 	}
 
-	async function deleteKey(id: string): Promise<void> {
-		await fetch(`/api/keys/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => undefined);
-		await reload();
-		notifySettingsSaved("keys");
-	}
-
-	/** Forget the custom endpoint (config + key server-side), same rhythm as
-	 *  deleteKey: fire, re-read, broadcast so the catalog narrows everywhere. */
-	async function disconnectCustom(revision: string): Promise<string | null> {
-		const res = await fetch("/api/custom-provider", { method: "DELETE", headers: { "content-type": "application/json", "if-match": revision }, body: JSON.stringify({}) }).catch(() => null);
-		if (!res?.ok) return res ? ((await res.json().catch(() => ({}))).error ?? t("settings.disconnectFailed")) : t("settings.disconnectNetworkFailed");
-		discardCustomEditor();
-		await reload();
-		notifySettingsSaved("keys");
-		return null;
-	}
-
-	if (statuses === null) {
-		return readError ? <p role="alert" className="px-6 py-5 text-xs text-error">{readError}</p> :
-			loading ? <p className="px-6 py-5 text-xs text-muted-foreground/70">{t("settings.loadingKeys")}</p> : null;
-	}
-
-	const { providerRows, toolRows, unknownRows, addable } = classifyKeys(statuses, providers);
-
-	async function saveNewProvider(p: ProviderKeyInfo, value: string) {
-		const err = await saveKey(p.envVar, value);
-		if (err) setAddError(err);
-		else {
-			discardProviderEditor(p.id);
-			setAddError(null);
-		}
+	const { providerRows, toolRows, unknownRows } = classifyKeys(statuses ?? [], providers);
+	function keyRow(status: AuthKeyStatus, testid: string) {
+		return <KeyTableRow
+			key={status.id}
+			label={providerKeyLabel(status.id, providers) ?? status.info?.label ?? status.id}
+			docsUrl={status.info?.docsUrl}
+			status={status}
+			expanded={openRow === status.id}
+			onToggle={() => setOpenRow(openRow === status.id ? null : status.id)}
+			onSave={(value) => writeKey(status.id, value)}
+			onDelete={() => writeKey(status.id)}
+			onCancel={() => setOpenRow(null)}
+			testid={testid}
+		/>;
 	}
 
 	return (
 		<div ref={editorScopeRef} className="contents">
 			{readError && <p role="alert" className="px-6 py-2 text-xs text-error">{readError}</p>}
-			<ModelServicesPanel /><details><summary className="cursor-pointer py-3 text-sm">{t("services.legacyEditor")}</summary><SettingsGroup label={t("settings.modelKeys")} testid="group-provider-keys">
-				{providerRows.map((status) => (
-					<KeyTableRow
-						key={status.id}
-						label={providerKeyLabel(status.id, providers) ?? status.info?.label ?? status.id}
-						docsUrl={status.info?.docsUrl}
-						status={status}
-						expanded={openRow === status.id}
-						onToggle={() => setOpenRow(openRow === status.id ? null : status.id)}
-						onSave={async (v) => {
-							const err = await saveKey(status.id, v);
-							if (!err) setOpenRow(null); // fold on success — rest state
-							return err;
-						}}
-						onCancel={() => setOpenRow(null)}
-						onDelete={() => deleteKey(status.id)}
-						testid={`key-${status.id.toLowerCase()}`}
-					/>
-				))}
-				{custom?.baseUrl && (
-					<CustomEndpointRow
-						status={custom}
-						expanded={addingCustom}
-						onToggle={() => { setCustomEditorMounted(true); setAddingCustom((v) => !v); }}
-					/>
-				)}
-				{customEditorMounted && (
-					<div hidden={!addingCustom} inert={!addingCustom} style={{ display: addingCustom ? undefined : "none" }}>
-					<CustomEndpointEditor
-						active={addingCustom}
-						revision0={custom?.revision ?? ""}
-						authMode0={custom?.authMode ?? "keyless"}
-						keySource0={custom?.keySource ?? "none"}
-						keyReuseRequired0={custom?.keyReuseRequired ?? false}
-						onReload={async () => { await reload(); discardCustomEditor(); }}
-						baseUrl0={custom?.baseUrl ?? ""}
-						keyPresent={custom?.keyPresent ?? false}
-						models={custom?.models ?? []}
-						overrides={custom?.overrides ?? {}}
-						manualModels0={custom?.manualModels ?? []}
-						onSaved={async () => {
-							discardCustomEditor();
-							await reload();
-							notifySettingsSaved("keys");
-						}}
-						onPinsSaved={async () => {
-							await reload();
-							notifySettingsSaved("keys");
-						}}
-						onDelete={disconnectCustom}
-						onCancel={discardCustomEditor}
-					/>
-					</div>
-				)}
-				{providers !== undefined && (
-					<AddProviderRow
-						addable={custom?.baseUrl ? addable : [...addable, CUSTOM_PROVIDER_INFO]}
-						onPick={(p) => {
-							setAddError(null);
-							if (p.id === CUSTOM_PROVIDER.id) {
-								setAdding(null);
-								setCustomEditorMounted(true);
-								setAddingCustom(true);
-							} else {
-								setAddingCustom(false);
-								setAddingEditors(editors => editors.some(provider => provider.id === p.id) ? editors : [...editors, p]);
-								setAdding(p);
-							}
-						}}
-					/>
-				)}
-				{addingEditors.map(provider => (
-					<div key={provider.id} hidden={adding?.id !== provider.id} inert={adding?.id !== provider.id}
-						style={{ display: adding?.id === provider.id ? undefined : "none" }}
-						className="flex items-center gap-2 rounded-sm px-1 py-1.5" data-testid={`key-${provider.id}-editor`}>
-						<span className="shrink-0 font-ui text-xs text-foreground">{provider.label}</span>
-						<AddProviderEditor provider={provider} active={adding?.id === provider.id} onSave={(v) => void saveNewProvider(provider, v)} onCancel={() => discardProviderEditor(provider.id)} error={addError} />
-					</div>
-				))}
+			<ModelServicesPanel />
+			{loading && <p className="px-6 py-5 text-xs text-muted-foreground/70">{t("settings.loadingKeys")}</p>}
+			{providerRows.length + unknownRows.length > 0 && <SettingsGroup label={t("settings.modelKeys")} testid="group-provider-keys">
+				{providerRows.map(status => keyRow(status, `key-${status.id.toLowerCase()}`))}
 				{unknownRows.length > 0 && <div data-testid="group-unknown-keys">
-					{unknownRows.map((status) => <KeyTableRow
-						key={status.id}
-						label={status.id}
-						status={status}
-						expanded={openRow === status.id}
-						onToggle={() => setOpenRow(openRow === status.id ? null : status.id)}
-						onSave={async (value) => {
-							const error = await saveKey(status.id, value);
-							if (!error) setOpenRow(null);
-							return error;
-						}}
-						onCancel={() => setOpenRow(null)}
-						onDelete={() => deleteKey(status.id)}
-						testid={`unknown-${status.id}`}
-					/>)}
+					{unknownRows.map(status => keyRow(status, `unknown-${status.id}`))}
 				</div>}
-			</SettingsGroup>
+			</SettingsGroup>}
 
-			</details><SettingsGroup label={t("settings.subscriptions")} testid="group-subscriptions">
+			<SettingsGroup label={t("settings.subscriptions")} testid="group-subscriptions">
 				<SubscriptionConnections />
 			</SettingsGroup>
 
@@ -596,24 +454,8 @@ export function KeysSection({
 			</SettingsGroup>
 
 			{(["Dictation", "Search"] as const).map((label) => <SettingsGroup key={label} label={t(label === "Dictation" ? "settings.dictation" : "settings.search")} testid={label === "Dictation" ? "group-dictation" : "group-search"}>
-				{toolRows.filter((status) => label === "Dictation" ? status.id === "DEEPGRAM_API_KEY" : status.id !== "DEEPGRAM_API_KEY").map((status) => (
-					<KeyTableRow
-						key={status.id}
-						label={status.info?.label ?? status.id}
-						docsUrl={status.info?.docsUrl}
-						status={status}
-						expanded={openRow === status.id}
-						onToggle={() => setOpenRow(openRow === status.id ? null : status.id)}
-						onSave={async (v) => {
-							const err = await saveKey(status.id, v);
-							if (!err) setOpenRow(null);
-							return err;
-						}}
-						onCancel={() => setOpenRow(null)}
-						onDelete={() => deleteKey(status.id)}
-						testid={`key-${status.id.toLowerCase()}`}
-					/>
-				))}
+				{statuses && toolRows.filter(status => label === "Dictation" ? status.id === "DEEPGRAM_API_KEY" : status.id !== "DEEPGRAM_API_KEY")
+					.map(status => keyRow(status, `key-${status.id.toLowerCase()}`))}
 				{label === "Dictation" && <>
 					<DictationLanguageSetting />
 					<p data-testid="dictation-setup-hint" className="px-1 text-[11px] leading-relaxed text-muted-foreground/70">
@@ -690,21 +532,6 @@ function AddProviderEditor({
 			)}
 		</>
 	);
-}
-
-/** One donor editor for first setup and Settings; setup omits offline pin and
- * disconnect controls, while authentication/revisions/manual IDs stay identical. */
-export function CustomEndpointSetup({ onSaved }: { onSaved: () => void | Promise<void> }) {
-	const t = useT();
-	const [status, setStatus] = useState<CustomStatus | null>(null);
-	const [error, setError] = useState(false);
-	async function reload() {
-		try { setStatus(await readCustomStatus()); setError(false); }
-		catch { setError(true); }
-	}
-	useEffect(() => { void reload(); }, []);
-	if (!status || error) return <div className="text-xs">{error ? t("settings.customLoadFailed") : t("settings.customLoading")}{error && <button onClick={() => void reload()}>{t("settings.retry")}</button>}</div>;
-	return <CustomEndpointEditor key={status.revision} setup revision0={status.revision} authMode0={status.authMode} keySource0={status.keySource} keyReuseRequired0={status.keyReuseRequired} baseUrl0={status.baseUrl} keyPresent={status.keyPresent} models={status.models} overrides={status.overrides} manualModels0={status.manualModels} onSaved={onSaved} onPinsSaved={reload} onReload={reload} onCancel={reload} />;
 }
 
 /** The custom endpoint's status row (shown once configured); clicking re-opens the editor. */
