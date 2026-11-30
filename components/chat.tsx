@@ -282,6 +282,21 @@ function SystemLine({ children, testId }: { children: React.ReactNode; testId?: 
 	);
 }
 
+const QUESTION_PARTS = new Set(["tool-ask_user_question", "tool-explain", "tool-recall"]);
+/** Streaming, yet nothing on screen: some models (Opus via the Claude CLI)
+ * send thinking with no readable text and then build a question for tens of
+ * seconds, and a question appears in the dock only once its input is
+ * complete. The placeholder stays until something is actually visible. */
+export function streamingShowsNothing(status: string, messages: readonly { role: string; parts: readonly { type: string; text?: string; state?: string }[] }[]): boolean {
+	if (status !== "streaming") return false;
+	const last = messages[messages.length - 1];
+	if (!last || last.role !== "assistant") return true;
+	return !last.parts.some((part) =>
+		(part.type === "text" || part.type === "reasoning") ? Boolean(part.text?.trim())
+			: QUESTION_PARTS.has(part.type) ? part.state !== undefined && part.state !== "input-streaming"
+			: part.type.startsWith("tool-"));
+}
+
 /** One immediate optimistic placeholder; only its wording changes during
  * host-managed submission evaluation. The spinner keeps its identity. */
 export function PendingTurnIndicator({ evaluating }: { evaluating: boolean }) {
@@ -2091,7 +2106,7 @@ export function Chat({
 									<Shimmer duration={1}>{t("main.compactingLive")}</Shimmer>
 								</span>
 							)}
-							{(status === "submitted" || turnInFlight) && (
+							{(status === "submitted" || turnInFlight || streamingShowsNothing(status, messages)) && (
 								<PendingTurnIndicator evaluating={evaluating} />
 							)}
 							{openingError && <p role="alert" className="text-sm text-destructive">{t("main.openingFailure")}</p>}
