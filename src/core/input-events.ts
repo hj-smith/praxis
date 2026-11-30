@@ -40,18 +40,20 @@ import {
 	danglingQuestionOf,
 	newAnswerResult,
 	newNextMessage,
+	newPluginQuestionCancellation,
 	newProblemDismissedMarker,
 	newThinkingMessage,
 	newUserMessage,
 	newMessageId,
 	questionCallsOf,
+	pendingPluginQuestionOf,
 	pluginQuestionCallsOf,
 	pendingProblemDismissalOf,
 	newSceneControlMessage,
 } from "./native-messages.ts";
 import { sceneStateOf } from "./scene.ts";
 import { QUESTION_TOOLS, toolQuestionKind } from "./pending.ts";
-import { isPluginQuestionJson, type JsonValue, type PluginQuestionOccurrence } from "./plugin-questions.ts";
+import { isPluginQuestionJson, samePluginQuestionOccurrence, type JsonValue, type PluginQuestionOccurrence } from "./plugin-questions.ts";
 import { preparePluginProblemSubmissionImages, type PluginProblemSubmissionImages } from "./plugin-submissions.ts";
 
 export type PluginQuestionAnswerInput = { type: "plugin-question-answer"; questionId: string; occurrence: PluginQuestionOccurrence; answer: JsonValue; thinking?: string; readingThinking?: string; images?: PluginSubmissionImages };
@@ -91,6 +93,11 @@ export type SteerInput = { type: "steers"; steers: LhMessage[] };
 
 /** Every input the turn composition accepts. */
 export type TurnInput = ChatInput | SteerInput;
+
+type ParsedPluginSubmission =
+	| (Omit<PluginQuestionAnswerInput, "occurrence"> & { occurrence?: PluginQuestionOccurrence })
+	| (Omit<PluginProblemSubmissionInput, "occurrence"> & { occurrence?: PluginSubmissionOccurrence });
+export type ParsedTurnInput = TurnInput | ParsedPluginSubmission;
 
 /** The dismissal event (owner design 2026-10-03, "A2"): NEVER composes a
  *  turn — the silent route appends + persists and wakes nothing. The
@@ -189,7 +196,7 @@ export class ChatInputError extends Error {}
  * require canonical server validation; this guard is not answer validation. */
 export function assertPluginQuestionInputAllowed(messages: readonly LhMessage[], input: unknown): void {
 	const type = input && typeof input === "object" ? (input as { type?: unknown }).type : undefined;
-	if (type === "plugin-question-answer" || type === "dismiss-plugin-question") return;
+	if (type === "text" || type === "plugin-question-answer" || type === "dismiss-plugin-question") return;
 	if (pluginQuestionCallsOf(messages).some(call => call.status === "answerable" || call.status === "unreadable")) {
 		throw new ChatInputError("Answer or dismiss the pending plugin question first");
 	}
@@ -216,14 +223,12 @@ function parseImageChannels(value: unknown): PluginSubmissionImages | undefined 
 		return Object.keys(images).length ? images : undefined;
 	} catch (error) { throw new ChatInputError(error instanceof Error ? error.message : "Invalid submission image channels"); }
 }
-function parseOptionalOccurrence(value: unknown, images: unknown): PluginSubmissionOccurrence | undefined {
-	if (value !== undefined) return parsePluginQuestionOccurrence(value);
-	if (images) throw new ChatInputError("Image-bearing submissions require an exact occurrence");
-	return undefined;
+function parseOptionalOccurrence(value: unknown): PluginSubmissionOccurrence | undefined {
+	return value === undefined ? undefined : parsePluginQuestionOccurrence(value);
 }
 
 /** Parse and validate an input event off a request body. */
-export function parseChatInput(input: unknown): ChatInput {
+export function parseChatInput(input: unknown): ChatInput | ParsedPluginSubmission {
 	if (typeof input !== "object" || input === null) throw new ChatInputError("input must be an object");
 	const i = input as Record<string, unknown>;
 	switch (i.type) {
@@ -242,14 +247,16 @@ export function parseChatInput(input: unknown): ChatInput {
 			let images;
 			try { images = i.images === undefined ? undefined : preparePluginProblemSubmissionImages(i.images); }
 			catch { throw new ChatInputError("Invalid problem submission images"); }
-			return { type: "plugin-problem-submission", problemId: i.problemId, occurrence: parsePluginQuestionOccurrence(i.occurrence), submission: i.submission, ...(i.thinking !== undefined ? { thinking: i.thinking as string } : {}), ...(images ? { images } : {}) };
+			const occurrence = Object.values(images ?? {}).some(channel => channel.length) ? parseOptionalOccurrence(i.occurrence) : parsePluginQuestionOccurrence(i.occurrence);
+			return { type: "plugin-problem-submission", problemId: i.problemId, ...(occurrence ? { occurrence } : {}), submission: i.submission, ...(i.thinking !== undefined ? { thinking: i.thinking as string } : {}), ...(images ? { images } : {}) };
 		}
 		case "plugin-question-answer": {
 			if (typeof i.questionId !== "string" || !i.questionId) throw new ChatInputError("plugin-question-answer requires questionId");
 			if (!isPluginQuestionJson(i.answer)) throw new ChatInputError("plugin-question-answer requires finite JSON answer");
 			if ((i.thinking !== undefined && typeof i.thinking !== "string") || (i.readingThinking !== undefined && typeof i.readingThinking !== "string")) throw new ChatInputError("Plugin question thinking must be text");
 			const images = parseImageChannels(i.images);
-			return { type: "plugin-question-answer", questionId: i.questionId, occurrence: parsePluginQuestionOccurrence(i.occurrence), answer: i.answer, ...(i.thinking !== undefined ? { thinking: i.thinking as string } : {}), ...(i.readingThinking !== undefined ? { readingThinking: i.readingThinking as string } : {}), ...(images ? { images } : {}) };
+			const occurrence = images ? parseOptionalOccurrence(i.occurrence) : parsePluginQuestionOccurrence(i.occurrence);
+			return { type: "plugin-question-answer", questionId: i.questionId, ...(occurrence ? { occurrence } : {}), answer: i.answer, ...(i.thinking !== undefined ? { thinking: i.thinking as string } : {}), ...(i.readingThinking !== undefined ? { readingThinking: i.readingThinking as string } : {}), ...(images ? { images } : {}) };
 		}
 		case "text": {
 			const images = parseImages(i.images);
@@ -267,7 +274,7 @@ export function parseChatInput(input: unknown): ChatInput {
 			}
 			const answer = i.answer as QuestionAnswerData;
 			const images = parseImageChannels(answer.images);
-			const occurrence = parseOptionalOccurrence(i.occurrence, images);
+			const occurrence = parseOptionalOccurrence(i.occurrence);
 			const { images: _images, ...fields } = answer;
 			return { type: "answer", toolCallId: i.toolCallId, answer: { ...fields, ...(images ? { images } : {}) }, ...(occurrence ? { occurrence } : {}) };
 		}
@@ -286,7 +293,7 @@ export function parseChatInput(input: unknown): ChatInput {
 				throw new ChatInputError("thinking input requires problemCallId");
 			}
 			const images = parseImages(i.images);
-			const occurrence = parseOptionalOccurrence(i.occurrence, images);
+			const occurrence = parseOptionalOccurrence(i.occurrence);
 			if (typeof i.text !== "string" || (!i.text.trim() && !images)) {
 				throw new ChatInputError("thinking input requires non-empty text or images");
 			}
@@ -310,7 +317,7 @@ export function parseChatInput(input: unknown): ChatInput {
  */
 export function inputAppends(
 	record: { messages: LhMessage[]; kind?: string },
-	input: ChatInput,
+	input: ChatInput | ParsedPluginSubmission,
 ): LhMessage[] {
 	assertPluginQuestionInputAllowed(record.messages, input);
 	assertNativeSubmissionTarget(record.messages, input);
@@ -328,8 +335,16 @@ export function inputAppends(
 			throw new ChatInputError("Plugin problem submissions require canonical server validation");
 		case "plugin-question-answer":
 			throw new ChatInputError("Plugin question answers require canonical server validation");
-		case "text":
-			return [...dismissalConclusion(record), newUserMessage(input.text, input.images)];
+		case "text": {
+			const skipped = pluginQuestionCallsOf(record.messages).flatMap(({ occurrence, annotation, status }) => {
+				if (status === "answerable" && annotation.status === "posed") return [newPluginQuestionCancellation(occurrence, annotation.snapshot.questionId, "dismissed")];
+				if (status === "unreadable" && annotation.status === "unreadable") {
+					return [newPluginQuestionCancellation(occurrence, annotation.binding?.questionId ?? annotation.identity?.questionId, "dismissed")];
+				}
+				return [];
+			});
+			return [...skipped, ...dismissalConclusion(record), newUserMessage(input.text, input.images)];
+		}
 		case "answer": {
 			const pending = danglingQuestionOf(record.messages);
 			if (!pending || pending.toolCallId !== input.toolCallId) {
@@ -369,28 +384,73 @@ export function inputAppends(
 	}
 }
 
-/** Reusable post-await guard against canonical saved truth. Legacy text-only
- * callers retain their existing ID-based contract; fresh images require binding. */
-export function assertNativeSubmissionTarget(messages: readonly LhMessage[], input: ChatInput): void {
-	if (input.type !== "answer" && input.type !== "thinking") return;
-	const hasImages = input.type === "answer"
-		? Object.values(input.answer.images ?? {}).some(images => images?.length)
-		: !!input.images?.length;
-	if (!input.occurrence) {
-		if (hasImages) throw new ChatInputError("Image-bearing submissions require an exact occurrence");
-		return;
+/** Bind an image submission to saved state before image processing. */
+export function resolveImageSubmissionTarget(record: { messages: readonly LhMessage[]; kind?: string }, input: ParsedTurnInput): TurnInput {
+	let occurrence: PluginSubmissionOccurrence | null | undefined;
+	let images: ImageContent[];
+	let text: (string | undefined)[];
+	const { messages } = record;
+	switch (input.type) {
+		case "answer": {
+			const { answer } = input;
+			images = Object.values(answer.images ?? {}).flat();
+			const sketch = answer.response?.sketch;
+			if (sketch) images.push({ type: "image", data: sketch.data, mimeType: sketch.mimeType });
+			if (!images.length) return input;
+			occurrence = nativeSubmissionOccurrence(messages, input);
+			text = [answer.text ?? answer.response?.text, answer.other ?? answer.response?.other,
+				answer.thinking ?? answer.note ?? answer.response?.thinking, answer.readingThinking ?? answer.response?.readingThinking];
+			break;
+		}
+		case "thinking":
+			if (!input.images?.length) return input;
+			images = input.images;
+			occurrence = activeProblemOf(messages)?.pluginProblem ? undefined : nativeSubmissionOccurrence(messages, input);
+			text = [input.text];
+			break;
+		case "plugin-question-answer": {
+			images = Object.values(input.images ?? {}).flat();
+			if (!images.length) {
+				if (!input.occurrence) throw new ChatInputError("Plugin question input requires an exact occurrence");
+				return { ...input, occurrence: input.occurrence };
+			}
+			const pending = pendingPluginQuestionOf(messages);
+			occurrence = pending?.questionId === input.questionId ? pending.occurrence : undefined;
+			text = [typeof input.answer === "string" ? input.answer : undefined, input.thinking, input.readingThinking];
+			break;
+		}
+		case "plugin-problem-submission":
+			images = Object.values(input.images ?? {}).flat();
+			if (!images.length) {
+				if (!input.occurrence) throw new ChatInputError("Plugin question input requires an exact occurrence");
+				return { ...input, occurrence: input.occurrence };
+			}
+			if (record.kind === "practice" && activeProblemOf(messages)?.pluginProblem?.problemId === input.problemId) occurrence = activeProblemOccurrenceOf(messages);
+			text = [typeof input.submission === "string" ? input.submission : undefined, input.thinking];
+			break;
+		default:
+			return input;
 	}
-	let occurrence: PluginSubmissionOccurrence | undefined;
-	if (input.type === "answer") {
-		const pending = questionCallsOf(messages).find(call => call.status === "answerable");
-		if (pending && pending.toolCallId === input.toolCallId) occurrence = {
-			messageId: pending.messageId, contentIndex: pending.contentIndex, toolCallId: pending.toolCallId, toolName: pending.tool,
-		};
-	} else {
+	if (occurrence && (!input.occurrence || samePluginQuestionOccurrence(occurrence, input.occurrence))) return { ...input, occurrence };
+	return { type: "text", text: text.filter(Boolean).join("\n\n"), images };
+}
+
+function nativeSubmissionOccurrence(messages: readonly LhMessage[], input: Extract<ChatInput, { type: "answer" | "thinking" }>): PluginSubmissionOccurrence | undefined {
+	if (input.type === "thinking") {
 		const active = activeProblemOccurrenceOf(messages);
-		if (active?.toolCallId === input.problemCallId) occurrence = active;
+		return active?.toolCallId === input.problemCallId ? active : undefined;
 	}
-	if (!occurrence || occurrence.messageId !== input.occurrence.messageId || occurrence.contentIndex !== input.occurrence.contentIndex || occurrence.toolCallId !== input.occurrence.toolCallId || occurrence.toolName !== input.occurrence.toolName) {
+	const pending = questionCallsOf(messages).find(call => call.status === "answerable");
+	return pending?.toolCallId === input.toolCallId ? {
+		messageId: pending.messageId, contentIndex: pending.contentIndex, toolCallId: pending.toolCallId, toolName: pending.tool,
+	} : undefined;
+}
+
+/** Recheck the bound native occurrence after image preparation. */
+export function assertNativeSubmissionTarget(messages: readonly LhMessage[], input: ChatInput | ParsedPluginSubmission): void {
+	if ((input.type !== "answer" && input.type !== "thinking") || !input.occurrence) return;
+	const occurrence = nativeSubmissionOccurrence(messages, input);
+	if (!occurrence || !samePluginQuestionOccurrence(occurrence, input.occurrence)) {
 		throw new ChatInputError("Submission target is no longer active. Refresh the session.");
 	}
 }

@@ -23,7 +23,7 @@ const { prepareSubmissionImages, prepareSubmissionImageChannels } = await import
 const { prepareAndSteerChat, registerLiveAgent, unregisterLiveAgent, discardChatDeliveries } = await import("../src/server/jobs.ts");
 const { stores } = await import("../src/server/stores.ts");
 const { piModels, piEngineForSpec, configureProviderSource } = await import("../src/agent/models.ts");
-const { handleChatInput } = await import("../src/server/chat-handler.ts");
+const { handleChatInput, handleChatRequest } = await import("../src/server/chat-handler.ts");
 const { createTeacherAgent, createPracticeAgent, createProberAgent } = await import("../src/agent/teacher-agent.ts");
 const { runningTurn } = await import("../src/server/turn-runs.ts");
 const { isTurnRunning } = await import("../src/server/turn-liveness.ts");
@@ -154,6 +154,29 @@ test("save-only parallel answers normalize all channels before persistence witho
 	const projected = toLlmMessages([saved])[0]!;
 	assert(Array.isArray(projected.content));
 	assert.equal(projected.content.filter(block => block.type === "image").length, 3);
+});
+
+test("image answer without an occurrence uses the active question or sends an ordinary attachment", async () => {
+	for (const active of [true, false]) {
+		const chat = stores.chatStore.createChat("Synthetic image answer without occurrence");
+		if (active) stores.chatStore.saveMessages(chat.id, [builtinPose("pose", true)]);
+		const { occurrence: _occurrence, ...input } = answerInput();
+		faux.setResponses([fauxAssistantMessage("Offline response")]);
+		const response = await handleChatRequest(new Request("http://fixture/api/chat", {
+			method: "POST", body: JSON.stringify({ chatId: chat.id, input }),
+		}), options => {
+			assert.equal(active, false, "a sibling question leaves the answer in the save-only flow");
+			return createTeacherAgent(undefined, { ...options, engine: { ...options.engine!, streamFn: stream } });
+		});
+		assert.equal(response.status, 200, await response.clone().text());
+		await drain(chat.id, response);
+		const saved = stores.chatStore.getChat(chat.id)!.messages[active ? 1 : 0]!;
+		assert.equal(saved.role, active ? "toolResult" : "user");
+		if (saved.role === "toolResult") assert.equal(saved.toolCallId, occurrence.toolCallId);
+		assert(Array.isArray(saved.content));
+		const images = saved.content.filter(block => block.type === "image");
+		assert.deepEqual(images.map(dimensions), [[2, 1], [2, 1], [2, 1]]);
+	}
 });
 
 for (const change of ["model", "resize", "catalog-removal", "occurrence"] as const) test(`async ${change} change refuses before save-only acceptance with a non-busy stale response`, async () => {
