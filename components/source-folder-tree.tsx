@@ -1,11 +1,14 @@
 "use client";
 import { useI18n, useT } from "@/lib/i18n";
 
-import { createContext, useContext, useLayoutEffect, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
 import { FolderIcon, FolderOpenIcon, Trash2Icon } from "lucide-react";
 import { DeleteFolderDialog } from "./delete-session-dialog";
 import { cn } from "@/lib/utils";
-import { canMoveFolder, folderIsEmpty, fuzzyScore, placementOf, folderEntryCheck, type SourceEntrySelection, type OrganizationAction, type SourceDirectory, type SourceFolder } from "@/src/core";
+import { canMoveFolder, fuzzyScore, placementOf, folderEntryCheck, type SourceEntrySelection, type OrganizationAction, type SourceDirectory, type SourceFolder } from "@/src/core";
+import type { NamedLibraryRoot } from "@/src/server/library";
+import { sourceResponseError } from "./source-directory";
+import { useServerEvent, useServerResync } from "./server-events";
 import type { ChainSort } from "./chain-table";
 import type { SourceTrashEntry } from "@/src/core/source-trash";
 import { chainRow } from "./chain-navigation";
@@ -100,7 +103,7 @@ export function EditableSourceName({ name, onSave, onCancel, initiallyEditing = 
 	useLayoutEffect(() => { if (editing) { input.current?.focus(); input.current?.select(); } }, [editing]);
 	const commit = async () => {
 		if (cancelled.current || submitting.current) return;
-		const value = draft.trim();
+		const value = (input.current?.value ?? draft).trim();
 		if (value === name && !initiallyEditing) { setEditing(false); return; }
 		submitting.current = true;
 		try { await onSave(value); setEditing(false); setFailure(""); }
@@ -121,16 +124,81 @@ export function EditableSourceName({ name, onSave, onCancel, initiallyEditing = 
 	</span>;
 }
 
+function LibrarySourceBranch({ query }: { query: string }) {
+	const t = useT();
+	const [open, setOpen] = useState(false);
+	return <div className="border-t border-border/60">
+		<button type="button" aria-expanded={open} data-testid="library-source-toggle" onClick={() => setOpen(!open)} className="w-full px-3 py-2 text-left text-sm font-medium">
+			{t("recall.library.title")}
+		</button>
+		{open && <LibrarySources query={query} />}
+	</div>;
+}
+
+function LibrarySources({ query }: { query: string }) {
+	const t = useT();
+	const [roots, setRoots] = useState<NamedLibraryRoot[]>([]);
+	const [failure, setFailure] = useState("");
+	const [revision, refresh] = useState(0);
+	useServerEvent("sources-changed", () => refresh(value => value + 1));
+	useServerResync(() => refresh(value => value + 1));
+	useEffect(() => {
+		const request = new AbortController();
+		void (async () => {
+			try {
+				const response = await fetch("/api/library", { signal: request.signal, cache: "no-store" });
+				if (!response.ok) throw await sourceResponseError(response);
+				const { roots } = await response.json() as { roots: NamedLibraryRoot[] };
+				if (!request.signal.aborted) { setRoots(roots); setFailure(""); }
+			} catch (error) {
+				if (!request.signal.aborted) setFailure(error instanceof Error ? error.message : String(error));
+			}
+		})();
+		return () => request.abort();
+	}, [revision]);
+
+	return <>
+		{failure && <p role="alert" className="px-3 py-1 text-xs text-error">{failure}</p>}
+		{roots.map(root => {
+			const name = root.displayName || root.path;
+			const files = root.files.filter(file => file.status === "failed" || file.status === "skipped");
+			const rootMatches = !query.trim() || fuzzyScore(query, name, root.path) !== null;
+			const filtered = rootMatches ? files : files.filter(file => fuzzyScore(query, file.filePath) !== null);
+			if (!rootMatches && filtered.length === 0) return null;
+			return <div key={root.id} data-testid={`library-source-folder-${root.id}`} className="border-b border-border/60 px-3 py-2 text-sm">
+				<div className="flex items-center gap-2">
+					<FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+					<EditableSourceName name={root.displayName ?? ""} emptyLabel={root.path} onSave={async displayName => {
+						const response = await fetch("/api/library", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: root.id, displayName }) });
+						if (!response.ok) throw await sourceResponseError(response);
+						const result = await response.json() as { roots: NamedLibraryRoot[] };
+						const renamed = result.roots.find(item => item.id === root.id);
+						if (renamed) setRoots(previous => previous.map(item => item.id === root.id ? { ...item, displayName: renamed.displayName } : item));
+					}} />
+				</div>
+				{root.error && <p className="mt-1 break-words text-xs text-error">{root.error}</p>}
+				{filtered.map(file => <details key={file.filePath} className="ml-5 mt-1 text-xs">
+					<summary className="cursor-pointer break-all">
+						{file.filePath.split(/[\\/]/).at(-1)} <span className="text-error">{t(file.status === "failed" ? "recall.library.readFailed" : "recall.library.skipped")}</span>
+					</summary>
+					<p className="break-all text-muted-foreground">{file.filePath}</p>
+					{file.reason && <p className="whitespace-pre-wrap break-words text-error">{file.reason}</p>}
+				</details>)}
+			</div>;
+		})}
+	</>;
+}
+
 interface TreeSource {
 	key: string; birth: string | null; label: string | null; nodeIds: string[]; newestCreatedAt: string;
 }
 export function SourceFolderTree<T extends TreeSource>({ groups, directory, query, sort, renderSource, onAction, expanded,
-	onToggleExpanded, selection, selectedFolders, onToggleNodes, onToggleFolder, allSourceNodes, allowEmptySelection = true, collapsedForSearch, sourceSelection,
+	onToggleExpanded, selection, onToggleNodes, onToggleFolder, allSourceNodes, showLibrary = false, collapsedForSearch, sourceSelection,
 	sourceTrash = [], onSourceTrashChange }: {
 	groups: T[]; directory?: SourceDirectory; query: string; sort: ChainSort;
 	renderSource: (source: T, depth: number) => ReactNode;
 	allSourceNodes?: ReadonlyMap<string, ReadonlySet<string>>;
-	allowEmptySelection?: boolean;
+	showLibrary?: boolean;
 	collapsedForSearch?: ReadonlySet<string>;
 	sourceSelection?: SourceEntrySelection;
 	sourceTrash?: SourceTrashEntry[];
@@ -145,7 +213,8 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 	const [trashOpen, setTrashOpen] = useState(false);
 	const [purging, setPurging] = useState<SourceFolder | null>(null);
 	const [folderFailure, setFolderFailure] = useState("");
-	if (!directory) return <>{groups.map((g) => renderSource(g, 0))}</>;
+	const [emptySelected, setEmptySelected] = useState<ReadonlySet<string>>(new Set());
+	if (!directory) return <>{groups.map((g) => renderSource(g, 0))}{showLibrary && <LibrarySourceBranch query={query} />}</>;
 	const state = directory.organization;
 	const trashedFolders = directory.trashedFolders ?? state.folders.filter((folder) => folder.trashedAt);
 	const trashedIds = new Set(trashedFolders.map((folder) => folder.id));
@@ -162,7 +231,6 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 		try { await changeFolderLocation(id, action); }
 		catch (error) { setFolderFailure((error as Error).message || t("main.moveFailed")); }
 	};
-	const ids = new Set(directory.sources.map((s) => s.id));
 	const search = query.trim() !== "";
 	const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 	const parentOf = (g: Pick<T, "birth">) => g.birth === null ? null : placementOf(state, g.birth)?.folderId ?? null;
@@ -220,7 +288,7 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 			const folder = item.folder;
 			const open = search ? !collapsedForSearch?.has(folder.id) : expanded.has(folder.id);
 			const members = nodeIds(folder.id);
-			const empty = folderIsEmpty(state, folder.id, ids);
+			const empty = members.length === 0;
 			const selectedCount = members.filter((id) => selection.has(id)).length;
 			const entryCheck = sourceSelection ? folderEntryCheck(directory, folder.id, sourceSelection) : undefined;
 			const hasChildren = state.folders.some((f) => !f.trashedAt && f.parentId === folder.id && visibleFolder(f.id)) || groups.some((g) => parentOf(g) === folder.id);
@@ -236,10 +304,18 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 					    rail, like every rule between its items. */}
 					{open && hasChildren && <TreeSeparator data-testid={`folder-head-separator-${folder.id}`} outside inset={(depth + 1) * 36 + 1} />}
 					<TreeCheckbox aria-label={t(sourceSelection ? "graph.select.folder" : "graph.select.folder.contents", { name: folder.name })} data-testid={`folder-checkbox-${folder.id}`}
-						disabled={entryCheck ? false : empty ? !allowEmptySelection : members.length === 0}
-						checked={entryCheck?.checked ?? (empty ? selectedFolders.has(folder.id) : members.length > 0 && selectedCount === members.length)}
-						indeterminate={entryCheck?.indeterminate ?? (!empty && selectedCount > 0 && selectedCount < members.length)}
-						onChange={(e) => { if (entryCheck || empty) onToggleFolder(folder.id, e.target.checked); else onToggleNodes(members, e.target.checked); }} />
+						checked={entryCheck?.checked ?? (empty ? emptySelected.has(folder.id) : selectedCount === members.length)}
+						indeterminate={entryCheck?.indeterminate ?? (selectedCount > 0 && selectedCount < members.length)}
+						onChange={(e) => {
+							const checked = e.target.checked;
+							if (entryCheck) onToggleFolder(folder.id, checked);
+							else if (!empty) onToggleNodes(members, checked);
+							else setEmptySelected(previous => {
+								const next = new Set(previous);
+								if (checked) next.add(folder.id); else next.delete(folder.id);
+								return next;
+							});
+						}} />
 					<TreeDisclosure plain open={open} aria-label={t("graph.expand.folder", { name: folder.name })} data-testid={`folder-toggle-${folder.id}`}
 						onClick={() => onToggleExpanded(folder.id)} />
 					<button type="button" data-source-icon data-testid={`folder-icon-${folder.id}`} aria-expanded={open} aria-label={t("graph.expand.folder", { name: folder.name })}
@@ -266,7 +342,7 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 			if (item && (item.kind === "source" || item.kind === "folder") && typeof item.id === "string") setDraggedItem(item);
 		} catch { /* An unrelated native text/file drag is not an organization move. */ }
 	}} onDragEnd={() => { setDropTarget(undefined); setDraggedItem(undefined); }}>
-		<div>{renderLevel(null, 0)}</div>
+		<div>{renderLevel(null, 0)}{showLibrary && <LibrarySourceBranch query={query} />}</div>
 		{onAction && <div data-testid="source-root-drop" aria-label={t("graph.move.outside.folders")} data-drop-active={dropTarget === null}
 			className={`min-h-16 flex-1 transition-colors ${dropTarget === null ? "bg-accent/30" : ""}`} {...dropProps(null)} />}
 		{onAction && <section className="border-t border-border/60 px-3 py-2">

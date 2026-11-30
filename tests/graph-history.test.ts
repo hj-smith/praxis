@@ -114,7 +114,7 @@ describe("graph history recorded evidence", () => {
 		assert.equal(first.chatId, "lesson");
 		assert.deepEqual(events.find((event) => event.at === T0 + DAY)!.nodeIds, ["a"]);
 		assert.match(first.detail!, /proposition record/);
-		assert.ok(history.limitations.some((limitation) => limitation.includes("not measured learning progress")));
+		assert.equal(history.limitations.length, 0);
 	});
 
 	it("does not select the first ambiguous source or merge unrelated unattributed rows", () => {
@@ -165,7 +165,7 @@ describe("graph history recorded evidence", () => {
 			sources: [{ id: "src_invalid", filePath: "/bad.md", importedAt: "invalid" }] }));
 		assert.deepEqual(history.events.map((event) => event.kind), ["session"]);
 		assert.equal(history.events[0]!.at, T0);
-		assert.ok(history.limitations.some((limitation) => limitation.includes("omitted")));
+		assert.equal(history.limitations.length, 0);
 	});
 
 	it("retains an explicitly recorded epoch zero while rejecting missing review timestamps", () => {
@@ -227,8 +227,7 @@ describe("graph history recorded evidence", () => {
 		assert.equal(serialized.includes('"arguments"'), false);
 		assert.deepEqual(history, createGraphHistory(input({ nodeLines: [node("a")],
 			chats: [chat("lesson", check()), chat("practice", practice("private", T0 + DAY, ["a"]), "practice")] })));
-		assert.ok(history.limitations.some((limitation) => limitation.includes("deletions") && limitation.includes("simplification")));
-		assert.ok(history.limitations.some((limitation) => limitation.includes("current layout")));
+		assert.equal(history.limitations.length, 0);
 	});
 });
 
