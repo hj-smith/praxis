@@ -58,6 +58,7 @@ test("deletion and restoration round trip content, links, coordinates and ID-key
 	fixture();
 	const before = current();
 	const beforePositions = graphStore.readPositions();
+	const originalNodeRows = graphStore.readNodes().filter((row) => row.id === "A");
 	const reviewFile = path.join(PATHS.data, "review", "events.json");
 	fs.mkdirSync(path.dirname(reviewFile), { recursive: true });
 	const evidence = JSON.stringify({ version: 1, entries: [{ events: [{ nodeId: "A", grade: 3, at: Date.parse(born) + 1000, chatId: "review", concludeCallId: "grade" }] }] });
@@ -77,6 +78,8 @@ test("deletion and restoration round trip content, links, coordinates and ID-key
 	assert.deepEqual(sorted(current().nodes), sorted(before.nodes));
 	assert.deepEqual(sorted(current().chains), sorted(before.chains));
 	assert.deepEqual(graphStore.readPositions(), beforePositions);
+	assert.equal(originalNodeRows.length, 2);
+	assert.deepEqual(graphStore.readNodes().filter((row) => row.id === "A"), originalNodeRows);
 	assert.deepEqual(reviewView(now).scheduled.find((item) => item.id === "A"), reviewed);
 	assert.equal(fs.readFileSync(reviewFile, "utf8"), evidence);
 	assert.deepEqual(await trash(), []);

@@ -26,7 +26,7 @@ const { InteractionLayersProvider, useInteractionLayers } = await import("../com
 const { KeyboardShortcuts } = await import("../components/keyboard-shortcuts.tsx");
 const { useFieldCycle } = await import("../components/field-cycle.ts");
 const { ServerEventsProvider } = await import("../components/server-events.tsx");
-const { DeleteSourceDialog } = await import("../components/delete-source-dialog.tsx");
+const { DeleteSessionDialog } = await import("../components/delete-session-dialog.tsx");
 const { SessionFind } = await import("../components/session-find.tsx");
 const { SettingsDialogProvider, useSettingsDialog } = await import("../components/settings/settings-dialog.tsx");
 const { HostContentRootContext, HostRouteLifetimeContext, HostRouteLifetimeProvider } = await import("../components/host-content-root.tsx");
@@ -109,7 +109,7 @@ async function fixture(options: { strict?: boolean; activity?: boolean; withSess
 				<PluginUiHost store={store} />
 				{!options.missingProvider && <Controls />}
 				{options.withSessionFind && <SessionFind scopeRef={{ current: document.querySelector<HTMLDivElement>("#transcript") }} scrollContextRef={{ current: null }} />}
-				<DeleteSourceDialog open={dialog} sources={[]} folders={[]} onDelete={async () => {}} onClose={() => { dialogClosed++; setDialog(false); }} />
+				<DeleteSessionDialog chat={dialog ? { id: "fixture", title: "Fixture session" } : null} onDeleted={() => {}} onClose={() => { dialogClosed++; setDialog(false); }} />
 			</>;
 		const settingsBody = options.withSettings ? <SettingsDialogProvider>{body}</SettingsDialogProvider> : body;
 		return <AppRouterContext.Provider value={router}><ServerEventsProvider connect={connect}><HostContentRootContext.Provider value={options.missingPane ? null : content}><HostRouteLifetimeContext.Provider value={{ pathname: "/fixture", signal: routeLifetime.signal }}>{options.missingProvider ? settingsBody : <InteractionLayersProvider>{settingsBody}</InteractionLayersProvider>}</HostRouteLifetimeContext.Provider></HostContentRootContext.Provider></ServerEventsProvider></AppRouterContext.Provider>;
@@ -457,10 +457,10 @@ it("one Escape closes an actual foreground core dialog, not the picker beneath i
 	try {
 		await click(f, "practice-props-chip");
 		await act(async () => { f.showDialog(); });
-		assert.ok(document.querySelector('[data-testid="delete-source-dialog"]'));
+		assert.ok(document.querySelector('[data-testid="delete-session-dialog"]'));
 		await escape(f);
 		assert.equal(f.dialogClosed, 1);
-		assert.equal(document.querySelector('[data-testid="delete-source-dialog"]'), null);
+		assert.equal(document.querySelector('[data-testid="delete-session-dialog"]'), null);
 		assert.ok(overlay(), "the foreground dialog must own the first Escape");
 		await escape(f); assert.equal(overlay(), null);
 	} finally { await f.dispose(); }

@@ -8,6 +8,8 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-source-deletion-"));
 process.env.LH_DATA_DIR = root; process.env.LH_AUTH_FILE = path.join(root, "auth.json");
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
 const { DELETE } = await import("../app/api/graph/sources/route.ts");
+const { DELETE: purge } = await import("../app/api/graph/sources/trash/[id]/route.ts");
+const { GET: listTrash } = await import("../app/api/graph/sources/trash/route.ts");
 const { stores } = await import("../src/server/stores.ts");
 const { sourceDirectory } = await import("../src/server/source-organization.ts");
 const { SOURCE_ORGANIZATION_FILE } = await import("../config.ts");
@@ -28,12 +30,12 @@ function folders(placements: Record<string, { folderId: string }>) {
 		{ id: "empty", name: "Empty", parentId: "outer", createdAt: "now" },
 	], placements });
 }
-it("removes zero-proposition imports and nested empty containers, leaving original files untouched", async () => {
+it("removes zero-proposition imports and keeps all selected containers in knowledge-only mode", async () => {
 	book("zero"); folders({ zero: { folderId: "inner" } });
 	const original = path.join(root, "zero.md"); fs.writeFileSync(original, "original bytes");
 	const response = await remove(["zero"], ["outer", "inner", "empty"]); assert.equal(response.status, 200);
 	const result = await response.json() as SourceDirectory & { graphRevision: number };
-	assert.deepEqual(result.sources, []); assert.deepEqual(result.organization.folders, []); assert.deepEqual(result.organization.placements, {});
+	assert.deepEqual(result.sources, []); assert.deepEqual(result.organization.folders.map((f) => f.id), ["outer", "inner", "empty"]); assert.deepEqual(result.organization.placements, {});
 	assert.equal(fs.readFileSync(original, "utf8"), "original bytes"); assert.equal(typeof result.graphRevision, "number");
 	assert.equal((await remove(["zero"], ["outer", "inner", "empty"])).status, 200, "retry is idempotent");
 });
@@ -61,7 +63,7 @@ it("purges only selected source contributions; shared identity, foreign aliases 
 	assert.deepEqual(stores.graphStore.readSources().map((s) => s.id), ["b"]);
 	assert.equal((await remove(["b"])).status, 200); assert.deepEqual(stores.graphStore.readNodes().map((n) => n.id), ["legacy"]);
 });
-it("kept conversations retain messages and folder placement but lose contributions and extraction marks", async () => {
+it("kept conversations retain messages and their folder while their extraction marks go in the batch", async () => {
 	const chat = stores.chatStore.createChat("Kept session");
 	stores.chatStore.saveMessages(chat.id, [{ id: "m", role: "assistant", content: [{ type: "text", text: "Synthetic teaching prose." }], timestamp: 1 } as never]);
 	const before = stores.chatStore.getChat(chat.id)!;
@@ -75,10 +77,10 @@ it("kept conversations retain messages and folder placement but lose contributio
 	assert.deepEqual(stores.chatStore.getChat(chat.id), before);
 	assert.equal(sessionCoverage(chat.id)?.coveredCount, 0); assert.equal(sessionCoverage(chat.id)?.uncoveredCount, 1);
 	assert.deepEqual(stores.graphStore.readCheckpoints(), []); assert.deepEqual(stores.graphStore.readNodes(), []);
-	const result = sourceDirectory.read(); assert.deepEqual(result.organization.folders.map((f) => f.id), ["outer", "inner"]);
+	const result = sourceDirectory.read(); assert.deepEqual(result.organization.folders.map((f) => f.id), ["outer", "inner", "empty"]);
 	assert.equal(result.organization.placements[chat.id]?.folderId, "inner"); assert.equal(result.sources[0]?.id, chat.id);
 });
-it("deleting visible entries retains hidden practice conversations, graph contributions, coverage and their folder containers", async () => {
+it("folder trash includes contained practice conversations while the source batch keeps their graph contributions", async () => {
 	const practice = stores.chatStore.createChat("Hidden practice", "practice"); book("visible");
 	stores.graphStore.appendNode(node("historical", [practice.id]));
 	stores.graphStore.appendCoverage({ chatId: practice.id, fp: "practice", tokens: 10, foldedAt: "now" });
@@ -86,64 +88,53 @@ it("deleting visible entries retains hidden practice conversations, graph contri
 	folders({ [practice.id]: { folderId: "inner" }, visible: { folderId: "inner" } });
 	const before = { chat: stores.chatStore.getChat(practice.id), nodes: stores.graphStore.readNodes(), coverage: stores.graphStore.readCoverage(), checkpoints: stores.graphStore.readCheckpoints() };
 	assert.equal((await remove(["visible"], ["outer", "inner", "empty"], true)).status, 200);
-	assert.deepEqual(stores.chatStore.getChat(practice.id), before.chat);
+	assert.deepEqual(stores.chatStore.getChat(practice.id), { ...before.chat, trashedAt: stores.chatStore.getChat(practice.id)?.trashedAt, trashedWith: "outer" });
+	assert.ok(stores.chatStore.getChat(practice.id)?.trashedAt);
 	assert.deepEqual(stores.graphStore.readNodes(), before.nodes);
 	assert.deepEqual(stores.graphStore.readCoverage(), before.coverage); assert.deepEqual(stores.graphStore.readCheckpoints(), before.checkpoints);
 	const directory = sourceDirectory.read();
 	assert.equal(directory.organization.placements[practice.id]?.folderId, "inner");
-	assert.deepEqual(directory.organization.folders.map((f) => f.id), ["outer", "inner"]);
+	assert.ok(directory.organization.folders.every((f) => f.trashedAt));
 });
 
-it("explicit session deletion uses existing cleanup, including jobs, while other sources preserve shared nodes", async () => {
+it("sessions and jobs survive source trash until batch purge, preserving the remaining graph", async () => {
 	const chat = stores.chatStore.createChat("Delete me"); book("b");
 	const job = stores.jobStore.createJob({ kind: "research", chatId: chat.id, toolCallId: "call" }); stores.jobStore.updateJob(job.id, { status: "done" });
 	stores.graphStore.appendNode(node("shared", [chat.id, "b"])); folders({ [chat.id]: { folderId: "inner" } });
 	assert.equal((await remove([chat.id], ["outer", "inner", "empty"], true)).status, 200);
+	const entry = (await (await listTrash()).json()).entries[0];
+	assert.equal(stores.chatStore.getChat(chat.id)?.trashedWith, entry.mutationId);
+	assert.ok(stores.jobStore.getJob(job.id));
+	assert.ok(sourceDirectory.read().organization.folders.every((f) => f.trashedAt));
+	assert.equal((await purge(new Request("http://localhost"), { params: Promise.resolve({ id: entry.mutationId }) })).status, 200);
 	assert.equal(stores.chatStore.getChat(chat.id), null); assert.equal(stores.jobStore.getJob(job.id), null);
 	assert.deepEqual(stores.graphStore.readNodes()[0]?.provenance.map((p) => p.chatId), ["b"]);
-	assert.deepEqual(sourceDirectory.read().organization.folders, []);
 });
-it("a swallowed session-unlink failure retains placement and folders, reports partial failure, and permits explicit retry", async () => {
-	const chat = stores.chatStore.createChat("Cannot unlink yet");
-	stores.chatStore.saveMessages(chat.id, [{ id: "m", role: "user", content: "Keep these messages on failure.", timestamp: 1 }]);
-	const before = stores.chatStore.getChat(chat.id);
-	stores.graphStore.appendNode(node("chat_unique", [chat.id])); book("zero");
-	folders({ [chat.id]: { folderId: "inner" }, zero: { folderId: "inner" } });
-	const organization = fs.readFileSync(SOURCE_ORGANIZATION_FILE, "utf8");
-	const deleteChat = stores.chatStore.deleteChat;
-	try {
-		stores.chatStore.deleteChat = () => false; // the store swallows unlink/I/O errors
-		const response = await remove([chat.id, "zero"], ["outer", "inner", "empty"], true);
-		assert.equal(response.status, 500);
-		assert.match((await response.json()).error, /Some entries may already have been removed/);
-		assert.deepEqual(stores.chatStore.getChat(chat.id), before);
-		assert.equal(fs.readFileSync(SOURCE_ORGANIZATION_FILE, "utf8"), organization, "no placement or selected folder is discarded on failed record removal");
-		assert.deepEqual(stores.graphStore.readNodes(), [], "earlier graph writes are honest partial progress");
-		assert.deepEqual(stores.graphStore.readSources(), [], "earlier imported-record removal is also partial progress");
-	} finally { stores.chatStore.deleteChat = deleteChat; }
-	assert.equal((await remove([chat.id, "zero"], ["outer", "inner", "empty"], true)).status, 200);
-	assert.equal(stores.chatStore.getChat(chat.id), null);
-	assert.deepEqual(sourceDirectory.read().organization, { version: 1, folders: [], placements: {} });
-});
-it("preflights every selected session's running turn/jobs before deleting any selected imports", async () => {
+it("a running turn and job can enter source trash", async () => {
 	const chat = stores.chatStore.createChat("Busy"); book("a");
 	beginTurn(chat.id);
-	try { const response = await remove(["a", chat.id], [], true); assert.equal(response.status, 409); assert.equal((await response.json()).code, "turn_in_flight"); assert.equal(stores.graphStore.readSources().length, 1); }
-	finally { endTurn(chat.id); }
 	const job = stores.jobStore.createJob({ kind: "research", chatId: chat.id, toolCallId: "busy" });
-	try { const response = await remove(["a", chat.id], [], true); assert.equal(response.status, 409); assert.equal((await response.json()).code, "jobs_running"); assert.equal(stores.graphStore.readSources().length, 1); }
-	finally { stores.jobStore.deleteJobsForChat(chat.id); }
-	assert.ok(job.id);
+	try {
+		const response = await remove(["a", chat.id], [], true);
+		assert.equal(response.status, 200);
+		const result = await response.json();
+		assert.deepEqual(result.sources, []);
+		assert.equal(stores.chatStore.getChat(chat.id)?.trashedWith, result.sourceTrash[0].mutationId);
+		assert.ok(stores.jobStore.getJob(job.id));
+	} finally { endTurn(chat.id); }
 });
-it("refuses contribution deletion during extraction without cancelling it; metadata-only empty folder removal is safe", async () => {
+it("only the selected source's extraction is cancelled", async () => {
 	book("a"); folders({});
 	const g = globalThis as { __lhExtractionRuns?: unknown }, saved = g.__lhExtractionRuns;
-	const controller = new AbortController();
+	const other = new AbortController(), selected = new AbortController();
 	try {
-		g.__lhExtractionRuns = { running: new Map([["other", { chatId: "other", kind: "notes", phase: "extracting", startedAt: 1, usage: {}, controller }]]), inFlight: new Set(), lastStartedAt: 0 };
-		const response = await remove(["a"]); assert.equal(response.status, 409); assert.equal((await response.json()).code, "extraction_running");
-		assert.equal(controller.signal.aborted, false); assert.equal(stores.graphStore.readSources().length, 1);
-		assert.equal((await remove([], ["empty"])).status, 200);
+		const running = new Map([["other", other], ["a", selected]].map(([id, controller]) => [id, { chatId: id, kind: "notes", phase: "extracting", startedAt: 1, usage: {}, controller }]));
+		g.__lhExtractionRuns = { running, inFlight: new Set(), lastStartedAt: 0 };
+		assert.equal((await remove(["a"])).status, 200);
+		assert.equal(selected.signal.aborted, true); assert.equal(other.signal.aborted, false);
+		assert.deepEqual(stores.graphStore.readSources(), []);
+		assert.equal((await remove([], ["empty"], true)).status, 200);
+		assert.ok(sourceDirectory.read().organization.folders.find((f) => f.id === "empty")?.trashedAt);
 	} finally { g.__lhExtractionRuns = saved; }
 });
 it("invalid and oversized bodies and corrupt organization refuse before destructive writes", async () => {
@@ -172,7 +163,8 @@ it("a batch rewrites graph ledgers and source metadata once, including opted-in 
 	assert.deepEqual(stores.graphStore.readNodes().map((n) => n.id), ["shared", "legacy"]);
 	assert.deepEqual(stores.graphStore.readNodes()[0]?.provenance.map((p) => p.chatId), ["keeper"]);
 	assert.deepEqual(stores.graphStore.readSources().map((s) => s.id), ["keeper"]);
-	for (const chat of chats) assert.equal(stores.chatStore.getChat(chat.id), null);
+	for (const chat of chats) assert.ok(stores.chatStore.getChat(chat.id)?.trashedAt);
+	assert.deepEqual(stores.graphStore.readMutations!().map((m) => m.kind), ["delete-sources"]);
 });
 it("partial I/O failure is honest and retry cleans stale placement without touching other entries", async () => {
 	book("a"); book("b"); folders({ a: { folderId: "inner" } });
@@ -184,5 +176,5 @@ it("partial I/O failure is honest and retry cleans stale placement without touch
 	} finally { stores.sourceOrganizationStore.write = write; }
 	assert.deepEqual(stores.graphStore.readSources().map((s) => s.id), ["b"]);
 	assert.equal((await remove(["a"], ["outer", "inner", "empty"])).status, 200);
-	assert.deepEqual(sourceDirectory.read().organization.placements, {}); assert.deepEqual(sourceDirectory.read().organization.folders, []);
+	assert.deepEqual(sourceDirectory.read().organization.placements, {}); assert.equal(sourceDirectory.read().organization.folders.length, 3);
 });

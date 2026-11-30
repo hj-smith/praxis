@@ -3,6 +3,7 @@ import type { LhMessage } from "./native-messages.ts";
 import { collectReviewEvents, type ReviewEvent } from "./review.ts";
 import { sourceFileLabel } from "./source-label.ts";
 import {
+	isSourceDeletionMutation,
 	normalizeEpistemicRecord,
 	type EpistemicLedgerInput,
 	type GraphMutationRecord,
@@ -233,17 +234,21 @@ export function createGraphHistory(input: GraphHistoryInput): GraphHistoryPayloa
 			const deletedNodes = mutation.deletedNodes ?? [];
 			const deletedChains = mutation.deletedChains ?? [];
 			const fallbackTitle =
-				mutation.kind === "delete-chain"
-					? "Chain deletion"
-					: mutation.kind === "delete-node"
-						? "Proposition deletion"
-						: "Session graph purge";
+				mutation.kind === "delete-sources"
+					? "删除资料"
+					: mutation.kind === "delete-chain"
+						? "Chain deletion"
+						: mutation.kind === "delete-node"
+							? "Proposition deletion"
+							: "Session graph purge";
+			const sourceLabel = sourceId === undefined ? undefined
+				: (isSourceDeletionMutation(mutation) ? mutation.sourceLabels?.[sourceId] : undefined) ?? labelOf(sourceId);
 			events.push({
 				id: eventId("extraction", "deletion", mutation.id, at),
 				kind: "extraction",
 				subkind: "deletion",
 				at,
-				title: sourceId !== undefined ? labelOf(sourceId) : fallbackTitle,
+				title: sourceLabel ?? fallbackTitle,
 				...(sourceId === undefined ? {} : { sourceId }),
 				...(sourceId !== undefined && chatsById.has(sourceId) && !conflicting ? { chatId: sourceId } : {}),
 				nodeIds: uniqueSorted(deletedNodes.map((n) => n.id)),

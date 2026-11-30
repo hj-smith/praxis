@@ -5,7 +5,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { HostDialog } from "../components/host-dialog.tsx";
 import { InteractionLayersProvider, useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
-import { DeleteSourceDialog } from "../components/delete-source-dialog.tsx";
 import { DeleteSessionDialog } from "../components/delete-session-dialog.tsx";
 import { GraphTrashPanel } from "../components/graph-trash-panel.tsx";
 import { I18nProvider } from "../lib/i18n/index.ts";
@@ -52,7 +51,7 @@ afterEach(async () => {
 	restore?.(); restore = undefined; globalThis.fetch = originalFetch;
 });
 
-for (const kind of ["source", "session"] as const) it(`${kind} deletion blocks and consumes Escape/return-to while accepted deletion is busy`, async () => {
+it("session deletion blocks and consumes Escape/return-to while accepted deletion is busy", async () => {
 	const f = fixture(), deletion = deferred<void>();
 	let childClosed = 0, parentClosed = 0;
 	globalThis.fetch = async () => { await deletion.promise; return Response.json({ ok: true, graphRevision: 1 }); };
@@ -60,18 +59,17 @@ for (const kind of ["source", "session"] as const) it(`${kind} deletion blocks a
 		const [open, setOpen] = React.useState(true);
 		const close = () => { childClosed++; setOpen(false); };
 		return <HostDialog open layerId="parent" onClose={() => { parentClosed++; return "closed"; }}><h2>Parent</h2>
-			{kind === "source" ? <DeleteSourceDialog open={open} sources={[]} folders={[]} onClose={close} onDelete={() => deletion.promise} />
-				: <DeleteSessionDialog chat={open ? { id: "fixture", title: "Fixture session" } : null} onClose={close} onDeleted={close} />}
+			<DeleteSessionDialog chat={open ? { id: "fixture", title: "Fixture session" } : null} onClose={close} onDeleted={close} />
 		</HostDialog>;
 	}
 	await f.render(<Harness />);
-	const heading = byTest(`delete-${kind}-dialog`).querySelector("h2");
+	const heading = byTest("delete-session-dialog").querySelector("h2");
 	assert.equal(document.activeElement, heading, "confirmations focus their heading, not an action or checkbox");
-	await click(byTest(kind === "source" ? "source-delete-confirm" : "delete-confirm"));
+	await click(byTest("delete-confirm"));
 	const event = await f.escape();
 	assert.equal(event.defaultPrevented, true); assert.equal(childClosed, 0); assert.equal(parentClosed, 0);
 	assert.equal(f.controller().popTo("parent"), "blocked");
-	assert.equal((byTest(kind === "source" ? "source-delete-cancel" : "delete-cancel") as HTMLButtonElement).disabled, true);
+	assert.equal((byTest("delete-cancel") as HTMLButtonElement).disabled, true);
 	await act(async () => deletion.resolve());
 	assert.equal(childClosed, 1); assert.equal(parentClosed, 0);
 });
