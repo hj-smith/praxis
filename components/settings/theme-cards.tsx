@@ -233,7 +233,7 @@ export function ThemeCards({
 					</div>
 					<div className="flex justify-end gap-2">
 						<button type="button" className="lh-button" onClick={() => setEditor(undefined)}>{t("common.cancel")}</button>
-						<button type="button" className="lh-button lh-button-primary" disabled={busy} onClick={() => void save()}>{t("services.save")}</button>
+						<button type="button" className="lh-button lh-button-primary" disabled={busy} onClick={() => void save()}>{t("upstream.themeSave")}</button>
 					</div>
 				</div>
 			)}
