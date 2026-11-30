@@ -18,9 +18,10 @@ export interface SourcePlacement {
 	name?: string;
 }
 export interface SourceOrganization {
-	version: 1;
+	version: number;
 	folders: SourceFolder[];
 	placements: Record<string, SourcePlacement>;
+	unreadableCount?: number;
 }
 export interface SourceEntry {
 	id: string;
@@ -84,26 +85,48 @@ export function canMoveFolder(state: SourceOrganization, id: string, parentId: s
 	return true;
 }
 
-/** Reject unsupported/corrupt data rather than overwrite organization on a write. */
-export function parseSourceOrganization(raw: unknown): SourceOrganization {
-	const fail = (): never => { throw new Error("Could not read source organization. Its data is invalid or newer than this app."); };
-	if (!raw || typeof raw !== "object") return fail();
-	const r = raw as Partial<SourceOrganization>;
-	if (r.version !== 1 || !Array.isArray(r.folders) || !r.placements || typeof r.placements !== "object" || Array.isArray(r.placements)) return fail();
-	const ids = new Set<string>();
+export function splitSourceOrganization(raw: unknown) {
+	const r = raw as { version: number; folders: SourceFolder[]; placements: Record<string, SourcePlacement> };
+	if (!r || typeof r !== "object" || typeof r.version !== "number" || !Array.isArray(r.folders)
+		|| !r.placements || typeof r.placements !== "object" || Array.isArray(r.placements)) {
+		throw new Error("资料组织文件的版本、文件夹或归属表格式不对。");
+	}
+	const candidates = new Map<string, SourceFolder>();
 	for (const f of r.folders) {
-		if (!f || typeof f.id !== "string" || !f.id || ids.has(f.id) || typeof f.name !== "string"
+		if (!f || typeof f.id !== "string" || !f.id || candidates.has(f.id) || typeof f.name !== "string"
 			|| (f.parentId !== null && typeof f.parentId !== "string") || typeof f.createdAt !== "string"
-			|| (f.importPath !== undefined && typeof f.importPath !== "string")) return fail();
-		ids.add(f.id);
+			|| (f.trashedAt !== undefined && typeof f.trashedAt !== "string")
+			|| (f.importPath !== undefined && typeof f.importPath !== "string")) continue;
+		candidates.set(f.id, f);
 	}
-	const state = r as SourceOrganization;
-	for (const f of state.folders) if (!canMoveFolder(state, f.id, f.parentId)) return fail();
-	for (const p of Object.values(state.placements)) {
-		if (!p || typeof p !== "object" || (p.folderId !== null && !ids.has(p.folderId))
-			|| (p.name !== undefined && typeof p.name !== "string")) return fail();
+	const readable = new Map<string, boolean>();
+	for (const id of candidates.keys()) {
+		const chain = new Set<string>();
+		let current: string | null = id;
+		while (current !== null && candidates.has(current) && !readable.has(current) && !chain.has(current)) {
+			chain.add(current);
+			current = candidates.get(current)!.parentId;
+		}
+		const valid = current === null || readable.get(current) === true;
+		for (const member of chain) readable.set(member, valid);
 	}
-	return state;
+	const folders = [...candidates.values()].filter((folder) => readable.get(folder.id));
+	const goodFolders = new Set(folders);
+	const folderSlots = r.folders.map((folder) => goodFolders.delete(folder));
+	const placementEntries = Object.entries(r.placements);
+	const goodPlacements = placementEntries.filter(([, p]) => p && typeof p === "object"
+		&& (p.folderId === null || readable.get(p.folderId) === true)
+		&& (p.name === undefined || typeof p.name === "string"));
+	const placements = Object.fromEntries(goodPlacements);
+	const unreadableCount = r.folders.length - folders.length + placementEntries.length - goodPlacements.length;
+	const organization: SourceOrganization = {
+		version: r.version, folders, placements, ...(unreadableCount ? { unreadableCount } : {}),
+	};
+	return { raw: r, organization, folderSlots };
+}
+
+export function parseSourceOrganization(raw: unknown): SourceOrganization {
+	return splitSourceOrganization(raw).organization;
 }
 
 export function parseOrganizationAction(raw: unknown): OrganizationAction {

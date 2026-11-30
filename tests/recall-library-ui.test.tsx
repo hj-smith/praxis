@@ -16,6 +16,7 @@ import { FilePathDropZone } from "../components/file-path-drop-zone.tsx";
 import { RecallReasons } from "../components/recall-result.tsx";
 import { I18nProvider, createT, type Locale } from "../lib/i18n";
 import type { LibraryRoot, RecallResult } from "../src/core";
+import type { NamedLibraryRoot } from "../src/server/library.ts";
 
 const { window, document } = parseHTML("<html><body></body></html>");
 let active: Element = document.body;
@@ -46,7 +47,9 @@ const library: LibraryRoot = {
 };
 
 const originalFetch = globalThis.fetch;
-let roots: LibraryRoot[];
+let roots: NamedLibraryRoot[];
+let unreadableCount: number;
+let duplicates: string[];
 let mounted: { root: Root; host: HTMLElement }[] = [];
 let requests: Array<{ url: string; method: string; body: unknown }>;
 let failAction: boolean;
@@ -96,6 +99,8 @@ async function drop(target: Element, dataTransfer: object) {
 beforeEach(() => {
 	active = document.body;
 	roots = [structuredClone(library)];
+	unreadableCount = 0;
+	duplicates = [];
 	requests = [];
 	failAction = false;
 	Object.defineProperty(window, "lh", { configurable: true, value: undefined });
@@ -104,10 +109,17 @@ beforeEach(() => {
 		const method = init?.method ?? "GET";
 		requests.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
 		if (method === "GET" && url === "/api/library") return Response.json({ roots });
-		if (failAction) return new Response(null, { status: 500 });
+		if (method === "GET" && url === "/api/library?organization") return Response.json({ unreadableCount });
+		if (failAction) return Response.json({ error: "EACCES: permission denied" }, { status: 500 });
 		if (method === "DELETE") { roots = []; return Response.json({ ok: true }); }
-		if (method === "POST" && (url === "/api/library" || url === "/api/library/scan")) {
-			return new Response(null, { status: 202 });
+		if (method === "POST" && url === "/api/library") {
+			return Response.json({ roots, added: duplicates.length ? [] : [library.id], duplicates }, { status: duplicates.length ? 200 : 202 });
+		}
+		if (method === "POST" && url === "/api/library/scan") return Response.json({ ok: true }, { status: 202 });
+		if (method === "PATCH" && url === "/api/library") {
+			const { id, displayName } = JSON.parse(String(init?.body));
+			roots = roots.map((root) => root.id === id ? { ...root, displayName } : root);
+			return Response.json({ roots });
 		}
 		throw new Error(`Unexpected request: ${method} ${url}`);
 	};
@@ -234,17 +246,40 @@ describe("material library UI", () => {
 		assert.match(document.querySelector('[role="alert"]')!.textContent!, /操作没完成/);
 	});
 
+	it("reports unreadable organization rows and shows folder display names while retaining original paths", async () => {
+		unreadableCount = 1;
+		await mount(<LibraryHost />);
+		await act(async () => { openLibrary(); });
+		assert.match(document.querySelector('[role="dialog"]')!.textContent!, /有 1 条读不了/);
+		const input = document.querySelector<HTMLInputElement>('input[name="displayName"]')!;
+		input.value = "论文";
+		await act(async () => { input.closest("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
+		assert.equal(requests.find((entry) => entry.method === "PATCH")?.url, "/api/library");
+		assert.match(document.querySelector('[role="dialog"]')!.textContent!, /论文/);
+		assert.equal(roots[0]!.path, library.path);
+	});
+
+	it("shows a duplicate add notice without opening a second entry", async () => {
+		duplicates = [library.path];
+		await mount(<LibraryHost />);
+		await act(async () => { offerLibraryPaths([library.path]); });
+		await submitChoice();
+		assert.match(document.querySelector('[role="dialog"]')!.textContent!, /已经在资料库里/);
+		assert.equal(document.querySelectorAll("[data-library-id]").length, 1);
+	});
+
 	it("polls only while open or scanning, and stops when idle and closed", async (context) => {
 		context.mock.timers.enable({ apis: ["setInterval"] });
 		await mount(<LibraryHost />);
+		const loads = () => requests.filter((request) => request.url === "/api/library").length;
 		await act(async () => { context.mock.timers.tick(9000); });
-		assert.equal(requests.length, 1);
+		assert.equal(loads(), 1);
 		await act(async () => { openLibrary(); });
 		await act(async () => { context.mock.timers.tick(3000); });
-		assert.equal(requests.length, 2);
+		assert.equal(loads(), 2);
 		await click('[aria-label="关闭资料库"]');
 		await act(async () => { context.mock.timers.tick(9000); });
-		assert.equal(requests.length, 2);
+		assert.equal(loads(), 2);
 	});
 
 	it("continues refreshing a background scan after closing, then stops at idle", async (context) => {

@@ -119,27 +119,33 @@ describe("local library scanning", () => {
 		assert.deepEqual(f.calls[1]!.paths, []);
 	});
 
-	it("skips protected files, hidden directories, node_modules, large files, and unsupported formats before reading content", async () => {
+	it("indexes large files and follows canonical symlinks once while skipping protected paths and unsupported formats", async () => {
 		const f = await fixture();
 		await f.source(".git/secret.md", "Do not index git internals");
 		await f.source(".hidden/private.txt", "Hidden material");
 		await f.source("node_modules/package/readme.md", "Dependency material");
 		await f.source(".env", "LIBRARY_SECRET_SENTINEL=never-read");
 		const unsupported = await f.source("picture.png", "Not a supported text source");
-		const large = await f.source("large.md", "");
-		const handle = await fs.open(large, "r+");
-		await handle.truncate(25 * 1024 * 1024 + 1);
-		await handle.close();
+		const large = await f.source("large.txt", "");
+		await fs.truncate(large, 40 * 1024 * 1024);
 		const note = await f.source("readable.html", "<h1>Readable note</h1>");
+		const noteLink = path.join(f.library, "note-link.html");
+		await fs.symlink(note, noteLink, "file");
+		await fs.mkdir(path.join(f.directory, "other"));
+		const linkedNote = path.join(f.directory, "other", "linked.txt");
+		await fs.writeFile(linkedNote, "Reached through the directory link");
+		await fs.symlink(path.dirname(linkedNote), path.join(f.library, "other"), "junction");
+		await fs.symlink(f.library, path.join(f.library, "self"), "junction");
 		f.service.add([f.library]);
 		await f.service.settled();
-		assert.deepEqual(f.reads, [note]);
+		assert.deepEqual(new Set(f.reads), new Set([large, note, linkedNote]));
+		assert.equal(f.reads.length, 3);
 		const files = (await f.roots())[0]!.files;
-		assert.equal(files.length, 4);
+		assert.equal(files.length, 5);
 		assert.match(files.find((file) => file.filePath.endsWith(".env"))!.reason!, /protected|denied/i);
 		assert.equal(files.find((file) => file.filePath === unsupported)!.reason, "Unsupported format");
-		assert.equal(files.find((file) => file.filePath === large)!.reason, "File exceeds 25 MB");
-		assert.equal(f.service.readLibrarySources().length, 1);
+		assert.equal(files.find((file) => file.filePath === large)!.status, "ready");
+		assert.equal(f.service.readLibrarySources().length, 3);
 		assert.throws(() => f.service.add([path.join(f.library, ".env")]), /protected|denied/i);
 	});
 
@@ -305,6 +311,11 @@ describe("local library scanning", () => {
 		assert.deepEqual(f.service.readLibrarySources(), []);
 		assert.deepEqual(f.calls.at(-1), { paths: [], extract: false });
 		assert.equal(await fs.readFile(filePath, "utf8"), "Preserve this original");
+		assert.deepEqual(f.service.exclusions(), [filePath]);
+		f.service.add([f.library]);
+		await f.service.settled();
+		assert.deepEqual(f.service.exclusions(), []);
+		assert.deepEqual(f.service.readLibrarySources().map((source) => source.filePath), [filePath]);
 	});
 
 	it("removing a root during indexing cannot recreate its metadata when the pending scan settles", async () => {
@@ -328,6 +339,56 @@ describe("local library scanning", () => {
 });
 
 describe("library API and real lexical conversion", () => {
+	it("sets a display name without renaming the directory and reports duplicate paths without rescanning", async () => {
+		const f = await fixture();
+		const original = await f.source("notes.md", "Learner notes");
+		const added = await f.service.addResponse(request({ paths: [f.library] }));
+		const { added: [id] } = await added.json();
+		await f.service.settled();
+		const renamed = await f.service.renameResponse(request({ id, displayName: "论文" }));
+		assert.equal(renamed.status, 200);
+		assert.equal(f.service.list()[0]?.displayName, "论文");
+		assert.equal(await fs.readFile(original, "utf8"), "Learner notes");
+		const duplicate = await f.service.addResponse(request({ paths: [f.library], extract: true }));
+		assert.equal(duplicate.status, 200);
+		assert.deepEqual(await duplicate.json(), { roots: f.service.list(), added: [], duplicates: [f.library] });
+		await f.service.settled();
+		assert.equal(f.service.list().length, 1);
+		assert.equal(f.calls.length, 1);
+	});
+
+	it("indexes PDF text pages and keeps the OCR failure reason even when every image page fails", async () => {
+		const f = await fixture();
+		const mixed = await f.source("mixed.pdf", tinyPdf([
+			{ runs: [{ text: "Gelation creates a spanning network", x: 30, y: 700 }] },
+			{ image: true },
+			{ runs: [{ text: "Toughening requires particle cavitation", x: 30, y: 700 }] },
+		]));
+		const recall = createRecallService({
+			chatStore: { listChats: () => [], getChat: () => null },
+			graphStore: { readNodes: () => [], readChains: () => [], readSources: () => [] },
+			cache: createRecallStore(path.join(f.directory, "index")),
+			policy: () => ({ restricted: false, folders: [] }), readSource: (filePath) => fs.readFile(filePath),
+			librarySources: f.service.readLibrarySources,
+			ocrPdfPages: async (_path, pages, options) => {
+				assert.deepEqual(pages, [2]);
+				options!.onPageFailure!("Page 2: OCR provider unavailable");
+				return new Map();
+			},
+		});
+		f.setIndexer(async () => {
+			const index = await recall.index(false, false);
+			return [{ filePath: mixed, chunks: index.documents.length, reason: index.skipped[0]?.reason }];
+		});
+		f.service.add([f.library]);
+		await f.service.settled();
+		assert.equal((await f.roots())[0]!.files[0]!.status, "ready");
+		assert.deepEqual((await recall.index(false, false)).skipped, [{ filePath: mixed, reason: "Page 2: image-only · OCR provider unavailable" }]);
+		for (const [query, page] of [["Gelation spanning network", 1], ["Toughening particle cavitation", 3]] as const) {
+			assert.ok((await recall.recall(query)).some((hit) => hit.location && "filePath" in hit.location &&
+				hit.location.filePath === mixed && hit.location.page === page));
+		}
+	});
 	it("POST and scan return 202 before indexing settles, GET exposes embedding progress, DELETE returns 200", async () => {
 		const f = await fixture();
 		const filePath = await f.source("notes.md", "Learner notes");

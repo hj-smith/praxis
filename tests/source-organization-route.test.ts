@@ -111,12 +111,31 @@ it("malformed, oversized and failed streams refuse before metadata writes", asyn
 	assert.equal(fs.readFileSync(SOURCE_ORGANIZATION_FILE, "utf8"), before);
 });
 
-it("newer/corrupt data refuses reads and writes without overwriting its bytes", async () => {
+it("shows readable rows from a newer document and saves without changing the bad row or unknown fields", async () => {
+	const before = fs.readFileSync(SOURCE_ORGANIZATION_FILE, "utf8");
+	const a = { id: "a", name: "A", parentId: null, createdAt: "now", futureFlag: true };
+	const bad = { id: "bad", name: 12, parentId: null, createdAt: "now", futureFlag: { keep: true } };
+	const b = { id: "b", name: "B", parentId: "a", createdAt: "now" };
+	try {
+		fs.writeFileSync(SOURCE_ORGANIZATION_FILE, JSON.stringify({
+			version: 2, folders: [a, bad, b], placements: {}, futureField: { keep: true },
+		}));
+		const read = await GET();
+		assert.equal(read.status, 200);
+		assert.deepEqual((await read.json()).organization, { version: 2, folders: [a, b], placements: {}, unreadableCount: 1 });
+		assert.equal((await change({ action: "rename-folder", id: a.id, name: "Renamed" })).status, 200);
+		assert.deepEqual(JSON.parse(fs.readFileSync(SOURCE_ORGANIZATION_FILE, "utf8")), {
+			version: 2, folders: [{ ...a, name: "Renamed" }, bad, b], placements: {}, futureField: { keep: true },
+		});
+	} finally { fs.writeFileSync(SOURCE_ORGANIZATION_FILE, before); }
+});
+
+it("invalid organization documents refuse edits without overwriting their bytes", async () => {
 	const before = fs.readFileSync(SOURCE_ORGANIZATION_FILE, "utf8");
 	try {
-		for (const value of ["{", '{"version":2,"folders":[],"placements":{}}']) {
+		for (const value of ["{", "null"]) {
 			fs.writeFileSync(SOURCE_ORGANIZATION_FILE, value);
-			assert.equal((await GET()).status, 500);
+			assert.throws(() => stores.sourceOrganizationStore.read(), { name: "StoreFileError" });
 			assert.equal((await change({ action: "create-folder", name: "Do not overwrite", parentId: null })).status, 500);
 			assert.equal(fs.readFileSync(SOURCE_ORGANIZATION_FILE, "utf8"), value);
 		}
