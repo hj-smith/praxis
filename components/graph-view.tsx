@@ -1207,7 +1207,7 @@ export function GraphView({
 	// placements map sources to folders; a proposition shows when ANY of its
 	// surviving sources sits in a ticked folder (subfolders included when
 	// ticked). Search and folder filter both apply.
-	const { directory: sourceDirectoryState } = useSourceDirectory(true);
+	const { directory: sourceDirectoryState, readFailure: sourceDirectoryFailure } = useSourceDirectory(true);
 	const organization = sourceDirectoryState?.organization;
 	const { selected: folderSelection, setSelected: setFolderSelection } = useGraphFolderSelection(organization);
 	const listedFolders = useMemo(() => {
@@ -1912,6 +1912,7 @@ export function GraphView({
 				<GraphTrashPanel refreshKey={refreshTick} onChanged={announceGraphChange} />
 			</div>
 
+			{sourceDirectoryFailure && <p role="alert" data-testid="graph-source-directory-error" className="max-w-full whitespace-pre-wrap break-words rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{sourceDirectoryFailure}</p>}
 			{deleteFailure && <p role="alert" className="rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{deleteFailure}</p>}
 			<NotesImportErrors errors={notesImport.errors} />
 			<NotesImportNotices notices={notesImport.notices} />

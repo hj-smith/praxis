@@ -113,7 +113,7 @@ function localInput(at: number): string {
 	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-test("starts as the existing compact anchored control; opening shows chronological real events and caveats", async () => {
+test("starts as the compact anchored control and opens chronological real events", async () => {
 	const f = await fixture();
 	assert.equal(f.host.querySelector("section"), null);
 	assert.match(f.host.textContent!, /Knowledge timeline/);
@@ -121,14 +121,9 @@ test("starts as the existing compact anchored control; opening shows chronologic
 	await f.open();
 	assert.deepEqual(f.rows().map((row) => row.getAttribute("data-history-event")), ["first", "file", "merge-a", "merge-b", "later"]);
 	assert.equal(f.host.querySelector('[data-testid="timeline-range-options"]')!.hasAttribute("open"), false);
-	assert.equal(f.host.querySelector('[data-testid="timeline-record-notes"]')!.hasAttribute("open"), false);
 	assert.equal(f.host.querySelectorAll("ol, form")[0]!.tagName, "OL", "event browsing precedes optional exact dates");
 	assert.match(f.host.querySelector('[data-history-event="file"]')!.textContent!, /Current links: 1 node/);
 	assert.match(f.host.querySelector('[data-history-event="merge-a"]')!.textContent!, /This record: 1 node/);
-	await f.openDetails("timeline-record-notes");
-	assert.match(f.host.textContent!, /not when it was taught or learned/);
-	assert.match(f.host.textContent!, /Unknown teaching order and past graph states are not inferred or invented/);
-	assert.match(f.host.textContent!, /Historical removals are unavailable/);
 	assert.equal(graphHistoryRecordText("Recorded session creation.", "zh-CN"), "记录的会话创建时间。");
 	assert.equal(graphHistoryRecordText("2 proposition record(s), 0 chain assertion(s) at the recorded merge time. The raw record has incomplete source provenance; its merge cannot be attributed to one source.", "zh-CN"), "在记录的合并时间写入 2 条命题记录、0 条推理链断言。 此原始记录的来源信息不完整，无法将合并归于单一来源。");
 	assert.equal(graphHistoryRecordText("Unfamiliar factual note.", "zh-CN"), "Unfamiliar factual note.");
@@ -296,16 +291,22 @@ test("empty, invalid and single-instant histories never produce synthetic milest
 	assert.equal(f.value, START);
 });
 
+test("legacy limitations payloads no longer render a record-notes section", async () => {
+	for (const locale of ["en", "zh-CN"] as const) {
+		const f = await fixture({ locale });
+		await f.open();
+		assert.equal(f.host.querySelector('[data-testid="timeline-record-notes"]'), null);
+		assert.doesNotMatch(f.host.textContent!, /记录说明|Record notes|Historical removals are unavailable/);
+	}
+});
+
 test("Chinese copy and semantic theme tokens remain available without central i18n edits", async () => {
 	const f = await fixture({ locale: "zh-CN" });
 	assert.match(f.host.textContent!, /知识时间轴/);
 	await f.open();
 	assert.match(f.host.querySelector('[data-testid="timeline-range-options"] summary')!.textContent!, /选择时间范围/);
-	assert.equal(f.host.querySelector('[data-testid="timeline-record-notes"]')!.hasAttribute("open"), false);
 	assert.match(f.host.querySelector('[data-history-event="file"]')!.textContent!, /当前关联：1 个节点/);
 	assert.match(f.host.querySelector('[data-history-event="merge-a"]')!.textContent!, /本次记录涉及：1 个节点/);
-	await f.openDetails("timeline-record-notes");
-	assert.match(f.host.textContent!, /知识提炼时间是写入图谱的时间，不是讲课时间或学会的时间/);
 	assert.match(f.host.textContent!, /事件列表筛选（不筛选图谱）/);
 	assert.ok(f.button("收起知识时间轴"));
 	assert.match(f.host.querySelector("section")!.className, /bg-card\/95/);

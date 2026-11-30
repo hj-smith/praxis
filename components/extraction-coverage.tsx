@@ -10,6 +10,7 @@ import { formatTokens } from "@/components/usage-format";
 import { Hint } from "@/components/ui/hint";
 import { timeAgo } from "@/components/sidebar";
 import { resolveSettings } from "@/src/core";
+import { sourceResponseError } from "@/components/source-directory";
 
 /**
  * The extraction-coverage surfaces (extraction-UX redesign, owner-locked
@@ -43,17 +44,11 @@ export interface SessionCoverage {
 	lastFoldedAt: string | null;
 }
 
-/** One session's coverage read — null on transport/404 (callers render
- *  nothing rather than a fake zero; the honest-render doctrine). */
-async function fetchCoverage(chatId: string): Promise<SessionCoverage | null> {
-	try {
-		const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`);
-		if (!res.ok) return null;
-		const body = (await res.json()) as { coverage?: SessionCoverage | null };
-		return body.coverage ?? null;
-	} catch {
-		return null;
-	}
+async function fetchCoverage(chatId: string, signal?: AbortSignal): Promise<SessionCoverage | null> {
+	const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, { signal });
+	if (!res.ok) throw await sourceResponseError(res);
+	const body = (await res.json()) as { coverage?: SessionCoverage | null };
+	return body.coverage ?? null;
 }
 
 /** The ring's denominator + visibility, resolved through the SAME core
@@ -69,34 +64,25 @@ export interface GraphRead {
 
 /** Exported for the render pin (the ringFill precedent): resolves the
  *  raw settings delta to the factory-true graph section. */
-export async function fetchGraphRead(): Promise<GraphRead | null> {
-	try {
-		const res = await fetch("/api/settings");
-		if (!res.ok) return null;
-		const body = (await res.json()) as { settings?: Parameters<typeof resolveSettings>[0] };
-		const graph = resolveSettings(body.settings ?? null).graph;
-		return { enabled: graph.enabled, chunkTokens: graph.extractionChunkTokens };
-	} catch {
-		return null;
-	}
+export async function fetchGraphRead(): Promise<GraphRead> {
+	const res = await fetch("/api/settings");
+	if (!res.ok) throw await sourceResponseError(res);
+	const body = (await res.json()) as { settings?: Parameters<typeof resolveSettings>[0] };
+	const graph = resolveSettings(body.settings ?? null).graph;
+	return { enabled: graph.enabled, chunkTokens: graph.extractionChunkTokens };
 }
 
-/** The manual-extract seam, shared by both surfaces. 409 is BENIGN (the
- *  run is already in flight) — returns "running" so the caller flips to the
- *  optimistic/running state instead of an error. Returns false only on a
- *  real failure, where the caller reverts. */
-async function requestExtract(chatId: string): Promise<boolean> {
-	try {
-		const res = await fetch("/api/graph/coverage/extract", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ chatId }),
-		});
-		if (!res.ok && res.status !== 409) return false;
-		return true; // 202 started, or 409 already-running — both "running"
-	} catch {
-		return false;
-	}
+async function requestExtract(chatId: string): Promise<void> {
+	const res = await fetch("/api/graph/coverage/extract", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ chatId }),
+	});
+	if (!res.ok && res.status !== 409) throw await sourceResponseError(res);
+}
+
+function errorMessage(error: unknown) {
+	return error instanceof Error ? error.message : String(error);
 }
 
 // ─── The sidebar context menu's coverage block ──────────────────────────────
@@ -113,30 +99,25 @@ async function requestExtract(chatId: string): Promise<boolean> {
 export function CoverageMenuBlock({ chatId }: { chatId: string }) {
 	const refreshActivity = useActivity().refresh;
 	const [coverage, setCoverage] = useState<SessionCoverage | null>(null);
-	const [extracting, setExtracting] = useState(false); // optimistic until the server says running
-	const lastUncoveredRef = useRef<number | null>(null);
+	const [extracting, setExtracting] = useState(false);
+	const [readFailure, setReadFailure] = useState("");
+	const [extractFailure, setExtractFailure] = useState("");
 
-	const load = useCallback(async () => {
-		const next = await fetchCoverage(chatId);
-		if (next === null) return;
-		// The optimistic state stands down once the server says running, or
-		// once the fold moved coverage (the run finished).
-		if (
-			next.running ||
-			(lastUncoveredRef.current !== null && next.uncoveredTokens !== lastUncoveredRef.current)
-		) {
-			setExtracting(false);
+	const load = useCallback(async (signal?: AbortSignal) => {
+		try {
+			const next = await fetchCoverage(chatId, signal);
+			if (signal?.aborted) return;
+			setCoverage(next);
+			setReadFailure("");
+		} catch (error) {
+			if (!signal?.aborted) setReadFailure(errorMessage(error));
 		}
-		lastUncoveredRef.current = next.uncoveredTokens;
-		setCoverage(next);
 	}, [chatId]);
 
-	// On MENU OPEN (the block mounts with the menu — on-demand, never
-	// eagerly): one read, then the 2s poll below takes over while running.
 	useEffect(() => {
-		lastUncoveredRef.current = null;
-		setExtracting(false);
-		void load();
+		const request = new AbortController();
+		void load(request.signal);
+		return () => request.abort();
 	}, [load]);
 
 	// While a run is in flight the block polls at 2s (the old panel's
@@ -146,30 +127,27 @@ export function CoverageMenuBlock({ chatId }: { chatId: string }) {
 	// and the events channel is per phase — that granularity gap is why
 	// this bounded, run-scoped poll stays.
 	useEffect(() => {
-		if (coverage?.running !== true && !extracting) return;
-		const timer = setInterval(() => void load(), 2000);
-		return () => clearInterval(timer);
-	}, [load, coverage?.running, extracting]);
-
-	if (coverage === null) return null;
+		if (coverage?.running !== true) return;
+		const request = new AbortController();
+		const timer = setInterval(() => void load(request.signal), 2000);
+		return () => { clearInterval(timer); request.abort(); };
+	}, [load, coverage?.running]);
 
 	const onExtract = async () => {
 		setExtracting(true);
-		// The dock's start-site nudge (the 202 registers the run before the
-		// response; a 409 means one is already in flight) — refresh so the
-		// run surfaces at once either way.
-		refreshActivity();
-		const started = await requestExtract(chatId);
-		if (!started) setExtracting(false);
-		void load();
+		setExtractFailure("");
+		try { await requestExtract(chatId); }
+		catch (error) { setExtractFailure(errorMessage(error)); }
+		finally {
+			refreshActivity();
+			await load();
+			setExtracting(false);
+		}
 	};
-	return (
-		<CoverageMenuBody
-			coverage={coverage}
-			extracting={extracting}
-			onExtract={() => void onExtract()}
-		/>
-	);
+	return <>
+		{coverage && <CoverageMenuBody coverage={coverage} extracting={extracting} onExtract={() => void onExtract()} />}
+		{(extractFailure || readFailure) && <p role="alert" className="px-2.5 pb-2 text-xs text-error">{extractFailure || readFailure}</p>}
+	</>;
 }
 
 /** The block's presentational core (exported for static-render tests):
@@ -211,7 +189,7 @@ export function CoverageMenuBody({
 				type="button"
 				data-testid="ctx-extract"
 				onClick={onExtract}
-				disabled={busy || complete}
+				disabled={busy}
 				className="flex items-center justify-center rounded-lg border px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent"
 			>
 				{busy ? t("graph.running") : t("graph.extract")}
@@ -247,6 +225,8 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 	const t = useT();
 	const [graph, setGraph] = useState<GraphRead | null>(null);
 	const [coverage, setCoverage] = useState<SessionCoverage | null>(null);
+	const [graphFailure, setGraphFailure] = useState("");
+	const [coverageFailure, setCoverageFailure] = useState("");
 	const [open, setOpen] = useState(false);
 	const [nonce, setNonce] = useState(0);
 	const rootRef = useRef<HTMLDivElement>(null);
@@ -267,19 +247,27 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 
 	useEffect(() => {
 		let alive = true;
-		void fetchGraphRead().then((g) => alive && setGraph(g));
+		void fetchGraphRead().then((g) => {
+			if (alive) { setGraph(g); setGraphFailure(""); }
+		}).catch(error => { if (alive) setGraphFailure(errorMessage(error)); });
 		return () => {
 			alive = false;
 		};
 	}, [nonce]);
 
+	const loadCoverage = useCallback(async (signal: AbortSignal) => {
+		try {
+			const next = await fetchCoverage(chatId, signal);
+			if (!signal.aborted) { setCoverage(next); setCoverageFailure(""); }
+		} catch (error) {
+			if (!signal.aborted) setCoverageFailure(errorMessage(error));
+		}
+	}, [chatId]);
 	useEffect(() => {
-		let alive = true;
-		void fetchCoverage(chatId).then((c) => alive && setCoverage(c));
-		return () => {
-			alive = false;
-		};
-	}, [chatId, refreshKey, nonce, runHere]);
+		const request = new AbortController();
+		void loadCoverage(request.signal);
+		return () => request.abort();
+	}, [loadCoverage, refreshKey, nonce, runHere]);
 
 	// While a run is in flight: poll at 2s so the ring DRAINS as folds land
 	// and settles at zero when the run completes (the "resets on
@@ -289,17 +277,14 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 	// this bounded, run-scoped poll stays.
 	useEffect(() => {
 		if (coverage?.running !== true) return;
-		const timer = setInterval(() => {
-			void fetchCoverage(chatId).then((c) => {
-				if (c !== null) setCoverage(c);
-			});
-		}, 2000);
-		return () => clearInterval(timer);
-	}, [chatId, coverage?.running]);
+		const request = new AbortController();
+		const timer = setInterval(() => void loadCoverage(request.signal), 2000);
+		return () => { clearInterval(timer); request.abort(); };
+	}, [loadCoverage, coverage?.running]);
 
-	// Vanishes entirely when the graph is off, or before the first honest
-	// read (no fake zeros — the doctrine).
-	if (graph === null || !graph.enabled || coverage === null) return null;
+	const failure = graphFailure || coverageFailure;
+	const failureLine = failure ? <p role="alert" className="text-xs text-error">{failure}</p> : null;
+	if (graph === null || !graph.enabled || coverage === null) return failureLine;
 
 	const fill = ringFill(coverage.uncoveredTokens, graph.chunkTokens);
 	return (
@@ -321,6 +306,7 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 					<CoverageRingGlyph fill={fill} running={coverage.running} />
 				</button>
 			</Hint>
+			{failureLine}
 			{open && (
 				<div
 					ref={panelRef}

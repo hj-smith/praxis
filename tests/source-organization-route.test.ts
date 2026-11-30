@@ -31,6 +31,17 @@ it("GET is a non-writing read and inventories all sessions, imported records and
 	assert.equal(sources.find((s: { id: string }) => s.id === "gone").kind, "missing");
 });
 
+it("renames a missing-kind source in its existing placement and reads the saved name back", async () => {
+	const id = "gone";
+	const created = await (await change({ action: "create-folder", name: "Historical", parentId: null })).json();
+	assert.equal((await change({ action: "move", kind: "source", id, parentId: created.createdFolderId })).status, 200);
+	assert.equal((await change({ action: "rename-source", id, name: "Archived notes" })).status, 200);
+	const read = await (await GET()).json();
+	assert.deepEqual(read.organization.placements[id], { folderId: created.createdFolderId, name: "Archived notes" });
+	assert.deepEqual(read.sources.find((source: { id: string }) => source.id === id), { id, kind: "missing", label: "Archived notes", createdAt: null });
+	assert.equal(stores.chatStore.getChat(id), null);
+});
+
 it("GET projects practice kind without removing or rewriting sessions, historical graph contributions or folder placements", async () => {
 	const practice = stores.chatStore.createChat("Practice source", "practice");
 	stores.graphStore.appendNode({ id: "n_practice", name: "Historical", statement: "Historical practice contribution.", aliases: [], createdAt: "2026-10-30", provenance: [{ chatId: practice.id, messageId: "m" }] });

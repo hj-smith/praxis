@@ -1807,6 +1807,24 @@ function chunkyChat() {
 }
 
 describe("the chunked pipeline (extraction coverage)", () => {
+	it("manual re-extraction reuses the same proposition IDs and replaces the batch coverage", async () => {
+		const { chatId, record } = fixtureChat();
+		const ledgers = memoryLedgers();
+		const views: string[] = [];
+		const pipeline = createExtractionPipeline({ chatStore, graphStore: ledgers,
+			extractor: fauxEngine([findingsStep(view => views.push(view)), findingsStep(view => views.push(view))]),
+			auditor: fauxEngine([passThroughAuditStep(), passThroughAuditStep()]),
+		});
+		assert.deepEqual(await pipeline.runExtraction(chatId), { nodes: 2, chains: 1 });
+		const graph = getGraph(ledgers);
+		const coverage = ledgers.readCoverage();
+		assert.equal(coverageOf(record.messages, coverage, chatId).uncoveredCount, 0);
+		assert.deepEqual(await pipeline.runExtraction(chatId, { reextract: true }), { nodes: 0, chains: 0 });
+		assert.equal(views.length, 2);
+		assert.deepEqual(getGraph(ledgers).nodes.map(node => node.id), graph.nodes.map(node => node.id));
+		assert.deepEqual(getGraph(ledgers).chains.map(chain => chain.id), graph.chains.map(chain => chain.id));
+		assert.deepEqual(ledgers.readCoverage().map(entry => entry.fp), coverage.map(entry => entry.fp));
+	});
 	it("extracts uncovered messages in token-budgeted batches, checkpoints coverage per batch, and no-ops once covered", async () => {
 		const { chatId, record } = chunkyChat();
 		const ledgers = memoryLedgers();

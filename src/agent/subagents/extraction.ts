@@ -795,7 +795,7 @@ export class NotesImportError extends Error {
 export interface ExtractionPipeline {
 	/** Extract + audit + merge ONE chat. Single-flight per chat; resolves to
 	 *  the merger's append stats (or throws — no checkpoint on failure). */
-	runExtraction(chatId: string): Promise<EmissionStats>;
+	runExtraction(chatId: string, options?: { reextract?: boolean }): Promise<EmissionStats>;
 	/** The format-agnostic front door (2026-09-13): run the same pipeline
 	 *  over ONE raw notes file. The source id is deterministic per file
 	 *  path, so re-importing the same file re-runs extraction against the
@@ -1123,7 +1123,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		return stats;
 	}
 
-	async function runExtraction(chatId: string): Promise<EmissionStats> {
+	async function runExtraction(chatId: string, { reextract = false } = {}): Promise<EmissionStats> {
 		if (inFlight.has(chatId)) return { nodes: 0, chains: 0 };
 		inFlight.add(chatId);
 		const t0 = performance.now();
@@ -1143,8 +1143,9 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			// stage runs (typed — the trigger skips, routes surface 503).
 			refuseIfStagesUnready();
 			const covered = coverageOf(record.messages, graphStore.readCoverage(), chatId);
+			const pending = reextract ? covered.slots.flatMap((slot, index) => slot.tokens > 0 ? [index] : []) : covered.uncovered;
 			const failedOutputCalls = failedOutputCallIds(record.messages);
-			if (covered.uncovered.length === 0) {
+			if (pending.length === 0) {
 				console.info(`[extraction ${chatId}] nothing uncovered — no-op`);
 				return { nodes: 0, chains: 0 };
 			}
@@ -1152,10 +1153,10 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			// The batcher's one rule (owner, Wave D): a tool-call message and
 			// its result message(s) are INSEPARABLE — one chunk, covered
 			// together, read together (core/coverage.ts batchRuns).
-			const batches = batchRuns(covered.slots, covered.uncovered, chunkTokens);
+			const batches = batchRuns(covered.slots, pending, chunkTokens);
 			console.info(
-				`[extraction ${chatId}] pipeline start — ${covered.uncoveredTokens} uncovered tok, ` +
-					`${covered.uncoveredCount} messages, ${batches.length} batch(es) of ≤${chunkTokens} tok`,
+				`[extraction ${chatId}] ${reextract ? "manual re-extraction" : "pipeline"} start — ${pending.reduce((total, index) => total + covered.slots[index]!.tokens, 0)} tok, ` +
+					`${pending.length} messages, ${batches.length} batch(es) of ≤${chunkTokens} tok`,
 			);
 			// PER-CHUNK JOBS (owner, 2026-09-28), SERIALIZED PER SOURCE (owner,
 			// 2026-09-30 evening): every batch is its own job — registry row,
@@ -1216,6 +1217,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 								runningExtractions.get(jobKey)?.controller.signal.throwIfAborted();
 								const batchStats = mergeFindings(chatId, findings, auditResult, { chatStore, graphStore }, {
 									foldedAt,
+									reextract,
 									coverage: batch
 										.filter((slot) => slot.tokens > 0)
 										.map((slot) => ({ chatId, fp: slot.fp, tokens: slot.tokens, foldedAt })),

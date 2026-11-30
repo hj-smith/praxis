@@ -1,10 +1,13 @@
-import React from "react";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { parseHTML } from "linkedom";
 (globalThis as Record<string, unknown>).React = React;
 
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+	CoverageMenuBlock,
 	CoverageMenuBody,
 	CoverageRingDetail,
 	CoverageRingGlyph,
@@ -47,7 +50,7 @@ describe("fetchGraphRead — one truth with the extraction trigger (2026-10-02)"
 	const stub = (payload: unknown, ok = true) => {
 		const real = globalThis.fetch;
 		globalThis.fetch = (async () =>
-				new Response(JSON.stringify(payload), { status: ok ? 200 : 500 })) as typeof fetch;
+				Response.json(payload, { status: ok ? 200 : 500 })) as typeof fetch;
 		return () => {
 			globalThis.fetch = real;
 		};
@@ -81,11 +84,10 @@ describe("fetchGraphRead — one truth with the extraction trigger (2026-10-02)"
 		assert.equal(read?.chunkTokens, 2000);
 	});
 
-	it("fetch failure → null → no ring", async () => {
-		const restore = stub({}, false);
-		const read = await fetchGraphRead();
-		restore();
-		assert.equal(read, null);
+	it("returns the original settings read failure", async () => {
+		const restore = stub({ error: "EPERM: settings file denied" }, false);
+		try { await assert.rejects(fetchGraphRead(), { message: "EPERM: settings file denied" }); }
+		finally { restore(); }
 	});
 });
 
@@ -115,7 +117,7 @@ describe("CoverageMenuBody — the context-menu block", () => {
 		assert.ok(!html.includes('disabled=""'), "an uncovered session can extract (the disabled: utilities alone don't count)");
 	});
 
-	it("fully extracted: the quiet line, Extract disabled (never a fake run)", () => {
+	it("fully extracted sessions can start another extraction", () => {
 		const html = renderToStaticMarkup(
 			<CoverageMenuBody
 				coverage={coverage({ uncoveredTokens: 0, uncoveredCount: 0 })}
@@ -124,7 +126,7 @@ describe("CoverageMenuBody — the context-menu block", () => {
 			/>,
 		);
 		assert.match(html, /fully extracted/);
-		assert.ok(html.includes("disabled"), "nothing to run — the button rests");
+		assert.doesNotMatch(html, /disabled=""/);
 	});
 
 	it("running: the pulse line + 'Running', not the numbers (motion is the state)", () => {
@@ -144,6 +146,35 @@ describe("CoverageMenuBody — the context-menu block", () => {
 		assert.ok(html.includes('data-testid="ctx-coverage-running"'), "the optimistic state shows at once");
 		assert.match(html, />Running</);
 	});
+});
+
+it("the extraction menu keeps its previous coverage and reports the failed refresh after a manual run", async () => {
+	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+	const requests: unknown[] = [];
+	const values = { window: dom.window, document: dom.document, IS_REACT_ACT_ENVIRONMENT: true, fetch: async (_url: string, init?: RequestInit) => {
+		if (init?.method === "POST") {
+			requests.push(JSON.parse(String(init.body)));
+			return Response.json({ started: true }, { status: 202 });
+		}
+		return requests.length ? Response.json({ error: "EPERM: coverage file denied" }, { status: 500 })
+			: Response.json({ coverage: coverage({ uncoveredTokens: 0, uncoveredCount: 0 }) });
+	} };
+	const saved = Object.keys(values).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+	Object.assign(globalThis, values);
+	const root = createRoot(dom.document.querySelector("#root")!);
+	try {
+		await act(async () => root.render(<CoverageMenuBlock chatId="completed-chat" />));
+		const button = dom.document.querySelector<HTMLButtonElement>('[data-testid="ctx-extract"]')!;
+		assert.equal(button.disabled, false);
+		await act(async () => button.click());
+		assert.deepEqual(requests, [{ chatId: "completed-chat" }]);
+		assert.match(dom.document.querySelector('[data-testid="ctx-coverage"]')!.textContent!, /fully extracted/);
+		assert.equal(dom.document.querySelector('[role="alert"]')?.textContent, "EPERM: coverage file denied");
+		assert.equal(button.disabled, false);
+	} finally {
+		await act(async () => root.unmount());
+		for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
+	}
 });
 
 describe("CoverageRingGlyph — the donut", () => {

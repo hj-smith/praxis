@@ -12,7 +12,8 @@ import { GraphCanvasRenderer, type CanvasData } from "../components/graph-canvas
 (globalThis as Record<string, unknown>).React = React;
 
 it("same-mode theme/override changes feed new paint to the mounted graph without refetching data or rebuilding its renderer", async t => {
-	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+	const dom = parseHTML("<html><body><div id='root'></div><div id='folder-filter'></div></body></html>");
+	const filterSlot = dom.document.getElementById("folder-filter")!;
 	const node: GraphNode = { id: "n1", name: "Synthetic node", statement: "A fixture", createdAt: new Date(0).toISOString(), aliases: [], provenance: [] };
 	const snapshot: TerrainGraphSnapshot = {
 		nodes: [node], propositions: [node], chains: [], mutations: [],
@@ -21,6 +22,8 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 		sessions: {}, fileSources: {}, positions: { n1: { x: 10, y: 20 } },
 	};
 	let graphReads = 0;
+	let directoryFailure = false;
+	let notifySourcesChanged!: (data: string) => void;
 	const globals = {
 		window: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
 		Element: dom.window.Element, Node: dom.window.Node, SVGElement: dom.window.SVGElement,
@@ -39,6 +42,9 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 				case "/api/graph/render-settings": return Response.json({});
 				case "/api/graph/status": return Response.json({ runs: [] });
 				case "/api/graph/costs": return Response.json(null);
+				case "/api/graph/sources": return directoryFailure
+					? Response.json({ error: "读取来源目录失败：权限不足" }, { status: 500 })
+					: Response.json({ organization: { version: 1, folders: [], placements: {} }, sources: [] });
 				default: throw new Error(`Unexpected fixture fetch: ${input}`);
 			}
 		},
@@ -62,12 +68,12 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 	const { createRoot } = await import("react-dom/client");
 	const root = createRoot(document.getElementById("root")!);
 	let live!: ReturnType<typeof useAppearance>;
-	function Probe() { live = useAppearance(); return <GraphView />; }
+	function Probe() { live = useAppearance(); return <GraphView folderFilterSlot={filterSlot} />; }
 	const mocha = BUILTIN_THEMES.find(theme => theme.id === "catppuccin-mocha")!;
 	const gruvbox = BUILTIN_THEMES.find(theme => theme.id === "gruvbox-dark")!;
 	try {
 		await act(async () => root.render(
-			<InteractionLayersProvider><ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
+			<InteractionLayersProvider><ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent(name, callback) { if (name === "sources-changed") notifySourcesChanged = callback; } })}>
 				<AppearanceProvider initialAppearance={{ theme: mocha.id }} initialTheme={mocha}><Probe /></AppearanceProvider>
 			</ServerEventsProvider></InteractionLayersProvider>,
 		));
@@ -84,6 +90,16 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 		assert.equal(feeds.at(-1)!.colors.label, "#654321");
 		assert.equal(new Set(renderers).size, 1, "palette changes preserve the renderer/camera instance");
 		assert.equal(graphReads, 1, "no snapshot event is needed to refresh the palette");
+		await t.test("the graph shows the original directory error and retains the source filter", async () => {
+			const filter = filterSlot.querySelector('[data-testid="graph-folder-filter"]');
+			assert.ok(filter);
+			assert.equal(dom.document.querySelector('[data-testid="graph-source-directory-error"]'), null);
+			await act(async () => { directoryFailure = true; notifySourcesChanged("{}"); });
+			assert.equal(dom.document.querySelector('[data-testid="graph-source-directory-error"]')?.textContent, "读取来源目录失败：权限不足");
+			assert.equal(filterSlot.querySelector('[data-testid="graph-folder-filter"]'), filter);
+			await act(async () => { directoryFailure = false; notifySourcesChanged("{}"); });
+			assert.equal(dom.document.querySelector('[data-testid="graph-source-directory-error"]'), null);
+		});
 	} finally {
 		await act(async () => root.unmount());
 		t.mock.restoreAll();
