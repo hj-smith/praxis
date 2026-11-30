@@ -8,10 +8,10 @@
  *   from past `ReviewEvent` misses / overconfident items on this subgraph or
  *   structural topology templates (dropped co-premise, reversed causality,
  *   linearized threshold).
- * - Evaluates explanations deterministically when offline and reduces each
- *   teaching turn (`applyFeynmanTurn`), illuminating covered prerequisites and
- *   surfacing Socratic Reductio ad Absurdum (`归谬反问`) fissures whenever a
- *   joint co-premise is omitted or the learner jumps circularly to the target.
+ * - Reduces each model-evaluated teaching turn (`applyFeynmanTurn`), illuminating
+ *   covered prerequisites and surfacing Socratic Reductio ad Absurdum (`归谬反问`)
+ *   fissures whenever a joint co-premise is omitted or the learner jumps
+ *   circularly to the target.
  */
 
 import type { GraphChain, GraphNode } from "./contracts.ts";
@@ -164,7 +164,7 @@ function stemLatin(word: string): string {
 	return word;
 }
 
-/** Extracts informative Latin stems + CJK characters & bigrams for deterministic coverage checks. */
+/** Extracts informative Latin stems and CJK characters and bigrams for matching related topics and claims. */
 export function feynmanTokens(text: string): Set<string> {
 	const out = new Set<string>();
 	const lower = text.toLowerCase();
@@ -185,32 +185,6 @@ export function feynmanTokens(text: string): Set<string> {
 		}
 	}
 	return out;
-}
-
-function nodeCoverageScore(node: Pick<FeynmanNode, "name" | "statement" | "aliases">, learnerTokens: ReadonlySet<string>, rawLower: string): number {
-	const nameLower = node.name.trim().toLowerCase();
-	if (nameLower.length >= 2 && rawLower.includes(nameLower)) {
-		// Direct mention of the concept handle gives strong signal, verified against statement tokens.
-		const stmtTokens = feynmanTokens(`${node.name} ${node.statement}`);
-		if (stmtTokens.size === 0) return 1;
-		let hits = 0;
-		for (const tok of stmtTokens) {
-			if (learnerTokens.has(tok)) hits++;
-		}
-		return Math.max(0.55, hits / Math.max(1, Math.min(stmtTokens.size, 8)));
-	}
-	for (const alias of node.aliases) {
-		const aliasLower = alias.trim().toLowerCase();
-		if (aliasLower.length >= 4 && rawLower.includes(aliasLower)) return 0.75;
-	}
-	const nodeTokens = feynmanTokens(`${node.name} ${node.statement} ${node.aliases.join(" ")}`);
-	if (nodeTokens.size === 0) return 0;
-	let hits = 0;
-	for (const tok of nodeTokens) {
-		if (learnerTokens.has(tok)) hits++;
-	}
-	const denom = Math.max(2, Math.min(nodeTokens.size, 10));
-	return hits / denom;
 }
 
 // ─── Subgraph Extraction ─────────────────────────────────────────────────────
@@ -534,7 +508,7 @@ export function seedApprenticePersona(
 	};
 }
 
-// ─── Session Creation, Deterministic Evaluation & Pure Turn Reducer ──────────
+// ─── Session Creation & Pure Turn Reducer ──────────────────────────────────
 
 export interface CreateFeynmanSessionInit {
 	id: string;
@@ -556,10 +530,7 @@ export function createFeynmanSession(init: CreateFeynmanSessionInit): FeynmanSes
 	const topicTitle = targetNode?.name ?? init.targetNodeId;
 	const now = init.now ?? new Date().toISOString();
 
-	const defaultOpening =
-		locale === "zh-CN"
-			? `你好！我正在琢磨「${topicTitle}」。${persona.activeDoubt} 你能从头教教我，它到底是怎么一步步推出来的吗？`
-			: `Hi! I'm trying to wrap my head around "${topicTitle}". ${persona.activeDoubt} Could you teach me step by step how it actually works?`;
+	const openingLine = init.openingLine?.trim();
 
 	return {
 		id: init.id,
@@ -568,172 +539,17 @@ export function createFeynmanSession(init: CreateFeynmanSessionInit): FeynmanSes
 		locale,
 		subgraph,
 		persona,
-		turns: [
-			{
-				id: `${init.id}_t0`,
-				speaker: "apprentice",
-				text: init.openingLine?.trim() || defaultOpening,
-				timestamp: now,
-			},
-		],
+		turns: openingLine ? [{
+			id: `${init.id}_t0`,
+			speaker: "apprentice",
+			text: openingLine,
+			timestamp: now,
+		}] : [],
 		fissures: [],
 		mastered: false,
 		turnCount: 0,
 		createdAt: now,
 		updatedAt: now,
-	};
-}
-
-/**
- * Pure deterministic evaluator used when LLM slots are unconfigured or offline.
- * Measures lexical/concept coverage over `subgraph.nodes` and generates a
- * Socratic reductio prompt whenever a joint co-premise is omitted or jumped.
- */
-export function evaluateExplanationDeterministic(
-	session: FeynmanSession,
-	explanation: string,
-): FeynmanTurnEvaluation {
-	const trimmed = explanation.trim();
-	const learnerTokens = feynmanTokens(trimmed);
-	const rawLower = trimmed.toLowerCase();
-	const byId = new Map(session.subgraph.nodes.map((n) => [n.id, n]));
-
-	const explainedNodeIds: string[] = [];
-	for (const node of session.subgraph.nodes) {
-		const score = nodeCoverageScore(node, learnerTokens, rawLower);
-		const threshold = node.role === "target" ? 0.42 : 0.36;
-		if (score >= threshold) {
-			explainedNodeIds.push(node.id);
-		}
-	}
-
-	const alreadyLit = new Set(
-		session.subgraph.nodes.filter((n) => n.status === "illuminated").map((n) => n.id),
-	);
-	const cumulativeLit = new Set([...alreadyLit, ...explainedNodeIds]);
-
-	// Check joint chains for co-premise omission when learner mentions >=1 premise and claims conclusion (or leaves co-premise out).
-	const skippedCoPremiseIds: string[] = [];
-	let reductioQuestion: string | undefined;
-
-	for (const chain of session.subgraph.chains) {
-		const coveredPremises = chain.premises.filter((p) => cumulativeLit.has(p));
-		const missingPremises = chain.premises.filter((p) => !cumulativeLit.has(p));
-		const conclusionClaimed = cumulativeLit.has(chain.conclusion);
-
-		if (chain.premises.length >= 2 && coveredPremises.length >= 1 && missingPremises.length >= 1 && conclusionClaimed) {
-			for (const mp of missingPremises) {
-				if (!skippedCoPremiseIds.includes(mp)) skippedCoPremiseIds.push(mp);
-			}
-			if (!reductioQuestion) {
-				reductioQuestion = buildReductioQuestion({
-					statedPremise: byId.get(coveredPremises[0]!),
-					missingPremise: byId.get(missingPremises[0]!)!,
-					conclusion: byId.get(chain.conclusion)!,
-					locale: session.locale,
-				});
-			}
-		}
-	}
-
-	// Check circular jump: learner stated the target conclusion while 0 upstream prerequisites are covered.
-	const upstreamNodes = session.subgraph.nodes.filter((n) => n.id !== session.targetNodeId);
-	const coveredUpstreamCount = upstreamNodes.filter((n) => cumulativeLit.has(n.id)).length;
-	const circularJump =
-		upstreamNodes.length > 0 &&
-		coveredUpstreamCount === 0 &&
-		explainedNodeIds.includes(session.targetNodeId);
-
-	if (circularJump && !reductioQuestion) {
-		const missingLeaf = upstreamNodes[0]!;
-		const targetNode = byId.get(session.targetNodeId)!;
-		if (!skippedCoPremiseIds.includes(missingLeaf.id)) {
-			skippedCoPremiseIds.push(missingLeaf.id);
-		}
-		reductioQuestion = buildReductioQuestion({
-			missingPremise: missingLeaf,
-			conclusion: targetNode,
-			locale: session.locale,
-			circular: true,
-		});
-	}
-
-	// Also if learner explained 1 premise of a joint chain without mentioning the conclusion yet,
-	// nudge with Socratic curiosity if they haven't touched the partner premise!
-	if (!reductioQuestion && skippedCoPremiseIds.length === 0) {
-		for (const chain of session.subgraph.chains) {
-			if (chain.premises.length < 2) continue;
-			const coveredPremises = chain.premises.filter((p) => cumulativeLit.has(p));
-			const missingPremises = chain.premises.filter((p) => !cumulativeLit.has(p));
-			if (coveredPremises.length >= 1 && missingPremises.length >= 1 && explainedNodeIds.some((id) => chain.premises.includes(id))) {
-				for (const mp of missingPremises) {
-					if (!skippedCoPremiseIds.includes(mp)) skippedCoPremiseIds.push(mp);
-				}
-				reductioQuestion = buildReductioQuestion({
-					statedPremise: byId.get(coveredPremises[0]!),
-					missingPremise: byId.get(missingPremises[0]!)!,
-					conclusion: byId.get(chain.conclusion)!,
-					locale: session.locale,
-				});
-				break;
-			}
-		}
-	}
-
-	const allRequiredCovered =
-		session.subgraph.requiredNodeIds.length > 0 &&
-		session.subgraph.requiredNodeIds.every((id) => cumulativeLit.has(id)) &&
-		skippedCoPremiseIds.length === 0 &&
-		!circularJump;
-
-	let apprenticeReply: string;
-	let activeDoubt: string;
-
-	if (allRequiredCovered) {
-		const targetNode = byId.get(session.targetNodeId);
-		apprenticeReply =
-			session.locale === "zh-CN"
-				? `原来如此！把所有前提串起来之后，我终于明白为什么「${targetNode?.name ?? session.topicTitle}」必然成立了——之前的误区完全解开了！`
-				: `Aha, everything clicks now! Once every prerequisite links together, I see exactly why "${targetNode?.name ?? session.topicTitle}" has to hold — my earlier misconception is completely resolved!`;
-		activeDoubt =
-			session.locale === "zh-CN"
-				? "全部前提链条已贯通，误概念已澄清。"
-				: "All prerequisite chains connected and misconceptions resolved.";
-	} else if (reductioQuestion) {
-		apprenticeReply = reductioQuestion;
-		const missingNode = skippedCoPremiseIds[0] ? byId.get(skippedCoPremiseIds[0]) : undefined;
-		activeDoubt =
-			session.locale === "zh-CN"
-				? `归谬追问中：缺少关键条件「${missingNode?.name ?? "隐含前提"}」时结论为何不会崩塌？`
-				: `Reductio challenge: why wouldn't the claim collapse if "${missingNode?.name ?? "the missing condition"}" fails?`;
-	} else if (explainedNodeIds.length > 0) {
-		const newlyNamed = explainedNodeIds.map((id) => byId.get(id)?.name ?? id).join(session.locale === "zh-CN" ? "、" : ", ");
-		const remaining = session.subgraph.nodes.filter((n) => !cumulativeLit.has(n.id));
-		const nextHint = remaining[0];
-		apprenticeReply =
-			session.locale === "zh-CN"
-				? `我听懂了「${newlyNamed}」这一步！不过接下来怎么从这里推到「${nextHint?.name ?? session.topicTitle}」呢？中间还差什么条件？`
-				: `Got it — "${newlyNamed}" makes sense! How do we bridge from there to "${nextHint?.name ?? session.topicTitle}"? What else has to hold?`;
-		activeDoubt =
-			session.locale === "zh-CN"
-				? `已理解「${newlyNamed}」，正等待推导「${nextHint?.name ?? session.topicTitle}」。`
-				: `Understood "${newlyNamed}"; waiting to connect "${nextHint?.name ?? session.topicTitle}".`;
-	} else {
-		const firstUnlit = session.subgraph.nodes.find((n) => !cumulativeLit.has(n.id));
-		apprenticeReply =
-			session.locale === "zh-CN"
-				? `我还是有点懵……要不我们先从最基础的条件讲起？比如是什么因素决定了「${firstUnlit?.name ?? session.topicTitle}」？`
-				: `I'm still fuzzy on the mechanism — could we start from the ground-floor condition around "${firstUnlit?.name ?? session.topicTitle}"?`;
-		activeDoubt = session.persona.activeDoubt;
-	}
-
-	return {
-		explainedNodeIds,
-		...(skippedCoPremiseIds.length > 0 ? { skippedCoPremiseIds } : {}),
-		...(circularJump ? { circularJump } : {}),
-		...(reductioQuestion ? { reductioQuestion } : {}),
-		apprenticeReply,
-		activeDoubt,
 	};
 }
 

@@ -383,26 +383,8 @@ export function createArenaSession(init: CreateArenaSessionInit): ArenaSession {
 		});
 	}
 
-	const leadConflict = conflicts[0]!;
-	const advocatePosition =
-		locale === "zh-CN"
-			? `主张核心机制成立：「${rawClaim}」抓住了主导因果链，只要主驱动力存在，该规律即具备解释与预测效力。`
-			: `Defends the core mechanism: "${rawClaim}" captures the primary causal driver and holds predictive power across standard operating conditions.`;
-
-	const criticPosition =
-		locale === "zh-CN"
-			? `质疑边界缺失与混杂风险：${leadConflict.summary} 若不写明适用边界条件，该结论在极值或竞争工况下会失效。`
-			: `Challenges unstated boundaries and confounders: ${leadConflict.summary} Without explicit scope conditions, the claim breaks outside narrow assumptions.`;
-
-	const defaultAdvocateOpening =
-		locale === "zh-CN"
-			? `作为立论辩护方，我认为「${rawClaim}」直接揭示了主导机理。证据切片「${builtEvidence[0]!.title}」已经给出了清晰正向支撑，不应因为极端边角情况就否定主规律。`
-			: `As Advocate for the material, "${rawClaim}" states the governing mechanism directly. Evidence slice "${builtEvidence[0]!.title}" backs the primary causal pathway — edge anomalies do not invalidate the core law.`;
-
-	const defaultCriticOpening =
-		locale === "zh-CN"
-			? `作为审稿质证方，我反对无条件采信！${inferredUnverified ? "该材料属于外部待核验来源（[unverified source]）。" : ""}${leadConflict.summary} 请主审官追问：如果边界条件改变或混杂变量介入，原结论还能全身而退吗？`
-			: `As Critic, I object to adopting this claim unconditionally! ${inferredUnverified ? "Notice this rests on an [unverified source]. " : ""}${leadConflict.summary} Ask yourself: what happens the moment those hidden boundary conditions shift?`;
+	const advocatePosition = init.advocateOpening?.trim() ?? "";
+	const criticPosition = init.criticOpening?.trim() ?? "";
 
 	return {
 		id: init.id,
@@ -422,85 +404,27 @@ export function createArenaSession(init: CreateArenaSessionInit): ArenaSession {
 		conflicts,
 		evidence: builtEvidence,
 		turns: [
-			{
+			...(advocatePosition ? [{
 				id: `${init.id}_r1_adv`,
 				round: 1,
-				speaker: "advocate",
-				text: init.advocateOpening?.trim() || defaultAdvocateOpening,
+				speaker: "advocate" as const,
+				text: advocatePosition,
 				citedEvidenceIds: [builtEvidence[0]!.id],
 				timestamp: now,
-			},
-			{
+			}] : []),
+			...(criticPosition ? [{
 				id: `${init.id}_r1_crt`,
 				round: 1,
-				speaker: "critic",
-				text: init.criticOpening?.trim() || defaultCriticOpening,
+				speaker: "critic" as const,
+				text: criticPosition,
 				citedEvidenceIds: builtEvidence.length > 1 ? [builtEvidence[1]!.id] : [builtEvidence[0]!.id],
-				exposedTension: leadConflict.candidateScopeCondition,
 				timestamp: now,
-			},
+			}] : []),
 		],
 		round: 1,
 		status: "active",
 		createdAt: now,
 		updatedAt: now,
-	};
-}
-
-export function interrogateArenaDeterministic(
-	session: ArenaSession,
-	input: { question: string; target: ArenaTarget; citedEvidenceIds?: readonly string[] },
-): {
-	advocateReply?: string;
-	criticReply?: string;
-	exposedTension: string;
-} {
-	const q = input.question.trim();
-	const cited = (input.citedEvidenceIds ?? [])
-		.map((id) => session.evidence.find((e) => e.id === id))
-		.filter((e): e is ArenaEvidenceSlice => Boolean(e));
-	const citedLabel =
-		cited.length > 0
-			? cited.map((c) => `「${c.title}」`).join(session.locale === "zh-CN" ? "、" : ", ")
-			: session.locale === "zh-CN"
-				? `「${session.evidence[0]?.title ?? session.topicTitle}」`
-				: `"${session.evidence[0]?.title ?? session.topicTitle}"`;
-
-	const conflictIdx = (session.round - 1) % Math.max(1, session.conflicts.length);
-	const conflict = session.conflicts[conflictIdx] ?? session.conflicts[0];
-	const exposedTension =
-		conflict?.candidateScopeCondition ??
-		(session.locale === "zh-CN"
-			? "需明确限定参数区间与排除混杂变量"
-			: "Explicit parameter bounds and controlled confounders required");
-
-	let advocateReply: string | undefined;
-	let criticReply: string | undefined;
-
-	if (input.target === "advocate" || input.target === "both") {
-		advocateReply =
-			session.locale === "zh-CN"
-				? `回应主审官关于「${q}」的质询：结合证据 ${citedLabel}，只要体系处于常规稳态窗口内，主驱动项远大于次级扰动，因此原命题的主干因果依然成立；我们可以补充边界说明，但不必推翻核心机制。`
-				: `Addressing your question ("${q}"): grounded in ${citedLabel}, within the standard operating window the primary driving term dominates secondary perturbations. Narrowing the scope preserves the core mechanism without discarding the proposition.`;
-	}
-
-	if (input.target === "critic" || input.target === "both") {
-		const unverifiedWarn =
-			cited.some((c) => c.unverified) || session.isUnverifiedSource
-				? session.locale === "zh-CN"
-					? "注意所引材料带有 [unverified source] 标记，不能用待核验断言自我证实！"
-					: "Note that the cited passage carries an [unverified source] tag and cannot self-certify its own omitted controls! "
-				: "";
-		criticReply =
-			session.locale === "zh-CN"
-				? `针对「${q}」交叉质证：${unverifiedWarn}立论方承认了“常规稳态窗口”，这恰恰暴露了隐含前提——一旦偏离「${exposedTension}」，主导项就会被抵消甚至反转。建议主审官将其降级为附边界条件成立或直接驳回过度外推！`
-				: `On "${q}": ${unverifiedWarn}notice how the Advocate had to retreat to a "standard window." The moment "${exposedTension}" is violated, the dominant term saturates or reverses. Your verdict must lock in explicit scope conditions rather than granting a blanket pass!`;
-	}
-
-	return {
-		...(advocateReply ? { advocateReply } : {}),
-		...(criticReply ? { criticReply } : {}),
-		exposedTension,
 	};
 }
 
@@ -586,13 +510,6 @@ export function validateScopedVerdict(
 	}
 
 	const refinedStatement = (draft.refinedStatement ?? "").trim();
-	if (refinedStatement.length < 4) {
-		errors.push(
-			locale === "zh-CN"
-				? "请填写经质证修正后的精确命题表述（至少 4 个字符）。"
-				: "Refined proposition statement must be at least 4 characters.",
-		);
-	}
 
 	const scopeConditions = Array.from(
 		new Set((draft.scopeConditions ?? []).map((s) => s.trim()).filter(Boolean)),
@@ -600,22 +517,6 @@ export function validateScopedVerdict(
 	const rejectedFallacies = Array.from(
 		new Set((draft.rejectedFallacies ?? []).map((s) => s.trim()).filter(Boolean)),
 	);
-
-	if (draft.verdict === "conditional" && scopeConditions.length === 0) {
-		errors.push(
-			locale === "zh-CN"
-				? "签发「附条件成立」裁决时，必须至少列明 1 条明确的适用边界条件（Scope Conditions）。"
-				: "A conditional verdict requires at least one explicit scope condition.",
-		);
-	}
-
-	if (draft.verdict === "refuted" && rejectedFallacies.length === 0 && scopeConditions.length === 0) {
-		errors.push(
-			locale === "zh-CN"
-				? "签发「证伪驳回」裁决时，请至少指明 1 条被驳回的隐含谬误或失效边界。"
-				: "A refuted verdict must specify at least one rejected fallacy or violated boundary condition.",
-		);
-	}
 
 	if (errors.length > 0) {
 		return { ok: false, errors };
@@ -635,7 +536,7 @@ export function validateScopedVerdict(
 
 export function formatScopedPropositionStatement(verdict: ScopedEpistemicVerdict, locale: ArenaLocale = "en"): string {
 	const base = verdict.refinedStatement.trim();
-	if (verdict.scopeConditions.length === 0) return base;
+	if (!base || verdict.scopeConditions.length === 0) return base;
 	const scopeJoined = verdict.scopeConditions.join(locale === "zh-CN" ? "；" : "; ");
 	return locale === "zh-CN"
 		? `${base}（适用边界：${scopeJoined}）`
