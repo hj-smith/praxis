@@ -6,8 +6,9 @@ import { getCloneableBody } from "next/dist/server/body-streams.js";
 import { NextRequest } from "next/server";
 // Installed Next retains this name for its Proxy matcher test helper.
 import { unstable_doesMiddlewareMatch as unstable_doesProxyMatch } from "next/experimental/testing/server";
+import nextConfig from "../next.config.ts";
 import { config, proxy } from "../proxy.ts";
-import { createPluginDocumentConverter, MAX_DOCUMENT_BODY_BYTES } from "../src/server/plugin-documents.ts";
+import { createPluginDocumentConverter } from "../src/server/plugin-documents.ts";
 import { createPluginDocumentRoute, createPluginTransport } from "../src/server/plugin-transport.ts";
 
 const origin = "http://localhost";
@@ -46,7 +47,7 @@ it("Proxy retains API roots, siblings, endpoint lookalikes and all other API rou
 
 /** Use installed Next's real clone/finalize implementation, not a mock of its
  * truncation. Holding a cloneable-body wrapper alone must leave the stream intact. */
-async function uploadThroughNext(path: string, oversized: boolean, forceClone = proxyMatches(path), declaredLength?: string) {
+async function uploadThroughNext(path: string, oversized: boolean, forceClone = proxyMatches(path), declaredLength?: string, proxyBuffer = nextConfig.experimental!.proxyClientMaxBodySize as number) {
 	const form = new FormData();
 	form.append("file", new File([result.markdown], result.name));
 	const sample = new Request(new URL(path, origin), { method: "POST", body: form });
@@ -55,7 +56,7 @@ async function uploadThroughNext(path: string, oversized: boolean, forceClone = 
 	const chunks: Buffer[] = oversized ? [prefix, ...Array<Buffer>(417).fill(chunk)] : [prefix];
 	const actualBytes = chunks.reduce((sum, bytes) => sum + bytes.byteLength, 0);
 	const raw = Object.assign(Readable.from(chunks), { url: path }) as IncomingMessage;
-	const holder = getCloneableBody(raw, MAX_DOCUMENT_BODY_BYTES);
+	const holder = getCloneableBody(raw, proxyBuffer);
 	if (forceClone) {
 		holder.cloneBodyStream().resume();
 		await holder.finalize();
@@ -67,26 +68,19 @@ async function uploadThroughNext(path: string, oversized: boolean, forceClone = 
 	return { request, cloned: forceClone, actualBytes };
 }
 
-it("installed Next forced-clone control demonstrates the previous oversized-epilogue acceptance", async t => {
-	const warning = t.mock.method(console, "warn", () => {});
-	const { request, actualBytes } = await uploadThroughNext(documentPath, true, true);
-	assert.ok(actualBytes > MAX_DOCUMENT_BODY_BYTES);
-	assert.equal(request.headers.has("content-length"), false);
-	assert.deepEqual(await createPluginDocumentConverter().convert(request, new AbortController().signal), result);
-	assert.equal(warning.mock.callCount(), 1, "Next warns and silently shortens rather than refusing the body");
+it("graph import Proxy cloning preserves a body above 26 MiB with the current config", async () => {
+	const { request, actualBytes, cloned } = await uploadThroughNext("/api/graph/import", true);
+	assert.equal(cloned, true);
+	assert.ok(actualBytes > 26 * 1024 * 1024);
+	assert.equal((await request.arrayBuffer()).byteLength, actualBytes);
 });
 
-for (const declaredLength of [undefined, "1"]) it(`current Proxy config preserves actual-byte rejection with ${declaredLength ? "lying" : "no"} Content-Length`, async t => {
-	t.mock.method(console, "warn", () => {});
+for (const declaredLength of [undefined, "1"]) it(`document multipart over 26 MiB converts with ${declaredLength ? "lying" : "no"} Content-Length`, async () => {
 	const { request, actualBytes, cloned } = await uploadThroughNext(`${documentPath}/?request=1`, true, undefined, declaredLength);
-	assert.ok(actualBytes > MAX_DOCUMENT_BODY_BYTES);
+	assert.ok(actualBytes > 26 * 1024 * 1024);
 	assert.equal(request.headers.get("content-length"), declaredLength ?? null);
-	await assert.rejects(createPluginDocumentConverter().convert(request, new AbortController().signal), (error: unknown) => {
-		assert.equal((error as { status?: number }).status, 413);
-		assert.match((error as Error).message, /26 MiB/);
-		return true;
-	});
-	assert.equal(cloned, false, "the endpoint must bypass Proxy execution, not merely skip auth inside Proxy");
+	assert.deepEqual(await createPluginDocumentConverter().convert(request, new AbortController().signal), result);
+	assert.equal(cloned, false, "the endpoint bypasses Proxy execution");
 });
 
 it("current Proxy config leaves a valid no-Content-Length multipart document convertible without cloning", async () => {

@@ -9,7 +9,7 @@ import { stores } from "../src/server/stores.ts";
 import type { GraphStore } from "../src/core/ports.ts";
 import type { GraphNode, GraphChain, NotesSource, SessionCheckpoint } from "../src/core/contracts.ts";
 import { tinyPdf } from "./helpers/tiny-pdf.ts";
-import { MAX_IMPORT_BODY_BYTES, MAX_IMPORT_BYTES } from "../lib/notes-import-limits.ts";
+import { headlessOverride, realHeadless } from "../src/agent/subagents/headless.ts";
 
 const original = extraction.importNotes;
 after(() => { extraction.importNotes = original; });
@@ -57,7 +57,7 @@ it("route keeps three-worker batching, request positions and mixed per-file outc
 	assert.equal(key.code, "provider_key_missing"); assert.equal(key.provider, "openai"); assert.deepEqual(key.slots, ["cheap"]);
 });
 
-it("real route plus in-memory ledgers and faux stages reprocess identical imports for all four filename cases", async () => {
+it("simultaneous imports of the same path both complete with separate extraction records", async () => {
 	const nodes: GraphNode[] = [];
 	const chains: GraphChain[] = [];
 	const checkpoints: SessionCheckpoint[] = [];
@@ -88,8 +88,8 @@ it("real route plus in-memory ledgers and faux stages reprocess identical import
 	});
 	extraction.importNotes = pipeline.importNotes;
 	const names = ["1.md", "1.1.md", "1 notes.md", "1.1 notes.md"];
-	for (let pass = 0; pass < 2; pass++) {
-		const response = await POST(request(names));
+	const responses = await Promise.all([POST(request(names)), POST(request(names))]);
+	for (const response of responses) {
 		const { results } = await response.json();
 		assert.equal(results.length, 4);
 		assert.ok(results.every((r: { ok: boolean; outcome: string }) => r.ok && r.outcome === "completed"));
@@ -112,17 +112,40 @@ function upload(files: { name: string; bytes: Uint8Array<ArrayBuffer> | string }
 	return new Request("http://localhost/api/graph/import", { method: "POST", body: form });
 }
 
-it("a PDF reaches the pipeline as page-marked Markdown and reports skipped image-only pages", async () => {
+it("native PDF rendering sends image-only pages to OCR and merges text in page order", async (t) => {
 	const received: string[] = [];
 	extraction.importNotes = async ({ text }) => { received.push(text); return { nodes: 1, chains: 0 }; };
-	const pdf = tinyPdf([{ image: true }, { runs: [{ text: "Week 3", x: 72, y: 700, size: 20 }, { text: "Plants make sugar.", x: 72, y: 660 }] }]);
-	const response = await POST(upload([{ name: "lecture.pdf", bytes: pdf }, { name: "notes.md", bytes: "# plain notes" }]));
+	t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
+		const { pages } = JSON.parse(options.body as string);
+		assert.deepEqual(pages.map((p: { page: number }) => p.page), [1]);
+		assert.deepEqual(Buffer.from(pages[0].pngBase64, "base64").subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+		return Response.json({ pages: [{ page: 1, text: "Recognized scan", confidence: 0.99, boxCount: 1, needsVision: false }] });
+	});
+	const mixed = tinyPdf([{ image: true }, { runs: [{ text: "Week 3", x: 72, y: 700, size: 20 }, { text: "Plants make sugar.", x: 72, y: 660 }] }]);
+	const response = await POST(upload([{ name: "lecture.pdf", bytes: mixed }, { name: "notes.md", bytes: "# plain notes" },
+		{ name: "scan.pdf", bytes: tinyPdf([{ image: true }]) }]));
 	const { results } = await response.json();
-	assert.deepEqual(received.sort(), ["# plain notes", "--- Page 2 ---\n\n# Week 3\n\nPlants make sugar."]);
+	assert.deepEqual(received.sort(), ["# plain notes", "--- Page 1 ---\n\nRecognized scan", "--- Page 1 ---\n\nRecognized scan\n\n--- Page 2 ---\n\n# Week 3\n\nPlants make sugar."]);
 	const byName = (name: string) => results.find((r: { filePath: string }) => r.filePath === name);
 	assert.equal(byName("lecture.pdf").outcome, "completed");
-	assert.equal(byName("lecture.pdf").notice, "Scanned pages may have errors. Skipped 1 image-only page; OCR is not supported.");
+	assert.equal(byName("scan.pdf").outcome, "completed");
+	assert.equal(byName("lecture.pdf").notice, "Scanned pages may have errors.");
 	assert.equal(byName("notes.md").notice, undefined, "text files carry no notice");
+});
+
+it("a scan with no usable OCR returns every engine's reason as the file error", async (t) => {
+	headlessOverride.current = { ...realHeadless, renderPdfPages: async () => [{ page: 1, png: Buffer.from("raster the Windows decoder cannot open") }] };
+	t.after(() => { headlessOverride.current = undefined; });
+	t.mock.method(globalThis, "fetch", async () => new Response("local OCR offline", { status: 503 }));
+	const received: string[] = [];
+	extraction.importNotes = async ({ filePath }) => { received.push(filePath); return { nodes: 0, chains: 0 }; };
+	const response = await POST(upload([{ name: "failed-scan.pdf", bytes: tinyPdf([{ image: true }]) }, { name: "notes.md", bytes: "other file" }]));
+	assert.equal(response.status, 200);
+	const { results } = await response.json();
+	const scan = results.find((r: { filePath: string }) => r.filePath === "failed-scan.pdf");
+	assert.equal(scan.ok, false);
+	assert.match(scan.error, /Page 1: RapidOCR: HTTP 503: local OCR offline \| Vision: No vision or strong model is configured \| Windows OCR: \S/);
+	assert.deepEqual(received, ["notes.md"]);
 });
 
 it("PDFs are known by their bytes, not their names", async () => {
@@ -147,7 +170,7 @@ it("all accepted text extensions preserve ordinary multilingual UTF-8 notes, inc
 	for (const name of names) assert.equal(received.get(name), text, name);
 });
 
-it("an off-list type and a non-text file are refused with a short message before registerImport or the pipeline", async () => {
+it("types with no parser and non-text notes are refused before registration or extraction", async () => {
 	let imports = 0;
 	const registered: string[] = [];
 	extraction.importNotes = async () => { imports++; return { nodes: 0, chains: 0 }; };
@@ -156,17 +179,33 @@ it("an off-list type and a non-text file are refused with a short message before
 	try {
 		const pdf = tinyPdf([{ runs: [{ text: "Slide text", x: 72, y: 700 }] }]);
 		const zip = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00]);
-		const { results } = await (await POST(upload([{ name: "deck.pptx", bytes: "plain words" }, { name: "slides.pptx", bytes: pdf }, { name: "notes.txt", bytes: zip }]))).json();
+		const { results } = await (await POST(upload([{ name: "deck.xyz", bytes: "plain words" }, { name: "slides.xyz", bytes: pdf }, { name: "notes.txt", bytes: zip }]))).json();
 		assert.deepEqual(results.map((r: { filePath: string; ok: boolean; outcome: string; error: string }) => [r.filePath, r.ok, r.outcome, r.error]).sort(), [
-			["deck.pptx", false, "failed", "This file type isn't supported. Use text, Markdown, or PDF."],
+			["deck.xyz", false, "failed", "No parser is available for this file type."],
 			["notes.txt", false, "failed", "This file isn't plain text."],
-			["slides.pptx", false, "failed", "This file type isn't supported. Use text, Markdown, or PDF."],
+			["slides.xyz", false, "failed", "No parser is available for this file type."],
 		]);
 		assert.equal(imports, 0); assert.deepEqual(registered, []);
 	} finally { sourceDirectory.registerImport = realRegister; }
 });
 
-it("only a zero byte in the first 8 KiB makes a file not plain text", async () => {
+it("UTF-16 LE and BE BOMs preserve the original note, even when no zero byte occurs", async () => {
+	const received = new Map<string, string>();
+	extraction.importNotes = async ({ filePath, text }) => { received.set(filePath, text); return { nodes: 0, chains: 0 }; };
+	const notes = "A\n中文 🍵\r\n";
+	const bytes = Buffer.from(`\ufeff${notes}`, "utf16le");
+	const response = await POST(upload([
+		{ name: "le.txt", bytes: new Uint8Array(bytes) },
+		{ name: "be.txt", bytes: new Uint8Array(bytes.swap16()) },
+		{ name: "no-zero.txt", bytes: new Uint8Array(Buffer.from("\ufeff中文", "utf16le")) },
+	]));
+	assert.ok((await response.json()).results.every((r: { ok: boolean }) => r.ok));
+	assert.equal(received.get("le.txt"), notes);
+	assert.equal(received.get("be.txt"), notes);
+	assert.equal(received.get("no-zero.txt"), "中文");
+});
+
+it("only a zero byte in the first 8 KiB makes an unmarked file not plain text", async () => {
 	const received: string[] = [];
 	extraction.importNotes = async ({ filePath }) => { received.push(filePath); return { nodes: 0, chains: 0 }; };
 	const text = (nulAt: number) => { const bytes = new Uint8Array(8193).fill(0x61); bytes[nulAt] = 0; return bytes; };
@@ -186,102 +225,61 @@ it("a PDF is still converted when its bytes hold a zero byte", async () => {
 	assert.deepEqual(received, ["--- Page 1 ---\n\nBinary header"]);
 });
 
-it("PDFs with nothing to import are refused before any model call", async () => {
+it("blank and unreadable PDFs fail before any model call", async () => {
 	let calls = 0;
 	extraction.importNotes = async () => { calls++; return { nodes: 0, chains: 0 }; };
 	const response = await POST(upload([
-		{ name: "scan.pdf", bytes: tinyPdf([{ image: true }, {}]) },
+		{ name: "blank.pdf", bytes: tinyPdf([{}]) },
 		{ name: "broken.pdf", bytes: "%PDF-1.4\nnot really a pdf" },
-		{ name: "huge.pdf", bytes: tinyPdf(Array.from({ length: 1001 }, () => ({}))) },
 	]));
 	const { results } = await response.json();
 	assert.equal(calls, 0);
 	const errorOf = (name: string) => results.find((r: { filePath: string }) => r.filePath === name);
-	for (const [name, error] of [["scan.pdf", "OCR not supported yet."], ["broken.pdf", "Could not open this PDF."], ["huge.pdf", "Too long. Max 1,000 pages."]] as const) {
+	for (const [name, error] of [["blank.pdf", "This PDF is blank or contains no extractable text."], ["broken.pdf", "Could not open this PDF."]] as const) {
 		assert.equal(errorOf(name).ok, false);
 		assert.equal(errorOf(name).outcome, "failed");
 		assert.equal(errorOf(name).error, error);
 	}
 });
 
-it("PDF notices count only image-only pages, not blanks, and preserve the scanner caveat for text-only PDFs", async () => {
+it("an unrenderable scan reports the cause, while a mixed PDF keeps its readable pages", async (t) => {
+	headlessOverride.current = { ...realHeadless, renderPdfPages: async () => { throw new Error("Renderer is unavailable"); } };
+	t.after(() => { headlessOverride.current = undefined; });
 	extraction.importNotes = async () => ({ nodes: 0, chains: 0 });
 	const text = { runs: [{ text: "Text page", x: 72, y: 600 }] };
 	const response = await POST(upload([
-		{ name: "mixed.pdf", bytes: tinyPdf([{ image: true }, {}, text, { image: true }]) },
+		{ name: "mixed.pdf", bytes: tinyPdf([{ image: "mask" }, {}, text, { image: "inline" }]) },
+		{ name: "scan.pdf", bytes: tinyPdf([{ image: true }]) },
 		{ name: "text.pdf", bytes: tinyPdf([text]) },
 	]));
 	const { results } = await response.json();
-	assert.equal(results.find((r: { filePath: string }) => r.filePath === "mixed.pdf").notice,
-		"Scanned pages may have errors. Skipped 2 image-only pages; OCR is not supported.");
-	assert.equal(results.find((r: { filePath: string }) => r.filePath === "text.pdf").notice, "Scanned pages may have errors.");
-	assert.ok(results.every((r: { ok: boolean }) => r.ok));
+	const byName = (name: string) => results.find((r: { filePath: string }) => r.filePath === name);
+	assert.equal(byName("mixed.pdf").ok, true);
+	assert.equal(byName("mixed.pdf").notice, "Scanned pages may have errors.\nImage-only pages 1, 4: Renderer is unavailable");
+	assert.equal(byName("scan.pdf").ok, false);
+	assert.match(byName("scan.pdf").error, /Renderer is unavailable/);
+	assert.equal(byName("text.pdf").notice, "Scanned pages may have errors.");
 });
 
-for (const image of ["mask", "inline"] as const) it(`mixed PDF notices include textless ${image} image pages`, async () => {
-	extraction.importNotes = async () => ({ nodes: 0, chains: 0 });
-	const response = await POST(upload([{ name: "mixed.pdf", bytes: tinyPdf([
-		{ runs: [{ text: "Readable text", x: 72, y: 600 }] }, { image },
-	]) }]));
-	const { results } = await response.json();
-	assert.equal(results[0].outcome, "completed");
-	assert.equal(results[0].notice, "Scanned pages may have errors. Skipped 1 image-only page; OCR is not supported.");
-});
-
-for (const split of [false, true]) it(`server refuses actual file bytes over 25 MiB (${split ? "aggregate" : "single file"}) before the pipeline`, async () => {
-	let calls = 0;
-	extraction.importNotes = async () => { calls++; return { nodes: 0, chains: 0 }; };
-	const files = split
-		? [{ name: "a.txt", bytes: new Uint8Array(MAX_IMPORT_BYTES / 2 + 1) }, { name: "b.txt", bytes: new Uint8Array(MAX_IMPORT_BYTES / 2) }]
-		: [{ name: "a.txt", bytes: new Uint8Array(MAX_IMPORT_BYTES + 1) }];
+for (const sizes of [[30], [15, 15]]) it(`imports ${sizes.join(" + ")} MiB of text through multipart`, async () => {
+	const received: number[] = [];
+	extraction.importNotes = async ({ text }) => { received.push(text.length); return { nodes: 0, chains: 0 }; };
+	const files = sizes.map((size, index) => ({ name: `${index}.txt`, bytes: new Uint8Array(size * 1024 * 1024).fill(0x61) }));
 	const req = upload(files);
-	req.headers.set("content-length", "1"); // not a trustworthy bound
+	req.headers.set("content-length", "1");
 	const response = await POST(req);
-	assert.equal(response.status, 413);
-	assert.deepEqual(await response.json(), { results: [], error: "Too big. Max 25 MB." });
-	assert.equal(calls, 0);
-});
-
-it("server accepts exactly 25 MiB of files with multipart overhead below 26 MiB", async () => {
-	let received = 0;
-	extraction.importNotes = async ({ text }) => { received = text.length; return { nodes: 0, chains: 0 }; };
-	const response = await POST(upload([{ name: "boundary.txt", bytes: new Uint8Array(MAX_IMPORT_BYTES).fill(0x61) }]));
 	assert.equal(response.status, 200);
-	assert.equal(received, MAX_IMPORT_BYTES);
+	assert.deepEqual(received, files.map(({ bytes }) => bytes.length));
+	assert.ok((await response.json()).results.every((r: { ok: boolean }) => r.ok));
+});
+
+it("imports text on the 1001st PDF page", async () => {
+	const received: string[] = [];
+	extraction.importNotes = async ({ text }) => { received.push(text); return { nodes: 0, chains: 0 }; };
+	const bytes = tinyPdf([...Array.from({ length: 1000 }, () => ({})), { runs: [{ text: "Last page", x: 72, y: 700 }] }]);
+	const response = await POST(upload([{ name: "long.pdf", bytes }]));
 	assert.equal((await response.json()).results[0].outcome, "completed");
-});
-
-for (const declared of [undefined, "1"]) it(`server bounds streamed body bytes with ${declared ? "a misleading" : "no"} Content-Length and cancels oversize streams`, async () => {
-	let calls = 0;
-	let chunks = 0;
-	let cancelled = false;
-	extraction.importNotes = async () => { calls++; return { nodes: 0, chains: 0 }; };
-	const body = new ReadableStream<Uint8Array>({
-		pull(controller) { chunks++; controller.enqueue(new Uint8Array(1024 * 1024)); },
-		cancel() { cancelled = true; },
-	}, { highWaterMark: 0 });
-	const req = new Request("http://localhost/api/graph/import", { method: "POST", body, duplex: "half",
-		headers: { "content-type": "multipart/form-data; boundary=test", ...(declared ? { "content-length": declared } : {}) },
-	} as RequestInit);
-	const response = await POST(req);
-	assert.equal(response.status, 413);
-	assert.deepEqual(await response.json(), { results: [], error: "Import request is too large. Select fewer files." });
-	assert.equal(chunks, MAX_IMPORT_BODY_BYTES / (1024 * 1024) + 1);
-	assert.equal(cancelled, true);
-	assert.equal(calls, 0);
-});
-
-it("oversized declared body is refused without reading it", async () => {
-	let reads = 0;
-	let cancelled = false;
-	const req = new Request("http://localhost/api/graph/import", { method: "POST", duplex: "half",
-		headers: { "content-length": String(MAX_IMPORT_BODY_BYTES + 1) },
-		body: new ReadableStream({ pull() { reads++; }, cancel() { cancelled = true; } }, { highWaterMark: 0 }),
-	} as RequestInit);
-	const response = await POST(req);
-	assert.equal(response.status, 413);
-	assert.equal(reads, 0);
-	assert.equal(cancelled, true);
+	assert.deepEqual(received, ["--- Page 1001 ---\n\nLast page"]);
 });
 
 it("malformed or proxy-truncated multipart is refused before any file enters the pipeline", async () => {
@@ -296,7 +294,9 @@ it("malformed or proxy-truncated multipart is refused before any file enters the
 	]) {
 		const response = await POST(req);
 		assert.equal(response.status, 400);
-		assert.deepEqual(await response.json(), { results: [], error: "Could not read the upload. It may be incomplete; please select the files again." });
+		const body = await response.json();
+		assert.deepEqual(body.results, []);
+		assert.match(body.error, /^Could not read the upload: .+/);
 	}
 	assert.equal(calls, 0);
 });
