@@ -68,7 +68,8 @@ describe("AuthStore adapter", () => {
 	});
 
 	it("rejects broken JSON and non-objects without changing the file", () => {
-		for (const [fixture, reason] of [['{"OPENAI_API_KEY":"sk-1",', "不是有效的 JSON"], ['["an","array"]', "不是 JSON 对象"]]) {
+		const fixtures = [['{"OPENAI_API_KEY":"sk-1",', "不是有效的 JSON"], ['["an","array"]', "不是 JSON 对象"]] as const;
+		for (const [fixture, reason] of fixtures) {
 			const original = Buffer.from(fixture);
 			fs.writeFileSync(AUTH_FILE, original);
 			const expected = (error: unknown) => error instanceof StoreFileError && error.file === AUTH_FILE && error.reason.startsWith(reason);
