@@ -18,7 +18,7 @@ export interface LibraryIndexSummary {
 interface LibraryDependencies {
 	file: string;
 	policy: () => FileAccessPolicy;
-	readSource: (filePath: string) => Promise<Buffer>;
+	readSource?: (filePath: string) => Promise<Buffer>;
 	indexer: (changedPaths: string[], extract: boolean) => Promise<LibraryIndexSummary[]>;
 }
 
@@ -33,7 +33,6 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 	const deps: LibraryDependencies = {
 		file: path.join(PATHS.data, "recall", "libraries.json"),
 		policy: fileAccessPolicy,
-		readSource: (filePath) => fsp.readFile(filePath),
 		indexer: async (changedPaths, extract) => {
 			const { refreshLibraryIndex } = await import("./recall.ts");
 			return refreshLibraryIndex(changedPaths, extract);
@@ -91,6 +90,13 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		}));
 	}
 
+	async function sourceHash(filePath: string): Promise<string> {
+		if (deps.readSource) return hash(await deps.readSource(filePath));
+		const digest = createHash("sha256");
+		for await (const bytes of fs.createReadStream(filePath)) digest.update(bytes);
+		return digest.digest("hex");
+	}
+
 	async function scanRoot(id: string, extract: boolean, restoreExclusions: boolean): Promise<void> {
 		const root = read().find((candidate) => candidate.id === id);
 		if (root === undefined) return; // Removal can precede a queued scan.
@@ -142,7 +148,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 					file = old;
 				} else {
 					try {
-						const contentHash = hash(await deps.readSource(filePath));
+						const contentHash = await sourceHash(filePath);
 						file = old !== undefined && old.hash === contentHash
 							? { ...old, mtimeMs: stat.mtimeMs, size: stat.size }
 							: { ...file, hash: contentHash };
