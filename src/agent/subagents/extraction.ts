@@ -31,7 +31,7 @@ import { batchRuns, coverageOf, messageViewLines } from "../../core/coverage.ts"
 import { failedOutputCallIds, type LhMessage } from "../../core/native-messages.ts";
 import type { LanguageContext } from "../../core/contracts/language.ts";
 import { prepareAuditorReview } from "../tools/graph.ts";
-import { runSubmitAgent, healStringifiedArrays } from "./submit-agent.ts";
+import { runSubmitAgent } from "./submit-agent.ts";
 
 /**
  * The extraction pipeline (vision §1 construction, 2026-09-02 redesign;
@@ -540,7 +540,6 @@ function runExtractor(
 		signal,
 		onStep,
 		neverSubmitted: "the extractor never submitted findings",
-		prepareArguments: healStringifiedArrays,
 	}).then(asSessionFindings);
 }
 
@@ -572,7 +571,6 @@ function runNotesExtractor(
 		signal,
 		onStep,
 		neverSubmitted: "the extractor never submitted findings",
-		prepareArguments: healStringifiedArrays,
 	}).then(asSessionFindings);
 }
 
@@ -631,7 +629,6 @@ function runAuditor(
 		onStep,
 		neverSubmitted: "the auditor never submitted a review",
 		extraTools: tools,
-		prepareArguments: healStringifiedArrays,
 	});
 }
 

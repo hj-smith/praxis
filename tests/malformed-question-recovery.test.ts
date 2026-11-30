@@ -119,6 +119,39 @@ for (const tool of ["quiz", "probe", "ask_user_question", "explain", "recall"]) 
 	});
 }
 
+test("a quiz with JSON-encoded option labels is posed once and preserves punctuation", async () => {
+	const question = '他说："对。"';
+	const labels = ['"甲。"', "乙", "丙"];
+	const raw = { ...valid, question, options: JSON.stringify(labels), correctAnswer: labels[0] };
+	const { engine, histories } = scripted([assistant(raw, "toolUse", "posed", "choices")]);
+	const id = configured();
+	assert.equal((await turn(id, { type: "text", text: "offline fixture" }, engine)).status, 200);
+	assert.equal(histories.length, 1);
+	const pending = pendingQuestionOf(chatStore.getChat(id)!.messages);
+	assert.deepEqual(pending?.input, raw);
+	const parsed = parseQuestionInput("quiz", pending?.input);
+	assert.equal(parsed?.question, question);
+	assert.deepEqual(parsed && "options" in parsed ? parsed.options : undefined, labels.map(label => ({ label })));
+});
+
+test("reopens a saved quiz with encoded options and its original learner answer", () => {
+	const raw = { ...valid, options: '["A","B"]', correctAnswer: "A" };
+	const answer = newAnswerResult("old-quiz", "quiz", {
+		kind: "quiz", questionText: valid.question, answeredAt: "2026-10-01T00:00:00Z",
+		options: [{ index: 1, label: "A" }, { index: 2, label: "B" }],
+		answers: [{ index: 1, label: "A", value: "A" }], correct: true, dontKnow: false,
+	});
+	const id = configured([newUserMessage("Earlier lesson"), assistant(raw, "toolUse", "old-message", "old-quiz"), answer]);
+	const saved = chatStore.getChat(id)!.messages;
+	const card = projectView(saved).flatMap(m => m.parts).find(p => p.type === "tool-quiz");
+	assert.ok(card && "input" in card && "output" in card);
+	assert.equal(card.state, "output-available");
+	assert.deepEqual(card.input, raw);
+	const parsed = parseQuestionInput("quiz", card.input);
+	assert.deepEqual(parsed && "options" in parsed ? parsed.options : undefined, [{ label: "A" }, { label: "B" }]);
+	assert.deepEqual(card.output, answer.details);
+});
+
 for (const stopReason of ["toolUse", "length"]) {
 	test(`${stopReason}: invalid/length calls still return model-visible errors and retry normally`, async () => {
 		const { engine, histories } = scripted([() => assistant(stopReason === "length" ? valid : partial, stopReason), replacement]);

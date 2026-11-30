@@ -16,13 +16,37 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { concludeInputObject, problemInputObject } from "../src/agent/tools/practice.ts";
+import { concludeInputObject, practiceTools, problemInputObject } from "../src/agent/tools/practice.ts";
+import { runSubmitAgent } from "../src/agent/subagents/submit-agent.ts";
+import { Type } from "typebox";
 import { healEncodedArguments } from "../src/core/argument-heal.ts";
-import { validateToolArguments } from "@earendil-works/pi-ai";
+import { createFauxCore, fauxAssistantMessage, fauxToolCall, validateToolArguments } from "@earendil-works/pi-ai";
 
 /** The incident's exact mode spelling: the string  "recall"  INCLUDING
  *  its quote characters (what JSON.parse turns back into recall). */
 const QUOTED = (s: string) => `"${s}"`;
+
+describe("shared prepareArguments wiring", () => {
+	it("decodes practice args before resolving the learner's map names", () => {
+		const graphNodes = () => [{ id: "prop-a", name: '"A."', statement: "Example" }];
+		const tools = practiceTools({ chatId: "fixture", chatStore: { getChat: () => null }, graphNodes }, { problemActive: false });
+		const raw = { mode: QUOTED("recall"), target: JSON.stringify(['"A."']), statement: '他说："对。"', modelSolution: "Solution" };
+		assert.deepEqual(tools.problem!.prepareArguments!(raw), { ...raw, mode: "recall", target: ["prop-a"] });
+		assert.deepEqual(tools.conclude!.prepareArguments!({ outcome: QUOTED("solved"), rung: "null", retest: "true" }), { outcome: "solved", rung: null, retest: true });
+	});
+
+	it("accepts string-encoded arrays through the submit tool", async () => {
+		const faux = createFauxCore({});
+		faux.setResponses([fauxAssistantMessage([fauxToolCall("submit_fixture", { items: '["甲","乙"]' })], { stopReason: "toolUse" })]);
+		const result = await runSubmitAgent({
+			role: "extractor", toolName: "submit_fixture", toolDescription: "Submit items", parameters: Type.Object({ items: Type.Array(Type.String()) }),
+			fill: (input) => input as { items: string[] }, systemPrompt: "Offline fixture", prompt: "Submit the fixture", engine: { model: faux.getModel(), streamFn: faux.streamSimple },
+			signal: undefined, onStep: () => {}, neverSubmitted: "Missing fixture", maxTurns: 1,
+		});
+		assert.deepEqual(result.items, ["甲", "乙"]);
+		assert.equal(faux.state.callCount, 1);
+	});
+});
 
 describe("healEncodedArguments — the GLM incident", () => {
 	it("heals the double-encoded mode enum (the exact 19-call loop)", () => {

@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { PATHS } from "../config.ts";
 import { composeInstructions, createPracticeAgent } from "../src/agent/teacher-agent.ts";
+import { withArgumentHeal } from "../src/agent/tools/heal.ts";
 import { problemInputObject, problemTool, type ProblemInput } from "../src/agent/tools/practice.ts";
 import { activeProblemOf, modelSolutionForConclude } from "../src/core/native-messages.ts";
 import { handleChatRequest } from "../src/server/chat-handler.ts";
@@ -93,7 +94,7 @@ describe("practice scaffolding schema and execution", () => {
 	});
 
 	it("heals encoded scaffold mode, steps, and index before schema validation", () => {
-		const tool = problemTool({ problemActive: false });
+		const tool = withArgumentHeal(problemTool({ problemActive: false }));
 		const input = validate(tool.prepareArguments!({
 			...WORKED,
 			mode: '"worked"',
