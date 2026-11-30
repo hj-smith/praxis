@@ -26,13 +26,12 @@ import {
 } from "../core/settings.ts";
 import type { SettingsStore } from "../core/ports.ts";
 import { writeFileAtomicSync } from "./atomic-write.ts";
+import { readJsonIfExists, StoreFileError } from "./read-file.ts";
 import { parseFileAccessSettings, type FileAccessSettingsResult } from "../core/file-access.ts";
 
 const FILE_ACCESS_ERROR = "File-access configuration cannot be read reliably. Learner-file access is blocked. Repair File access in Settings → Agent → Tools.";
 
-/** Separate strict view: the ordinary settings API keeps its historical
- * null/default behavior, but source access must distinguish absent prefs
- * from existing corrupt/unreadable settings. Never expose raw JSON/errors. */
+/** Report malformed file-access preferences without exposing their contents. */
 function fileAccessFromRecord(raw: unknown): FileAccessSettingsResult {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: FILE_ACCESS_ERROR };
 	const agent = (raw as Record<string, unknown>).agent;
@@ -47,62 +46,24 @@ function fileAccessFromRecord(raw: unknown): FileAccessSettingsResult {
 	return parsed;
 }
 
-/** ENOENT from a dangling settings/ancestor symlink is NOT first boot.
- * Find the nearest existing entry and verify its directory is usable. */
-function settingsAreAbsent(): boolean {
-	let candidate = SETTINGS_FILE;
-	for (;;) {
-		try { fs.lstatSync(/* turbopackIgnore: true */ candidate); }
-		catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
-			const parent = path.dirname(candidate);
-			if (parent === candidate) return false;
-			candidate = parent;
-			continue;
-		}
-		if (candidate === SETTINGS_FILE) return false;
-		try {
-			if (!fs.statSync(/* turbopackIgnore: true */ candidate).isDirectory()) return false;
-			fs.accessSync(/* turbopackIgnore: true */ candidate, fs.constants.R_OK | fs.constants.X_OK);
-			return true;
-		} catch { return false; }
-	}
-}
-
 export function readFileAccessSettings(): FileAccessSettingsResult {
-	let raw: string;
-	try { raw = fs.readFileSync(SETTINGS_FILE, "utf-8"); }
-	catch (error) {
-		return (error as NodeJS.ErrnoException).code === "ENOENT" && settingsAreAbsent()
+	try {
+		const raw = readJsonIfExists(SETTINGS_FILE);
+		return raw === undefined
 			? { ok: true, settings: { restricted: false, folders: [] } }
-			: { ok: false, error: FILE_ACCESS_ERROR };
+			: fileAccessFromRecord(raw);
+	} catch {
+		return { ok: false, error: FILE_ACCESS_ERROR };
 	}
-	try { return fileAccessFromRecord(JSON.parse(raw)); }
-	catch { return { ok: false, error: FILE_ACCESS_ERROR }; }
 }
 
 /** The persisted record, or null when none exists (first boot). Runs the
  *  migration chain on every read — cheap: a no-op file check when current. */
 export function readSettings(): UserSettings | null {
-	let raw: string;
-	try {
-		raw = fs.readFileSync(SETTINGS_FILE, "utf-8");
-	} catch {
-		return null; // no settings.json yet — first boot, all factory defaults
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		return null; // corrupt → first-boot semantics (all factory defaults)
-	}
-	const record = sanitizeUserSettings(parsed);
-	if (!record) return null;
-	if (!fileAccessFromRecord(parsed).ok) {
-		// Unrelated section writes carry this safe placeholder, not a dropped
-		// malformed policy that would silently restore unrestricted reads.
-		record.agent = { ...record.agent, fileAccess: { restricted: true, folders: [] } };
-	}
+	const raw = readJsonIfExists(SETTINGS_FILE);
+	if (raw === undefined) return null;
+	const record = sanitizeUserSettings(raw);
+	if (!record) throw new StoreFileError(SETTINGS_FILE, "不是 JSON 对象");
 	// Version chain (empty today): a future v2 migration slots in here —
 	// `if (record.version > CURRENT_SETTINGS_VERSION) …`. Unknown NEWER
 	// versions pass through untouched (the sanitizer preserved unknowns).
@@ -113,14 +74,18 @@ export function readSettings(): UserSettings | null {
 export function writeSettings(raw: unknown): UserSettings {
 	const settings = sanitizeUserSettings(raw);
 	if (!settings) throw new Error("settings record must be a JSON object");
-	if (!readFileAccessSettings().ok && settings.agent?.fileAccess === undefined) {
-		// A whole-file corruption cannot be carried by readSettings (null).
-		// Saving another preference repairs it into a BLOCKED policy unless
-		// the write explicitly supplies a valid file-access preference.
-		settings.agent = { ...settings.agent, fileAccess: { restricted: true, folders: [] } };
+	const previous = readJsonIfExists(SETTINGS_FILE);
+	if (previous !== undefined && (previous === null || typeof previous !== "object" || Array.isArray(previous))) {
+		throw new StoreFileError(SETTINGS_FILE, "不是 JSON 对象");
 	}
+	const previousPolicy = (previous as { agent?: { fileAccess?: unknown } } | undefined)?.agent?.fileAccess;
+	// Leave an unedited malformed policy on disk so the strict reader can
+	// keep reporting it. The returned settings only contain validated values.
+	const persisted = previousPolicy !== undefined && settings.agent?.fileAccess === undefined && !fileAccessFromRecord(previous).ok
+		? { ...settings, agent: { ...settings.agent, fileAccess: previousPolicy } }
+		: settings;
 	fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
-	writeFileAtomicSync(SETTINGS_FILE, JSON.stringify(settings, null, "\t"), { allowInPlaceFallback: true });
+	writeFileAtomicSync(SETTINGS_FILE, JSON.stringify(persisted, null, "\t"), { allowInPlaceFallback: true });
 	return settings;
 }
 

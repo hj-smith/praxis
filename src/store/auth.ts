@@ -7,12 +7,8 @@
  *
  * The server (src/server/keys.ts) is the only intended writer: it applies
  * shape validation before setAuthVar and env precedence on top of
- * authVars(). Ordinary reads never throw (absent/corrupt file = {} =
- * "no keys yet"); custom-only pair reads/writes below are deliberately
- * strict so an unreadable private record is never overwritten as {}.
- * Ordinary writes preserve unknown string vars verbatim
- * (forward-compat: future entries — e.g. a plans-login token — ride along
- * untouched until a catalog entry adopts them).
+ * authVars(). Only a missing file means no keys yet. Reads project the
+ * string values; writes carry every unrelated JSON value through unchanged.
  */
 
 import fs from "node:fs";
@@ -22,18 +18,16 @@ import type { AuthStore } from "../core/ports.ts";
 import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import { CUSTOM_AUTH_BINDING, parseCustomAuthBinding, type CustomAuthBinding } from "../core/custom-provider-auth.ts";
 import { writeFileAtomicSync } from "./atomic-write.ts";
+import { readJsonIfExists, StoreFileError } from "./read-file.ts";
 
-/** The flat string→string map, or {} for absent/corrupt/non-object. */
-function readMap(): Record<string, string> {
-	try {
-		const raw = JSON.parse(fs.readFileSync(AUTH_FILE, "utf-8"));
-		if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-		return Object.fromEntries(
-			Object.entries(raw).filter(([, v]) => typeof v === "string") as [string, string][],
-		);
-	} catch {
-		return {}; // absent or corrupt — the documented state is "no keys yet"
+/** The raw JSON object, or {} when the file does not exist. */
+function readMap(): Record<string, unknown> {
+	const raw = readJsonIfExists(AUTH_FILE);
+	if (raw === undefined) return {};
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		throw new StoreFileError(AUTH_FILE, "不是 JSON 对象");
 	}
+	return raw as Record<string, unknown>;
 }
 
 /** Write the map atomically at mode 0600: a partial write must never
@@ -47,7 +41,9 @@ function writeMap(map: Record<string, unknown>): void {
 
 export const authStore: AuthStore = {
 	authVars() {
-		return readMap();
+		return Object.fromEntries(
+			Object.entries(readMap()).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+		);
 	},
 	setAuthVar(name, value) {
 		assertOrdinaryVar(name);
@@ -64,15 +60,10 @@ export const authStore: AuthStore = {
 	},
 };
 
-/** Custom writes must never turn an unreadable/corrupt private file into {}.
- * Other providers retain their existing adapter semantics. Unknown JSON values
- * survive custom-only updates, not just the ordinary string projection. */
+/** Custom-only edits validate the private pair and preserve unrelated values. */
 function readCustomMap(): Record<string, unknown> {
-	let text: string;
-	try { text = fs.readFileSync(AUTH_FILE, "utf8"); }
-	catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}; throw new Error("Custom authorization storage unavailable"); }
-	let raw: unknown;
-	try { raw = JSON.parse(text); } catch { throw new Error("Custom authorization storage unavailable"); }
+	const raw = readJsonIfExists(AUTH_FILE);
+	if (raw === undefined) return {};
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Custom authorization storage unavailable");
 	const map = raw as Record<string, unknown>;
 	if (Object.hasOwn(map, CUSTOM_AUTH_BINDING) && !parseCustomAuthBinding(map[CUSTOM_AUTH_BINDING])) throw new Error("Invalid custom authorization record");

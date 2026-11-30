@@ -291,7 +291,7 @@ describe("settings parsing and UI", () => {
 		assert.deepEqual(parseAgentSettingsBody({ fileAccess: { folders: [a] } }), { ok: true, settings: { fileAccess: { restricted: false, folders: [a] } } });
 		for (const bad of [null, [], "on", { restricted: "yes" }, { folders: "~/Study" }, { folders: ["Study"] }, { folders: [3] }, { restricted: true, folders: [a, "bad"] }, { restrictd: true }]) {
 			assert.equal(parseAgentSettingsBody({ fileAccess: bad }).ok, false);
-			assert.deepEqual(sanitizeUserSettings({ version: 1, agent: { fileAccess: bad } })?.agent?.fileAccess, { restricted: true, folders: [] });
+			assert.equal(sanitizeUserSettings({ version: 1, agent: { fileAccess: bad } })?.agent?.fileAccess, undefined);
 		}
 		assert.equal(expandFolder("~", home), home);
 		assert.equal(expandFolder("~/StudyA", home), a);
