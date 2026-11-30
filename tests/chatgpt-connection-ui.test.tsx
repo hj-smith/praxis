@@ -80,13 +80,16 @@ test("Providers is the first/default page; General closes the native group befor
  assert.equal(parseHTML(html).document.querySelector('[data-testid="settings-nav-keys"]')?.textContent, "Providers");
 });
 
-test("Providers has five ordered sections including External CLI; unknown variables stay masked/read-only at the end of Model API keys", async () => {
+test("Providers exposes the model services and editable masked keys alongside the other connections", async () => {
  globalThis.fetch = async (url) => {
   if (url === "/api/claude-code") return Response.json({ state: "not-found", version: null, minimumVersion: "2.1.259" });
+  if (url === "/api/model-services") return Response.json({ providers: [], defaults: {}, configured: {}, available: [], catalog: [] });
   assert.equal(url, "/api/keys");
-  return Response.json({ providers: [{ id: "openai", envVar: "OPENAI_API_KEY", label: "OpenAI" }], keys: [{ id: "FUTURE_VAR", info: null, present: true, masked: "…abcd", source: "file", shadowedByEnv: false }] });
+  return Response.json({ providers: [{ id: "openai", envVar: "OPENAI_API_KEY", label: "OpenAI" }], keys: [{ id: "FUTURE_VAR", info: null, present: true, masked: "…abcd (12 chars)", source: "file", shadowedByEnv: false }] });
  };
  fixture(); await mount(<KeysSection />);
+ assert(byTest("model-services-panel"));
+ assert(!document.body.textContent?.includes("Other connections and legacy editor"));
  const headings = [...document.querySelectorAll('[data-testid^="group-"] > p')].map((el) => el.textContent);
  assert.deepEqual(headings, ["Model API keys", "Subscriptions", "External CLI", "Dictation", "Search"]);
  assert(byTest("claude-code-installation").closest('[data-testid="group-external-cli"]'));
@@ -99,7 +102,10 @@ test("Providers has five ordered sections including External CLI; unknown variab
  assert(!document.querySelector('[data-testid="key-ollama_base_url"]'));
  assert(byTest("unknown-FUTURE_VAR").closest('[data-testid="group-provider-keys"]'));
  assert(byTest("group-unknown-keys").parentElement?.lastElementChild === byTest("group-unknown-keys"));
- assert.equal(byTest("unknown-FUTURE_VAR").textContent, "FUTURE_VAR…abcd"); assert(!byTest("unknown-FUTURE_VAR").querySelector("input, button"));
+ assert.equal(byTest("unknown-FUTURE_VAR-status").textContent, "…abcd · 12 · Entered in settings");
+ await click(byTest("unknown-FUTURE_VAR-row"));
+ assert(byTest("unknown-FUTURE_VAR-input"));
+ assert(byTest("unknown-FUTURE_VAR-delete"));
 });
 
 test("disconnected row uses shared Connect action; initial default is ON; cancel discards draft without OAuth/global mutation", async () => {
