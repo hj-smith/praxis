@@ -9,6 +9,7 @@ import { SourceFolderTree } from "../components/source-folder-tree.tsx";
 import { MinimalHome } from "../components/minimal-home.tsx";
 import { ServerEventsProvider } from "../components/server-events.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
+import { I18nProvider } from "../lib/i18n/index.ts";
 import { installModalDom } from "./modal-dom.ts";
 import type { GraphNode, SourceDirectory } from "../src/core/index.ts";
 const dom = parseHTML("<html><body></body></html>");
@@ -39,7 +40,7 @@ async function click(id: string) {
 	const element = document.querySelector<HTMLElement>(`[data-testid="${id}"]`); assert.ok(element, id);
 	await act(async () => { element.click(); });
 }
-it("a failed deletion keeps its original confirmation targets for retry even after refresh prunes removed sources", async () => {
+it("a failed direct deletion shows the error and refreshes partial results", async () => {
 	let current = directory(), revisions = 0;
 	const requests: { sourceIds: string[]; folderIds: string[]; deleteSessions: boolean }[] = [];
 	globalThis.fetch = async (_url, init) => {
@@ -54,15 +55,13 @@ it("a failed deletion keeps its original confirmation targets for retry even aft
 	const onRevision = () => { revisions++; }; window.addEventListener("lh:graph-revision", onRevision);
 	try {
 		await mount(<ChainTableOverlay open nodes={[]} chains={[]} sessions={{}} fileSources={{}} onClose={() => {}} />);
-		await click("cluster-checkbox-a"); await click("chain-delete"); await click("source-delete-confirm");
+		await click("cluster-checkbox-a"); await click("chain-delete");
 		assert.match(document.querySelector('[data-testid="source-delete-failure"]')!.textContent!, /Some entries/);
 		assert.equal(document.querySelector('[data-testid="cluster-checkbox-a"]'), null);
-		assert.match(document.querySelector('[data-testid="source-deletion-names"]')!.textContent!, /a book/);
 		assert.equal(document.querySelector('[data-testid="chain-selection-bar"]'), null);
-		await click("source-delete-confirm");
 		assert.equal(document.querySelector('[data-testid="delete-source-dialog"]'), null);
-		assert.deepEqual(requests, [{ sourceIds: ["a"], folderIds: [], deleteSessions: false }, { sourceIds: ["a"], folderIds: [], deleteSessions: false }]);
-		assert.equal(revisions, 2, "even a partial/ambiguous failure refreshes graph content");
+		assert.deepEqual(requests, [{ sourceIds: ["a"], folderIds: [], deleteSessions: false }]);
+		assert.equal(revisions, 1, "even a partial/ambiguous failure refreshes graph content");
 	} finally { window.removeEventListener("lh:graph-revision", onRevision); }
 });
 it("clearing ordinary source selection does not clear the caller's independent practice node picks", async () => {
@@ -150,7 +149,7 @@ it("an older opening's late mutation reply cannot unlock a reopened tree with st
 	let finishDelete!: (response: Response) => void;
 	globalThis.fetch = (_url, init) => init?.method === "DELETE" ? new Promise((resolve) => { finishDelete = resolve; }) : Promise.resolve(Response.json(directory()));
 	const overlay = (open: boolean, nodes: GraphNode[] = []) => <ChainTableOverlay open={open} nodes={nodes} chains={[]} sessions={{ practice: "New practice" }} fileSources={{}} onClose={() => {}} />;
-	await mount(overlay(true)); await click("cluster-checkbox-a"); await click("chain-delete"); await click("source-delete-confirm");
+	await mount(overlay(true)); await click("cluster-checkbox-a"); await click("chain-delete");
 	await update(overlay(false));
 	const reads: ((response: Response) => void)[] = [];
 	globalThis.fetch = () => new Promise((resolve) => { reads.push(resolve); });
@@ -163,7 +162,7 @@ it("an older opening's late mutation reply cannot unlock a reopened tree with st
 	assert.ok(document.querySelector('[data-testid="cluster-group-a"]'));
 });
 
-it("folder selection, counts and confirmed source deletion exclude hidden practice sessions", async () => {
+it("folder selection, counts and direct knowledge deletion exclude hidden practice sessions", async () => {
 	let current = practiceDirectory();
 	const requests: { sourceIds: string[]; folderIds: string[]; deleteSessions: boolean }[] = [];
 	globalThis.fetch = async (_url, init) => {
@@ -177,8 +176,7 @@ it("folder selection, counts and confirmed source deletion exclude hidden practi
 	assert.equal(document.querySelector('[data-testid="cluster-checkbox-practice"]'), null);
 	for (const id of ["a", "b"]) assert.equal(document.querySelector<HTMLInputElement>(`[data-testid="cluster-checkbox-${id}"]`)!.checked, true);
 	await click("chain-delete");
-	assert.doesNotMatch(document.querySelector('[data-testid="source-deletion-names"]')!.textContent!, /Hidden practice/);
-	await click("source-delete-confirm");
+	assert.equal(document.querySelector('[data-testid="delete-source-dialog"]'), null);
 	assert.deepEqual(requests, [{ sourceIds: ["a", "b"], folderIds: ["f"], deleteSessions: false }]);
 	assert.ok(document.querySelector('[data-testid="folder-checkbox-f"]'), "the container for a kept hidden session survives");
 });
@@ -203,7 +201,48 @@ it("minimal home refreshes its snapshot and summary immediately after source del
 	};
 	await mount(<MinimalHome />);
 	assert.match(document.querySelector('[data-testid="knowledge-summary"]')!.textContent!, /1 imported note/);
-	await click("open-chain-table"); await click("cluster-checkbox-a"); await click("chain-delete"); await click("source-delete-confirm");
+	await click("open-chain-table"); await click("cluster-checkbox-a"); await click("chain-delete");
 	assert.match(document.querySelector('[data-testid="knowledge-summary"]')!.textContent!, /0 imported notes/);
 	assert.equal(document.querySelector('[data-testid="cluster-checkbox-a"]'), null);
+});
+
+it("direct deletion with sessions feeds the folder trash panel, which confirms only purge", async () => {
+	const initial = directory();
+	let current = { ...initial, sourceTrash: [] as unknown[] };
+	const calls: string[] = [];
+	let confirmations = 0, accepted = false;
+	const prior = Object.getOwnPropertyDescriptor(window, "confirm");
+	Object.defineProperty(window, "confirm", { configurable: true, value: () => { confirmations++; return accepted; } });
+	globalThis.fetch = async (url, init) => {
+		if (init?.method) {
+			calls.push(`${init.method} ${url}`);
+			if (url === "/api/graph/sources") {
+				assert.deepEqual(JSON.parse(init.body as string), { sourceIds: ["a"], folderIds: [], deleteSessions: true });
+				current = { ...current, sources: initial.sources.slice(1), sourceTrash: [{ mutationId: "mut_batch", at: "2026-11-30T03:16:00Z", sourceCount: 1, sourceNames: ["a book"], nodeCount: 2, chainCount: 1 }] };
+			} else current = { ...initial, sourceTrash: [], sources: init.method === "POST" ? initial.sources : initial.sources.slice(1) };
+		}
+		return Response.json({ ...current, graphRevision: calls.length });
+	};
+	try {
+		await mount(<I18nProvider initialLocale="zh-CN"><ChainTableOverlay open nodes={[]} chains={[]} sessions={{}} fileSources={{}} onClose={() => {}} /></I18nProvider>);
+		await click("cluster-checkbox-a"); await click("chain-delete-with-sessions");
+		assert.equal(confirmations, 0);
+		assert.equal(document.querySelector('[data-testid="cluster-checkbox-a"]'), null);
+		await click("source-folder-trash");
+		assert.match(document.querySelector('[data-testid="source-trash-mut_batch"]')!.textContent!, /删除了 1 份资料.*a book.*11:16.*北京时间.*连带删除 2 个知识点.*连带删除 1 条推理链/s);
+		await click("restore-source-trash-mut_batch");
+		assert.equal(confirmations, 0);
+		assert.ok(document.querySelector('[data-testid="cluster-checkbox-a"]'));
+		await click("cluster-checkbox-a"); await click("chain-delete-with-sessions");
+		await click("purge-source-trash-mut_batch");
+		assert.equal(confirmations, 1);
+		assert.equal(calls.length, 3);
+		accepted = true;
+		await click("purge-source-trash-mut_batch");
+		assert.equal(confirmations, 2);
+		assert.equal(document.querySelector('[data-testid="source-trash-mut_batch"]'), null);
+		assert.deepEqual(calls, ["DELETE /api/graph/sources", "POST /api/graph/sources/trash/mut_batch/restore", "DELETE /api/graph/sources", "DELETE /api/graph/sources/trash/mut_batch"]);
+	} finally {
+		if (prior) Object.defineProperty(window, "confirm", prior); else Reflect.deleteProperty(window, "confirm");
+	}
 });

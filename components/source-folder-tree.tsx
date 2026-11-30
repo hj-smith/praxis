@@ -7,6 +7,7 @@ import { DeleteFolderDialog } from "./delete-session-dialog";
 import { cn } from "@/lib/utils";
 import { canMoveFolder, folderIsEmpty, fuzzyScore, placementOf, folderEntryCheck, type SourceEntrySelection, type OrganizationAction, type SourceDirectory, type SourceFolder } from "@/src/core";
 import type { ChainSort } from "./chain-table";
+import type { SourceTrashEntry } from "@/src/core/source-trash";
 import { chainRow } from "./chain-navigation";
 import { TreeCell, TreeCheckbox, TreeDisclosure, TreeGuide, TreeSeparator, treeBranchLayout, treeRowLayout } from "./tree-presentation";
 
@@ -124,13 +125,16 @@ interface TreeSource {
 	key: string; birth: string | null; label: string | null; nodeIds: string[]; newestCreatedAt: string;
 }
 export function SourceFolderTree<T extends TreeSource>({ groups, directory, query, sort, renderSource, onAction, expanded,
-	onToggleExpanded, selection, selectedFolders, onToggleNodes, onToggleFolder, allSourceNodes, allowEmptySelection = true, collapsedForSearch, sourceSelection }: {
+	onToggleExpanded, selection, selectedFolders, onToggleNodes, onToggleFolder, allSourceNodes, allowEmptySelection = true, collapsedForSearch, sourceSelection,
+	sourceTrash = [], onSourceTrashChange }: {
 	groups: T[]; directory?: SourceDirectory; query: string; sort: ChainSort;
 	renderSource: (source: T, depth: number) => ReactNode;
 	allSourceNodes?: ReadonlyMap<string, ReadonlySet<string>>;
 	allowEmptySelection?: boolean;
 	collapsedForSearch?: ReadonlySet<string>;
 	sourceSelection?: SourceEntrySelection;
+	sourceTrash?: SourceTrashEntry[];
+	onSourceTrashChange?: (id: string, restore: boolean) => Promise<void>;
 	onAction?: OrganizationChange; expanded: ReadonlySet<string>; onToggleExpanded: (id: string) => void;
 	selection: ReadonlySet<string>; selectedFolders: ReadonlySet<string>;
 	onToggleNodes: (ids: string[], next: boolean) => void; onToggleFolder: (id: string, next: boolean) => void;
@@ -146,6 +150,13 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 	const trashedFolders = directory.trashedFolders ?? state.folders.filter((folder) => folder.trashedAt);
 	const trashedIds = new Set(trashedFolders.map((folder) => folder.id));
 	const trashRoots = trashedFolders.filter((folder) => folder.parentId === null || !trashedIds.has(folder.parentId));
+	const trashCount = trashRoots.length + sourceTrash.length;
+	const changeSourceTrash = async (entry: SourceTrashEntry, restore: boolean) => {
+		if (!restore && !window.confirm(t("graph.trashConfirm", { name: t("graph.sourceTrashBatch", { n: entry.sourceCount }) }))) return;
+		setFolderFailure("");
+		try { await onSourceTrashChange!(entry.mutationId, restore); }
+		catch (error) { setFolderFailure((error as Error).message); }
+	};
 	const changeLocation = async (id: string, action: "trash" | "restore") => {
 		setFolderFailure("");
 		try { await changeFolderLocation(id, action); }
@@ -260,8 +271,25 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 			className={`min-h-16 flex-1 transition-colors ${dropTarget === null ? "bg-accent/30" : ""}`} {...dropProps(null)} />}
 		{onAction && <section className="border-t border-border/60 px-3 py-2">
 			<button type="button" aria-expanded={trashOpen} data-testid="source-folder-trash" className="text-sm text-muted-foreground hover:text-foreground"
-				onClick={() => setTrashOpen(!trashOpen)}>{t("main.sessions.trash")}（{trashRoots.length}）</button>
-			{trashOpen && <ul className="mt-1 space-y-1">{trashRoots.map((folder) => <li key={folder.id} className="flex min-h-8 items-center gap-2 text-sm">
+				onClick={() => setTrashOpen(!trashOpen)}>{t("graph.trashCount", { n: trashCount })}</button>
+			{trashOpen && trashCount === 0 && <p className="mt-1 text-xs text-muted-foreground">{t("graph.trashEmpty")}</p>}
+			{trashOpen && trashCount > 0 && <ul className="mt-1 space-y-1">
+			{sourceTrash.map((entry) => <li key={entry.mutationId} data-testid={`source-trash-${entry.mutationId}`} className="flex flex-wrap items-center gap-2 py-1 text-sm">
+				<div className="min-w-40 flex-1">
+					<div className="font-medium">{t("graph.sourceTrashBatch", { n: entry.sourceCount })}</div>
+					<div className="break-words text-xs text-muted-foreground">{entry.sourceNames.join("、")}{entry.sourceCount > entry.sourceNames.length ? "…" : ""}</div>
+					<div className="text-xs text-muted-foreground">
+						<time dateTime={entry.at}>{new Date(entry.at).toLocaleString(locale, {
+							year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai",
+						})}</time> {t("graph.trashTimeZone")} · {t("graph.sourceTrashNodes", { n: entry.nodeCount })} · {t("graph.trashChainCount", { n: entry.chainCount })}
+					</div>
+				</div>
+				<div className="flex shrink-0 items-center gap-2 px-2 text-xs">
+					<button type="button" className="hover:underline" data-testid={`restore-source-trash-${entry.mutationId}`} onClick={() => void changeSourceTrash(entry, true)}>{t("graph.trashRestore")}</button>
+					<button type="button" className="text-destructive hover:underline" data-testid={`purge-source-trash-${entry.mutationId}`} onClick={() => void changeSourceTrash(entry, false)}>{t("graph.trashPurge")}</button>
+				</div>
+			</li>)}
+			{trashRoots.map((folder) => <li key={folder.id} className="flex min-h-8 items-center gap-2 text-sm">
 				<FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
 				<span className="min-w-0 flex-1 truncate">{folderDisplayName(folder.name, locale)}</span>
 				<FolderTrashActions id={folder.id} onRestore={() => void changeLocation(folder.id, "restore")} onPurge={() => setPurging(folder)} />

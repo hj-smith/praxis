@@ -4,7 +4,8 @@
  * Pure browser-safe TypeScript module (no Node builtins, no store/server/agent imports).
  */
 
-import type { GraphChain, GraphNode, Position, ProvenancePoint } from "./contracts.ts";
+import type { CoverageEntry, GraphChain, GraphNode, NotesSource, Position, ProvenancePoint, SessionCheckpoint } from "./contracts.ts";
+import type { SourcePlacement } from "./source-organization.ts";
 
 // ─── Graph Lifecycle Mutation Ledger (`mutations.jsonl`) ────────────────────
 
@@ -14,6 +15,7 @@ export type GraphMutationKind =
 	| "delete-node"
 	| "delete-chain"
 	| "delete-session"
+	| "delete-sources"
 	| "restore";
 
 export interface GraphMutationRecord {
@@ -29,20 +31,46 @@ export interface GraphMutationRecord {
 	linkedNodeIds?: string[];
 	/** Newly asserted chain IDs (`merge`). */
 	addedChainIds?: string[];
-	/** Full snapshots of deleted proposition nodes (`delete-node` / `delete-session`). */
+	/** Full snapshots of removed propositions and reasoning chains for history. */
 	deletedNodes?: GraphNode[];
-	/** Full snapshots of removed reasoning chains (`simplify` / `delete-node` / `delete-chain` / `delete-session`). */
 	deletedChains?: GraphChain[];
-	/** Raw ledger lines removed by `delete-node` / `delete-chain`, in ledger order (restore re-appends them verbatim). */
+	/** Raw ledger lines in ledger order (restore re-appends them verbatim). */
 	deletedNodeLines?: GraphNode[];
 	deletedChainLines?: GraphChain[];
-	/** Layout entries removed along with a node or argument. */
+	/** Layout entries removed along with deleted content. */
 	positions?: Record<string, Position>;
 	restoredMutationId?: string;
 	restoredNodeIds?: string[];
 	restoredChainIds?: string[];
 	/** Optional diagnostic summary. */
 	note?: string;
+}
+
+export interface SourceDeletionMutation extends GraphMutationRecord {
+	kind: "delete-sources";
+	sourceIds: string[];
+	/** Labels at deletion time, even when the source record is no longer live. */
+	sourceLabels?: Record<string, string>;
+	deletedNodes: GraphNode[];
+	deletedChains: GraphChain[];
+	deletedNodeLines: GraphNode[];
+	deletedChainLines: GraphChain[];
+	strippedNodeLines: [GraphNode, GraphNode][];
+	strippedChainLines: [GraphChain, GraphChain][];
+	/** Which stripped node pairs contain a definition rather than a link row. */
+	strippedNodeHeadIndexes?: number[];
+	/** Definitions for surviving nodes whose link rows could be restored on their own. */
+	survivingNodeHeads?: Record<string, GraphNode>;
+	coverage: CoverageEntry[];
+	checkpoints: SessionCheckpoint[];
+	notesSources: NotesSource[];
+	placements: Record<string, SourcePlacement>;
+	trashedChatIds: string[];
+	positions: Record<string, Position>;
+}
+
+export function isSourceDeletionMutation(m: GraphMutationRecord): m is SourceDeletionMutation {
+	return m.kind === "delete-sources";
 }
 
 /** Pure browser-safe `mut_` + 12 hex characters generator. */
@@ -176,6 +204,7 @@ const VALID_MUTATION_KINDS: ReadonlySet<string> = new Set([
 	"delete-node",
 	"delete-chain",
 	"delete-session",
+	"delete-sources",
 	"restore",
 ]);
 
@@ -203,7 +232,27 @@ export function isGraphMutationRecord(v: unknown): v is GraphMutationRecord {
 	if (v.restoredNodeIds !== undefined && !isStringArray(v.restoredNodeIds)) return false;
 	if (v.restoredChainIds !== undefined && !isStringArray(v.restoredChainIds)) return false;
 	if (v.note !== undefined && !isString(v.note)) return false;
-	return true;
+	return v.kind !== "delete-sources" || hasSourceDeletionSnapshot(v);
+}
+
+function hasSourceDeletionSnapshot(v: Record<string, unknown>): boolean {
+	const isPair = (row: unknown, isLine: (value: unknown) => boolean) =>
+		Array.isArray(row) && row.length === 2 && row.every(isLine);
+	const isCheckpoint = (row: unknown) => isRecord(row) && isString(row.chatId) && isString(row.foldedAt);
+	return isStringArray(v.sourceIds)
+		&& (v.sourceLabels === undefined || (isRecord(v.sourceLabels) && Object.values(v.sourceLabels).every(isString)))
+		&& Array.isArray(v.deletedNodes) && Array.isArray(v.deletedChains)
+		&& Array.isArray(v.deletedNodeLines) && Array.isArray(v.deletedChainLines)
+		&& Array.isArray(v.strippedNodeLines) && v.strippedNodeLines.every((row) => isPair(row, isSnapshotNode))
+		&& Array.isArray(v.strippedChainLines) && v.strippedChainLines.every((row) => isPair(row, isSnapshotChain))
+		&& (v.strippedNodeHeadIndexes === undefined || (Array.isArray(v.strippedNodeHeadIndexes) && v.strippedNodeHeadIndexes.every(Number.isInteger)))
+		&& (v.survivingNodeHeads === undefined || (isRecord(v.survivingNodeHeads) && Object.values(v.survivingNodeHeads).every(isSnapshotNode)))
+		&& Array.isArray(v.coverage) && v.coverage.every((row) => isRecord(row) && isCheckpoint(row) && isString(row.fp) && typeof row.tokens === "number")
+		&& Array.isArray(v.checkpoints) && v.checkpoints.every(isCheckpoint)
+		&& Array.isArray(v.notesSources) && v.notesSources.every((row) => isRecord(row) && isString(row.id) && isString(row.filePath) && isString(row.importedAt))
+		&& isRecord(v.placements) && Object.values(v.placements).every((row) => isRecord(row)
+			&& (row.folderId === null || isString(row.folderId)) && (row.name === undefined || isString(row.name)))
+		&& isStringArray(v.trashedChatIds) && isRecord(v.positions);
 }
 
 const VALID_EPISTEMIC_STATUSES: ReadonlySet<string> = new Set([
