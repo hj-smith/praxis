@@ -686,8 +686,10 @@ interface LhExtractionGlobal {
 	__lhExtractionRuns?: {
 		/** In-flight pipeline runs, keyed chatId (chat) / src id (notes). */
 		running: Map<string, RunningExtraction>;
-		/** The single-flight guard, shared by every pipeline instance. */
+		/** The single-flight guard for chat extraction, shared across instances. */
 		inFlight: Set<string>;
+		/** Same-source note imports run in order because they share a digest and run key. */
+		noteImports?: Map<string, Promise<EmissionStats>>;
 		/** Last minted startedAt — kept monotonic so two runs starting in the
 		 *  same millisecond never collide on the usage idempotency key. */
 		lastStartedAt: number;
@@ -1440,19 +1442,24 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 	 * auditor and usage history remain source-scoped; this is not exactly-once. */
 	async function importNotes(input: NotesImportInput): Promise<EmissionStats> {
 		const id = `src_${crypto.createHash("sha256").update(input.filePath).digest("hex").slice(0, 12)}`;
-		// Acquire BEFORE source upsert: overlapping contents must not alter metadata.
-		if (inFlight.has(id)) throw new NotesImportError("busy", { nodes: 0, chains: 0 }, "This file is already being imported. Try again when it finishes.");
-		inFlight.add(id);
-		try {
-			const importedAt = new Date().toISOString();
-			graphStore.upsertSource({ id, filePath: input.filePath, importedAt });
-			return await runNotesExtraction({ id, ...input, importedAt });
-		} catch (err) {
-			if (err instanceof NotesImportError || err instanceof ModelsNotConfiguredError || err instanceof ProviderKeyMissingError) throw err;
-			throw new NotesImportError("failed", { nodes: 0, chains: 0 }, err instanceof Error ? err.message : String(err), { cause: err });
-		} finally {
-			inFlight.delete(id);
-		}
+		// The next import uses the same source digest and job keys, so it starts
+		// after this source's preceding import, even when that import failed.
+		const imports = (runs().noteImports ??= new Map());
+		const run = async () => {
+			try {
+				const importedAt = new Date().toISOString();
+				graphStore.upsertSource({ id, filePath: input.filePath, importedAt });
+				return await runNotesExtraction({ id, ...input, importedAt });
+			} catch (err) {
+				if (err instanceof NotesImportError || err instanceof ModelsNotConfiguredError || err instanceof ProviderKeyMissingError) throw err;
+				throw new NotesImportError("failed", { nodes: 0, chains: 0 }, err instanceof Error ? err.message : String(err), { cause: err });
+			}
+		};
+		const previous = imports.get(id);
+		const next = previous ? previous.then(run, run) : run();
+		imports.set(id, next);
+		try { return await next; }
+		finally { if (imports.get(id) === next) imports.delete(id); }
 	}
 
 	return { runExtraction, importNotes };

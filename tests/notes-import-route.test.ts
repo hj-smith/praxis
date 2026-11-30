@@ -9,6 +9,7 @@ import { stores } from "../src/server/stores.ts";
 import type { GraphStore } from "../src/core/ports.ts";
 import type { GraphNode, GraphChain, NotesSource, SessionCheckpoint } from "../src/core/contracts.ts";
 import { tinyPdf } from "./helpers/tiny-pdf.ts";
+import { headlessOverride, realHeadless } from "../src/agent/subagents/headless.ts";
 
 const original = extraction.importNotes;
 after(() => { extraction.importNotes = original; });
@@ -56,7 +57,7 @@ it("route keeps three-worker batching, request positions and mixed per-file outc
 	assert.equal(key.code, "provider_key_missing"); assert.equal(key.provider, "openai"); assert.deepEqual(key.slots, ["cheap"]);
 });
 
-it("real route plus in-memory ledgers and faux stages reprocess identical imports for all four filename cases", async () => {
+it("simultaneous imports of the same path both complete with separate extraction records", async () => {
 	const nodes: GraphNode[] = [];
 	const chains: GraphChain[] = [];
 	const checkpoints: SessionCheckpoint[] = [];
@@ -87,8 +88,8 @@ it("real route plus in-memory ledgers and faux stages reprocess identical import
 	});
 	extraction.importNotes = pipeline.importNotes;
 	const names = ["1.md", "1.1.md", "1 notes.md", "1.1 notes.md"];
-	for (let pass = 0; pass < 2; pass++) {
-		const response = await POST(request(names));
+	const responses = await Promise.all([POST(request(names)), POST(request(names))]);
+	for (const response of responses) {
 		const { results } = await response.json();
 		assert.equal(results.length, 4);
 		assert.ok(results.every((r: { ok: boolean; outcome: string }) => r.ok && r.outcome === "completed"));
@@ -111,17 +112,40 @@ function upload(files: { name: string; bytes: Uint8Array<ArrayBuffer> | string }
 	return new Request("http://localhost/api/graph/import", { method: "POST", body: form });
 }
 
-it("a PDF reaches the pipeline as page-marked Markdown and reports skipped image-only pages", async () => {
+it("native PDF rendering sends image-only pages to OCR and merges text in page order", async (t) => {
 	const received: string[] = [];
 	extraction.importNotes = async ({ text }) => { received.push(text); return { nodes: 1, chains: 0 }; };
-	const pdf = tinyPdf([{ image: true }, { runs: [{ text: "Week 3", x: 72, y: 700, size: 20 }, { text: "Plants make sugar.", x: 72, y: 660 }] }]);
-	const response = await POST(upload([{ name: "lecture.pdf", bytes: pdf }, { name: "notes.md", bytes: "# plain notes" }]));
+	t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
+		const { pages } = JSON.parse(options.body as string);
+		assert.deepEqual(pages.map((p: { page: number }) => p.page), [1]);
+		assert.deepEqual(Buffer.from(pages[0].pngBase64, "base64").subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+		return Response.json({ pages: [{ page: 1, text: "Recognized scan", confidence: 0.99, boxCount: 1, needsVision: false }] });
+	});
+	const mixed = tinyPdf([{ image: true }, { runs: [{ text: "Week 3", x: 72, y: 700, size: 20 }, { text: "Plants make sugar.", x: 72, y: 660 }] }]);
+	const response = await POST(upload([{ name: "lecture.pdf", bytes: mixed }, { name: "notes.md", bytes: "# plain notes" },
+		{ name: "scan.pdf", bytes: tinyPdf([{ image: true }]) }]));
 	const { results } = await response.json();
-	assert.deepEqual(received.sort(), ["# plain notes", "--- Page 2 ---\n\n# Week 3\n\nPlants make sugar."]);
+	assert.deepEqual(received.sort(), ["# plain notes", "--- Page 1 ---\n\nRecognized scan", "--- Page 1 ---\n\nRecognized scan\n\n--- Page 2 ---\n\n# Week 3\n\nPlants make sugar."]);
 	const byName = (name: string) => results.find((r: { filePath: string }) => r.filePath === name);
 	assert.equal(byName("lecture.pdf").outcome, "completed");
-	assert.equal(byName("lecture.pdf").notice, "Scanned pages may have errors. Skipped 1 image-only page; OCR is not supported.");
+	assert.equal(byName("scan.pdf").outcome, "completed");
+	assert.equal(byName("lecture.pdf").notice, "Scanned pages may have errors.");
 	assert.equal(byName("notes.md").notice, undefined, "text files carry no notice");
+});
+
+it("a scan with no usable OCR returns every engine's reason as the file error", async (t) => {
+	headlessOverride.current = { ...realHeadless, renderPdfPages: async () => [{ page: 1, png: Buffer.from("raster the Windows decoder cannot open") }] };
+	t.after(() => { headlessOverride.current = undefined; });
+	t.mock.method(globalThis, "fetch", async () => new Response("local OCR offline", { status: 503 }));
+	const received: string[] = [];
+	extraction.importNotes = async ({ filePath }) => { received.push(filePath); return { nodes: 0, chains: 0 }; };
+	const response = await POST(upload([{ name: "failed-scan.pdf", bytes: tinyPdf([{ image: true }]) }, { name: "notes.md", bytes: "other file" }]));
+	assert.equal(response.status, 200);
+	const { results } = await response.json();
+	const scan = results.find((r: { filePath: string }) => r.filePath === "failed-scan.pdf");
+	assert.equal(scan.ok, false);
+	assert.match(scan.error, /Page 1: RapidOCR: HTTP 503: local OCR offline \| Vision: No vision or strong model is configured \| Windows OCR: \S/);
+	assert.deepEqual(received, ["notes.md"]);
 });
 
 it("PDFs are known by their bytes, not their names", async () => {
@@ -201,45 +225,40 @@ it("a PDF is still converted when its bytes hold a zero byte", async () => {
 	assert.deepEqual(received, ["--- Page 1 ---\n\nBinary header"]);
 });
 
-it("PDFs with nothing to import are refused before any model call", async () => {
+it("blank and unreadable PDFs fail before any model call", async () => {
 	let calls = 0;
 	extraction.importNotes = async () => { calls++; return { nodes: 0, chains: 0 }; };
 	const response = await POST(upload([
-		{ name: "scan.pdf", bytes: tinyPdf([{ image: true }, {}]) },
+		{ name: "blank.pdf", bytes: tinyPdf([{}]) },
 		{ name: "broken.pdf", bytes: "%PDF-1.4\nnot really a pdf" },
 	]));
 	const { results } = await response.json();
 	assert.equal(calls, 0);
 	const errorOf = (name: string) => results.find((r: { filePath: string }) => r.filePath === name);
-	for (const [name, error] of [["scan.pdf", "OCR not supported yet."], ["broken.pdf", "Could not open this PDF."]] as const) {
+	for (const [name, error] of [["blank.pdf", "This PDF is blank or contains no extractable text."], ["broken.pdf", "Could not open this PDF."]] as const) {
 		assert.equal(errorOf(name).ok, false);
 		assert.equal(errorOf(name).outcome, "failed");
 		assert.equal(errorOf(name).error, error);
 	}
 });
 
-it("PDF notices count only image-only pages, not blanks, and preserve the scanner caveat for text-only PDFs", async () => {
+it("an unrenderable scan reports the cause, while a mixed PDF keeps its readable pages", async (t) => {
+	headlessOverride.current = { ...realHeadless, renderPdfPages: async () => { throw new Error("Renderer is unavailable"); } };
+	t.after(() => { headlessOverride.current = undefined; });
 	extraction.importNotes = async () => ({ nodes: 0, chains: 0 });
 	const text = { runs: [{ text: "Text page", x: 72, y: 600 }] };
 	const response = await POST(upload([
-		{ name: "mixed.pdf", bytes: tinyPdf([{ image: true }, {}, text, { image: true }]) },
+		{ name: "mixed.pdf", bytes: tinyPdf([{ image: "mask" }, {}, text, { image: "inline" }]) },
+		{ name: "scan.pdf", bytes: tinyPdf([{ image: true }]) },
 		{ name: "text.pdf", bytes: tinyPdf([text]) },
 	]));
 	const { results } = await response.json();
-	assert.equal(results.find((r: { filePath: string }) => r.filePath === "mixed.pdf").notice,
-		"Scanned pages may have errors. Skipped 2 image-only pages; OCR is not supported.");
-	assert.equal(results.find((r: { filePath: string }) => r.filePath === "text.pdf").notice, "Scanned pages may have errors.");
-	assert.ok(results.every((r: { ok: boolean }) => r.ok));
-});
-
-for (const image of ["mask", "inline"] as const) it(`mixed PDF notices include textless ${image} image pages`, async () => {
-	extraction.importNotes = async () => ({ nodes: 0, chains: 0 });
-	const response = await POST(upload([{ name: "mixed.pdf", bytes: tinyPdf([
-		{ runs: [{ text: "Readable text", x: 72, y: 600 }] }, { image },
-	]) }]));
-	const { results } = await response.json();
-	assert.equal(results[0].outcome, "completed");
-	assert.equal(results[0].notice, "Scanned pages may have errors. Skipped 1 image-only page; OCR is not supported.");
+	const byName = (name: string) => results.find((r: { filePath: string }) => r.filePath === name);
+	assert.equal(byName("mixed.pdf").ok, true);
+	assert.equal(byName("mixed.pdf").notice, "Scanned pages may have errors.\nImage-only pages 1, 4: Renderer is unavailable");
+	assert.equal(byName("scan.pdf").ok, false);
+	assert.match(byName("scan.pdf").error, /Renderer is unavailable/);
+	assert.equal(byName("text.pdf").notice, "Scanned pages may have errors.");
 });
 
 for (const sizes of [[30], [15, 15]]) it(`imports ${sizes.join(" + ")} MiB of text through multipart`, async () => {
