@@ -4,7 +4,9 @@ const { publicError } = require("./chatgpt.cjs");
 /** Inherited Node child IPC, not a listening HTTP/socket token service. */
 function attachChatGPTChild(child, connection) {
 	const send = (value) => {
-		if (child.connected) child.send({ channel: "lh:chatgpt", ...value }, () => {});
+		if (child.connected) child.send({ channel: "lh:chatgpt", ...value }, (error) => {
+			if (error) console.error("ChatGPT IPC send:", error.message);
+		});
 	};
 	const listener = async (message) => {
 		if (!message || message.channel !== "lh:chatgpt" || typeof message.id !== "string" || message.id.length > 100) return;
@@ -24,9 +26,8 @@ function attachChatGPTChild(child, connection) {
 /** Sender must be the trusted window's main frame at its exact app origin. */
 function trustedSender(event, origin, BrowserWindow) {
 	const win = BrowserWindow.fromWebContents(event.sender);
-	try {
-		return !!win && event.senderFrame === event.sender.mainFrame && new URL(event.senderFrame.url).origin === origin;
-	} catch { return false; }
+	const frame = event.senderFrame;
+	return !!win && !!frame && frame === event.sender.mainFrame && new URL(frame.url).origin === origin;
 }
 async function chatGPTControl(command, connection) {
 	try {

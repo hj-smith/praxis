@@ -3,7 +3,11 @@ const { PROVIDERS } = require("./subscription-store.cjs");
 const { publicError } = require("./subscriptions.cjs");
 function attachSubscriptionChild(child, controller) {
 	let disposed = false;
-	const send = (packet) => { if (!disposed && child.connected) { try { child.send(packet, () => {}); } catch { /* child exited */ } } };
+	const send = (packet) => {
+		if (!disposed && child.connected) child.send(packet, (error) => {
+			if (error) console.error("Subscription IPC send:", error.message);
+		});
+	};
 	const listener = async (message) => {
 		if (disposed || !child.connected || message?.channel !== "lh:subscriptions" || typeof message.id !== "string") return;
 		const { id, op } = message;
@@ -25,12 +29,15 @@ function validScope(scope) {
 }
 /** Caller authenticates the exact trusted main-frame origin before dispatch. */
 async function subscriptionControl(command, controller) {
+	if (!controller) throw new Error("Subscription controller is unavailable.");
+	if (!command || typeof command !== "object") throw new Error("Missing subscription command.");
+	if (command.op !== "status" && !PROVIDERS.includes(command.providerId)) {
+		throw new Error("Unknown subscription provider.");
+	}
 	try {
-		if (!controller || !command || typeof command !== "object") throw new Error();
-		if (command.op === "status") return await controller.status();
-		if (!PROVIDERS.includes(command.providerId)) throw new Error();
 		const id = command.providerId;
 		switch (command.op) {
+			case "status": return await controller.status();
 			case "login": return await controller.login(id, command.enabled);
 			case "cancel": return controller.cancel(id);
 			case "respond": return await controller.respond(id, command.attemptId, command.promptId, command.value);
@@ -38,8 +45,8 @@ async function subscriptionControl(command, controller) {
 			case "retry": return await controller.retry(id);
 			case "disconnect": return await controller.disconnect(id);
 			case "consent": return await controller.consent(id, command.enabled);
-			default: throw new Error();
 		}
 	} catch (error) { throw new Error(publicError(error)); }
+	throw new Error("Unsupported subscription control.");
 }
 module.exports = { attachSubscriptionChild, subscriptionControl, validScope };

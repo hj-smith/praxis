@@ -1,7 +1,5 @@
 /** The app window's real will-navigate and window-open handlers, run against
- * fake Electron: links may leave the app only for a browser or mail client.
- * Other schemes reach OS protocol handlers (smb: can leak credentials,
- * search-ms:/ms-msdt: have been abused, file: launches local apps). */
+ * fake Electron, including the registered note and reference app schemes. */
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -48,12 +46,11 @@ function appWindow() {
 	const context = createContext({
 		require: (id: string) => {
 			if (id === "electron") return electron;
-			if (id === "node:fs") return { readFileSync: () => "{}", mkdirSync() {}, appendFileSync: (_: string, line: string) => logged.push(line) };
 			return mainRequire(id);
 		},
 		process: { argv: [], env: {}, platform: "darwin", on() {}, stdout: { write() {} } },
 		__dirname: path.dirname(mainFile), URL,
-		setInterval() {}, setTimeout() {},
+		console: { log: (line: string) => logged.push(line) },
 	});
 	runInContext(mainSource, context, { filename: mainFile });
 	const win = runInContext(`createWindow(${JSON.stringify(appUrl)})`, context) as FakeWindow;
@@ -65,7 +62,7 @@ function appWindow() {
 	return { opened, logged, navigate, openWindow: (target: string) => openHandler!({ url: target }) };
 }
 
-const allowed = ["https://en.wikipedia.org/wiki/Entropy", "http://example.com/paper", "mailto:teacher@example.com"];
+const allowed = ["https://en.wikipedia.org/wiki/Entropy", "http://example.com/paper", "mailto:teacher@example.com", "obsidian://open?vault=x", "zotero://select/library"];
 const blocked = [
 	"smb://attacker.example/share",
 	"file:///System/Applications/Calculator.app",
@@ -77,13 +74,13 @@ const blocked = [
 ];
 
 describe("links leaving the app window", () => {
-	it("window.open hands only http, https and mailto to the OS, and always denies the window", () => {
+	it("hands allowed links to the OS and always denies the new Electron window", () => {
 		const w = appWindow();
 		for (const target of [...allowed, ...blocked]) assert.equal(w.openWindow(target).action, "deny", target);
 		assert.deepEqual(w.opened, allowed);
 	});
 
-	it("navigating away from the app is cancelled; only http, https and mailto then open outside", () => {
+	it("cancels outside navigation and sends browser, mail, and supported app links to the OS", () => {
 		const w = appWindow();
 		for (const target of [...allowed, ...blocked.filter((target) => target !== "not a url")]) {
 			assert.equal(w.navigate(target), true, target);
