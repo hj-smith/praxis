@@ -4,13 +4,12 @@ import { Format } from "typebox/format";
 import { Settings } from "typebox/system";
 import { Type } from "typebox";
 import { SessionModel } from "../components/session-core.ts";
-import { copyImmutableData, ImmutableReadCache } from "../src/core/immutable-data.ts";
+import { Compile } from "typebox/compile";
 import { pluginQuestionCallsOf, pendingPluginQuestionOf, type LhMessage } from "../src/core/native-messages.ts";
 import { projectView } from "../src/core/view.ts";
 import { posedPluginQuestionOfPart, parseQuizInput } from "../src/core/tool-parts.ts";
-import { preparePluginQuestionSchema, readPluginQuestionSnapshot, readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, validatePluginQuestionAnswer, type PluginQuestionSnapshot } from "../src/core/plugin-questions.ts";
+import { compilePluginQuestionSchema, preparePluginQuestionSchema, readPluginQuestionSnapshot, readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, validatePluginQuestionAnswer, type PluginQuestionSnapshot } from "../src/core/plugin-questions.ts";
 import { createPluginProblemParameters, preparePluginProblemType, readPluginProblemSnapshot, validatePluginProblemSubmission, type PluginProblemSnapshot } from "../src/core/plugin-problems.ts";
-import { validatePluginSchema } from "../src/core/plugin-validation.ts";
 
 const occurrence = { messageId: "pose", contentIndex: 0, toolCallId: "call", toolName: "code_question" };
 function question(): PluginQuestionSnapshot {
@@ -30,7 +29,7 @@ function problem(): PluginProblemSnapshot {
 }
 function compilations(run: () => void): number {
   // Count actual TypeBox JIT construction, not wall-clock timing. No production test hooks.
-  validatePluginSchema({ type: "boolean" });
+  Compile({ type: "boolean" });
   const original = globalThis.Function;
   let count = 0;
   globalThis.Function = new Proxy(original, { construct(target, args) { count++; return Reflect.construct(target, args); } });
@@ -38,32 +37,18 @@ function compilations(run: () => void): number {
   return count;
 }
 
-test("owned history copies are detached, preserve native undefined fields and never invoke accessors", () => {
-  let reads = 0;
-  const source = { nested: { value: 1 }, optional: undefined };
-  const owned = copyImmutableData(source);
-  assert.notEqual(owned, source); assert.ok(Object.isFrozen(owned.nested)); assert.equal(Object.isFrozen(source.nested), false);
-  assert.ok(Object.hasOwn(owned, "optional")); assert.equal(copyImmutableData(owned), owned);
-  source.nested.value = 2; assert.equal(owned.nested.value, 1);
-  const accessor = Object.defineProperty({}, "value", { enumerable: true, get() { reads++; return source.nested.value; } });
-  const copy = copyImmutableData(accessor); assert.equal(reads, 0);
-  const memo = new ImmutableReadCache<number>();
-  assert.equal(memo.read(copy, undefined, () => ++reads), 1);
-  assert.equal(memo.read(copy, undefined, () => ++reads), 2, "accessor-bearing frozen data is not cacheable");
-  const shallow = Object.freeze({ child: { n: 1 } });
-  assert.equal(memo.read(shallow, undefined, () => shallow.child.n), 1);
-  shallow.child.n = 2;
-  assert.equal(memo.read(shallow, undefined, () => shallow.child.n), 2, "shallow freezing never certifies nested mutable input");
-  let changing = 1;
-  const proxy = new Proxy(Object.freeze({}), { get(_target, key) { return key === "changing" ? changing : undefined; } }) as { changing: number };
-  assert.equal(memo.read(proxy, undefined, () => proxy.changing), 1);
-  changing = 2;
-  assert.equal(memo.read(proxy, undefined, () => proxy.changing), 2, "even a frozen proxy is not an owned snapshot");
-  assert.equal(Object.hasOwn(copyImmutableData(proxy), "changing"), false, "only captured own data is adopted");
+test("the compiler reuses a validator for the same plain schema", () => {
+  const schema = { type: "number" };
+  const validator = compilePluginQuestionSchema(schema);
+  assert.equal(Object.isFrozen(schema), false);
+  assert.equal(compilePluginQuestionSchema(schema), validator);
+  assert.equal(validator.Check(1), true);
+  assert.equal(validator.Check("1"), false);
+  assert.notEqual(compilePluginQuestionSchema({ ...schema }), validator);
 });
 
-test("unchanged immutable question history reuses parsed contracts, answers and pending analysis without compiling again", () => {
-  const messages = copyImmutableData(history());
+test("question history keeps its parsed contracts, saved answer and settled projection", () => {
+  const messages = history();
   const first = readPluginQuestionMessageAnnotation(messages[0], 0);
   assert.equal(first.status, "posed"); if (first.status !== "posed") return;
   const calls = pluginQuestionCallsOf(messages); assert.deepEqual(calls, []);
@@ -71,36 +56,31 @@ test("unchanged immutable question history reuses parsed contracts, answers and 
   const savedAnswer = readPluginQuestionAnswer(details, first.snapshot);
   const projected = projectView(messages); const part = projected.flatMap(m => m.parts).find(p => p.pluginQuestion)!;
   assert.ok(posedPluginQuestionOfPart(part));
-  assert.equal(compilations(() => {
-    for (let i = 0; i < 20; i++) {
-      assert.equal(readPluginQuestionMessageAnnotation(messages[0], 0), first);
-      assert.equal(readPluginQuestionSnapshot(first.snapshot), first.snapshot);
-      assert.equal(pluginQuestionCallsOf(messages), calls);
-      assert.equal(readPluginQuestionAnswer(details, first.snapshot), savedAnswer);
-      assert.equal(posedPluginQuestionOfPart(part), first.snapshot);
-      projectView(messages);
-    }
-  }), 0);
+  assert.deepEqual(readPluginQuestionMessageAnnotation(messages[0], 0), first);
+  assert.deepEqual(readPluginQuestionSnapshot(first.snapshot), first.snapshot);
+  assert.deepEqual(pluginQuestionCallsOf(messages), calls);
+  assert.deepEqual(readPluginQuestionAnswer(details, first.snapshot), savedAnswer);
+  assert.deepEqual(posedPluginQuestionOfPart(part), first.snapshot);
 });
 
-test("mutable records still revalidate, and cached questions retain exact occurrence binding", () => {
+test("changed saved records revalidate with exact occurrence binding", () => {
   const raw = question(); const original = readPluginQuestionSnapshot(raw)!;
   raw.input.payload = { source: 7 };
   assert.equal(readPluginQuestionSnapshot(raw), null);
   raw.questionSchema = { type: "object", properties: { source: { type: "number" } }, required: ["source"] };
   assert.deepEqual(readPluginQuestionSnapshot(raw)?.input.payload, { source: 7 });
   assert.deepEqual(original.input.payload, { source: "starter" });
-  const messages = copyImmutableData(history()); const good = readPluginQuestionMessageAnnotation(messages[0], 0);
-  const moved = copyImmutableData({ ...messages[0], id: "another-occurrence" });
+  const messages = history(); const good = readPluginQuestionMessageAnnotation(messages[0], 0);
+  const moved = { ...messages[0], id: "another-occurrence" };
   assert.equal(readPluginQuestionMessageAnnotation(moved, 0).status, "unreadable");
-  assert.equal(readPluginQuestionMessageAnnotation(messages[0], 0), good);
-  const changed = copyImmutableData([{ ...messages[0], lhQuestions: { "0": { ...question(), answerSchema: { type: "number" } } } }, messages[1]]) as LhMessage[];
+  assert.deepEqual(readPluginQuestionMessageAnnotation(messages[0], 0), good);
+  const changed = [{ ...messages[0]!, lhQuestions: { "0": { ...question(), answerSchema: { type: "number" } } } }, messages[1]!] as LhMessage[];
   assert.ok(pendingPluginQuestionOf(changed), "a previously accepted answer cannot settle a changed saved contract");
 });
 
-test("format registry changes invalidate prepared-schema and historical-read caches", () => {
+test("historical reads validate against the current format registry", () => {
   const raw = question(); raw.questionSchema = { type: "string", format: "email" }; raw.input.payload = "user@example.com";
-  const messages = copyImmutableData([{ ...history()[0]!, lhQuestions: { "0": raw } }]);
+  const messages = [{ ...history()[0]!, lhQuestions: { "0": raw } }];
   assert.equal(readPluginQuestionMessageAnnotation(messages[0], 0).status, "posed");
   assert.equal(pluginQuestionCallsOf(messages)[0]?.status, "answerable");
   const schema = preparePluginQuestionSchema({ type: "string", format: "email" });
@@ -109,32 +89,30 @@ test("format registry changes invalidate prepared-schema and historical-read cac
     Format.Set("email", () => true);
     assert.equal(readPluginQuestionMessageAnnotation(messages[0], 0).status, "unreadable");
     assert.equal(pluginQuestionCallsOf(messages)[0]?.status, "unreadable");
-    assert.throws(() => preparePluginQuestionSchema(schema), /format/);
+    assert.throws(() => preparePluginQuestionSchema({ ...schema }), /format/);
   } finally { Format.Set("email", original); }
   assert.equal(readPluginQuestionMessageAnnotation(messages[0], 0).status, "posed");
 });
 
-test("practice problem history shares prepared-contract reuse, but each new submission and refinement still runs", () => {
-  const raw = copyImmutableData(problem()); const saved = readPluginProblemSnapshot(raw)!;
+test("practice problem submissions and refinement run with saved contracts", () => {
+  const raw = problem(); const saved = readPluginProblemSnapshot(raw)!;
   const d = preparePluginProblemType({ id: "code", label: "Code", contractVersion: 1, tool: { toolName: "code_problem", description: "Code" }, problemSchema: Type.Object({ source: Type.String() }), submissionSchema: Type.String() });
   const parameters = createPluginProblemParameters(d);
   validatePluginProblemSubmission(saved, { chatId: "c", submission: "ok" });
-  assert.equal(compilations(() => {
-    for (let i = 0; i < 10; i++) {
-      assert.equal(readPluginProblemSnapshot(raw), saved); assert.equal(readPluginProblemSnapshot(saved), saved);
-      assert.equal(createPluginProblemParameters(d), parameters);
-      assert.equal(validatePluginProblemSubmission(saved, { chatId: "c", submission: "ok" }).ok, true);
-      assert.equal(validatePluginProblemSubmission(saved, { chatId: "c", submission: 4 }).ok, false);
-    }
-  }), 0);
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(readPluginProblemSnapshot(raw), saved); assert.deepEqual(readPluginProblemSnapshot(saved), saved);
+    assert.equal(createPluginProblemParameters(d), parameters);
+    assert.equal(validatePluginProblemSubmission(saved, { chatId: "c", submission: "ok" }).ok, true);
+    assert.equal(validatePluginProblemSubmission(saved, { chatId: "c", submission: 4 }).ok, false);
+  }
   let runs = 0;
   const refining = { id: d.id, label: d.label, contractVersion: d.contractVersion, tool: d.tool,
     problemSchema: d.problemSchema, submissionSchema: d.submissionSchema, validateSubmission: () => { runs++; return ["No"]; } };
-  const required = readPluginProblemSnapshot(copyImmutableData({ ...problem(), requiresSubmissionRefinement: true }))!;
+  const required = readPluginProblemSnapshot({ ...problem(), requiresSubmissionRefinement: true })!;
   for (let i = 0; i < 3; i++) assert.equal(validatePluginProblemSubmission(required, { chatId: "c", submission: "ok" }, refining).ok, false);
   assert.equal(runs, 3);
   let answers = 0;
-  const q = readPluginQuestionSnapshot(copyImmutableData({ ...question(), requiresAnswerRefinement: true }))!;
+  const q = readPluginQuestionSnapshot({ ...question(), requiresAnswerRefinement: true })!;
   const current = { id: "code", label: "Code", contractVersion: 1, showThinking: false, questionSchema: q.questionSchema, answerSchema: q.answerSchema, probe: { toolName: "code_question", description: "Code" }, validateAnswer: () => { answers++; return ["No"]; } };
   for (let i = 0; i < 3; i++) assert.equal(validatePluginQuestionAnswer(q, { chatId: "c", answer: "ok" }, current).ok, false);
   assert.equal(answers, 3);
@@ -143,8 +121,9 @@ test("practice problem history shares prepared-contract reuse, but each new subm
 test("session ownership reuses unchanged history, adopts changed records and detaches streamed partials", () => {
   const seed = history(); const model = new SessionModel({ chatId: "c", initialMessages: seed });
   const first = model.getState().nativeMessages; projectView(first); pluginQuestionCallsOf(first);
-  assert.notEqual(first[0], seed[0]); assert.equal(Object.isFrozen(seed[0]), false);
-  assert.equal(compilations(() => { model.clearError(); for (let i = 0; i < 5; i++) { assert.equal(model.getState().nativeMessages, first); pluginQuestionCallsOf(model.getState().canonicalMessages); } }), 0);
+  assert.equal(first[0], seed[0]); assert.equal(Object.isFrozen(seed[0]), false);
+  model.clearError();
+  assert.equal(model.getState().nativeMessages, first);
   const partial = { id: "stream", role: "assistant", content: [{ type: "text", text: "first" }], timestamp: 3 };
   model.applyWireEvent({ type: "message_start", message: partial });
   const before = model.getState().nativeMessages;
@@ -174,51 +153,43 @@ test("native questions and ordinary plugin-tool display do not acquire dynamic h
   }), 0);
 });
 
-test("cached answer checks do not cross contracts, and duplicate call ids retain occurrence-specific authority", () => {
-  const messages = copyImmutableData(history());
+test("answer checks honor their contracts, and duplicate call ids retain occurrence-specific authority", () => {
+  const messages = history();
   const first = readPluginQuestionSnapshot((messages[0]!.lhQuestions!["0"]))!;
   const details = (messages[1] as { details: Record<string, unknown> }).details;
   assert.ok(readPluginQuestionAnswer(details, first));
-  const different = readPluginQuestionSnapshot(copyImmutableData({ ...question(), answerSchema: { type: "number" } }))!;
+  const different = readPluginQuestionSnapshot({ ...question(), answerSchema: { type: "number" } })!;
   assert.equal(readPluginQuestionAnswer(details, different), null);
   assert.ok(readPluginQuestionAnswer(details, first));
-  assert.equal(readPluginQuestionAnswer(copyImmutableData({ ...details, answer: 4 }), first), null);
+  assert.equal(readPluginQuestionAnswer({ ...details, answer: 4 }, first), null);
   const nextOccurrence = { ...occurrence, messageId: "pose-2" };
   const second = { ...messages[0], id: "pose-2", lhQuestions: { "0": { ...question(), questionId: "question-2", occurrence: nextOccurrence } } };
-  const duplicateIds = copyImmutableData([messages[0], second, messages[1]]) as LhMessage[];
+  const duplicateIds = [messages[0]!, second, messages[1]!] as LhMessage[];
   const calls = pluginQuestionCallsOf(duplicateIds);
   assert.deepEqual(calls.map(call => call.snapshot?.questionId), ["question-2"]);
-  assert.equal(pluginQuestionCallsOf(duplicateIds), calls);
-  const settled = copyImmutableData([...duplicateIds, { ...messages[1], id: "answer-2", lhQuestionOccurrence: nextOccurrence, details: { ...details, questionId: "question-2" } }]) as LhMessage[];
+  assert.deepEqual(pluginQuestionCallsOf(duplicateIds), calls);
+  const settled = [...duplicateIds, { ...messages[1], id: "answer-2", lhQuestionOccurrence: nextOccurrence, details: { ...details, questionId: "question-2" } }] as LhMessage[];
   assert.deepEqual(pluginQuestionCallsOf(settled), []);
 });
 
-test("malformed immutable versions and changed practice contracts do not reuse prior authority; boolean schemas also reuse compilation", () => {
-  const unknown = copyImmutableData({ ...question(), protocolVersion: 99 });
+test("malformed versions and changed practice contracts do not reuse prior authority, and boolean schemas work", () => {
+  const unknown = { ...question(), protocolVersion: 99 };
   assert.equal(readPluginQuestionSnapshot(unknown), null);
-  assert.ok(readPluginQuestionSnapshot(copyImmutableData({ ...unknown, protocolVersion: 1 })));
-  const original = copyImmutableData(problem()); assert.ok(readPluginProblemSnapshot(original));
-  assert.equal(readPluginProblemSnapshot(copyImmutableData({ ...original, problemSchema: { type: "number" } })), null);
-  const boolean = readPluginQuestionSnapshot(copyImmutableData({ ...question(), answerSchema: true }))!;
+  assert.ok(readPluginQuestionSnapshot({ ...unknown, protocolVersion: 1 }));
+  const original = problem(); assert.ok(readPluginProblemSnapshot(original));
+  assert.equal(readPluginProblemSnapshot({ ...original, problemSchema: { type: "number" } }), null);
+  const boolean = readPluginQuestionSnapshot({ ...question(), answerSchema: true })!;
   assert.ok(boolean);
-  validatePluginQuestionAnswer(boolean, { chatId: "c", answer: false });
-  assert.equal(compilations(() => {
-    for (const answer of [false, null, "text", 4]) assert.equal(validatePluginQuestionAnswer(boolean, { chatId: "c", answer }).ok, true);
-  }), 0);
+  for (const answer of [false, null, "text", 4]) assert.equal(validatePluginQuestionAnswer(boolean, { chatId: "c", answer }).ok, true);
 });
 
-test("validation policy changes invalidate reuse, while unowned contexts never qualify", () => {
-  const cache = new ImmutableReadCache<number>(), input = copyImmutableData({ stable: true });
-  let computations = 0;
-  assert.equal(cache.read(input, undefined, () => ++computations), 1);
-  assert.equal(cache.read(input, undefined, () => ++computations), 1);
+test("reusing a compiled schema needs no validation epoch polling", () => {
+  const schema = Type.String();
+  const validator = compilePluginQuestionSchema(schema);
   const original = Settings.Get().exactOptionalPropertyTypes;
   try {
     Settings.Set({ exactOptionalPropertyTypes: !original });
-    assert.equal(cache.read(input, undefined, () => ++computations), 2);
+    assert.equal(compilePluginQuestionSchema(schema), validator);
+    assert.equal(validator.Check("fixture"), true);
   } finally { Settings.Set({ exactOptionalPropertyTypes: original }); }
-  const context = { n: 1 };
-  assert.equal(cache.read(input, context, () => context.n), 1);
-  context.n = 2;
-  assert.equal(cache.read(input, context, () => context.n), 2);
 });

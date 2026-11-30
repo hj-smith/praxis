@@ -1,8 +1,7 @@
 /** Bounded plugin-question contracts and browser-safe saved-authority helpers. */
 import type { Static, TSchema } from "typebox";
 import type { PluginCleanup } from "./plugins.ts";
-import { checkPluginSchema, preparePluginSchema } from "./plugin-validation.ts";
-import { copyImmutableData, ImmutableReadCache } from "./immutable-data.ts";
+import { Compile } from "typebox/compile";
 import { Format } from "typebox/format";
 import { validatePluginSubmissionImages, type PluginSubmissionImages } from "./plugin-submissions.ts";
 
@@ -145,33 +144,22 @@ export function validatePluginQuestionInput(definition: PluginQuestionTypeDefini
 export function validatePluginQuestionAnswer(snapshot: PluginQuestionSnapshot, context: { chatId: string; answer: unknown }, definition?: PluginQuestionTypeDefinition): PluginQuestionValidationResult<JsonValue> {
 	return validateAnswer(snapshot, context, definition);
 }
-const annotations = new ImmutableReadCache<PluginQuestionAnnotationRead>();
-const boundAnnotations = new ImmutableReadCache<PluginQuestionAnnotationRead>();
-const messageAnnotations = new ImmutableReadCache<PluginQuestionAnnotationRead>();
-const answers = new ImmutableReadCache<PluginQuestionAnswer | null>();
-const cancellations = new ImmutableReadCache<PluginQuestionCancellation | null>();
 export function readPluginQuestionAnnotation(value: unknown, expectedOccurrence?: PluginQuestionOccurrence): PluginQuestionAnnotationRead {
-	try {
-		const cache = expectedOccurrence ? boundAnnotations : annotations;
-		const result = cache.read(value, expectedOccurrence ? pluginQuestionOccurrenceKey(expectedOccurrence) : undefined, () => readAnnotation(value, expectedOccurrence));
-		// A successfully hydrated, immutable snapshot is already canonical. Keep
-		// bound reads separate so a mismatched occurrence cannot poison this entry.
-		if (result.status === "posed") annotations.seed(result.snapshot, undefined, result);
-		return result;
-	} catch { return { status: "unreadable" }; }
+	try { return readAnnotation(value, expectedOccurrence); }
+	catch { return { status: "unreadable" }; }
 }
 export function readPluginQuestionMessageAnnotation(message: unknown, contentIndex: number): PluginQuestionAnnotationRead {
-	try { return messageAnnotations.read(message, contentIndex, () => readMessageAnnotation(message, contentIndex)); } catch { return { status: "unreadable" }; }
+	try { return readMessageAnnotation(message, contentIndex); } catch { return { status: "unreadable" }; }
 }
 export function readPluginQuestionSnapshot(value: unknown, expectedOccurrence?: PluginQuestionOccurrence): PluginQuestionSnapshot | null {
 	const result = readPluginQuestionAnnotation(value, expectedOccurrence);
 	return result.status === "posed" ? result.snapshot : null;
 }
 export function readPluginQuestionAnswer(value: unknown, snapshot?: PluginQuestionSnapshot): PluginQuestionAnswer | null {
-	return answers.read(value, snapshot, () => readAnswer(value, snapshot));
+	return readAnswer(value, snapshot);
 }
 export function readPluginQuestionCancellation(value: unknown, snapshot?: PluginQuestionSnapshot): PluginQuestionCancellation | null {
-	return cancellations.read(value, snapshot, () => readCancellation(value, snapshot));
+	return readCancellation(value, snapshot);
 }
 export function pluginQuestionOccurrenceKey(occurrence: PluginQuestionOccurrence): string {
 	return JSON.stringify([occurrence.messageId, occurrence.contentIndex, occurrence.toolCallId, occurrence.toolName]);
@@ -294,11 +282,22 @@ function pointerTarget(root: unknown, ref: unknown): unknown {
 	if (typeof current !== "boolean" && !record(current)) throw new Error("Plugin question schema reference must target a schema");
 	return current;
 }
-/** Compile the exact persistable representation, not the original runtime object. */
-const schemas = new ImmutableReadCache<TSchema>();
+const validators = new WeakMap<object, ReturnType<typeof Compile>>();
+export function compilePluginQuestionSchema(schema: TSchema) {
+	if (typeof schema !== "object" || schema === null) return Compile(schema);
+	const cached = validators.get(schema);
+	if (cached) return cached;
+	const validator = Compile(schema);
+	validators.set(schema, validator);
+	return validator;
+}
+
+/** Compile the exact persistable representation. Only canonical copies can be reused as-is. */
+const preparedSchemas = new WeakSet<object>();
 export function preparePluginQuestionSchema(schema: unknown): TSchema {
-	const prepared = schemas.read(schema, undefined, () => prepareSchema(schema));
-	if (typeof prepared === "object" && prepared !== null) schemas.seed(prepared, undefined, prepared);
+	if (typeof schema === "object" && schema !== null && preparedSchemas.has(schema)) return schema as TSchema;
+	const prepared = prepareSchema(schema);
+	if (typeof prepared === "object" && prepared !== null) preparedSchemas.add(prepared);
 	return prepared;
 }
 function prepareSchema(schema: unknown): TSchema {
@@ -321,8 +320,8 @@ function prepareSchema(schema: unknown): TSchema {
 			if (typeof target !== "boolean" && !nodes.has(target)) throw new Error("Plugin question references must target schema positions");
 		}
 	});
-	const prepared = copyImmutableData(saved) as TSchema;
-	preparePluginSchema(prepared);
+	const prepared = saved as TSchema;
+	compilePluginQuestionSchema(prepared);
 	return prepared;
 }
 
@@ -356,11 +355,16 @@ function prepareDefinition<Q extends TSchema, A extends TSchema>(definition: Plu
 		...(definition.gradeAnswer ? { gradeAnswer: definition.gradeAnswer } : {}),
 	});
 }
-const parameterSchemas = { probe: new ImmutableReadCache<TSchema>(), teach: new ImmutableReadCache<TSchema>() };
+const parameterSchemas = { probe: new WeakMap<object, TSchema>(), teach: new WeakMap<object, TSchema>() };
 function parametersFor(definition: PluginQuestionTypeDefinition, variant: PluginQuestionVariant): TSchema {
 	if (!variantOf(variant) || !definition[variant]) throw new Error("Plugin question variant is not registered");
 	const schema = preparePluginQuestionSchema(definition.questionSchema);
-	return parameterSchemas[variant].read(schema, undefined, () => buildParameters(schema, variant));
+	if (typeof schema !== "object" || schema === null) return buildParameters(schema, variant);
+	const cached = parameterSchemas[variant].get(schema);
+	if (cached) return cached;
+	const parameters = buildParameters(schema, variant);
+	parameterSchemas[variant].set(schema, parameters);
+	return parameters;
 }
 function buildParameters(schema: TSchema, variant: PluginQuestionVariant): TSchema {
 	const payload = clonePluginQuestionJson(schema);
@@ -375,13 +379,12 @@ function buildParameters(schema: TSchema, variant: PluginQuestionVariant): TSche
 		},
 		required: variant === "teach" ? ["type", "nodeId", "question", "payload"] : ["question", "payload"],
 	};
-	const prepared = copyImmutableData(parameters) as TSchema;
-	preparePluginSchema(prepared);
-	return prepared;
+	compilePluginQuestionSchema(parameters);
+	return parameters;
 }
 function problems<T>(message: string): PluginQuestionValidationResult<T> { return { ok: false, problems: [message] }; }
 function schemaAccepts(schema: unknown, value: JsonValue): boolean {
-	return checkPluginSchema(preparePluginQuestionSchema(schema), value);
+	return compilePluginQuestionSchema(preparePluginQuestionSchema(schema)).Check(value);
 }
 function refinement(callback: ((context: never) => unknown) | undefined, context: unknown): string[] {
 	if (!callback) return [];
@@ -400,7 +403,7 @@ function refinement(callback: ((context: never) => unknown) | undefined, context
 function validateInput(definition: PluginQuestionTypeDefinition, context: { chatId: string; variant: PluginQuestionVariant; input: unknown }): PluginQuestionValidationResult<PluginQuestionInput> {
 	try {
 		const input = clonePluginQuestionJson(context.input);
-		if (!variantOf(context.variant) || !definition[context.variant] || !checkPluginSchema(parametersFor(definition, context.variant), input)) return problems("Question does not satisfy its saved input contract.");
+		if (!variantOf(context.variant) || !definition[context.variant] || !compilePluginQuestionSchema(parametersFor(definition, context.variant)).Check(input)) return problems("Question does not satisfy its saved input contract.");
 		const accepted = freezePluginQuestionValue(input) as PluginQuestionInput;
 		const errors = refinement(definition.validateQuestion, { chatId: context.chatId, variant: context.variant, contractVersion: definition.contractVersion, input: accepted });
 		return errors.length ? { ok: false, problems: errors } : { ok: true, value: accepted };
@@ -459,7 +462,7 @@ function readAnnotation(value: unknown, expected?: PluginQuestionOccurrence): Pl
 		};
 		const input = validateInput(historicalDefinition, { chatId: "", variant: attempt.variant, input: saved.input });
 		if (!input.ok) return unreadable();
-		return { status: "posed", snapshot: copyImmutableData({ ...attempt, ...identity, input: input.value, questionSchema, answerSchema, showThinking: saved.showThinking, requiresAnswerRefinement: saved.requiresAnswerRefinement }) };
+		return { status: "posed", snapshot: { ...attempt, ...identity, input: input.value, questionSchema, answerSchema, showThinking: saved.showThinking, requiresAnswerRefinement: saved.requiresAnswerRefinement } };
 	} catch { return unreadable(); }
 }
 function readMessageAnnotation(message: unknown, contentIndex: number): PluginQuestionAnnotationRead {

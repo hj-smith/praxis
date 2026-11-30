@@ -63,7 +63,7 @@ for (const result of [false, null, 0, "", { score: 0, notes: [false, null] }] sa
 	const prepared = preparePluginQuestionSubmission(f.record, f.input, f.resolve);
 	assert.equal(calls, 0, "preparation has no async or grading work");
 	assert.deepEqual(f.counts(), { refinements: 1, resolutions: 1 });
-	assert(Object.isFrozen(prepared.snapshot));
+	assert.equal(Object.isFrozen(prepared.snapshot), false);
 	assert.equal(prepared.signal, f.activation.signal);
 	const grading = await prepared.grade!(new AbortController().signal);
 	assert.deepEqual(grading, { result });

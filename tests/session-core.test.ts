@@ -1555,7 +1555,7 @@ describe("adoptRecord — append-only adoption", () => {
 					assert.equal(m.getState().messages.filter((message) => message.id === marker.id).length, 1);
 					assert.equal(m.getState().messages.flatMap((message) => message.parts).filter((p) => p.type === part).length, 1);
 					assert.deepEqual(m.getState().nativeMessages[1], marker, "the canonical marker's ID and all saved fields are retained");
-					assert.ok(Object.isFrozen(m.getState().nativeMessages[1]), "canonical adoption owns an immutable copy rather than the caller's mutable object");
+					assert.equal(m.getState().nativeMessages[1], marker, "canonical adoption passes through the saved marker");
 				};
 				assertReconciled();
 				for (let repeat = 0; repeat < 2; repeat++) {

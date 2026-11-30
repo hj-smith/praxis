@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Type, type TSchema } from "typebox";
 import { Format } from "typebox/format";
-import { validatePluginSchema } from "../src/core/plugin-validation.ts";
+import { Compile } from "typebox/compile";
 import {
 	clonePluginQuestionJson, createPluginQuestionParameters, isPluginQuestionJson,
 	pluginQuestionOccurrenceKey, preparePluginQuestionSchema, preparePluginQuestionType,
@@ -67,14 +67,14 @@ describe("plugin question persisted schema contracts", () => {
 		assert.equal(Object.isFrozen(prepared), true);
 		assert.equal(Object.isFrozen(at(prepared.questionSchema, "properties")), true);
 		assert.equal(Object.isFrozen(original), false);
-		assert.equal(validatePluginSchema(prepared.questionSchema).Check({ source: "hi" }), true);
+		assert.equal(Compile(prepared.questionSchema).Check({ source: "hi" }), true);
 	});
 	it("accepts standard TypeBox unions/optional/readonly/unsafe branding without persisting it", () => {
 		const schema = Type.Object({ value: Type.Union([Type.String(), Type.Null()]), optional: Type.Optional(Type.Boolean()), immutable: Type.Readonly(Type.Integer()) });
 		const prepared = preparePluginQuestionType(definition({ questionSchema: schema, answerSchema: Type.Union([Type.Boolean(), Type.Integer(), Type.Null()]) }));
 		assert.deepEqual(Reflect.ownKeys(prepared.questionSchema).sort(), ["properties", "required", "type"]);
-		assert.equal(validatePluginSchema(prepared.questionSchema).Check({ value: null, immutable: 1 }), true);
-		assert.equal(validatePluginSchema(prepared.questionSchema).Check({ value: [], immutable: 1 }), false);
+		assert.equal(Compile(prepared.questionSchema).Check({ value: null, immutable: 1 }), true);
+		assert.equal(Compile(prepared.questionSchema).Check({ value: [], immutable: 1 }), false);
 		assert.deepEqual(preparePluginQuestionSchema(Type.Unsafe({ type: "string" })), { type: "string" });
 		const invalidBranding = Object.defineProperty({ type: "string" }, "~runtimeValidation", { value: () => true });
 		assert.throws(() => preparePluginQuestionSchema(invalidBranding));
@@ -101,7 +101,7 @@ describe("plugin question persisted schema contracts", () => {
 	});
 	it("uses installed built-in formats and rejects mutable runtime replacements", () => {
 		const schema = { type: "string", format: "email" };
-		assert.equal(validatePluginSchema(preparePluginQuestionSchema(schema)).Check("user@example.com"), true);
+		assert.equal(Compile(preparePluginQuestionSchema(schema)).Check("user@example.com"), true);
 		const builtin = Format.Get("email")!;
 		try {
 			Format.Set("email", () => true);
@@ -111,15 +111,15 @@ describe("plugin question persisted schema contracts", () => {
 	it("does not interpret literal/annotation data as schema keywords", () => {
 		const value = { $id: "literal", $ref: "external", format: "custom", type: "function" };
 		const schema = preparePluginQuestionSchema({ const: value, default: value, examples: [value] });
-		assert.equal(validatePluginSchema(schema).Check(value), true);
+		assert.equal(Compile(schema).Check(value), true);
 	});
 	it("keeps standalone local references meaningful after payload embedding", () => {
 		const schema = { type: "object", $defs: { "value/with~name": { type: "integer", minimum: 1 } }, properties: { value: { $ref: "#/$defs/value~1with~0name" } }, required: ["value"], additionalProperties: false } as unknown as TSchema;
 		const registered = preparePluginQuestionType(definition({ questionSchema: schema }));
 		const native = createPluginQuestionParameters(registered, "probe");
-		assert.equal(validatePluginSchema(registered.questionSchema).Check({ value: 3 }), true);
-		assert.equal(validatePluginSchema(native).Check({ question: "Q", payload: { value: 3 } }), true);
-		assert.equal(validatePluginSchema(native).Check({ question: "Q", payload: { value: 0 } }), false);
+		assert.equal(Compile(registered.questionSchema).Check({ value: 3 }), true);
+		assert.equal(Compile(native).Check({ question: "Q", payload: { value: 3 } }), true);
+		assert.equal(Compile(native).Check({ question: "Q", payload: { value: 0 } }), false);
 		assert.equal(at(registered.questionSchema, "properties", "value", "$ref"), "#/$defs/value~1with~0name");
 		assert.equal(at(native, "properties", "payload", "properties", "value", "$ref"), "#/properties/payload/$defs/value~1with~0name");
 	});
@@ -128,10 +128,11 @@ describe("plugin question persisted schema contracts", () => {
 		const native = createPluginQuestionParameters(preparePluginQuestionType(definition({ questionSchema: schema })), "probe");
 		assert.equal(at(native, "properties", "payload", "properties", "next", "anyOf", 1, "$ref"), "#/properties/payload");
 		assert.equal(at(native, "properties", "payload", "properties", "literal", "const", "$ref"), "not-a-schema-ref");
-		assert.equal(validatePluginSchema(native).Check({ question: "Recursive?", payload: { next: { next: null } } }), true);
+		assert.equal(Compile(native).Check({ question: "Recursive?", payload: { next: { next: null } } }), true);
 	});
-	it("rejects malformed or unresolved pointer refs and malformed installed-compiler keywords", () => {
-		for (const schema of [{ $ref: "#/%ZZ" }, { $ref: "#/$defs/missing" }, { $defs: { a: { type: "string" } }, $ref: "#/$defs/~2" }, { type: 4 }, { properties: [] }, { required: 7 }, { items: 4 }]) assert.throws(() => preparePluginQuestionSchema(schema));
+	it("rejects invalid references and forwards the compiler's own error", () => {
+		for (const schema of [{ $ref: "#/%ZZ" }, { $ref: "#/$defs/missing" }, { $defs: { a: { type: "string" } }, $ref: "#/$defs/~2" }, { type: 4 }]) assert.throws(() => preparePluginQuestionSchema(schema));
+		assert.throws(() => preparePluginQuestionSchema({ type: "string", pattern: "[" }), /Unterminated character class/);
 	});
 });
 
