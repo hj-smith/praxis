@@ -5,6 +5,7 @@ import { afterEach, test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { PluginQuestionAnswered } from "../components/plugin-question-slots.tsx";
+import { PluginQuestionPart } from "../components/plugin-question-part.tsx";
 import { readPluginQuestionAnswer, type PluginQuestionAnswer, type PluginQuestionSnapshot } from "../src/core/plugin-questions.ts";
 import type { QuestionRendererRegistration } from "../components/plugin-manager.ts";
 
@@ -58,6 +59,15 @@ async function expandAnswer(document: Document) {
 	await act(async () => { trigger.click(); });
 	assert.equal(trigger.getAttribute("aria-expanded"), "true");
 }
+
+test("failed plugin question renders the host's original error text", () => {
+	const errorText = "TypeError: x is undefined";
+	const markup = renderToStaticMarkup(<PluginQuestionPart chatId="chat" part={{
+		type: "tool-code", state: "output-error", errorText,
+		pluginQuestion: { status: "attempt", attempt: snapshot },
+	}} />);
+	assert.equal(parseHTML(markup).document.querySelector('[role="status"]')?.textContent, errorText);
+});
 
 test("saved reading thinking is above the actual answered card; answer thinking is a native in-card row", () => {
 	const answer = savedAnswer({ readingThinking: "  reading first\n then decide  ", thinking: "  answering now\n keep indent  " });
@@ -165,7 +175,7 @@ test("custom answered code owns only its slot; native thinking and images remain
 	await cleanup!(); cleanup = undefined; assert.equal(disposed, 1);
 });
 
-for (const grading of [{ result: false }, { result: null }, { result: { tests: [false, null] } }, { error: "Runner failed" }]) test(`answered renderer receives owned frozen grading ${JSON.stringify(grading)} without freezing its signal`, async () => {
+for (const grading of [{ result: false }, { result: null }, { result: { tests: [false, null] } }, { error: "Runner failed" }]) test(`answered renderer receives owned writable grading ${JSON.stringify(grading)} without freezing its signal`, async () => {
 	const posed: PluginQuestionSnapshot = { ...snapshot, protocolVersion: 2, requiresGrading: true };
 	const persisted = { ...savedAnswer(), grading };
 	let contextSeen = false;
@@ -176,8 +186,8 @@ for (const grading of [{ result: false }, { result: null }, { result: { tests: [
 			contextSeen = true; signal = context.signal;
 			assert.deepEqual(context.grading, grading);
 			assert.notEqual(context.grading, grading);
-			assert.ok(Object.isFrozen(context)); assert.ok(Object.isFrozen(context.grading));
-			if (context.grading && "result" in context.grading && typeof context.grading.result === "object" && context.grading.result !== null) assert.ok(Object.isFrozen(context.grading.result));
+			assert.ok(Object.isFrozen(context)); assert.equal(Object.isFrozen(context.grading), false);
+			if (context.grading && "result" in context.grading && typeof context.grading.result === "object" && context.grading.result !== null) assert.equal(Object.isFrozen(context.grading.result), false);
 			assert.equal(Object.isFrozen(context.signal), false);
 			container.textContent = "Plugin answer only";
 		},

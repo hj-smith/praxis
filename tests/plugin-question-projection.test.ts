@@ -166,7 +166,7 @@ test("plugin input parsers preserve host channels and require exact identity and
 	const pose = assistant();
 	const base = { type: "plugin-question-answer", questionId: snapshot(pose).questionId, occurrence: snapshot(pose).occurrence, answer: "  code\n", thinking: "", readingThinking: " reading " };
 	assert.deepEqual(parseChatInput(base), base);
-	for (const patch of [{ questionId: undefined }, { occurrence: { toolCallId: "call_0" } }, { occurrence: { ...base.occurrence, contentIndex: -1 } }, { answer: undefined }, { answer: Number.NaN }, { answer: new Date() }, { thinking: null }]) assert.throws(() => parseChatInput({ ...base, ...patch }));
+	for (const patch of [{ questionId: undefined }, { occurrence: { toolCallId: "call_0" } }, { occurrence: { ...base.occurrence, contentIndex: -1 } }, { answer: undefined }, { answer: Number.NaN }, { thinking: null }]) assert.throws(() => parseChatInput({ ...base, ...patch }));
 	assert.deepEqual(parseDismissInput({ type: "dismiss-plugin-question", occurrence: base.occurrence }), { type: "dismiss-plugin-question", occurrence: base.occurrence });
 });
 

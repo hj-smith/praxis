@@ -31,7 +31,7 @@ test("registration validation, owner binding, readiness refresh and predicate fa
 	for (const definition of [{ id: "Upper", intercept() {} }, { id: "valid", priority: Infinity, intercept() {} }, { id: "valid", priority: 0.1, intercept() {} }, { id: "valid", intercept: null }]) assert.throws(() => context.registerSubmissionInterceptor(definition as never));
 	let pending = false, notifications = 0;
 	manager.subscribe(() => { notifications++; });
-	const definition = { id: "pending", hasPendingInput(value: PluginSubmissionTarget) { assert.equal(this.id, "pending"); assert.ok(Object.isFrozen(value)); return pending; }, intercept() { assert.equal(this.id, "pending"); } };
+	const definition = { id: "pending", hasPendingInput(value: PluginSubmissionTarget) { assert.equal(this.id, "pending"); assert.equal(Object.isFrozen(value), false); return pending; }, intercept() { assert.equal(this.id, "pending"); } };
 	const off = context.registerSubmissionInterceptor(definition);
 	assert.throws(() => context.registerSubmissionInterceptor(definition), /Duplicate/);
 	assert.equal(manager.hasPendingSubmissionInput(target), false); pending = true;

@@ -42,16 +42,16 @@ export function preparePluginShortcut(value: unknown): PluginActionShortcut {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
 	const { scope, defaultBinding } = value as Record<string, unknown>;
 	if (defaultBinding !== undefined && !isPluginShortcutBinding(defaultBinding)) return invalid();
-	if (scope === "app") return Object.freeze({ scope, ...(defaultBinding !== undefined ? { defaultBinding } : {}) });
+	if (scope === "app") return { scope, ...(defaultBinding !== undefined ? { defaultBinding } : {}) };
 	if (!scope || typeof scope !== "object" || Array.isArray(scope)) return invalid();
 	const { sessions, views } = scope as Record<string, unknown>;
 	if (sessions !== undefined && (!Array.isArray(sessions) || sessions.some(kind => kind !== "teaching" && kind !== "practice"))) return invalid();
 	if (views !== undefined && (!Array.isArray(views) || views.some(id => typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)))) return invalid();
 	if (!(Array.isArray(sessions) && sessions.length) && !(Array.isArray(views) && views.length)) return invalid();
-	return Object.freeze({ scope: Object.freeze({
-		...(sessions ? { sessions: Object.freeze([...sessions as ("teaching" | "practice")[]]) } : {}),
-		...(views ? { views: Object.freeze([...views as string[]]) } : {}),
-	}), ...(defaultBinding !== undefined ? { defaultBinding } : {}) });
+	return { scope: {
+		...(sessions ? { sessions: [...sessions as ("teaching" | "practice")[]] } : {}),
+		...(views ? { views: [...views as string[]] } : {}),
+	}, ...(defaultBinding !== undefined ? { defaultBinding } : {}) };
 }
 export function pluginShortcutScopesOverlap(a: PluginShortcutCandidate, b: PluginShortcutCandidate): boolean {
 	const x = a.shortcut.scope, y = b.shortcut.scope;

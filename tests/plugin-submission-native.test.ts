@@ -96,6 +96,11 @@ test("strict admission verifies declared bytes and decodes images, rather than a
 	const prepared = await prepareSubmissionImages([image()], { model });
 	assert.deepEqual(dimensions(prepared![0]!), [2, 1]);
 	assert.equal(prepared!.length, 1);
+	const png = image(1, 1);
+	const padded = png.data.endsWith("=") ? png : image(2, 2);
+	assert.match(padded.data, /=$/);
+	const unpadded = { ...padded, data: padded.data.slice(0, -1) };
+	assert.deepEqual(await prepareSubmissionImages([unpadded], { model }), await prepareSubmissionImages([padded], { model }));
 	assert.deepEqual(await prepareSubmissionImageChannels({ answer: [], thinking: [image()] }, { model }), { thinking: prepared });
 	assert.equal(await prepareSubmissionImageChannels({ answer: [] }, { model }), undefined);
 	await assert.rejects(prepareSubmissionImages([image()], { model: textModel }), /does not support images/);
