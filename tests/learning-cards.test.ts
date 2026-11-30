@@ -169,13 +169,17 @@ test("MCP read/review/full access redacts answer_points in BOTH content and stru
 		else assert.ok(question.answer_points.length);
 	}
 });
-test("list_teaching_priorities keeps 20-cluster/raw-item bounds and 250-char card summaries", () => {
+test("list_teaching_priorities counts card summaries in the overview budget and returns whole groups", () => {
 	const clusters = Array.from({ length: 40 }, (_, i) => ({ ...cluster, cluster_id: `c${i}`, item_ids: Array.from({ length: 40 }, (_, j) => `i${j}`) }));
 	const inbox = Array.from({ length: 40 }, (_, i) => ({ ...item, inbox_id: `i${i}`, text: "x".repeat(2000) }));
 	const card_summaries = Object.fromEntries(clusters.map(cluster => [cluster.cluster_id, { status: "ready" as const, cluster_version: "a".repeat(64), summary: "x".repeat(2000) }]));
 	const view = safeTeachingPriorities({ clusters, inbox, needsTeaching: [], card_summaries });
-	assert.equal(view.clusters!.length, 20); assert.ok(view.clusters![0]!.learning_card!.summary!.length < 350);
-	assert.equal(safeTeachingPriorities({ clusters, inbox, needsTeaching: [], card_summaries }, "c0").items!.length, 20);
+	assert.ok("clusters" in view);
+	assert.ok(JSON.stringify(view).length <= 40_000);
+	assert.ok(view.more! > 0);
+	assert.equal(view.clusters!.length + view.more!, clusters.length);
+	assert.equal(view.clusters![0]!.learning_card!.summary, `[BEGIN LEARNER CONTENT]\n${"x".repeat(2000)}\n[END LEARNER CONTENT]`);
+	assert.equal(safeTeachingPriorities({ clusters, inbox, needsTeaching: [], card_summaries }, "c0").items!.length, 40);
 });
 test("manual API returns 202 without waiting for research", async () => {
 	let scheduled = false;

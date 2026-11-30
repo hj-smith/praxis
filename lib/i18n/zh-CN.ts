@@ -61,6 +61,8 @@ export const zhCN: Dictionary = {
   "companion.planSave": "保存",
   "companion.planCancel": "取消",
   "companion.planFailed": "计划失败：{reason}",
+  "companion.inboxEmbedFailed": "整理时向量服务出错：{reason}",
+  "companion.inboxRecallFailed": "召回出错：{reason}",
   "companion.copy019": "忘了",
   "companion.copy020": "有点难",
   "companion.copy021": "记得",
