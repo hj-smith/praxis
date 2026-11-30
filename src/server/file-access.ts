@@ -3,10 +3,12 @@
  * stays in fs-shared; do NOT add a whole data/userData denial here. */
 import os from "node:os";
 import path from "node:path";
-import type { FileAccessPolicy } from "../agent/tools/file-access.ts";
+import { isFileAccessFolder, type FileAccessDiagnostic, type FileAccessFolderIssue } from "../core/file-access.ts";
+import { resolveAllowedFolder, type FileAccessPolicy } from "../agent/tools/file-access.ts";
 import { readFileAccessSettings } from "../store/settings.ts";
 
 export function expandFolder(folder: string, home: string = os.homedir()): string {
+	if (!isFileAccessFolder(folder)) throw new Error("Invalid file-access folder: expected an absolute path or ~/folder");
 	if (folder === "~") return home;
 	if (folder.startsWith("~/")) return path.join(home, folder.slice(2));
 	if (!path.isAbsolute(folder)) throw new Error("Invalid file-access folder for this server filesystem");
@@ -15,13 +17,24 @@ export function expandFolder(folder: string, home: string = os.homedir()): strin
 
 export function fileAccessPolicy(): FileAccessPolicy {
 	const result = readFileAccessSettings();
-	if (!result.ok) return { restricted: true, folders: [], error: result.error };
-	return { restricted: result.settings.restricted, folders: result.settings.folders.map((folder) => expandFolder(folder)) };
+	if (!result.ok) throw new Error(result.error);
+	const { restricted, folders } = result.settings;
+	return {
+		restricted,
+		folders: folders.flatMap(value => {
+			try { return [expandFolder(value.trim())]; }
+			catch { return []; } // These rows remain visible with their reason in Settings.
+		}),
+	};
 }
 
-/** Safe UI diagnostic, no raw JSON/file contents. A corrupt record must
- * not make the restriction toggle appear safely OFF while reads are blocked. */
-export function fileAccessConfigurationError(): string | null {
+export function fileAccessConfigurationError(): FileAccessDiagnostic | null {
 	const result = readFileAccessSettings();
-	return result.ok ? null : result.error;
+	if (!result.ok) return result.error;
+	const issues: FileAccessFolderIssue[] = [];
+	for (const [index, folder] of result.settings.folders.entries()) {
+		try { resolveAllowedFolder(expandFolder(folder.trim())); }
+		catch (error) { issues.push({ index, reason: error instanceof Error ? error.message : String(error) }); }
+	}
+	return issues.length ? issues : null;
 }

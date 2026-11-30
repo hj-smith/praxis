@@ -51,6 +51,7 @@ import { SettingsSection } from "./controls.tsx";
 import { UpdateSettings } from "./update-settings.tsx";
 import { AgentSection, composePromptSwitch } from "./agent-section.tsx";
 import type { ModelsSettings } from "@/src/core";
+import type { FileAccessDiagnostic } from "@/src/core/file-access";
 import { MENU_CLOSE_EVENT, MENU_OPEN_EVENT } from "@/components/menu-shell";
 import { notifySettingsSaved } from "@/components/settings-signal";
 import { KeysSection } from "./keys-section.tsx";
@@ -92,10 +93,10 @@ interface SettingsWriteOrder {
 	issued: number;
 	acknowledged: number;
 	record?: UserSettings;
-	fileAccessError?: string | null;
+	fileAccessError?: FileAccessDiagnostic | null;
 	pendingWrites: number;
 	promptDeletion?: Promise<void>;
-	listeners: Set<(record: UserSettings, fileAccessError: string | null) => void>;
+	listeners: Set<(record: UserSettings, fileAccessError: FileAccessDiagnostic | null) => void>;
 }
 const newWriteOrder = (): SettingsWriteOrder => ({ issued: 0, acknowledged: 0, pendingWrites: 0, listeners: new Set() });
 // Settings runs on supported browsers that predate Promise.withResolvers.
@@ -211,7 +212,7 @@ export function SettingsDialogBody({
 		undefined,
 	);
 	const [error, setError] = useState<string | null>(null);
-	const [fileAccessError, setFileAccessError] = useState<string | null>(null);
+	const [fileAccessError, setFileAccessError] = useState<FileAccessDiagnostic | null>(null);
 	// MenuShell open-count — drives the content column's scroll lock.
 	const [openMenus, setOpenMenus] = useState(0);
 	const contentRef = useRef<HTMLDivElement | null>(null);
@@ -276,7 +277,7 @@ export function SettingsDialogBody({
 	// acknowledged snapshot to whichever Settings instance is mounted now.
 	useEffect(() => {
 		const authority = writeOrder.current;
-		const apply = (record: UserSettings, fileAccessError: string | null) => {
+		const apply = (record: UserSettings, fileAccessError: FileAccessDiagnostic | null) => {
 			setRecord(record);
 			setFileAccessError(fileAccessError);
 		};
@@ -290,7 +291,7 @@ export function SettingsDialogBody({
 		const authority = writeOrder.current;
 		const acknowledgedAtRead = authority.acknowledged;
 		let alive = true;
-		const applyLoaded = (loaded: UserSettings | null, fileAccessError: string | null = null) => {
+		const applyLoaded = (loaded: UserSettings | null, fileAccessError: FileAccessDiagnostic | null = null) => {
 			if (!alive) return;
 			const unchanged = authority.acknowledged === acknowledgedAtRead;
 			if (unchanged && loaded) {
@@ -304,7 +305,7 @@ export function SettingsDialogBody({
 			.then((r) =>
 				r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`)),
 			)
-			.then((body: { settings: UserSettings | null; fileAccessError?: string; settingsNotice?: string }) => {
+			.then((body: { settings: UserSettings | null; fileAccessError?: FileAccessDiagnostic; settingsNotice?: string }) => {
 				applyLoaded(body.settings ?? { version: CURRENT_SETTINGS_VERSION }, body.fileAccessError ?? null);
 				if (body.settingsNotice) setError(body.settingsNotice);
 			})
@@ -342,7 +343,7 @@ export function SettingsDialogBody({
 				}
 				// Only the acknowledged record is canonical: never substitute the
 				// request body, including when normalization leaves the old value.
-				const reply = (await res.json().catch(() => null)) as { settings?: UserSettings; fileAccessError?: string } | null;
+				const reply = (await res.json().catch(() => null)) as { settings?: UserSettings; fileAccessError?: FileAccessDiagnostic } | null;
 				const stored = reply?.settings;
 				if (!stored || typeof stored !== "object" || Array.isArray(stored) || stored.version !== 1 ||
 					!stored[section] || typeof stored[section] !== "object" || Array.isArray(stored[section])) {
