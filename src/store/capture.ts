@@ -1,27 +1,24 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { positiveCaptureSetting } from "../core/capture-settings.ts";
 import { acquireLease, LeaseBusy } from "./lease-lock.ts";
 import { PATHS } from "../../config.ts";
 import { captureSchema, teachingFlagSchema, type CaptureInput, type TeachingFlagInput, type TeachingPriorities, type InboxItem, type TeachingTicket, type InboxOrganization } from "../core/capture.ts";
-import { CaptureError, sha, validateAttachment } from "./capture-validation.ts";
+import { CaptureError, sha, decodeAttachment } from "./capture-validation.ts";
 export { CaptureError } from "./capture-validation.ts";
 
 interface Event { key: string; fingerprint: string; id: string; expires: number }
 interface Entry { type: "inbox" | "ticket"; item: InboxItem | TeachingTicket; owner: string; event?: Event }
-export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = process.env, clock = Date.now, freeSpace = (root: string) => { const fs = statfsSync(root); return fs.bavail * fs.bsize; }) {
+export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = process.env, clock = Date.now) {
  const root = path.resolve(dataDir);
  const positive = (key: string, fallback: number) => positiveCaptureSetting(env, key, fallback);
- const blobCap = positive("LH_CAPTURE_BLOB_MAX_BYTES", 100 * 1024 ** 3);
- const minFree = positive("LH_CAPTURE_MIN_FREE_BYTES", 5 * 1024 ** 3);
  const staleMs = positive("LH_CAPTURE_LOCK_STALE_SECONDS", 30) * 1000;
- let diskCache: { at: number; free: number } | undefined;
  let fence: (() => void) | undefined;
  const ttl = positive("LH_CAPTURE_EVENT_TTL_DAYS", 7) * 86400000;
  const inbox = new Map<string, InboxItem>(), tickets = new Map<string, TeachingTicket>();
  const events = new Map<string, Event>(), owners = new Map<string, string>();
- let loadedSize = -1, blobBytes = 0, needsNewline = false;
+ let loadedSize = -1, needsNewline = false;
  function inside(...segments: string[]) {
   mkdirSync(root, { recursive: true }); const realRoot = realpathSync(root); let current = root;
   for (const segment of segments) { current = path.join(current, segment); if (existsSync(current)) { const relative = path.relative(realRoot, realpathSync(current)); if (relative.startsWith("..") || path.isAbsolute(relative)) throw new CaptureError("Capture path escapes data directory"); } }
@@ -64,8 +61,6 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
    for (const item of state.needsTeaching) if (!tickets.has(item.ticket_id)) append({ type: "ticket", item: { ...item, status: item.status ?? "open" }, owner: "legacy" });
    renameSync(legacy, inside("capture", "state.migrated.json"));
   }
-  const blobs = inside("capture", "blobs");
-  blobBytes = existsSync(blobs) ? readdirSync(blobs).reduce((sum, name) => sum + statSync(inside("capture", "blobs", name)).size, 0) : 0;
  }
  function transaction<T>(fn: () => T): T {
   mkdirSync(inside("capture"), { recursive: true }); const lock = inside("capture", "write.lock");
@@ -124,8 +119,8 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
   closeInbox(id: string) { transaction(() => { const item = inbox.get(id); if (item) append({ type: "inbox", item: { ...item, status: "resolved" }, owner: owners.get(id)! }); }); },
   capture(raw: CaptureInput, owner = "local"): InboxItem {
    const parsed = captureSchema.safeParse(raw);
-   if (!parsed.success) throw new CaptureError("Invalid capture input", parsed.error.issues.some(issue => issue.code === "too_big" && issue.path.includes("base64")) ? 413 : 400);
-   const input = parsed.data; const attachment = input.attachment ? validateAttachment(input.attachment) : undefined;
+   if (!parsed.success) throw new CaptureError(parsed.error.issues.map(issue => `${issue.path.join(".") || "capture"}: ${issue.message}`).join("; "));
+   const input = parsed.data; const attachment = input.attachment ? decodeAttachment(input.attachment) : undefined;
    const { attachment: _encoded, ...metadata } = input;
    const fingerprint = sha(JSON.stringify({ ...metadata, attachment: attachment?.metadata }));
    return transaction(() => {
@@ -135,12 +130,17 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
      mkdirSync(inside("capture", "blobs"), { recursive: true });
      const blob = inside("capture", "blobs", attachment.metadata.sha256);
      if (!existsSync(blob)) {
-      blobBytes = readdirSync(inside("capture", "blobs")).reduce((sum, name) => sum + statSync(inside("capture", "blobs", name)).size, 0);
-      if (blobBytes + attachment.bytes.length > blobCap) throw new CaptureError("Blob-store quota exceeded", 507, "quota_exceeded");
-      if (!diskCache || clock() - diskCache.at >= 5000) diskCache = { at: clock(), free: freeSpace(root) };
-      if (diskCache.free - attachment.bytes.length < minFree) throw new CaptureError("Data drive has insufficient free space", 507, "disk_low");
+      const temp = inside("capture", "blobs", `${randomUUID()}.tmp`);
       fence?.();
-      writeFileSync(blob, attachment.bytes, { mode: 0o600, flag: "wx" }); blobBytes += attachment.bytes.length; diskCache.free -= attachment.bytes.length;
+      try {
+       writeFileSync(temp, attachment.bytes, { mode: 0o600, flag: "wx" });
+       fence?.();
+       renameSync(temp, blob);
+      } catch (error) {
+       // Do not leave a partial file at the attachment's content hash.
+       try { rmSync(temp, { force: true }); } catch { /* Keep the original write failure. */ }
+       throw error;
+      }
      }
     }
     const item: InboxItem = { ...metadata, inbox_id: randomUUID(), created_at: new Date(clock()).toISOString(), status: "open", source: input.url || attachment ? "share" : "capture", ...(input.url ? { fetch_status: "pending" } : {}), ...(attachment ? { attachment: attachment.metadata } : {}) };

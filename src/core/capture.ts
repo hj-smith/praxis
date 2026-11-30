@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { CardSummary } from "./learning-card.ts";
 
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_CAPTURE_BODY_BYTES = 15 * 1024 * 1024;
 export const captureSchema = z.object({
 	kind: z.enum(["question", "confusion", "resource", "goal", "language_gap"]),
@@ -13,7 +12,7 @@ export const captureSchema = z.object({
 	attachment: z.object({
 		filename: z.string().min(1).max(512),
 		mime: z.string().max(150),
-		base64: z.string().max(4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3)),
+		base64: z.string(),
 	}).optional(),
 }).refine(value => value.text.trim() || value.title.trim() || value.url || value.attachment, "Supply text, a title, a URL, or an attachment");
 export const teachingFlagSchema = z.object({

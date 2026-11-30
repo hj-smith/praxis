@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import type { CaptureByteBudget } from "./capture-budget.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Scope } from "./token-store.ts";
 import { captureSchema, teachingFlagSchema, type InboxItem, type TeachingTicket } from "../src/core/capture.ts";
@@ -8,55 +6,98 @@ import type { RecallResult } from "../src/core/recall.ts";
 export const CAPTURE_TOOL_SCOPES: Readonly<Record<string, Scope>> = Object.freeze({ capture: "review", flag_for_teaching: "review" });
 export interface CaptureDependencies {
 	owner?: () => string;
-	budget?: CaptureByteBudget;
 	request: (pathname: string, init: RequestInit) => Promise<Response>;
 }
-async function bounded<T>(work: Promise<T>, milliseconds: number): Promise<T> {
-	let timer: ReturnType<typeof setTimeout>;
-	try { return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Request timed out; retry with the same event_id")), milliseconds); })]); }
-	finally { clearTimeout(timer!); }
+
+class CaptureFailure extends Error {
+	constructor(message: string, readonly status: number, readonly code: string, readonly unconfirmed = false) { super(message); }
 }
+
+function errorMessage(error: unknown): string {
+	if (!(error instanceof Error)) return String(error);
+	const cause = error.cause;
+	return cause instanceof Error ? `${error.message}（${cause.message}）` : error.message;
+}
+
+function transportFailure(error: unknown): CaptureFailure {
+	const info = error as { code?: string; cause?: { code?: string } } | null;
+	const code = info?.code ?? info?.cause?.code;
+	if (code === "LH_OFFLINE" || code === "ECONNREFUSED" || code === "ENOTFOUND") {
+		return new CaptureFailure(errorMessage(error), 503, code);
+	}
+	const timeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || code === "ETIMEDOUT");
+	return new CaptureFailure(errorMessage(error), timeout ? 504 : 502, code ?? (timeout ? "request_timeout" : "connection_lost"), true);
+}
+
+function nextAction(failure: CaptureFailure, eventId?: string): string {
+	if (failure.unconfirmed) return eventId ? "结果尚未确认，请使用相同的事件编号重试。" : "结果尚未确认，请先检查收件箱或待学列表，再决定是否重试。";
+	if (/ENOSPC/.test(failure.message) || failure.code === "ENOSPC" || failure.code === "disk_low" || failure.status === 507) return "请释放存储空间后再试。";
+	if (failure.code === "event_conflict") return "这次内容有变化，请使用新的事件编号。";
+	if (failure.code === "LH_OFFLINE" || failure.code === "ECONNREFUSED" || failure.code === "ENOTFOUND") return "请检查电脑上的 LearnHarness 是否已启动并可连接。";
+	if (failure.status === 413) return "此上传入口拒绝了请求大小，请检查上传入口的限制。";
+	if (failure.status === 400 || failure.status === 404 || failure.status === 415) return "请按错误原因修正输入后再试。";
+	if (failure.status === 401 || failure.status === 403) return "请核对手机端的连接权限。";
+	if (failure.status === 503) return "请稍后再试。";
+	return "请按错误原因处理后再试。";
+}
+
 export function registerCaptureTools(server: McpServer, deps: CaptureDependencies) {
 	const result = (spoken: string, data: Record<string, unknown>, isError = false) => ({ content: [{ type: "text" as const, text: JSON.stringify({ spoken, data }) }], structuredContent: { spoken, data }, ...(isError ? { isError: true } : {}) });
-	const post = async <T>(pathname: string, body: unknown) => {
-		const response = await deps.request(pathname, { method: "POST", headers: { "Content-Type": "application/json", "x-lh-capture-owner": deps.owner?.() ?? "local" }, body: JSON.stringify(body), signal: AbortSignal.timeout(2600) });
-		if (!response.ok) { const detail = await response.json().catch(() => ({})) as { data?: { code?: string } }; throw Object.assign(new Error(`Capture request failed (${response.status})`), { status: response.status, code: detail.data?.code }); }
-		return (await response.json() as { data: T }).data;
+	const failureResult = (operation: "capture" | "flag", eventId: string | undefined, error: unknown) => {
+		const failure = error instanceof CaptureFailure ? error : new CaptureFailure(errorMessage(error), 500, `${operation}_failed`);
+		const guidance = nextAction(failure, eventId);
+		const label = operation === "capture" ? "保存" : "标记";
+		return result(`${label}${failure.unconfirmed ? "未确认" : "失败"}：${failure.message}。${guidance}`, {
+			error: failure.message, http_status: failure.status, code: failure.code, guidance,
+		}, true);
 	};
+
+	const post = async <T>(pathname: string, body: unknown, attachment = false): Promise<T> => {
+		const request: RequestInit = {
+			method: "POST", headers: { "Content-Type": "application/json", "x-lh-capture-owner": deps.owner?.() ?? "local" },
+			body: JSON.stringify(body), ...(attachment ? {} : { signal: AbortSignal.timeout(2600) }),
+		};
+		let response: Response;
+		try { response = await deps.request(pathname, request); }
+		catch (error) { throw transportFailure(error); }
+		let text: string;
+		try { text = await response.text(); }
+		catch (error) {
+			if (response.ok) throw new CaptureFailure(errorMessage(error), 502, "response_lost", true);
+			throw new CaptureFailure(`HTTP ${response.status}（${errorMessage(error)}）`, response.status, "upstream_error", response.status === 504);
+		}
+		let payload: { error?: string; data?: { code?: string; error?: string } | T } | null = null;
+		try { payload = JSON.parse(text); } catch (error) {
+			if (response.ok) throw new CaptureFailure(errorMessage(error), 502, "response_unreadable", true);
+		}
+		if (!response.ok) {
+			const detail = payload?.data as { code?: string; error?: string } | undefined;
+			throw new CaptureFailure(payload?.error ?? detail?.error ?? (text || `HTTP ${response.status}`),
+				response.status, detail?.code ?? "upstream_error", response.status === 504 || response.status === 408);
+		}
+		if (!payload?.data) throw new CaptureFailure("收件接口未返回保存结果", 502, "response_unreadable", true);
+		return payload.data as T;
+	};
+
 	server.registerTool("capture", {
 		title: "Capture a note, shared URL or file",
-		description: "Save the learner's words for later teaching. URLs are stored without fetching, with fetch_status=pending. Optional attachment={filename,mime,base64}, maximum 10 MiB decoded; jpeg/png/heic/webp/pdf/docx/txt/md only. Use event_id for safe retries. Review scope. Returns promptly, with related propositions when recall is available.",
+		description: "Save the learner's words for later teaching. URLs are stored without fetching, with fetch_status=pending. Optional attachment={filename,mime,base64}. Supply event_id so an unconfirmed request can be retried safely. Review scope. Returns related propositions when recall is available.",
 		inputSchema: captureSchema,
 	}, async input => {
 		try {
-			return await bounded((async () => {
-				const deadline = Date.now() + 2650;
-				let refund: (() => void) | undefined;
-				if (input.attachment) {
-					const bytes = Buffer.from(input.attachment.base64, "base64").length;
-					refund = deps.budget?.reserve(deps.owner?.() ?? "local", bytes, input.event_id, createHash("sha256").update(JSON.stringify(input)).digest("hex"));
-				}
-				let item: InboxItem;
-				try { item = await post<InboxItem>("/api/inbox", input); }
-				catch (error) {
-					const status = (error as { status?: number }).status;
-					if (status && ((status >= 400 && status < 500) || status === 507)) refund?.();
-					throw error;
-				}
-				let related: RecallResult[] = [];
-				const query = [input.text, input.title, input.context].filter(Boolean).join(" ");
-				const recallBudget = Math.min(1500, deadline - Date.now());
-				if (query.trim() && recallBudget > 100) {
-					try {
-						related = await bounded((async () => {
-							const response = await deps.request(`/api/recall?q=${encodeURIComponent(query)}&limit=6`, { signal: AbortSignal.timeout(recallBudget) });
-							return response.ok ? (await response.json() as RecallResult[]).filter(item => item.kind === "proposition") : [];
-						})(), recallBudget);
-					} catch { /* Saving succeeds even when recall is unavailable. */ }
-				}
-				return result("已保存到学习收件箱。", { inbox_id: item.inbox_id, item, related_propositions: related });
-			})(), 2750);
-		} catch (error) { return result("保存未确认，请使用相同的事件编号重试。", { error: "Capture failed or timed out; retry with the same event_id", http_status: (error as { status?: number }).status ?? 504, code: (error as { code?: string }).code ?? (error as { cause?: string }).cause ?? "capture_failed" }, true); }
+			const deadline = Date.now() + 2650;
+			const item = await post<InboxItem>("/api/inbox", input, !!input.attachment);
+			let related: RecallResult[] = [];
+			const query = [input.text, input.title, input.context].filter(Boolean).join(" ");
+			const recallBudget = Math.min(1500, deadline - Date.now());
+			if (query.trim() && recallBudget > 100) {
+				try {
+					const response = await deps.request(`/api/recall?q=${encodeURIComponent(query)}&limit=6`, { signal: AbortSignal.timeout(recallBudget) });
+					if (response.ok) related = (await response.json() as RecallResult[]).filter(item => item.kind === "proposition");
+				} catch { /* Saving succeeds even when recall is unavailable. */ }
+			}
+			return result("已保存到学习收件箱。", { inbox_id: item.inbox_id, item, related_propositions: related });
+		} catch (error) { return failureResult("capture", input.event_id, error); }
 	});
 	server.registerTool("flag_for_teaching", {
 		title: "Flag propositions for teaching",
@@ -64,8 +105,8 @@ export function registerCaptureTools(server: McpServer, deps: CaptureDependencie
 		inputSchema: teachingFlagSchema,
 	}, async input => {
 		try {
-			const ticket = await bounded(post<TeachingTicket>("/api/review/flag", input), 2750);
+			const ticket = await post<TeachingTicket>("/api/review/flag", input);
 			return result("已标记为需要教学。", { ticket_id: ticket.ticket_id });
-		} catch (error) { return result("标记未确认，请使用相同的事件编号重试。", { error: "Flag failed or timed out; retry with the same event_id", http_status: (error as { status?: number }).status ?? 504, code: (error as { code?: string }).code ?? (error as { cause?: string }).cause ?? "flag_failed" }, true); }
+		} catch (error) { return failureResult("flag", input.event_id, error); }
 	});
 }
