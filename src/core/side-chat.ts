@@ -38,7 +38,7 @@ import {
 	userFacingTextOf,
 } from "./native-messages.ts";
 import { activeCompactionOf, keptIndexFor } from "./compaction.ts";
-import { citationsToReadableText, collectCitations } from "./citations.ts";
+import { citationsToReadableText } from "./citations.ts";
 import { messageMarkdown } from "./session-markdown.ts";
 import { answeredOptionLetters } from "./answer-presentation.ts";
 import { displayedOptionLetter, questionDisplayOptions, type QuestionAnswerData } from "./question-core.ts";
@@ -201,15 +201,6 @@ export function sideConversationEntries(record: Pick<ChatRecord, "messages" | "s
 	});
 }
 
-// ─── limits ──────────────────────────────────────────────────────────────────
-
-/** The longest question the route accepts (characters). */
-export const SIDE_QUESTION_MAX_CHARS = 8_000;
-/** At most this many attached quotes per question. */
-export const SIDE_QUOTES_MAX = 5;
-/** Each attached quote / anchor block is clipped to this many characters. */
-export const SIDE_QUOTE_MAX_CHARS = 4_000;
-
 // ─── input ───────────────────────────────────────────────────────────────────
 
 export class SideChatInputError extends Error {}
@@ -232,10 +223,6 @@ export interface SideAskInput {
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
-function clip(text: string, max: number): string {
-	return text.length > max ? `${text.slice(0, max)}…` : text;
-}
-
 /** Validate the anchor shape; the server separately checks it points at
  *  real teacher prose in the record. */
 export function parseSideAnchor(raw: unknown): SideChatAnchor {
@@ -251,7 +238,7 @@ export function parseSideAnchor(raw: unknown): SideChatAnchor {
 		messageId: a.messageId,
 		partId: a.partId,
 		blockIndex: a.blockIndex,
-		blockText: clip(a.blockText, SIDE_QUOTE_MAX_CHARS),
+		blockText: a.blockText,
 	};
 }
 
@@ -260,37 +247,30 @@ export function parseSideAskInput(raw: unknown): SideAskInput {
 	if (!raw || typeof raw !== "object") throw new SideChatInputError("body must be an object");
 	const body = raw as Record<string, unknown>;
 	if (body.requestId !== undefined && (typeof body.requestId !== "string" || !ID_RE.test(body.requestId))) throw new SideChatInputError("requestId is invalid");
-	if (body.working !== undefined && (typeof body.working !== "string" || body.working.length > SIDE_QUESTION_MAX_CHARS)) throw new SideChatInputError("working is invalid or too long");
+	if (body.working !== undefined && typeof body.working !== "string") throw new SideChatInputError("working must be a string");
 	const extra = { ...(typeof body.requestId === "string" ? { requestId: body.requestId } : {}), ...(typeof body.working === "string" ? { working: body.working } : {}) };
 	if (body.retry === true) {
 		if (typeof body.threadId !== "string" || !ID_RE.test(body.threadId)) throw new SideChatInputError("retry needs a valid threadId");
 		return { threadId: body.threadId, text: "", quotes: [], retry: true, ...extra };
 	}
-	const text = typeof body.text === "string" ? body.text.trim() : "";
-	if (!text) throw new SideChatInputError("text must be a non-empty string");
-	if (text.length > SIDE_QUESTION_MAX_CHARS) throw new SideChatInputError(`text exceeds ${SIDE_QUESTION_MAX_CHARS} characters`);
-	const quotesRaw = body.quotes ?? [];
-	if (!Array.isArray(quotesRaw) || quotesRaw.some((q) => typeof q !== "string")) {
+	const text = body.text;
+	if (typeof text !== "string" || !text.trim()) throw new SideChatInputError("text must be a non-empty string");
+	const quotes = body.quotes ?? [];
+	if (!Array.isArray(quotes) || quotes.some((q) => typeof q !== "string")) {
 		throw new SideChatInputError("quotes must be an array of strings");
 	}
-	const quotes = (quotesRaw as string[]).map((q) => q.trim()).filter(Boolean);
-	if (quotes.length > SIDE_QUOTES_MAX) throw new SideChatInputError(`at most ${SIDE_QUOTES_MAX} quotes per question`);
 	const quoteCitations = body.quoteCitations;
-	if (quoteCitations !== undefined) {
-		if (!Array.isArray(quoteCitations) || quoteCitations.length !== quotes.length || quotes.length !== quotesRaw.length) throw new SideChatInputError("quoteCitations must match the quotes");
-		for (const [index, value] of quoteCitations.entries()) {
-			const citation = typeof value === "string" && value.length <= 128_000 ? collectCitations(value) : [];
-			if (citation.length !== 1 || citation[0]!.source !== value || citation[0]!.citation.text.trim() !== clip(quotes[index]!, SIDE_QUOTE_MAX_CHARS)) throw new SideChatInputError("quote citation is invalid or does not match its passage");
-		}
+	if (quoteCitations !== undefined && (!Array.isArray(quoteCitations) || quoteCitations.length !== quotes.length || quoteCitations.some((link) => typeof link !== "string"))) {
+		throw new SideChatInputError("quoteCitations must be an array of strings aligned with quotes");
 	}
-	const references = quoteCitations === undefined ? {} : { quoteCitations: quoteCitations as string[] };
+	const fields = { text, quotes, ...extra, ...(quoteCitations === undefined ? {} : { quoteCitations }) };
 	const threadId = body.threadId;
 	if (threadId !== undefined) {
 		if (typeof threadId !== "string" || !ID_RE.test(threadId)) throw new SideChatInputError("threadId is invalid");
-		return { threadId, text, quotes: quotes.map((q) => clip(q, SIDE_QUOTE_MAX_CHARS)), ...extra, ...references };
+		return { threadId, ...fields };
 	}
 	if (body.anchor === undefined) throw new SideChatInputError("either threadId or anchor is required");
-	return { anchor: parseSideAnchor(body.anchor), text, quotes: quotes.map((q) => clip(q, SIDE_QUOTE_MAX_CHARS)), ...extra, ...references };
+	return { anchor: parseSideAnchor(body.anchor), ...fields };
 }
 
 /** Parse the window-state body ({open: boolean}). */
@@ -587,7 +567,7 @@ function quoteBlocks(quotes: readonly string[] | undefined): string {
  * user turn; earlier answers replay as assistant turns (a failed or
  * stopped answer keeps its partial text plus a note, so roles alternate).
  */
-export function sideChatModelTurns(thread: SideChatThread, lessonDocument: string): SideModelTurn[] {
+export function sideChatModelTurns(thread: SideChatThread, lessonDocument: string, retryWorking?: string): SideModelTurn[] {
 	const turns: SideModelTurn[] = [];
 	thread.messages.forEach((message, i) => {
 		if (message.role === "user") {
@@ -601,6 +581,9 @@ export function sideChatModelTurns(thread: SideChatThread, lessonDocument: strin
 			const quotes = quoteBlocks(message.quotes);
 			if (quotes) parts.push(`The learner highlighted:\n\n${quotes}`);
 			parts.push(`Side question: ${message.text}`);
+			const savedWorking = "working" in message && typeof message.working === "string" ? message.working : undefined;
+			const working = i === thread.messages.length - 1 && retryWorking?.trim() ? retryWorking : savedWorking;
+			if (working?.trim()) parts.push(`Learner's current working (not submitted):\n${working}`);
 			turns.push({ role: "user", text: parts.join("\n\n") });
 		} else {
 			const notes: string[] = [];

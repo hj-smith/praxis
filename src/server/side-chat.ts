@@ -11,7 +11,6 @@ import {
 	sideChatModelTurns, sideThreadAwaitsAnswer, type SideAskInput,
 } from "../core/side-chat.ts";
 import { collectCitations } from "../core/citations.ts";
-import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
 import { resolveSideQuestionSpec } from "../core/settings-resolution.ts";
 import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope } from "../core/settings.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
@@ -135,19 +134,16 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 			target = threads.find((thread) => thread.anchor.messageId === segment) ?? newSideThread({
 				...input.anchor, messageId: segment, partId: `${segment}-t0`, blockIndex: 0,
 				// The client chooses a segment, not what the tutor allegedly said.
-				blockText: userFacingTextOf(record.messages.find((message) => message.id === segment && message.role === "assistant")?.content ?? [], failedOutputCallIds(record.messages)).join("\n\n").slice(0, 4_000) || "This teaching segment and its associated question.",
+				blockText: userFacingTextOf(record.messages.find((message) => message.id === segment && message.role === "assistant")?.content ?? [], failedOutputCallIds(record.messages)).join("\n\n") || "This teaching segment and its associated question.",
 			});
 		}
 		if (!target) return Response.json({ error: "A teaching segment or threadId is required" }, { status: 400 });
-		if (input.quoteCitations) {
-			if (input.quoteCitations.length !== input.quotes.length) return Response.json({ error: "Quote sources do not match the passages" }, { status: 400 });
-			for (const [index, link] of input.quoteCitations.entries()) {
-				const citations = collectCitations(link);
-				const citation = citations[0]?.citation;
-				const source = citation && record.messages.find((message) => message.id === citation.messageId && message.role === "assistant");
-				if (citations.length !== 1 || citations[0]!.source !== link || !citation || citation.chatId !== chatId || citation.text.trim() !== input.quotes[index] || !source || sideSegmentId(record.messages, source.id) !== target.anchor.messageId) {
-					return Response.json({ error: "The quoted source is not in this teaching segment" }, { status: 400 });
-				}
+		for (const link of input.quoteCitations ?? []) {
+			const citation = collectCitations(link)[0]?.citation;
+			if (!citation) continue; // The passage is sent independently of its source link.
+			const source = record.messages.find((message) => message.id === citation.messageId && message.role === "assistant");
+			if (citation.chatId !== chatId || !source || sideSegmentId(record.messages, source.id) !== target.anchor.messageId) {
+				return Response.json({ error: "The quoted source is not in this teaching segment" }, { status: 400 });
 			}
 		}
 		const key = runKey(chatId, target.id);
@@ -166,20 +162,18 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 				modelThread = { ...target, messages: target.messages.slice(0, target.messages.findLastIndex((message) => message.role === "user") + 1) };
 			} else if (!sideThreadAwaitsAnswer(target)) return Response.json({ error: "Nothing to retry" }, { status: 409 });
 		} else {
-			const question = newSideQuestion(input.text, input.quotes);
+			const question = {
+				...newSideQuestion(input.text, input.quotes),
+				...(input.working === undefined ? {} : { working: input.working }),
+			};
 			if (input.quoteCitations?.length) question.quoteCitations = [...input.quoteCitations];
 			if (input.requestId) question.id = input.requestId;
 			thread = { ...target, open: true, messages: [...target.messages, question] };
 			modelThread = thread;
 		}
 		const lesson = sideChatLessonDocument(record.messages);
-		const turns = sideChatModelTurns(modelThread, lesson);
-		if (input.working?.trim()) turns[turns.length - 1]!.text += `\n\nLearner's current working (not submitted):\n${input.working.trim()}`;
+		const turns = sideChatModelTurns(modelThread, lesson, input.retry ? input.working : undefined);
 		const instructions = deps.instructions();
-		const estimatedTokens = Math.ceil((instructions.length + turns.reduce((sum, turn) => sum + turn.text.length, 0)) / 4);
-		if (engine.model.contextWindow > 0 && estimatedTokens > Math.max(1, engine.model.contextWindow - Math.min(COMPACTION_RESERVE_TOKENS, engine.model.maxTokens))) {
-			return Response.json({ error: "This side conversation and lesson exceed the selected model's context window. Select a model with a larger context window." }, { status: 400 });
-		}
 		const stored = deps.chatStore.updateSideChats(chatId, (current) => current.some((entry) => entry.id === thread.id)
 			? current.map((entry) => entry.id === thread.id ? thread : entry) : [...current, thread]);
 		if (!stored) return Response.json({ error: "Unknown chat" }, { status: 404 });
@@ -220,8 +214,7 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 					} catch { /* deleted session has no usage destination */ }
 				}
 			} catch (error) {
-				console.error(`[chat ${chatId}] side answer failed to save:`, error);
-				broadcast({ type: "error", error: "The side answer could not be saved." });
+				broadcast({ type: "error", error: error instanceof Error ? error.message : String(error) });
 			} finally {
 				runs.delete(key);
 				announce(chatId);

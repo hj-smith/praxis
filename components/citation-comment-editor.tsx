@@ -12,8 +12,8 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
  * THE CITATION COMMENT EDITOR (2026-10-31; behaviour follows T3 Code's
  * citation comment editor, MIT). Enter saves, ⌘/Ctrl+Enter saves and
  * sends, Shift+Enter is a newline, Escape cancels. Clicking away or moving
- * focus out commits a typed draft; an over-length draft keeps the popover
- * open rather than being dropped.
+ * focus out commits a typed draft. A comment that exceeds the citation
+ * format's current limit stays in the editor.
  */
 
 export type CommentDismissal = "escape" | "outside" | "focus-out";
@@ -47,9 +47,17 @@ export function CitationCommentEditor({ initial, onDraftChange, onSave, onCancel
 	const t = useT();
 	const controller = useOptionalInteractionLayers();
 	const [draft, setDraft] = useState(initial ?? "");
+	const [error, setError] = useState<string>();
 	const areaRef = useRef<HTMLTextAreaElement>(null);
 	const tooLong = draft.length > CITATION_MAX_COMMENT_LENGTH;
 	useEffect(() => { if (isInteractionScopeEligible(areaRef.current, controller)) areaRef.current?.focus(); }, [controller]);
+	const save = (andSend: boolean) => {
+		try {
+			onSave(draft, andSend);
+		} catch (error) {
+			setError(error instanceof Error ? error.message : String(error));
+		}
+	};
 	return (
 		<div className="flex flex-col gap-2">
 			<textarea
@@ -68,15 +76,14 @@ export function CitationCommentEditor({ initial, onDraftChange, onSave, onCancel
 					event.preventDefault();
 					event.stopPropagation();
 					if (action === "cancel") onCancel();
-					else if (!tooLong) onSave(draft, action === "save-send");
+					else if (!tooLong) save(action === "save-send");
 				}}
 			/>
-			{tooLong ? (
-				<p role="status" className="text-xs text-destructive">{t("upstream.citationLength")}</p>
-			) : null}
+			{tooLong && <p role="status" className="text-xs text-destructive">{t("upstream.citationLength")}</p>}
+			{error && <p role="alert" className="text-xs text-destructive">{error}</p>}
 			<div className="flex justify-end gap-2">
 				<Button type="button" size="xs" variant="outline" onPointerDown={(event) => event.preventDefault()} onClick={onCancel}>{t("upstream.cancel")}</Button>
-				<Button type="button" size="xs" disabled={tooLong} onPointerDown={(event) => event.preventDefault()} onClick={() => onSave(draft, false)}>
+				<Button type="button" size="xs" disabled={tooLong} onPointerDown={(event) => event.preventDefault()} onClick={() => save(false)}>
 					{tooLong ? t("upstream.citationShorten") : t("upstream.save")}
 				</Button>
 			</div>
