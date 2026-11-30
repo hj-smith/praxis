@@ -3,35 +3,31 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, beforeEach, it } from "node:test";
-import { folderDeletionScope, type GraphNode } from "../src/core/index.ts";
+import { chainSourceDirectory, type GraphNode } from "../src/core/index.ts";
 
-// The sidebar's folder Delete (owner, 2026-11-18): the folder, its
-// subfolders and every session inside go; imported notes inside move to the
-// deleted folder's parent; the traces choice applies to every session.
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-folder-deletion-"));
 process.env.LH_DATA_DIR = root; process.env.LH_AUTH_FILE = path.join(root, "auth.json");
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
 const { DELETE } = await import("../app/api/graph/sources/folders/[id]/route.ts");
+const { POST } = await import("../app/api/graph/sources/folders/[id]/restore/route.ts");
 const { stores } = await import("../src/server/stores.ts");
 const { sourceDirectory } = await import("../src/server/source-organization.ts");
-const { deleteFolderWithSessions } = await import("../src/server/source-deletion.ts");
-const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
+const { moveChat } = await import("../src/store/chats.ts");
+const { registerTurn, unregisterTurn } = await import("../src/server/turn-runs.ts");
+const { registerJobAbort, unregisterJobAbort } = await import("../src/agent/subagents/aborts.ts");
 beforeEach(() => { fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(root); fs.writeFileSync(process.env.LH_AUTH_FILE!, "{}\n"); });
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-const scopeOf = (id: string) => folderDeletionScope(sourceDirectory.read(), id);
-const remove = (id: string, mode: string | null, scope: unknown = scopeOf(id)) => DELETE(
-	new Request(`http://localhost/api/graph/sources/folders/${id}${mode ? `?mode=${mode}` : ""}`, {
-		method: "DELETE", body: JSON.stringify(scope), headers: { "Content-Type": "application/json" },
-	}),
-	{ params: Promise.resolve({ id }) },
-);
+const params = (id: string) => ({ params: Promise.resolve({ id }) });
+const remove = (id: string, query = "") => DELETE(new Request(`http://localhost/api/graph/sources/folders/${id}${query}`, { method: "DELETE" }), params(id));
+const restore = (id: string) => POST(new Request(`http://localhost/api/graph/sources/folders/${id}/restore`, { method: "POST" }), params(id));
 const node = (id: string, sources: string[]): GraphNode =>
 	({ id, name: id, statement: `${id} statement`, aliases: [], createdAt: "2026-10-30", provenance: sources.map((chatId) => ({ chatId, messageId: "m" })) });
 
 function setup() {
 	const teach = stores.chatStore.createChat("Inner teaching");
 	const practice = stores.chatStore.createChat("Outer drill", "practice");
+	const alone = stores.chatStore.createChat("Individually trashed");
 	const kept = stores.chatStore.createChat("Elsewhere");
 	stores.graphStore.upsertSource({ id: "book", filePath: "book.md", importedAt: "2026-10-30" });
 	stores.graphStore.appendNode(node("teach_only", [teach.id]));
@@ -45,99 +41,103 @@ function setup() {
 	], placements: {
 		[teach.id]: { folderId: "inner" },
 		[practice.id]: { folderId: "outer" },
+		[alone.id]: { folderId: "outer" },
 		[kept.id]: { folderId: "side" },
 		book: { folderId: "inner", name: "My book" },
 	} });
-	return { teach, practice, kept };
+	return { teach, practice, alone, kept };
 }
 
-it("deletes the folder, its subfolders and every session inside; notes move to the parent; graph kept by default", async () => {
-	const { teach, practice, kept } = setup();
-	const response = await remove("outer", "preserve-graph");
-	assert.equal(response.status, 200);
-	const body = await response.json() as { deletedChatIds: string[]; graphRevision: number };
-	assert.deepEqual(new Set(body.deletedChatIds), new Set([teach.id, practice.id]), "practice sessions go too");
-	assert.equal(typeof body.graphRevision, "number");
-	assert.equal(stores.chatStore.getChat(teach.id), null);
-	assert.equal(stores.chatStore.getChat(practice.id), null);
-	assert.ok(stores.chatStore.getChat(kept.id));
+it("trashes and restores the whole folder using current placements; individually trashed chats stay in the bin", async () => {
+	const { teach, practice, alone, kept } = setup();
+	moveChat(alone.id, "trash");
+	const independent = stores.chatStore.getChat(alone.id);
+	const message = { role: "user" as const, content: "Original transcript", timestamp: 100, id: "original" };
+	stores.chatStore.saveMessages(teach.id, [message]);
+	const original = stores.chatStore.getChat(teach.id);
+	const result = await remove("outer");
+	assert.equal(result.status, 200);
+	assert.deepEqual(new Set((await result.json()).trashedChatIds), new Set([teach.id, practice.id]));
+	const view = chainSourceDirectory(sourceDirectory.read());
+	assert.deepEqual(view.organization.folders.map((f) => f.id), ["top", "side"]);
+	assert.deepEqual(view.trashedFolders?.map((f) => f.id), ["outer", "inner"]);
+	assert.ok(view.trashedFolders?.every((f) => f.trashedAt && new Date(f.trashedAt).toISOString() === f.trashedAt));
+	assert.equal(view.organization.placements.book?.folderId, "top");
+	assert.ok(!view.sources.some((source) => source.id === teach.id));
+	assert.equal(stores.chatStore.getChat(teach.id)?.trashedWith, "outer");
+	assert.deepEqual(stores.chatStore.getChat(alone.id), independent);
+	assert.deepEqual(stores.chatStore.getChat(kept.id), kept);
+	assert.equal(stores.graphStore.readNodes().length, 3);
+
+	assert.equal((await restore("outer")).status, 200);
+	assert.deepEqual(stores.chatStore.getChat(teach.id), original);
+	assert.deepEqual(stores.chatStore.getChat(practice.id), practice);
+	assert.deepEqual(stores.chatStore.getChat(alone.id), independent);
 	const { organization } = sourceDirectory.read();
-	assert.deepEqual(organization.folders.map((f) => f.id), ["top", "side"]);
-	assert.deepEqual(organization.placements, { [kept.id]: { folderId: "side" }, book: { folderId: "top", name: "My book" } });
-	assert.deepEqual(stores.graphStore.readNodes().map((n) => n.id).sort(), ["book_only", "shared", "teach_only"], "unchecked: the graph keeps their contributions");
+	assert.ok(organization.folders.every((f) => !f.trashedAt));
+	assert.equal(organization.placements[teach.id]?.folderId, "inner");
+	assert.equal(organization.placements[practice.id]?.folderId, "outer");
 });
 
-it("with traces checked the sessions' graph traces go; shared topics and notes survive", async () => {
+it("purges only the folder batch; independently trashed and outside chats survive; graph is preserved by default", async () => {
+	const { teach, practice, alone, kept } = setup();
+	moveChat(alone.id, "trash");
+	assert.equal((await remove("outer", "?purge=1")).status, 404);
+	assert.equal((await remove("outer")).status, 200);
+	const response = await remove("outer", "?purge=1");
+	assert.equal(response.status, 200);
+	assert.deepEqual(new Set((await response.json()).deletedChatIds), new Set([teach.id, practice.id]));
+	assert.equal(stores.chatStore.getChat(teach.id), null);
+	assert.equal(stores.chatStore.getChat(practice.id), null);
+	assert.ok(stores.chatStore.getChat(alone.id)?.trashedAt);
+	assert.deepEqual(stores.chatStore.getChat(kept.id), kept);
+	const { organization } = sourceDirectory.read();
+	assert.deepEqual(organization.folders.map((f) => f.id), ["top", "side"]);
+	assert.deepEqual(organization.placements, { [alone.id]: { folderId: "top" }, [kept.id]: { folderId: "side" }, book: { folderId: "top", name: "My book" } });
+	assert.deepEqual(stores.graphStore.readNodes().map((n) => n.id).sort(), ["book_only", "shared", "teach_only"]);
+});
+
+it("purge with traces checked keeps shared topics and imported notes", async () => {
 	const { teach } = setup();
-	assert.equal((await remove("outer", "delete-nodes")).status, 200);
+	assert.equal((await remove("outer")).status, 200);
+	assert.equal((await remove("outer", "?purge=1&mode=delete-nodes")).status, 200);
 	const nodes = stores.graphStore.readNodes();
 	assert.deepEqual(nodes.map((n) => n.id).sort(), ["book_only", "shared"]);
 	assert.ok(nodes.every((n) => n.provenance.every((p) => p.chatId !== teach.id)));
 });
 
-it("a top-level folder's notes move to the top level", async () => {
+it("top-level folder trash moves notes to the top level", async () => {
 	setup();
-	assert.equal((await remove("top", "preserve-graph")).status, 200);
+	assert.equal((await remove("top")).status, 200);
 	const { organization } = sourceDirectory.read();
-	assert.deepEqual(organization.folders, []);
-	assert.deepEqual(organization.placements, { book: { folderId: null, name: "My book" } });
+	assert.ok(organization.folders.every((f) => f.trashedAt));
+	assert.deepEqual(organization.placements.book, { folderId: null, name: "My book" });
 });
 
-it("a running turn inside refuses with nothing deleted; the mode is required; unknown folders 404", async () => {
-	const { teach, practice } = setup();
-	const before = structuredClone(sourceDirectory.read().organization);
-	beginTurn(teach.id);
+it("trash leaves live work alone and purge cancels the related work before removing the session", async () => {
+	const { teach, kept } = setup();
+	let stopped = 0;
+	registerTurn(teach.id, { abort: () => { assert.ok(stores.chatStore.getChat(teach.id)); stopped++; }, subscribe: () => new ReadableStream() });
+	const job = stores.jobStore.createJob({ chatId: teach.id, kind: "research", toolCallId: "busy" });
+	const jobAbort = new AbortController();
+	registerJobAbort(job.id, jobAbort);
+	const extraction = new AbortController(), unrelated = new AbortController();
+	const extractionState = globalThis as typeof globalThis & { __lhExtractionRuns?: unknown };
+	const before = extractionState.__lhExtractionRuns;
+	extractionState.__lhExtractionRuns = { running: new Map([[teach.id, { chatId: teach.id, controller: extraction }], [kept.id, { chatId: kept.id, controller: unrelated }]]), inFlight: new Set(), lastStartedAt: 0 };
 	try {
-		const response = await remove("outer", "delete-nodes");
-		assert.equal(response.status, 409);
-		const body = await response.json() as { error: string; code: string };
-		assert.equal(body.code, "turn_in_flight");
-		assert.match(body.error, /Inner teaching/);
-	} finally { endTurn(teach.id); }
-	assert.ok(stores.chatStore.getChat(teach.id) && stores.chatStore.getChat(practice.id));
-	assert.deepEqual(sourceDirectory.read().organization, before);
-	assert.equal(stores.graphStore.readNodes().length, 3);
-	assert.equal((await remove("outer", null)).status, 400);
-	assert.equal((await remove("nope", "preserve-graph", scopeOf("outer"))).status, 404);
-});
-
-it("rejects a stale confirmation even if a moved session was replaced and the count is unchanged", async () => {
-	const { teach, practice, kept } = setup();
-	const reviewed = scopeOf("outer")!;
-	sourceDirectory.change({ action: "move", kind: "source", id: teach.id, parentId: "side" });
-	sourceDirectory.change({ action: "move", kind: "source", id: kept.id, parentId: "inner" });
-	assert.equal(scopeOf("outer")!.chatIds.length, reviewed.chatIds.length);
-	const response = await remove("outer", "delete-nodes", reviewed);
-	assert.equal(response.status, 409);
-	assert.equal((await response.json()).code, "folder_scope_changed");
-	assert.ok([teach, practice, kept].every((chat) => stores.chatStore.getChat(chat.id)));
-	assert.deepEqual(sourceDirectory.read().organization.folders.map((f) => f.id), ["top", "outer", "inner", "side"]);
-	assert.equal(stores.graphStore.readNodes().length, 3);
-	assert.equal((await remove("outer", "preserve-graph")).status, 200, "a freshly reviewed scope can be deleted");
-	assert.ok(stores.chatStore.getChat(teach.id), "the moved-out chat survives");
-});
-
-it("requires a scope and protects the no-confirmation path for a folder that gained a session", async () => {
-	const { kept } = setup();
-	const state = sourceDirectory.read().organization;
-	state.folders.push({ id: "empty", name: "Empty", parentId: null, createdAt: "now" });
-	stores.sourceOrganizationStore.write(state);
-	const empty = scopeOf("empty")!;
-	assert.deepEqual(empty.chatIds, []);
-	assert.equal((await remove("empty", "preserve-graph", null)).status, 400);
-	sourceDirectory.change({ action: "move", kind: "source", id: kept.id, parentId: "empty" });
-	assert.equal((await remove("empty", "preserve-graph", empty)).status, 409);
-	assert.ok(stores.chatStore.getChat(kept.id));
-	sourceDirectory.change({ action: "move", kind: "source", id: kept.id, parentId: "side" });
-	assert.equal((await remove("empty", "preserve-graph", empty)).status, 200, "unchanged empty scopes still delete immediately");
-});
-
-it("rechecks after yielding for extraction wind-down, before starting destructive writes", async () => {
-	const { teach, practice, kept } = setup();
-	const pending = deleteFolderWithSessions("outer", "delete-nodes", scopeOf("outer"));
-	// The initial guard ran synchronously. Mutate before the continuation resumes.
-	sourceDirectory.change({ action: "move", kind: "source", id: kept.id, parentId: "inner" });
-	await assert.rejects(pending, { status: 409, code: "folder_scope_changed" });
-	assert.ok([teach, practice, kept].every((chat) => stores.chatStore.getChat(chat.id)));
-	assert.equal(stores.graphStore.readNodes().length, 3);
+		assert.equal((await remove("outer")).status, 200);
+		assert.equal(stopped, 0);
+		assert.ok(!jobAbort.signal.aborted && !extraction.signal.aborted);
+		assert.equal((await remove("outer", "?purge=1")).status, 200);
+		assert.equal(stopped, 1);
+		assert.ok(jobAbort.signal.aborted && extraction.signal.aborted);
+		assert.equal(unrelated.signal.aborted, false);
+		assert.equal(stores.jobStore.getJob(job.id), null);
+		assert.equal(stores.chatStore.getChat(teach.id), null);
+	} finally {
+		unregisterTurn(teach.id);
+		unregisterJobAbort(job.id);
+		extractionState.__lhExtractionRuns = before;
+	}
 });

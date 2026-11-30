@@ -5,6 +5,7 @@ import { after, afterEach, it } from "node:test";
 import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { ChainTableOverlay } from "../components/chain-table.tsx";
+import { SourceFolderTree } from "../components/source-folder-tree.tsx";
 import { MinimalHome } from "../components/minimal-home.tsx";
 import { ServerEventsProvider } from "../components/server-events.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
@@ -74,6 +75,45 @@ const practiceDirectory = (): SourceDirectory => ({
 	organization: { version: 1, folders: [{ id: "f", name: "Mixed folder", parentId: null, createdAt: "now" }], placements: { a: { folderId: "f" }, b: { folderId: "f" }, practice: { folderId: "f" } } },
 	sources: [...directory().sources, { id: "practice", kind: "chat", chatKind: "practice", label: "Hidden practice", createdAt: "now" }],
 });
+it("moving a nonempty source folder to the bin asks for confirmation only on permanent deletion", async () => {
+	let current = practiceDirectory();
+	const requests: string[] = [];
+	const render = () => <SourceFolderTree directory={current} groups={[]} query="" sort={{ col: "name", dir: 1 }}
+		renderSource={() => null} expanded={new Set()} onToggleExpanded={() => {}} selection={new Set()} selectedFolders={new Set()}
+		onToggleNodes={() => {}} onToggleFolder={() => {}} onAction={async () => {}} />;
+	globalThis.fetch = async (input, init) => {
+		const url = String(input);
+		requests.push(`${init?.method} ${url}`);
+		if (url.endsWith("/restore")) delete current.organization.folders[0]!.trashedAt;
+		else if (url.includes("?purge=1")) current = directory();
+		else current.organization.folders[0]!.trashedAt = "2026-11-30T00:00:00.000Z";
+		return Response.json({ ...current, graphRevision: 1, deletedChatIds: [] });
+	};
+	await mount(render());
+	await click("trash-source-folder-f");
+	assert.equal(document.querySelector('[data-testid="delete-folder-dialog"]'), null);
+	await update(render());
+	assert.equal(document.querySelector('[data-testid="folder-row-f"]'), null);
+	await click("source-folder-trash");
+	await click("restore-folder-f");
+	await update(render());
+	assert.ok(document.querySelector('[data-testid="folder-row-f"]'));
+	await click("trash-source-folder-f");
+	await update(render());
+	await click("purge-folder-f");
+	assert.ok(document.querySelector('[data-testid="delete-folder-dialog"]'));
+	assert.equal(document.querySelector<HTMLInputElement>('[data-testid="delete-traces-checkbox"]')?.checked, false);
+	await click("delete-confirm");
+	await update(render());
+	assert.equal(document.querySelector('[data-testid="purge-folder-f"]'), null);
+	assert.deepEqual(requests, [
+		"DELETE /api/graph/sources/folders/f",
+		"POST /api/graph/sources/folders/f/restore",
+		"DELETE /api/graph/sources/folders/f",
+		"DELETE /api/graph/sources/folders/f?purge=1&mode=preserve-graph",
+	]);
+});
+
 const sourceNode = (id: string, source: string): GraphNode => ({ id, name: id, statement: id, aliases: [], createdAt: "now", provenance: [{ chatId: source, messageId: "m" }] });
 it("practice provenance rows never flash before the source inventory arrives", async () => {
 	let respond!: (response: Response) => void;

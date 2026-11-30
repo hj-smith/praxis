@@ -1,15 +1,37 @@
 "use client";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 
 import { createContext, useContext, useLayoutEffect, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
-import { FolderIcon, FolderOpenIcon } from "lucide-react";
+import { FolderIcon, FolderOpenIcon, Trash2Icon } from "lucide-react";
+import { DeleteFolderDialog } from "./delete-session-dialog";
 import { cn } from "@/lib/utils";
-import { canMoveFolder, folderIsEmpty, fuzzyScore, placementOf, folderEntryCheck, type SourceEntrySelection, type OrganizationAction, type SourceDirectory } from "@/src/core";
+import { canMoveFolder, folderIsEmpty, fuzzyScore, placementOf, folderEntryCheck, type SourceEntrySelection, type OrganizationAction, type SourceDirectory, type SourceFolder } from "@/src/core";
 import type { ChainSort } from "./chain-table";
 import { chainRow } from "./chain-navigation";
 import { TreeCell, TreeCheckbox, TreeDisclosure, TreeGuide, TreeSeparator, treeBranchLayout, treeRowLayout } from "./tree-presentation";
 
 export type OrganizationChange = (action: OrganizationAction) => Promise<string | void>;
+
+export function folderDisplayName(name: string, locale: string): string {
+	return name.trim() || (locale === "en" ? "Untitled folder" : "未命名文件夹");
+}
+
+export async function changeFolderLocation(id: string, action: "trash" | "restore") {
+	const suffix = action === "restore" ? "/restore" : "";
+	const response = await fetch(`/api/graph/sources/folders/${encodeURIComponent(id)}${suffix}`, { method: action === "restore" ? "POST" : "DELETE" });
+	const body = await response.json() as SourceDirectory & { error?: string; trashedChatIds?: string[] };
+	if (!response.ok) throw new Error(body.error);
+	return body;
+}
+
+export function FolderTrashActions({ id, onRestore, onPurge }: { id: string; onRestore: () => void; onPurge: () => void }) {
+	const t = useT();
+	return <div className="flex shrink-0 items-center gap-2 px-2 text-xs">
+		<button type="button" className="hover:underline" data-testid={`restore-folder-${id}`} onClick={onRestore}>{t("main.restoreSession")}</button>
+		<button type="button" className="text-destructive hover:underline" data-testid={`purge-folder-${id}`} onClick={onPurge}>{t("main.deletePermanently")}</button>
+	</div>;
+}
+
 export const SOURCE_DRAG_TYPE = "application/x-learnharness-source";
 const DRAG_TYPE = SOURCE_DRAG_TYPE;
 const RowEditing = createContext<((editing: boolean) => void) | null>(null);
@@ -62,8 +84,8 @@ export function sourceNameMatches(directory: SourceDirectory | undefined, id: st
 
 /** Same Enter/blur commit and Escape cancel interaction as session titles.
  * The in-flight guard prevents Enter followed by blur from double-writing. */
-export function EditableSourceName({ name, onSave, onCancel, initiallyEditing = false, muted = false, inputClassName }: {
-	name: string; onSave: (name: string) => Promise<unknown>; onCancel?: () => void; initiallyEditing?: boolean; muted?: boolean; inputClassName?: string;
+export function EditableSourceName({ name, onSave, onCancel, initiallyEditing = false, muted = false, inputClassName, emptyLabel }: {
+	name: string; onSave: (name: string) => Promise<unknown>; onCancel?: () => void; initiallyEditing?: boolean; muted?: boolean; inputClassName?: string; emptyLabel?: string;
 }) {
 	const t = useT();
 	const [editing, setEditing] = useState(initiallyEditing);
@@ -78,7 +100,6 @@ export function EditableSourceName({ name, onSave, onCancel, initiallyEditing = 
 	const commit = async () => {
 		if (cancelled.current || submitting.current) return;
 		const value = draft.trim();
-		if (!value) { setEditing(false); onCancel?.(); return; }
 		if (value === name && !initiallyEditing) { setEditing(false); return; }
 		submitting.current = true;
 		try { await onSave(value); setEditing(false); setFailure(""); }
@@ -94,7 +115,7 @@ export function EditableSourceName({ name, onSave, onCancel, initiallyEditing = 
 				if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); void commit(); }
 			}} onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }} />
 			: <button type="button" className={`block max-w-full truncate rounded-sm text-left text-sm font-medium leading-5 transition-colors hover:bg-accent${muted ? " text-muted-foreground/60" : ""}`} title={t("graph.rename")}
-				onClick={() => { cancelled.current = false; setDraft(name); setEditing(true); }}>{name}</button>}
+				onClick={() => { cancelled.current = false; setDraft(name); setEditing(true); }}>{name.trim() || emptyLabel || t("graph.unlabeled")}</button>}
 		{failure && <span role="alert" className="block text-xs text-error">{failure}</span>}
 	</span>;
 }
@@ -114,11 +135,22 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 	selection: ReadonlySet<string>; selectedFolders: ReadonlySet<string>;
 	onToggleNodes: (ids: string[], next: boolean) => void; onToggleFolder: (id: string, next: boolean) => void;
 }) {
-	const t = useT();
+	const { locale, t } = useI18n();
 	const [dropTarget, setDropTarget] = useState<string | null | undefined>(undefined);
 	const [draggedItem, setDraggedItem] = useState<{ kind: "source" | "folder"; id: string }>();
+	const [trashOpen, setTrashOpen] = useState(false);
+	const [purging, setPurging] = useState<SourceFolder | null>(null);
+	const [folderFailure, setFolderFailure] = useState("");
 	if (!directory) return <>{groups.map((g) => renderSource(g, 0))}</>;
 	const state = directory.organization;
+	const trashedFolders = directory.trashedFolders ?? state.folders.filter((folder) => folder.trashedAt);
+	const trashedIds = new Set(trashedFolders.map((folder) => folder.id));
+	const trashRoots = trashedFolders.filter((folder) => folder.parentId === null || !trashedIds.has(folder.parentId));
+	const changeLocation = async (id: string, action: "trash" | "restore") => {
+		setFolderFailure("");
+		try { await changeFolderLocation(id, action); }
+		catch (error) { setFolderFailure((error as Error).message || t("main.moveFailed")); }
+	};
 	const ids = new Set(directory.sources.map((s) => s.id));
 	const search = query.trim() !== "";
 	const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
@@ -135,8 +167,8 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 		? [...allSourceNodes].filter(([birth]) => isDescendant({ birth }, folderId)).flatMap(([, nodes]) => [...nodes])
 		: groups.filter((g) => isDescendant(g, folderId)).flatMap((g) => g.nodeIds))];
 	const visibleFolder = (id: string): boolean => !search || groups.some((g) => isDescendant(g, id))
-		|| state.folders.some((f) => f.id === id && fuzzyScore(query, f.name) !== null)
-		|| state.folders.some((f) => f.parentId === id && visibleFolder(f.id));
+		|| state.folders.some((f) => !f.trashedAt && f.id === id && fuzzyScore(query, folderDisplayName(f.name, locale)) !== null)
+		|| state.folders.some((f) => !f.trashedAt && f.parentId === id && visibleFolder(f.id));
 	const dropProps = (parentId: string | null) => onAction ? {
 		onDragOver(event: DragEvent) {
 			if (!Array.from(event.dataTransfer.types).includes(DRAG_TYPE)) return;
@@ -166,7 +198,7 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 	const renderLevel = (parentId: string | null, depth: number): ReactNode => {
 		const items = [
 			...groups.filter((g) => parentOf(g) === parentId).map((g) => ({ kind: "source" as const, source: g, id: g.key, name: g.label ?? "\uffff", count: g.nodeIds.length, date: g.newestCreatedAt })),
-			...state.folders.filter((f) => f.parentId === parentId && visibleFolder(f.id)).map((f) => ({ kind: "folder" as const, folder: f, id: f.id, name: f.name, count: nodeIds(f.id).length, date: f.createdAt })),
+			...state.folders.filter((f) => !f.trashedAt && f.parentId === parentId && visibleFolder(f.id)).map((f) => ({ kind: "folder" as const, folder: f, id: f.id, name: folderDisplayName(f.name, locale), count: nodeIds(f.id).length, date: f.createdAt })),
 		];
 		items.sort((a, b) => {
 			const byName = collator.compare(a.name, b.name);
@@ -180,7 +212,7 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 			const empty = folderIsEmpty(state, folder.id, ids);
 			const selectedCount = members.filter((id) => selection.has(id)).length;
 			const entryCheck = sourceSelection ? folderEntryCheck(directory, folder.id, sourceSelection) : undefined;
-			const hasChildren = state.folders.some((f) => f.parentId === folder.id && visibleFolder(f.id)) || groups.some((g) => parentOf(g) === folder.id);
+			const hasChildren = state.folders.some((f) => !f.trashedAt && f.parentId === folder.id && visibleFolder(f.id)) || groups.some((g) => parentOf(g) === folder.id);
 			return <div key={folder.id} data-testid={`source-folder-${folder.id}`} {...treeBranchLayout()} {...dropProps(folder.id)}>
 				<SourceDragRow {...chainRow(["folder", folder.id], depth, open)} kind="folder" id={folder.id} name={folder.name} enabled={Boolean(onAction)} data-testid={`folder-row-${folder.id}`}
 					data-drop-active={dropTarget === folder.id}
@@ -203,8 +235,11 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 						onClick={() => onToggleExpanded(folder.id)} className="flex h-5 w-3.5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
 						{open ? <FolderOpenIcon className="size-3.5 shrink-0" /> : <FolderIcon className="size-3.5 shrink-0" />}
 					</button>
-					{onAction ? <EditableSourceName name={folder.name} onSave={(name) => onAction({ action: "rename-folder", id: folder.id, name })} />
-						: <span className="min-w-0 flex-1 truncate text-sm font-medium">{folder.name}</span>}
+					{onAction ? <EditableSourceName name={folder.name} emptyLabel={item.name} onSave={(name) => onAction({ action: "rename-folder", id: folder.id, name })} />
+						: <span className="min-w-0 flex-1 truncate text-sm font-medium">{item.name}</span>}
+					{onAction && <button type="button" title={t("main.moveToTrash")} aria-label={`${t("main.moveToTrash")} · ${item.name}`}
+						data-testid={`trash-source-folder-${folder.id}`} className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+						onClick={() => void changeLocation(folder.id, "trash")}><Trash2Icon className="size-3.5" /></button>}
 					<TreeCell widthClassName="w-14" align="right" className="text-xs tabular-nums text-muted-foreground">{members.length}</TreeCell>
 					<TreeCell widthClassName="w-20" align="right" className="text-xs tabular-nums text-muted-foreground">{folder.createdAt.slice(0, 10)}</TreeCell>
 				</SourceDragRow>
@@ -223,5 +258,19 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 		<div>{renderLevel(null, 0)}</div>
 		{onAction && <div data-testid="source-root-drop" aria-label={t("graph.move.outside.folders")} data-drop-active={dropTarget === null}
 			className={`min-h-16 flex-1 transition-colors ${dropTarget === null ? "bg-accent/30" : ""}`} {...dropProps(null)} />}
+		{onAction && <section className="border-t border-border/60 px-3 py-2">
+			<button type="button" aria-expanded={trashOpen} data-testid="source-folder-trash" className="text-sm text-muted-foreground hover:text-foreground"
+				onClick={() => setTrashOpen(!trashOpen)}>{t("main.sessions.trash")}（{trashRoots.length}）</button>
+			{trashOpen && <ul className="mt-1 space-y-1">{trashRoots.map((folder) => <li key={folder.id} className="flex min-h-8 items-center gap-2 text-sm">
+				<FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+				<span className="min-w-0 flex-1 truncate">{folderDisplayName(folder.name, locale)}</span>
+				<FolderTrashActions id={folder.id} onRestore={() => void changeLocation(folder.id, "restore")} onPurge={() => setPurging(folder)} />
+			</li>)}</ul>}
+			{folderFailure && <p role="alert" className="text-xs text-error">{folderFailure}</p>}
+			<DeleteFolderDialog folder={purging} onClose={() => setPurging(null)} onDeleted={({ graphRevision }) => {
+				setPurging(null);
+				window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { revision: graphRevision } }));
+			}} />
+		</section>}
 	</div>;
 }

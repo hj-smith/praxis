@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
-import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
+import { DeleteFolderDialog, DeleteSessionDialog } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
 import { BookOpenTextIcon, DumbbellIcon, FolderPlusIcon, LanguagesIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, TrendingUpIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
@@ -22,11 +22,11 @@ import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { buildSessionTree, flattenSessionTree, folderDeletionScope, placementOf, type FolderDeletionScope, type SessionTreeNode } from "@/src/core";
+import { activeSourceOrganization, buildSessionTree, flattenSessionTree, placementOf, type SourceFolder, type SessionTreeNode } from "@/src/core";
 import { useSourceDirectory } from "@/components/source-directory";
 import { NewFolderRow, SidebarFolderRow, SidebarFolderRule, SIDEBAR_COMPACT_ROW, sidebarNameFont, sidebarRail, sidebarRowBox, useOpenFolders, useSidebarDrop } from "@/components/sidebar-folders";
 import { useAppearance } from "@/components/settings/appearance";
-import { SourceDragRow } from "@/components/source-folder-tree";
+import { changeFolderLocation, FolderTrashActions, SourceDragRow } from "@/components/source-folder-tree";
 import { OverlayScrollArea } from "@/components/overlay-scroll";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import type { ChatListItem } from "@/src/core";
@@ -506,13 +506,25 @@ function SessionsSidebar() {
 		}
 		setFolderOpen(id, !openFolders.has(id));
 	}, [searching, query, openFolders, setFolderOpen]);
+	const treeOrganization = useMemo(() => {
+		if (!organization) return undefined;
+		if (sessionLocation !== "trash") return activeSourceOrganization(organization);
+		const folders = organization.folders.filter((folder) => folder.trashedAt);
+		const ids = new Set(folders.map((folder) => folder.id));
+		const bundled = new Set(chats?.filter((chat) => chat.trashedWith && ids.has(chat.trashedWith)).map((chat) => chat.id));
+		return {
+			...organization,
+			folders: folders.map((folder) => folder.parentId !== null && ids.has(folder.parentId) ? folder : { ...folder, parentId: null }),
+			placements: Object.fromEntries(Object.entries(organization.placements).filter(([id]) => bundled.has(id))),
+		};
+	}, [organization, sessionLocation, chats]);
 	const tree = useMemo(() => {
 		if (!chats) return null;
 		const inLocation = (c: ChatListItem) => sessionLocation === "trash" ? Boolean(c.trashedAt)
 			: sessionLocation === "archived" ? Boolean(c.archivedAt) && !c.trashedAt : !c.archivedAt && !c.trashedAt;
-		const include = kindFilter === "all" ? undefined : (c: ChatListItem) => (c.kind ?? "teach") === kindFilter;
-		return buildSessionTree(chats.filter(inLocation), organization, { query, include });
-	}, [chats, kindFilter, organization, query, sessionLocation]);
+		const include = kindFilter === "all" ? undefined : (c: ChatListItem) => (sessionLocation === "trash" && Boolean(c.trashedWith)) || (c.kind ?? "teach") === kindFilter;
+		return buildSessionTree(chats.filter(inLocation), treeOrganization, { query, include });
+	}, [chats, kindFilter, treeOrganization, query, sessionLocation]);
 	const rows = useMemo(() => tree && flattenSessionTree(tree, isFolderOpen), [tree, isFolderOpen]);
 	// The keyboard walk follows the visible session rows in tree order.
 	const shown = useMemo(() => rows?.flatMap((r) => r.type === "session" ? [r.session] : []) ?? null, [rows]);
@@ -739,11 +751,11 @@ function SessionsSidebar() {
 
 	/* ── Folders (approved plan): drag to move, right-click a folder for
 	   Rename / New subfolder / Delete. ── */
-	const folderDrop = useSidebarDrop(organization, changeFolders);
+	const folderDrop = useSidebarDrop(sessionLocation === "trash" ? undefined : treeOrganization, changeFolders);
 	const [creatingFolder, setCreatingFolder] = useState<{ parentId: string | null } | null>(null);
 	const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
 	const [ctxFolderId, setCtxFolderId] = useState<string | null>(null);
-	const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string; copy: DeleteDialogCopy; scope: FolderDeletionScope } | null>(null);
+	const [deletingFolder, setDeletingFolder] = useState<SourceFolder | null>(null);
 	const folderAnchorRef = useRef<HTMLElement | null>(null);
 	const openFolderContext = (e: React.MouseEvent<HTMLButtonElement>, id: string) => {
 		e.preventDefault();
@@ -773,35 +785,14 @@ function SessionsSidebar() {
 		if (openId !== null && gone.has(openId)) router.push("/");
 		window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { revision: graphRevision } }));
 	}, [pathname, router]);
-	// The folder Delete (owner, 2026-11-18): the folder, its subfolders and
-	// every session inside go — practice sessions hidden by the type filter
-	// included — after the session dialog's confirmation; imported notes
-	// inside move to the parent. A folder without sessions goes at once.
-	const deleteFolder = (id: string) => {
-		if (!directory) return;
-		const organization = directory.organization;
-		const folder = organization.folders.find((f) => f.id === id);
-		const scope = folderDeletionScope(directory, id);
-		if (!folder || !scope) return;
+	const moveFolder = async (id: string, action: "trash" | "restore") => {
 		setCtxFolderId(null);
 		clearFolderFailure();
-		if (scope.chatIds.length === 0) {
-			void fetch(`/api/graph/sources/folders/${encodeURIComponent(id)}?mode=preserve-graph`, {
-				method: "DELETE",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(scope),
-			})
-				.then(async (res) => { if (!res.ok) reportFolderFailure(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `Could not delete the folder (${res.status}).`); })
-				.catch(() => reportFolderFailure("Could not delete the folder — network error."));
-			return;
-		}
-		const copy = folderDeleteCopy({
-			sessions: scope.chatIds.length,
-			subfolders: scope.folderIds.length - 1,
-			notes: scope.noteIds.length,
-			parentName: folder.parentId === null ? null : organization.folders.find((f) => f.id === folder.parentId)?.name ?? null,
-		});
-		setDeletingFolder({ id, name: folder.name, copy, scope });
+		try {
+			const result = await changeFolderLocation(id, action);
+			if (result.trashedChatIds?.some((chatId) => pathname === `/chat/${chatId}`)) router.push("/");
+			await refresh();
+		} catch (error) { reportFolderFailure((error as Error).message || t("main.moveFailed")); }
 	};
 
 	const renderTree = (nodes: SessionTreeNode<ChatListItem>[], depth: number): React.ReactNode => nodes.map((node, index) => {
@@ -809,7 +800,7 @@ function SessionsSidebar() {
 			const c = node.session;
 			const placedIn = organization ? placementOf(organization, c.id)?.folderId ?? null : null;
 			return (
-				<SourceDragRow key={c.id} kind="source" id={c.id} name={c.title} enabled={Boolean(organization) && renamingId !== c.id}
+				<SourceDragRow key={c.id} kind="source" id={c.id} name={c.title} enabled={sessionLocation !== "trash" && Boolean(organization) && renamingId !== c.id}
 					className="relative" style={{ marginLeft: sidebarRowBox(depth).marginLeft }} {...folderDrop.dropProps(placedIn)}>
 					{renamingId === c.id ? (
 						<RenameRow
@@ -850,19 +841,25 @@ function SessionsSidebar() {
 					<div aria-hidden="true" data-testid={`sidebar-folder-thread-${folder.id}`} className="pointer-events-none absolute top-[23px] bottom-0 w-px bg-border/50"
 						style={{ left: sidebarRail(depth) }} />
 				)}
-				<SidebarFolderRow
-					folder={folder}
-					depth={depth}
-					open={folderOpen}
-					compact={compactSessionList}
-					draggable={Boolean(organization)}
-					dropActive={folderDrop.dropTarget === folder.id}
-					renaming={renamingFolderId === folder.id}
-					onToggle={() => toggleFolder(folder.id)}
-					onContextMenu={(e) => openFolderContext(e, folder.id)}
-					onRename={(name) => changeFolders({ action: "rename-folder", id: folder.id, name })}
-					onRenameDone={() => setRenamingFolderId(null)}
-				/>
+				<div className="flex items-center">
+					<div className="min-w-0 flex-1">
+						<SidebarFolderRow
+							folder={folder}
+							depth={depth}
+							open={folderOpen}
+							compact={compactSessionList}
+							draggable={!folder.trashedAt && Boolean(organization)}
+							dropActive={folderDrop.dropTarget === folder.id}
+							renaming={!folder.trashedAt && renamingFolderId === folder.id}
+							onToggle={() => toggleFolder(folder.id)}
+							onContextMenu={folder.trashedAt ? undefined : (e) => openFolderContext(e, folder.id)}
+							onRename={(name) => changeFolders({ action: "rename-folder", id: folder.id, name })}
+							onRenameDone={() => setRenamingFolderId(null)}
+						/>
+					</div>
+					{folder.trashedAt && depth === 0 && <FolderTrashActions id={folder.id}
+						onRestore={() => void moveFolder(folder.id, "restore")} onPurge={() => setDeletingFolder(folder)} />}
+				</div>
 				{folderOpen && creatingHere && (
 					<NewFolderRow depth={depth + 1} compact={compactSessionList} onDone={() => setCreatingFolder(null)}
 						onCreate={(name) => changeFolders({ action: "create-folder", name, parentId: folder.id })} />
@@ -1022,7 +1019,7 @@ function SessionsSidebar() {
 						<SearchIcon className="pointer-events-none absolute left-1.5 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/70" />
 					</span>
 					</Hint>
-					{organization && (
+					{organization && sessionLocation !== "trash" && (
 						<Hint label={t("upstream.sidebarAddFolder")} side="bottom">
 							<button
 								type="button"
@@ -1067,7 +1064,7 @@ function SessionsSidebar() {
 
 				<div className="mx-3 mt-2 flex gap-1" role="group" aria-label={t("main.sessionLocation")}>
 					{(["active", "archived", "trash"] as const).map(location => <button key={location} type="button"
-						aria-pressed={sessionLocation === location} onClick={() => { setSessionLocation(location); setKbdIndex(null); setCtxChatId(null); }}
+						aria-pressed={sessionLocation === location} onClick={() => { setSessionLocation(location); setKbdIndex(null); setCtxChatId(null); setCtxFolderId(null); setCreatingFolder(null); }}
 						className={cn("min-h-10 flex-1 rounded-md px-1 text-xs", sessionLocation === location ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent")}>
 						{t(`main.sessions.${location}`)}
 					</button>)}
@@ -1243,10 +1240,10 @@ function SessionsSidebar() {
 						<button
 							type="button"
 							data-testid="folder-ctx-delete"
-							onClick={() => deleteFolder(ctxFolderId)}
+							onClick={() => void moveFolder(ctxFolderId, "trash")}
 							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
 						>
-							{t("upstream.sidebarDelete")}
+							{t("main.moveToTrash")}
 						</button>
 					</MenuShell>
 				)}
@@ -1261,10 +1258,6 @@ function SessionsSidebar() {
 				<DeleteFolderDialog
 					folder={deletingFolder}
 					onClose={() => setDeletingFolder(null)}
-					onStale={(message) => {
-						setDeletingFolder(null);
-						reportFolderFailure(message);
-					}}
 					onDeleted={onFolderDeleted}
 				/>
 			</aside>
