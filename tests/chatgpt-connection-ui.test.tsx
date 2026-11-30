@@ -108,22 +108,39 @@ test("Providers exposes the model services and editable masked keys alongside th
  assert(byTest("unknown-FUTURE_VAR-delete"));
 });
 
-test("disconnected row uses shared Connect action; initial default is ON; cancel discards draft without OAuth/global mutation", async () => {
- const f = fixture(); await mount(<ChatGPTConnection setup />);
- assert.equal(byTest("chatgpt-connection").textContent, "ChatGPTConnect");
- assert(!document.body.textContent?.includes(CHATGPT_NOTICE)); const trigger = byTest("chatgpt-login");
+test("first ChatGPT Connect starts OAuth immediately with the disclosure visible beside it", async () => {
+ const f = fixture({ ...disconnected(), accounts: [] }); await mount(<ChatGPTConnection setup />);
+ const trigger = byTest("chatgpt-login");
+ assert.equal(trigger.textContent, "Connect");
+ assert(byTest("chatgpt-connection").contains(byTest("chatgpt-privacy-notice")));
+ assert.equal(byTest("chatgpt-privacy-notice").textContent, CHATGPT_NOTICE);
  assert.match(trigger.className, /cursor-pointer/); assert.match(trigger.className, /hover:bg-accent/); assert.match(trigger.className, /focus-visible:ring/);
- await click(trigger); assert.equal(f.calls.login.length, 0); assert(document.body.textContent?.includes(CHATGPT_NOTICE));
- assert.equal(byTest("chatgpt-account-dialog").querySelector("h2")?.textContent, "ChatGPT");
- assert.equal(byTest("chatgpt-proceed").textContent, "Continue with ChatGPT"); assert(byTest("chatgpt-proceed").querySelector('img[src="/siwc/chatgpt-logo-white.svg"]'));
- assert(!button("Continue", byTest("chatgpt-account-dialog")), "ChatGPT remains one step, with disclosure and toggle together");
+ await click(trigger);
+ assert.deepEqual(f.calls.login, [undefined]);
+ assert(!byTest("chatgpt-proceed"));
+ assert.match(byTest("chatgpt-account-dialog").textContent ?? "", /Waiting for browser sign-in/);
  assert.equal(toggle().getAttribute("aria-checked"), "true");
- assert.equal(toggle().getAttribute("aria-label"), "Allow background use for all ChatGPT accounts");
- assert(byTest("chatgpt-global-background").textContent?.includes("Background work counts toward your ChatGPT plan usage."));
- await click(toggle());
  await click(button("Cancel", byTest("chatgpt-account-dialog")));
- assert.equal(f.calls.login.length, 0); assert.deepEqual(f.calls.consent, []); assert.equal(f.calls.cancel, 0);
- await click(byTest("chatgpt-login")); assert.equal(toggle().getAttribute("aria-checked"), "true");
+ assert.equal(f.calls.cancel, 1);
+ assert.deepEqual(f.calls.consent, []);
+});
+
+test("unreadable credentials show the reason and keep Connect available for immediate sign-in", async () => {
+ const f = fixture({ ...disconnected(), accounts: [], error: "Sign in again. SyntaxError: Invalid JSON" }); await mount();
+ assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /Sign in again\. SyntaxError: Invalid JSON/);
+ await click(byTest("chatgpt-login"));
+ assert.deepEqual(f.calls.login, [undefined]);
+ assert(!byTest("chatgpt-proceed"));
+});
+
+test("web subscription control reasons reach the ChatGPT dialog", async () => {
+ const reason = "Error: EACCES: open: permission denied";
+ Object.assign(window, { open: () => ({ close() {} }) });
+ globalThis.fetch = async (_input, init) => init?.method === "POST"
+  ? Response.json({ error: reason }, { status: 400 })
+  : Response.json({ chatgpt: { ...disconnected(), accounts: [] }, native: [] });
+ await mount(); await click(byTest("chatgpt-login"));
+ assert.equal(byTest("chatgpt-account-dialog").querySelector('[role="alert"]')?.textContent, reason);
 });
 
 for (const value of [true, false]) test(`untouched initial sign-in preserves existing global ${value} through verified completion`, async () => {
@@ -363,7 +380,7 @@ test("confirmed disconnect preserves identity/pending content until outcome, pre
 });
 
 test("signed-out legacy accounts remain manageable/forgettable without pretending selection is a usable connection", async () => {
- const f = fixture(); await mount(); assert.equal(byTest("chatgpt-connection").textContent, "ChatGPTConnect");
+ const f = fixture(); await mount(); assert.equal(byTest("chatgpt-login").textContent, "Connect");
  await click(byTest("chatgpt-login")); await selectAccount("Saved ChatGPT account", "signed-out-record"); await click(button("Manage…"));
  assert(byTest("chatgpt-managed-identity").textContent?.includes("signed-out@example.invalid"));
  assert.deepEqual(f.calls.select, []); assert.equal(f.calls.login.length, 0); await confirmDisconnect();
@@ -514,7 +531,7 @@ for (const holdSave of [false, true]) test(`real main/control bridge: immediate 
  const require = createRequire(import.meta.url); const { createChatGPT, SCOPES } = require("../electron/chatgpt.cjs"); const { chatGPTControl } = require("../electron/chatgpt-ipc.cjs");
  const { privateKey, publicKey } = await generateKeyPair("RS256"); const jwk = { ...await exportJWK(publicKey), kid: "ui-fixture", alg: "RS256", use: "sig" };
  const consentCompleted = deferred<ChatGPTStatus>(), saveEntered = deferred<void>(), releaseSave = deferred<void>();
- let saved: any = null, authorize!: URL, tokenCalls = 0, completionArmed = false; const listeners = new Set<() => void>();
+ let saved: any = { version: 1, hostId: "urn:uuid:ui-fixture", activeId: null, registrations: [{ id: "remembered", clientId: "oaiapp_remembered", issuer: "https://auth.openai.com", subject: "fixture-subject" }] }, authorize!: URL, tokenCalls = 0, completionArmed = false; const listeners = new Set<() => void>();
  const service = createChatGPT({ store: { secure() {}, async read() { return saved; }, async write(s: any) {
   if (holdSave && s.allowBackgroundUse === false) { saveEntered.resolve(); await releaseSave.promise; }
   saved = structuredClone(s);

@@ -7,7 +7,7 @@ import type { ChatGPTStatus } from "@/src/core";
 import { ConnectionDialog, ConnectionFooter, ConnectionRow } from "./connection-controls";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "./controls";
-import { useChatGPTBridge } from "./subscription-client";
+import { useChatGPTBridge, subscriptionError, subscriptionStatusError } from "./subscription-client";
 import type { CloseOutcome } from "@/components/interaction-layers";
 
 export const CHATGPT_NOTICE = "Praxis stores your ChatGPT account details and credentials in an unencrypted local file on this device. When this connection is used, relevant conversation context, learning material, and tool results are sent directly to OpenAI. ChatGPT plan limits apply; any additional credits are authorized and managed in ChatGPT, not Praxis.";
@@ -30,6 +30,7 @@ function replyError(value: unknown, t: T = englishT): string {
 	return value && typeof value === "object" && "error" in value && typeof value.error === "string" ? value.error : t("settings.chatGPTControlError");
 }
 const Context = createContext({
+	web: false,
 	status: empty,
 	busy: false,
 	error: null as string | null,
@@ -133,7 +134,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 			try {
 				const next: unknown = await bridge?.status();
 				if (next && mounted.current && request === statusSequence.current) receive.current(next);
-			} catch { if (mounted.current && request === statusSequence.current) setError(currentT.current("settings.desktopUnavailable")); }
+			} catch (cause) { if (mounted.current && request === statusSequence.current) setError(subscriptionError(cause, currentT.current("settings.desktopUnavailable"))); }
 		};
 		void refresh();
 		const off = bridge?.onChange(() => void refresh());
@@ -142,7 +143,9 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 
 	const managed = dialog?.kind === "manage" ? status.accounts.find((a) => a.id === dialog.accountId) ?? dialog.account : undefined;
 	const managedPresent = !!managed && status.accounts.some((a) => a.id === managed.id);
-	const visibleError = error || (status.error !== dismissedError ? status.error : null) || status.catalogError || null;
+	const statusError = status.error === dismissedError && !status.error?.startsWith("Sign in again.") ? null : status.error;
+	const message = error || statusError || status.catalogError || null;
+	const visibleError = message && subscriptionStatusError(message, t);
 	const warning = visibleError === REVOCATION_WARNING ? t("settings.revocationWarning") : null;
 	function openConnect(accountId = "") {
 		if (operation.current) return;
@@ -151,7 +154,11 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 		setRegistration(accountId);
 		setError(null);
 		setDismissedError(status.error);
-		showDialog({ kind: "connect" });
+		const owner: Dialog = { kind: "connect" };
+		showDialog(owner);
+		if (!accountId && statusRef.current.accounts.length === 0) {
+			void login(owner, "", statusRef.current.allowBackgroundUse, false);
+		}
 	}
 	function close(): CloseOutcome {
 		if (operation.current === "disconnect" || operation.current === "change" || operation.current === "cancel") return "blocked";
@@ -182,7 +189,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 					setDismissedError(value.error); // Dismiss only this cancellation's error, not a newer failure.
 					if (dialogRef.current === owner) showDialog(null);
 				} else if (next) setError(t("settings.chatGPTControlError"));
-			}).catch(() => { if (mounted.current && generation.current === intent) setError(t("settings.chatGPTControlError")); }).finally(() => {
+			}).catch((cause) => { if (mounted.current && generation.current === intent) setError(subscriptionError(cause, t("settings.chatGPTControlError"))); }).finally(() => {
 				if (mounted.current && generation.current === intent) { operation.current = null; setBusy(false); }
 			});
 			return "pending";
@@ -219,18 +226,17 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 				}
 				setError(failure);
 			} else setError(failure || (kind === "disconnect" ? t("settings.chatGPTControlError") : null));
-		} catch { if (mounted.current && intent === generation.current) setError(t("settings.chatGPTControlError")); }
+		} catch (cause) { if (mounted.current && intent === generation.current) setError(subscriptionError(cause, t("settings.chatGPTControlError"))); }
 		finally { if (intent === generation.current) { operation.current = null; if (mounted.current) setBusy(false); } }
 	}
-	async function login() {
-		const owner = dialogRef.current;
-		if (!bridge || operation.current || !status.available || status.pending || owner?.kind !== "connect") return;
-		const attempt: LoginAttempt = { generation: ++generation.current, dialog: owner, registration, background, backgroundDirty, pending: false, phase: "starting" };
+	async function login(owner = dialogRef.current, accountId = registration, allowBackground = background, dirty = backgroundDirty) {
+		if (!bridge || operation.current || !statusRef.current.available || statusRef.current.pending || owner?.kind !== "connect") return;
+		const attempt: LoginAttempt = { generation: ++generation.current, dialog: owner, registration: accountId, background: allowBackground, backgroundDirty: dirty, pending: false, phase: "starting" };
 		loginAttempt.current = attempt; operation.current = "login";
 		const request = ++statusSequence.current;
 		setBusy(true); setError(null); setDismissedError(null);
 		try {
-			let value: unknown = await bridge.login(registration || undefined);
+			let value: unknown = await bridge.login(accountId || undefined);
 			if (!owns(attempt) || attempt.phase === "consent") return;
 			// Never publish an old acknowledgement over a newer event. If events
 			// coalesced past pending before the acknowledgement arrived, read the
@@ -245,12 +251,12 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 			const next = publishStatus(value);
 			if (!next) { finish(attempt); return; }
 			reconcile(next, true);
-		} catch { if (owns(attempt)) { setError(t("settings.chatGPTControlError")); finish(attempt); } }
+		} catch (cause) { if (owns(attempt)) { setError(subscriptionError(cause, t("settings.chatGPTControlError"))); finish(attempt); } }
 		// No finally: pending OAuth outlives this IPC promise. Only its status
 		// completion, failure, or explicit cancellation releases the attempt.
 	}
 	const context = {
-		status, busy, error: warning ? null : visibleError, inlineError: dialog || warning ? null : visibleError, warning: dialog?.kind === "warning" ? null : warning,
+		web, status, busy, error: warning ? null : visibleError, inlineError: dialog || warning ? null : visibleError, warning: dialog?.kind === "warning" ? null : warning,
 		connect: openConnect,
 		manage: (id: string) => {
 			const account = statusRef.current.accounts.find((a) => a.id === id);
@@ -284,7 +290,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 						</select>
 						{registration && <Button variant="ghost" size="xs" disabled={busy} onClick={() => context.manage(registration)}>{t("settings.manage")}</Button>}
 					</div>}
-					<p className="mt-3 text-xs leading-relaxed text-muted-foreground" data-testid="chatgpt-privacy-notice">{chatGPTNotice(web, t)}</p>
+					{status.accounts.length > 0 && <p className="mt-3 text-xs leading-relaxed text-muted-foreground" data-testid="chatgpt-privacy-notice">{chatGPTNotice(web, t)}</p>}
 				</> : null}
 				<div className={`mt-4 flex items-center gap-3 text-xs text-foreground ${busy && operation.current === "change" && status.available && !status.pending ? "[&>button:disabled]:cursor-auto" : ""}`} data-testid="chatgpt-global-background">
 					<Toggle label={t("settings.allChatGPTBackground")} checked={dialog.kind === "connect" ? background : status.allowBackgroundUse} disabled={busy || status.pending || !status.available} onChange={(enabled) => {
@@ -313,7 +319,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 				</div>}>
 					{dialog.kind === "manage" && managedPresent && managed && !managed.connected && managed.canSignInAgain === true && status.available && <Button variant="outline" size="sm" disabled={busy || status.pending || !status.available} onClick={() => openConnect(managed.id)}>{t("settings.signInAgain")}</Button>}
 					<Button variant={dialog.kind === "manage" ? "outline" : "ghost"} size="sm" onClick={close} disabled={busy && operation.current !== "login"}>{dialog.kind === "connect" ? t("settings.cancel") : t("settings.close")}</Button>
-					{dialog.kind === "connect" && <ContinueButton onClick={() => void login()} disabled={!status.available || busy || status.pending} testid="chatgpt-proceed" />}
+					{dialog.kind === "connect" && (status.accounts.length > 0 || !!context.error) && <ContinueButton onClick={() => void login()} disabled={!status.available || busy || status.pending} testid="chatgpt-proceed" />}
 				</ConnectionFooter>
 			</>}
 		</AccountDialog>}
@@ -346,6 +352,7 @@ export function ChatGPTConnection({ labelClassName }: { setup?: boolean; labelCl
 				{accounts.map((a) => <option key={a.id} value={a.id}>{a.email || t("settings.chatGPTAccount")}</option>)}
 			</select>}
 		</ConnectionRow>
+		{!active && <p className="text-xs leading-relaxed text-muted-foreground" data-testid="chatgpt-privacy-notice">{chatGPTNotice(ui.web, t)}</p>}
 		{ui.inlineError && <p role="alert" className="text-xs text-error">{ui.inlineError}</p>}
 		{ui.warning && <div role="alert" data-testid="chatgpt-revocation-warning" className="rounded-sm border border-border px-3 py-2 text-xs text-muted-foreground">{ui.warning}<button type="button" className="ml-2 cursor-pointer underline underline-offset-2" onClick={ui.dismissWarning}>{t("settings.dismiss")}</button></div>}
 	</div>;

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 
 for (const name of ["chatgpt-credentials.json", "github-copilot-credentials.json", "xai-credentials.json"]) {
-	for (const secret of [name, `${name}.fixture.tmp`]) test(`payload curator refuses web credentials: ${secret}`, () => {
+	for (const secret of [name, `${name}.fixture.tmp`, `${name}.坏-2026-12-01-065500`]) test(`payload curator refuses web credentials: ${secret}`, () => {
 		const root = mkdtempSync(path.join(tmpdir(), "lh-sub-payload-"));
 		try {
 			mkdirSync(path.join(root, "scripts")); mkdirSync(path.join(root, ".next", "standalone"), { recursive: true }); mkdirSync(path.join(root, ".next", "static"));
