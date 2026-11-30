@@ -419,13 +419,12 @@ describe("ChainTableBody — the floating selection bar (never shifts layout)", 
 		assert.ok(html.includes('data-testid="chain-selected-summary"'));
 		assert.ok(html.includes("2 sources"));
 		assert.ok(html.includes('data-testid="chain-clear"'));
-		// The danger fence (owner, 2026-09-29 night): a divider quarantines
-		// the destructive action at the bar's right end, red + trash icon,
-		// opening a source-contribution confirmation, not global node deletion.
+		// Two direct actions after the divider (weeding 12-01, no confirmation):
+		// remove the knowledge only, or also bin the sessions (the red one).
 		assert.ok(html.includes('data-testid="chain-danger-divider"'));
-		const del = html.match(/<button[^>]*data-testid="chain-delete"[^>]*>/)?.[0] ?? "";
-		assert.match(del, /border-destructive\/50/); // the destructive pair
-		assert.match(del, /aria-label="Delete selected sources and folders"/);
+		assert.ok(/<button[^>]*data-testid="chain-delete"[^>]*>/.test(html));
+		const withSessions = html.match(/<button[^>]*data-testid="chain-delete-with-sessions"[^>]*>/)?.[0] ?? "";
+		assert.match(withSessions, /border-destructive\/50/); // the destructive one
 		assert.ok(html.includes("lucide-trash-2"), "the trash icon");
 		// the fence is before Delete in the DOM (right end of the bar)
 		assert.ok(html.indexOf('chain-danger-divider"') < html.indexOf('chain-delete"'));
@@ -436,9 +435,9 @@ describe("ChainTableBody — the floating selection bar (never shifts layout)", 
 			const html = render({ selectMode, selectedSources: new Set(["chat1"]), selection: new Set(["a"]) });
 			const bar = html.match(/<div[^>]*data-testid="chain-selection-bar"[^>]*>/)?.[0] ?? "";
 			const button = html.match(new RegExp(`<button[^>]*data-testid="${action}"[^>]*>`))?.[0] ?? "";
-			assert.match(bar, /rounded-full/); assert.match(button, /rounded-full/);
-			assert.match(bar, /py-2 pl-4 pr-2/, "keep text inset, match right inset to the vertical inset");
-			assert.equal(bar.includes(" px-4 "), false);
+			// Two delete actions can wrap on a narrow screen: a rounded card that becomes a pill from sm up.
+			assert.match(bar, /sm:rounded-full/); assert.match(button, /rounded-full/);
+			assert.match(bar, /px-3 py-2/);
 		}
 	});
 
