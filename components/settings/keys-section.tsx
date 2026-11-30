@@ -152,18 +152,17 @@ export function providerKeyLabel(id: string, providers: readonly ProviderKeyInfo
 	return matches?.[0]?.label;
 }
 
-/** The minimal status line, e.g. "…ab12 · 64 chars" (" · env" marks an
- *  environment-owned value — the row itself is read-only then). Pure. */
+/** Masked value, length, and where the active key came from. */
 export function keyStatusLine(status: AuthKeyStatus, t: T = englishT): string {
 	if (!status.present || !status.masked) return t("settings.notSet");
 	const tail = status.masked.replace(/ \((\d+) chars\)$/, "");
 	const chars = status.masked.match(/\((\d+) chars\)$/)?.[1] ?? "?";
-	return `${tail} · ${chars}${status.source === "env" ? " · env" : ""}`;
+	const source = status.overridesEnv ? "settings.keySourceOverride"
+		: status.source === "env" ? "settings.keySourceEnv" : "settings.keySourceFile";
+	return `${tail} · ${chars} · ${t(source)}`;
 }
 
-/** One table row: label left, tiny docs link + status right. Writable
- *  rows click-unfold an editor beneath (owner interaction); env-owned
- *  rows are dimmed and read-only (a paste box there would mislead). */
+/** One editable key row. */
 function KeyTableRow({
 	label,
 	docsUrl,
@@ -189,7 +188,6 @@ function KeyTableRow({
 	testid: string;
 }) {
 	const t = useT();
-	const envOwned = status.source === "env";
 	const [value, setValue] = useState("");
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -208,7 +206,7 @@ function KeyTableRow({
 	// table-like"): the expanded row becomes the editor itself — label
 	// left, the paste field filling the middle, Save | Cancel (| Delete)
 	// right — instead of a second line beneath the row.
-	if (expanded && !envOwned) {
+	if (expanded) {
 		return (
 			<div data-testid={testid}>
 				<div className="flex items-center gap-2 rounded-sm px-1 py-1.5" data-testid={`${testid}-editor`}>
@@ -264,15 +262,13 @@ function KeyTableRow({
 	}
 
 	return (
-		<div data-testid={testid} className={envOwned ? "opacity-40" : undefined}>
+		<div data-testid={testid}>
 			<button
 				type="button"
 				aria-expanded={expanded}
 				data-testid={`${testid}-row`}
-				onClick={() => !envOwned && onToggle()}
-				className={`flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left ${
-					envOwned ? "cursor-default" : "cursor-pointer transition-colors hover:bg-accent/50"
-				}`}
+				onClick={onToggle}
+				className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left transition-colors hover:bg-accent/50"
 			>
 				<span className="font-ui text-xs text-foreground">{label}</span>
 				<span className="flex items-center gap-2">
@@ -375,6 +371,7 @@ export function KeysSection({
 	const [statuses, setStatuses] = useState<AuthKeyStatus[] | null>(null);
 	const [providers, setProviders] = useState<ProviderKeyInfo[] | undefined>(undefined);
 	const [loading, setLoading] = useState(true);
+	const [readError, setReadError] = useState<string | null>(null);
 	/** The unfolded row (its id), null = all folded. Seeded by the
 	 *  deep-link (initialRow) and re-followed when it retargets. */
 	const [openRow, setOpenRow] = useState<string | null>(initialRow ?? null);
@@ -407,11 +404,14 @@ export function KeysSection({
 
 	const reload = async () => {
 		try {
-			const body = (await fetch("/api/keys").then((r) => r.json())) as KeysResponse;
-			setStatuses(body.keys ?? []);
-			if (body.providers) setProviders(body.providers);
-		} catch {
-			setStatuses([]);
+			const response = await fetch("/api/keys");
+			const body = await response.json() as KeysResponse & { error?: string };
+			if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
+			setStatuses(body.keys);
+			setProviders(body.providers);
+			setReadError(null);
+		} catch (error) {
+			setReadError((error as Error).message);
 		} finally {
 			setLoading(false);
 		}
@@ -436,7 +436,7 @@ export function KeysSection({
 	}, [initialRow]);
 
 	async function saveKey(id: string, value: string): Promise<string | null> {
-		const res = await fetch(`/api/keys/${id}`, {
+		const res = await fetch(`/api/keys/${encodeURIComponent(id)}`, {
 			method: "PUT",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ value }),
@@ -454,7 +454,7 @@ export function KeysSection({
 	}
 
 	async function deleteKey(id: string): Promise<void> {
-		await fetch(`/api/keys/${id}`, { method: "DELETE" }).catch(() => undefined);
+		await fetch(`/api/keys/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => undefined);
 		await reload();
 		notifySettingsSaved("keys");
 	}
@@ -470,8 +470,9 @@ export function KeysSection({
 		return null;
 	}
 
-	if (loading || statuses === null) {
-		return <p className="px-6 py-5 text-xs text-muted-foreground/70">{t("settings.loadingKeys")}</p>;
+	if (statuses === null) {
+		return readError ? <p role="alert" className="px-6 py-5 text-xs text-error">{readError}</p> :
+			loading ? <p className="px-6 py-5 text-xs text-muted-foreground/70">{t("settings.loadingKeys")}</p> : null;
 	}
 
 	const { providerRows, toolRows, unknownRows, addable } = classifyKeys(statuses, providers);
@@ -487,6 +488,7 @@ export function KeysSection({
 
 	return (
 		<div ref={editorScopeRef} className="contents">
+			{readError && <p role="alert" className="px-6 py-2 text-xs text-error">{readError}</p>}
 			<ModelServicesPanel /><details><summary className="cursor-pointer py-3 text-sm">{t("services.legacyEditor")}</summary><SettingsGroup label={t("settings.modelKeys")} testid="group-provider-keys">
 				{providerRows.map((status) => (
 					<KeyTableRow
@@ -567,10 +569,21 @@ export function KeysSection({
 					</div>
 				))}
 				{unknownRows.length > 0 && <div data-testid="group-unknown-keys">
-					{unknownRows.map((status) => <div key={status.id} data-testid={`unknown-${status.id}`} className="flex items-center justify-between gap-3 px-1 py-1.5 opacity-40">
-						<span className="font-mono text-xs text-foreground">{status.id}</span>
-						<span className="font-mono text-[11px] text-muted-foreground">{status.masked}</span>
-					</div>)}
+					{unknownRows.map((status) => <KeyTableRow
+						key={status.id}
+						label={status.id}
+						status={status}
+						expanded={openRow === status.id}
+						onToggle={() => setOpenRow(openRow === status.id ? null : status.id)}
+						onSave={async (value) => {
+							const error = await saveKey(status.id, value);
+							if (!error) setOpenRow(null);
+							return error;
+						}}
+						onCancel={() => setOpenRow(null)}
+						onDelete={() => deleteKey(status.id)}
+						testid={`unknown-${status.id}`}
+					/>)}
 				</div>}
 			</SettingsGroup>
 
