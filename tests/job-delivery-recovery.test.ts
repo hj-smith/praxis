@@ -17,7 +17,8 @@ fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
 const { stores } = await import("../src/server/stores.ts");
 const { jobTools } = await import("../src/agent/tools/jobs.ts");
 const { createJobRunner, researchModelOverride } = await import("../src/agent/subagents/runner.ts");
-const { isJobLive } = await import("../src/agent/subagents/aborts.ts");
+const { isJobLive, registerJobAbort, unregisterJobAbort } = await import("../src/agent/subagents/aborts.ts");
+const { registerTurn, unregisterTurn } = await import("../src/server/turn-runs.ts");
 const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
 const {
 	deliverJobResult, discardChatDeliveries, noteSteersDurable, recoverStaleJobs,
@@ -306,16 +307,25 @@ test("deleting legacy completed work needs no preceding recovery poll", async ()
 	assert.equal(stores.chatStore.getChat(owner.id), null);
 });
 
-test("deletion still refuses a computing worker or a live turn", async () => {
+test("deletion cancels a computing worker and a live turn before removing its records", async (t) => {
 	const owner = chat();
 	const computing = stores.jobStore.createJob({ kind: "research", chatId: owner.id, toolCallId: "computing-delete" });
-	const blocked = await deleteChatSession(owner.id, "preserve-graph");
-	assert(!blocked.ok && blocked.code === "jobs_running");
-	stores.jobStore.updateJob(computing.id, { status: "done" });
+	const worker = new AbortController();
+	registerJobAbort(computing.id, worker);
 	assert(beginTurn(owner.id));
-	const live = await deleteChatSession(owner.id, "preserve-graph");
-	assert(!live.ok && live.code === "turn_in_flight");
-	endTurn(owner.id);
+	let turnStopped = false;
+	registerTurn(owner.id, { subscribe: () => new ReadableStream(), abort() {
+		assert.ok(stores.chatStore.getChat(owner.id), "the turn is aborted before the session is removed");
+		turnStopped = true;
+	} });
+	t.after(() => { unregisterJobAbort(computing.id); unregisterTurn(owner.id); endTurn(owner.id); });
+	const outcome = await deleteChatSession(owner.id, "preserve-graph");
+	assert(outcome.ok);
+	assert.equal(outcome.jobsRemoved, 1);
+	assert.ok(turnStopped);
+	assert.ok(worker.signal.aborted);
+	assert.equal(stores.jobStore.getJob(computing.id), null);
+	assert.equal(stores.chatStore.getChat(owner.id), null);
 });
 
 test("deleting a session discards its pending deliveries without starting a turn", async () => {

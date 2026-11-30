@@ -757,7 +757,6 @@ describe("graph ledger store", () => {
 import { deleteChatTraces, type ChatDeletionStats } from "../src/core/graph-deletion.ts";
 import { deleteChatSession, sessionCoverage } from "../src/server/chats.ts";
 import { rememberTurnFailure, settledTurnResponse } from "../src/server/turn-runs.ts";
-import { beginTurn, endTurn } from "../src/server/turn-liveness.ts";
 import { jobStore } from "../src/store/jobs.ts";
 import {
 	deleteNodeTraces,
@@ -901,26 +900,13 @@ describe("session deletion (deleteChatTraces + deleteChatSession, wave 6)", () =
 		void xId; void yId; void zId;
 	});
 
-	it("deleteChatSession: the orchestration's gates and the sync block", async () => {
+	it("deleteChatSession removes graph traces, jobs and the record", async () => {
 		// 404 — unknown chat.
 		assert.deepEqual(await deleteChatSession("chat_missing_delete", "delete-nodes"), { ok: false, status: 404, code: "not_found", error: "No such session" });
 
 		const { dA } = buildTwoSessionScenario();
-		// 409 — a turn in flight.
-		beginTurn(dA.id);
-		const turnedAway = await deleteChatSession(dA.id, "delete-nodes");
-		assert.deepEqual(turnedAway, { ok: false, status: 409, code: "turn_in_flight", error: "A turn is running in this session — try again when it finishes", jobIds: [] });
-		endTurn(dA.id);
-		// 409 — running background jobs; a refused delete keeps its notice.
 		rememberTurnFailure(dA.id, "The reply could not be saved.");
-		const job = jobStore.createJob({ kind: "research", chatId: dA.id, toolCallId: "del-call-1" });
-		const jobsBlocked = await deleteChatSession(dA.id, "delete-nodes");
-		assert.ok(!jobsBlocked.ok && jobsBlocked.status === 409, "refused with 409");
-		if (jobsBlocked.code === "jobs_running") assert.deepEqual(jobsBlocked.jobIds, [job.id]);
 		assert.match(await settledTurnResponse(dA.id).text(), /The reply could not be saved\./);
-		assert.equal(jobStore.deleteJobsForChat(dA.id), 1, "test cleanup — the job file is gone");
-
-		// Success — a terminal job rides along; the chat record dies last.
 		const doneJob = jobStore.createJob({ kind: "research", chatId: dA.id, toolCallId: "del-call-2" });
 		jobStore.updateJob(doneJob.id, { status: "done", activity: "delivered" });
 		const outcome = await deleteChatSession(dA.id, "delete-nodes");

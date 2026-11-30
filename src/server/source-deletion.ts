@@ -4,13 +4,11 @@ import { findSourceTrash, listSourceTrash, purgeSourceTrash, recordSourceRestore
 import { applyOrganizationAction, type OrganizationAction, type SourceDirectory } from "../core/source-organization.ts";
 import { folderAndDescendants, folderDeletionScope } from "../core/session-folders.ts";
 import { abortExtraction } from "../agent/subagents/extraction.ts";
-import { fireJobAbort } from "../agent/subagents/aborts.ts";
 import { stores } from "./stores.ts";
 import { sourceDirectory } from "./source-organization.ts";
-import { moveChat } from "./chats.ts";
-import { abortTurn, clearTurnFailure } from "./turn-runs.ts";
+import { stopChatWorkForDeletion, moveChat } from "./chats.ts";
+import { clearTurnFailure } from "./turn-runs.ts";
 import { discardChatDeliveries } from "./jobs.ts";
-import { sideChats } from "./side-chat.ts";
 import { graphRevision } from "./graph.ts";
 
 export class SourceDeletionError extends Error {
@@ -180,12 +178,7 @@ export function deleteFolderWithSessions(folderId: string, mode: ChatDeleteMode)
 }
 
 function purgeChatRecords(chatIds: string[], mode: ChatDeleteMode) {
-	for (const id of chatIds) {
-		abortTurn(id);
-		abortExtraction(id);
-		sideChats.stopAll(id);
-		for (const job of stores.jobStore.listJobs(id)) fireJobAbort(job.id);
-	}
+	for (const id of chatIds) stopChatWorkForDeletion(id);
 	deleteSourcesTraces(stores.graphStore, new Set(chatIds), mode);
 	for (const id of chatIds) {
 		stores.jobStore.deleteJobsForChat(id);
