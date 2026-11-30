@@ -1,10 +1,14 @@
 import { deleteSourcesTraces, type ChatDeleteMode } from "../core/graph-deletion.ts";
-import { folderIsEmpty, type SourceDirectory } from "../core/source-organization.ts";
-import { folderDeletionScope, type FolderDeletionScope } from "../core/session-folders.ts";
-import { extractionStatuses } from "../agent/subagents/extraction.ts";
+import { applyOrganizationAction, folderIsEmpty, type OrganizationAction, type SourceDirectory } from "../core/source-organization.ts";
+import { folderAndDescendants, folderDeletionScope } from "../core/session-folders.ts";
+import { abortExtraction, extractionStatuses } from "../agent/subagents/extraction.ts";
+import { fireJobAbort } from "../agent/subagents/aborts.ts";
 import { stores } from "./stores.ts";
 import { sourceDirectory } from "./source-organization.ts";
-import { deleteIdleChatRecord, runningWorkBlocker, settleChatsForDeletion } from "./chats.ts";
+import { deleteIdleChatRecord, moveChat, runningWorkBlocker } from "./chats.ts";
+import { abortTurn, clearTurnFailure } from "./turn-runs.ts";
+import { discardChatDeliveries } from "./jobs.ts";
+import { sideChats } from "./side-chat.ts";
 import { graphRevision } from "./graph.ts";
 
 export class SourceDeletionError extends Error {
@@ -68,90 +72,68 @@ export function deleteSources(raw: unknown): SourceDirectory & { graphRevision: 
 	return { ...sourceDirectory.read(), graphRevision: graphRevision() };
 }
 
-function parseFolderDeletionScope(raw: unknown): FolderDeletionScope {
-	const invalid = () => new SourceDeletionError("A folder deletion must include the reviewed scope.", 400, "bad_folder_scope");
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid();
-	const r = raw as Record<string, unknown>;
-	const ids = (value: unknown): string[] => {
-		if (!Array.isArray(value) || !value.every((id) => typeof id === "string" && id.length > 0)) throw invalid();
-		return [...value].sort();
-	};
-	if (r.parentId !== null && (typeof r.parentId !== "string" || !r.parentId)) throw invalid();
-	return { parentId: r.parentId, folderIds: ids(r.folderIds), chatIds: ids(r.chatIds), noteIds: ids(r.noteIds) };
+type FolderAction = Extract<OrganizationAction, { action: "delete-folder" | "restore-folder" | "purge-folder" }>;
+
+function changeFolderState(directory: SourceDirectory, action: FolderAction) {
+	return applyOrganizationAction(directory.organization, action, new Set(), { id: action.id, createdAt: new Date().toISOString() });
 }
 
-function requireFolderDeletionScope(directory: SourceDirectory, folderId: string, expected: FolderDeletionScope) {
-	const actual = folderDeletionScope(directory, folderId);
-	if (!actual) throw new SourceDeletionError("This folder no longer exists.", 404, "not_found");
-	const equalIds = (a: string[], b: string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
-	if (actual.parentId !== expected.parentId || !equalIds(actual.folderIds, expected.folderIds)
-		|| !equalIds(actual.chatIds, expected.chatIds) || !equalIds(actual.noteIds, expected.noteIds)) {
-		throw new SourceDeletionError("The folder changed. Nothing was deleted. Open Delete again to review its current contents.", 409, "folder_scope_changed");
-	}
-	return actual;
-}
-
-function blockedIn(title: string | null, code: string, error: string): SourceDeletionError {
-	const name = `“${title ?? "Untitled"}”`;
-	const message = code === "turn_in_flight" ? `A turn is running in ${name} — try again when it finishes`
-		: code === "jobs_running" ? `Background jobs are still running in ${name} — try again when they finish`
-		: code === "extraction_winding_down" ? `The extraction of ${name} is still winding down — try again in a moment`
-		: error;
-	return new SourceDeletionError(message, code === "extraction_winding_down" ? 503 : 409, code);
-}
-
-/**
- * The sidebar's folder Delete (owner, 2026-11-18): the folder, every
- * subfolder, and every session inside (practice included) go; imported
- * notes and other non-session placements inside move out to the deleted
- * folder's parent (top level for a top-level folder), keeping their graph
- * contribution. `mode` is the session dialog's choice, applied to every
- * session: preserve-graph keeps their graph contributions, delete-nodes
- * removes their traces. The single-session choreography, batched: gates
- * (409, nothing touched) → the sessions' extraction runs cancelled and
- * awaited (503 on timeout) → one synchronous block (one ledger rewrite,
- * the session records, then the organization). Chains' source deletion is
- * unchanged.
- */
-export async function deleteFolderWithSessions(folderId: string, mode: ChatDeleteMode, rawScope: unknown): Promise<SourceDirectory & { graphRevision: number; deletedChatIds: string[] }> {
-	if (mode !== "preserve-graph" && mode !== "delete-nodes") throw new SourceDeletionError('mode must be "preserve-graph" or "delete-nodes"', 400, "bad_mode");
-	const expected = parseFolderDeletionScope(rawScope);
-	const initial = sourceDirectory.read();
-	const before = requireFolderDeletionScope(initial, folderId, expected);
-	const settled = await settleChatsForDeletion(before.chatIds);
-	if (settled) {
-		const title = initial.sources.find((c) => c.id === settled.chatId)?.label ?? null;
-		throw blockedIn(title, settled.failure.code, settled.failure.error);
-	}
-
-	// THE SYNC BLOCK — no awaits below. Re-read: the folder's contents may
-	// have changed during the wind-down; every target is checked before any
-	// write, so a refusal still touches nothing.
+export function trashFolderWithSessions(folderId: string) {
 	const directory = sourceDirectory.read();
-	const targets = requireFolderDeletionScope(directory, folderId, expected);
-	const running = new Set(extractionStatuses().map((run) => run.chatId));
-	const labels = new Map(directory.sources.map((source) => [source.id, source.label]));
-	for (const id of targets.chatIds) {
-		const title = labels.get(id) ?? null;
-		const blocker = runningWorkBlocker(id);
-		if (blocker) throw blockedIn(title, blocker.code, blocker.error);
-		if (running.has(id)) throw blockedIn(title, "extraction_winding_down", "");
+	const targets = folderDeletionScope(directory, folderId);
+	if (!targets) throw new SourceDeletionError("找不到这个文件夹。", 404, "not_found");
+	const state = changeFolderState(directory, { action: "delete-folder", id: folderId });
+	const folders = new Set(targets.folderIds);
+	const chats = new Set(targets.chatIds);
+	const trashedChatIds = targets.chatIds.filter((id) => {
+		const chat = moveChat(id, "trash", folderId);
+		return chat?.trashedWith === folderId;
+	});
+	// Notes and other non-session placements stay accessible at the parent.
+	for (const [id, placement] of Object.entries(state.placements)) {
+		if (!chats.has(id) && placement.folderId !== null && folders.has(placement.folderId)) placement.folderId = targets.parentId;
 	}
-	const chatIds = new Set(targets.chatIds);
-	deleteSourcesTraces(stores.graphStore, chatIds, mode);
-	for (const id of chatIds) {
-		const outcome = deleteIdleChatRecord(id);
-		if (!outcome.ok) throw new SourceDeletionError(outcome.error, outcome.status, outcome.code);
-	}
-	const state = structuredClone(directory.organization);
-	const folderIds = new Set(targets.folderIds);
-	const parentId = targets.parentId;
-	state.folders = state.folders.filter((f) => !folderIds.has(f.id));
-	state.placements = Object.fromEntries(Object.entries(state.placements).flatMap(([id, placement]) => {
-		if (chatIds.has(id)) return [];
-		if (placement.folderId !== null && folderIds.has(placement.folderId)) return [[id, { ...placement, folderId: parentId }]];
-		return [[id, placement]];
-	}));
 	stores.sourceOrganizationStore.write(state);
-	return { ...sourceDirectory.read(), graphRevision: graphRevision(), deletedChatIds: [...chatIds] };
+	return { ...sourceDirectory.read(), trashedChatIds };
+}
+
+function folderTrash(directory: SourceDirectory, folderId: string) {
+	const folder = directory.organization.folders.find((entry) => entry.id === folderId);
+	if (!folder?.trashedAt || directory.organization.folders.some((parent) => parent.id === folder.parentId && parent.trashedAt)) {
+		throw new SourceDeletionError("回收站里没有这个文件夹。", 404, "not_found");
+	}
+	const ids = new Set(folderAndDescendants(directory.organization, folderId));
+	return stores.chatStore.listChats().filter((chat) => chat.trashedAt && chat.trashedWith && ids.has(chat.trashedWith)).map((chat) => chat.id);
+}
+
+export function restoreFolderWithSessions(folderId: string) {
+	const directory = sourceDirectory.read();
+	const chatIds = folderTrash(directory, folderId);
+	for (const id of chatIds) moveChat(id, "restore");
+	stores.sourceOrganizationStore.write(changeFolderState(directory, { action: "restore-folder", id: folderId }));
+	return { ...sourceDirectory.read(), restoredChatIds: chatIds };
+}
+
+/** Permanently remove only the sessions that entered the bin with this folder. */
+export function deleteFolderWithSessions(folderId: string, mode: ChatDeleteMode) {
+	if (mode !== "preserve-graph" && mode !== "delete-nodes") throw new SourceDeletionError('mode must be "preserve-graph" or "delete-nodes"', 400, "bad_mode");
+	const directory = sourceDirectory.read();
+	const chatIds = folderTrash(directory, folderId);
+	const state = changeFolderState(directory, { action: "purge-folder", id: folderId });
+	for (const id of chatIds) {
+		abortTurn(id);
+		abortExtraction(id);
+		sideChats.stopAll(id);
+		for (const job of stores.jobStore.listJobs(id)) fireJobAbort(job.id);
+	}
+	deleteSourcesTraces(stores.graphStore, new Set(chatIds), mode);
+	for (const id of chatIds) {
+		stores.jobStore.deleteJobsForChat(id);
+		stores.chatStore.deleteChat(id);
+		discardChatDeliveries(id);
+		clearTurnFailure(id);
+		delete state.placements[id];
+	}
+	stores.sourceOrganizationStore.write(state);
+	return { ...sourceDirectory.read(), graphRevision: graphRevision(), deletedChatIds: chatIds };
 }

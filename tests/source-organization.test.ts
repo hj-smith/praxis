@@ -58,7 +58,8 @@ it("reusing a moved subtree does not recreate unused deleted ancestors", () => {
 	let state = placeImportedSource(emptySourceOrganization(), "s1", "Course/Sub/a.md", fresh);
 	const root = state.folders[0]!.id, sub = state.folders[1]!.id;
 	state = apply(state, { action: "move", kind: "folder", id: sub, parentId: null });
-	state = apply(state, { action: "delete-folder", id: root });
+	state = applyOrganizationAction(state, { action: "delete-folder", id: root }, new Set(), fresh());
+	state = applyOrganizationAction(state, { action: "purge-folder", id: root }, new Set(), fresh());
 	state = placeImportedSource(state, "s2", "Course/Sub/b.md", fresh);
 	assert.equal(state.folders.length, 1);
 	assert.equal(state.placements.s2?.folderId, sub);
@@ -75,20 +76,20 @@ it("cycles and missing parents are refused; moving never changes a source key", 
 	assert.deepEqual(Object.keys(state.placements), ["s1"]);
 });
 
-it("only structurally empty folders can be removed; an empty source record still makes a folder nonempty", () => {
-	let state = placeImportedSource(emptySourceOrganization(), "s1", "A/B/a.md", fresh);
-	const a = state.folders[0]!.id, b = state.folders[1]!.id;
-	assert.equal(folderIsEmpty(state, b, new Set(["s1"])), false);
-	assert.throws(() => apply(state, { action: "delete-folder", id: b }), /Only empty/);
-	assert.throws(() => apply(state, { action: "delete-folder", id: a }), /Only empty/);
-	state = apply(state, { action: "move", kind: "source", id: "s1", parentId: null });
-	state = apply(state, { action: "delete-folder", id: b });
-	assert.equal(state.folders.length, 1);
-	assert.equal(state.placements.s1?.folderId, null);
+it("a nonempty subtree can be marked and restored without losing placements", () => {
+	const state = placeImportedSource(emptySourceOrganization(), "s1", "A/B/a.md", fresh);
+	const [parent, child] = state.folders;
+	assert.equal(folderIsEmpty(state, child!.id, new Set(["s1"])), false);
+	const trashed = applyOrganizationAction(state, { action: "delete-folder", id: parent!.id }, new Set(["s1"]), fresh());
+	assert.ok(trashed.folders.every((folder) => folder.trashedAt));
+	assert.deepEqual(trashed.placements, state.placements);
+	const restored = applyOrganizationAction(trashed, { action: "restore-folder", id: parent!.id }, new Set(["s1"]), fresh());
+	assert.deepEqual(restored, state);
 });
 
-it("action validation rejects invalid shapes, but trims nonempty names like session renaming", () => {
-	for (const raw of [null, [], {}, { action: "create-folder", name: "", parentId: null }, { action: "create-folder", name: "x" }, { action: "move", kind: "node", id: "x", parentId: null }, { action: "rename-source", id: "x", name: 4 }]) assert.throws(() => parseOrganizationAction(raw));
+it("action validation rejects invalid shapes and trims names including a blank folder name", () => {
+	for (const raw of [null, [], {}, { action: "create-folder", name: "x" }, { action: "move", kind: "node", id: "x", parentId: null }, { action: "rename-source", id: "x", name: 4 }]) assert.throws(() => parseOrganizationAction(raw));
+	assert.deepEqual(parseOrganizationAction({ action: "create-folder", name: " ", parentId: null }), { action: "create-folder", name: "", parentId: null });
 	assert.deepEqual(parseOrganizationAction({ action: "rename-source", id: "s1", name: "  New name  " }), { action: "rename-source", id: "s1", name: "New name" });
 });
 

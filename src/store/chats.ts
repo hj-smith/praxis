@@ -232,13 +232,20 @@ function renameChat(id: string, title: string): ChatRecord {
 
 /** Move without deleting transcript, graph contributions or review history.
  * Trashing an archived record keeps its archive marker, so restore returns there. */
-export function moveChat(id: string, action: "archive" | "unarchive" | "trash" | "restore"): ChatRecord | null {
+export function moveChat(id: string, action: "archive" | "unarchive" | "trash" | "restore", trashedWith?: string): ChatRecord | null {
 	const record = getChat(id);
 	if (!record) return null;
 	if (action === "archive") record.archivedAt = new Date().toISOString();
 	if (action === "unarchive") delete record.archivedAt;
-	if (action === "trash") record.trashedAt = new Date().toISOString();
-	if (action === "restore") delete record.trashedAt;
+	if (action === "trash") {
+		if (record.trashedAt) return record;
+		record.trashedAt = new Date().toISOString();
+		if (trashedWith !== undefined) record.trashedWith = trashedWith;
+	}
+	if (action === "restore") {
+		delete record.trashedAt;
+		delete record.trashedWith;
+	}
 	writeChat(record);
 	emit("chats-changed", {});
 	return record;

@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { ChevronRightIcon, FolderIcon, FolderOpenIcon } from "lucide-react";
 import { canMoveFolder, type OrganizationAction, type SourceFolder, type SourceOrganization } from "@/src/core";
-import { EditableSourceName, SOURCE_DRAG_TYPE, SourceDragRow } from "@/components/source-folder-tree";
+import { EditableSourceName, folderDisplayName, SOURCE_DRAG_TYPE, SourceDragRow } from "@/components/source-folder-tree";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /**
@@ -107,13 +108,15 @@ export function useSidebarDrop(organization: SourceOrganization | undefined, cha
 export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, onToggle, onContextMenu, onRename, onRenameDone, draggable, compact = false }: {
 	folder: SourceFolder; depth: number; open: boolean; dropActive: boolean; renaming: boolean; draggable: boolean; compact?: boolean;
 	onToggle: () => void;
-	onContextMenu: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+	onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
 	onRename: (name: string) => Promise<unknown>;
 	onRenameDone: () => void;
 }) {
+	const { locale } = useI18n();
+	const name = folderDisplayName(folder.name, locale);
 	const Icon = open ? FolderOpenIcon : FolderIcon;
 	return (
-		<SourceDragRow kind="folder" id={folder.id} name={folder.name} enabled={draggable && !renaming}
+		<SourceDragRow kind="folder" id={folder.id} name={name} enabled={draggable && !renaming}
 			data-testid={`sidebar-folder-row-${folder.id}`} data-drop-active={dropActive}
 			style={{ marginLeft: sidebarRowBox(depth).marginLeft }} className={cn("relative transition-colors", dropActive && "bg-accent/50")}>
 			{renaming ? (
@@ -125,13 +128,13 @@ export function SidebarFolderRow({ folder, depth, open, dropActive, renaming, on
 				</div>
 			) : (
 				<button type="button" data-testid={`sidebar-folder-${folder.id}`} aria-expanded={open}
-					aria-label={`${open ? "Collapse" : "Expand"} folder ${folder.name}`}
+					aria-label={`${open ? "Collapse" : "Expand"} folder ${name}`}
 					onClick={onToggle} onContextMenu={onContextMenu}
 					className={cn("flex w-full items-center gap-1 pr-3 text-left hover:bg-accent", compact ? SIDEBAR_COMPACT_ROW : "py-1.5")}
 					style={{ paddingLeft: sidebarFolderBox(depth).paddingLeft }}>
 					<ChevronRightIcon aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground/70", open && "rotate-90")} />
 					<Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-					<span className={cn("min-w-0 flex-1 truncate", sidebarNameFont(compact))}>{folder.name}</span>
+					<span className={cn("min-w-0 flex-1 truncate", sidebarNameFont(compact))}>{name}</span>
 				</button>
 			)}
 		</SourceDragRow>

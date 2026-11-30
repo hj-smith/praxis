@@ -76,16 +76,33 @@ it("session rename uses its existing title without activity churn; existing root
 	assert.ok(!stores.sourceOrganizationStore.read().folders.some((f) => f.importPath === "Root"));
 });
 
-it("server validates cycles, stale sources/parents and nonempty folders, including zero-node files", async () => {
+it("validates cycles and stale sources; the folder endpoint trashes a folder containing a zero-node file", async () => {
 	const created = await (await change({ action: "create-folder", name: "Empty", parentId: null })).json();
 	const folder = created.organization.folders.find((f: { name: string }) => f.name === "Empty");
 	assert.equal(created.createdFolderId, folder.id, "creation identifies the exact new row, even with duplicate folder names");
 	assert.equal((await change({ action: "move", kind: "folder", id: folder.id, parentId: folder.id })).status, 400);
 	assert.equal((await change({ action: "move", kind: "source", id: "unknown", parentId: folder.id })).status, 400);
 	assert.equal((await change({ action: "move", kind: "source", id: sourceId("Root/empty.md"), parentId: folder.id })).status, 200);
-	assert.equal((await change({ action: "delete-folder", id: folder.id })).status, 400);
-	assert.equal((await change({ action: "move", kind: "source", id: sourceId("Root/empty.md"), parentId: null })).status, 200);
-	assert.equal((await change({ action: "delete-folder", id: folder.id })).status, 200);
+	const { DELETE } = await import("../app/api/graph/sources/folders/[id]/route.ts");
+	const trashed = await DELETE(new Request(`http://localhost/api/graph/sources/folders/${folder.id}`, { method: "DELETE" }), { params: Promise.resolve({ id: folder.id }) });
+	assert.equal(trashed.status, 200);
+	const state = stores.sourceOrganizationStore.read();
+	assert.ok(state.folders.find((f) => f.id === folder.id)?.trashedAt);
+	assert.equal(state.placements[sourceId("Root/empty.md")]?.folderId, null);
+});
+
+it("blank names save through the organization route and round-trip on a subsequent read", async () => {
+	const created = await change({ action: "create-folder", name: " ", parentId: null });
+	assert.equal(created.status, 200);
+	const { createdFolderId } = await created.json();
+	const rename = (name: string) => change({ action: "rename-folder", id: createdFolderId, name });
+	assert.equal((await rename("Temporary title")).status, 200);
+	assert.equal((await rename(" ")).status, 200);
+	const id = sourceId("Root/empty.md");
+	assert.equal((await change({ action: "rename-source", id, name: " " })).status, 200);
+	const read = await (await GET()).json();
+	assert.ok(read.organization.folders.some((folder: { id: string; name: string }) => folder.id === createdFolderId && folder.name === ""));
+	assert.ok(read.sources.some((source: { id: string; label: string }) => source.id === id && source.label === "未命名"));
 });
 
 it("malformed, oversized and failed streams refuse before metadata writes", async () => {

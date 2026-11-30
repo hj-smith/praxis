@@ -1,9 +1,9 @@
 "use client";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { HostDialog } from "@/components/host-dialog";
-import type { ChatDeleteMode, ChatListItem, FolderDeletionScope } from "@/src/core";
+import type { ChatDeleteMode, ChatListItem, SourceFolder } from "@/src/core";
 
 /** The graph-traces checkbox copy (owner, 2026-09-24 flow rework — was
  *  the delete-nodes option's body in the two-button design): the
@@ -32,23 +32,24 @@ export const SESSION_DELETE_COPY: DeleteDialogCopy = {
 	traces: TRACES_COPY,
 };
 
-const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
-/** The folder Delete's wording (owner, 2026-11-18): the session dialog's
- *  shape, plural, saying what goes and where notes move. */
-export function folderDeleteCopy(input: { sessions: number; subfolders: number; notes: number; parentName: string | null }): DeleteDialogCopy {
-	const what = [count(input.sessions, "session", "sessions"), ...(input.subfolders ? [count(input.subfolders, "subfolder", "subfolders")] : [])].join(" and ");
-	const notes = input.notes
-		? ` ${count(input.notes, "imported notes file", "imported notes files")} inside ${input.notes === 1 ? "moves" : "move"} to ${input.parentName === null ? "the top level" : `“${input.parentName}”`}.`
-		: "";
-	return {
+export function folderDeleteCopy(locale: string): DeleteDialogCopy {
+	return locale === "en" ? {
 		label: "Delete folder",
 		testid: "delete-folder-dialog",
-		heading: "Delete folder?",
-		body: `This permanently removes the folder and the ${what} inside — the sessions’ messages, background jobs, and extraction records. Everything they added to the graph stays unless you check below.${notes} This cannot be undone.`,
+		heading: "Permanently delete this folder?",
+		body: "This permanently removes the folder, its subfolders, and the sessions moved to the recycle bin with them. This cannot be undone.",
 		traces: {
 			title: "Also remove their graph traces",
-			body: "These sessions’ topics, links, and events leave the graph too. Topics other sessions or imported notes also cover survive; topics only these sessions created are removed entirely.",
+			body: "These sessions’ topics, links, and events leave the graph too. Topics other sessions or imported notes also cover survive.",
+		},
+	} : {
+		label: "彻底删除文件夹",
+		testid: "delete-folder-dialog",
+		heading: "彻底删除此文件夹？",
+		body: "此操作将永久删除文件夹、子文件夹及随它们进入回收站的会话，且无法撤销。",
+		traces: {
+			title: "同时移除图谱中的相关记录",
+			body: "移除这些会话在图谱中的主题、关系和事件。其他会话或导入资料也涵盖的主题会保留。",
 		},
 	};
 }
@@ -258,19 +259,13 @@ export function DeleteSessionBody({
 	);
 	return renderFrame ? renderFrame(frame) : frame;
 }
-/** The sidebar's folder Delete, on the session dialog's surface: the same
- *  unchecked traces box, the same retryable-failure line. */
-export function DeleteFolderDialog({
-	folder,
-	onClose,
-	onDeleted,
-	onStale,
-}: {
-	folder: { id: string; name: string; copy: DeleteDialogCopy; scope: FolderDeletionScope } | null;
-	onStale: (message: string) => void;
+/** Shared confirmation for permanently removing a folder from the bin. */
+export function DeleteFolderDialog({ folder, onClose, onDeleted }: {
+	folder: Pick<SourceFolder, "id" | "name"> | null;
 	onClose: () => void;
 	onDeleted: (result: { deletedChatIds: string[]; graphRevision: number }) => void;
 }) {
+	const { locale, t } = useI18n();
 	const [traces, setTraces] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [failure, setFailure] = useState<{ code: string; error: string } | null>(null);
@@ -288,32 +283,24 @@ export function DeleteFolderDialog({
 		setBusy(true);
 		setFailure(null);
 		try {
-			const res = await fetch(`/api/graph/sources/folders/${encodeURIComponent(folder.id)}?mode=${mode}`, {
-				method: "DELETE",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(folder.scope),
-			});
-			const body = (await res.json()) as { error?: string; code?: string; graphRevision?: number; deletedChatIds?: string[] };
-			if (body.code === "folder_scope_changed" || body.code === "not_found") {
-				onStale(body.error ?? "This folder changed. Nothing was deleted.");
-				return;
-			}
+			const res = await fetch(`/api/graph/sources/folders/${encodeURIComponent(folder.id)}?purge=1&mode=${mode}`, { method: "DELETE" });
+			const body = (await res.json()) as { error?: string; code?: string; graphRevision: number; deletedChatIds: string[] };
 			if (!res.ok) {
 				setFailure({ code: body.code ?? "error", error: body.error ?? `Delete failed (${res.status})` });
 				setBusy(false);
 				return;
 			}
-			onDeleted({ deletedChatIds: body.deletedChatIds ?? [], graphRevision: body.graphRevision ?? 0 });
+			onDeleted(body);
 		} catch {
-			setFailure({ code: "network", error: "Delete failed — network error. Try again." });
+			setFailure({ code: "network", error: t("main.moveFailed") });
 			setBusy(false);
 		}
 	};
 
 	if (!folder) return null;
 	return <DeleteSessionBody
-				chat={{ id: folder.id, title: folder.name }}
-				copy={folder.copy}
+				chat={{ id: folder.id, title: folder.name || (locale === "en" ? "Untitled folder" : "未命名文件夹") }}
+				copy={folderDeleteCopy(locale)}
 				traces={traces}
 				busy={busy}
 				failure={failure}
