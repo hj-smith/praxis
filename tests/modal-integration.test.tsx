@@ -7,7 +7,8 @@ import { HostDialog } from "../components/host-dialog.tsx";
 import { InteractionLayersProvider, useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
 import { DeleteSourceDialog } from "../components/delete-source-dialog.tsx";
 import { DeleteSessionDialog } from "../components/delete-session-dialog.tsx";
-import { DeleteNodeDialog } from "../components/delete-node-dialog.tsx";
+import { GraphTrashPanel } from "../components/graph-trash-panel.tsx";
+import { I18nProvider } from "../lib/i18n/index.ts";
 import { AbortTurnDialog } from "../components/abort-turn-dialog.tsx";
 import { SetupDialog } from "../components/setup-dialog.tsx";
 import { createPluginUiStore, PluginUiHost } from "../components/plugin-ui-host.tsx";
@@ -51,7 +52,7 @@ afterEach(async () => {
 	restore?.(); restore = undefined; globalThis.fetch = originalFetch;
 });
 
-for (const kind of ["source", "session", "node"] as const) it(`${kind} deletion blocks and consumes Escape/return-to while accepted deletion is busy`, async () => {
+for (const kind of ["source", "session"] as const) it(`${kind} deletion blocks and consumes Escape/return-to while accepted deletion is busy`, async () => {
 	const f = fixture(), deletion = deferred<void>();
 	let childClosed = 0, parentClosed = 0;
 	globalThis.fetch = async () => { await deletion.promise; return Response.json({ ok: true, graphRevision: 1 }); };
@@ -60,20 +61,62 @@ for (const kind of ["source", "session", "node"] as const) it(`${kind} deletion 
 		const close = () => { childClosed++; setOpen(false); };
 		return <HostDialog open layerId="parent" onClose={() => { parentClosed++; return "closed"; }}><h2>Parent</h2>
 			{kind === "source" ? <DeleteSourceDialog open={open} sources={[]} folders={[]} onClose={close} onDelete={() => deletion.promise} />
-				: kind === "session" ? <DeleteSessionDialog chat={open ? { id: "fixture", title: "Fixture session" } : null} onClose={close} onDeleted={close} />
-					: <DeleteNodeDialog nodes={open ? [{ id: "fixture", name: "Fixture node" }] : null} onClose={close} onDeleted={close} />}
+				: <DeleteSessionDialog chat={open ? { id: "fixture", title: "Fixture session" } : null} onClose={close} onDeleted={close} />}
 		</HostDialog>;
 	}
 	await f.render(<Harness />);
 	const heading = byTest(`delete-${kind}-dialog`).querySelector("h2");
 	assert.equal(document.activeElement, heading, "confirmations focus their heading, not an action or checkbox");
-	await click(byTest(kind === "source" ? "source-delete-confirm" : kind === "session" ? "delete-confirm" : "node-delete-confirm"));
+	await click(byTest(kind === "source" ? "source-delete-confirm" : "delete-confirm"));
 	const event = await f.escape();
 	assert.equal(event.defaultPrevented, true); assert.equal(childClosed, 0); assert.equal(parentClosed, 0);
 	assert.equal(f.controller().popTo("parent"), "blocked");
-	assert.equal((byTest(kind === "source" ? "source-delete-cancel" : kind === "session" ? "delete-cancel" : "node-delete-cancel") as HTMLButtonElement).disabled, true);
+	assert.equal((byTest(kind === "source" ? "source-delete-cancel" : "delete-cancel") as HTMLButtonElement).disabled, true);
 	await act(async () => deletion.resolve());
 	assert.equal(childClosed, 1); assert.equal(parentClosed, 0);
+});
+
+it("graph trash shows its count, Beijing time, and confirms only permanent deletion", async () => {
+	const f = fixture();
+	let confirmations = 0;
+	let confirm = false;
+	const prior = Object.getOwnPropertyDescriptor(window, "confirm");
+	Object.defineProperty(window, "confirm", { configurable: true, value: () => { confirmations++; return confirm; } });
+	try {
+		let entries = [
+			{ mutationId: "mut_argument", kind: "argument", at: "2026-10-21T03:16:00.000Z", nodes: [{ name: "前提" }, { name: "结论" }], chainCount: 1 },
+			{ mutationId: "mut_node", kind: "node", at: "2026-10-21T02:00:00.000Z", nodes: [{ name: "知识点" }], chainCount: 2 },
+		];
+		const writes: string[] = [];
+		globalThis.fetch = async (input, init) => {
+			if (!init?.method) return Response.json({ entries });
+			writes.push(`${init.method} ${input}`);
+			entries = entries.slice(1);
+			return Response.json({ graphRevision: writes.length, ...(init.method === "POST" ? { skippedChains: 1 } : {}) });
+		};
+		function Trash() {
+			const [revision, setRevision] = React.useState(0);
+			return <I18nProvider initialLocale="zh-CN"><GraphTrashPanel refreshKey={revision} onChanged={setRevision} /></I18nProvider>;
+		}
+		await f.render(<Trash />);
+		assert.equal(byTest("graph-trash-toggle").getAttribute("aria-label"), "回收站（2）");
+		await click(byTest("graph-trash-toggle"));
+		assert.match(byTest("graph-trash-panel").textContent!, /前提 → 结论.*11:16.*北京时间.*连带删除 2 条推理链/s);
+		await click(byTest("graph-trash-restore"));
+		assert.equal(confirmations, 0);
+		assert.match(byTest("graph-trash-panel").textContent!, /有 1 条推理链因为相关节点已彻底删除，没有恢复/);
+		await click(byTest("graph-trash-purge"));
+		assert.equal(confirmations, 1);
+		assert.equal(writes.length, 1);
+		confirm = true;
+		await click(byTest("graph-trash-purge"));
+		assert.equal(confirmations, 2);
+		assert.deepEqual(writes, ["POST /api/graph/trash/mut_argument/restore", "DELETE /api/graph/trash/mut_node"]);
+		assert.match(byTest("graph-trash-panel").textContent!, /回收站是空的/);
+		assert.equal(byTest("graph-trash-toggle").getAttribute("aria-label"), "回收站（0）");
+	} finally {
+		if (prior) Object.defineProperty(window, "confirm", prior); else Reflect.deleteProperty(window, "confirm");
+	}
 });
 
 it("abort confirmation busy is informational and does not lock dismissal", async () => {
