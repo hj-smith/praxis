@@ -324,13 +324,19 @@ describe("pi thinking truth (pinned against pi-ai upgrades)", () => {
 		assert.equal(clampThinkingLevel(glm, "high"), "high");
 	});
 
-	it("the engine factory clamps explicit levels; unknown models throw honestly", () => {
+	it("the engine factory clamps explicit levels and inherits a template for an unlisted ID", () => {
 		const over = piEngineForSpec({ provider: "openrouter", id: "qwen/qwen3.8-flash", thinkingLevel: "high" });
 		assert.equal(over.model.id, "qwen/qwen3.8-flash");
 		assert.equal(over.level, "high");
 		const clamped = piEngineForSpec({ provider: "openrouter", id: "z-ai/glm-5.3-flash", thinkingLevel: "minimal" });
 		assert.equal(clamped.level, "low");
-		assert.throws(() => piEngineForSpec({ provider: "openrouter", id: "nope/nope", thinkingLevel: "low" }), /catalog has no model/);
+		const template = piModels().getModels("openai")[0]!;
+		const id = "gpt-9-preview";
+		assert.equal(piModels().getModel("openai", id), undefined);
+		const unlisted = piEngineForSpec({ provider: "openai", id, thinkingLevel: "low" });
+		assert.deepEqual(unlisted.model, { ...template, id, name: id });
+		assert.equal(unlisted.level, clampThinkingLevel(template, "low"));
+		assert.throws(() => piEngineForSpec({ provider: "not-a-provider", id }), /catalog has no model/);
 	});
 
 	it("UNSET levels resolve from the baked DEFAULT_THINKING_ORDER (owner, 2026-09-22)", () => {

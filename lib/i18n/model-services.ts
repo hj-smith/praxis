@@ -47,6 +47,7 @@ export const enModelServices = {
   "services.empty": "Add a provider to get started.",
   "services.defaultsSave": "Save assignments",
   "services.saved": "Saved",
+  "services.savedDiscoveryWarning": "Saved. Could not fetch models: {reason}",
   "services.legacyEditor": "Other connections and legacy editor",
   "services.cliNote":
     "Tests send a short prompt through the CLI. Enter a model alias or full name to add it manually.",
@@ -67,8 +68,7 @@ export const enModelServices = {
   "services.noModels": "No models yet. Fetch models or add an ID manually.",
   "services.deleted":
     "Provider removed. Existing references have been retained.",
-  "services.changeKey":
-    "Changing the destination requires entering its API key again.",
+  "services.changeKey": "The address changed. Enter the API key again.",
   "services.testModel": "Test model",
   "services.testProvider": "Test provider",
   "services.off": "Off",
@@ -129,6 +129,7 @@ export const zhModelServices: Record<keyof typeof enModelServices, string> = {
   "services.empty": "添加服务商后即可配置模型。",
   "services.defaultsSave": "保存默认分配",
   "services.saved": "已保存",
+  "services.savedDiscoveryWarning": "已保存。探测模型失败：{reason}",
   "services.legacyEditor": "其他连接与原有编辑器",
   "services.cliNote":
     "测试会通过 CLI 发送一句短提示。输入模型别名或完整名称即可手动添加。",
@@ -147,7 +148,7 @@ export const zhModelServices: Record<keyof typeof enModelServices, string> = {
   "services.saveFirst": "请先保存服务商，再获取模型或测试。",
   "services.noModels": "还没有模型，请获取列表或手动添加 ID。",
   "services.deleted": "已移除服务商，原有引用保持保留。",
-  "services.changeKey": "更改目标地址时需要重新填写对应的 API Key。",
+  "services.changeKey": "地址改了，请重新填一次密钥",
   "services.testModel": "测试模型",
   "services.testProvider": "测试服务商",
   "services.off": "关闭",

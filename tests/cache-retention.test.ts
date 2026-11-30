@@ -147,6 +147,30 @@ test("real conversation wiring inherits live Strong retention without changing t
 	piModels().deleteProvider(id);
 });
 
+test("an unlisted OpenAI model saved in Settings sends its original ID and reports the upstream 404", async (t) => {
+	const id = "gpt-9-preview";
+	const model = { provider: "openai", id };
+	writeSettings({ version: 1, graph: { enabled: false } });
+	const saved = await PUT(new Request("http://localhost/api/settings/models", {
+		method: "PUT", body: JSON.stringify({ strong: { model, thinkingLevel: "off" } }),
+	}), { params: Promise.resolve({ section: "models" }) });
+	assert.equal(saved.status, 200, await saved.clone().text());
+	const requests: { url: string; model: string }[] = [];
+	const reason = "Upstream fixture says gpt-9-preview is unavailable";
+	t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+		requests.push({ url: String(url), model: JSON.parse(String(init?.body)).model });
+		return Response.json({ error: { message: reason, code: "model_not_found" } }, { status: 404 });
+	});
+	const chat = chatStore.createChat("Synthetic unlisted model test");
+	const response = await handleChatInput(chat.id, { type: "text", text: "offline" }, (options) =>
+		createTeacherAgent(undefined, { ...options, tools: {} }));
+	assert.equal(response.status, 200, await response.clone().text());
+	const handle = runningTurn(chat.id);
+	assert.ok(handle);
+	assert.match(await new Response(handle.subscribe()).text(), new RegExp(reason));
+	assert.deepEqual(requests, [{ url: "https://api.openai.com/v1/responses", model: id }]);
+});
+
 test("slot source passes native values unchanged; freshness and in-flight snapshot apply to built-in AND custom dispatch", async () => {
 	for (const custom of [false, true]) {
 		const id = custom ? "cache-custom-fixture" : "cache-native-fixture";

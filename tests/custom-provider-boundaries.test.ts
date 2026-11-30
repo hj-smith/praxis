@@ -177,29 +177,40 @@ test("write size bounds are explicit for streamed bodies", async () => {
 	assert.equal((await mutate({ padding: "x".repeat(65536) }, "DELETE")).status, 413);
 	assert.equal(requests.length, 0);
 });
-test("stale save, pin edit and disconnect all return reload guidance without writing", async () => {
-	const etag = get().headers.get("etag")!;
-	seed({ baseUrl: "http://other/v1", authMode: "keyless", models: [{ id: "different" }] });
-	const before = current();
-	for (const method of ["POST", "PATCH", "DELETE"]) {
-		const res = await mutate({ baseUrl: "http://h", authMode: "keyless", overrides: {} }, method, { "if-match": etag });
-		assert.equal(res.status, 409); assert.match(await res.text(), /Reload/);
-	}
-	assert.equal(requests.length, 0); assert.deepEqual(current(), before);
+test("stale If-Match no longer gates saves, pin edits or disconnect", async () => {
+	assert.equal(get().headers.get("etag"), null);
+	const oldWindow = { "if-match": '"old-window"' };
+	assert.equal((await mutate({ baseUrl: "http://first", authMode: "keyless" }, "POST", oldWindow)).status, 200);
+	assert.equal((await mutate({ baseUrl: "http://second", authMode: "keyless" }, "POST", oldWindow)).status, 200);
+	assert.equal(current().customProvider.baseUrl, "http://second");
+	assert.equal((await mutate({ overrides: { m: { context: 1 } } }, "PATCH", oldWindow)).status, 200);
+	assert.equal(current().customProvider.overrides.m.context, 1);
+	assert.equal((await mutate({}, "DELETE", oldWindow)).status, 200);
+	assert.equal(current().customProvider, undefined);
 });
-test("after discovery preserves unrelated edits and rejects intervening custom edits", async () => {
+test("save preserves unrelated edits and the last completed custom save wins", async () => {
 	globalThis.fetch = async () => { fs.writeFileSync(settingsFile, JSON.stringify({ ...current(), appearance: { theme: "catppuccin-mocha" }, claudeCode: { enabled: true } })); return Response.json({ data: [{ id: "m" }] }); };
 	assert.equal((await mutate({ baseUrl: "http://h", authMode: "keyless" })).status, 200);
 	assert.deepEqual(current().appearance, { theme: "catppuccin-mocha" }); assert.equal(current().claudeCode.enabled, true);
-	globalThis.fetch = async () => { seed({ baseUrl: "http://changed", authMode: "keyless", models: [] }); return Response.json({ data: [{ id: "m" }] }); };
-	assert.equal((await mutate({ baseUrl: "http://h", authMode: "keyless" })).status, 409);
-	assert.equal(current().customProvider.baseUrl, "http://changed");
+	let started!: () => void;
+	const probing = new Promise<void>((resolve) => { started = resolve; });
+	let finish!: (result: Response) => void;
+	globalThis.fetch = async (url) => String(url) === "http://slow/models"
+		? new Promise<Response>((resolve) => { finish = resolve; started(); })
+		: Response.json({ data: [{ id: "m" }] });
+	const slow = mutate({ baseUrl: "http://slow", authMode: "keyless" });
+	await probing;
+	assert.equal((await mutate({ baseUrl: "http://fast", authMode: "keyless" })).status, 200);
+	assert.equal(current().customProvider.baseUrl, "http://fast");
+	finish(Response.json({ data: [{ id: "m" }] }));
+	assert.equal((await slow).status, 200);
+	assert.equal(current().customProvider.baseUrl, "http://slow");
 });
-test("after discovery rejects a changed effective key", async () => {
+test("the last completed save binds the exact credential used for its probe", async () => {
 	seed({ baseUrl: "http://old/v1", authMode: "apiKey", models: [{ id: "m" }] }, "before");
 	globalThis.fetch = async () => { setFileKey("rotated"); return Response.json({ data: [{ id: "m" }] }); };
-	assert.equal((await mutate({ baseUrl: "http://old/v1", authMode: "apiKey" })).status, 409);
-	assert.equal(keys.keyValue(CUSTOM_PROVIDER.envVar), "rotated");
+	assert.equal((await mutate({ baseUrl: "http://old/v1", authMode: "apiKey" })).status, 200);
+	assert.equal(keys.keyValue(CUSTOM_PROVIDER.envVar), "before");
 });
 test("offline pins accept 512/1, retain support declaration, and do not probe", async () => {
 	const res = await mutate({ overrides: { m: { context: 1, maxTokens: 512, reasoning: false } } }, "PATCH");
