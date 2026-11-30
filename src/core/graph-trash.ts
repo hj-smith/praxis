@@ -1,6 +1,7 @@
 import type { GraphChain, GraphNode } from "./contracts.ts";
 import { newGraphMutationId, type GraphMutationRecord } from "./graph-mutations.ts";
 import type { GraphStore } from "./ports.ts";
+import { appendRestoredNodeRows } from "./source-trash.ts";
 
 export interface GraphTrashEntry {
 	mutationId: string;
@@ -46,7 +47,9 @@ export function restoreGraphTrash(store: GraphStore, mutationId: string, wordIds
 	const target = trash.find((m) => m.id === mutationId);
 	if (!target) return null;
 
-	const live = new Set(store.readNodes().map((node) => node.id));
+	const nodeLines = store.readNodes();
+	let nodeLinesChanged = false;
+	const live = new Set(nodeLines.map((node) => node.id));
 	const liveChains = new Map(store.readChains().map((chain) => [keyOf(chain), chain.id]));
 	const positions = store.readPositions();
 	let positionsChanged = false;
@@ -67,12 +70,10 @@ export function restoreGraphTrash(store: GraphStore, mutationId: string, wordIds
 	const restoredNodesByRecord = new Map<string, string[]>();
 	for (const m of nodeRecords) {
 		const ids: string[] = [];
-		for (const node of m.deletedNodes ?? []) {
+		const nodes = m.deletedNodes ?? [];
+		if (appendRestoredNodeRows(nodeLines, m.deletedNodeLines ?? nodes, new Set(nodes.map((node) => node.id)))) nodeLinesChanged = true;
+		for (const node of nodes) {
 			if (!live.has(node.id)) {
-				// Raw lines when the record has them (the timeline keeps each session's
-				// link line); older records only hold the merged snapshot.
-				const lines = m.deletedNodeLines?.filter((line) => line.id === node.id) ?? [];
-				for (const line of lines.length > 0 ? lines : [node]) store.appendNode(line);
 				live.add(node.id);
 				ids.push(node.id);
 				restoredNodeIds.push(node.id);
@@ -81,6 +82,8 @@ export function restoreGraphTrash(store: GraphStore, mutationId: string, wordIds
 		}
 		restoredNodesByRecord.set(m.id, ids);
 	}
+
+	if (nodeLinesChanged) store.rewriteLedgers({ nodes: nodeLines });
 
 	// A restored node's deletion row can still hold a chain waiting for
 	// another endpoint. Once that chain has returned, its old snapshot is spent.

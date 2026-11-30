@@ -104,24 +104,21 @@ it("a target's claimed Escape remains leaf-owned, and explicit view close contro
 	await click("mermaid-overlay-close"); assert.equal(closes, 1);
 });
 
-it("Chains source deletion is a logically owned child and busy Escape never closes either surface", async () => {
+it("Chains source deletion starts directly and Escape still belongs to the view", async () => {
 	let closes = 0, finishDelete: (() => void) | undefined;
 	await mount(<ChainTableOverlay open nodes={[]} chains={[]} sessions={{}} fileSources={{}} onClose={() => { closes++; }} />);
 	const viewId = controller.getTopLayer()!.id;
-	await click("cluster-checkbox-note"); await click("chain-delete");
-	assert.equal(controller.getTopLayer()!.kind, "modal");
-	assert.equal(controller.getTopLayer()!.ownerId, viewId, "body-portaled child retains view lifetime ownership");
 	globalThis.fetch = async (_url, init) => {
 		if (init?.method === "DELETE") await new Promise<void>(resolve => { finishDelete = resolve; });
 		return Response.json(directory);
 	};
-	await click("source-delete-confirm");
+	await click("cluster-checkbox-note"); await click("chain-delete");
 	assert.ok(finishDelete);
+	assert.equal(controller.getTopLayer()!.id, viewId);
+	assert.equal(document.querySelector('[data-testid="delete-source-dialog"]'), null);
 	assert.equal((await escape()).defaultPrevented, true);
-	assert.ok(document.querySelector('[data-testid="delete-source-dialog"]')); assert.equal(closes, 0);
+	assert.equal(closes, 1);
 	await act(async () => { finishDelete!(); });
-	assert.equal(document.querySelector('[data-testid="delete-source-dialog"]'), null); assert.equal(closes, 0);
-	await escape(); assert.equal(closes, 1);
 });
 
 it("the full-window picker opts out of duplicate view ownership and inherits the modal owner", async () => {
@@ -147,7 +144,6 @@ it("the full-window picker opts out of duplicate view ownership and inherits the
 	assert.equal(down.defaultPrevented, true);
 	assert.ok(document.querySelector("[data-chain-nav-active]"), "picker-owned arrow navigation remains active");
 	await click("cluster-checkbox-note"); await click("chain-delete");
-	assert.equal(controller.getTopLayer()!.ownerId, modalId, "no phantom view owner between picker and confirmation");
-	await escape(); assert.equal(closes, 0);
+	assert.equal(controller.getTopLayer()!.id, modalId, "direct deletion keeps the picker as the only layer");
 	await escape(); assert.equal(closes, 1); assert.equal(controller.getSnapshot().length, 0);
 });
