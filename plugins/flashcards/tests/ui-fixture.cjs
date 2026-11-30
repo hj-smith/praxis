@@ -25,7 +25,8 @@ function fixture(document) {
   };
   const overrides = {};
   let filePreflight;
-  const manualReceipts = new Map(), deletionReceipts = new Map();
+  const hiddenTargets = new Map();
+  let cardId = 0;
   const catalog = { slots: { cheap: { model: { provider: 'test', id: 'cheap' }, thinkingLevel: 'low' } } };
   const clone = value => JSON.parse(JSON.stringify(value));
   function handle(kind, container, props, signal, render, cleanup) {
@@ -87,58 +88,65 @@ function fixture(document) {
         return { state: clone(state), deckId: deck.id };
       }
       if (operation === 'create-card' || operation === 'create-cue') {
-        for (const key of ['question', 'answer', 'requestId', ...(operation === 'create-card' ? ['name'] : [])]) {
-          if (typeof input[key] !== 'string' || !input[key].trim()) throw new Error(`${key} must not be blank.`);
-        }
-        const signature = JSON.stringify([operation, input]), prior = manualReceipts.get(input.requestId);
-        if (prior) {
-          if (prior.signature !== signature) throw new Error('This request ID was already used for different work.');
-          return { state: clone(state), ...prior.ids };
-        }
+        const id = ++cardId;
         let p;
         if (operation === 'create-card') {
           const deck = state.decks.find(d => d.id === input.deckId); if (!deck) throw new Error('Deck not found.');
-          p = { id: `manual:${input.requestId}`, origin: 'manual', name: input.name.trim(), statement: '', memberships: [deck.id], cues: [], schedule: { state: 0 }, firstReviewedAt: null, learningCueId: null, archived: false, version: 0 };
+          p = { id: `manual:${id}`, origin: 'manual', name: input.name.trim(), statement: '', memberships: [deck.id], cues: [], schedule: { state: 0 }, firstReviewedAt: null, learningCueId: null, archived: false, version: 0 };
           state.propositions.push(p); deck.propositionIds.push(p.id); state.statistics.states.new++;
-        } else {
-          p = state.propositions.find(p => p.id === input.propositionId);
-          if (!p || p.archived) throw new Error('Target unavailable.');
-        }
-        const cueId = `cue:${input.requestId}`;
+        } else p = state.propositions.find(p => p.id === input.propositionId);
+        const cueId = `cue:${id}`;
         p.cues.push({ id: cueId, question: input.question, answer: input.answer, latestRating: null }); p.version++; state.revision++;
-        const ids = { propositionId: p.id, cueId }; manualReceipts.set(input.requestId, { signature, ids });
-        return { state: clone(state), ...ids };
+        return { state: clone(state), propositionId: p.id, cueId };
       }
       if (operation === 'next-review') return { ticket: { id: 't1', propositionId: 'p1', cueId: 'c1', question: 'Question **one**?', propositionName: 'Fact one' }, remaining: 1 };
       if (operation === 'reveal-review') return { answer: 'SECRET ANSWER', intervals: { 1: 60000, 2: 300000, 3: 600000, 4: 86400000 } };
       if (operation === 'rate-review') return { ok: true };
       if (operation === 'save-settings') { state.settings = { ...state.settings, ...input }; if (state.settings.thinkingOverride === null) delete state.settings.thinkingOverride; }
+      if (operation === 'create-deck') state.decks.push({ id: `d${state.decks.length + 1}`, name: input.name.trim(), propositionIds: [], newLimit: 20, newToday: 0, due: 0 });
       if (operation === 'save-deck') Object.assign(state.decks.find(d => d.id === input.id), input);
-      if (operation === 'save-cue') { Object.assign(state.propositions[0].cues[0], { question: input.question, answer: input.answer }); state.propositions[0].version++; }
-      if (operation === 'delete-content') {
-        const signature = JSON.stringify(input), prior = deletionReceipts.get(input.requestId);
-        if (prior) {
-          if (prior !== signature) throw new Error('This request ID was already used for different work.');
-          return clone(state);
-        }
-        if (['running', 'cancelling'].includes(state.batch?.status)) throw new Error('Wait for generation to finish or cancel it before deleting content.');
-        if (input.revision !== state.revision) throw new Error('The library changed. Reload and confirm the deletion again.');
-        const whole = new Set(input.propositionIds ?? []), cues = new Set(input.cueIds ?? []), affected = new Set(input.deckIds ?? []);
-        for (const d of state.decks) if (affected.has(d.id)) for (const id of d.propositionIds) whole.add(id);
-        const touched = new Set();
-        for (const p of state.propositions) if (whole.has(p.id) || p.cues.some(c => cues.has(c.id))) {
-          touched.add(p.id);
-          for (const id of p.memberships) affected.add(id);
-          p.cues = whole.has(p.id) ? [] : p.cues.filter(c => !cues.has(c.id)); p.version++;
-          if (!p.cues.some(c => c.id === p.learningCueId)) p.learningCueId = null;
-          if (!p.cues.length) for (const d of state.decks) d.propositionIds = d.propositionIds.filter(id => id !== p.id);
-        }
-        state.propositions = state.propositions.filter(p => !touched.has(p.id) || p.cues.length);
-        if (input.deleteEmptyDecks) state.decks = state.decks.filter(d => !affected.has(d.id) || d.propositionIds.length);
-        deletionReceipts.set(input.requestId, signature); state.revision++;
-        return clone(state);
+      if (operation === 'save-cue') {
+        const p = state.propositions.find(p => p.id === input.propositionId);
+        Object.assign(p.cues.find(c => c.id === input.cueId), { question: input.question, answer: input.answer }); p.version++;
       }
-      if (operation === 'set-memberships') state.propositions[0].memberships = input.deckIds;
+      if (operation === 'delete-content') {
+        const trash = state.trash ??= { decks: [], cards: [] };
+        const selected = new Set(input.cueIds ?? []), decks = new Set(input.deckIds ?? []);
+        trash.decks.push(...state.decks.filter(d => decks.has(d.id)));
+        state.decks = state.decks.filter(d => !decks.has(d.id));
+        for (const p of state.propositions) {
+          const cards = p.cues.filter(c => selected.has(c.id));
+          if (!cards.length) continue;
+          hiddenTargets.set(p.id, p);
+          trash.cards.push(...cards.map(c => ({ ...c, propositionId: p.id, propositionName: p.name })));
+          p.cues = p.cues.filter(c => !selected.has(c.id));
+          if (!p.cues.length) state.propositions = state.propositions.filter(x => x.id !== p.id);
+        }
+      }
+      if (operation === 'restore-content' || operation === 'purge-content') {
+        const { decks, cards } = state.trash;
+        const deckSelected = d => input.deckIds?.includes(d.id);
+        const cardSelected = c => input.cueIds?.includes(c.id);
+        if (operation === 'restore-content') {
+          state.decks.push(...decks.filter(deckSelected));
+          for (const { propositionId, propositionName, ...cue } of cards.filter(cardSelected)) {
+            const p = hiddenTargets.get(propositionId);
+            if (!state.propositions.includes(p)) state.propositions.push(p);
+            p.cues.push(cue);
+          }
+        }
+        state.trash.decks = decks.filter(d => !deckSelected(d));
+        state.trash.cards = cards.filter(c => !cardSelected(c));
+      }
+      if (operation === 'set-memberships') {
+        const p = state.propositions.find(p => p.id === input.propositionId);
+        p.memberships = input.deckIds;
+        for (const d of state.decks) {
+          const ids = d.propositionIds.filter(id => id !== p.id);
+          if (input.deckIds.includes(d.id)) ids.push(p.id);
+          d.propositionIds = ids;
+        }
+      }
       if (operation === 'reorder') {
         const list = input.kind === 'deck' ? state.decks : input.kind === 'proposition' ? state.decks.find(d => d.id === input.deckId).propositionIds : state.propositions.find(p => p.id === input.propositionId).cues;
         const index = list.findIndex(item => (typeof item === 'string' ? item : item.id) === input.id);

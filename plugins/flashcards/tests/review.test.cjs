@@ -73,7 +73,10 @@ async function setup({ delayedMount = false } = {}) {
     const node = document.createElement(kind === 'button' ? 'button' : 'div');
     node.textContent = text; parent.append(node);
     let disposed = false;
-    const item = { kind, node, signal, options, update(props) { if ('disabled' in props) node.disabled = props.disabled; }, dispose() { if (disposed) return; disposed = true; node.remove(); }, get disposed() { return disposed; } };
+    const item = { kind, node, signal, options, update(props) {
+      if ('disabled' in props) node.disabled = props.disabled;
+      if ('label' in props) node.textContent = props.label;
+    }, dispose() { if (disposed) return; disposed = true; node.remove(); }, get disposed() { return disposed; } };
     handles.push(item); signal.addEventListener('abort', () => item.dispose(), { once: true });
     return item;
   }
@@ -312,7 +315,18 @@ test('host surface opens synchronously; question and answer use scoped host Mark
     assert.equal(h.title, title, 'heading survives card replacement');
     hiddenTitle(title);
     assert.equal(h.footer.textContent.includes('Space rates Good'), false);
-    assert.equal(h.footer.querySelectorAll('.fc-rating').length, 1);
+    assert.equal(h.footer.querySelectorAll('.fc-rating').length, 5, 'next card offers reveal and immediate rating');
+  } finally { h.dispose(); }
+});
+
+test('scheduled rating is available by button and keyboard before reveal', async () => {
+  const h = await setup();
+  try {
+    h.controller.open({}); await flush();
+    h.click('Good'); await flush();
+    assert.ok(h.key(h.stage, '4').defaultPrevented); await flush();
+    assert.deepEqual(h.calls.filter(([operation]) => operation === 'rate-review').map(([, input]) => input.rating), [3, 4]);
+    assert.equal(h.calls.some(([operation]) => operation === 'reveal-review'), false);
   } finally { h.dispose(); }
 });
 

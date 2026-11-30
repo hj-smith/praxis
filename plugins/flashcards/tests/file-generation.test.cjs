@@ -18,7 +18,7 @@ function assertCoverage(source, plans, start = 0, end = source.length) {
   assert.equal(plans.map(plan => plan.input.markdown).join(''), source.slice(start, end));
 }
 
-test('file validation preserves exact strings and returns a stable, pair-delimited fingerprint', () => {
+test('file validation preserves ordinary strings and returns a stable, pair-delimited fingerprint', () => {
   const input = Object.freeze({ name: ' Notes.MD ', markdown: '\ufeff# Facts\r\n\r\n  café 😀  \n', fileSourceId: 'ignored metadata' });
   const before = JSON.stringify(input), result = validateFileInput(input);
   assert.deepEqual(Object.keys(result), ['name', 'markdown', 'fingerprint']);
@@ -33,31 +33,26 @@ test('file validation preserves exact strings and returns a stable, pair-delimit
   assert.notEqual(fingerprint('Notes.md', 'Text'), fingerprint('Notes.md', 'Text '));
   assert.notEqual(fingerprint('Notes.md', 'é'), fingerprint('Notes.md', 'e\u0301'));
   for (const markdown of [' \n\t ', '\ufeff', '\ufeff \r\n\t ']) {
-    assert.throws(() => validateFileInput({ name: 'Whitespace.md', markdown }), /Markdown must not be empty/);
-    assert.throws(() => chunks(markdown), /Markdown must not be empty/);
+    assert.throws(() => validateFileInput({ name: 'Whitespace.md', markdown }), /Markdown must not be blank/);
+    assert.throws(() => chunks(markdown), /Markdown must not be blank/);
   }
 });
 
-test('file validation rejects blank/control-containing names, missing text, and malformed input', () => {
+test('file validation accepts control characters in names and still requires usable input', () => {
   for (const input of [null, [], 'file', {}, { name: '', markdown: 'x' }, { name: ' \t ', markdown: 'x' }, { name: 'x', markdown: '' }, { name: 'x', markdown: 1 }]) {
     assert.throws(() => validateFileInput(input));
   }
-  for (const control of ['\0', '\n', '\r', '\t', '\x1f', '\x7f', '\u0085', '\u009f']) {
-    assert.throws(() => validateFileInput({ name: `Bad${control}name.md`, markdown: 'x' }), /name.*control/i);
-  }
+  assert.equal(validateFileInput({ name: 'Bad\nname.md', markdown: 'x' }).name, 'Bad\uFFFDname.md');
 });
 
-test('the 2 MiB source cap counts UTF-8 bytes and rejects unpaired surrogates rather than repairing them', () => {
-  const limit = 2 * 1024 * 1024;
-  assert.equal(validateFileInput({ name: 'ascii.md', markdown: 'a'.repeat(limit) }).markdown.length, limit);
-  assert.throws(() => validateFileInput({ name: 'ascii.md', markdown: 'a'.repeat(limit + 1) }), /2 MiB UTF-8/);
-  const emoji = '😀'.repeat(limit / 4);
-  assert.equal(Buffer.byteLength(validateFileInput({ name: 'emoji.md', markdown: emoji }).markdown), limit);
-  assert.throws(() => validateFileInput({ name: 'emoji.md', markdown: emoji + 'a' }), /2 MiB UTF-8/);
-  assert.throws(() => validateFileInput({ name: 'wide.md', markdown: '界'.repeat(Math.ceil(limit / 3)) }), /2 MiB UTF-8/);
-  for (const markdown of ['\ud800', '\udc00', 'x\ud800y', '😀\udfff', '\ud800\ud800']) {
-    assert.throws(() => validateFileInput({ name: 'bad.md', markdown }), /valid Unicode/);
-  }
+test('long text is chunked with complete coverage after tolerantly replacing abnormal characters', () => {
+  const input = ('界'.repeat(1000) + '\r\n\r\n').repeat(701) + 'x\ud800y\0😀';
+  assert.ok(Buffer.byteLength(input) > 2 * 1024 * 1024);
+  const expected = input.slice(0, -6) + 'x\uFFFDy\uFFFD😀';
+  const plans = chunks(input);
+  assert.ok(plans.length > 1);
+  assertCoverage(expected, plans);
+  assert.ok(plans.slice(0, -1).every(plan => plan.input.markdown.endsWith('\r\n\r\n')));
 });
 
 test('strict fact schema accepts zero facts, requires nonblank fields and at least one card per fact', () => {
@@ -88,16 +83,6 @@ test('result validation enforces strict output shapes, nonblank text and nonempt
   for (const cards of [[], null, {}, [null], [{ question: 'Q' }], [{ answer: 'A' }], [{ question: 'Q', answer: 'A', extra: 1 }]]) invalid.push({ facts: [{ ...fact(), cards }] });
   for (const key of ['question', 'answer']) for (const value of ['', ' \t ', null, 5]) invalid.push({ facts: [{ ...fact(), cards: [{ question: 'Q', answer: 'A', [key]: value }] }] });
   for (const value of invalid) assert.throws(() => validateResult(value), undefined, JSON.stringify(value));
-});
-
-test('duplicate trimmed statements and questions trigger repair across the whole result without case folding or mutation', () => {
-  assert.throws(() => validateResult({ facts: [fact('Same fact', 'Q1'), fact(' Same fact \n', 'Q2')] }), /Duplicate fact statement/);
-  assert.throws(() => validateResult({ facts: [fact('Fact one', 'Same question'), fact('Fact two', ' Same question\t')] }), /Duplicate question/);
-  assert.throws(() => validateResult({ facts: [{ ...fact(), cards: [{ question: 'Q', answer: 'A' }, { question: ' Q ', answer: 'B' }] }] }), /Duplicate question/);
-  const result = { facts: [fact('Case-sensitive statement', 'Case-sensitive question'), fact('case-sensitive statement', 'case-sensitive question')] };
-  const before = JSON.stringify(result);
-  assert.doesNotThrow(() => validateResult(result));
-  assert.equal(JSON.stringify(result), before);
 });
 
 test('source is quoted as untrusted JSON and prompt instructions require supported atomic facts, no quotas and submit_result repair', () => {

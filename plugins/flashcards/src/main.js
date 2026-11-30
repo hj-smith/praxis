@@ -15,7 +15,6 @@ const generationSummary = (source, tokens) => flashcardText("{source} (approxima
 const uuid = () => crypto.randomUUID();
 const flashcardsIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M7 4h12a1 1 0 0 1 1 1v12"/><rect x="3" y="8" width="14" height="13" rx="2"/><path d="M6 12h8M6 16h5"/></svg>';
 const trashIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>';
-const deletionBlocked = flashcardText("Wait for generation to finish or cancel it before deleting content.");
 const activeBatch = batch => batch && ['running', 'pending', 'queued', 'cancelling'].includes(batch.status);
 function lifetime(...parents) {
   const controller = new AbortController();
@@ -135,14 +134,13 @@ export function activate(ctx) {
     };
   }
   function createCard(deck, proposition, signal, onCreated) {
-    const requestId = uuid();
     dialog(proposition ? flashcardText("Add cue") : flashcardText("Create card"), signal, ({ root, actions, signal: ds, run, close }) => {
       const name = proposition ? null : field(root, flashcardText("Name"), '');
       const { question, answer } = cueFields(root);
       button(actions, flashcardText("Save"), run(async () => {
         const created = await ctx.call(proposition ? 'create-cue' : 'create-card', {
           ...(proposition ? { propositionId: proposition.id } : { deckId: deck.id, name: name.value }),
-          question: question.value, answer: answer.value, requestId,
+          question: question.value, answer: answer.value,
         });
         if (ds.aborted) return;
         publish(created.state); close(); onCreated(created);
@@ -152,61 +150,37 @@ export function activate(ctx) {
   function editCue(proposition, cue, signal) {
     dialog(flashcardText("Edit cue"), signal, ({ root, actions, signal: ds, run, close }) => {
       const { question, answer } = cueFields(root, cue);
-      button(actions, flashcardText("Save"), run(async () => { if (await mutate('save-cue', { propositionId: proposition.id, cueId: cue.id, question: question.value, answer: answer.value, version: proposition.version }, ds)) close(); }), ds, { variant: 'default' });
+      button(actions, flashcardText("Save"), run(async () => { if (await mutate('save-cue', { propositionId: proposition.id, cueId: cue.id, question: question.value, answer: answer.value }, ds)) close(); }), ds, { variant: 'default' });
     });
   }
-  function deleteContents(scope, signal) {
-    const state = snapshot;
-    if (!state) return;
-    const whole = new Set(scope.propositionIds ?? []);
-    for (const d of state.decks) if (scope.deckIds?.includes(d.id)) for (const id of d.propositionIds) whole.add(id);
-    const selected = new Set(scope.cueIds ?? []);
-    const count = state.propositions.reduce((n, p) => n + p.cues.filter(c => !c.deleted && (whole.has(p.id) || selected.has(c.id))).length, 0);
-    const request = { ...structuredClone(scope), revision: state.revision, requestId: uuid() };
-    dialog(flashcardText("Delete flashcards?"), signal, ({ root, actions, signal: ds, run, close }) => {
-      const description = el('div', 'fc-muted fc-delete-description'); root.append(description);
-      markdown(description, flashcardText("{count} {unit} will be deleted from every deck. Targets with no remaining cues and their schedules will be removed. Past review statistics are kept. Learning-graph data is unchanged.", { count, unit: count === 1 ? 'cue' : 'cues' }), ds);
-      const label = el('label', 'fc-check'), emptyDecks = el('input'); emptyDecks.type = 'checkbox'; emptyDecks.checked = true;
-      label.append(emptyDecks, document.createTextNode(flashcardText("Delete empty decks too"))); root.append(label);
-      const note = el('p', 'fc-muted'); root.append(note);
-      let submitted;
-      const confirm = button(actions, flashcardText("Delete"), run(async () => {
-        submitted ??= { ...request, deleteEmptyDecks: emptyDecks.checked };
-        emptyDecks.disabled = true;
-        if (await mutate('delete-content', submitted, ds)) close();
+  function purgeContents(scope, signal) {
+    dialog(flashcardText("Permanently delete?"), signal, ({ root, actions, signal: ds, run, close }) => {
+      root.append(el('p', 'fc-muted', flashcardText("This item will be permanently deleted and cannot be restored.")));
+      button(actions, flashcardText("Permanently delete"), run(async () => {
+        if (await mutate('purge-content', scope, ds)) close();
       }), ds, { variant: 'destructive' });
-      observe(current => {
-        if (!current) return;
-        const blocked = !!activeBatch(current.batch);
-        note.textContent = blocked ? deletionBlocked : '';
-        confirm.update({ disabled: blocked, title: blocked ? deletionBlocked : undefined });
-      }, ds);
     });
   }
-  function deleteCue(proposition, cue, signal) { deleteContents({ cueIds: [cue.id] }, signal); }
-  function previewCue(proposition, cue, archive, signal) {
-    dialog(proposition.name, signal, ({ root, actions, signal: ds, close }) => {
+  function previewCue(proposition, cue, signal) {
+    dialog(proposition.name || flashcardText("Untitled"), signal, ({ root, actions, signal: ds, run, close }) => {
       root.classList.add('fc-preview-dialog');
       const card = el('div', 'fc-review-card fc-preview-card'), answer = el('div', 'fc-answer');
       markdown(card, cue.question, ds); markdown(answer, cue.answer, ds);
       card.append(answer); root.append(card);
-      if (!archive) {
-        button(actions, flashcardText("Edit"), () => { close(); editCue(proposition, cue, signal); }, ds);
-        const deletion = button(actions, flashcardText("Delete"), () => { close(); deleteCue(proposition, cue, signal); }, ds, { variant: 'destructive' });
-        observe(current => { if (!current) return; const blocked = !!activeBatch(current.batch); deletion.update({ disabled: blocked, title: blocked ? deletionBlocked : undefined }); }, ds);
-      }
+      button(actions, flashcardText("Edit"), () => { close(); editCue(proposition, cue, signal); }, ds);
+      button(actions, flashcardText("Delete"), run(async () => {
+        if (await mutate('delete-content', { cueIds: [cue.id] }, ds)) close();
+      }), ds, { variant: 'destructive' });
     }, flashcardText("Close"));
   }
   function memberships(proposition, state, signal) {
     dialog(flashcardText("Deck memberships"), signal, ({ root, actions, signal: ds, run, close }) => {
-      root.append(el('p', 'fc-muted', flashcardText("Memberships share the same cues, schedule, and history. Keep at least one deck.")));
       const choices = state.decks.map(deck => {
         const label = el('label', 'fc-check'), input = el('input'); input.type = 'checkbox'; input.checked = proposition.memberships.includes(deck.id);
-        label.append(input, document.createTextNode(deck.name)); root.append(label); return { id: deck.id, input };
+        label.append(input, document.createTextNode(deck.name || flashcardText("Untitled"))); root.append(label); return { id: deck.id, input };
       });
       button(actions, flashcardText("Save memberships"), run(async () => {
         const deckIds = choices.filter(choice => choice.input.checked).map(choice => choice.id);
-        if (!deckIds.length) throw new Error(flashcardText("Choose at least one deck."));
         if (await mutate('set-memberships', { propositionId: proposition.id, deckIds }, ds)) close();
       }), ds, { variant: 'default' });
     });
@@ -216,14 +190,12 @@ export function activate(ctx) {
       const name = field(root, flashcardText("Deck name"), deck?.name || ''), limit = deck ? field(root, flashcardText("New propositions per day"), deck.newLimit, 'number') : null;
       if (limit) { limit.min = '0'; limit.step = '1'; }
       button(actions, deck ? flashcardText("Save") : flashcardText("Create"), run(async () => {
-        if (!name.value.trim()) throw new Error(flashcardText("Enter a deck name."));
         const input = deck ? { id: deck.id, name: name.value, newLimit: Number(limit.value) } : { name: name.value };
         if (await mutate(deck ? 'save-deck' : 'create-deck', input, ds)) close();
       }), ds, { variant: 'default' });
-      if (deck) {
-        const deletion = button(actions, flashcardText("Delete deck…"), () => { close(); deleteContents({ deckIds: [deck.id] }, signal); }, ds, { variant: 'destructive' });
-        observe(current => { if (!current) return; const blocked = !!activeBatch(current.batch); deletion.update({ disabled: blocked, title: blocked ? deletionBlocked : undefined }); }, ds);
-      }
+      if (deck) button(actions, flashcardText("Delete deck"), run(async () => {
+        if (await mutate('delete-content', { deckIds: [deck.id] }, ds)) close();
+      }), ds, { variant: 'destructive' });
     });
   }
 
@@ -264,30 +236,57 @@ export function activate(ctx) {
     const reviewAction = button(scopeActions, flashcardText("Review all"), () => review.open(currentScope()), signal);
     const practiceAction = button(scopeActions, flashcardText("Practice all"), () => practice(currentScope()), signal, { disabled: true });
     const deleteSlot = el('span', 'fc-delete-selected');
-    const deleteAction = button(deleteSlot, flashcardText("Delete selected"), () => deleteContents({ cueIds: [...selection.cueIds], propositionIds: [...selection.emptyPropositionIds], deckIds: [...selection.emptyDeckIds] }, signal), signal, { icon: trashIcon, iconOnly: true, size: 'icon-sm', variant: 'ghost', title: flashcardText("Delete selected") });
+    const deleteAction = button(deleteSlot, flashcardText("Delete selected"), guarded(() => mutate('delete-content', { cueIds: [...selection.cueIds], propositionIds: [...selection.emptyPropositionIds], deckIds: [...selection.emptyDeckIds] }, signal)), signal, { icon: trashIcon, iconOnly: true, size: 'icon-sm', variant: 'ghost', title: flashcardText("Delete selected") });
     const clearSelection = button(selectionSummary, flashcardText("Clear"), () => tree.clearSelection(), signal, { variant: 'ghost', disabled: true });
     const updateSelection = () => {
       const selected = selection.count > 0;
       selectionCount.textContent = flashcardText("{value1} selected", { value1: selection.count });
       reviewAction.update({ label: selected ? flashcardText("Review selected") : flashcardText("Review all"), disabled: selected && !selection.cueIds.length });
       practiceAction.update({ label: selected ? flashcardText("Practice selected") : flashcardText("Practice all"), disabled: selected ? !selection.cueIds.length : !hasPracticeCards });
-      const blocked = !!activeBatch(snapshot?.batch);
-      deleteAction.update({ disabled: !selected || blocked, title: blocked ? deletionBlocked : flashcardText("Delete selected") });
+      deleteAction.update({ disabled: !selected });
       if (selected) scopeActions.append(deleteSlot); else deleteSlot.remove();
       clearSelection.update({ disabled: !selected });
     };
     updateSelection();
-    deckToolbar.append(searchLabel);
-    button(deckToolbar, flashcardText("Create deck"), () => editDeck(null, signal), signal);
-    deckPanel.append(deckToolbar, selectionActions, treeSlot);
+    const trashSlot = el('section', 'fc-tree'), deckActions = el('div', 'fc-actions');
+    trashSlot.hidden = true;
+    deckToolbar.append(searchLabel, deckActions);
+    button(deckActions, flashcardText("Create deck"), () => editDeck(null, signal), signal);
+    let trashOpen = false, trashScope = lifetime(signal);
+    const trashSwitch = button(deckActions, flashcardText("Trash"), () => {
+      trashOpen = !trashOpen;
+      trashSwitch.update({ label: flashcardText(trashOpen ? "Back to library" : "Trash") });
+      searchLabel.hidden = selectionActions.hidden = treeSlot.hidden = trashOpen;
+      trashSlot.hidden = !trashOpen;
+      renderTrash(snapshot?.trash);
+    }, signal);
+    function renderTrash(trash) {
+      trashScope.abort(); trashScope = lifetime(signal); trashSlot.replaceChildren();
+      if (!trashOpen) return;
+      const ts = trashScope.signal;
+      const items = [
+        ...(trash?.decks ?? []).map(d => [d.name || flashcardText("Untitled"), { deckIds: [d.id] }, "Deck"]),
+        ...(trash?.propositions ?? []).map(p => [p.name || flashcardText("Untitled"), { propositionIds: [p.id] }, "Proposition"]),
+        ...(trash?.cards ?? []).map(c => [c.question.trim() || c.propositionName || flashcardText("Untitled"), { cueIds: [c.id] }, "Card"]),
+      ];
+      if (!items.length) trashSlot.append(el('p', 'fc-muted', flashcardText("Trash is empty.")));
+      for (const [name, scope, kind] of items) {
+        const row = el('div', 'fc-deck-toolbar'), actions = el('div', 'fc-actions');
+        row.append(el('span', 'fc-tree-name', `${flashcardText(kind)} · ${name}`), actions);
+        button(actions, flashcardText("Restore"), guarded(() => mutate('restore-content', scope, signal)), ts);
+        button(actions, flashcardText("Permanently delete"), () => purgeContents(scope, signal), ts, { variant: 'destructive' });
+        trashSlot.append(row);
+      }
+    }
+    deckPanel.append(deckToolbar, selectionActions, treeSlot, trashSlot);
     const dashboardSlot = el('div', 'fc-dashboard-slot');
     root.append(toolbar, fileStatus, error, batchArea, deckPanel, dashboardSlot); container.append(root);
     const dashboard = mountDashboard({ container: dashboardSlot, signal });
     tree = mountLibraryTree({ ctx, container: treeSlot, signal, button,
-      onReview: scope => review.open(scope), onPreview: (p, cue, archive) => previewCue(p, cue, archive, signal),
-      onEdit: (p, cue) => editCue(p, cue, signal), onDelete: (p, cue) => deleteCue(p, cue, signal),
+      onReview: scope => review.open(scope), onPreview: (p, cue) => previewCue(p, cue, signal),
+      onEdit: (p, cue) => editCue(p, cue, signal), onDelete: (p, cue) => mutate('delete-content', { cueIds: [cue.id] }, signal),
       onCreateCard: deck => createCard(deck, null, signal, created => revealCreatedCard(created, deck.id)),
-      onCreateCue: (p, deck) => createCard(deck, p, signal, created => revealCreatedCard(created, deck.id)),
+      onCreateCue: (p, deck) => createCard(deck, p, signal, created => revealCreatedCard(created, deck?.id)),
       onDeckSettings: deck => editDeck(deck, signal), onMemberships: p => memberships(p, snapshot, signal),
       onReorder: input => mutate('reorder', input, signal), onRename: (id, name) => mutate('save-deck', { id, name }, signal),
       onSelection: value => { selection = value; updateSelection(); }, onError: showError,
@@ -308,16 +307,16 @@ export function activate(ctx) {
       if (files.length !== 1) { showError(flashcardText("Choose one file at a time.")); return; }
       filePreparing = true; error.textContent = ''; fileStatus.textContent = flashcardText("Converting file…"); updateGenerationButtons();
       try {
-        const converted = await ctx.documents.toMarkdown(files[0], { signal });
+        const file = files[0];
+        const signature = new TextDecoder().decode(await file.slice(0, 5).arrayBuffer());
+        const converted = /\.pdf$/i.test(file.name) || signature === '%PDF-'
+          ? await ctx.documents.toMarkdown(file, { signal })
+          : { name: file.name, markdown: await file.text(), notices: [] };
         if (signal.aborted) return;
         fileStatus.textContent = flashcardText("Preparing generation…");
         const preflight = await ctx.call('preflight-file', { name: converted.name, markdown: converted.markdown });
         if (signal.aborted) return;
-        if (preflight.existingSourceId) {
-          const opened = await ctx.call('open-file-deck', { sourceId: preflight.existingSourceId });
-          if (signal.aborted) return;
-          publish(opened.state); revealDeck(opened.deckId);
-        } else confirmFileGeneration(preflight, converted.notices, signal, state => revealDeck(state.batch?.deckId));
+        confirmFileGeneration(preflight, converted.notices, signal, state => revealDeck(state.batch?.deckId));
       } catch (cause) { if (!signal.aborted) showError(message(cause)); }
       finally { if (!signal.aborted) { filePreparing = false; fileStatus.textContent = ''; updateGenerationButtons(); } }
     }, { signal });
@@ -331,11 +330,17 @@ export function activate(ctx) {
     function renderBatch(batch) {
       batchScope.abort(); batchScope = lifetime(signal); batchArea.replaceChildren();
       const emptyFileResult = batch?.kind === 'file' && batch.status === 'completed' && batch.added === 0;
-      if (!batch || (batch.status === 'completed' && !batch.error && !batch.chunks.some(chunk => chunk.error) && !emptyFileResult)) return;
+      const duplicates = batch?.chunks.flatMap(chunk => chunk.duplicates ?? []) ?? [];
+      if (!batch || (batch.status === 'completed' && !batch.error && !batch.chunks.some(chunk => chunk.error) && !emptyFileResult && !duplicates.length)) return;
       const bs = batchScope.signal, panel = el('section', 'fc-batch'); batchArea.append(panel);
       if (batch.kind === 'file') panel.append(el('p', 'fc-muted fc-file-name', batch.name));
       panel.append(el('p', '', flashcardText("Generation: {value1} · {value2}/{value3} chunks · {value4} cues added", { value1: flashcardText(batch.status), value2: batch.completed, value3: batch.total, value4: batch.added })));
       if (emptyFileResult) panel.append(el('p', '', flashcardText("No flashcards were generated from this file.")));
+      if (duplicates.length) {
+        const list = el('ul');
+        for (const text of duplicates) list.append(el('li', '', text));
+        panel.append(el('p', 'fc-muted', flashcardText("Duplicates skipped")), list);
+      }
       for (const chunk of batch.chunks.filter(chunk => chunk.error)) panel.append(el('p', 'fc-error', flashcardText("Chunk {value1}: {value2}", { value1: chunk.id, value2: chunk.error })));
       if (batch.error) panel.append(el('p', 'fc-error', batch.error));
       const controls = el('div', 'fc-actions'); panel.append(controls);
@@ -348,8 +353,8 @@ export function activate(ctx) {
       if (signal.aborted) return; if (loadError) { showError(loadError); return; }
       if (state.cleanupError) { cleanupMessage = state.cleanupError; showError(cleanupMessage); }
       else if (cleanupMessage && error.textContent === cleanupMessage) { error.textContent = ''; cleanupMessage = null; }
-      updateGenerationButtons(); renderBatch(state.batch); tree.update(state, search.value);
-      hasPracticeCards = state.propositions.some(p => !p.archived && p.cues.some(c => !c.deleted)); updateSelection();
+      updateGenerationButtons(); renderBatch(state.batch); tree.update(state, search.value); renderTrash(state.trash);
+      hasPracticeCards = state.propositions.some(p => !p.archived && p.cues.some(c => !c.deleted && !c.trashedAt && c.answer.trim())); updateSelection();
       dashboard.update(state.statistics);
     }, signal);
     return () => { view.abort(); review.dispose(); tree.dispose(); dashboard.dispose(); root.remove(); };
@@ -370,7 +375,7 @@ export function activate(ctx) {
     const settingsRows = settings => {
       const row = (key, label, value, type, parse = value => value, extras = {}) => ({ key, label, value, type, ...extras, onChange: async value => { try { await save({ [key]: parse(value) }); } catch (cause) { showError(cause); throw cause; } } });
       return [
-        row('retention', flashcardText("Desired retention (%)"), settings.retention * 100, 'number', value => Number(value) / 100, { min: 70, max: 99, step: 1 }),
+        row('retention', flashcardText("Desired retention (%)"), settings.retention * 100, 'slider', value => Number(value) / 100, { min: 70, max: 99, step: 1 }),
         row('learningSteps', flashcardText("Learning steps (minutes)"), settings.learningSteps.map(value => `${value}m`).join(' '), 'text', parseSteps),
         row('relearningSteps', flashcardText("Relearning steps (minutes)"), settings.relearningSteps.map(value => `${value}m`).join(' '), 'text', parseSteps),
         row('dayStart', flashcardText("Day starts at (hour)"), settings.dayStart, 'number', Number, { min: 0, max: 23, step: 1 }),
