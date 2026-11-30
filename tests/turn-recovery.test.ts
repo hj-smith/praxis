@@ -40,19 +40,25 @@ describe("turn settlement recovery", () => {
 		assert.ok(frames.at(-2)?.includes("The reply could not be saved."));
 	});
 
-	it("still reports settlement failure when cleanup itself throws", async () => {
+	it("still reports settlement failure when cleanup itself throws", async (t) => {
+		const log = t.mock.method(console, "error", () => {});
 		const handle = runPiTurn({
 			agent: agentEndingWith(),
 			onFinish() { throw new Error("synthetic save failure"); },
-			onSettleFailure() { throw new Error("synthetic cleanup failure"); },
+			onSettleFailure() { throw new TypeError("synthetic cleanup failure"); },
 			onSettleError: () => "The reply could not be saved.",
 		});
 		const frames = wireFrames(await new Response(handle.subscribe()).text());
 		assert.equal(frames.at(-1), "[DONE]");
 		assert.equal(frames.filter(f => f.includes('"type":"error"')).length, 1);
+		assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+			["[turn] settlement failed:", "Error"],
+			["[turn] settlement cleanup failed:", "TypeError"],
+		]);
 	});
 
-	it("does not replace an already reported loop failure with a second settlement error", async () => {
+	it("does not replace an already reported loop failure with a second settlement error", async (t) => {
+		const log = t.mock.method(console, "error", () => {});
 		let cleanups = 0;
 		const handle = runPiTurn({
 			agent: agentEndingWith(new Error("synthetic loop failure")),
@@ -68,6 +74,10 @@ describe("turn settlement recovery", () => {
 		assert.equal(cleanups, 1);
 		assert.equal(frames.filter(f => f.includes('"type":"error"')).length, 1);
 		assert.equal(frames.at(-1), "[DONE]");
+		assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+			["[turn] agent loop failed:", "Error"],
+			["[turn] settlement failed:", "Error"],
+		]);
 	});
 
 	it("a healthy terminal follows persistence and emits no error", async () => {
@@ -79,12 +89,14 @@ describe("turn settlement recovery", () => {
 		assert.equal(frames.some(f => f.includes('"type":"error"')), false);
 	});
 
-	it("does not contain a canonical write failure as an empty successful persist", () => {
+	it("does not contain a canonical write failure as an empty successful persist", (t) => {
+		const log = t.mock.method(console, "error", () => {});
 		const store = {
 			getChat: () => ({ messages: [] }),
 			saveMessages() { throw new Error("synthetic disk failure"); },
 		} as unknown as ChatStore;
 		const message = { role: "assistant", content: [{ type: "text", text: "Synthetic reply" }], stopReason: "stop", timestamp: 1 } as AgentMessage;
 		assert.throws(() => persistTurn(store, "fixture", 0, [message], false), /The reply could not be saved\./);
+		assert.deepEqual(log.mock.calls.map(call => call.arguments), [["[chat fixture] persist failed:", "Error"]]);
 	});
 });
