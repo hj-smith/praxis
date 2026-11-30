@@ -69,7 +69,10 @@ export function restoreGraphTrash(store: GraphStore, mutationId: string, wordIds
 		const ids: string[] = [];
 		for (const node of m.deletedNodes ?? []) {
 			if (!live.has(node.id)) {
-				store.appendNode(node);
+				// Raw lines when the record has them (the timeline keeps each session's
+				// link line); older records only hold the merged snapshot.
+				const lines = m.deletedNodeLines?.filter((line) => line.id === node.id) ?? [];
+				for (const line of lines.length > 0 ? lines : [node]) store.appendNode(line);
 				live.add(node.id);
 				ids.push(node.id);
 				restoredNodeIds.push(node.id);
@@ -112,7 +115,8 @@ export function restoreGraphTrash(store: GraphStore, mutationId: string, wordIds
 			if (missing.some((id) => !trashedNodes.has(id) && !wordIds.has(id))) skippedChains++;
 			continue;
 		}
-		store.appendChain(chain);
+		const lines = mutation.deletedChainLines?.filter((line) => keyOf(line) === key) ?? [];
+		for (const line of lines.length > 0 ? lines : [chain]) store.appendChain(line);
 		liveChains.set(key, chain.id);
 		restoredChainIds.push(chain.id);
 		restorePosition(mutation, chain.id);

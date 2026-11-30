@@ -393,6 +393,7 @@ export function deleteNodeTraces(graphStore: GraphStore, nodeId: string): NodeDe
 			kind: "delete-chain",
 			at: new Date().toISOString(),
 			deletedChains: removedChains,
+			deletedChainLines: chainLines.filter((line) => line.id === nodeId),
 			...(position ? { positions: { [nodeId]: position } } : {}),
 		});
 		if (position !== undefined) {
@@ -428,6 +429,9 @@ export function deleteNodeTraces(graphStore: GraphStore, nodeId: string): NodeDe
 		at: new Date().toISOString(),
 		deletedNodes: [deletedNode],
 		...(deletedChains.length > 0 ? { deletedChains } : {}),
+		// The raw ledger lines, so a restore puts back exactly what was there.
+		deletedNodeLines: nodeLines,
+		...(removedChains.length > 0 ? { deletedChainLines: removedChains } : {}),
 		...(Object.keys(removedPositions).length > 0 ? { positions: removedPositions } : {}),
 	});
 
