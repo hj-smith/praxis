@@ -653,6 +653,29 @@ describe("Audio Walk episode planning, voice assignment, and checkpoint review l
 		assert.equal(env.chats.size, count);
 	});
 
+	it("forwards requests for more than five stops and defaults to five", async () => {
+		const env = makeInMemoryWalkDeps();
+		const service = createAudioWalkService({
+			chatStore: env.chatStore, graphStore: env.graphStore, settingsStore: env.settingsStore,
+			readLibraryDocs: () => [], now: () => env.nowMs,
+		});
+		const requested: number[] = [];
+		const observed = {
+			...service,
+			async planEpisode(request: Parameters<typeof service.planEpisode>[0]) {
+				requested.push(request!.maxStops!);
+				return service.planEpisode(request);
+			},
+		};
+		for (const options of [{ maxStops: 8 }, {}]) {
+			const response = await audioWalkPostResponse(new Request("http://fixture/api/walk", {
+				method: "POST", body: JSON.stringify({ action: "plan", fast: true, ...options }),
+			}), observed);
+			assert.equal(response.status, 200);
+		}
+		assert.deepEqual(requested, [8, 5]);
+	});
+
 	it("exposes GET and POST handlers on app/api/walk/route.ts", async () => {
 		const getRes = await walkGet(new Request("http://localhost/api/walk?maxStops=2"));
 		assert.equal(getRes.status, 200);

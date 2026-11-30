@@ -737,8 +737,9 @@ describe("demo builder (fake model + fake headless)", () => {
 const SVG_1 = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><line x1="10" y1="50" x2="290" y2="50"/></svg>';
 
 describe("visual maker (fake model + fake headless)", () => {
-	it("continues past eight turns and still makes the model inspect its final SVG", async () => {
+	it("continues past eight turns and inspects its final SVG without a browser", async () => {
 		const headless = fakeHeadless();
+		headless.unavailableReason = () => "No Chrome/Chromium found";
 		const engine = scriptedModel([
 			...Array.from({ length: 9 }, (_, index) => ({ toolCalls: [{ toolCallId: `write_${index}`, toolName: "write_svg", input: { svg: SVG_1 } }] })),
 			{ text: "Not inspected yet." },
@@ -857,10 +858,10 @@ describe("visual maker (fake model + fake headless)", () => {
 		assert.match(result.notes ?? "", /^FAILED: the maker never wrote an SVG/);
 	});
 
-	it("fails with a clear message when no Chrome is available", async () => {
+	it("reports when the maker produced no SVG even without a browser", async () => {
 		const result = await runVisualMaker({ brief: "b" }, { engine: scriptedModel([{ text: "x" }]), headless: noChromeHeadless() });
 		assert.equal(result.svg, "");
-		assert.match(result.notes ?? "", /^FAILED: .*Chrome/);
+		assert.match(result.notes ?? "", /^FAILED: the maker never wrote an SVG/);
 	});
 });
 
