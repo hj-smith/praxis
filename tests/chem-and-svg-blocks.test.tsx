@@ -25,6 +25,7 @@ import { ChemBlock } from "../components/chem-block.tsx";
 import { SvgDiagramBlock } from "../components/svg-diagram-block.tsx";
 import { SessionMermaidContext } from "../components/session-overlay.tsx";
 import { I18nProvider } from "../lib/i18n/index.ts";
+import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
 // Minimal valid 1x1 PNG binary fixture (starts with 89 50 4E 47 0D 0A 1A 0A)
 const VALID_PNG_BYTES = Uint8Array.from([
@@ -289,6 +290,30 @@ describe("UI rendering — ChemBlock, SvgDiagramBlock, and MarkdownCode integrat
 		);
 		assert.ok(smilesHtml.includes('data-testid="md-chem"'), "smiles language alias mounts ChemBlock");
 		assert.ok(smilesHtml.includes("/api/chem?smiles=c1ccccc1"), "benzene SMILES image rendered");
+	});
+
+	it("retries a failed chemical image once and shows the API reason below the formula", async () => {
+		const requests: string[] = [];
+		const reason = "PubChem cannot resolve this chemical notation";
+		const fixture = await mountPluginChrome({ activate() {} }, <ChemBlock source="R-NH2" />, {
+			fetch: async input => {
+				requests.push(String(input));
+				return Response.json({ error: reason }, { status: 404 });
+			},
+		});
+		try {
+			const species = fixture.document.querySelector('[data-testid="chem-species"]')!;
+			const image = species.querySelector("img")!;
+			assert.equal(image.getAttribute("src"), "/api/chem?smiles=R-NH2");
+			await React.act(async () => { image.dispatchEvent(new window.Event("error")); });
+			assert.deepEqual(requests, ["/api/chem?smiles=R-NH2"]);
+			assert.equal(species.querySelector('[data-testid="chem-species-smiles"]')?.textContent, "R-NH2");
+			assert.equal(species.lastElementChild?.textContent, reason);
+			assert.equal(species.lastElementChild?.getAttribute("role"), "alert");
+			assert.equal(species.querySelector("polygon"), null);
+		} finally {
+			await fixture.close();
+		}
 	});
 
 	it("renders sanitized ```svg blocks in MessageResponse and ToolContentResponse, stripping XSS and supporting fullscreen", () => {

@@ -155,40 +155,37 @@ function ChemSpeciesItem({
 	zh: boolean;
 	onExpandSpecies?: (species: ChemSpecies) => void;
 }) {
-	const [clientImgError, setClientImgError] = useState(false);
+	const [imageError, setImageError] = useState<{ url: string; detail?: string } | null>(null);
 	const imgUrl = chemSpeciesImageUrl(species);
+	const failedImage = imageError?.url === imgUrl ? imageError : null;
 	const altText = species.label ? `${species.label} (${species.smiles})` : species.smiles;
+
+	const handleImageError = async () => {
+		if (failedImage) return;
+		setImageError({ url: imgUrl });
+		let detail = zh ? "化学结构图加载失败" : "Could not load the chemical structure image";
+		try {
+			const response = await fetch(imgUrl);
+			if (!response.ok) {
+				const body = await response.text();
+				detail = body || `HTTP ${response.status}`;
+				try {
+					const payload = JSON.parse(body) as { error?: unknown } | null;
+					if (typeof payload?.error === "string") detail = payload.error;
+				} catch { /* Preserve a plain-text error body. */ }
+			}
+		} catch (error) {
+			detail = error instanceof Error ? error.message : String(error);
+		}
+		setImageError(current => current?.url === imgUrl ? { url: imgUrl, detail } : current);
+	};
 
 	return (
 		<div
 			data-testid="chem-species"
 			className="flex min-w-32 max-w-64 flex-col items-center gap-1.5 px-1"
 		>
-			{clientImgError ? (
-				<svg
-					viewBox="0 0 220 112"
-					className="h-28 w-auto max-w-full text-foreground"
-					role="img"
-					aria-label={altText}
-				>
-					<polygon
-						points="110,16 126,25 126,43 110,52 94,43 94,25"
-						fill="none"
-						stroke="currentColor"
-						strokeWidth="1.8"
-					/>
-					<text
-						x="110"
-						y="82"
-						textAnchor="middle"
-						fontSize="15"
-						fontWeight="600"
-						fill="currentColor"
-					>
-						{species.smiles.slice(0, 26)}
-					</text>
-				</svg>
-			) : onExpandSpecies ? (
+			{failedImage ? null : onExpandSpecies ? (
 				<button
 					type="button"
 					onClick={(e) => {
@@ -207,7 +204,7 @@ function ChemSpeciesItem({
 						src={imgUrl}
 						alt={altText}
 						loading="lazy"
-						onError={() => setClientImgError(true)}
+						onError={handleImageError}
 						className="mx-auto block h-auto max-h-40 w-auto max-w-full object-contain mix-blend-multiply contrast-105 dark:mix-blend-screen dark:invert dark:hue-rotate-180 dark:contrast-110"
 					/>
 				</button>
@@ -217,7 +214,7 @@ function ChemSpeciesItem({
 					src={imgUrl}
 					alt={altText}
 					loading="lazy"
-					onError={() => setClientImgError(true)}
+					onError={handleImageError}
 					className="mx-auto block h-auto max-h-40 w-auto max-w-full object-contain mix-blend-multiply contrast-105 dark:mix-blend-screen dark:invert dark:hue-rotate-180 dark:contrast-110"
 				/>
 			)}
@@ -248,6 +245,11 @@ function ChemSpeciesItem({
 					}
 				/>
 			</div>
+			{failedImage?.detail && (
+				<p role="alert" data-testid="chem-species-error" className="max-w-full break-words whitespace-pre-wrap text-xs text-destructive">
+					{failedImage.detail}
+				</p>
+			)}
 		</div>
 	);
 }

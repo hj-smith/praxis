@@ -214,7 +214,7 @@ export function planWalkCandidates(input: WalkPlanInput): {
 	candidates: WalkStopCandidate[];
 	stats: WalkOverviewStats;
 } {
-	const maxStops = Math.max(1, Math.min(5, input.maxStops ?? 3));
+	const maxStops = Math.max(1, input.maxStops ?? 5);
 	const nodeById = new Map(input.propositions.map((n) => [n.id, n]));
 	const chainsByConclusion = new Map<string, GraphChain[]>();
 	for (const chain of input.chains) {

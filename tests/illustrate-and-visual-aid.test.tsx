@@ -292,6 +292,10 @@ describe("Agent Tool: createIllustrateTool", () => {
 		assert.equal((result.details as { items: IllustrateItem[] }).items.length, 1);
 		assert.equal((result.details as { items: IllustrateItem[] }).items[0]!.caption, "SN2 背面进攻示意图");
 
+		const short = await tool.execute("call_ill_short", { mode: "generate", promptOrQuery: "画", caption: "图" }, undefined, undefined);
+		assert.equal(short.isError, undefined);
+		assert.deepEqual(seenInputs[1], { mode: "generate", promptOrQuery: "画", caption: "图" });
+
 		const invalid = await tool.execute(
 			"call_ill_bad",
 			{ mode: "generate", promptOrQuery: "  ", caption: "" } as never,
