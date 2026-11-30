@@ -17,9 +17,6 @@ import {
 	XIcon,
 } from "lucide-react";
 import {
-	applyFeynmanTurn,
-	createFeynmanSession,
-	evaluateExplanationDeterministic,
 	type FeynmanChain,
 	type FeynmanLocale,
 	type FeynmanNode,
@@ -329,24 +326,8 @@ export function FeynmanStudio({
 	const [selectedTargetId, setSelectedTargetId] = useState<string>(defaultTargetId);
 	const [customTopic, setCustomTopic] = useState<string>("");
 
-	const buildLocalInitialSession = useCallback(
-		(targetId: string): FeynmanSession | null => {
-			if (!targetId || propositionNodes.length === 0) return null;
-			if (!propositionNodes.some((n) => n.id === targetId)) return null;
-			return createFeynmanSession({
-				id: `feyn_local_${targetId}`,
-				targetNodeId: targetId,
-				nodes: propositionNodes,
-				chains,
-				locale: uiLocale,
-			});
-		},
-		[propositionNodes, chains, uiLocale],
-	);
-
-	const [session, setSession] = useState<FeynmanSession | null>(() =>
-		buildLocalInitialSession(defaultTargetId),
-	);
+	const [session, setSession] = useState<FeynmanSession | null>(null);
+	const initialStart = useRef("");
 	const [selectedMapNodeId, setSelectedMapNodeId] = useState<string | null>(defaultTargetId || null);
 	const [draft, setDraft] = useState<string>("");
 	const [draftVia, setDraftVia] = useState<"speech" | "typed">("typed");
@@ -360,7 +341,7 @@ export function FeynmanStudio({
 	const mediaRecorderRef = useRef<MediaRecorder | null>(null);
 	const mediaStreamRef = useRef<MediaStream | null>(null);
 
-	const startRemoteOrLocalSession = useCallback(
+	const startFeynman = useCallback(
 		async (opts: { targetNodeId?: string; topic?: string }) => {
 			setError(null);
 			setBusy(true);
@@ -388,38 +369,19 @@ export function FeynmanStudio({
 					void speakText(data.session.turns[0].text, data.session.locale, data.session.persona.voiceHint);
 				}
 			} catch (err) {
-				// In offline/unit-test environments without an active HTTP host, fall back to deterministic core session.
-				const isRelativeUrlEnvError = err instanceof TypeError;
-				if (isRelativeUrlEnvError && opts.targetNodeId) {
-					const local = buildLocalInitialSession(opts.targetNodeId);
-					if (local) {
-						setSession(local);
-						setSelectedMapNodeId(local.targetNodeId);
-						return;
-					}
-				}
 				setError(err instanceof Error ? err.message : String(err));
 			} finally {
 				setBusy(false);
 			}
 		},
-		[uiLocale, propositionNodes, chains, ttsEnabled, buildLocalInitialSession],
+		[uiLocale, propositionNodes, chains, ttsEnabled],
 	);
 
-	// Sync locale changes onto locally seeded session when no turns have occurred yet.
 	useEffect(() => {
-		if (session && session.turnCount === 0 && session.locale !== uiLocale && propositionNodes.length > 0) {
-			const refreshed = buildLocalInitialSession(session.targetNodeId);
-			if (refreshed) setSession(refreshed);
-		}
-	}, [uiLocale, session, propositionNodes.length, buildLocalInitialSession]);
-
-	// Auto-start from server if no inline nodes were passed but initialTargetId is set.
-	useEffect(() => {
-		if (!session && initialTargetId && propositionNodes.length === 0) {
-			void startRemoteOrLocalSession({ targetNodeId: initialTargetId });
-		}
-	}, [session, initialTargetId, propositionNodes.length, startRemoteOrLocalSession]);
+		if (!defaultTargetId || initialStart.current === defaultTargetId) return;
+		initialStart.current = defaultTargetId;
+		void startFeynman({ targetNodeId: defaultTargetId });
+	}, [defaultTargetId, startFeynman]);
 
 	// Fire onMastered once per mastered session id.
 	useEffect(() => {
@@ -449,35 +411,16 @@ export function FeynmanStudio({
 			setError(null);
 
 			try {
-				let updatedSession: FeynmanSession | null = null;
-				try {
-					const res = await fetch("/api/feynman", {
-						method: "POST",
-						headers: { "Content-Type": "application/json" },
-						body: JSON.stringify({
-							action: "teach",
-							sessionId: session.id,
-							session,
-							explanation: text,
-							via,
-						}),
-					});
-					if (!res.ok) {
-						const payload = (await res.json().catch(() => ({}))) as { error?: string };
-						throw new Error(payload.error || `HTTP ${res.status}`);
-					}
-					const data = (await res.json()) as { session: FeynmanSession };
-					updatedSession = data.session;
-				} catch (err) {
-					if (err instanceof TypeError) {
-						// Offline/DOM test environment fallback using pure core deterministic evaluator.
-						const evaluation = evaluateExplanationDeterministic(session, text);
-						updatedSession = applyFeynmanTurn(session, evaluation, { text, via });
-					} else {
-						throw err;
-					}
+				const res = await fetch("/api/feynman", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ action: "teach", sessionId: session.id, session, explanation: text, via }),
+				});
+				if (!res.ok) {
+					const payload = (await res.json().catch(() => ({}))) as { error?: string };
+					throw new Error(payload.error || `HTTP ${res.status}`);
 				}
-
+				const { session: updatedSession } = await res.json() as { session: FeynmanSession };
 				setSession(updatedSession);
 				setDraft("");
 				setDraftVia("typed");
@@ -638,7 +581,7 @@ export function FeynmanStudio({
 								onChange={(e) => {
 									const nextId = e.target.value;
 									setSelectedTargetId(nextId);
-									void startRemoteOrLocalSession({ targetNodeId: nextId });
+									void startFeynman({ targetNodeId: nextId });
 								}}
 								className="lh-field min-h-11 py-1.5 text-sm"
 							>
@@ -672,7 +615,7 @@ export function FeynmanStudio({
 							data-testid="feynman-reset"
 							disabled={busy}
 							onClick={() =>
-								void startRemoteOrLocalSession(
+								void startFeynman(
 									propositionNodes.some((n) => n.id === session.targetNodeId)
 										? { targetNodeId: session.targetNodeId }
 										: { topic: session.topicTitle },
@@ -708,8 +651,8 @@ export function FeynmanStudio({
 					<form
 						onSubmit={(e) => {
 							e.preventDefault();
-							if (customTopic.trim()) {
-								void startRemoteOrLocalSession({ topic: customTopic.trim() });
+							if (!busy && (customTopic.trim() || defaultTargetId)) {
+								void startFeynman(customTopic.trim() ? { topic: customTopic.trim() } : { targetNodeId: defaultTargetId });
 							}
 						}}
 						className="flex w-full max-w-xl flex-wrap items-center gap-2"
@@ -724,12 +667,8 @@ export function FeynmanStudio({
 						/>
 						<button
 							type="button"
-							disabled={busy || !customTopic.trim()}
-							onClick={() => {
-								if (customTopic.trim()) {
-									void startRemoteOrLocalSession({ topic: customTopic.trim() });
-								}
-							}}
+							disabled={busy || !(customTopic.trim() || defaultTargetId)}
+							onClick={() => void startFeynman(customTopic.trim() ? { topic: customTopic.trim() } : { targetNodeId: defaultTargetId })}
 							className="lh-button lh-button-primary min-h-11"
 						>
 							{copy.startTopic}

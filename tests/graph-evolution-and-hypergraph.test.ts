@@ -28,7 +28,7 @@ import { chatStore } from "../src/store/chats.ts";
 import { graphStore } from "../src/store/graph.ts";
 import { settingsStore } from "../src/store/settings.ts";
 import { createArenaService } from "../src/server/arena.ts";
-import { createHypergraphIntelService } from "../src/server/hypergraph-intel.ts";
+import { counterfactualResponse, createHypergraphIntelService, isomorphismResponse } from "../src/server/hypergraph-intel.ts";
 import {
 	GET as getNodeEpistemicRoute,
 	POST as postNodeEpistemicRoute,
@@ -425,6 +425,7 @@ describe("epistemic trust derivation, contradiction detector & Arena ledger comp
 		const arena = createArenaService({
 			graphStore,
 			settingsStore,
+			llm: { openingClash: async () => ({ advocateOpening: "Inert purge supports the claim.", criticOpening: "Check the oxygen boundary." }) },
 			recallFn: async () => [],
 		});
 		const started = await arena.start({ action: "start", nodeId: "n_src_only", locale: "en" });
@@ -695,9 +696,9 @@ describe("hypergraph-intel server services & API routes", () => {
 		assert.equal(postEpJson.record.status, "disputed");
 		assert.deepEqual(postEpJson.epistemic["t_b2"]!.conflictWith, ["t_b1"]);
 
-		// 2. Isomorphism route (deterministic fallback when strong slot is unconfigured)
+		// 2. Use explicit graph-only mode for offline structural matching.
 		const isoGetRes = await getIsomorphismRoute(
-			new Request("http://localhost/api/graph/isomorphism", { method: "GET" }),
+			new Request("http://localhost/api/graph/isomorphism?synthesize=false", { method: "GET" }),
 		);
 		assert.equal(isoGetRes.status, 200);
 		const isoJson = (await isoGetRes.json()) as {
@@ -717,12 +718,12 @@ describe("hypergraph-intel server services & API routes", () => {
 			new Request("http://localhost/api/graph/isomorphism", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ focusNodeId: "e_a4" }),
+				body: JSON.stringify({ focusNodeId: "e_a4", synthesize: false }),
 			}),
 		);
 		assert.equal(isoPostRes.status, 200);
 
-		// 3. Counterfactual route (validation + deterministic fallback)
+		// 3. Counterfactual route with validation and explicit graph-only mode.
 		const cfBadRes = await postCounterfactualRoute(
 			new Request("http://localhost/api/graph/counterfactual", {
 				method: "POST",
@@ -739,6 +740,7 @@ describe("hypergraph-intel server services & API routes", () => {
 				body: JSON.stringify({
 					targetNodeId: "e_a2",
 					assumptionText: "Allosteric site permanently locked in relaxed R-state",
+					synthesize: false,
 				}),
 			}),
 		);
@@ -758,11 +760,24 @@ describe("hypergraph-intel server services & API routes", () => {
 
 		const cfGetRes = await getCounterfactualRoute(
 			new Request(
-				"http://localhost/api/graph/counterfactual?nodeId=e_a2&assumption=Relaxed%20state",
+				"http://localhost/api/graph/counterfactual?nodeId=e_a2&assumption=Relaxed%20state&synthesize=false",
 				{ method: "GET" },
 			),
 		);
 		assert.equal(cfGetRes.status, 200);
+
+		const failingService = createHypergraphIntelService({
+			graphStore, settingsStore, llm: {
+				synthesizeIsomorphism: async () => { throw Object.assign(new Error("429 rate limit"), { status: 429 }); },
+				synthesizeCounterfactual: async () => { throw new Error("connect ECONNREFUSED 127.0.0.1"); },
+			},
+		});
+		const failedIso = await isomorphismResponse(new Request("http://localhost/api/graph/isomorphism"), failingService);
+		assert.equal(failedIso.status, 429);
+		assert.deepEqual(await failedIso.json(), { error: "429 rate limit" });
+		const failedCf = await counterfactualResponse(new Request("http://localhost/api/graph/counterfactual?nodeId=e_a2&assumption=Relaxed%20state"), failingService);
+		assert.equal(failedCf.status, 500);
+		assert.deepEqual(await failedCf.json(), { error: "connect ECONNREFUSED 127.0.0.1" });
 
 		// 4. Verify optional strong-slot LLM synthesis hook via createHypergraphIntelService
 		const customService = createHypergraphIntelService({

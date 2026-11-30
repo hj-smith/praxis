@@ -212,6 +212,7 @@ export function GraphIntelDock({
 	const [assumption, setAssumption] = useState("");
 	const [shockwave, setShockwave] = useState<PerturbationResult | null>(null);
 	const [deepSummary, setDeepSummary] = useState<string | null>(null);
+	const [deepError, setDeepError] = useState("");
 	const [busyDeep, setBusyDeep] = useState(false);
 	const [diffSpan, setDiffSpan] = useState<"hour" | "day" | "all">("day");
 
@@ -256,25 +257,37 @@ export function GraphIntelDock({
 			(locale === "zh-CN"
 				? `假设「${selectedNode?.name ?? effectiveTargetId}」方向反转或不再成立`
 				: `Suppose "${selectedNode?.name ?? effectiveTargetId}" is inverted or no longer holds`);
-		const result = propagatePerturbation(effectiveTargetId, text, propositions, chains);
-		setShockwave(result);
-		setDeepSummary(null);
-		onHighlightNodes(new Set(result.impacts.map((imp) => imp.nodeId)));
-		if (withDeep) {
-			setBusyDeep(true);
-			void fetch("/api/graph/counterfactual", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ targetNodeId: effectiveTargetId, assumptionText: text, synthesize: true }),
-			})
-				.then((r) => (r.ok ? r.json() : null))
-				.then((data: { synthesis?: { summary?: string; inventionOpportunities?: string[] } } | null) => {
-					const s = data?.synthesis;
-					if (s?.summary) setDeepSummary(s.summary);
-				})
-				.catch(() => undefined)
-				.finally(() => setBusyDeep(false));
+		const showResult = (result: PerturbationResult) => {
+			setShockwave(result);
+			onHighlightNodes(new Set(result.impacts.map((imp) => imp.nodeId)));
+		};
+		setDeepError("");
+		if (!withDeep) {
+			showResult(propagatePerturbation(effectiveTargetId, text, propositions, chains));
+			setDeepSummary(null);
+			return;
 		}
+		setBusyDeep(true);
+		void (async () => {
+			try {
+				const response = await fetch("/api/graph/counterfactual", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ targetNodeId: effectiveTargetId, assumptionText: text, synthesize: true }),
+				});
+				if (!response.ok) {
+					const payload = await response.json().catch(() => ({})) as { error?: string };
+					throw new Error(payload.error ?? `HTTP ${response.status}`);
+				}
+				const result = await response.json() as PerturbationResult & { narrative: string };
+				showResult(result);
+				setDeepSummary(result.narrative);
+			} catch (error) {
+				setDeepError(error instanceof Error ? error.message : String(error));
+			} finally {
+				setBusyDeep(false);
+			}
+		})();
 	};
 
 	const tabItems: Array<{ id: GraphIntelTab; label: string; icon: typeof NetworkIcon }> = [
@@ -481,6 +494,7 @@ export function GraphIntelDock({
 							</button>
 						</div>
 
+						{deepError && <p role="alert" className="break-words text-sm text-destructive">{deepError}</p>}
 						{shockwave && (
 							<div className="space-y-3 border-t border-border pt-3" data-testid="whatif-results">
 								<div className="grid grid-cols-3 gap-2 text-center">
