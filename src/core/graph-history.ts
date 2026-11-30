@@ -11,7 +11,7 @@ import {
 export interface GraphHistoryEvent {
 	id: string;
 	kind: "session" | "extraction" | "source" | "review";
-	subkind?: "deletion" | "simplification" | "epistemic";
+	subkind?: "deletion" | "restoration" | "simplification" | "epistemic";
 	at: number;
 	title: string;
 	sourceId?: string;
@@ -201,6 +201,18 @@ export function createGraphHistory(input: GraphHistoryInput): GraphHistoryPayloa
 		if (mutation.kind === "merge") continue; // merge rows are already represented by raw nodeLines/chainLines
 		const at = recordedTime(mutation.at);
 		if (at === undefined) continue;
+		if (mutation.kind === "restore") {
+			events.push({
+				id: eventId("extraction", "restoration", mutation.id, at),
+				kind: "extraction",
+				subkind: "restoration",
+				at,
+				title: "Graph restoration",
+				nodeIds: uniqueSorted(mutation.restoredNodeIds ?? []),
+				chainIds: uniqueSorted(mutation.restoredChainIds ?? []),
+			});
+			continue;
+		}
 		const sourceId = mutation.sourceId?.trim() || undefined;
 		const conflicting = sourceId !== undefined && chatsById.has(sourceId) && sourcesById.has(sourceId);
 		if (mutation.kind === "simplify") {

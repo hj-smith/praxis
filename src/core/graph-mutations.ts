@@ -4,7 +4,7 @@
  * Pure browser-safe TypeScript module (no Node builtins, no store/server/agent imports).
  */
 
-import type { GraphChain, GraphNode, ProvenancePoint } from "./contracts.ts";
+import type { GraphChain, GraphNode, Position, ProvenancePoint } from "./contracts.ts";
 
 // ─── Graph Lifecycle Mutation Ledger (`mutations.jsonl`) ────────────────────
 
@@ -13,7 +13,8 @@ export type GraphMutationKind =
 	| "simplify"
 	| "delete-node"
 	| "delete-chain"
-	| "delete-session";
+	| "delete-session"
+	| "restore";
 
 export interface GraphMutationRecord {
 	id: string;
@@ -32,6 +33,14 @@ export interface GraphMutationRecord {
 	deletedNodes?: GraphNode[];
 	/** Full snapshots of removed reasoning chains (`simplify` / `delete-node` / `delete-chain` / `delete-session`). */
 	deletedChains?: GraphChain[];
+	/** Raw ledger lines removed by `delete-node` / `delete-chain`, in ledger order (restore re-appends them verbatim). */
+	deletedNodeLines?: GraphNode[];
+	deletedChainLines?: GraphChain[];
+	/** Layout entries removed along with a node or argument. */
+	positions?: Record<string, Position>;
+	restoredMutationId?: string;
+	restoredNodeIds?: string[];
+	restoredChainIds?: string[];
 	/** Optional diagnostic summary. */
 	note?: string;
 }
@@ -167,6 +176,7 @@ const VALID_MUTATION_KINDS: ReadonlySet<string> = new Set([
 	"delete-node",
 	"delete-chain",
 	"delete-session",
+	"restore",
 ]);
 
 export function isGraphMutationRecord(v: unknown): v is GraphMutationRecord {
@@ -184,6 +194,14 @@ export function isGraphMutationRecord(v: unknown): v is GraphMutationRecord {
 	if (v.deletedChains !== undefined && (!Array.isArray(v.deletedChains) || !v.deletedChains.every(isSnapshotChain))) {
 		return false;
 	}
+	if (v.deletedNodeLines !== undefined && (!Array.isArray(v.deletedNodeLines) || !v.deletedNodeLines.every(isSnapshotNode))) return false;
+	if (v.deletedChainLines !== undefined && (!Array.isArray(v.deletedChainLines) || !v.deletedChainLines.every(isSnapshotChain))) return false;
+	if (v.positions !== undefined && (!isRecord(v.positions) || !Object.values(v.positions).every(
+		(p) => isRecord(p) && Number.isFinite(p.x) && Number.isFinite(p.y),
+	))) return false;
+	if ((v.kind === "restore" || v.restoredMutationId !== undefined) && !isString(v.restoredMutationId)) return false;
+	if (v.restoredNodeIds !== undefined && !isStringArray(v.restoredNodeIds)) return false;
+	if (v.restoredChainIds !== undefined && !isStringArray(v.restoredChainIds)) return false;
 	if (v.note !== undefined && !isString(v.note)) return false;
 	return true;
 }
@@ -875,6 +893,14 @@ export function reconstructGraphAtTime(
 		.sort((a, b) => b.at - a.at || b.index - a.index);
 
 	for (const { m } of futureMutations) {
+		if (m.kind === "restore") {
+			for (const id of m.restoredNodeIds ?? []) nodeMap.delete(id);
+			const restoredChains = new Set(m.restoredChainIds);
+			for (const [key, chain] of chainMap) {
+				if (restoredChains.has(chain.id)) chainMap.delete(key);
+			}
+			continue;
+		}
 		// Undo additions that happened strictly after `atMs` if those IDs had no prior existence
 		if (m.addedNodeIds) {
 			for (const addedId of m.addedNodeIds) {
