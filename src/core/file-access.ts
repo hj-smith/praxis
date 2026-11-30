@@ -15,27 +15,19 @@ export type FileAccessSettingsResult =
 	| { ok: true; settings: FileAccessSettings }
 	| { ok: false; error: string };
 
-/** Security-sensitive preferences use the SAME strict read/write parser:
- * malformed policy must not disappear into a default-unrestricted value. */
+export interface FileAccessFolderIssue {
+	index: number;
+	reason: string;
+}
+
+/** A settings read may report a record error or issues with individual folders. */
+export type FileAccessDiagnostic = string | FileAccessFolderIssue[];
 export function parseFileAccessSettings(raw: unknown): FileAccessSettingsResult {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "fileAccess must be an object" };
-	const value = raw as Record<string, unknown>;
-	if (Object.keys(value).some((key) => key !== "restricted" && key !== "folders")) {
-		return { ok: false, error: "fileAccess contains unsupported fields" };
+	const { restricted = false, folders = [] } = raw as Record<string, unknown>;
+	if (typeof restricted !== "boolean") return { ok: false, error: "fileAccess.restricted must be a boolean" };
+	if (!Array.isArray(folders) || !folders.every((folder): folder is string => typeof folder === "string")) {
+		return { ok: false, error: "fileAccess.folders must be an array of strings" };
 	}
-	if (value.restricted !== undefined && typeof value.restricted !== "boolean") {
-		return { ok: false, error: "fileAccess.restricted must be a boolean" };
-	}
-	if (value.folders !== undefined && !Array.isArray(value.folders)) {
-		return { ok: false, error: "fileAccess.folders must be an array" };
-	}
-	const folders: string[] = [];
-	for (const entry of (value.folders ?? []) as unknown[]) {
-		if (typeof entry !== "string" || !isFileAccessFolder(entry.trim())) {
-			return { ok: false, error: "fileAccess.folders entries must be absolute paths (or start with ~/), without NUL characters" };
-		}
-		const folder = entry.trim();
-		if (!folders.includes(folder)) folders.push(folder);
-	}
-	return { ok: true, settings: { restricted: value.restricted === true, folders } };
+	return { ok: true, settings: { restricted, folders } };
 }

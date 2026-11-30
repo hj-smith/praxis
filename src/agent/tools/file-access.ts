@@ -22,9 +22,7 @@ let currentPolicy: () => FileAccessPolicy = () => OPEN_POLICY;
 export function setFileAccessPolicy(provider: () => FileAccessPolicy): void { currentPolicy = provider; }
 
 export function fileAccessPolicy(): FileAccessPolicy {
-	let policy: FileAccessPolicy;
-	try { policy = currentPolicy(); }
-	catch { throw new Error("File-access configuration error: preferences cannot be read. Repair File access in Settings → Agent → Tools."); }
+	const policy = currentPolicy();
 	if (policy?.error) throw new Error(policy.error);
 	if (!policy || typeof policy.restricted !== "boolean" || !Array.isArray(policy.folders) || policy.folders.some((folder) => typeof folder !== "string" || !path.isAbsolute(folder) || folder.includes("\0"))) {
 		throw new Error("File-access configuration error: invalid policy. Repair File access in Settings → Agent → Tools.");
@@ -68,6 +66,13 @@ export function realSourcePath(absolute: string): string {
 	}
 }
 
+export function resolveAllowedFolder(folder: string): string {
+	const real = fs.realpathSync.native(/* turbopackIgnore: true */ folder);
+	if (!fs.statSync(/* turbopackIgnore: true */ real).isDirectory()) throw new Error("Path is not a directory");
+	fs.accessSync(/* turbopackIgnore: true */ real, fs.constants.R_OK | fs.constants.X_OK);
+	return real;
+}
+
 /** One snapshot per tool call, shared by every root in a multi-root search.
  * Unmounted/unreadable roots never become a default-home fallback. */
 export function resolvePolicy(policy: FileAccessPolicy = fileAccessPolicy()): ResolvedFileAccessPolicy {
@@ -77,9 +82,7 @@ export function resolvePolicy(policy: FileAccessPolicy = fileAccessPolicy()): Re
 	const unavailable: string[] = [];
 	for (const folder of policy.folders) {
 		try {
-			const real = fs.realpathSync.native(/* turbopackIgnore: true */ folder);
-			if (!fs.statSync(/* turbopackIgnore: true */ real).isDirectory()) throw new Error("not a directory");
-			fs.accessSync(/* turbopackIgnore: true */ real, fs.constants.R_OK | fs.constants.X_OK);
+			const real = resolveAllowedFolder(folder);
 			if (folders.some((root) => isWithin(real, root))) continue;
 			for (let i = folders.length - 1; i >= 0; i--) if (isWithin(folders[i]!, real)) folders.splice(i, 1);
 			folders.push(real);

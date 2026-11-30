@@ -460,7 +460,7 @@ export const zhSettings = {
 	"settings.quizMechanics": "答题方式",
 	"settings.choice": "选择题",
 	"settings.freeRecall": "自由回忆",
-	"settings.absolutePathWarning": "路径格式应为绝对路径或 ~/文件夹。",
+	"settings.absolutePathWarning": "不是绝对路径。请输入绝对路径或 ~/文件夹。",
 	"settings.fileAccess": "文件访问",
 	"settings.broadAccess": "允许访问本地资料，但不含受保护位置",
 	"settings.folderAccess": "仅允许访问列出的文件夹及其子文件夹。",

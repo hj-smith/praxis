@@ -51,7 +51,7 @@ const unreadable = async (response: Promise<Response>) => {
 	assert.doesNotMatch(body.error, /SYNTHETIC_PRIVATE_PAYLOAD/);
 };
 
-describe("strict persisted file-access policy", () => {
+describe("persisted file-access policy", () => {
 	it("genuinely absent preferences default OFF, including a not-yet-created data folder", async () => {
 		assert.deepEqual(readFileAccessSettings(), { ok: true, settings: { restricted: false, folders: [] } });
 		assert.equal(fileAccessConfigurationError(), null);
@@ -78,7 +78,7 @@ describe("strict persisted file-access policy", () => {
 		assert.equal(resolveSourcePath("Study/notes.md"), path.join(a, "notes.md"));
 	});
 	it("malformed records and policies fail CLOSED with a safe actionable diagnostic", async () => {
-		for (const value of [{ agent: null }, { agent: [] }, { agent: { fileAccess: null } }, { agent: { fileAccess: { restricted: "yes", folders: [a] } } }, { agent: { fileAccess: { folders: [a, "relative"] } } }]) {
+		for (const value of [{ agent: null }, { agent: [] }, { agent: { fileAccess: null } }, { agent: { fileAccess: { restricted: "yes", folders: [a] } } }, { agent: { fileAccess: { folders: [a, 7] } } }]) {
 			await stored(value);
 			assert.equal(readFileAccessSettings().ok, false);
 			assert.throws(() => resolveSourcePath(path.join(a, "notes.md")), blocked);
@@ -108,7 +108,7 @@ describe("strict persisted file-access policy", () => {
 		});
 		assert.throws(() => readSettings(), { name: "StoreFileError", reason: "synthetic unreadable settings" });
 		assert.equal(readFileAccessSettings().ok, false);
-		assert.throws(() => resolveSourcePath(path.join(a, "notes.md")), blocked);
+		assert.throws(() => resolveSourcePath(path.join(a, "notes.md")), /synthetic unreadable settings/);
 	});
 	it("directories fail while dangling symlinks follow the same ENOENT rule as missing files", async () => {
 		await fs.mkdir(SETTINGS_FILE);
@@ -144,12 +144,31 @@ describe("settings HTTP and safe repair", () => {
 		}
 		assert.throws(() => resolveSourcePath(path.join(b, "notes.md")), /allowed folders/);
 	});
-	it("folder preferences keep duplicates and relative paths in the PUT reply and on disk", async () => {
-		const fileAccess = { restricted: true, folders: [a, a, "relative"] };
-		const response = await put("agent", { fileAccess });
+	it("saves mixed folder entries, reports each invalid row, and enforces the usable folders", async () => {
+		const missing = path.join(root, "Uncreated");
+		const file = path.join(a, "notes.md");
+		const fileAccess = { restricted: true, folders: [a, "relative", missing, ` ${a} `, file] };
+		const response = await put("agent", { fileAccess: { ...fileAccess, foo: 1 } });
 		assert.equal(response.status, 200);
-		assert.deepEqual((await response.json()).settings.agent.fileAccess, fileAccess);
+		const result = await response.json();
+		assert.deepEqual(result.settings.agent.fileAccess, fileAccess);
 		assert.deepEqual(JSON.parse(await fs.readFile(SETTINGS_FILE, "utf8")).agent.fileAccess, fileAccess);
+		assert.deepEqual(result.fileAccessError.map((issue: { index: number }) => issue.index), [1, 2, 4]);
+		assert.match(result.fileAccessError[0].reason, /expected an absolute path/);
+		assert.match(result.fileAccessError[1].reason, /ENOENT/);
+		assert.match(result.fileAccessError[2].reason, /not a directory/);
+		assert.deepEqual((await (await GET()).json()).fileAccessError, result.fileAccessError);
+		assert.equal(resolveSourcePath(file), file);
+		assert.throws(() => resolveSourcePath(path.join(b, "notes.md")), /outside the allowed folders/);
+	});
+	it("reads old policies with unknown fields and skips individual bad paths", async () => {
+		await stored({ version: 1, agent: { fileAccess: { restricted: true, folders: ["relative", ` ${a} `], foo: 1 } } });
+		assert.equal(resolveSourcePath(path.join(a, "notes.md")), path.join(a, "notes.md"));
+		assert.throws(() => resolveSourcePath(path.join(b, "notes.md")), /outside the allowed folders/);
+		const result = await (await GET()).json();
+		assert.deepEqual(result.settings.agent.fileAccess, { restricted: true, folders: ["relative", ` ${a} `] });
+		assert.equal(result.fileAccessError[0].index, 0);
+		assert.match(result.fileAccessError[0].reason, /expected an absolute path/);
 	});
 	it("unrelated writes leave malformed policy on disk and retain its diagnostic", async () => {
 		const fileAccess = { restricted: true, folders: [a, 7] };

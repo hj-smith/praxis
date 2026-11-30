@@ -59,6 +59,7 @@ import { defaultOrderLevel, populateLevel } from "@/components/thinking-default"
 import { RefreshCw } from "lucide-react";
 import { refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
 import type { ModelCatalogRefreshOutcome } from "@/src/core";
+import type { FileAccessDiagnostic } from "@/src/core/file-access";
 import { modelSuccessor } from "@/components/model-successor";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
@@ -150,7 +151,7 @@ export function composeTool(agent: AgentSettings | undefined, id: string, on: bo
 }
 
 /** Portable path syntax for the editor's hint. */
-export function isFolderEntry(folder: string): boolean { return isFileAccessFolder(folder); }
+export function isFolderEntry(folder: string): boolean { return isFileAccessFolder(folder.trim()); }
 
 /** The switch changes ONLY restriction, never discards saved folders. */
 export function composeFileRestriction(agent: AgentSettings | undefined, restricted: boolean): AgentSettings {
@@ -356,7 +357,7 @@ export function AgentSection({
 	onCompactionChange,
 }: {
 	agent: AgentSettings | undefined;
-	fileAccessError?: string | null;
+	fileAccessError?: FileAccessDiagnostic | null;
 	/** The `models` section (slot pins — engine-level, PUT /api/settings/models). */
 	models: ModelsSettings | undefined;
 	/** The graph master switch controls when the saved graph-tools preference takes effect. */
@@ -811,7 +812,9 @@ export function AgentSection({
 				))}
 				{(() => {
 					const folders = agent?.fileAccess?.folders ?? [];
-					const restricted = agent?.fileAccess?.restricted ?? Boolean(fileAccessError);
+					const configError = typeof fileAccessError === "string" ? fileAccessError : null;
+					const folderIssues = new Map(Array.isArray(fileAccessError) ? fileAccessError.map(issue => [issue.index, issue.reason]) : []);
+					const restricted = agent?.fileAccess?.restricted ?? Boolean(configError);
 					const effectiveAgent = agent?.fileAccess ? agent : { ...agent, fileAccess: { restricted, folders } };
 					const addFolder = async () => {
 						if (addingFolder) return;
@@ -835,7 +838,7 @@ export function AgentSection({
 									<Toggle checked={restricted} label={t("settings.restrictFolders")} onChange={(on) => onSectionChange(composeFileRestriction(effectiveAgent, on))} />
 								</div>
 							</SettingsRow>
-							{fileAccessError && <p role="alert" data-testid="file-access-config-error" className="text-xs text-error">{fileAccessError}</p>}
+							{configError && <p role="alert" data-testid="file-access-config-error" className="text-xs text-error">{configError}</p>}
 							<div className="flex gap-2 pl-3">
 								<input value={folderInput} aria-label={t("settings.allowedFolder")} data-testid="file-access-add" placeholder={t("settings.absolutePath")}
 									onChange={(event) => setFolderInput(event.target.value)}
@@ -843,15 +846,18 @@ export function AgentSection({
 									className="min-w-0 flex-1 rounded-sm border border-border bg-background px-2 py-1 font-ui text-xs" />
 								<button type="button" data-testid="file-access-add-button" disabled={addingFolder} onClick={() => void addFolder()} className="rounded-sm border border-border px-2 text-xs disabled:opacity-40">{t("settings.addFolder")}</button>
 							</div>
-							{folders.map((folder, index) => (
-								<div key={index} data-testid="file-access-folder" className="flex items-center justify-between gap-4 pl-3 text-xs">
-									<span title={folder} className="min-w-0 truncate font-ui text-muted-foreground">{folder || "—"}</span>
-									{!isFolderEntry(folder) && <span className="text-warning">{t("settings.absolutePathWarning")}</span>}
+							{folders.map((folder, index) => {
+								const issue = !isFolderEntry(folder) ? t("settings.absolutePathWarning") : folderIssues.get(index);
+								return <div key={index} data-testid="file-access-folder" className="flex items-center justify-between gap-4 pl-3 text-xs">
+									<div className="min-w-0">
+										<span title={folder} className="block truncate font-ui text-muted-foreground">{folder || "—"}</span>
+										{issue && <span data-testid="file-access-folder-error" className="break-words text-warning">{issue}</span>}
+									</div>
 									<button type="button" aria-label={t("settings.removeFolder", { folder })} data-testid="file-access-remove"
 										onClick={() => onSectionChange(composeRemoveFolder(effectiveAgent, index))}
 										className="rounded-sm px-1.5 text-muted-foreground hover:text-foreground">{t("settings.remove")}</button>
-								</div>
-							))}
+								</div>;
+							})}
 						</div>
 					);
 				})()}
