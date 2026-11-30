@@ -95,6 +95,21 @@ function fakeSDK(login: (id: string, interaction: ProviderAuthInteraction) => Pr
 	};
 	return { createModels, githubCopilotProvider: () => factory("github-copilot"), xaiProvider: () => factory("xai") };
 }
+test("HTTP subscription failures preserve the safe reason and never include submitted command contents", async () => {
+	const headers = request({ providerId: "xai", op: "cancel" }).headers;
+	const bad = new Request("http://192.168.1.10:3000/api/subscriptions", { method: "POST", headers, body: 'fixture-private-payload' });
+	const malformed = await subscriptionControlsResponse(bad);
+	assert.equal(malformed.status, 400);
+	const parse = await malformed.text();
+	assert.match(parse, /SyntaxError: Invalid JSON/);
+	assert.doesNotMatch(parse, /fixture-private-payload/);
+	const failed = await subscriptionControlsResponse(request({ providerId: "xai", op: "open", attemptId: "fixture-private-input", actionId: "missing" }));
+	assert.equal(failed.status, 400);
+	const control = await failed.text();
+	assert.match(control, /Error: This sign-in action is no longer available/);
+	assert.doesNotMatch(control, /fixture-private-input|fixture-xai-access|fixture-refresh/);
+});
+
 test("device browser actions preserve complete URLs privately, are origin-bound, one-use and cancellation-bound", async () => {
 	const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "lh-web-action-"));
 	let complete!: (credential: OAuthCredential) => void;
