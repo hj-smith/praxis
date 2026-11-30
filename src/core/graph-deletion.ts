@@ -385,17 +385,17 @@ export function deleteNodeTraces(graphStore: GraphStore, nodeId: string): NodeDe
 		const outChains = chainLines.filter((line) => line.id !== nodeId);
 		if (outChains.length === chainLines.length) return null; // unknown argument
 		const removedChains = mergeChainSnapshots(chainLines.filter((line) => line.id === nodeId));
-		graphStore.rewriteLedgers({ chains: outChains });
-		if (removedChains.length > 0) {
-			graphStore.appendMutation?.({
-				id: newGraphMutationId(),
-				kind: "delete-chain",
-				at: new Date().toISOString(),
-				deletedChains: removedChains,
-			});
-		}
 		const positions = graphStore.readPositions();
-		if (positions[nodeId] !== undefined) {
+		const position = positions[nodeId];
+		graphStore.rewriteLedgers({ chains: outChains });
+		graphStore.appendMutation?.({
+			id: newGraphMutationId(),
+			kind: "delete-chain",
+			at: new Date().toISOString(),
+			deletedChains: removedChains,
+			...(position ? { positions: { [nodeId]: position } } : {}),
+		});
+		if (position !== undefined) {
 			const { [nodeId]: _dead, ...rest } = positions;
 			graphStore.writePositions(rest);
 		}
@@ -413,7 +413,11 @@ export function deleteNodeTraces(graphStore: GraphStore, nodeId: string): NodeDe
 	// must move), everything else rewrites only when rows actually drop.
 	const outNodes = graphStore.readNodes().filter((line) => line.id !== nodeId);
 	const deletedNode = mergeNodeSnapshot(nodeLines);
-	const deletedChains = mergeChainSnapshots(chainLines.filter((line) => !outChains.includes(line)));
+	const removedChains = chainLines.filter((line) => line.conclusion === nodeId || line.premises.includes(nodeId));
+	const deletedChains = mergeChainSnapshots(removedChains);
+	const removedIds = new Set([nodeId, ...removedChains.map((line) => line.id)]);
+	const positions = graphStore.readPositions();
+	const removedPositions = Object.fromEntries(Object.entries(positions).filter(([id]) => removedIds.has(id)));
 	graphStore.rewriteLedgers({
 		nodes: outNodes,
 		...(outChains.length !== chainLines.length ? { chains: outChains } : {}),
@@ -424,16 +428,11 @@ export function deleteNodeTraces(graphStore: GraphStore, nodeId: string): NodeDe
 		at: new Date().toISOString(),
 		deletedNodes: [deletedNode],
 		...(deletedChains.length > 0 ? { deletedChains } : {}),
+		...(Object.keys(removedPositions).length > 0 ? { positions: removedPositions } : {}),
 	});
 
-	// The resting positions die with the node and every dead chain.
-	const deadChainIds = new Set(chainLines.filter((line) => !outChains.includes(line)).map((line) => line.id));
-	const positions = graphStore.readPositions();
-	const prunedPositions = Object.fromEntries(
-		Object.entries(positions).filter(([id]) => id !== nodeId && !deadChainIds.has(id)),
-	);
-	if (Object.keys(prunedPositions).length !== Object.keys(positions).length) {
-		graphStore.writePositions(prunedPositions);
+	if (Object.keys(removedPositions).length > 0) {
+		graphStore.writePositions(Object.fromEntries(Object.entries(positions).filter(([id]) => !removedIds.has(id))));
 	}
 
 	return {

@@ -75,7 +75,7 @@ import Link from "next/link";
 import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
 import dynamic from "next/dynamic";
 import type { GraphHistoryEvent } from "@/src/core";
-import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
+import { formatChainLine, graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, type GraphRenderSettings } from "./graph-canvas.ts";
 import { useAppearance } from "@/components/settings/appearance";
@@ -91,7 +91,8 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import { MenuShell } from "@/components/menu-shell.tsx";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
-import { DeleteNodeDialog } from "@/components/delete-node-dialog.tsx";
+import { deleteGraphSelection, GraphDeletePicker } from "@/components/delete-node-dialog.tsx";
+import { GraphTrashPanel } from "@/components/graph-trash-panel.tsx";
 import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { Hint } from "@/components/ui/hint";
@@ -1008,6 +1009,35 @@ export function observeNodeCardPosition(card: HTMLDivElement, container: HTMLDiv
 	return () => observer?.disconnect();
 }
 
+/** Supply geometry for deleted objects while replay controls their visibility. */
+export function graphWithHistoricalNodes(snapshot: TerrainGraphSnapshot): TerrainGraphSnapshot {
+	const propositions = new Map(snapshot.propositions.map((node) => [node.id, node]));
+	const chains = new Map(snapshot.chains.map((chain) => [chain.id, chain]));
+	const nodes = [...snapshot.nodes];
+	const impLinks = [...snapshot.impLinks];
+	const nodeSessions = { ...snapshot.nodeSessions };
+	for (const mutation of [...(snapshot.mutations ?? [])].reverse()) {
+		for (const node of mutation.deletedNodes ?? []) {
+			if (propositions.has(node.id)) continue;
+			propositions.set(node.id, node);
+			nodes.push(node);
+			nodeSessions[node.id] = [...new Set(node.provenance.map((point) => point.chatId))];
+		}
+		for (const chain of mutation.deletedChains ?? []) {
+			if (!chains.has(chain.id)) chains.set(chain.id, chain);
+		}
+	}
+	const names = Object.fromEntries(propositions);
+	const liveChainIds = new Set(snapshot.chains.map((chain) => chain.id));
+	for (const chain of chains.values()) {
+		if (chain.premises.length < 2 || liveChainIds.has(chain.id)) continue;
+		const { id, premises, conclusion, provenance, createdAt } = chain;
+		impLinks.push({ id, premises, conclusion });
+		nodes.push({ id, name: "⟹", statement: formatChainLine(chain, names), aliases: [], provenance, createdAt });
+	}
+	return { ...snapshot, nodes, impLinks, nodeSessions, propositions: [...propositions.values()], chains: [...chains.values()] };
+}
+
 export function GraphView({
 	chainSelectOpen = false,
 	practiceSelection,
@@ -1034,7 +1064,7 @@ export function GraphView({
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
 	const cardRef = useRef<HTMLDivElement | null>(null);
 	const { resolvedMode, colors } = useAppearance();
-	const [snapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
+	const [liveSnapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
 	const [hovered, setHovered] = useState<{ id: string; x: number; y: number } | null>(null);
 	const [terrain, setTerrain] = useState(true);
@@ -1042,10 +1072,19 @@ export function GraphView({
 	const [highlightedEvent, setHighlightedEvent] = useState<GraphHistoryEvent | null>(null);
 	const [present, setPresent] = useState(() => Date.now());
 	const [historicalTime, setHistoricalTime] = useState<number | null>(null);
+	const viewingHistory = historicalTime !== null;
+	const timeline = useMemo(() => liveSnapshot?.timeline && ({
+		...liveSnapshot.timeline,
+		events: liveSnapshot.timeline.events.map((event) => event.subkind === "restoration"
+			? { ...event, title: t("graph.trashRestoration") } : event),
+	}), [liveSnapshot, t]);
+	const snapshot = useMemo(() => liveSnapshot && viewingHistory
+		? graphWithHistoricalNodes(liveSnapshot) : liveSnapshot, [liveSnapshot, viewingHistory]);
 	const [filters, setFilters] = useState<TerrainFilters>({ source: "", language: "", status: "" });
 	const at = historicalTime === null ? present : historicalTime;
 	const recordedTimes = snapshot ? [
 		...snapshot.propositions.map((node) => Date.parse(node.createdAt)),
+		...(snapshot.mutations ?? []).flatMap((mutation) => (mutation.deletedNodes ?? []).map((node) => Date.parse(node.createdAt))),
 		...(snapshot.timeline?.events ?? []).map((event) => event.at),
 	].filter((time) => Number.isFinite(time) && time <= present) : [];
 	const start = recordedTimes.length > 0 ? Math.min(...recordedTimes) : present;
@@ -1053,8 +1092,8 @@ export function GraphView({
 	const elevations = useMemo(() => snapshot
 		? computeElevations(snapshot.propositions, snapshot.chains)
 		: new Map<string, { level: number; elevation: number }>(), [snapshot]);
-	const historyGraph = useMemo(() => snapshot
-		? filterGraphAtTime(snapshot.propositions, snapshot.chains, at, snapshot.mutations) : { nodes: [], chains: [] }, [snapshot, at]);
+	const historyGraph = useMemo(() => liveSnapshot
+		? filterGraphAtTime(liveSnapshot.propositions, liveSnapshot.chains, at, liveSnapshot.mutations) : { nodes: [], chains: [] }, [liveSnapshot, at]);
 	const temporalEdges = useMemo(() => terrainViewEdges(historyGraph.chains), [historyGraph]);
 	// A theme-only data refresh must not restore full present-day edges at a historical cursor.
 	const temporalEdgesRef = useRef(temporalEdges);
@@ -1091,6 +1130,8 @@ export function GraphView({
 	// constructed once, so they read through this ref, never a closure).
 	const snapshotRef = useRef<GraphSnapshot | null>(null);
 	snapshotRef.current = snapshot;
+	const viewingHistoryRef = useRef(viewingHistory);
+	viewingHistoryRef.current = viewingHistory;
 
 	// Search panel state: the query text + the settings section toggle.
 	const [query, setQuery] = useState("");
@@ -1390,7 +1431,28 @@ export function GraphView({
 	// the dismissal contract is the sidebar's (wave 6).
 	const [ctxNode, setCtxNode] = useState<{ id: string; name: string; x: number; y: number } | null>(null);
 	const ctxAnchorRef = useRef<HTMLDivElement | null>(null);
-	const [deletingNode, setDeletingNode] = useState<{ id: string; name: string } | null>(null);
+	const [deleteFailure, setDeleteFailure] = useState("");
+	const announceGraphChange = (graphRevision: number) => {
+		window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { graphRevision } }));
+	};
+	const deleteNodes = async (nodeIds: string[]) => {
+		setDeleteFailure("");
+		try {
+			await deleteGraphSelection({ nodeIds, onDeleted: (ids, graphRevision) => {
+				setSelected((selection) => selection && ids.includes(selection.node.id) ? null : selection);
+				announceGraphChange(graphRevision);
+			} });
+		} catch (error) {
+			setDeleteFailure(t("graph.deleteFailureReason", { reason: error instanceof Error ? error.message : String(error) }));
+		}
+	};
+	const deleteItems = useMemo(() => {
+		if (!liveSnapshot) return [];
+		const names = Object.fromEntries(liveSnapshot.propositions.map((node) => [node.id, node]));
+		return [...liveSnapshot.propositions, ...liveSnapshot.chains.map((chain) => ({
+			id: chain.id, name: formatChainLine(chain, names),
+		}))];
+	}, [liveSnapshot]);
 	useEffect(() => {
 		if (ctxNode === null) return;
 		const onPointerDown = (e: PointerEvent) => {
@@ -1525,6 +1587,7 @@ export function GraphView({
 				// Live physics settled: persist the new rest state. Fire-and-
 				// forget — the next snapshot fetch carries the ledger anyway.
 				onCommit: (positions) => {
+					if (viewingHistoryRef.current) return;
 					void fetch("/api/graph/positions", {
 						method: "PUT",
 						headers: { "Content-Type": "application/json" },
@@ -1740,10 +1803,10 @@ export function GraphView({
 					)}
 				</div>
 			)}
-			{!isEmpty && (
+			{(!isEmpty || (liveSnapshot?.timeline?.events.length ?? 0) > 0) && (
 				<div className="lh-no-drag pointer-events-none absolute inset-x-3 bottom-36 z-30 flex justify-end">
 					<div className="pointer-events-none flex w-full max-w-[38rem] justify-end [&>*]:pointer-events-auto">
-						<GraphTimeline start={start} end={present} value={at} history={snapshot?.timeline}
+						<GraphTimeline start={start} end={present} value={at} history={timeline}
 							onChange={(value) => {
 								setHistoricalTime(value >= present ? null : value);
 								setHighlightedEvent(null);
@@ -1760,7 +1823,7 @@ export function GraphView({
 			    (the same MenuShell discipline as the sidebar's session menu —
 			    placement, focus, arrow cycling; the dismissal effect above owns
 			    the contract). */}
-			{ctxNode !== null && (
+			{ctxNode !== null && !viewingHistory && (
 				<MenuShell
 					anchorRef={ctxAnchorRef}
 					onClose={() => { setCtxNode(null); return "closed"; }}
@@ -1772,7 +1835,7 @@ export function GraphView({
 						type="button"
 						data-testid="ctx-node-delete"
 						onClick={() => {
-							setDeletingNode({ id: ctxNode.id, name: ctxNode.name });
+							void deleteNodes([ctxNode.id]);
 							setCtxNode(null);
 						}}
 						className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
@@ -1781,25 +1844,6 @@ export function GraphView({
 					</button>
 				</MenuShell>
 			)}
-
-			{/* The full-death confirm dialog (node interlude) — portaled to
-			    body by the component itself, lives here for state locality. */}
-			<DeleteNodeDialog
-				nodes={deletingNode ? [deletingNode] : null}
-				onClose={() => setDeletingNode(null)}
-				onDeleted={(nodeIds, graphRevision) => {
-					// Close the dialog; close the detail card if it pointed here
-					// (the refetch would close it anyway, but the same frame
-					// should not show a card for a node the user just killed).
-					setDeletingNode(null);
-					if (selected && nodeIds.includes(selected.node.id)) setSelected(null);
-					// The wave-6 chain: every listener refetches on this. Clusters
-					// shrink / unrender below the minimum on the server's read.
-					window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { graphRevision } }));
-				}}
-			/>
-
-
 
 			<PluginGraphActions />
 
@@ -1864,8 +1908,11 @@ export function GraphView({
 						</div>
 					)}
 				/>
+				{!viewingHistory && deleteItems.length > 0 && <GraphDeletePicker items={deleteItems} onDelete={(ids) => void deleteNodes(ids)} />}
+				<GraphTrashPanel refreshKey={refreshTick} onChanged={announceGraphChange} />
 			</div>
 
+			{deleteFailure && <p role="alert" className="rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{deleteFailure}</p>}
 			<NotesImportErrors errors={notesImport.errors} />
 			<NotesImportNotices notices={notesImport.notices} />
 			{/* Top-right tail (owner, 2026-09-20): the pipeline cost number —
@@ -1958,13 +2005,11 @@ export function GraphView({
 			    z-index — mounted earlier, the chrome's lh-no-drag column
 			    punched dead zones through the overlay's TopBar drag band
 			    (over the counts, around the search field). A full-bleed
-			    surface covering a drag band must paint AFTER everything it
-			    covers. (DeleteNodeDialog is body-portaled — DOM-irrelevant
-			    here.) */}
+			    surface covering a drag band must paint AFTER everything it covers. */}
 			<ChainTableOverlay
 				open={chainsOpen}
-				nodes={snapshot?.propositions ?? []}
-				chains={snapshot?.chains ?? []}
+				nodes={liveSnapshot?.propositions ?? []}
+				chains={liveSnapshot?.chains ?? []}
 				sessions={snapshot?.sessions ?? {}}
 				fileSources={snapshot?.fileSources ?? {}}
 				onClose={() => {
