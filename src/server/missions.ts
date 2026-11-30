@@ -1,9 +1,10 @@
 import "./keys.ts";
 import { randomUUID } from "node:crypto";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { LEDGER_FILES } from "../../config.ts";
-import { piEngineForSpec, piModels } from "../agent/models.ts";
+import { piEngineForSpec } from "../agent/models.ts";
+import { normalizeContext } from "@earendil-works/pi-ai";
+import { readTextIfExists, StoreFileError, storeFileErrorResponse } from "../store/read-file.ts";
 import type { GraphNode } from "../core/contracts/graph.ts";
 import { titleFromPrompt } from "../core/contracts/graph.ts";
 import {
@@ -35,7 +36,7 @@ export function getMission(id: string): MissionRecord | null {
 	const mission = readMission(id);
 	return mission?.trashedAt ? null : mission;
 }
-export type MissionOverviewPayload = MissionOverviewData;
+export type MissionOverviewPayload = MissionOverviewData & { epistemicError?: string };
 
 export interface CreateMissionInput {
 	title?: string;
@@ -61,23 +62,25 @@ function readEpistemicLedgerLines(): MissionEpistemicRecord[] {
 	const file = process.env.LH_DATA_DIR
 		? path.join(path.resolve(process.env.LH_DATA_DIR), "graph", "epistemic.jsonl")
 		: LEDGER_FILES.epistemic;
-	let raw: string;
-	try {
-		raw = fs.readFileSync(file, "utf-8");
-	} catch {
-		return [];
-	}
+	const raw = readTextIfExists(file);
+	if (raw === undefined) return [];
 	const out: MissionEpistemicRecord[] = [];
-	for (const line of raw.split("\n")) {
-		const trimmed = line.trim();
-		if (!trimmed) continue;
+	for (const [index, line] of raw.split("\n").entries()) {
+		if (!line.trim()) continue;
 		try {
-			const parsed = JSON.parse(trimmed) as unknown;
-			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-				out.push(parsed as MissionEpistemicRecord);
+			const parsed = JSON.parse(line) as unknown;
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+				throw new Error("Expected a JSON object");
 			}
-		} catch {
-			// Skip malformed lines safely
+			const record = parsed as MissionEpistemicRecord;
+			for (const field of ["nodeId", "id", "status", "verdict", "state", "kind"] as const) {
+				if (record[field] != null && typeof record[field] !== "string") {
+					throw new Error(`${field} must be a string`);
+				}
+			}
+			out.push(record);
+		} catch (error) {
+			throw new StoreFileError(file, `Line ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 	return out;
@@ -87,6 +90,7 @@ export function collectMissionEpistemicStates(
 	propositions: readonly GraphNode[],
 	nowMs: number = Date.now(),
 ): Record<string, MissionEpistemicRecord> {
+	const entries = readEpistemicLedgerLines();
 	const review = reviewView(nowMs);
 	const reviewById = new Map(review.scheduled.map((item) => [item.id, item]));
 	const states: Record<string, MissionEpistemicRecord> = {};
@@ -123,7 +127,7 @@ export function collectMissionEpistemicStates(
 		};
 	}
 
-	for (const entry of readEpistemicLedgerLines()) {
+	for (const entry of entries) {
 		const key = (entry.nodeId ?? entry.id ?? "").trim();
 		if (!key) continue;
 		const prev = states[key];
@@ -194,72 +198,64 @@ async function synthesizeMissionGapsOptional(
 	objective: string,
 	existingFrontier: readonly MissionFrontierItem[],
 ): Promise<SynthesizedMissionGapInput[]> {
-	// Never invoke Claude CLI automatically; use configured strong/cheap slot (e.g. Magpie group/smart-split) only when present.
 	const settings = effectiveSettings();
 	const slot = settings.models.strong ?? settings.models.cheap;
-	if (!slot || slot.provider === "claude-code") {
-		return [];
-	}
+	if (!slot) return [];
 
-	try {
-		const engine = piEngineForSpec(slot);
-		const response = await piModels().completeSimple(
-			engine.model,
-			{
-				messages: [
-					{
-						role: "system",
-						content:
-							"Identify at most 2 critical prerequisite knowledge gaps required to accomplish the user's engineering or research objective that are NOT already covered by the existing frontier checkpoints. " +
-							"Return ONLY a JSON array of objects: [{\"title\":\"short checkpoint label\",\"statement\":\"precise self-contained prerequisite proposition\"}]. Return [] if existing checkpoints already cover the foundation.",
-						timestamp: Date.now(),
-					},
-					{
-						role: "user",
-						content: JSON.stringify({
-							objective,
-							existingCheckpoints: existingFrontier.map((f) => ({
-								title: f.title,
-								statement: f.statement,
-							})),
-						}),
-						timestamp: Date.now(),
-					},
-				],
-			},
-			{ signal: AbortSignal.timeout(6_000), maxTokens: 600, reasoning: "minimal" },
-		);
-		if (response.stopReason === "error" || response.stopReason === "aborted") return [];
-		const text = response.content
-			.filter((b) => b.type === "text")
-			.map((b) => b.text)
-			.join("")
-			.trim();
-		const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-		const parsed = JSON.parse(cleaned) as unknown;
-		if (!Array.isArray(parsed)) return [];
-		return parsed
-			.filter(
-				(item): item is { title: string; statement: string } =>
-					typeof item === "object" &&
-					item !== null &&
-					typeof (item as { title?: unknown }).title === "string" &&
-					typeof (item as { statement?: unknown }).statement === "string",
-			)
-			.slice(0, 2);
-	} catch {
-		return [];
+	const engine = piEngineForSpec({ ...slot, thinkingLevel: "minimal" });
+	const response = await engine.streamFn(engine.model, normalizeContext({
+		systemPrompt: "Identify at most 2 critical prerequisite knowledge gaps required to accomplish the user's engineering or research objective that are NOT already covered by the existing frontier checkpoints. " +
+			"Return ONLY a JSON array of objects: [{\"title\":\"short checkpoint label\",\"statement\":\"precise self-contained prerequisite proposition\"}]. Return [] if existing checkpoints already cover the foundation.",
+		messages: [{
+			role: "user",
+			content: JSON.stringify({ objective, existingCheckpoints: existingFrontier.map(({ title, statement }) => ({ title, statement })) }),
+			timestamp: Date.now(),
+		}],
+	}), { signal: AbortSignal.timeout(slot.provider === "claude-code" ? 30_000 : 6_000), maxTokens: 600 }).result();
+	if (response.stopReason !== "stop") throw new Error(response.errorMessage ?? `Prerequisite analysis stopped: ${response.stopReason}`);
+	const text = response.content.filter(block => block.type === "text").map(block => block.text).join("").trim();
+	const parsed: unknown = JSON.parse(text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
+	if (!Array.isArray(parsed)) throw new Error("Prerequisite analysis expected a JSON array");
+	return parsed.filter(
+		(item): item is SynthesizedMissionGapInput => item && typeof item.title === "string" && typeof item.statement === "string",
+	).slice(0, 2);
+}
+
+function missionFailure(location: string, error: unknown): string {
+	console.error(`missions.${location}`, error instanceof Error ? error.constructor.name : typeof error);
+	return error instanceof Error ? error.message : String(error);
+}
+
+export function missionErrorResponse(error: unknown): Response {
+	const message = missionFailure("route", error);
+	return storeFileErrorResponse(error) ?? Response.json({ error: message }, { status: 500 });
+}
+
+function loadMissionMastery(propositions: readonly GraphNode[]): Pick<MissionOverviewPayload, "epistemicStates" | "epistemicError"> {
+	try { return { epistemicStates: collectMissionEpistemicStates(propositions) }; }
+	catch (error) {
+		if (!(error instanceof StoreFileError)) throw error;
+		return { epistemicStates: {}, epistemicError: missionFailure("loadMastery", error) };
 	}
+}
+
+async function missionRecall(objective: string, analysisErrors: string[]) {
+	try { return await recall(objective, { limit: 12, deep: false }); }
+	catch (error) { analysisErrors.push(missionFailure("recall", error)); return []; }
+}
+
+async function missionGaps(objective: string, frontier: readonly MissionFrontierItem[], analysisErrors: string[]) {
+	try { return await synthesizeMissionGapsOptional(objective, frontier); }
+	catch (error) { analysisErrors.push(missionFailure("prerequisites", error)); return []; }
 }
 
 export function listMissionsOverview(options?: { trashed?: boolean }): MissionOverviewPayload {
 	const snapshot = graphView();
-	const epistemicStates = collectMissionEpistemicStates(snapshot.propositions);
 	return {
 		missions: listMissions(options),
 		availableNodes: snapshot.propositions,
 		availableSources: collectMissionPickerSources(),
-		epistemicStates,
+		...loadMissionMastery(snapshot.propositions),
 	};
 }
 
@@ -268,6 +264,7 @@ export async function createMissionRecord(input: CreateMissionInput): Promise<{
 	prunedOutCount: number;
 	matchedGoalNodeIds: string[];
 	grounding: DeliverableGroundingReport;
+	analysisErrors?: string[];
 }> {
 	const objective = input.objective.trim();
 	const title = (input.title?.trim() || titleFromPrompt(objective)).trim();
@@ -286,12 +283,8 @@ export async function createMissionRecord(input: CreateMissionInput): Promise<{
 		if (!fileSources[s.id]) fileSources[s.id] = s.filePath;
 	}
 
-	let recallHits: Awaited<ReturnType<typeof recall>> = [];
-	try {
-		recallHits = await recall(objective, { limit: 12, deep: false });
-	} catch {
-		recallHits = [];
-	}
+	const analysisErrors: string[] = [];
+	const recallHits = await missionRecall(objective, analysisErrors);
 
 	const initialPrune = pruneMissionFrontier({
 		objective,
@@ -309,7 +302,7 @@ export async function createMissionRecord(input: CreateMissionInput): Promise<{
 
 	let finalPrune = initialPrune;
 	if (objective && input.synthesizeGaps !== false && initialPrune.matchedGoalNodeIds.length < 2) {
-		const synthesizedGaps = await synthesizeMissionGapsOptional(objective, initialPrune.frontier);
+		const synthesizedGaps = await missionGaps(objective, initialPrune.frontier, analysisErrors);
 		if (synthesizedGaps.length > 0) {
 			finalPrune = pruneMissionFrontier({
 				objective,
@@ -365,31 +358,28 @@ export async function createMissionRecord(input: CreateMissionInput): Promise<{
 		prunedOutCount: finalPrune.prunedOutCount,
 		matchedGoalNodeIds: finalPrune.matchedGoalNodeIds,
 		grounding,
+		...(analysisErrors.length ? { analysisErrors } : {}),
 	};
 }
 
 export function getMissionDetail(id: string): {
 	mission: MissionRecord;
-	grounding: DeliverableGroundingReport;
+	grounding?: DeliverableGroundingReport;
 	availableNodes: GraphNode[];
 	epistemicStates: Record<string, MissionEpistemicRecord>;
+	epistemicError?: string;
 } | null {
 	const mission = getMission(id);
 	if (!mission) return null;
 	const snapshot = graphView();
-	const epistemicStates = collectMissionEpistemicStates(snapshot.propositions);
-	const grounding = analyzeDeliverableGrounding(
+	const mastery = loadMissionMastery(snapshot.propositions);
+	const grounding = mastery.epistemicError ? undefined : analyzeDeliverableGrounding(
 		mission.draftMarkdown,
 		mission.frontier,
 		snapshot.propositions,
-		epistemicStates,
+		mastery.epistemicStates,
 	);
-	return {
-		mission,
-		grounding,
-		availableNodes: snapshot.propositions,
-		epistemicStates,
-	};
+	return { mission, grounding, availableNodes: snapshot.propositions, ...mastery };
 }
 
 function sanitizeFrontierPatch(raw: unknown, fallback: MissionFrontierItem[]): MissionFrontierItem[] {
@@ -464,6 +454,8 @@ export function patchMissionRecord(
 	const nextDraft =
 		typeof patch.draftMarkdown === "string" ? patch.draftMarkdown : existing.draftMarkdown;
 
+	const snapshot = graphView();
+	const epistemicStates = collectMissionEpistemicStates(snapshot.propositions);
 	const updated = saveMission({
 		...existing,
 		title: nextTitle,
@@ -475,8 +467,6 @@ export function patchMissionRecord(
 		updatedAt: new Date().toISOString(),
 	});
 
-	const snapshot = graphView();
-	const epistemicStates = collectMissionEpistemicStates(snapshot.propositions);
 	const grounding = analyzeDeliverableGrounding(
 		updated.draftMarkdown,
 		updated.frontier,
@@ -495,6 +485,7 @@ export async function repruneMissionRecord(
 	prunedOutCount: number;
 	matchedGoalNodeIds: string[];
 	grounding: DeliverableGroundingReport;
+	analysisErrors?: string[];
 } | null> {
 	const existing = getMission(id);
 	if (!existing) return null;
@@ -517,12 +508,8 @@ export async function repruneMissionRecord(
 		if (!fileSources[s.id]) fileSources[s.id] = s.filePath;
 	}
 
-	let recallHits: Awaited<ReturnType<typeof recall>> = [];
-	try {
-		recallHits = await recall(objective, { limit: 12, deep: false });
-	} catch {
-		recallHits = [];
-	}
+	const analysisErrors: string[] = [];
+	const recallHits = await missionRecall(objective, analysisErrors);
 
 	// Preserve non-graph manual gap items if user previously added/verified them and graph still lacks them
 	const preservedManualGaps = existing.frontier.filter(
@@ -544,7 +531,7 @@ export async function repruneMissionRecord(
 	});
 
 	if (options?.synthesizeGaps && result.matchedGoalNodeIds.length < 2) {
-		const synthesizedGaps = await synthesizeMissionGapsOptional(objective, result.frontier);
+		const synthesizedGaps = await missionGaps(objective, result.frontier, analysisErrors);
 		if (synthesizedGaps.length > 0) {
 			result = pruneMissionFrontier({
 				objective,
@@ -593,5 +580,6 @@ export async function repruneMissionRecord(
 		prunedOutCount: result.prunedOutCount,
 		matchedGoalNodeIds: result.matchedGoalNodeIds,
 		grounding,
+		...(analysisErrors.length ? { analysisErrors } : {}),
 	};
 }
