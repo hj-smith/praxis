@@ -7,6 +7,7 @@ import {
 	type LearnerProfilePatch,
 } from "../core/learner-profile.ts";
 import { collectReviewEvents, type ReviewEvent } from "../core/review.ts";
+import { clamp, REQUEST_RETENTION_RANGE } from "../core/settings.ts";
 import { readLearnerProfile, writeLearnerProfile } from "../store/learner-profile.ts";
 import { reviewEvidence } from "./review-evidence.ts";
 import { companionReviewStore } from "../store/companion-review.ts";
@@ -51,7 +52,11 @@ export function learnerProfileView(nowMs: number = Date.now()): LearnerProfile {
 
 export function updateLearnerProfile(patch: LearnerProfilePatch): LearnerProfile {
 	const stored = readLearnerProfile();
-	writeLearnerProfile({ ...stored, manual: { ...stored.manual, ...patch } });
+	const manual = { ...stored.manual, ...patch };
+	if (patch.requestRetention !== undefined) {
+		manual.requestRetention = clamp(patch.requestRetention, ...REQUEST_RETENTION_RANGE);
+	}
+	writeLearnerProfile({ ...stored, manual });
 	return learnerProfileView();
 }
 

@@ -35,22 +35,27 @@ interface Health {
 
 const BUTTON = "inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-sm text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50";
 const PRIMARY = "inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50";
+// Praxis's clone route documents 3–30 seconds for lh-speech reference recordings.
+const CLONE_MAX_SECONDS = 30;
 
 async function errorText(response: Response): Promise<string> {
+	const text = await response.text();
 	try {
-		const body = (await response.json()) as { detail?: unknown; error?: unknown };
-		return String(body.detail ?? body.error ?? response.statusText);
+		const body = JSON.parse(text) as { detail?: unknown; error?: unknown } | null;
+		const reason = body?.detail ?? body?.error;
+		if (reason !== undefined) return typeof reason === "string" ? reason : JSON.stringify(reason);
 	} catch {
-		return response.statusText || String(response.status);
+		// The service can return a plain-text error body.
 	}
+	return text || response.statusText || String(response.status);
 }
 
 /** Fetch speech audio for `text` and play it on the chosen output. */
-async function playTts(text: string, lang: string, voice?: string): Promise<void> {
+async function playTts(text: string, lang: string, voice?: SpeechVoice): Promise<void> {
 	const response = await fetch("/api/speech/tts", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ text, lang, ...(voice ? { voice } : {}) }),
+		body: JSON.stringify({ text, lang, ...(voice ? { voice: voice.id, engine: voice.engine } : {}) }),
 	});
 	if (!response.ok) throw new Error(await errorText(response));
 	await playBlob(await response.blob());
@@ -58,13 +63,14 @@ async function playTts(text: string, lang: string, voice?: string): Promise<void
 
 async function playBlob(blob: Blob): Promise<void> {
 	const url = URL.createObjectURL(blob);
-	const audio = new Audio(url);
-	await routeToSpeaker(audio);
+	const audio = new Audio();
 	try {
-		await audio.play();
-		await new Promise<void>((resolve) => {
+		await routeToSpeaker(audio);
+		await new Promise<void>((resolve, reject) => {
 			audio.onended = () => resolve();
-			audio.onerror = () => resolve();
+			audio.onerror = () => reject(new Error(audio.error?.message || `MediaError ${audio.error?.code}`));
+			audio.src = url;
+			audio.play().catch(reject);
 		});
 	} finally {
 		URL.revokeObjectURL(url);
@@ -82,13 +88,15 @@ function ServiceGroup({ health, refresh }: { health: Health | null | "down"; ref
 	const act = async (action: "load" | "unload") => {
 		setBusy(action);
 		setError(null);
-		const response = await fetch(`/api/speech/engines/${action}`, { method: "POST" }).catch(() => null);
-		if (response && !response.ok) {
-			const reason = await errorText(response);
-			setError(/VRAM|free/i.test(reason) ? t("voice.vox.blocked", { free }) : t("voice.error", { reason }));
+		try {
+			const response = await fetch(`/api/speech/engines/${action}`, { method: "POST" });
+			if (!response.ok) throw new Error(await errorText(response));
+			refresh();
+		} catch (cause) {
+			setError(t("voice.error", { reason: cause instanceof Error ? cause.message : String(cause) }));
+		} finally {
+			setBusy(null);
 		}
-		setBusy(null);
-		refresh();
 	};
 	return (
 		<SettingsGroup label={t("voice.service")} testid="voice-service">
@@ -183,7 +191,13 @@ function DevicesGroup() {
 		setMessage(null);
 		if (meter.running) {
 			const blob = await meter.finish();
-			if (blob) await playBlob(blob).catch(() => {});
+			if (blob) {
+				try {
+					await playBlob(blob);
+				} catch (cause) {
+					setMessage(t("voice.testFailed", { reason: cause instanceof Error ? cause.message : String(cause) }));
+				}
+			}
 			return;
 		}
 		try {
@@ -265,6 +279,7 @@ function DesignForm({ onSaved }: { onSaved: () => void }) {
 	const sentence = sample.trim() || t("voice.previewDefault");
 
 	const tryIt = async () => {
+		if (!design.trim()) return setError(t("voice.descriptionRequired"));
 		setBusy("try");
 		setError(null);
 		try {
@@ -282,28 +297,34 @@ function DesignForm({ onSaved }: { onSaved: () => void }) {
 		}
 	};
 	const save = async () => {
+		if (!design.trim()) return setError(t("voice.descriptionRequired"));
 		setBusy("save");
 		setError(null);
-		const response = await fetch("/api/speech/voices/design", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ name, design }),
-		});
-		setBusy(null);
-		if (!response.ok) return setError(t("voice.error", { reason: await errorText(response) }));
-		setName("");
-		setDesign("");
-		onSaved();
+		try {
+			const response = await fetch("/api/speech/voices/design", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ name, design }),
+			});
+			if (!response.ok) throw new Error(await errorText(response));
+			setName("");
+			setDesign("");
+			onSaved();
+		} catch (cause) {
+			setError(t("voice.error", { reason: cause instanceof Error ? cause.message : String(cause) }));
+		} finally {
+			setBusy(null);
+		}
 	};
 
 	return (
 		<div className="space-y-3">
 			<Field label={t("voice.name")}>
-				<input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("voice.namePlaceholder")} className={INPUT} maxLength={60} />
+				<input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("voice.namePlaceholder")} className={INPUT} />
 			</Field>
 			<Field label={t("voice.description")}>
 				<textarea value={design} onChange={(e) => setDesign(e.target.value)} placeholder={t("voice.descriptionPlaceholder")}
-					rows={3} maxLength={400} className={cn(INPUT, "h-auto py-2")} />
+					rows={3} className={cn(INPUT, "h-auto py-2")} />
 			</Field>
 			<div className="flex flex-wrap gap-1.5">
 				<span className="text-xs text-muted-foreground">{t("voice.descriptionExamples")}</span>
@@ -318,10 +339,10 @@ function DesignForm({ onSaved }: { onSaved: () => void }) {
 				<input value={sample} onChange={(e) => setSample(e.target.value)} placeholder={t("voice.previewDefault")} className={INPUT} />
 			</Field>
 			<div className="flex gap-2">
-				<button type="button" className={BUTTON} disabled={!design.trim() || busy !== null} onClick={() => void tryIt()}>
+				<button type="button" className={BUTTON} disabled={busy !== null} onClick={() => void tryIt()}>
 					<PlayIcon className="size-3.5" />{t("voice.tryDesign")}
 				</button>
-				<button type="button" className={PRIMARY} disabled={!design.trim() || !name.trim() || busy !== null} onClick={() => void save()}>
+				<button type="button" className={PRIMARY} disabled={busy !== null} onClick={() => void save()}>
 					{busy === "save" ? t("voice.saving") : t("voice.save")}
 				</button>
 			</div>
@@ -334,11 +355,10 @@ function CloneForm({ onSaved }: { onSaved: () => void }) {
 	const t = useT();
 	const [name, setName] = useState("");
 	const [transcript, setTranscript] = useState("");
-	const [consent, setConsent] = useState(false);
 	const [audio, setAudio] = useState<{ blob: Blob; seconds: number } | null>(null);
 	const [recording, setRecording] = useState<{ stop: () => void; started: number } | null>(null);
 	const [elapsed, setElapsed] = useState(0);
-	const [busy, setBusy] = useState(false);
+	const [busy, setBusy] = useState<"preview" | "save" | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	useEffect(() => {
@@ -362,7 +382,7 @@ function CloneForm({ onSaved }: { onSaved: () => void }) {
 				setAudio({ blob: new Blob(chunks, { type: recorder.mimeType }), seconds: Math.round((Date.now() - started) / 1000) });
 			};
 			recorder.start();
-			const auto = setTimeout(() => recorder.state === "recording" && recorder.stop(), 30_000);
+			const auto = setTimeout(() => recorder.state === "recording" && recorder.stop(), CLONE_MAX_SECONDS * 1_000);
 			setElapsed(0);
 			setRecording({ started, stop: () => { clearTimeout(auto); recorder.stop(); } });
 		} catch (cause) {
@@ -370,30 +390,45 @@ function CloneForm({ onSaved }: { onSaved: () => void }) {
 			setError(reason === "NotAllowedError" ? t("voice.micDenied") : t("voice.error", { reason: reason ?? String(cause) }));
 		}
 	};
+	const preview = async (blob: Blob) => {
+		setBusy("preview");
+		setError(null);
+		try {
+			await playBlob(blob);
+		} catch (cause) {
+			setError(t("voice.error", { reason: cause instanceof Error ? cause.message : String(cause) }));
+		} finally {
+			setBusy(null);
+		}
+	};
 	const save = async () => {
-		if (!audio) return;
-		setBusy(true);
+		if (!audio) return setError(t("voice.audioRequired"));
+		setBusy("save");
 		setError(null);
 		const form = new FormData();
 		form.set("name", name);
 		form.set("audio", audio.blob, "voice.webm");
 		if (transcript.trim()) form.set("transcript", transcript.trim());
-		const response = await fetch("/api/speech/voices/clone", { method: "POST", body: form });
-		setBusy(false);
-		if (!response.ok) return setError(t("voice.error", { reason: await errorText(response) }));
-		setName("");
-		setTranscript("");
-		setAudio(null);
-		setConsent(false);
-		onSaved();
+		try {
+			const response = await fetch("/api/speech/voices/clone", { method: "POST", body: form });
+			if (!response.ok) throw new Error(await errorText(response));
+			setName("");
+			setTranscript("");
+			setAudio(null);
+			onSaved();
+		} catch (cause) {
+			setError(t("voice.error", { reason: cause instanceof Error ? cause.message : String(cause) }));
+		} finally {
+			setBusy(null);
+		}
 	};
 
 	return (
 		<div className="space-y-3">
 			<Field label={t("voice.name")}>
-				<input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("voice.namePlaceholder")} className={INPUT} maxLength={60} />
+				<input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("voice.namePlaceholder")} className={INPUT} />
 			</Field>
-			<p className="text-xs text-muted-foreground">{t("voice.cloneHint")}</p>
+			<p className="text-xs text-muted-foreground">{t("voice.cloneHint")} {t("voice.cloneMax", { seconds: CLONE_MAX_SECONDS })}</p>
 			<div className="flex flex-wrap items-center gap-2">
 				<button type="button" className={recording ? PRIMARY : BUTTON} onClick={() => void record()}>
 					{recording ? <SquareIcon className="size-3.5" /> : <MicIcon className="size-3.5" />}
@@ -407,7 +442,7 @@ function CloneForm({ onSaved }: { onSaved: () => void }) {
 					}} />
 				</label>
 				{audio && (
-					<button type="button" className={BUTTON} onClick={() => void playBlob(audio.blob)}>
+					<button type="button" className={BUTTON} disabled={busy !== null} data-testid="voice-clone-preview" onClick={() => void preview(audio.blob)}>
 						<PlayIcon className="size-3.5" />
 						{audio.seconds ? t("voice.cloneReady", { seconds: audio.seconds }) : t("voice.preview")}
 					</button>
@@ -416,12 +451,8 @@ function CloneForm({ onSaved }: { onSaved: () => void }) {
 			<Field label={t("voice.cloneTranscript")}>
 				<input value={transcript} onChange={(e) => setTranscript(e.target.value)} className={INPUT} />
 			</Field>
-			<label className="flex items-start gap-2 text-sm">
-				<input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-1" />
-				<span>{t("voice.cloneConsent")}</span>
-			</label>
-			<button type="button" className={PRIMARY} disabled={!audio || !name.trim() || !consent || busy} onClick={() => void save()}>
-				{busy ? t("voice.saving") : t("voice.save")}
+			<button type="button" className={PRIMARY} disabled={busy !== null} onClick={() => void save()}>
+				{busy === "save" ? t("voice.saving") : t("voice.save")}
 			</button>
 			{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 		</div>
@@ -454,12 +485,13 @@ function VoicesGroup({ voices, refresh }: { voices: SpeechVoice[]; refresh: () =
 	const mine = voices.filter((voice) => voice.custom);
 	const presets = voices.filter((voice) => !voice.custom && voice.engine === "voxcpm2");
 	const online = voices.filter((voice) => voice.engine === "edge");
+	const displayName = (voice: SpeechVoice) => voice.name?.trim() ? voice.name : t("voice.unnamed");
 
 	const preview = async (voice: SpeechVoice) => {
 		setPlaying(voice.id);
 		setError(null);
 		try {
-			await playTts(t("voice.previewDefault"), locale, voice.id);
+			await playTts(t("voice.previewDefault"), locale, voice);
 		} catch (cause) {
 			setError(t("voice.error", { reason: cause instanceof Error ? cause.message : String(cause) }));
 		} finally {
@@ -485,8 +517,8 @@ function VoicesGroup({ voices, refresh }: { voices: SpeechVoice[]; refresh: () =
 					{mine.map((voice) => (
 						<li key={voice.id} className="flex items-center gap-3 px-3 py-2">
 							<span className="min-w-0 flex-1">
-								<span className="block truncate text-sm font-medium">{voice.name}</span>
-								<span className="block truncate text-xs text-muted-foreground">
+								<span className="block wrap-anywhere text-sm font-medium">{displayName(voice)}</span>
+								<span className="block wrap-anywhere text-xs text-muted-foreground">
 									{voice.kind === "clone" ? t("voice.myVoices.clone") : t("voice.myVoices.design")}
 									{voice.description ? ` · ${voice.description}` : ""}
 								</span>
@@ -521,7 +553,7 @@ function VoicesGroup({ voices, refresh }: { voices: SpeechVoice[]; refresh: () =
 			<SettingsRow label={t("voice.defaultVoice")}>
 				<ThinSelect value={chosen} ariaLabel={t("voice.defaultVoice")} testid="voice-default" onChange={(value) => { setDefaultVoice(value); setChosen(value); }}>
 					<option value="">{t("voice.defaultVoice.auto")}</option>
-					{mine.map((voice) => <option key={voice.id} value={voice.id}>{voice.name}</option>)}
+					{mine.map((voice) => <option key={voice.id} value={voice.id}>{displayName(voice)}</option>)}
 					{presets.map((voice) => <option key={voice.id} value={voice.id}>{voice.description}</option>)}
 					{online.length > 0 && <optgroup label={t("voice.engine.edge")}>
 						{online.map((voice) => <option key={voice.id} value={voice.id}>{voice.description}</option>)}
