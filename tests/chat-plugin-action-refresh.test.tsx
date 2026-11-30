@@ -6,8 +6,9 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Chat } from "../components/chat.tsx";
 import { KeyboardShortcuts } from "../components/keyboard-shortcuts.tsx";
 import { useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
+import { useNotifyHub, type createNotifyHub } from "../components/server-events.tsx";
 import { inputAppends } from "../src/core/input-events.ts";
-import type { LhMessage } from "../src/core/native-messages.ts";
+import { newUserMessage, type LhMessage } from "../src/core/native-messages.ts";
 import type { PluginQuestionSnapshot } from "../src/core/plugin-questions.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
@@ -92,6 +93,61 @@ for (const thinking of [false, true]) for (const overflow of [false, true]) test
     const context = mounted.owner.manager.shortcutPageContext();
     assert.equal(context?.surface, "session");
     if (context?.surface === "session") { assert.equal(context.view.input.type, "answer"); if (context.view.input.type === "answer") assert.equal(thinking ? context.view.input.draft.thinking : context.view.input.draft.text, ""); }
+  } finally {
+    await fixture?.close();
+    if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver); else Reflect.deleteProperty(globalThis, "ResizeObserver");
+  }
+});
+
+test("chat sync failures keep the transcript and last known session cost and show the response reasons", async () => {
+  const messages = [newUserMessage("Keep this conversation")];
+  const stats = Promise.withResolvers<Response>();
+  const usage = { turns: [{ id: "turn", messageId: "output", at: new Date(0).toISOString(), model: "fixture:test", steps: [] }], pricing: { cost: 0.42, unpriced: 0, subscription: 0 } };
+  let hub!: ReturnType<typeof createNotifyHub>;
+  let failRecord = false;
+  function Session() {
+    hub = useNotifyHub()!;
+    return <Chat chatId="one" title="Synthetic lesson" initialMessages={messages} />;
+  }
+  const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+  Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
+  let fixture: Awaited<ReturnType<typeof mountPluginChrome>> | undefined;
+  try {
+    fixture = await mountPluginChrome({ activate() {} }, <Session />, {
+      pathname: "/chat/one",
+      prepareDom({ window }) {
+        Object.defineProperty(window, "location", { configurable: true, value: new URL("http://fixture/chat/one") });
+        Object.defineProperty(window, "localStorage", { configurable: true, value: { getItem: () => null, setItem() {}, removeItem() {} } });
+        Object.defineProperty(window.HTMLElement.prototype, "getAnimations", { configurable: true, value: () => [] });
+        return () => { Reflect.deleteProperty(window, "location"); Reflect.deleteProperty(window, "localStorage"); Reflect.deleteProperty(window.HTMLElement.prototype, "getAnimations"); };
+      },
+      fetch: async (input) => {
+        const url = String(input);
+        if (url === "/api/chats/one?view=stats") return stats.promise;
+        if (url === "/api/chats/one") return failRecord
+          ? Response.json({ error: "could not read the saved conversation" }, { status: 500 })
+          : Response.json({ messages, ...usage });
+        if (url === "/api/models") return Response.json({ providers: [], models: [], slots: {} });
+        if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
+        if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: false });
+        return Response.json({});
+      },
+    });
+    const sync = () => act(async () => { hub.dispatch("record-changed", '{"chatId":"one"}'); });
+    await sync();
+    const cost = () => fixture!.document.querySelector('[data-testid="stats-cost"]')?.textContent;
+    assert.match(cost() ?? "", /\$0\.42/);
+    const before = cost();
+    await act(async () => stats.resolve(Response.json({ error: "stats file read denied" }, { status: 500 })));
+    failRecord = true;
+    await sync();
+    assert.equal(cost(), before);
+    assert.match(fixture.document.body.textContent!, /Keep this conversation/);
+    assert.match(fixture.document.body.textContent!, /Could not refresh session stats: stats file read denied/);
+    assert.match(fixture.document.body.textContent!, /Could not sync the conversation: could not read the saved conversation/);
+    failRecord = false;
+    await sync();
+    assert.equal(fixture.document.querySelector('[role="alert"]'), null);
   } finally {
     await fixture?.close();
     if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver); else Reflect.deleteProperty(globalThis, "ResizeObserver");

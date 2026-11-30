@@ -144,7 +144,7 @@ describe("probe_done: the probe→planning seam", () => {
 		assert.match(res.error!, /not found/i);
 	});
 
-	it("a deliver failure never fails the call — the assessment records; the wake is recoverable-by-design", async () => {
+	it("a handoff queue failure reaches the tool caller", async () => {
 		const chatId = newChat("Probe: deliver crash");
 		const tools = probeDoneTool({
 			chatId,
@@ -153,8 +153,7 @@ describe("probe_done: the probe→planning seam", () => {
 				throw new Error("queue exploded");
 			},
 		});
-		const res = await execute(tools, { assessment: ASSESSMENT });
-		assert.equal(res.ok, true, "ok:true even when the queue is lost — the next client message constructs the teacher off the transcript seam");
+		await assert.rejects(execute(tools, { assessment: ASSESSMENT }), { message: "queue exploded" });
 	});
 });
 

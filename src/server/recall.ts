@@ -15,6 +15,7 @@ import { resolvePolicy, type FileAccessPolicy } from "../agent/tools/file-access
 import { convertPdf } from "../agent/subagents/pdf-ops.ts";
 import { extractOfficePages, ocrPdfImagePages } from "./office-ocr.ts";
 import { createRecallStore, recallStore, type RecallCache, type RecallShard } from "../store/recall.ts";
+import { storeFileErrorResponse } from "../store/read-file.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import "./keys.ts";
@@ -306,7 +307,7 @@ export function createRecallService(deps: RecallDependencies) {
 			await addEmbeddings(result, saved);
 		}
 		if (unchanged && JSON.stringify(result.embeddings) === JSON.stringify(previous.embeddings)) return previous;
-		for (const entry of skipped) console.warn(`[recall] ${entry.filePath}: ${entry.reason}`);
+		for (const _ of skipped) console.warn("[recall] source indexing skipped");
 		deps.cache.writeIndex(result);
 		return result;
 	}
@@ -331,8 +332,6 @@ export function createRecallService(deps: RecallDependencies) {
 				return { ...candidate, score: judged.score,
 					reasons: [...candidate.reasons, { code: "evidence" as const, detail: judged.reason }] };
 			}).sort((a, b) => b.score - a.score).slice(0, limit);
-		} catch {
-			return candidates.slice(0, limit);
 		} finally {
 			clearTimeout(timer!);
 		}
@@ -420,6 +419,13 @@ const service = createRecallService({
 	embedding: createOllamaEmbedder(),
 	judge: judgeRecallEvidence,
 });
+
+export async function recallResponse(read: () => Promise<unknown>): Promise<Response> {
+	try { return Response.json(await read()); }
+	catch (error) {
+		return storeFileErrorResponse(error) ?? Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+	}
+}
 
 export const recall = service.recall;
 export const recallSuggestions = service.suggestions;

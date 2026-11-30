@@ -419,6 +419,21 @@ test("MCP review deadline returns a spoken/data error within three seconds", asy
 });
 
 
+test("the teaching flag route returns the original storage error and retains the voice response fields", async (t) => {
+ const { stores } = await import("../src/server/stores.ts");
+ const { StoreFileError } = await import("../src/store/read-file.ts");
+ const { POST } = await import("../app/api/review/flag/route.ts");
+ const failure = new StoreFileError("fixture-graph.json", "permission denied");
+ t.mock.method(stores.graphStore, "readNodes", () => { throw failure; });
+ const response = await POST(new Request("http://localhost/api/review/flag", { method: "POST", body: "{}" }));
+ assert.equal(response.status, 500);
+ assert.deepEqual(await response.json(), {
+  error: failure.message,
+  spoken: "保存失败，请检查输入后重试。",
+  data: { code: "capture_failed", error: failure.message },
+ });
+});
+
 test("teaching flags exclude companion and ordinary picks and a later graded review resolves them", async () => {
  const { captureStore } = await import("../src/store/capture.ts");
  const { captureRequest } = await import("../src/server/capture.ts");

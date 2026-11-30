@@ -8,13 +8,13 @@ import { capturePreparedBackgroundPayload } from "./background-capture.ts";
 
 export function nativeSubscriptionError(provider: string, message: string): string {
 	const label = NATIVE_SUBSCRIPTIONS.find((p) => p.logicalId === provider)?.label ?? "Subscription";
-	const suffix = " No API-key fallback was used.";
-	if (/background/i.test(message)) return `${label} background use is off in this app. Enable it in Providers to run this work.${suffix}`;
-	if (/quota|429|limit/i.test(message)) return `${label} usage limit reached. Check your provider account and try again later.${suffix}`;
-	if (/expired|invalid_grant|401|refresh/i.test(message)) return `${label} authorization could not be refreshed. Retry or reconnect in Providers.${suffix}`;
-	if (/cancel|abort|closed|disconnect/i.test(message)) return `${label} request cancelled or connection closed.${suffix}`;
-	if (/catalog|model|stale|changed/i.test(message)) return `The selected ${label} model or connection is unavailable. Refresh Providers and explicitly choose an available model.${suffix}`;
-	return `${label} request failed. Check the connection, account access and provider limits, then retry.${suffix}`;
+	let hint: string | undefined;
+	if (/background/i.test(message)) hint = `${label} background use is off in this app. Enable it in Providers to run this work.`;
+	else if (/quota|429|limit/i.test(message)) hint = `${label} usage limit reached. Check your provider account and try again later.`;
+	else if (/expired|invalid_grant|401|refresh/i.test(message)) hint = `${label} authorization could not be refreshed. Retry or reconnect in Providers.`;
+	else if (/cancel|abort|closed|disconnect/i.test(message)) hint = `${label} request cancelled or connection closed.`;
+	else if (/catalog|model|stale|changed/i.test(message)) hint = `The selected ${label} model or connection is unavailable. Refresh Providers and explicitly choose an available model.`;
+	return hint ? `${hint} No API-key fallback was used.（原始错误：${message}）` : message;
 }
 export function subscriptionHistory(context: TranscriptContext, logical: Model<Api>, nativeId: string): TranscriptContext {
 	const messages = transformMessages(context.messages, logical);
@@ -81,8 +81,20 @@ export function nativeSubscriptionStream(provider: Provider, background: () => b
 				if (!terminal) throw new Error("Native stream ended without a terminal response");
 			} catch (error) {
 				if (terminal) return;
-				if (!committed) { markUnadmittedUsage(partial.usage); lifecycle?.noDispatch(await subscriptionDenial(scope, controller, options?.signal?.aborted === true, purpose)); }
-				partial = { ...partial, stopReason: signal.aborted ? "aborted" : "error", errorMessage: nativeSubscriptionError(logicalModel.provider, error instanceof Error ? error.message : "") };
+				let message = error instanceof Error ? error.message : String(error);
+				if (!committed) {
+					markUnadmittedUsage(partial.usage);
+					if (lifecycle) {
+						let denial: Awaited<ReturnType<typeof subscriptionDenial>>;
+						try { denial = await subscriptionDenial(scope, controller, options?.signal?.aborted === true, purpose); }
+						catch (confirmationError) {
+							denial = "all"; // The failed refresh invalidated the cached authority.
+							message += `\n${confirmationError instanceof Error ? confirmationError.message : String(confirmationError)}`;
+						}
+						lifecycle.noDispatch(denial);
+					}
+				}
+				partial = { ...partial, stopReason: signal.aborted ? "aborted" : "error", errorMessage: nativeSubscriptionError(logicalModel.provider, message) };
 				output.push({ type: "error", reason: partial.stopReason as "error" | "aborted", error: partial });
 			} finally { release(); output.end(); }
 		})();
