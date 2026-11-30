@@ -11,7 +11,14 @@ import type { PluginInference, PluginInferenceOptions, PluginInferenceRequest } 
 import type { ModelCatalogResponse } from "../core/contracts/models.ts";
 import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
 import { providerKeyMissing } from "../core/settings.ts";
-import { validatePluginInferenceOptions as optionsFor } from "../core/plugin-validation.ts";
+
+/** Forward the SDK's generation options while the host owns the transport. */
+function optionsFor(value?: PluginInferenceOptions): PluginInferenceOptions {
+	const { temperature, maxTokens, cacheRetention, reasoning, thinkingBudgets, toolChoice, timeoutMs, maxRetries, maxRetryDelayMs, metadata } = value ?? {};
+	return Object.fromEntries(Object.entries({
+		temperature, maxTokens, cacheRetention, reasoning, thinkingBudgets, toolChoice, timeoutMs, maxRetries, maxRetryDelayMs, metadata,
+	}).filter(([, option]) => option !== undefined));
+}
 
 /** Complete dependency seam for off-network tests; production defaults are lazy
  * so supplying it never initializes host stores, accounts, or model collections. */
@@ -123,7 +130,6 @@ export function createPluginInference(
 		const deps = await available(spec, signal);
 		const base = await bounded(deps.engineForSpec(spec, classified === "background"), signal);
 		if (base.model.provider !== spec.provider || base.model.id !== spec.id) throw new Error("Inference engine did not honor the explicitly selected model");
-		if (boundOptions.reasoning !== undefined && boundOptions.reasoning !== base.level) throw new Error("Set model.thinkingLevel instead of overriding engine reasoning");
 		return { model: base.model, level: base.level, streamFn: (_model, context, runtime) => {
 			const controller = new AbortController();
 			const combined = AbortSignal.any([signal, controller.signal, ...(runtime?.signal ? [runtime.signal] : [])]);
@@ -150,14 +156,14 @@ export function createPluginInference(
 					// do NOT forward that bag to provider transports. Auth stays host-owned.
 					// sessionId is the host Agent's conversation id (stable across tool
 					// rounds). OpenCode Go will not route a request that omits it.
-					// Plugins still cannot set it: validatePluginInferenceOptions rejects it.
-					const { temperature, maxTokens, cacheRetention, reasoning, thinkingBudgets, toolChoice, timeoutMs, maxRetries, maxRetryDelayMs, metadata, sessionId } = (runtime ?? {}) as SimpleStreamOptions;
-					const safe = optionsFor(Object.fromEntries(Object.entries({ temperature, maxTokens, cacheRetention, reasoning, thinkingBudgets, toolChoice, timeoutMs, maxRetries, maxRetryDelayMs, metadata, ...boundOptions }).filter(([, value]) => value !== undefined)));
-					if (safe.reasoning !== undefined && safe.reasoning !== base.level) throw new Error("Set model.thinkingLevel instead of overriding engine reasoning");
+					// The session id comes from the host Agent's conversation.
+					const { sessionId } = runtime ?? {};
+					const safe = { ...optionsFor(runtime), ...boundOptions };
 					const current = await available(spec, combined);
-					const engine = await bounded(current.engineForSpec(spec, classified === "background", lifecycle), combined);
+					const selected = safe.reasoning === undefined ? spec : { ...spec, thinkingLevel: safe.reasoning };
+					const engine = await bounded(current.engineForSpec(selected, classified === "background", lifecycle), combined);
 					if (engine.model.provider !== spec.provider || engine.model.id !== spec.id) throw new Error("Inference engine changed the explicitly selected model");
-					const providerOptions: SimpleStreamOptions = { ...safe, signal: combined, reasoning: engine.level === "off" ? undefined : engine.level, ...(typeof sessionId === "string" && sessionId.length > 0 ? { sessionId } : {}) };
+					const providerOptions: SimpleStreamOptions = { ...safe, signal: combined, reasoning: safe.reasoning ?? (engine.level === "off" ? undefined : engine.level), ...(typeof sessionId === "string" && sessionId.length > 0 ? { sessionId } : {}) };
 					source = engine.streamFn(engine.model, context, providerOptions);
 					combined.addEventListener("abort", stopSource, { once: true });
 					if (combined.aborted) stopSource();
@@ -198,7 +204,6 @@ export function createPluginInference(
 		check(combined);
 		const options = optionsFor(request.options), model = modelSpec(request.model), purpose = purposeOf(request.purpose);
 		const engine = await bounded(engineFor(model, purpose), combined);
-		if (options.reasoning !== undefined && options.reasoning !== engine.level) throw new Error("Set model.thinkingLevel instead of overriding engine reasoning");
 		// One-shot calls have no saved conversation. Own one routing identity per
 		// invocation (also stable across transport retries), never a plugin option.
 		// Claude Code must not retain/reuse a live process for a one-shot request.

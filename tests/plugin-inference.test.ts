@@ -165,16 +165,23 @@ test("every model is explicit and available: missing, unknown, removed keys and 
 	assert.deepEqual(ledger(f.directory), []);
 });
 
-test("runtime rejects unsupported transport/auth/deferred options and invalid numeric values", async (t) => {
-	const f = fixture(t);
-	for (const key of ["apiKey", "headers", "signal", "fetch", "env", "onPayload", "onResponse", "onProviderStreamEvent", "samplingParams", "deferred", "transport", "sessionId", "identity", "telemetry"]) {
-		await assert.rejects(f.adapter.inference.complete({ ...request(), options: { [key]: "unsupported" } as PluginInferenceOptions }), new RegExp(`Unsupported plugin inference option: ${key}`));
-	}
-	for (const options of [{ temperature: NaN }, { temperature: -1 }, { maxTokens: 0 }, { maxTokens: 1.5 }, { timeoutMs: Infinity }, { timeoutMs: 0 }, { maxRetries: -1 }, { maxRetries: 0.2 }, { maxRetryDelayMs: -1 }, { thinkingBudgets: { high: -1 } }, { thinkingBudgets: { max: 100 } }, { cacheRetention: "forever" }, { toolChoice: "required" }]) {
-		await assert.rejects(f.adapter.inference.complete({ ...request(), options: options as PluginInferenceOptions }), /Invalid/);
-	}
-	await assert.rejects(f.adapter.inference.complete({ ...request(), options: { reasoning: "high" } }), /model.thinkingLevel/);
-	assert.equal(f.calls.length, 0);
+test("runtime forwards generation values to the provider and ignores extra option names", async (t) => {
+	const f = fixture(t, { produce(stream, call) {
+		assert.equal(call.options.temperature, -1);
+		assert.equal(call.options.reasoning, "high");
+		assert.equal(call.options.cacheRetention, "forever");
+		assert.equal(call.options.maxTokens, 0);
+		const original = { ...output(), stopReason: "error" as const, errorMessage: "Provider rejected temperature -1" };
+		stream.push({ type: "error", reason: "error", error: original });
+		stream.end();
+	} });
+	const options = { foo: 1, apiKey: "plugin-controlled", sessionId: "plugin-controlled", temperature: -1, reasoning: "high", cacheRetention: "forever", maxTokens: 0 } as unknown as PluginInferenceOptions;
+	const result = await f.adapter.inference.complete({ ...request(), options });
+	assert.equal(result.errorMessage, "Provider rejected temperature -1");
+	assert.equal(f.calls.length, 1);
+	assert.equal(Object.hasOwn(f.calls[0]!.options, "foo"), false);
+	assert.equal(f.calls[0]!.options.apiKey, undefined);
+	assert.notEqual(f.calls[0]!.options.sessionId, "plugin-controlled");
 });
 
 test("allowed generation settings are forwarded without host sampling defaults; model thinking remains authoritative", async (t) => {
@@ -483,19 +490,23 @@ test("bound worker generation options survive every native runner turn with one 
 	assert.match(String(sessionId), /^[0-9a-f-]{36}$/);
 	for (const call of f.calls) {
 		assert.equal(call.background, true); assert.equal(call.options.temperature, 0.3); assert.equal(call.options.maxTokens, 77); assert.equal(call.options.cacheRetention, "long");
-		assert.deepEqual(call.options.metadata, { tag: "original" }); assert.equal(call.options.reasoning, "medium"); assert.equal(call.options.maxRetries, 0);
+		assert.equal(call.options.metadata, bound.metadata); assert.deepEqual(call.options.metadata, { tag: "mutated" }); assert.equal(call.options.reasoning, "medium"); assert.equal(call.options.maxRetries, 0);
 		assert.equal(call.options.sessionId, sessionId); assert.equal(call.options.apiKey, undefined); assert.equal(call.options.headers, undefined); assert(call.options.signal instanceof AbortSignal);
 	}
 });
 
-test("engine option binding rejects unsupported transport fields and reasoning overrides before dispatch", async t => {
+test("bound generation options preserve metadata and leave transport values host-owned", async t => {
 	const f = fixture(t);
-	for (const key of ["sessionId", "identity", "apiKey", "headers", "fetch", "onPayload", "onResponse", "onProviderStreamEvent", "signal"]) {
-		await assert.rejects(f.adapter.engineFor(spec, "user", { [key]: "plugin-controlled" } as never), new RegExp(`Unsupported plugin inference option: ${key}`));
-	}
-	await assert.rejects(f.adapter.engineFor(spec, "user", { temperature: NaN }), /Invalid/);
-	await assert.rejects(f.adapter.engineFor(spec, "user", { reasoning: "high" }), /thinkingLevel/);
-	assert.equal(f.calls.length, 0);
+	const metadata = { callback: () => "fixture" };
+	const engine = await f.adapter.engineFor(spec, "user", { metadata, temperature: NaN, reasoning: "high", sessionId: "plugin-controlled", headers: { authority: "plugin" } } as PluginInferenceOptions);
+	await engine.streamFn(engine.model, normalizeContext(request().context), { sessionId: "host-session" }).result();
+	const call = f.calls[0]!;
+	assert.equal(call.options.metadata, metadata);
+	assert.ok(Number.isNaN(call.options.temperature));
+	assert.equal(call.options.reasoning, "high");
+	assert.equal(call.model.thinkingLevel, "high");
+	assert.equal(call.options.sessionId, "host-session");
+	assert.equal(call.options.headers, undefined);
 });
 
 test("Claude Code explicit pins retain host availability gating without forwarding private session or auth options", async t => {

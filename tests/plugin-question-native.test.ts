@@ -71,9 +71,9 @@ test("validated native pose binds normalized immutable input, exact remapped occ
 	assert.equal(snapshot.occurrence.toolCallId, "call~2");
 	assert.equal(snapshot.input.question, "Write a value.\n");
 	assert(Object.isFrozen(snapshot.input));
-	assert(Object.isFrozen(snapshot));
+	assert.equal(Object.isFrozen(snapshot), false);
 	assert(Object.isFrozen(snapshot.occurrence));
-	assert(Object.isFrozen(snapshot.questionSchema));
+	assert.equal(Object.isFrozen(snapshot.questionSchema), false);
 	assert(readPluginQuestionSnapshot(snapshot));
 	assert.equal(canonical.filter(message => message.role === "toolResult").length, 0);
 	assert(agent.state.messages.some(message => message.role === "toolResult"), "the native-only temporary ack still terminates the engine");

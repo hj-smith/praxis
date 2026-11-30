@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PluginTaskRecordStore } from "../core/ports.ts";
 import type { PluginTaskRecord } from "../core/plugin-workers.ts";
-import { validatePluginInferenceOptions } from "../core/plugin-validation.ts";
 import { safePluginDataDirectory, type CorePluginDataLocation } from "./plugin-data-paths.ts";
 import { dataPath, dataWriteTarget } from "./data-path.ts";
 
@@ -23,7 +22,6 @@ function validate(value: unknown, expected: string): PluginTaskRecord {
 	if (!object(r.model) || typeof r.model.provider !== "string" || !r.model.provider.trim() || typeof r.model.id !== "string" || !r.model.id.trim()) return invalid();
 	if (r.model.thinkingLevel !== undefined && !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(r.model.thinkingLevel as string)) return invalid();
 	if (r.timeoutMs !== undefined && (!Number.isSafeInteger(r.timeoutMs) || (r.timeoutMs as number) < 1)) return invalid();
-	try { validatePluginInferenceOptions(r.options as never); } catch { return invalid(); }
 	if (r.activity !== undefined && typeof r.activity !== "string") return invalid();
 	if (!["queued", "running", "succeeded", "failed", "cancelled", "interrupted"].includes(r.status as string)) return invalid();
 	if (r.status === "succeeded") {
