@@ -4,10 +4,19 @@ import { useCallback, useEffect, useState } from "react";
 import type { ModelCatalogRefreshResponse, ModelCatalogResponse } from "@/src/core";
 import { onSettingsSaved } from "@/components/settings-signal";
 
+export async function readPickerJson<T>(response: Response): Promise<T> {
+	if (response.ok) return response.json() as Promise<T>;
+	const contentType = response.headers.get("content-type") ?? "";
+	const reason = contentType.includes("application/json")
+		? (await response.json() as { error?: string }).error
+		: contentType.startsWith("text/plain") ? await response.text() : undefined;
+	throw new Error(reason || `${response.status} ${response.statusText}`.trim());
+}
+
 // Shared stale-while-revalidate catalog. Metadata refreshes retain the last
 // good snapshot; connection changes clear selectable models immediately.
 let catalogCache: ModelCatalogResponse | undefined;
-let catalogError = false;
+let catalogError: string | null = null;
 let catalogInflight: Promise<void> | undefined;
 let catalogGeneration = 0;
 let stopCatalogSignals: (() => void) | undefined;
@@ -18,15 +27,15 @@ function fetchCatalog(revalidate = false): void {
 	if (revalidate) { catalogGeneration++; catalogInflight = undefined; }
 	if (catalogInflight) return;
 	const generation = catalogGeneration;
-	catalogError = false;
+	catalogError = null;
 	publishCatalog();
 	catalogInflight = fetch("/api/models")
-		.then((r) => { if (!r.ok) throw new Error(`catalog request failed: ${r.status}`); return r.json() as Promise<ModelCatalogResponse>; })
+		.then(readPickerJson<ModelCatalogResponse>)
 		.then((c) => {
-			if (generation === catalogGeneration) { catalogCache = c; catalogError = false; publishCatalog(); }
+			if (generation === catalogGeneration) { catalogCache = c; catalogError = null; publishCatalog(); }
 		})
-		.catch(() => {
-			if (generation === catalogGeneration) { catalogError = true; publishCatalog(); }
+		.catch((error: Error) => {
+			if (generation === catalogGeneration) { catalogError = error.message; publishCatalog(); }
 		})
 		.finally(() => { if (generation === catalogGeneration) catalogInflight = undefined; });
 }
@@ -41,7 +50,7 @@ export async function refreshRemoteModelCatalog() {
 		catalogGeneration++;
 		catalogInflight = undefined;
 		catalogCache = catalog;
-		catalogError = false;
+		catalogError = null;
 		publishCatalog();
 	} else {
 		// A settings/connection change superseded this response. Re-read the
@@ -51,11 +60,11 @@ export async function refreshRemoteModelCatalog() {
 	return outcome;
 }
 
-export function useModelCatalog(): { catalog: ModelCatalogResponse | undefined; failed: boolean; refresh: () => void } {
-	const [snapshot, setSnapshot] = useState(() => ({ catalog: catalogCache, failed: catalogError }));
+export function useModelCatalog(): { catalog: ModelCatalogResponse | undefined; error: string | null; refresh: () => void } {
+	const [snapshot, setSnapshot] = useState(() => ({ catalog: catalogCache, error: catalogError }));
 	useEffect(() => {
 		const first = catalogReaders.size === 0;
-		const read = () => setSnapshot({ catalog: catalogCache, failed: catalogError });
+		const read = () => setSnapshot({ catalog: catalogCache, error: catalogError });
 		catalogReaders.add(read);
 		if (first) {
 			stopCatalogSignals = onSettingsSaved((section) => {

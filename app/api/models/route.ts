@@ -10,8 +10,12 @@ const headers = { "Cache-Control": "no-store" };
  * metadata; the existing connection catalogs still refresh independently.
  */
 export async function GET() {
-	await Promise.all([refreshConnectionCatalog(), refreshGatewayModels()]);
-	return Response.json(modelCatalog(), { headers });
+	try {
+		await Promise.all([refreshConnectionCatalog(), refreshGatewayModels()]);
+		return Response.json(modelCatalog(), { headers });
+	} catch (error) {
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500, headers });
+	}
 }
 
 /** Only this explicit action may contact pi.dev. The API Proxy guards it. */

@@ -345,17 +345,12 @@ describe("keyStatusLine — the minimal at-a-glance state", () => {
 });
 
 describe("first-run gate — slotsConfigured + setupStage (model-slots wave)", () => {
-	it("slotsConfigured: all three slot models required — thinking levels are optional", () => {
+	it("slotsConfigured requires only the main conversation model", () => {
 		assert.equal(slotsConfigured(undefined), false, "no record = unconfigured");
 		assert.equal(slotsConfigured({}), false, "empty models section");
-		assert.equal(
-			slotsConfigured({
-				strong: { model: { provider: "zai", id: "glm-5.3-flash" } },
-				cheap: { model: { provider: "zai", id: "glm-4.7-flash" } },
-			}),
-			false,
-			"vision missing",
-		);
+		const strong = { model: { provider: "zai", id: "glm-5.3-flash" } };
+		assert.equal(slotsConfigured({ strong }), true);
+		assert.equal(slotsConfigured({ cheap: strong, vision: strong }), false);
 		assert.equal(
 			slotsConfigured({
 				strong: { model: { provider: "zai", id: "glm-5.3-flash" } },

@@ -227,7 +227,7 @@ export function parseModelsRefusal(message: string | undefined): ModelSlotName[]
 	try {
 		const body = JSON.parse(message) as { code?: unknown; missing?: unknown };
 		if (body.code === "models_not_configured" && Array.isArray(body.missing)
-			&& body.missing.every((s) => typeof s === "string")) {
+			&& body.missing.includes("strong") && body.missing.every((s) => typeof s === "string")) {
 			return body.missing as ModelSlotName[];
 		}
 		return null;
@@ -347,7 +347,7 @@ export function Chat({
 	 * compaction-changed event already fired). The transcript spinner
 	 * and send gates key on it. */
 	initiallyCompacting?: boolean;
-	/** slotsConfigured(server record) — the persistent setup CTA keys on
+	/** Whether the server record has a main conversation model. The persistent setup CTA keys on
 	 *  it (BYOK, owner 2026-09-22). The server gate stays the truth; this
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
@@ -751,8 +751,8 @@ export function Chat({
 	const recordComposerText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
 	}, []);
-	// Saved slot completeness is live, but the session's selected route
-	// comes from its own ordinary model control, never today's Strong pin.
+	// Read the saved main slot live for setup. The session's selected model
+	// comes from its own ordinary model control.
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const catalogRef = useRef(catalog);
 	catalogRef.current = catalog;
@@ -953,9 +953,8 @@ export function Chat({
 	// so the server record is the truth minus the refused send — the
 	// optimistic message is an orphan that goes HOME: refetch the record,
 	// drop the orphan, put the draft back in the composer, open the
-	// dialog (the prefilled tiers carry their picks, the unpinned ones the
-	// "needed" marks). The draft stays in the composer until the learner
-	// re-sends it (owner ruling 2026-10-09).
+	// dialog. Only an unpicked main model is marked needed. The draft stays
+	// in the composer until the learner re-sends it (owner ruling 2026-10-09).
 	useEffect(() => {
 		if (!error) return;
 		const missing = parseModelsRefusal(error.message);

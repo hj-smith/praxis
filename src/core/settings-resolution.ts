@@ -92,7 +92,8 @@ export interface EffectiveSettings {
 	/** The resolved strong/cheap/vision slots: each tier's concrete model or
 	 *  NULL when the tier holds no model (no factory floor — BYOK all the
 	 *  way down, owner 2026-09-22). These are the tier-level views the
-	 *  picker captions and the per-need refusal gates read. */
+	 *  picker captions and the saved-configuration checks read. The cheap
+	 *  role default is resolved separately and never becomes a saved pin. */
 	models: Record<ModelSlotName, EffectiveSlot | null>;
 	appearance: EffectiveAppearance;
 	graph: Required<GraphSettings>;
@@ -132,13 +133,9 @@ export function resolveSideQuestionSpec(chat: ChatSettings | undefined, record: 
 	return { provider: model.provider, id: model.id, thinkingLevel: override?.thinkingLevel ?? conversation?.thinkingLevel };
 }
 
-/** Full-chain resolution for ANY role (BYOK, owner 2026-09-22):
- *  per-role override (background roles only) → SLOT → NOTHING. The
- *  conversation pair (prober/teacher) resolves the same chain MINUS the
- *  role override (their override is the chat's own settings — the
- *  chat-handler overlays it itself). undefined = the chain came up
- *  empty; the per-need refusal gates fire on exactly that. This is the
- *  engine wiring's one call. */
+/** Full-chain resolution for any role: role override (background roles
+ *  only), then the role's slot. An unpicked cheap slot uses strong. The
+ *  conversation pair's session override is applied by the chat handler. */
 export function resolveRoleSpec(role: ModelRole, record: UserSettings | null): EffectiveModelSpec | undefined {
 	const bg = BACKGROUND_MODEL_ROLES as readonly string[];
 	const override = bg.includes(role) ? record?.agent?.models?.[role as BackgroundModelRole] : undefined;
@@ -156,25 +153,22 @@ export function resolveSlot(slot: ModelSlot | undefined): EffectiveSlot | null {
 	};
 }
 
-/** Resolve one role's spec — the BYOK chain (owner 2026-09-22): role
- *  override → SLOT → NOTHING, each field independent (an override may
- *  borrow only the slot's model, or only its thinking budget — a level
- *  with no model anywhere stays unset and the engine build resolves it
- *  from DEFAULT_THINKING_ORDER). undefined = no model resolved; the
- *  per-need refusal gates fire on exactly that. */
+/** Explicit model and thinking overrides are independent. Vision roles
+ *  never inherit strong; an empty chain reaches the job's refusal path. */
 export function resolveModelSpec(
 	role: ModelRole,
 	override: RoleModelOverride | undefined,
 	slots?: Partial<Record<ModelSlotName, ModelSlot>>,
 ): EffectiveModelSpec | undefined {
-	const slotName = ROLE_SLOT[role] as ModelSlotName | undefined;
-	const slot = slotName ? slots?.[slotName] : undefined;
-	const model = override?.model ?? slot?.model;
+	const slotName = ROLE_SLOT[role];
+	const slot = slots?.[slotName];
+	const inherited = slotName === "cheap" && !slot?.model ? slots?.strong : undefined;
+	const model = override?.model ?? slot?.model ?? inherited?.model;
 	if (!model) return undefined;
 	return {
 		provider: model.provider,
 		id: model.id,
-		thinkingLevel: override?.thinkingLevel ?? slot?.thinkingLevel,
+		thinkingLevel: override?.thinkingLevel ?? slot?.thinkingLevel ?? inherited?.thinkingLevel,
 	};
 }
 
