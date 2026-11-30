@@ -10,13 +10,14 @@ import {
   type ModelCatalogEntry,
 } from "@/src/core";
 import { notifySettingsSaved } from "@/components/settings-signal";
-type Provider = ModelService & { keyPresent?: boolean; keySource?: string };
+type Provider = ModelService & { keyPresent?: boolean; keySource?: string; keyNeedsReentry?: boolean };
 type View = {
   providers: Provider[];
   trashed?: Provider[];
   defaults: ModelServices["defaults"];
   available: ModelCatalogEntry[];
   addable: { id: string; name: string }[];
+  discoveryWarning?: string;
 };
 const blank: Provider = {
   id: "",
@@ -83,10 +84,10 @@ export function ModelServicesPanel() {
           ? (data.providers.find((p) => p.id === previous.id) ?? previous)
           : (previous ?? data.providers[0]),
       );
-    } catch {
-      setMessage(t("services.requestFailed"));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
     }
-  }, [t]);
+  }, []);
   useEffect(() => {
     void load();
   }, [load]);
@@ -134,7 +135,9 @@ export function ModelServicesPanel() {
         data.providers.at(-1);
       if (saved) choose(saved);
       setKey("");
-      setMessage(t("services.saved"));
+      setMessage(data.discoveryWarning
+        ? t("services.savedDiscoveryWarning", { reason: data.discoveryWarning })
+        : t("services.saved"));
       notifySettingsSaved("models");
     });
   const move = (action: "delete" | "restore" | "purge", provider: Provider) =>
@@ -315,6 +318,9 @@ export function ModelServicesPanel() {
                             {t(visible ? "services.hide" : "services.show")}
                           </button>
                         </div>
+                        {selected.keyNeedsReentry && (
+                          <span role="status">{t("services.changeKey")}</span>
+                        )}
                         {selected.keySource === "env" && (
                           <span>{t("services.keyEnv")}</span>
                         )}

@@ -10,18 +10,17 @@ import {
   type ModelService,
 } from "../core/model-services.ts";
 import { normalizeBaseUrl, AUTH_PROVIDER_KEYS } from "../core/index.ts";
+import { customBindingMatches } from "../core/custom-provider-auth.ts";
 import { readSettings, writeSettings } from "../store/settings.ts";
+import { StoreFileError } from "../store/read-file.ts";
 import { authStore } from "../store/auth.ts";
 import { piModels, piEngineForSpec } from "../agent/models.ts";
 import {
   serviceKeyName,
   currentServicePolicy,
 } from "./model-service-runtime.ts";
-import { customAuthState } from "./custom-provider-auth.ts";
-import {
-  customProviderGet,
-  customProviderMutation,
-} from "./custom-provider-http.ts";
+import { customAuthState, customKeyAuthorized } from "./custom-provider-auth.ts";
+import { customProviderServiceMutation } from "./custom-provider-http.ts";
 import { discoverModels } from "./custom-provider.ts";
 import { keyValue, saveKey, deleteKey, keyStatuses, providerKeyPresent } from "./keys.ts";
 import { modelCatalog } from "./model-catalog.ts";
@@ -29,7 +28,8 @@ import { liveGatewayModels, refreshGatewayModels, setGatewayModels } from "./gat
 import "./stores.ts";
 
 function servicesView() {
-  const stored = readModelServices(readSettings()),
+  const record = readSettings(),
+    stored = readModelServices(record),
     collection = piModels(),
     catalog = modelCatalog();
   const trashed = stored.trashed ?? [];
@@ -37,11 +37,15 @@ function servicesView() {
   const ids = new Set([
     ...catalog.providers.filter((p) => p.keyPresent && !trashedIds.has(p.id)).map((p) => p.id),
     ...stored.providers.map((p) => p.id),
+    ...(record?.customProvider?.baseUrl && !trashedIds.has("custom") ? ["custom"] : []),
   ]);
   const providers = [...ids].map((id) => {
     const saved = stored.providers.find((p) => p.id === id),
       provider = collection.getProvider(id),
-      cp = id === "custom" ? readSettings()?.customProvider : undefined;
+      cp = id === "custom" ? record?.customProvider : undefined;
+    const customAuth = cp ? customAuthState(cp.authMode === "apiKey") : undefined;
+    const keyNeedsReentry = cp?.authMode === "apiKey" && customAuth?.readable &&
+      (!customBindingMatches(cp, customAuth.binding) || (Boolean(customAuth.key) && !customKeyAuthorized(cp, customAuth)));
     const rows = collection.getModels(id).length
       ? collection.getModels(id)
       : catalog.models
@@ -54,7 +58,7 @@ function servicesView() {
     const nativeKey = AUTH_PROVIDER_KEYS.find((p) => p.id === id)?.envVar;
     const keySource =
       id === "custom"
-        ? customAuthState(true).source
+        ? customAuth?.source
         : nativeKey
           ? keyStatuses().find((s) => s.id === nativeKey)?.source
           : undefined;
@@ -67,12 +71,13 @@ function servicesView() {
         (id === "claude-code" ? "cli" : id === "custom" ? "openai" : "builtin"),
       managed: saved?.managed ?? false,
       enabled: saved?.enabled ?? true,
-      baseUrl: saved?.baseUrl ?? cp?.baseUrl ?? provider?.baseUrl ?? "",
+      baseUrl: cp?.baseUrl ?? saved?.baseUrl ?? provider?.baseUrl ?? "",
       authMode:
-        saved?.authMode ?? cp?.authMode ?? (nativeKey ? "apiKey" : "keyless"),
+        cp?.authMode ?? saved?.authMode ?? (nativeKey ? "apiKey" : "keyless"),
+      keyNeedsReentry: Boolean(keyNeedsReentry),
       keyPresent:
         id === "custom"
-          ? Boolean(customAuthState(true).key)
+          ? Boolean(customAuth?.key) && !keyNeedsReentry
           : Boolean(
               keyValue(saved?.managed ? serviceKeyName(id) : (nativeKey ?? "")),
             ),
@@ -121,7 +126,11 @@ function writeServices(value: ReturnType<typeof readModelServices>) {
 }
 function serviceCredential(service: ModelService) {
   if (service.authMode === "keyless") return undefined;
-  if (service.id === "custom") return customAuthState(true).key;
+  if (service.id === "custom") {
+    const cp = readSettings()?.customProvider;
+    const auth = customAuthState(true, cp);
+    return customKeyAuthorized(cp, auth) ? auth.key : undefined;
+  }
   return service.managed
     ? authStore.authVars()[serviceKeyName(service.id)]
     : keyValue(
@@ -206,15 +215,14 @@ export async function modelServicesRequest(request: Request) {
           modelServiceSchema.parse({ ...known, trashedAt: undefined, enabled: false }),
         );
         if (known.id === "custom") {
+          const headers = new Headers(request.headers);
+          headers.set("content-type", "application/json");
           const req = new Request(request.url, {
-            headers: {
-              "content-type": "application/json",
-              "if-match": customProviderGet(request).headers.get("etag") ?? "",
-            },
+            headers,
             method: "DELETE",
             body: "{}",
           });
-          const r = await customProviderMutation(req);
+          const r = await customProviderServiceMutation(req);
           if (!r.ok) return r;
         } else {
           const name = AUTH_PROVIDER_KEYS.find(
@@ -265,25 +273,23 @@ export async function modelServicesRequest(request: Request) {
         return Response.json({ error: "key_required" }, { status: 400 });
       if (
         known &&
-        known.baseUrl !== service.baseUrl &&
-        known?.keyPresent &&
+        ((normalizeBaseUrl(known.baseUrl) !== normalizeBaseUrl(service.baseUrl ?? "") && known.keyPresent) || known.keyNeedsReentry) &&
         service.authMode === "apiKey" &&
-        !body.key
+        !body.key?.trim()
       )
         return Response.json({ error: "new_key_required" }, { status: 400 });
+      let discoveryWarning: string | undefined;
+      const cp = record.customProvider;
       if (
         service.id === "custom" &&
         (body.key ||
-          service.baseUrl !== known?.baseUrl ||
-          service.authMode !== known?.authMode)
+          normalizeBaseUrl(service.baseUrl ?? "") !== cp?.baseUrl ||
+          service.authMode !== cp?.authMode ||
+          !customBindingMatches(cp, customAuthState().binding))
       ) {
         const headers = new Headers(request.headers);
         headers.set("content-type", "application/json");
-        headers.set(
-          "if-match",
-          customProviderGet(request).headers.get("etag") ?? "",
-        );
-        const result = await customProviderMutation(
+        const result = await customProviderServiceMutation(
           new Request(request.url, {
             method: "POST",
             headers,
@@ -295,40 +301,38 @@ export async function modelServicesRequest(request: Request) {
             }),
           }),
         );
-        if (!result.ok)
-          return Response.json(
-            { error: "legacy_provider_save_failed" },
-            { status: result.status },
-          );
-      } else if (body.key) {
-        if (service.managed)
-          authStore.setAuthVar(serviceKeyName(service.id), String(body.key));
-        else {
-          const name = AUTH_PROVIDER_KEYS.find(
-            (p) => p.id === service.id,
-          )?.envVar;
-          if (!name)
-            return Response.json(
-              { error: "key_not_editable" },
-              { status: 400 },
-            );
-          const saved = saveKey(name, String(body.key));
-          if (!saved.ok)
-            return Response.json(
-              { error: "key_not_editable" },
-              { status: 400 },
-            );
+        if (!result.ok) return result;
+        discoveryWarning = (await result.json()).discoveryWarning;
+      } else {
+        if (service.managed && service.type === "openai" && service.baseUrl &&
+          (!known || service.baseUrl !== known.baseUrl || service.type !== known.type || service.authMode !== known.authMode || body.key)) {
+          const key = service.authMode === "apiKey" ? body.key || serviceCredential(service) : undefined;
+          const result = await discoverModels(service.baseUrl, key);
+          if (!result.ok) {
+            if (result.redirected) return Response.json({ error: result.error }, { status: 502 });
+            discoveryWarning = result.error;
+          }
+        }
+        if (body.key) {
+          if (service.managed)
+            authStore.setAuthVar(serviceKeyName(service.id), String(body.key));
+          else {
+            const name = AUTH_PROVIDER_KEYS.find((p) => p.id === service.id)?.envVar;
+            if (!name || !saveKey(name, String(body.key)).ok)
+              return Response.json({ error: "key_not_editable" }, { status: 400 });
+          }
         }
       }
-      settings.providers = settings.providers
-        .filter((p) => p.id !== service.id)
-        .concat(service);
-      writeServices(settings);
-      return Response.json(servicesView());
+      const latest = readModelServices(readSettings(), true);
+      latest.providers = latest.providers.filter((p) => p.id !== service.id).concat(service);
+      writeServices(latest);
+      return Response.json({ ...servicesView(), ...(discoveryWarning ? { discoveryWarning: scrub(discoveryWarning) } : {}) });
     }
     if (!known)
       return Response.json({ error: "save_provider_first" }, { status: 400 });
     const service = modelServiceSchema.parse(known);
+    if ((body.action === "discover" || body.action === "test") && known.keyNeedsReentry)
+      return Response.json({ error: "new_key_required" }, { status: 400 });
     if (body.action === "discover") {
       if (service.type === "cli")
         return Response.json({ error: "cli_discovery_unavailable" }, { status: 400 });
@@ -397,13 +401,8 @@ export async function modelServicesRequest(request: Request) {
     return Response.json({ error: "unknown_action" }, { status: 400 });
   } catch (error) {
     return Response.json(
-      {
-        error:
-          error instanceof Error && error.name === "ZodError"
-            ? "invalid_configuration"
-            : scrub(error instanceof Error ? error.message : "request_failed"),
-      },
-      { status: 400 },
+      { error: scrub(error instanceof Error ? error.message : String(error)) },
+      { status: error instanceof StoreFileError ? 500 : 400 },
     );
   }
 }

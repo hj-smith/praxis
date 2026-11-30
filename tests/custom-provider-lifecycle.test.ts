@@ -61,6 +61,14 @@ test("native requests revalidate endpoint/model/key/limits with no fallback and 
 	assert.equal(requests.length, 2);
 	assert.ok(piModels().getProvider("openai"), "native route survives custom removal");
 });
+test("an empty custom catalog sends the saved ID at the normal custom limits", async () => {
+	const cp = readSettings()!.customProvider!;
+	writeSettings({ version: 1, customProvider: { ...cp, models: [] } });
+	const engine = piEngineForSpec({ provider: "custom", id: "unlisted", thinkingLevel: "high" });
+	assert.deepEqual([engine.model.contextWindow, engine.model.maxTokens, engine.level], [8192, 4096, "off"]);
+	assert.equal((await run(engine)).stopReason, "stop");
+	assert.deepEqual([requests[0]!.url, requests[0]!.auth, requests[0]!.body.model], ["http://first/v1/chat/completions", "Bearer first-key", "unlisted"]);
+});
 test("current key changes without configuration edits are reflected on the next operation", async () => {
 	const engine = piEngineForSpec({ provider: "custom", id: "m" });
 	await run(engine); persistCustomAuth(readCustomAuth().binding, "rotated-key"); await run(engine);

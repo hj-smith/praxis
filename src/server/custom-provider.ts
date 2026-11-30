@@ -58,7 +58,27 @@ export function installCustomProviderSource(readAuth = customAuthState): void {
 			for(const [id,provider] of originals)models.setProvider(provider);
  for (const service of services.providers) {
   if(service.managed)models.setProvider(managedServiceProvider(service, liveGatewayModels(service.id)));
-  else {const provider=models.getProvider(service.id);if(provider){if(service.id!==CUSTOM_PROVIDER.id&&!originals.has(service.id))originals.set(service.id,provider);const source=service.id===CUSTOM_PROVIDER.id?provider:originals.get(service.id)!;const available=source.getModels();const rows=available.map(model=>({...applyServiceModel(model,service.models.find(pin=>pin.id===model.id)),...(service.baseUrl?{baseUrl:service.baseUrl}:{})}));if(!liveGatewayModels(service.id))for(const pin of service.models)if(!rows.some(model=>model.id===pin.id)&&rows[0])rows.push({...applyServiceModel({...rows[0],id:pin.id,name:pin.id},pin)});models.setProvider({...source,name:service.name,baseUrl:service.baseUrl||source.baseUrl,getModels:()=>rows,getAllModels:()=>rows});}}
+  else {
+    const provider = models.getProvider(service.id);
+    if (!provider) continue;
+    const legacy = service.id === CUSTOM_PROVIDER.id;
+    if (!legacy && !originals.has(service.id)) originals.set(service.id, provider);
+    const source = legacy ? provider : originals.get(service.id)!;
+    // The legacy address is carried by the credential-bound provider.
+    const baseUrl = legacy ? source.baseUrl : service.baseUrl || source.baseUrl;
+    const rows = source.getModels().map((model) => ({
+      ...applyServiceModel(model, service.models.find((pin) => pin.id === model.id)),
+      ...(!legacy && service.baseUrl ? { baseUrl: service.baseUrl } : {}),
+    }));
+    if (!liveGatewayModels(service.id)) {
+      for (const pin of service.models) {
+        if (!rows.some((model) => model.id === pin.id) && rows[0]) {
+          rows.push(applyServiceModel({ ...rows[0], id: pin.id, name: pin.id }, pin));
+        }
+      }
+    }
+    models.setProvider({ ...source, name: service.name, baseUrl, getModels: () => rows, getAllModels: () => rows });
+  }
  }
  for(const provider of models.getProviders())if(provider.id.startsWith("service-")&&!services.providers.some(service=>service.id===provider.id))models.deleteProvider(provider.id);
  fingerprint = next;
@@ -135,7 +155,7 @@ export function syncCustomProvider(): void {
  *  model list. */
 export type DiscoverResult =
 	| { ok: true; models: CustomModel[] }
-	| { ok: false; error: string; status?: number; fatal?: boolean };
+	| { ok: false; error: string; status?: number; fatal?: boolean; redirected?: boolean };
 
 /** Probe GET {baseUrl}/models for model ids. Scheme validated (http/https
  *  only); keyless endpoints answer without a bearer. Non-2xx or unparseable
@@ -154,7 +174,7 @@ export async function discoverModels(baseUrl: string, apiKey?: string): Promise<
 		});
 		if (res.status >= 300 && res.status < 400) {
 			await res.body?.cancel();
-			return { ok: false, error: "Discovery redirects are not allowed", fatal: true };
+			return { ok: false, error: "Discovery redirects are not allowed", fatal: true, redirected: true };
 		}
 		if (!res.ok) { await res.body?.cancel(); return { ok: false, error: `Endpoint returned HTTP ${res.status}`, status: res.status }; }
 		const body = await readBoundedJson(res, 8 * 1024 * 1024);
@@ -162,7 +182,7 @@ export async function discoverModels(baseUrl: string, apiKey?: string): Promise<
 		if (list === null) return { ok: false, error: "Endpoint response was not a model list" };
 		return { ok: true, models: list };
 	} catch (err) {
-		return { ok: false, error: err instanceof CustomBodyLimitError ? err.message : controller.signal.aborted ? "Endpoint timed out" : "Discovery request failed", fatal: err instanceof CustomBodyLimitError };
+		return { ok: false, error: controller.signal.aborted ? "Endpoint timed out" : err instanceof Error ? err.message : String(err), fatal: err instanceof CustomBodyLimitError };
 	} finally {
 		clearTimeout(timer);
 	}

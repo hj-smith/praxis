@@ -61,7 +61,7 @@ function post(payload: unknown): Promise<Response> {
 	return route.POST(
 		new Request("http://localhost/api/custom-provider", {
 			method: "POST",
-			headers: { "content-type": "application/json", origin: "http://localhost", "if-match": route.GET(new Request("http://localhost/api/custom-provider")).headers.get("etag")! },
+			headers: { "content-type": "application/json", origin: "http://localhost" },
 			body: JSON.stringify({ authMode: payload && typeof payload === "object" && "key" in payload ? "apiKey" : "keyless", ...payload as object }),
 		}),
 	);
@@ -105,14 +105,14 @@ describe("POST /api/custom-provider — typed ids and a failed probe", () => {
 		assert.deepEqual(cp?.manualModels, ["y", "x"], "the typed order is kept as typed");
 	});
 
-	it("no model list and no typed ids still refuses, with the hint", async () => {
-		answerWith(404, "Not Found");
-
-		const res = await post({ baseUrl: BASE });
-		assert.equal(res.status, 502);
-		const body = (await res.json()) as { error: string };
-		assert.match(body.error, /404/);
-		assert.match(body.error, /add model IDs manually/);
+	it("a new endpoint saves without typed IDs when discovery returns HTTP 500", async () => {
+		answerWith(500, "Service Unavailable");
+		const baseUrl = "https://offline.example.com/v1";
+		const res = await post({ baseUrl });
+		assert.equal(res.status, 200);
+		assert.deepEqual(await res.json(), { ok: true, models: [], discoveryWarning: "Endpoint returned HTTP 500" });
+		assert.equal(stored().customProvider?.baseUrl, baseUrl);
+		assert.deepEqual(stored().customProvider?.models, []);
 	});
 
 	it("reconnecting refreshes nested limits in storage and GET without replacing user pins", async () => {

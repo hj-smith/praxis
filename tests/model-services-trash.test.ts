@@ -15,13 +15,17 @@ const { GET, POST } = await import("../app/api/model-services/route.ts");
 const { serviceKeyName } = await import("../src/server/model-service-runtime.ts");
 const { createClaudeCodeProvider } = await import("../src/agent/claude-code/provider.ts");
 const { piModels } = await import("../src/agent/models.ts");
+const { authorizeFixture } = await import("./helpers/custom-provider-auth.ts");
 const { writeSettings } = await import("../src/store/settings.ts");
 const settingsFile = path.join(data, "settings.json");
 const stored = () => JSON.parse(fs.readFileSync(settingsFile, "utf8"));
 const auth = () => JSON.parse(fs.readFileSync(process.env.LH_AUTH_FILE!, "utf8"));
 const url = "http://local.test/api/model-services";
+const post = (body: unknown) => POST(new Request(url, {
+	method: "POST", body: JSON.stringify(body), headers: { origin: "http://local.test" },
+}));
 const call = async (body?: Record<string, unknown>) => {
-	const res = body ? await POST(new Request(url, { method: "POST", body: JSON.stringify(body) })) : await GET(new Request(url));
+	const res = body ? await post(body) : await GET(new Request(url));
 	const output = await res.json();
 	assert.equal(res.status, 200, JSON.stringify(output));
 	return output;
@@ -78,6 +82,47 @@ test("service trash retains the entry and key while omitting models and defaults
 	assert.equal(JSON.stringify(auth()).includes(serviceKeyName(b.id)), false);
 	assert.ok(JSON.stringify(auth()).includes(serviceKeyName(a.id)));
 	assert.deepEqual(stored().modelServices.providers.find((p: typeof a) => p.id === unknown.id), unknown);
+});
+
+test("saving an OpenAI-compatible service returns the failed model probe reason", async (t) => {
+	writeSettings({ version: 1 });
+	const baseUrl = "https://unlisted.example.test/v1";
+	const upstream = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 500 }));
+	const saved = await call({ action: "save", provider: { baseUrl, type: "openai" } });
+	assert.equal(saved.discoveryWarning, "Endpoint returned HTTP 500");
+	assert.equal(stored().modelServices.providers[0].baseUrl, baseUrl);
+	assert.equal(upstream.mock.calls[0]?.arguments[0], `${baseUrl}/models`);
+});
+
+test("legacy provider can be opened after a manual URL edit and must bind a new key", async (t) => {
+	const old = "https://legacy-first.example.test/v1";
+	const baseUrl = "https://legacy-edited.example.test/v1";
+	const customProvider = authorizeFixture({ baseUrl: old, authMode: "apiKey", models: [{ id: "m" }] }, "previous-fixture-key");
+	writeSettings({ version: 1, customProvider });
+	const upstream = t.mock.method(globalThis, "fetch", async (_url: string, _init: RequestInit) => new Response(null, { status: 401 }));
+	const custom = (view: { providers: { id: string; baseUrl: string; keyNeedsReentry: boolean; keyPresent: boolean }[] }) => view.providers.find((p) => p.id === "custom")!;
+	assert.equal(custom(await call()).keyPresent, true);
+	writeSettings({ version: 1, customProvider: { ...customProvider, baseUrl } });
+	const view = custom(await call());
+	assert.equal(view.baseUrl, baseUrl);
+	assert.equal(view.keyNeedsReentry, true);
+	assert.equal(view.keyPresent, false);
+	assert.equal(piModels().getProvider("custom"), undefined);
+	assert.equal(new Headers(upstream.mock.calls.at(-1)?.arguments[1]?.headers).get("authorization"), null);
+	const attempt = await post({ action: "save", provider: view });
+	assert.equal(attempt.status, 400);
+	assert.deepEqual(await attempt.json(), { error: "new_key_required" });
+	const saved = await call({ action: "save", provider: view, key: "replacement-fixture-key" });
+	assert.equal(saved.discoveryWarning, "Endpoint returned HTTP 401");
+	assert.equal(custom(saved).keyNeedsReentry, false);
+	assert.equal(custom(saved).keyPresent, true);
+	assert.equal(new Headers(upstream.mock.calls.at(-1)?.arguments[1]?.headers).get("authorization"), "Bearer replacement-fixture-key");
+});
+
+test("invalid service configuration returns the original field error", async () => {
+	const result = await post({ action: "save", provider: { name: "Fixture", type: "unrecognized" } });
+	assert.equal(result.status, 400);
+	assert.match((await result.json()).error, /"path":\s*\[\s*"type"/);
 });
 
 test("Claude Code accepts a manually saved ID for testing and translation", async (t) => {
