@@ -20,7 +20,7 @@ import {
   currentServicePolicy,
 } from "./model-service-runtime.ts";
 import { customAuthState, customKeyAuthorized } from "./custom-provider-auth.ts";
-import { customProviderServiceMutation } from "./custom-provider-http.ts";
+import { applyCustomProviderMutation, CUSTOM_MUTATION_AUTH_ERROR, customProviderMutationAuthorized } from "./custom-provider-http.ts";
 import { discoverModels } from "./custom-provider.ts";
 import { keyValue, saveKey, deleteKey, keyStatuses, providerKeyPresent } from "./keys.ts";
 import { modelCatalog } from "./model-catalog.ts";
@@ -137,13 +137,27 @@ function serviceCredential(service: ModelService) {
         AUTH_PROVIDER_KEYS.find((p) => p.id === service.id)?.envVar ?? "",
       );
 }
-function scrub(text: string) {
+function scrub(text: string, submittedKey?: unknown) {
+  if (typeof submittedKey === "string" && submittedKey.trim()) {
+    text = text.split(submittedKey.trim()).join("[redacted]");
+  }
   for (const value of [...Object.values(authStore.authVars()), ...AUTH_PROVIDER_KEYS.map(provider=>keyValue(provider.envVar)).filter((key): key is string=>Boolean(key))])
     if (value.length > 6) text = text.split(value).join("[redacted]");
   return text
     .replace(/(?:Bearer|sk-)[A-Za-z0-9_.\-]+/gi, "[redacted]")
     .slice(0, 500);
 }
+async function applyCustomServiceMutation(request: Request, action: "save" | "purge", fields: Record<string, unknown> = {}) {
+  if (!customProviderMutationAuthorized(request)) {
+    return { ok: false, error: CUSTOM_MUTATION_AUTH_ERROR, status: 403 } as const;
+  }
+  try {
+    return await applyCustomProviderMutation(action, fields, { allowDiscoveryFailure: true });
+  } catch (error) {
+    return { ok: false, error: scrub(error instanceof Error ? error.message : String(error), fields.key), status: 500 } as const;
+  }
+}
+
 export async function modelServicesRequest(request: Request) {
   try {
     if (request.method === "GET") {
@@ -215,15 +229,8 @@ export async function modelServicesRequest(request: Request) {
           modelServiceSchema.parse({ ...known, trashedAt: undefined, enabled: false }),
         );
         if (known.id === "custom") {
-          const headers = new Headers(request.headers);
-          headers.set("content-type", "application/json");
-          const req = new Request(request.url, {
-            headers,
-            method: "DELETE",
-            body: "{}",
-          });
-          const r = await customProviderServiceMutation(req);
-          if (!r.ok) return r;
+          const result = await applyCustomServiceMutation(request, "purge");
+          if (!result.ok) return Response.json({ error: result.error }, { status: result.status });
         } else {
           const name = AUTH_PROVIDER_KEYS.find(
             (p) => p.id === known.id,
@@ -287,22 +294,14 @@ export async function modelServicesRequest(request: Request) {
           service.authMode !== cp?.authMode ||
           !customBindingMatches(cp, customAuthState().binding))
       ) {
-        const headers = new Headers(request.headers);
-        headers.set("content-type", "application/json");
-        const result = await customProviderServiceMutation(
-          new Request(request.url, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              baseUrl: service.baseUrl,
-              authMode: service.authMode,
-              manualModels: service.models.map((m) => m.id),
-              ...(body.key ? { key: body.key } : {}),
-            }),
-          }),
-        );
-        if (!result.ok) return result;
-        discoveryWarning = (await result.json()).discoveryWarning;
+        const result = await applyCustomServiceMutation(request, "save", {
+          baseUrl: service.baseUrl,
+          authMode: service.authMode,
+          manualModels: service.models.map((m) => m.id),
+          ...(body.key ? { key: body.key } : {}),
+        });
+        if (!result.ok) return Response.json({ error: result.error }, { status: result.status });
+        discoveryWarning = result.discoveryWarning;
       } else {
         if (service.managed && service.type === "openai" && service.baseUrl &&
           (!known || service.baseUrl !== known.baseUrl || service.type !== known.type || service.authMode !== known.authMode || body.key)) {
