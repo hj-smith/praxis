@@ -75,7 +75,7 @@ test("cold setup is loading, not keyless; failure/Retry does not invent a key st
 	assert.ok(element("setup-stage-loading"));
 	assert.equal(document.querySelector('[data-testid="setup-stage-keys"]'), null);
 	await answer(0, null);
-	assert.ok(element("setup-catalog-error"));
+	assert.match(element("setup-catalog-error").textContent ?? "", /Could not load the model list: unavailable/);
 	assert.equal(document.querySelector('[data-testid="setup-stage-keys"]'), null);
 	await click("setup-retry"); assert.ok(element("setup-stage-loading"));
 	const empty = catalog(false); empty.slots = { strong: null, cheap: null, vision: null };
@@ -153,32 +153,40 @@ test("cold saved disconnected pins still enter the provider stage, without any m
 	assert.deepEqual(stages, ["setup-stage-loading", "setup-stage-keys"]);
 });
 
-for (const count of [0, 1, 2]) test(`connecting with ${count} saved slots only requires the missing slots; stale identities/thinking survive`, async () => {
+test("reconnecting with only the main model saved closes setup without changing any pin", async () => {
 	installFetch(); const before = catalog(false);
-	if (count < 1) before.slots.strong = null;
-	if (count < 2) before.slots.cheap = null;
+	before.slots.cheap = null;
 	before.slots.vision = null;
-	if (before.slots.strong) before.slots.strong.thinkingLevel = "xhigh";
 	await warm(before);
 	let closed = 0; await render(<><Reader />{setup(() => { closed++; })}</>); await answer(1, before);
 	assert.ok(element("setup-stage-keys"));
-	const connected = { ...before, models: [{ ...b, provider: "other" }], providers: [{ id: "other", envVar: "OTHER_KEY", keyPresent: true }] };
-	await act(async () => notifySettingsSaved("keys")); await answer(2, connected);
-	assert.ok(element("setup-stage-pickers")); assert.equal(document.querySelector('[data-testid="setup-stage-keys"]'), null); assert.equal(closed, 0);
-	for (const slot of ["strong", "cheap", "vision"] as const) {
-		if (before.slots[slot]) continue;
-		await click(`setup-trigger-${slot}`); await click("model-option-claude-opus-5-5");
-	}
-	if (count > 0) assert.equal(element("setup-thinking-strong").textContent?.trim(), "xhigh▾");
+	await act(async () => notifySettingsSaved("keys"));
+	await answer(2, { ...before, models: [a, b], providers: catalog().providers });
+	assert.equal(closed, 1);
+	assert.deepEqual(writes, []);
+});
+
+test("first-run setup saves only the main model; optional choices stay unset", async () => {
+	installFetch(); const before = catalog();
+	before.slots = { strong: null, cheap: null, vision: null };
+	before.models = [a, { ...b, input: ["text"] }];
+	let completed: ModelsSettings | undefined;
+	await render(setup(() => {}, (models) => { completed = models; })); await answer(0, before);
+	assert.ok(element("setup-needed-strong"));
+	assert.ok(element("setup-save").hasAttribute("disabled"));
+	assert.match(element("setup-trigger-cheap").textContent ?? "", /Uses the main conversation model/);
+	await click("setup-trigger-vision");
+	assert.equal(document.querySelector('[data-testid="model-option-claude-opus-5-5"]'), null, "text-only options stay out of vision");
+	await click("setup-trigger-strong"); await click("model-option-claude-opus-5-5");
+	assert.equal(element("setup-save").hasAttribute("disabled"), false);
 	await click("setup-save");
-	for (const slot of ["strong", "cheap", "vision"] as const) {
-		if (before.slots[slot]) assert.deepEqual(writes[0]?.[slot], before.slots[slot]);
-		else assert.equal(writes[0]?.[slot]?.model?.provider, "other");
-	}
+	assert.deepEqual(writes, [{ strong: { model: { provider: b.provider, id: b.id }, thinkingLevel: "medium" } }]);
+	assert.deepEqual(completed, writes[0]);
 });
 
 test("a partial setup's model/thinking edits survive exclusive provider recovery, but reopening discards the abandoned draft", async () => {
-	installFetch(); const before = catalog(); before.slots.cheap = null; before.slots.vision = null;
+	installFetch();
+	const before = catalog(); before.slots.strong = null; before.slots.cheap = null; before.slots.vision = null;
 	await warm(before); await render(<><Reader />{setup()}</>); await answer(1, before);
 	await click("setup-trigger-strong"); await click("model-option-claude-opus-5-5");
 	await click("setup-thinking-strong"); await click("thinking-option-medium");
@@ -188,8 +196,7 @@ test("a partial setup's model/thinking edits survive exclusive provider recovery
 	assert.equal(element("setup-trigger-strong").textContent, "claude-opus-5-5▾");
 	assert.equal(element("setup-thinking-strong").textContent?.trim(), "medium▾");
 	await render(<Reader />); await render(<><Reader />{setup()}</>);
-	assert.equal(element("setup-trigger-strong").textContent, "model:free▾");
-	assert.equal(element("setup-thinking-strong").textContent?.trim(), "low▾"); await answer(4, before);
+	assert.match(element("setup-trigger-strong").textContent ?? "", /Pick a model/); await answer(4, before);
 });
 
 test("Agent opens with cached thinking metadata; refresh and disconnect never clear saved levels", async () => {
@@ -199,6 +206,7 @@ test("Agent opens with cached thinking metadata; refresh and disconnect never cl
 	await render(<><Reader /><AgentSection agent={undefined} models={models} graph={undefined} compaction={undefined} onSectionChange={() => true} onModelsChange={(next) => { changed = next; }} onCompactionChange={() => true} /></>);
 	await click("slot-thinking-strong"); assert.deepEqual(levels(), ["off", "low✓", "high"]);
 	assert.equal(element("slot-model-strong").textContent, "model:free▾");
+	assert.match(element("slot-model-cheap").textContent ?? "", /Uses the main conversation model/);
 	await answer(1, catalog());
 	await act(async () => notifySettingsSaved("keys")); await answer(2, catalog(false));
 	assert.equal(element("slot-thinking-strong").textContent, "low▾");
@@ -211,10 +219,11 @@ test("saved completeness follows ordinary repairs and survives temporary connect
 	await render(<StateReader />); await answer(0, catalog());
 	assert.equal(state!.configured, true);
 	await act(async () => notifySettingsSaved("keys")); assert.equal(state!.configured, true);
-	const partial = catalog(false); partial.slots.vision = null;
-	await answer(1, partial); assert.equal(state!.configured, false); assert.equal(state!.zeroKeys, true);
-	await act(async () => notifySettingsSaved("models")); await answer(2, catalog(false));
-	assert.equal(state!.configured, true); assert.equal(state!.zeroKeys, true, "saved is not connected");
+	const partial = catalog(false); partial.slots.vision = null; partial.slots.cheap = null;
+	await answer(1, partial); assert.equal(state!.configured, true); assert.equal(state!.zeroKeys, true);
+	await act(async () => notifySettingsSaved("models"));
+	partial.slots.strong = null;
+	await answer(2, partial); assert.equal(state!.configured, false);
 });
 
 test("blocked session recovery opens its ordinary picker, never changes Strong or substitutes a model", async () => {
@@ -271,6 +280,9 @@ for (const result of ["override", "legacy", "http-failure", "network-failure"] a
 	});
 	const expected = result === "legacy" ? `${a.provider}:${a.id}` : result === "override" ? `other:${b.id}` : undefined;
 	assert.equal(identities.at(-1), expected);
+	if (result === "http-failure" || result === "network-failure") {
+		assert.match(element("model-control-read-error").textContent ?? "", result === "http-failure" ? /fixture unavailable/ : /fixture connection failure/);
+	}
 	assert.equal(selectedModelUnavailable(snapshot.catalog, identities.at(-1)), result === "legacy", "only a confirmed legacy record may inherit the unavailable Strong pin");
 	assert.equal(document.querySelector('[data-testid="model-menu"]'), null);
 	assert.deepEqual(writes, []);
@@ -284,7 +296,9 @@ test("availability and setup completeness never conflate missing metadata, disco
 	assert.equal(selectedModelUnavailable(body, undefined), false);
 	body.models = [b]; body.providers = [{ ...provider, keyPresent: true }];
 	assert.equal(selectedModelUnavailable(body, `${b.provider}:${b.id}`), false);
-	body.slots.cheap = null; assert.equal(savedSlotsConfigured(body.slots), false);
+	body.slots.cheap = null; body.slots.vision = null;
+	assert.equal(savedSlotsConfigured(body.slots), true);
+	body.slots.strong = null; assert.equal(savedSlotsConfigured(body.slots), false);
 });
 
 test("shared refresh fences late failure as well as late success, and Retry clears a current error", async () => {
@@ -292,11 +306,25 @@ test("shared refresh fences late failure as well as late success, and Retry clea
 	await act(async () => snapshot.refresh()); await act(async () => snapshot.refresh());
 	const fresh = catalog(); fresh.models = [b];
 	await answer(2, fresh); await answer(1, null);
-	assert.equal(snapshot.failed, false); assert.equal(snapshot.catalog?.models[0]?.id, b.id);
+	assert.equal(snapshot.error, null); assert.equal(snapshot.catalog?.models[0]?.id, b.id);
 	await act(async () => snapshot.refresh()); await answer(3, null);
-	assert.equal(snapshot.failed, true); assert.equal(snapshot.catalog?.models[0]?.id, b.id);
-	await act(async () => snapshot.refresh()); assert.equal(snapshot.failed, false);
+	assert.equal(snapshot.error, "unavailable"); assert.equal(snapshot.catalog?.models[0]?.id, b.id);
+	await act(async () => snapshot.refresh()); assert.equal(snapshot.error, null);
 	await answer(4, fresh);
+});
+
+test("the model picker shows the catalog's HTTP error and retains selectable models", async () => {
+	installFetch(); const requestsOnly = globalThis.fetch;
+	globalThis.fetch = async (input, init) => input === "/api/settings"
+		? Response.json({ settings: { models: { strong: catalog().slots.strong } } })
+		: requestsOnly(input, init);
+	await warm();
+	await render(<><Reader /><StatsBar turns={[]} /></>);
+	await act(async () => requests[1]!.resolve(Response.json({ error: "fixture catalog could not read metadata" }, { status: 500 })));
+	assert.match(element("model-control-read-error").textContent ?? "", /fixture catalog could not read metadata/);
+	assert.match(element("stats-model").textContent ?? "", /model:free/);
+	await click("stats-model");
+	assert.ok(element("model-option-claude-opus-5-5"));
 });
 
 test("cache retention is hidden by default, slot-specific, resettable, and preserved by model/thinking edits", async () => {

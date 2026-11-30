@@ -53,11 +53,8 @@ export function Home({
 	 * dictation flush lands via setState, invisible to a closure that
 	 * waited through `await finish()`. Kept current at every write. */
 	const topicRef = useRef("");
-	// First-run gate (model-slots wave, owner 2026-09-20): chats cannot
-	// start until the user has picked all three slots — no defaults for
-	// 33 providers. The dock shows the CTA while unconfigured; submitting
-	// a topic opens the setup dialog WITH THE DRAFT PRESERVED (Save
-	// stores slots only; the learner sends the message themselves).
+	// A single main conversation model clears setup. Saving leaves the draft
+	// in the composer so the learner can send it themselves.
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const [setupOpen, setSetupOpen] = useState(false);
 	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the

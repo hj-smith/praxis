@@ -4,9 +4,8 @@ import { useT, type T } from "@/lib/i18n";
 /**
  * The first-run setup flow (model-slots wave, 2026-09-20, owner design
  * "A — composer CTA + send interception"): chats cannot start until the
- * user has picked all three model slots — there are no defaults for 33
- * providers. The graph view's new-session dock (the app's home, where
- * chats start) shows a "Set up your models" CTA while unconfigured;
+ * user has picked the main conversation model. The two other model slots
+ * are optional. The composers show a setup CTA while unconfigured;
  * submitting a topic — or sending on /chat/new — opens THIS dialog with
  * the draft preserved; Save stores the slots — the draft WAITS in the
  * composer, the learner sends it themselves (owner ruling 2026-10-09:
@@ -27,10 +26,9 @@ import { useT, type T } from "@/lib/i18n";
  *     (keyed providers only), the vision slot filtered to image-capable
  *     models, in the app's shared dropdown language (ModelMenuList).
  *     Saved disconnected selections and edits are retained internally in
- *     the exclusive provider stage. Connecting with all slots already saved
- *     closes setup; otherwise the pickers require only the missing slots.
- *     All three required (owner: no skip, no defaults); Save PUTs the
- *     models section and reports onDone(models).
+ *     the exclusive provider stage. Connecting with strong already saved
+ *     closes setup; otherwise the pickers require only strong. Save PUTs
+ *     the models section and reports onDone(models).
  *
  * Closable without configuring (Esc/backdrop/✕) — browsing the app stays
  * possible; the GATE is the send interception, not the dialog. The
@@ -262,7 +260,7 @@ export function SetupDialog(props: SetupDialogProps) {
 function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	const t = useT();
 	const controller = useInteractionLayers();
-	const { catalog, failed, refresh } = useModelCatalog();
+	const { catalog, error: catalogError, refresh } = useModelCatalog();
 	const providerStageSeen = useRef(false);
 	const connectionCloseRequested = useRef(false);
 	const [picked, setPicked] = useState(() => prefillFromSlots(catalog?.models ?? [], catalog?.slots));
@@ -288,8 +286,8 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 
 	// The keys signal (zero-keys wave): keys-section saves/deletes AND
 	// THIS dialog's own first-key save dispatch it; the fetch effect below
-	// re-runs on it, so saving a key widens the catalog. Incomplete saved
-	// slots advance to pickers; complete saved slots just close setup.
+	// re-runs on it, so saving a key widens the catalog. A saved strong slot
+	// closes recovery; otherwise advance to the model pickers.
 	const [keysTick, setKeysTick] = useState(0);
 	useSettingsSaved((section) => {
 		if (section === "keys") setKeysTick((t) => t + 1);
@@ -362,7 +360,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	// closing an already-configured setup. No saved model/thinking writes.
 	if (closeAfterConnection) return null;
 
-	const allPicked = SLOT_ORDER.every((s) => picked[s]);
+	const strongPicked = !!picked.strong;
 
 	/** Stage 1's save: PUT the pasted key, dispatch the keys signal, and
 	 *  CLEAN the local key field. The fresh catalog decides whether to
@@ -390,16 +388,18 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	}
 
 	async function save() {
-		if (!allPicked || saving) return;
+		if (!strongPicked || saving) return;
 		setSaving(true);
 		setError(null);
 		const models: ModelsSettings = {};
 		for (const slot of SLOT_ORDER) {
+			const entry = picked[slot];
+			if (!entry) continue;
 			const level = levels[slot];
 			models[slot] = {
 				// Advanced controls stay out of setup; never erase their saved choice.
 				...(catalog?.slots[slot]?.cacheRetention !== undefined ? { cacheRetention: catalog.slots[slot]!.cacheRetention } : {}),
-				model: { provider: picked[slot]!.provider, id: picked[slot]!.id },
+				model: { provider: entry.provider, id: entry.id },
 				...(level ? { thinkingLevel: level } : {}),
 			};
 		}
@@ -454,13 +454,13 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 </Hint>
 				</header>
 
-				{failed && (
+				{catalogError && (
 					<p role="alert" data-testid="setup-catalog-error" className="px-6 py-3 text-sm text-foreground">
-						{t("settings.catalogFailed")}{" "}<button type="button" data-testid="setup-retry" className="underline" onClick={refresh}>{t("settings.retry")}</button>
+						{t("settings.catalogFailed", { reason: catalogError })}{" "}<button type="button" data-testid="setup-retry" className="underline" onClick={refresh}>{t("settings.retry")}</button>
 					</p>
 				)}
 				{stage === "loading" ? (
-					!failed && <p data-testid="setup-stage-loading" role="status" className="px-6 py-5 text-xs text-muted-foreground">{t("settings.loadingModels")}</p>
+					!catalogError && <p data-testid="setup-stage-loading" role="status" className="px-6 py-5 text-xs text-muted-foreground">{t("settings.loadingModels")}</p>
 				) : stage === "keys" ? (
 					<div className="flex flex-col px-6 py-5">{keysBody}</div>
 				) : (
@@ -473,15 +473,15 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 							const metadata = catalog?.models.find((m) => m.id === entry?.id && m.provider === entry.provider);
 							// Unavailable metadata cannot erase or clamp a saved preference.
 							const levelsForEntry = metadata?.supportedLevels ?? (entry ? Object.keys(THINKING_LABEL) : []);
-							const available = catalog?.models ?? (failed ? [] : undefined);
+							const available = catalog?.models;
 							const slotCatalog = slot === "vision"
-								? available?.filter((m) => m.input.includes("image") || m.provider === CUSTOM_PROVIDER.id)
+								? available?.filter((m) => m.input.includes("image"))
 								: available;
 							return (
 								<div key={slot} data-testid={`setup-slot-${slot}`} className="flex flex-col gap-1.5">
 									<span className="flex items-center gap-1.5">
 										<span className="font-ui text-sm text-foreground">{slotMeta(t)[slot].label}</span>
-										{!catalog?.slots?.[slot]?.model && !picked[slot] && (
+										{slot === "strong" && !entry && (
 											<span
 												data-testid={`setup-needed-${slot}`}
 												className="rounded-sm border border-border px-1 py-0.5 text-[10px] font-normal tracking-wide text-muted-foreground"
@@ -502,7 +502,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "model" ? null : { slot, kind: "model" })}
 												className="flex h-7 min-w-40 w-full items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
 											>
-												<span className="min-w-0 flex-1 truncate">{entry ? prettyModel(entry.id) : t("settings.pickModel")}</span>
+												<span className="min-w-0 flex-1 truncate">{entry ? prettyModel(entry.id) : t(slot === "cheap" ? "settings.cheapUsesStrong" : "settings.pickModel")}</span>
 												<span aria-hidden className="text-muted-foreground">
 													▾
 												</span>
@@ -597,7 +597,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 							<button
 								type="button"
 								data-testid="setup-save"
-								disabled={!allPicked || saving}
+								disabled={!strongPicked || saving}
 								onClick={() => void save()}
 								className="rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
 							>

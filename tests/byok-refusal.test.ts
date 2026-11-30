@@ -17,7 +17,8 @@ import type { ModelCatalogEntry, ModelSlotName } from "../src/core/index.ts";
 /**
  * The BYOK universal gate rendered honestly (owner, 2026-09-22): the server
  * refuses ALL turns with 503 {error, code: "models_not_configured", missing}
- * when a slot tier is unset. These pin the client's pure seams: the refusal
+ * when neither the session nor the main slot has a conversation model.
+ * These pin the client's pure seams: the refusal
  * detector (the transport throws the 503 body verbatim as the error text),
  * the job-record refusal matcher, and the SetupDialog's prefill.
  */
@@ -27,10 +28,7 @@ const REFUSAL = JSON.stringify(modelsNotConfigured(["strong"]));
 describe("parseModelsRefusal — the send refusal detector", () => {
 	it("reads the missing tiers from the envelope text", () => {
 		assert.deepEqual(parseModelsRefusal(REFUSAL), ["strong"]);
-		assert.deepEqual(parseModelsRefusal(JSON.stringify(modelsNotConfigured(["strong", "vision"]))), [
-			"strong",
-			"vision",
-		]);
+		assert.equal(parseModelsRefusal(JSON.stringify(modelsNotConfigured(["cheap"]))), null);
 	});
 
 	it("anything else is a real error — null, the honest banner stays", () => {
@@ -101,11 +99,17 @@ describe("Retry owns no composer recovery draft", () => {
 });
 
 describe("isModelsRefusal — the job-record matcher", () => {
-	it("matches the runner's composed wording, not real failures", () => {
-		assert.equal(isModelsRefusal(`${modelsNotConfigured(["vision"]).error} (missing: vision)`), true);
+	it("matches generic setup refusals, including saved old jobs", () => {
+		assert.equal(isModelsRefusal("No model configured — set up your models first (missing: vision)"), true);
 		assert.equal(isModelsRefusal(modelsNotConfigured(["cheap"]).error), true);
 		assert.equal(isModelsRefusal(undefined), false);
 		assert.equal(isModelsRefusal("FAILED: headless crashed"), false);
+	});
+
+	it("gives vision work its own instruction", () => {
+		const { error } = modelsNotConfigured(["vision"]);
+		assert.equal(error, "看图需要先在 设置 · 模型 里选一个能看图的模型");
+		assert.equal(isModelsRefusal(error), false);
 	});
 });
 
@@ -179,7 +183,7 @@ describe("prefillFromSlots — the SetupDialog prefill (BYOK wave)", () => {
 		assert.equal(pre.cheap, undefined);
 	});
 
-	it("nothing pinned (first-run) → nothing prefilled — all three marked needed", () => {
+	it("nothing pinned (first-run) → nothing prefilled", () => {
 		const pre = prefillFromSlots(catalog, pins(false, false));
 		assert.deepEqual(pre, {});
 	});

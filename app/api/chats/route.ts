@@ -70,7 +70,6 @@ export async function POST(req: Request) {
 							typeof (p as GraphContextPick).name === "string" &&
 							typeof (p as GraphContextPick).statement === "string",
 					)
-					.slice(0, 64)
 			: [];
 	if (picks.length > 0) {
 		if (body.language !== undefined) {

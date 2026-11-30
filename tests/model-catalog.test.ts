@@ -31,6 +31,21 @@ const { readSettings, writeSettings } = await import("../src/store/settings.ts")
 const { SETTINGS_FILE } = await import("../config.ts");
 const { effectiveSettings } = await import("../src/server/stores.ts");
 const { providerKeyPresent } = await import("../src/server/keys.ts");
+const { GET: readModelCatalog } = await import("../app/api/models/route.ts");
+
+it("GET /api/models returns the settings read error and leaves the path intact", async () => {
+	fs.mkdirSync(SETTINGS_FILE);
+	try {
+		let reason = "";
+		assert.throws(readSettings, (error: Error) => { reason = error.message; return true; });
+		const res = await readModelCatalog();
+		assert.equal(res.status, 500);
+		assert.deepEqual(await res.json(), { error: reason });
+		assert.ok(fs.statSync(SETTINGS_FILE).isDirectory());
+	} finally {
+		fs.rmdirSync(SETTINGS_FILE);
+	}
+});
 
 // The model-control wave (2026-09-12): pi-ai owns the registry — these pins
 // hold our projection + validation honest against the shipped catalog, and

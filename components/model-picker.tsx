@@ -14,7 +14,7 @@ import { isInputShortcutScopeEligible } from "@/components/plugin-input-focus";
 import { ModelPickerPill } from "@/components/model-picker-pill";
 import { Hint } from "@/components/ui/hint";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
-import { useModelCatalog } from "@/components/model-catalog";
+import { readPickerJson, useModelCatalog } from "@/components/model-catalog";
 export { useModelCatalog } from "@/components/model-catalog";
 import { defaultOrderLevel, populateLevel } from "@/components/thinking-default";
 
@@ -44,13 +44,15 @@ export function catalogLimits(catalog: Pick<ModelCatalogResponse, "models">): Ma
  */
 export function ModelControl({ chatId, onModelChange, purpose = "teaching" }: { chatId?: string; onModelChange?: (model: string | undefined) => void; purpose?: "teaching" | "practice" | "language" }) {
 	const t = useT();
-	const { catalog, refresh } = useModelCatalog();
+	const { catalog, error: catalogError, refresh } = useModelCatalog();
 	const [models, setModels] = useState<ModelsSettings | undefined>();
 	// A successful read with no settings is a legacy session; undefined
 	// means no session record is known yet, not permission to inherit Strong.
 	const [session, setSession] = useState<{ settings?: ChatSettings }>();
 	const [open, setOpen] = useState<"model" | "thinking" | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [settingsReadError, setSettingsReadError] = useState<string | null>(null);
+	const [sessionReadError, setSessionReadError] = useState<string | null>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const interactions = useInteractionLayers();
 
@@ -64,20 +66,20 @@ export function ModelControl({ chatId, onModelChange, purpose = "teaching" }: { 
 	const readRecord = useCallback(() => {
 		if (chatId) {
 			fetch(`/api/chats/${chatId}`)
-				.then((r) => { if (!r.ok) throw new Error(`session read failed: ${r.status}`); return r.json() as Promise<{ settings?: ChatSettings }>; })
-				.then((body) => setSession({ settings: body.settings }))
-				.catch(() => {
-					/* same read-only posture as a models-section failure */
-				});
+				.then(readPickerJson<{ settings?: ChatSettings }>)
+				.then((body) => {
+					setSession({ settings: body.settings });
+					setSessionReadError(null);
+				})
+				.catch((error: Error) => setSessionReadError(error.message));
 		}
 		fetch("/api/settings")
-			.then((r) => r.json() as Promise<{ settings: { models?: ModelsSettings } | null }>)
-			.then((body) => setModels(body.settings?.models ?? undefined))
-			.catch(() => {
-				/* the record fetch failing leaves the control read-only
-				   ("—" triggers, closed menus) — same posture as a
-				   catalog failure */
-			});
+			.then(readPickerJson<{ settings: { models?: ModelsSettings } | null }>)
+			.then((body) => {
+				setModels(body.settings?.models);
+				setSettingsReadError(null);
+			})
+			.catch((error: Error) => setSettingsReadError(error.message));
 	}, [chatId]);
 
 	useEffect(() => {
@@ -214,12 +216,12 @@ export function ModelControl({ chatId, onModelChange, purpose = "teaching" }: { 
 		(provider: string, id: string, level: ThinkingLevel | undefined) => {
 			if (chatId) {
 				void saveChat({ model: { provider, id }, thinkingLevel: level });
-			} else {
+			} else if (!settingsReadError) {
 				// composeSlotModel's empty-string convention: no level = unset.
 				void save(composeSlotModel(models, "strong", provider, id, level ?? ""));
 			}
 		},
-		[chatId, models, save, saveChat],
+		[chatId, models, save, saveChat, settingsReadError],
 	);
 
 	// Shortcut seams (keyboard wave A): ⌘K opens the model menu (the
@@ -272,11 +274,23 @@ export function ModelControl({ chatId, onModelChange, purpose = "teaching" }: { 
 	const openMenu = (kind: "model" | "thinking") => {
 		setOpen((o) => (o === kind ? null : kind));
 		setError(null);
-		if (kind === "model") refresh();
+		if (kind === "model") {
+			refresh();
+			if (settingsReadError || sessionReadError) readRecord();
+		}
 	};
+
+	const recordError = sessionReadError ?? settingsReadError;
+	const readError = [
+		recordError && t("settings.modelPickerReadError", { reason: recordError }),
+		catalogError && t("settings.catalogFailed", { reason: catalogError }),
+	].filter(Boolean).join(" ");
 
 	return (
 		<div ref={containerRef} className="relative flex items-center gap-1.5" data-testid="model-control">
+			{readError && (
+				<div className="max-w-56 text-xs text-destructive" role="alert" data-testid="model-control-read-error">{readError}</div>
+			)}
 			<Hint
 				label={effectiveId ? `${effectiveProvider ? `${effectiveProvider}:` : ""}${effectiveId}` : t("settings.modelSelector")}
 				action="open-model-picker"

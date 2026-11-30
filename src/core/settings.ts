@@ -119,9 +119,14 @@ export interface ModelsNotConfigured {
 	/** Which slot tiers the refused action needs ("strong" | "cheap" | "vision"). */
 	missing: ModelSlotName[];
 }
+const MODEL_SETUP_REQUIRED = "No model configured — select the main conversation model in Settings · Models";
+const LEGACY_MODEL_SETUP_REQUIRED = "No model configured — set up your models first";
+
 export function modelsNotConfigured(missing: ModelSlotName[]): ModelsNotConfigured {
 	return {
-		error: "No model configured — set up your models first",
+		error: missing.includes("vision") && !missing.includes("strong")
+			? "看图需要先在 设置 · 模型 里选一个能看图的模型"
+			: MODEL_SETUP_REQUIRED,
 		code: MODELS_NOT_CONFIGURED_CODE,
 		missing,
 	};
@@ -132,7 +137,7 @@ export function modelsNotConfigured(missing: ModelSlotName[]): ModelsNotConfigur
  *  it (info tone, not scary-error) — the envelope's home module owns the
  *  string so the writer and the matcher can never drift. */
 export function isModelsRefusal(error: string | undefined): boolean {
-	return !!error && error.startsWith(modelsNotConfigured([]).error);
+	return !!error && (error.startsWith(MODEL_SETUP_REQUIRED) || error.startsWith(LEGACY_MODEL_SETUP_REQUIRED));
 }
 /** The typed throw for in-process seams (extraction pipeline): callers
  *  catch it to skip honestly (trigger) or surface the 503 envelope
@@ -315,13 +320,9 @@ export function customProviderUsable(
 	return Boolean(cp?.baseUrl);
 }
 
-/** First-run gate (model-slots wave, owner 2026-09-20): the app refuses
- *  to start chats until the user has actively picked all three slots —
- *  there ARE no defaults for 33 providers; a configured app is one whose
- *  models section carries a model in every slot. Thinking levels stay
- *  optional (absent = the resolved tier's budget). */
+/** Opening a session requires only a saved main conversation model. */
 export function slotsConfigured(models: ModelsSettings | undefined): boolean {
-	return Boolean(models?.strong?.model && models?.cheap?.model && models?.vision?.model);
+	return Boolean(models?.strong?.model);
 }
 
 /** Which slot a role draws from (model slots wave, 2026-09-20). Includes the

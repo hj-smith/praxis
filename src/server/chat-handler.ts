@@ -61,11 +61,11 @@ import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQue
 import { samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { composeInstructions } from "../agent/teacher-agent.ts";
 import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedContextTokens, compactionInFlight } from "./compaction.ts";
-import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
+import { activeCompactionOf, COMPACTION_RESERVE_TOKENS, estimateMessageTokens, estimateTokens, keptIndexFor } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
-import { asAgentMessages, type LhMessage } from "../core/native-messages.ts";
+import { asAgentMessages, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
 	ChatInputError,
@@ -116,10 +116,8 @@ const jobRunner = createJobRunner({
 	chatStore: stores.chatStore,
 	jobStore: stores.jobStore,
 	deliver: deliverJobResult,
-	// BYOK (owner, 2026-09-22): job engines resolve the chain — role
-	// override → slot → NOTHING — read FRESH per job (a settings PUT
-	// between dispatch and spawn lands); an empty chain flows through as
-	// undefined and the runner refuses the spawn honestly.
+	// BYOK: resolve the role override and slot fresh per job, including
+	// the cheap role default. An empty chain is refused by the runner.
 	engineFor: (role) =>
 		resolveEngine(role),
 	// Key-presence gate (provider-key interlude, 2026-09-25): the runner
@@ -141,10 +139,8 @@ export const extraction = createExtractionPipeline({
 	...stores,
 	// [i18n] Resolve the graph language for each extraction/audit stage.
 	getPropositionLanguage: () => effectiveSettings().graph.propositionLanguage,
-	// BYOK (owner, 2026-09-22): the extraction stages resolve the chain —
-	// role override → slot → NOTHING — read FRESH per stage call; an empty
-	// chain flows through as undefined and the pipeline refuses the run
-	// with the typed ModelsNotConfiguredError. Direct test values still win.
+	// Resolve fresh per stage, using strong when cheap is unpicked. The
+	// pipeline reports an empty chain with ModelsNotConfiguredError.
 	engineFor: (role) =>
 		resolveEngine(role),
 	// Key-presence gate (provider-key interlude, 2026-09-25): same check
@@ -166,10 +162,7 @@ setTurnRunner(async (chatId, input) => {
 	await res.arrayBuffer().catch(() => undefined);
 	return res.status;
 });
-/** The settings-resolved engine for one role — BYOK (owner, 2026-09-22):
- *  the chain (role override → slot → NOTHING) may end empty, and undefined
- *  flows through to the per-need refusal gates (runner/extraction), read
- *  FRESH so a settings PUT between dispatch and spawn lands. */
+/** Read fresh before each job or stage so saved picks take effect there. */
 function resolveEngine(role: ModelRole): PiEngine | undefined {
 	const spec = resolveRoleSpec(role, stores.settingsStore.readSettings());
 	return spec ? piEngineForSpec(spec, true, undefined, retentionForSlot(ROLE_SLOT[role])) : undefined;
@@ -186,6 +179,25 @@ setJobRespawn((jobId) => void jobRunner.runJob(jobId));
 // built in this composition root, so the seam is installed here — the
 // tools read it fresh per call (allowed folders + the app's private paths).
 setFileAccessPolicy(fileAccessPolicy);
+
+/** Fit picked points into the space left by the live conversation. Only the
+ * transient message content is shortened; the record and card keep all picks. */
+export function fitGraphContext(
+	messages: readonly LhMessage[], budget: number, systemPromptTokens: number, model?: PiEngine["model"],
+): readonly LhMessage[] {
+	const compaction = activeCompactionOf(messages);
+	const start = compaction ? keptIndexFor(messages, compaction) : 0;
+	const marker = messages.find((message, i) => i >= start && message.role === "custom" && message.customType === "graph-context");
+	if (!marker || marker.role !== "custom") return messages;
+	const rest = messages.map((message) => message === marker ? { ...marker, content: "" } : message);
+	const available = budget - systemPromptTokens - estimateTokens(toLlmMessages(asAgentMessages(rest)), model);
+	if (estimateMessageTokens(marker) <= available) return messages;
+	const note = "\n[Additional selected knowledge points are saved in the session.]";
+	const chars = Math.max(0, available * 4);
+	const cut = marker.content.lastIndexOf("\n", chars - note.length);
+	const content = cut > 0 ? marker.content.slice(0, cut).trimEnd() + note : chars >= note.length ? note.trim() : "…";
+	return messages.map((message) => message === marker ? { ...marker, content } : message);
+}
 
 /** The route-facing entry: parse {chatId, input} and run one turn. */
 export async function handleChatRequest(
@@ -375,7 +387,7 @@ export async function handleChatInput(
 	const thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
 	const systemPromptTokens = Math.ceil(composeInstructions(record.kind === "practice" ? "practice" : "teacher").length / 4);
 	const estimateModel = effective.compaction.includeReasoning ? conversationEngine.model : undefined;
-	const fitsSideContext = (messages: readonly LhMessage[]) => {
+	const contextBudget = (messages: readonly LhMessage[]) => {
 		const live = messages.filter((message) => (message as { role: string }).role !== "system");
 		// Hard admission is not the compaction trigger. CLI capacity comes from
 		// this request's latest matching session report, never catalog placeholders.
@@ -387,8 +399,12 @@ export async function handleChatInput(
 		const savedIds = new Set(saved.map((message) => message.id));
 		const reportHistory = saved.length ? [...saved, ...live.filter((message) => !savedIds.has(message.id))] : live;
 		const window = sideContextWindow(reportHistory, conversationEngine.model, contextWindow, input.type === "retry");
-		const budget = window === undefined ? thresholdTokens : Math.max(1, window - Math.min(COMPACTION_RESERVE_TOKENS, conversationEngine.model.maxTokens));
-		return projectedContextTokens(live, systemPromptTokens, estimateModel) <= budget;
+		return window === undefined ? thresholdTokens : Math.max(1, window - Math.min(COMPACTION_RESERVE_TOKENS, conversationEngine.model.maxTokens));
+	};
+	const fitGraphContextForTurn = (messages: readonly LhMessage[]) => fitGraphContext(messages, contextBudget(messages), systemPromptTokens, estimateModel);
+	const fitsSideContext = (messages: readonly LhMessage[]) => {
+		const live = messages.filter((message) => (message as { role: string }).role !== "system");
+		return projectedContextTokens(live, systemPromptTokens, estimateModel) <= contextBudget(live);
 	};
 	const sideBudgetError = () => new Error(SIDE_CONTEXT_BUDGET_ERROR);
 	const beforeCompaction = record.messages;
@@ -593,7 +609,7 @@ export async function handleChatInput(
 	}, afterInput);
 	const withSideQuestions = input.type === "answer" || input.type === "retry-question" || input.type === "plugin-question-answer" ? [...appends, ...sideQuestions] : [...sideQuestions, ...appends];
 	const prospective = [...record.messages, ...withSideQuestions].filter((message) => !retryOmissions.has(message.id));
-	const sideContextBlocked = sideQuestions.length > 0 && !fitsSideContext(prospective);
+	const sideContextBlocked = sideQuestions.length > 0 && !fitsSideContext(fitGraphContextForTurn(prospective));
 	// An automatic batch has not been admitted; refuse it without persisting
 	// its markers. Its existing caller retains/restores the queued work.
 	if (sideContextBlocked && isSubscriptionProvider(conversation.provider) && input.type === "steers") {
@@ -608,7 +624,7 @@ export async function handleChatInput(
 	// tail to start continue(), so its temporary history omits the trailing
 	// failures only. Count that SAME temporary prefix at settlement, or the
 	// retained failures would make persistTurn skip genuinely new output.
-	const agentMessages = input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged;
+	const agentMessages = fitGraphContextForTurn(input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged);
 	const stagedAutomatic = isSubscriptionProvider(conversation.provider) && input.type === "steers";
 	let persistBaseCount = stagedAutomatic ? record.messages.length : agentMessages.length;
 	try {
