@@ -33,6 +33,7 @@ import {
 } from "react";
 import {
 	activeThemeVars,
+	builtinThemeCatalog,
 	BUILTIN_THEMES,
 	effectiveColors,
 	FACTORY_SETTINGS,
@@ -136,6 +137,7 @@ interface AppearanceContextValue {
 	colors: ThemeColors;
 	/** Presets, then imported customs. */
 	themes: Theme[];
+	trashedThemes: Theme[];
 	/** Re-read the catalog after an import or a removal. */
 	refreshThemes: () => Promise<void>;
 	/** Called by the settings page after a successful section PUT. */
@@ -151,6 +153,7 @@ const AppearanceContext = createContext<AppearanceContextValue>({
 	activeTheme: DEFAULT_CONTEXT_THEME,
 	colors: DEFAULT_CONTEXT_THEME.colors,
 	themes: [...BUILTIN_THEMES],
+	trashedThemes: [],
 	refreshThemes: async () => {},
 	onAppearanceChange: () => {},
 });
@@ -172,9 +175,10 @@ export function AppearanceProvider({
 }) {
 	const { setLanguage } = useI18n();
 	const [delta, setDelta] = useState<AppearanceSettings | undefined>(initialAppearance);
-	const [themes, setThemes] = useState<Theme[]>(() =>
-		initialTheme.builtin ? [...BUILTIN_THEMES] : [...BUILTIN_THEMES, initialTheme],
-	);
+	const [customs, setCustoms] = useState<Theme[]>(() => initialTheme.builtin ? [] : [initialTheme]);
+	const [trashedCustoms, setTrashedCustoms] = useState<Theme[]>([]);
+	const themes = useMemo(() => [...builtinThemeCatalog(delta), ...customs], [delta, customs]);
+	const trashedThemes = useMemo(() => [...builtinThemeCatalog(delta, true), ...trashedCustoms], [delta, trashedCustoms]);
 	const appliedRef = useRef<string>("");
 	const appearance = useMemo(() => resolveAppearance(delta), [delta]);
 	const [systemDark, setSystemDark] = useState(true);
@@ -188,8 +192,8 @@ export function AppearanceProvider({
 	}, []);
 	const themeId = modeThemeId(delta, systemDark);
 	const activeTheme = useMemo(
-		() => resolveTheme(themeId, themes.filter((t) => !t.builtin)),
-		[themeId, themes],
+		() => resolveTheme(themeId, customs, delta),
+		[themeId, customs, delta],
 	);
 	const mode = activeTheme.mode;
 	const colors = useMemo(() => effectiveColors(activeTheme, appearance), [activeTheme, appearance]);
@@ -247,8 +251,9 @@ export function AppearanceProvider({
 		try {
 			const res = await fetch("/api/themes");
 			if (!res.ok) return;
-			const body = (await res.json()) as { themes?: Theme[] };
-			if (Array.isArray(body.themes)) setThemes(body.themes);
+			const body = (await res.json()) as { themes?: Theme[]; trashed?: Theme[] };
+			if (Array.isArray(body.themes)) setCustoms(body.themes.filter((theme) => !theme.builtin));
+			if (Array.isArray(body.trashed)) setTrashedCustoms(body.trashed.filter((theme) => !theme.builtin));
 		} catch {
 			/* the presets stay — not worth a crash */
 		}
@@ -267,8 +272,8 @@ export function AppearanceProvider({
 	}, [setLanguage]);
 
 	const value = useMemo(
-		() => ({ appearance, delta, resolvedMode: mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange }),
-		[appearance, delta, mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange],
+		() => ({ appearance, delta, resolvedMode: mode, activeTheme, colors, themes, trashedThemes, refreshThemes, onAppearanceChange }),
+		[appearance, delta, mode, activeTheme, colors, themes, trashedThemes, refreshThemes, onAppearanceChange],
 	);
 	return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;
 }

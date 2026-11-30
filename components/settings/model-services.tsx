@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { useT } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n";
 import {
   modelPurposes,
   serviceLevels,
@@ -13,6 +13,7 @@ import { notifySettingsSaved } from "@/components/settings-signal";
 type Provider = ModelService & { keyPresent?: boolean; keySource?: string };
 type View = {
   providers: Provider[];
+  trashed?: Provider[];
   defaults: ModelServices["defaults"];
   available: ModelCatalogEntry[];
   addable: { id: string; name: string }[];
@@ -28,7 +29,8 @@ const blank: Provider = {
   models: [],
 };
 export function ModelServicesPanel() {
-  const t = useT();
+  const { t, locale } = useI18n();
+  const zh = locale === "zh-CN";
   const [view, setView] = useState<View>(),
     [selected, setSelected] = useState<Provider>(),
     [key, setKey] = useState(""),
@@ -38,6 +40,7 @@ export function ModelServicesPanel() {
     [search, setSearch] = useState(""),
     [manual, setManual] = useState(""),
     [builtin, setBuiltin] = useState(""),
+    [showTrash, setShowTrash] = useState(false),
     [defaults, setDefaults] = useState<ModelServices["defaults"]>({}),
     [tested, setTested] = useState<{
       id: string;
@@ -87,7 +90,7 @@ export function ModelServicesPanel() {
   useEffect(() => {
     void load();
   }, [load]);
-  const choose = (provider: Provider) => {
+  const choose = (provider: Provider | undefined) => {
     setSelected(structuredClone(provider));
     setKey("");
     setVisible(false);
@@ -134,6 +137,17 @@ export function ModelServicesPanel() {
       setMessage(t("services.saved"));
       notifySettingsSaved("models");
     });
+  const move = (action: "delete" | "restore" | "purge", provider: Provider) =>
+    act(async () => {
+      const data: View = await request({ action, id: provider.id });
+      setView(data);
+      setDefaults(data.defaults);
+      if (action === "delete") {
+        choose(data.providers[0]);
+        setMessage(zh ? "已移到回收站。" : "Moved to trash.");
+      }
+      notifySettingsSaved("models");
+    });
   const test = (id?: string) =>
     act(async () => {
       const data = await request({
@@ -158,6 +172,7 @@ export function ModelServicesPanel() {
       {label}
     </label>
   );
+  const trashed = view?.trashed ?? [];
   return (
     <div className="space-y-6" data-testid="model-services-panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -207,7 +222,7 @@ export function ModelServicesPanel() {
                   {t("services.type")}
                   <select
                     className="lh-field mt-1 w-full"
-                    disabled={Boolean(selected.id)}
+                    disabled={Boolean(selected.id && !selected.managed)}
                     value={builtin ? "builtin" : selected.type}
                     onChange={(event) => {
                       update({ type: event.target.value as Provider["type"] });
@@ -216,7 +231,7 @@ export function ModelServicesPanel() {
                   >
                     <option value="openai">{t("services.openai")}</option>
                     <option value="anthropic">{t("services.anthropic")}</option>
-                    <option value="builtin">{t("services.builtin")}</option>
+                    <option value="builtin" disabled={Boolean(selected.id && selected.managed)}>{t("services.builtin")}</option>
                     <option value="cli" disabled>
                       {t("services.cli")}
                     </option>
@@ -320,7 +335,7 @@ export function ModelServicesPanel() {
                 <button
                   type="button"
                   className="lh-button lh-button-primary"
-                  disabled={busy || !selected.name}
+                  disabled={busy || !(selected.name.trim() || selected.baseUrl?.trim())}
                   onClick={save}
                 >
                   {t(busy ? "services.busy" : "services.save")}
@@ -337,18 +352,7 @@ export function ModelServicesPanel() {
                   type="button"
                   className="lh-button text-destructive"
                   disabled={busy || !selected.id}
-                  onClick={() =>
-                    void act(async () => {
-                      const data: View = await request({
-                        action: "delete",
-                        id: selected.id,
-                      });
-                      setView(data);
-                      setSelected(data.providers[0]);
-                      setMessage(t("services.deleted"));
-                      notifySettingsSaved("models");
-                    })
-                  }
+                  onClick={() => void move("delete", selected)}
                 >
                   {t("services.delete")}
                 </button>
@@ -620,6 +624,24 @@ export function ModelServicesPanel() {
             </p>
           )}
         </div>
+      </div>
+      <div className="space-y-2">
+        <button type="button" className="lh-button" aria-expanded={showTrash} onClick={() => setShowTrash(!showTrash)}>
+          {zh ? `回收站（${trashed.length}）` : `Trash (${trashed.length})`}
+        </button>
+        {showTrash && (trashed.length ? <ul className="divide-y rounded-md border px-3">
+          {trashed.map((provider) => <li className="flex flex-wrap items-center gap-2 py-2 text-sm" key={provider.id}>
+            <span className="min-w-0 flex-1 break-words">{provider.name}</span>
+            <button type="button" className="lh-button" disabled={busy} onClick={() => void move("restore", provider)}>
+              {t("main.restoreSession")}
+            </button>
+            <button type="button" className="lh-button text-destructive" disabled={busy} onClick={() => {
+              if (window.confirm(zh ? `彻底删除「${provider.name}」？删了就找不回来了。` : `Permanently delete ${provider.name}? You can’t recover it.`)) {
+                void move("purge", provider);
+              }
+            }}>{zh ? "彻底删除" : "Delete permanently"}</button>
+          </li>)}
+        </ul> : <p className="text-sm text-muted-foreground">{zh ? "回收站是空的" : "The trash is empty."}</p>)}
       </div>
       <section className="space-y-3 border-t pt-5">
         <h3 className="font-semibold">{t("services.defaults")}</h3>
