@@ -31,7 +31,7 @@ import { z } from "zod";
 import { Auth, canCall, installToolPolicy, registryErrorResult, ReviewRegistryUnavailable, sendJson, type RequestContext } from "./auth";
 import { startVoiceJobs } from "./voice-jobs.ts";
 import { registerReviewTools } from "./review-tools.ts";
-import { publicBaseUrl, safeVoiceLogPath } from "./voice-capability.ts";
+import { publicBaseUrl, VoiceError } from "./voice-capability.ts";
 import { speechDependencies } from "./voice-speech.ts";
 import { handleVoiceRequest } from "./voice-http.ts";
 import { createT } from "@/lib/i18n/translate";
@@ -111,8 +111,9 @@ async function lh(pathname: string, init: RequestInit = {}, allowError = false):
 	let res: Response;
 	try {
 		res = await fetch(target.base + pathname, { ...init, headers: { ...target.headers, ...(init.headers as Record<string, string> | undefined) } });
-	} catch {
+	} catch (error) {
 		cached = undefined;
+		if (allowError) throw error;
 		throw new LhDown("LearnHarness 刚刚断开了连接（可能被关掉了）。请在电脑上重新启动后再试。");
 	}
 	if (!res.ok && !allowError) {
@@ -271,8 +272,9 @@ async function startSession(body: { title: string; kind?: "practice"; graphConte
 	const { id } = await postJson<{ id: string }>("/api/chats", body);
 	identified?.(id);
 	try { await onCreated?.(id); }
-	catch {
-		throw new ReviewRegistryUnavailable(`Review chat was created but could not be recorded; the first teacher input was not sent. Recover the review registry before retrying. session_id=${id}`);
+	catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		throw new ReviewRegistryUnavailable(`Review chat was created but could not be recorded; the first teacher input was not sent. session_id=${id}: ${message}`, { cause: error });
 	}
 	const turn = beginTurn(id, { type: "text", text: body.title });
 	if (!wait) return accepted(id, turn);
@@ -311,17 +313,21 @@ const run = <A>(fn: (args: A) => Promise<Content[] | ToolPayload>) => async (arg
 		return { content, ...(!Array.isArray(output) && output.isError ? { isError: true, _meta: { status: output.httpStatus ?? 500 } } : {}), structuredContent: { spoken: !Array.isArray(output) && output.spoken ? output.spoken : voiceRender(text), data: Array.isArray(output) ? { full_text: text } : output.data } };
 	} catch (error) {
 		if (error instanceof ReviewRegistryUnavailable) return registryErrorResult(error);
-		return { content: [{ type: "text" as const, text: (error as Error).message }], structuredContent: { spoken: voiceRender((error as Error).message), data: { status: (error as { status?: number }).status === 409 ? "busy" : "error", http_status: (error as { status?: number }).status ?? 500, cause: (error as { cause?: string }).cause ?? "request_failed" } }, _meta: { status: (error as { status?: number }).status ?? 500 }, isError: true };
+		const details = error as { status?: number; cause?: string } | null;
+		const status = error instanceof VoiceError ? error.httpStatus : details?.status ?? 500;
+		const message = error instanceof Error ? error.message : String(error);
+		return { content: [{ type: "text" as const, text: message }], structuredContent: { spoken: voiceRender(message), data: { status: status === 409 ? "busy" : "error", http_status: status, cause: error instanceof VoiceError ? error.code : details?.cause ?? "request_failed" } }, _meta: { status }, isError: true };
 	}
 };
 
 function buildServer(context: RequestContext, requestHost?: string): McpServer {
 	const server = new McpServer({ name: "learnharness", version: "1.0.0" }, { instructions: INSTRUCTIONS });
 	installToolPolicy(server, context, auth);
-	registerReviewTools(server, (pathname, init) => lh(pathname, init, true));
+	const request = (pathname: string, init?: RequestInit) => lh(pathname, init, true);
+	registerReviewTools(server, request);
 	registerCaptureTools(server, { request: lh, owner: () => context.identity!.key, budget: captureBudget });
-	registerLearningCardTools(server, { request: lh, scope: () => context.identity?.scope ?? "read" });
-	registerPlanTools(server, { request: lh });
+	registerLearningCardTools(server, { request, scope: () => context.identity?.scope ?? "read" });
+	registerPlanTools(server, { request });
  language.register(server, publicBaseUrl(requestHost));
 
 	const jsonContent = (value: unknown): Content[] => [{ type: "text", text: JSON.stringify(value) }];
@@ -393,7 +399,7 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 		inputSchema: {
 			wait: z.boolean().default(true).describe("Phone clients: use false for an immediate status and poll get_session. True preserves the long wait."),
 			render: z.enum(["text", "voice"]).default("text"),
-			event_id: z.string().min(1).max(256).optional().describe("Client request id: retries recover the same session without another daily call (7 days)."),
+			event_id: z.string().min(1).max(256).optional().describe("Client request id: retries recover the same session (7 days)."),
 			mode: z.enum(["lesson", "practice", "language", "review"]),
 			topic: z.string().optional().describe("Lesson/practice topic, or the language situation, in the learner's own words. Required for lesson and practice."),
 			target_language: z.string().optional().describe("mode=language: language code to learn (default en)."),
@@ -401,7 +407,8 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 			review_group: z.number().int().min(1).optional().describe("mode=review: which group from learning_overview (default 1)."),
 		},
 	}, run(async args => {
-		const { mode, topic, target_language, native_language, review_group, wait, render, event_id } = args;
+		const { mode, topic, target_language, native_language, review_group, wait, render } = args;
+		const event_id = args.event_id ?? auth.startRequests.automaticEvent(context.identity!.key, args);
 		const work = async (identified?: (id: string) => void): Promise<Content[] | ToolPayload> => {
 		if (mode === "review") {
 			const review = await getJson<ReviewSnapshot>("/api/review");
@@ -416,13 +423,13 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 		if (!topic?.trim()) return [{ type: "text", text: `Ask the learner what topic they want for this ${mode} first, then call start_session again with topic.` }];
 		return startSession({ title: topic.trim(), ...(mode === "practice" ? { kind: "practice" as const } : {}) }, undefined, wait, render, identified);
 		};
-		return event_id ? auth.startRequests.execute(context.identity!.key, args, work, async id => {
+		return auth.startRequests.execute(context.identity!.key, { ...args, event_id }, work, async id => {
 			if (context.identity?.scope === "review" && !await auth.reviewSessions.has(id)) throw new ReviewRegistryUnavailable("Created review is not registered; retry after registry recovery.");
 			const turn = sessionTurns.get(id);
 			if (turn?.status === "pending") return accepted(id, turn);
 			const record = await getChat(id);
 			return view(record, 0, !record.turnInFlight, [], render, wait);
-		}) : work();
+		});
 	}));
 
 	server.registerTool("send_message", {
@@ -591,16 +598,20 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 async function readBody(req: IncomingMessage): Promise<unknown> {
 	const chunks: Buffer[] = [];
 	let size = 0;
-	for await (const chunk of req) {
+	for await (const chunk of req.iterator({ destroyOnReturn: false })) {
 		size += (chunk as Buffer).length;
-		if (size > 20 * 1024 * 1024) throw new Error("request too large");
+		if (size > 20 * 1024 * 1024) {
+			req.resume();
+			throw Object.assign(new Error("request too large"), { status: 413 });
+		}
 		chunks.push(chunk as Buffer);
 	}
-	return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+	try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+	catch (error) { throw Object.assign(error as SyntaxError, { status: 400, rpcCode: -32700 }); }
 }
 
 const auth = new Auth();
-const captureBudget = new CaptureByteBudget(path.join(path.dirname(auth.daily.file), "capture-bytes"), positiveCaptureSetting(process.env, "LH_CAPTURE_DAILY_BYTES", 1024 ** 3));
+const captureBudget = new CaptureByteBudget(path.join(auth.dataDir, "capture-bytes"), positiveCaptureSetting(process.env, "LH_CAPTURE_DAILY_BYTES", 1024 ** 3));
 const voiceJobs = startVoiceJobs(process.env.LH_VOICE_DATA_DIR ?? path.join(os.homedir(), ".learnharness-mcp", "voice"), speechDependencies({
 	getChat: async id => (await lh(`/api/chats/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10_000) })).json(),
 	request: (pathname, init = {}) => lh(pathname, { ...init, signal: init.signal ?? AbortSignal.timeout(10_000) }),
@@ -608,38 +619,49 @@ const voiceJobs = startVoiceJobs(process.env.LH_VOICE_DATA_DIR ?? path.join(os.h
 const language = languageTools(lh, process.env.LH_VOICE_DATA_DIR ?? path.join(os.homedir(), ".learnharness-mcp", "voice"), process.env.LH_DATA_DIR ?? path.resolve("data"), voiceJobs);
 const toolListNotifications = new ToolListNotifications();
 const http = createServer(async (req, res) => {
-	let pathname: string;
-	try { pathname = new URL(req.url ?? "/", "http://localhost").pathname; }
-	catch { return sendJson(res, 400, { error: "invalid request URL" }); }
-	const context = await auth.authorizeHttp(req, res, pathname, token => voiceJobs.verifyCapability(token) || language.verify(token));
-	if (!context) return;
-	res.once("finish", () => console.log(`${new Date().toISOString()} ${req.method} ${safeVoiceLogPath(pathname)} ${res.statusCode}`));
-	if (await language.handle(req,res,pathname)) return;
-	if (await handleVoiceRequest(req, res, pathname, voiceJobs, scope => !!context.identity && canCall(context.identity.scope, "prepare_audio_upload") && scope === "review")) return;
-	if (pathname !== "/mcp") return sendJson(res, 404, { error: "not found; the MCP endpoint is /mcp" });
-	res.setHeader("Cache-Control", "no-store");
-	if (req.method === "GET" && req.headers.accept?.includes("text/event-stream") && context.identity) {
-		const discovery = buildServer(context, req.headers.host);
-		const names = [...context.registered!].filter(name => canCall(context.identity!.scope, name));
-		await discovery.close();
-		toolListNotifications.subscribe(context.identity.key, names, res);
-		return;
-	}
-	if (req.method !== "POST") {
-		return sendJson(res, 405, { jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null }, { Allow: "POST, GET" });
-	}
+	let location = "request URL";
 	try {
+		const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+		location = "authorizeHttp";
+		const context = await auth.authorizeHttp(req, res, pathname, token => voiceJobs.verifyCapability(token) || language.verify(token));
+		if (!context) return;
+		location = "voice route";
+		if (await language.handle(req, res, pathname)) return;
+		if (await handleVoiceRequest(req, res, pathname, voiceJobs, scope => !!context.identity && canCall(context.identity.scope, "prepare_audio_upload") && scope === "review")) return;
+		if (pathname !== "/mcp") return sendJson(res, 404, { error: "not found; the MCP endpoint is /mcp" });
+		res.setHeader("Cache-Control", "no-store");
+		if (req.method === "GET" && req.headers.accept?.includes("text/event-stream") && context.identity) {
+			location = "tools/list subscription";
+			const discovery = buildServer(context, req.headers.host);
+			const names = [...context.registered!].filter(name => canCall(context.identity!.scope, name));
+			await discovery.close();
+			toolListNotifications.subscribe(context.identity.key, names, res);
+			return;
+		}
+		if (req.method !== "POST") {
+			return sendJson(res, 405, { jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null }, { Allow: "POST, GET" });
+		}
+		location = "readBody";
 		const body = await readBody(req);
+		location = "MCP dispatch";
 		const server = buildServer(context, req.headers.host);
 		if (context.identity) toolListNotifications.observe(context.identity.key, [...context.registered!].filter(name => canCall(context.identity!.scope, name)));
-		if (!await auth.authorizeTool(body, context, res, context.registered!)) { await server.close(); return; }
+		res.on("close", () => { void server.close(); });
+		location = "authorizeTool";
+		if (!await auth.authorizeTool(body, context, res, context.registered!)) return;
+		location = "MCP transport";
 		const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-		res.on("close", () => { void transport.close(); void server.close(); });
+		res.on("close", () => { void transport.close(); });
 		await server.connect(transport);
 		await transport.handleRequest(req, res, body);
-	} catch {
-		context.result = "invalid_request";
-		if (!res.headersSent) sendJson(res, 400, { jsonrpc: "2.0", error: { code: -32700, message: "Invalid request" }, id: null });
+	} catch (error) {
+		console.error(`MCP ${location}`, error instanceof Error ? error.constructor.name : typeof error);
+		if (res.headersSent || res.destroyed) return;
+		const details = error as { status?: number; rpcCode?: number } | null;
+		const status = error instanceof VoiceError ? error.httpStatus : details?.status ?? (location === "request URL" ? 400 : 500);
+		const message = error instanceof Error ? error.message : String(error);
+		if (location === "authorizeTool" && error instanceof ReviewRegistryUnavailable) sendJson(res, status, { error: message });
+		else sendJson(res, status, { jsonrpc: "2.0", error: { code: details?.rpcCode ?? -32000, message }, id: null });
 	}
 });
 http.requestTimeout = 0; // tool calls wait for the tutor (up to LH_WAIT_MS)
