@@ -51,10 +51,14 @@ describe("bundled OpenRouter free catalog (offline, no live discovery)", { concu
 			} finally { process.env = before; globalThis.fetch = originalFetch; }
 		});
 	}
-	it("removed/unknown native models remain unpriced and unresolvable, never aliased to a paid fallback", () => {
+	it("unlisted native models keep their original IDs and remain unpriced", () => {
 		for (const id of ["openai/gpt-3.5-turbo", "removed/no-such-model"]) {
 			assert.equal(callCost({ inputTokens: 1, outputTokens: 1 }, `openrouter:${id}`), null);
-			assert.throws(() => piEngineForSpec({ provider: "openrouter", id }), /catalog has no model/);
+			assert.equal(piModels().getModel("openrouter", id), undefined);
+			const { model } = piEngineForSpec({ provider: "openrouter", id });
+			assert.equal(model.id, id);
+			assert.equal(model.provider, "openrouter");
+			assert.equal(model.api, "openai-completions");
 		}
 	});
 });

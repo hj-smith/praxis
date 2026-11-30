@@ -2,6 +2,7 @@
 import { normalizeBaseUrl, type CustomProviderSettings } from "./settings.ts";
 
 export const CUSTOM_AUTH_BINDING = "__learnharness_custom_provider_binding";
+export const CUSTOM_ADDRESS_CHANGED = "地址改了，请重新填一次密钥";
 export interface CustomAuthBinding {
 	version: 1;
 	id: string;

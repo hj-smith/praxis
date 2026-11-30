@@ -13,7 +13,7 @@ import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { lazyApi, lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type ModelRole } from "../../config.ts";
-import { DEFAULT_THINKING_ORDER } from "../core/settings.ts";
+import { CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW, CUSTOM_MODEL_DEFAULT_MAX_TOKENS, DEFAULT_THINKING_ORDER } from "../core/settings.ts";
 import packageMetadata from "../../package.json" with { type: "json" };
 import { chatGPTModel } from "./chatgpt-bridge.ts";
 import { chatGPTStream } from "./chatgpt-stream.ts";
@@ -158,12 +158,33 @@ export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (
 	const models: Models = piModels();
  if (providerSource?.modelPolicy?.(spec.provider, spec.id).available === false) throw new Error("Selected model is disabled. Choose an enabled model in settings.");
 	const nativeId = nativeSubscriptionId(spec.provider);
+	const modelForId = (collection: Models): Model<Api> | undefined => {
+		const provider = collection.getProvider(spec.provider);
+		if (!provider) return;
+		const catalog = collection.getModels(spec.provider);
+		const template = catalog.find((model) => model.baseUrl === provider.baseUrl) ?? catalog[0];
+		if (template) return { ...template, id: spec.id, name: spec.id };
+		return {
+			id: spec.id,
+			name: spec.id,
+			provider: spec.provider,
+			api: "openai-completions",
+			baseUrl: provider.baseUrl ?? "",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW,
+			maxTokens: CUSTOM_MODEL_DEFAULT_MAX_TOKENS,
+			type: "chat",
+		};
+	};
 	const registeredModel = spec.provider === "chatgpt" ? chatGPTModel(spec.id) : nativeId ? nativeSubscriptionModel(spec.provider, spec.id) : models.getModel(spec.provider, spec.id);
+	const resolvedModel = registeredModel ?? modelForId(models);
 	const custom = providerSource?.isCustom(spec.provider) ?? false;
 	// Custom endpoint owners authorize image attempts independently of sparse
 	// discovery metadata. Never promote the registered/catalog capabilities.
 	const permitImages = (value: Model<Api>): Model<Api> => spec.provider === "custom" && providerSource?.modelPolicy?.(spec.provider,spec.id).image !== false ? ({ ...value, input: ["text", "image"] }) : value;
-	const model = custom && registeredModel ? permitImages(registeredModel) : registeredModel;
+	const model = custom && resolvedModel ? permitImages(resolvedModel) : resolvedModel;
 	if (!model) {
 		throw new Error(`${spec.provider} catalog has no model ${spec.id}`);
 	}
@@ -201,7 +222,7 @@ export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (
 				// existing default order), not a previous metadata snapshot's clamp.
 				// Pi retains the setup of an operation already in flight.
 				const current = piModels();
-				const currentModel = current.getModel(spec.provider, spec.id);
+				const currentModel = current.getModel(spec.provider, spec.id) ?? (registeredModel ? undefined : modelForId(current));
 				if (!currentModel) return lazyStream(requestModel, async () => { throw new Error("The selected custom model is unavailable."); });
 				const currentLevel = thinkingPreference
 					? clampThinkingLevel(currentModel, thinkingPreference)
