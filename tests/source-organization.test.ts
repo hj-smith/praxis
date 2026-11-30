@@ -93,6 +93,15 @@ it("action validation rejects invalid shapes and trims names including a blank f
 	assert.deepEqual(parseOrganizationAction({ action: "rename-source", id: "s1", name: "  New name  " }), { action: "rename-source", id: "s1", name: "New name" });
 });
 
-it("corrupt/newer organization refuses instead of silently resetting or allowing cycles", () => {
-	for (const raw of [{ version: 2, folders: [], placements: {} }, { version: 1, folders: [{ id: "a", name: "A", parentId: "a", createdAt: "x" }], placements: {} }, { version: 1, folders: [], placements: { s: { folderId: "gone" } } }]) assert.throws(() => parseSourceOrganization(raw), /invalid or newer/);
+it("reads the recognizable entries of a newer organization and counts malformed rows and cycles", () => {
+	const folder = (id: string, parentId: string | null) => ({ id, parentId, name: id, createdAt: "now" });
+	const good = [folder("parent", null), folder("child", "parent")];
+	const raw = {
+		version: 2,
+		folders: [good[1], folder("a", "b"), folder("b", "a"), { id: "bad", name: 42 }, good[0]],
+		placements: { good: { folderId: "child" }, orphan: { folderId: "a" } },
+	};
+	assert.deepEqual(parseSourceOrganization(raw), {
+		version: 2, folders: [good[1], good[0]], placements: { good: raw.placements.good }, unreadableCount: 4,
+	});
 });

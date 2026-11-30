@@ -22,7 +22,8 @@ interface LibraryDependencies {
 	indexer: (changedPaths: string[], extract: boolean) => Promise<LibraryIndexSummary[]>;
 }
 
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
+export type NamedLibraryRoot = LibraryRoot & { displayName?: string };
+
 const FORMATS = new Set([".md", ".txt", ".html", ".pdf", ".docx", ".pptx", ".epub", ".xlsx"]);
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const sourceId = (filePath: string) => `src_${hash(filePath).slice(0, 12)}`;
@@ -52,21 +53,21 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		}
 	}
 
-	function read(): LibraryRoot[] {
+	function read(): NamedLibraryRoot[] {
 		try {
-			return (JSON.parse(fs.readFileSync(deps.file, "utf8")) as { roots: LibraryRoot[] }).roots;
+			return (JSON.parse(fs.readFileSync(deps.file, "utf8")) as { roots: NamedLibraryRoot[] }).roots;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 			throw error;
 		}
 	}
 
-	function write(roots: LibraryRoot[]): void {
+	function write(roots: NamedLibraryRoot[]): void {
 		fs.mkdirSync(path.dirname(deps.file), { recursive: true });
 		fs.writeFileSync(deps.file, JSON.stringify({ roots }) + "\n");
 	}
 
-	function update(id: string, change: (root: LibraryRoot) => LibraryRoot): void {
+	function update(id: string, change: (root: NamedLibraryRoot) => NamedLibraryRoot): void {
 		write(read().map((root) => root.id === id ? change(root) : root));
 	}
 
@@ -79,7 +80,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		const roots = list();
 		const policy = resolvePolicy(deps.policy());
 		return roots.flatMap((root) => root.files.flatMap((file) => {
-			if (!FORMATS.has(path.extname(file.filePath).toLowerCase()) || file.size > MAX_FILE_BYTES) return [];
+			if (!FORMATS.has(path.extname(file.filePath).toLowerCase())) return [];
 			if (file.status === "skipped" && file.reason !== "Scanned PDF: no text layer") return [];
 			try {
 				const filePath = resolveSourcePath(file.filePath, policy);
@@ -90,7 +91,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		}));
 	}
 
-	async function scanRoot(id: string, extract: boolean): Promise<void> {
+	async function scanRoot(id: string, extract: boolean, restoreExclusions: boolean): Promise<void> {
 		const root = read().find((candidate) => candidate.id === id);
 		if (root === undefined) return; // Removal can precede a queued scan.
 		update(id, (current) => ({ ...current, status: "scanning", processed: 0, total: 0, changed: 0, error: undefined }));
@@ -99,6 +100,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		const previous = new Map(root.files.map((file) => [file.filePath, file]));
 		try {
 			const policy = resolvePolicy(deps.policy());
+			const visited = new Set<string>();
 			async function visit(namedPath: string): Promise<void> {
 				let filePath: string;
 				try {
@@ -111,6 +113,8 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 					update(id, (current) => ({ ...current, processed: files.length, total: files.length }));
 					return;
 				}
+				if (visited.has(filePath)) return;
+				visited.add(filePath);
 				let stat: fs.Stats;
 				try {
 					stat = await fsp.stat(filePath);
@@ -122,19 +126,10 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 					return;
 				}
 				if (stat.isDirectory()) {
-					if (excludedDirectory(path.basename(namedPath))) return;
+					if (excludedDirectory(path.basename(filePath))) return;
 					const entries = await fsp.readdir(filePath, { withFileTypes: true });
 					for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
 						if (entry.isDirectory() && excludedDirectory(entry.name)) continue;
-						if (entry.isSymbolicLink()) {
-							const linkedPath = path.join(filePath, entry.name);
-							const link = await fsp.lstat(linkedPath);
-							files.push({
-								filePath: linkedPath, mtimeMs: link.mtimeMs, size: link.size, hash: "", status: "skipped",
-								reason: "Symbolic links are not followed during directory scans.", chunks: 0, embedded: 0,
-							});
-							continue;
-						}
 						await visit(path.join(filePath, entry.name));
 					}
 					return;
@@ -143,8 +138,6 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 				let file: LibraryFile = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, hash: "", status: "ready", chunks: 0, embedded: 0 };
 				if (!FORMATS.has(path.extname(filePath).toLowerCase())) {
 					file = { ...file, status: "skipped", reason: "Unsupported format" };
-				} else if (stat.size > MAX_FILE_BYTES) {
-					file = { ...file, status: "skipped", reason: "File exceeds 25 MB" };
 				} else if (old !== undefined && old.mtimeMs === stat.mtimeMs && old.size === stat.size && old.hash !== "") {
 					file = old;
 				} else {
@@ -164,6 +157,12 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 				}));
 			}
 			await visit(root.path);
+			if (restoreExclusions && read().some((current) => current.id === id)) {
+				const excluded = exclusions();
+				const restored = new Set(files.map((file) => file.filePath));
+				const remaining = excluded.filter((filePath) => !restored.has(filePath));
+				if (remaining.length !== excluded.length) fs.writeFileSync(exclusionsFile, JSON.stringify(remaining) + "\n");
+			}
 			update(id, (current) => ({
 				...current, status: "embedding", files, processed: files.length, total: files.length, changed: changed.length,
 			}));
@@ -174,7 +173,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 				files: current.files.map((file) => {
 					const summary = indexed.get(file.filePath);
 					if (summary === undefined) return file;
-					const status = summary.reason === undefined ? "ready"
+					const status = summary.chunks > 0 || summary.reason === undefined ? "ready"
 						: summary.reason === "Scanned PDF: no text layer" ? "skipped" : "failed";
 					return { ...file, status, chunks: summary.chunks, embedded: summary.embedded ?? 0, reason: summary.reason };
 				}),
@@ -186,17 +185,17 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		}
 	}
 
-	function scan(id?: string, extract = false): void {
+	function scan(id?: string, extract = false, restoreExclusions = false): void {
 		opened = true;
 		const selected = read().filter((root) => id === undefined || root.id === id);
 		for (const root of selected) {
 			if (root.status === "scanning" || root.status === "embedding") continue;
 			update(root.id, (current) => ({ ...current, status: "scanning" }));
-			void enqueue(() => scanRoot(root.id, extract));
+			void enqueue(() => scanRoot(root.id, extract, restoreExclusions));
 		}
 	}
 
-	function list(): LibraryRoot[] {
+	function list(): NamedLibraryRoot[] {
 		if (!opened) {
 			opened = true;
 			write(read().map((root) => root.sync ? { ...root, status: "idle" } : root));
@@ -205,21 +204,39 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		return read();
 	}
 
-	function add(paths: string[], extract = false): LibraryRoot[] {
+	function register(paths: string[], extract: boolean) {
 		const policy = resolvePolicy(deps.policy());
 		const selected = paths.map((namedPath) => resolveSourcePath(namedPath, policy));
 		list();
 		const roots = read();
+		const added: string[] = [];
+		const duplicates = new Set<string>();
 		for (const filePath of selected) {
-			if (roots.some((root) => root.path === filePath)) continue;
+			if (roots.some((root) => root.path === filePath)) {
+				duplicates.add(filePath);
+				continue;
+			}
+			const id = `lib_${hash(filePath).slice(0, 12)}`;
+			added.push(id);
 			roots.push({
-				id: `lib_${hash(filePath).slice(0, 12)}`, path: filePath, addedAt: new Date().toISOString(), sync: true,
+				id, path: filePath, addedAt: new Date().toISOString(), sync: true,
 				lastScan: null, status: "idle", processed: 0, total: 0, changed: 0, files: [],
 			});
 		}
-		write(roots);
-		for (const filePath of selected) scan(roots.find((root) => root.path === filePath)!.id, extract);
-		return read();
+		if (added.length > 0) write(roots);
+		for (const id of added) scan(id, extract, true);
+		return { roots: read(), added, duplicates: [...duplicates] };
+	}
+
+	function add(paths: string[], extract = false): NamedLibraryRoot[] {
+		return register(paths, extract).roots;
+	}
+
+	async function renameResponse(request: Request): Promise<Response> {
+		const { id, displayName } = await request.json() as { id: string; displayName: string };
+		if (!read().some((root) => root.id === id)) return Response.json({ error: "这条资料已移出资料库。" }, { status: 404 });
+		update(id, (root) => ({ ...root, displayName: displayName.trim() }));
+		return Response.json({ roots: read() });
 	}
 
 	async function remove(id: string): Promise<void> {
@@ -237,7 +254,8 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 
 	async function addResponse(request: Request): Promise<Response> {
 		const { paths, extract = false } = await request.json() as { paths: string[]; extract?: boolean };
-		return Response.json({ roots: add(paths, extract) }, { status: 202 });
+		const result = register(paths, extract);
+		return Response.json(result, { status: result.added.length ? 202 : 200 });
 	}
 
 	async function scanResponse(request: Request): Promise<Response> {
@@ -253,7 +271,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 
 	return {
 		list, add, scan, remove, readLibrarySources: readSources, exclusions, settled: () => queue,
-		response, addResponse, scanResponse, removeResponse,
+		response, addResponse, renameResponse, scanResponse, removeResponse,
 	};
 }
 
@@ -261,6 +279,11 @@ const service = createLibraryService();
 export const readLibrarySources = service.readLibrarySources;
 export const libraryExclusions = service.exclusions;
 export const libraryResponse = service.response;
+export async function settledLibraryResponse(): Promise<Response> {
+	await service.settled();
+	return service.response();
+}
 export const addLibrary = service.addResponse;
+export const renameLibrary = service.renameResponse;
 export const scanLibrary = service.scanResponse;
 export const removeLibrary = service.removeResponse;

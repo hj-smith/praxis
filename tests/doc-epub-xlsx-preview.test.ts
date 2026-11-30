@@ -440,6 +440,31 @@ describe("PDF page PNG renderer and 16x16 grid figure bounding-box cropper", () 
 });
 
 describe("secure /api/library/preview authorization & route handler", () => {
+	it("opens a registered PDF larger than 25 MB and returns the requested page", async (context) => {
+		await fs.mkdir(PATHS.data, { recursive: true });
+		const dir = await fs.mkdtemp(path.join(PATHS.data, "preview-large-"));
+		context.after(() => fs.rm(dir, { recursive: true, force: true }));
+		const filePath = path.join(dir, "textbook.pdf");
+		await fs.writeFile(filePath, "");
+		await fs.truncate(filePath, 40 * 1024 * 1024);
+		const service = createLibraryPreviewService({
+			librarySources: () => [{ id: "src_large", filePath }],
+			graphSources: () => [],
+			policy: () => ({ restricted: false, folders: [] }),
+			renderPdfPage: async (canonical, page) => {
+				assert.equal(canonical, filePath);
+				assert.equal(page, 3);
+				return { page, totalPages: 7, width: 1, height: 1, dataUrl: "data:image/png;base64,eA==",
+				pageImageDataUrl: "data:image/png;base64,eA==", figures: [], textMarkdown: "The requested page" };
+			},
+		});
+		const result = await service.previewResponse(new Request("http://localhost/api/library/preview?sourceId=src_large&page=3"));
+		assert.equal(result.status, 200);
+		assert.deepEqual(await result.json(), {
+			ok: true, filePath, title: "textbook.pdf", ext: ".pdf", unverified: true, kind: "pdf", page: 3, totalPages: 7,
+			pageImageDataUrl: "data:image/png;base64,eA==", figures: [], textMarkdown: "The requested page",
+		});
+	});
 	it("rejects unregistered paths, path traversal, and sourceId mismatches with 403 while serving registered sources", async () => {
 		await fs.mkdir(PATHS.data, { recursive: true });
 		const tempDir = await fs.mkdtemp(path.join(PATHS.data, "preview-sec-"));
