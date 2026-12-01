@@ -1,7 +1,8 @@
 "use client";
 import { useT } from "@/lib/i18n";
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { cleanSvgMarkup } from "@/plugins/rich-code-blocks/src/svg-markup";
 import { MaximizeIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fitGraphView, fitZoomFor, zoomedGraphView, type Viewport } from "@/components/pan-zoom";
@@ -43,7 +44,7 @@ export interface SessionImage {
 
 export const SessionMermaidContext = createContext<{
 	openMermaid: (chart: string) => void;
-	openFigure: (svg: string, inverted: boolean) => void;
+	openFigure: (svg: string, inverted: boolean, inlineDiagram?: boolean) => void;
 	openImage?: (image: SessionImage) => void;
 } | null>(null);
 
@@ -75,6 +76,24 @@ export function chartSize(svg: string): { w: number; h: number } {
 	return { w: 600, h: 400 };
 }
 
+export function IsolatedSvg({ source, fullSize = false }: { source: string; fullSize?: boolean }) {
+	const mount = useCallback((host: HTMLDivElement | null) => {
+		if (!host) return;
+		const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+		const template = host.ownerDocument.createElement("template");
+		template.innerHTML = source;
+		const svg = template.content.firstElementChild;
+		if (!svg) return;
+		cleanSvgMarkup(svg);
+		const layout = host.ownerDocument.createElement("style");
+		layout.textContent = fullSize
+			? "svg:only-of-type { display: block; width: 100%; height: auto; }"
+			: ":host { display: flex; justify-content: center; }";
+		shadow.replaceChildren(layout, svg);
+	}, [source, fullSize]);
+	return <div ref={mount} className="w-full min-w-0 [contain:paint]" data-testid="isolated-svg" />;
+}
+
 /** The diagram focus: the chart at natural size inside a pan/zoom viewport
  *  (the plan popup's fit-floor semantics — fitGraphView/zoomedGraphView in
  *  pan-zoom.ts), Esc/X close. Renders its own copy of the chart (mermaid
@@ -88,12 +107,14 @@ export function MermaidOverlay({
 	svg: rawSvg,
 	image,
 	inverted = false,
+	inlineDiagram = false,
 	onClose,
 }: {
 	chart?: string;
 	svg?: string;
 	image?: SessionImage;
 	inverted?: boolean;
+	inlineDiagram?: boolean;
 	onClose: () => void;
 }) {
 	const t = useT();
@@ -298,7 +319,7 @@ export function MermaidOverlay({
 									className="bg-white"
 									style={inverted ? { filter: "invert(1) hue-rotate(180deg)" } : undefined}
 								>
-									<SvgImage svg={svg ?? ""} className="block h-auto w-full" />
+									{inlineDiagram ? <IsolatedSvg source={svg ?? ""} fullSize /> : <SvgImage svg={svg ?? ""} className="block h-auto w-full" />}
 								</div>
 							) : (
 								<div
