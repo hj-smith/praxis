@@ -48,7 +48,7 @@ test("raw extra fields and response format do not change an explicit opening ret
 test("invalid capture environment overrides warn and use defaults", t => {
  const warning = t.mock.method(console, "warn");
  for (const value of ["", " ", "0", "-1", "bad", "1.5", "Infinity"]) {
-  const store = createCaptureStore(fixture(t), { NODE_ENV: "test", LH_CAPTURE_BLOB_MAX_BYTES: value, LH_CAPTURE_MIN_FREE_BYTES: value, LH_CAPTURE_LOCK_STALE_SECONDS: value, LH_CAPTURE_EVENT_TTL_DAYS: value, LH_CAPTURE_TICKET_TTL_DAYS: value, LH_CAPTURE_MAX_ACTIVE_TICKETS: value, LH_CAPTURE_MAX_TOKEN_TICKETS: value });
+  const store = createCaptureStore(fixture(t), { NODE_ENV: "test", LH_CAPTURE_LOCK_STALE_SECONDS: value, LH_CAPTURE_EVENT_TTL_DAYS: value });
   assert.ok(store.capture(note).inbox_id);
  }
  assert.equal(warning.mock.callCount(), 14);

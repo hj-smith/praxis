@@ -24,7 +24,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 	return { dir, file, legacy, store: new TokenStore(file, legacy) };
 }
 function isolatedEnv(f: { file: string; legacy: string; dir: string }): NodeJS.ProcessEnv {
-	return { ...process.env, LH_VOICE_DATA_DIR: path.join(f.dir, "voice"), LH_MCP_TOKENS_FILE: f.file, LH_MCP_TOKEN_FILE: f.legacy, LH_MCP_AUDIT_FILE: path.join(f.dir, "audit.jsonl"), LH_MCP_QUOTA_FILE: path.join(f.dir, "daily-usage.json"), LH_MCP_REVIEW_SESSIONS_FILE: path.join(f.dir, "review-sessions.json"), LH_MCP_DISABLE_LEGACY: "1", LH_MCP_TRUST_LOOPBACK_PROXY: "0" };
+	return { ...process.env, LH_VOICE_DATA_DIR: path.join(f.dir, "voice"), LH_MCP_TOKENS_FILE: f.file, LH_MCP_TOKEN_FILE: f.legacy, LH_MCP_REVIEW_SESSIONS_FILE: path.join(f.dir, "review-sessions.json"), LH_MCP_DISABLE_LEGACY: "1" };
 }
 test("hash verification rejects malformed hashes and differing token lengths", () => {
 	assert.equal(verifyHash("fixture", hashToken("fixture")), true);
@@ -106,7 +106,7 @@ test("capability allow-list is method and path specific", () => {
 test("failed authentication never throttles valid tokens from the same forwarded IP", async (t) => {
 	const f = await fixture(t);
 	const token = await f.store.create("reader", "read");
-	const auth = new Auth({ ...isolatedEnv(f), LH_MCP_TRUST_LOOPBACK_PROXY: "1", LH_MCP_FAILED_AUTH_PER_MINUTE: "1" });
+	const auth = new Auth(isolatedEnv(f));
 	const server = createServer(async (req, res) => { if (await auth.authorizeHttp(req, res, "/mcp")) res.writeHead(204).end(); });
 	server.listen(0, "127.0.0.1"); await once(server, "listening");
 	t.after(async () => { server.closeAllConnections(); await new Promise<void>((r) => server.close(() => r())); });
@@ -179,7 +179,7 @@ test("real MCP server: tool scopes, batches, 300 reads, and original errors", as
 	backend.listen(0, "127.0.0.1"); await once(backend, "listening");
 	t.after(async () => { backend.closeAllConnections(); await new Promise<void>((r) => backend.close(() => r())); });
 	const probe = createServer(); probe.listen(0, "127.0.0.1"); await once(probe, "listening"); const port = (probe.address() as { port: number }).port; await new Promise<void>((r) => probe.close(() => r()));
-	const child = spawn(process.execPath, ["--import", "tsx", "mcp/learnharness-mcp.ts"], { env: { ...isolatedEnv(f), LH_DATA_DIR: dataDir, LH_MCP_PORT: String(port), LH_MCP_RATE_PER_MINUTE: "100", LH_MCP_FAILED_AUTH_PER_MINUTE: "100", LH_MCP_DAILY_CAP: "2", LH_CAPTURE_DAILY_BYTES: "1", LH_WAIT_MS: "1", LH_URL: `http://127.0.0.1:${(backend.address() as { port: number }).port}` }, stdio: ["ignore", "pipe", "pipe"] });
+	const child = spawn(process.execPath, ["--import", "tsx", "mcp/learnharness-mcp.ts"], { env: { ...isolatedEnv(f), LH_DATA_DIR: dataDir, LH_MCP_PORT: String(port), LH_WAIT_MS: "1", LH_URL: `http://127.0.0.1:${(backend.address() as { port: number }).port}` }, stdio: ["ignore", "pipe", "pipe"] });
 	const exited = once(child, "exit"); let logs = ""; child.stdout.on("data", (b) => { logs += b; }); child.stderr.on("data", (b) => { logs += b; });
 	t.after(async () => { child.kill(); await exited; });
 	await new Promise<void>((resolve, reject) => { const timeout = setTimeout(() => reject(new Error("MCP did not start")), 20_000); child.stdout.on("data", (b) => { if (String(b).includes("LearnHarness MCP on")) { clearTimeout(timeout); resolve(); } }); child.once("exit", () => { clearTimeout(timeout); reject(new Error("MCP exited")); }); });
@@ -369,7 +369,7 @@ test("atomic rename retries transient EPERM and stops on permanent errors", asyn
 
 test("integrated voice gate: signed capabilities and bearer upload scopes without rate limits", async t => {
 	const f = await fixture(t);
-	const auth = new Auth({ ...isolatedEnv(f), LH_MCP_FAILED_AUTH_PER_MINUTE: "2", LH_MCP_CAPABILITY_PER_MINUTE: "1", LH_MCP_CAPABILITY_GLOBAL_PER_MINUTE: "1", LH_MCP_RATE_PER_MINUTE: "1" });
+	const auth = new Auth(isolatedEnv(f));
 	const jobs = new VoiceJobs(path.join(f.dir, "voice"), {
 		question: async session => ({ id: session, prompt: "Say hello" }),
 		transcode: async () => { throw new Error("No analysis in auth integration test"); },
@@ -435,7 +435,7 @@ test("real MCP voice tools restrict review sessions and keep accepting preparati
 	const full = await f.store.create("voice-owner", "full");
 	const legacy = "isolated-legacy-voice-fixture-".repeat(2);
 	await writeFile(f.legacy, legacy);
-	const env = { ...isolatedEnv(f), LH_MCP_DISABLE_LEGACY: "0", LH_MCP_DAILY_CAP: "3" };
+	const env = { ...isolatedEnv(f), LH_MCP_DISABLE_LEGACY: "0" };
 	await new Auth(env).reviewSessions.add("tracked-voice");
 	const messages = [{ role: "assistant", id: "a", content: [{ type: "toolCall", id: "question", name: "probe", arguments: { question: "Say hello", answerType: "spoken", expected: "Hello world", referenceAnswer: "Say hello", explanation: "e", correctAnswer: "x" } }], timestamp: 1 }];
 	const backend = createServer((req, res) => {
