@@ -19,7 +19,12 @@ declare module "isomorphic-tikzjax" {
   export function dvi2svg(dvi: Uint8Array, options: { disableSanitize: boolean; embedFontCss: boolean }): Promise<string>;
 }
 
+declare module "abcjs/src/api/abc_tunebook.js" {
+  const tunebook: Pick<typeof import("abcjs"), "numberOfTunes">;
+  export default tunebook;
+}
+
 declare module "abcjs/src/api/abc_tunebook_svg.js" {
-  const renderAbc: typeof import("abcjs").renderAbc;
+  const renderAbc: (target: Element[], source: string, options: import("abcjs").AbcVisualParams) => import("abcjs").TuneObjectArray;
   export default renderAbc;
 }

@@ -29,10 +29,7 @@ export const INSTRUCTIONS: Record<Family, string> = {
     "Write explanations outside the block. Author notation, not raw SVG, JavaScript, or external resources.",
   ].join("\n\n"),
 };
-export const SOURCE_LIMITS: Record<Language, number> = { smiles: 2 * 1024, abc: 16 * 1024, tikz: 32 * 1024 };
-export const SVG_LIMIT = 2 * 1024 * 1024;
 export const TEX_TIMEOUT_MS = 10_000;
-export const TEX_QUEUE_LIMIT = 16;
 export const CACHE_ENTRIES = 32;
 export const CACHE_BYTES = 8 * 1024 * 1024;
 
@@ -61,10 +58,5 @@ export function parseChange(value: unknown): { family: Family; enabled: boolean 
 }
 
 export function checkSource(language: Language, source: string): void {
-  if (new TextEncoder().encode(source).byteLength > SOURCE_LIMITS[language]) throw new Error(`${language} source exceeds the ${SOURCE_LIMITS[language] / 1024} KiB limit.`);
   if (!source.trim()) throw new Error(`Empty ${language} source.`);
-}
-
-export function checkSvgSize(svg: string): void {
-  if (new TextEncoder().encode(svg).byteLength > SVG_LIMIT) throw new Error("Rendered SVG exceeds the 2 MiB limit.");
 }

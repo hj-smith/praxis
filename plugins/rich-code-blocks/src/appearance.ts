@@ -8,7 +8,7 @@ const NEUTRALS = [
   { color: "rgb(102, 102, 102)", original: "#666666", variable: "--rich-code-blocks-hydrogen" },
 ] as const;
 
-/** Theme only a freshly sanitized tree. No model-authored CSS is admitted.
+/** Theme ordinary drawing ink after cleaning the SVG tree.
  * Colored paint, white fills, opacity and structural masking remain intact.
  * TikZ gradients/patterns are intentional artwork, not ordinary neutral ink;
  * SMILES gradients instead carry the bond/atom palette and must follow its ink.
