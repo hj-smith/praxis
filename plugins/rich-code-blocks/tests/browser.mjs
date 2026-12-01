@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { build } from "esbuild";
 import puppeteer from "puppeteer-core";
 import katex from "katex";
@@ -20,6 +21,13 @@ const chrome = process.env.CHROME_PATH ?? ["/Applications/Google Chrome.app/Cont
 if (!chrome) throw new Error("Set CHROME_PATH to a local Chrome/Chromium executable.");
 const evidence = fs.mkdtempSync(path.join(os.tmpdir(), "lh-rich-browser-"));
 console.log(`Disposable browser evidence: ${evidence}`);
+const dataDirectory = path.join(evidence, 'backend-data');
+const handlers = new Map();
+const backend = createRequire(import.meta.url)(path.join(built, 'backend.cjs'));
+const closeBackend = backend.activate({ dataDirectory, signal: new AbortController().signal,
+  handle(name, handler) { handlers.set(name, handler); return () => handlers.delete(name); },
+  registerInstructions() { return () => {}; }, events: { emit() {} },
+});
 const helper = await build({ absWorkingDir: root, stdin: { contents: 'export {sanitizeSvg} from "./src/svg.ts";', resolveDir: root }, bundle: true, format: "esm", platform: "browser", write: false });
 const html = `<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/reference-katex/katex.css"><style>
 html{--foreground:#d8dee9;--lh-ink-code:#ff00ff}body{background:#171717;color:var(--foreground);font:16px system-ui;margin:24px}#cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}article{min-width:0}h2{font-size:15px}pre{white-space:pre-wrap}body.light{background:#f7f7f7}
@@ -28,8 +36,8 @@ import {activate} from '/main.js';
 import {sanitizeSvg} from '/test-utils.js';
 window.sanitizeSvg=sanitizeSvg;
 const renders=new Map(), mounts=new Map(), notifications=new Set(), reconnects=new Set();
-let settings={version:1,revision:0,chemicalStructures:false,musicalNotation:false,technicalDiagrams:false,inkColor:'black'};let registration, ownedCleanup;
-window.host={settings, schema:null, renders, mounts, calls:[],
+let registration, ownedCleanup;
+window.host={schema:null, renders, mounts, calls:[],
 async enable(family,enabled=true){const row=this.schema.rows.find(row=>row.key===family);await row.onChange(enabled)},
 setTextColor(color){document.documentElement.style.setProperty('--foreground',color)},
 abort(id){const mount=mounts.get(id);mount?.controller.abort();mount?.dispose?.();mounts.delete(id)},
@@ -44,16 +52,26 @@ disable(){ownedCleanup?.();for(const id of mounts.keys())this.abort(id)}
 ownedCleanup=await activate({signal:new AbortController().signal,cleanup(fn){ownedCleanup=fn},
  registerCodeBlock(renderer){renders.set(renderer.language,renderer);return ()=>{renders.delete(renderer.language);for(const [id,mount] of mounts)if(mount.language===renderer.language)host.abort(id)}},
  registerSettings(schema){host.schema=schema;return {update(next){host.schema=next},dispose(){host.schema=null}}},
- async call(operation,input){host.calls.push(operation);if(operation==='get-settings')return {...settings};if(operation!=='set-family')throw Error('Unknown fixture operation');const {inkColor:_legacyInk,...current}=settings;settings={...current,revision:settings.revision+1,[input.family]:input.enabled};host.settings=settings;for(const listener of notifications)listener({pluginId:'rich-code-blocks',topic:'settings-changed',data:{...settings}});return {...settings}},
+ async call(operation,input){host.calls.push(operation);const reply=await fetch('/fixture-settings',{method:'POST',body:JSON.stringify({operation,input})});if(!reply.ok)throw Error(await reply.text());return reply.json()},
  onNotification(fn){notifications.add(fn);return ()=>notifications.delete(fn)},onResync(fn){reconnects.add(fn);return ()=>reconnects.delete(fn)}
 });
 window.ready=true;
 </script></body></html>`;
 const requests = [];
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   const pathname = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
   requests.push(pathname);
   if (pathname === "/") { res.setHeader("content-type", "text/html"); res.end(html); return; }
+  if (pathname === "/fixture-settings") {
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { operation, input } = JSON.parse(Buffer.concat(chunks));
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(handlers.get(operation)(input)));
+    } catch (error) { res.writeHead(500); res.end(error.message); }
+    return;
+  }
   if (pathname === "/test-utils.js") { res.setHeader("content-type", "text/javascript"); res.end(helper.outputFiles[0].text); return; }
   const directory = pathname.startsWith('/reference-katex/') ? katexAssets : built;
   const assetPath = directory === katexAssets ? pathname.slice('/reference-katex'.length) : pathname;
@@ -87,13 +105,24 @@ try {
     };
   });
   await page.goto(base); await page.waitForFunction(() => window.ready);
-  assert.equal(await page.evaluate(() => host.renders.size), 0);
-  assert.deepEqual(await page.evaluate(() => host.schema.rows.map(row => row.key)), ['chemicalStructures','musicalNotation','technicalDiagrams'], 'The obsolete Ink color setting is absent, including for legacy saved preferences.');
-  assert.ok(!requests.some(url => /tex-worker|core.dump|tex.wasm|smiles-drawer|abc_tunebook/.test(url)), "All-off activation must not load render engines.");
-  const render = (id, language, source, incomplete = false) => page.evaluate((...args) => host.render(...args), id, language, source, incomplete);
-  assert.equal((await render("disabled", "smiles", "CCO")).raw, true);
-  for (const family of ["chemicalStructures", "musicalNotation", "technicalDiagrams"]) await page.evaluate(family => host.enable(family), family);
+  assert.deepEqual(await page.evaluate(() => host.schema.rows.map(row => [row.key, row.value])), [['chemicalStructures',true],['musicalNotation',true],['technicalDiagrams',true]]);
   assert.deepEqual(await page.evaluate(() => [...host.renders.keys()]), ["smiles", "abc", "tikz"]);
+  assert.ok(!requests.some(url => /tex-worker|core.dump|tex.wasm|smiles-drawer|abc_tunebook/.test(url)), "Activation alone must not load render engines.");
+  const render = (id, language, source, incomplete = false) => page.evaluate((...args) => host.render(...args), id, language, source, incomplete);
+  const scoreSource = 'X:1\nK:C\nC D E F|';
+  assert.equal(fs.existsSync(dataDirectory), false);
+  const defaultScore = await render('default-score', 'abc', scoreSource);
+  assert.ok(defaultScore.svg && defaultScore.paths >= 5);
+  await page.evaluate(() => host.enable('musicalNotation', false));
+  await page.evaluate(() => { document.documentElement.lang = 'zh-CN'; });
+  const off = await render('score-off', 'abc', scoreSource);
+  assert.equal(off.svg, false); assert.equal(off.source, scoreSource);
+  assert.match(await page.$eval('#score-off .rich-code-blocks__disabled', node => node.textContent), /乐谱渲染已关闭/);
+  await page.click('#score-off button');
+  await page.waitForFunction(() => host.schema.rows[1].value === true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataDirectory, 'settings.json'), 'utf8')).musicalNotation, true);
+  assert.ok((await render('score-restored', 'abc', scoreSource)).svg);
+  await page.evaluate(() => { document.documentElement.lang = 'en'; });
   const incomplete = await render("incomplete", "tikz", "\\begin{", true);
   assert.equal(incomplete.source, "\\begin{"); assert.equal(incomplete.svg, false);
   assert.ok(!requests.some(url => /tex-worker|core.dump|tex.wasm/.test(url)), "Incomplete TeX must not start the worker.");
@@ -419,7 +448,10 @@ C \arrow[r,"k"'] & D
   const recovered = await render("after-timeout", "tikz", String.raw`\begin{document}\begin{tikzpicture}\draw (0,0) circle (1);\end{tikzpicture}\end{document}`);
   assert.ok(recovered.svg, JSON.stringify(recovered));
   await page.evaluate(() => host.enable('technicalDiagrams', false));
-  assert.equal((await render("disabled-tikz", "tikz", examples.CircuitikZ[1])).raw, true);
+  const disabledTikz = await render("disabled-tikz", "tikz", examples.CircuitikZ[1]);
+  assert.equal(disabledTikz.source, examples.CircuitikZ[1]);
+  assert.equal(disabledTikz.svg, false);
+  assert.match(await page.$eval('#disabled-tikz .rich-code-blocks__disabled', node => node.textContent), /Technical diagram rendering is off/);
   await page.evaluate(() => host.disable()); assert.equal(await page.evaluate(() => host.renders.size), 0);
   assert.equal(await page.evaluate(() => host.mounts.size), 0);
   assert.deepEqual(errors, []); assert.deepEqual(consoleErrors, []);
@@ -427,4 +459,4 @@ C \arrow[r,"k"'] & D
   const report = { timings, authoringProof, healingProof, diagnostic, chemicalLabels, sizingProof, wideProof, inkProof, switchedInk, overrideInk, paletteProof, initialColors, textColors, referenceProof, cachedMs: cached.ms, timeout, heartbeatTicks: ticks, recoveredMs: recovered.ms, fontProof, requests, network, errors, consoleErrors };
   fs.writeFileSync(path.join(evidence, "report.json"), JSON.stringify(report, null, 2));
   console.log(JSON.stringify({ evidence, timings: Object.fromEntries(Object.entries(timings).map(([name,result])=>[name,Math.round(result.ms)])), cachedMs: Math.round(cached.ms), timeoutMs: Math.round(timeout.ms), heartbeatTicks: ticks, recoveredMs: Math.round(recovered.ms), bundledFontRequests: fontProof.requests.length, requests: requests.length, pageErrors: errors.length }, null, 2));
-} finally { await browser?.close(); await new Promise(resolve => server.close(resolve)); }
+} finally { await browser?.close(); await new Promise(resolve => server.close(resolve)); closeBackend(); }

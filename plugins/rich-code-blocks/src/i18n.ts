@@ -4,6 +4,10 @@ const chinese: Readonly<Record<string, string>> = {
   "Chemical structures": "化学结构",
   "Musical notation": "乐谱",
   "Technical diagrams": "技术图",
+  "Chemical structure rendering is off.": "化学结构渲染已关闭。",
+  "Musical notation rendering is off.": "乐谱渲染已关闭。",
+  "Technical diagram rendering is off.": "技术图渲染已关闭。",
+  "Enable rendering": "开启渲染",
   "TeX rendering failed.": "TeX 渲染失败。",
   "TeX compilation failed: {value1}{context}": "TeX 编译失败：{value1}{context}",
 };
