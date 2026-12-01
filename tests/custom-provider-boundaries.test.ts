@@ -238,12 +238,12 @@ test("offline pins accept 512/1, retain support declaration, and do not probe", 
 	assert.equal(res.status, 200); assert.equal(requests.length, 0);
 	assert.deepEqual(current().customProvider.overrides.m, { context: 1, maxTokens: 512, reasoning: false });
 });
-test("settings-write failure restores previous key/config and reports failure", async () => {
+test("settings-write failure restores previous key/config and reports the original reason without the key", async () => {
 	setFileKey("old-key");
 	const before = current();
 	const rename = fs.renameSync;
 	mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => { if (args[1] === settingsFile) throw new Error("private-io-details"); return rename(...args); });
 	const res = await mutate({ baseUrl: "http://new", authMode: "apiKey", key: "new-key" });
-	assert.equal(res.status, 500); assert.ok(!(await res.text()).includes("private-io-details"));
+	assert.equal(res.status, 500); const text = await res.text(); assert.ok(text.includes("private-io-details")); assert.ok(!text.includes("new-key"));
 	assert.equal(keys.keyValue(CUSTOM_PROVIDER.envVar), "old-key"); assert.deepEqual(current(), before);
 });
