@@ -36,7 +36,7 @@ import {
 	toClientQuestion,
 } from "../src/core/question-core.ts";
 import { toolQuestionKind } from "../src/core/pending.ts";
-import { parseQuizInput } from "../src/core/tool-parts.ts";
+import { parseAskInput, parseQuizInput } from "../src/core/tool-parts.ts";
 
 // ─── the authoring contract (TypeBox schemas + execute-time refinements) ──
 // Schema-valid ⇔ gradeable: a quiz whose correctAnswer can't be resolved
@@ -196,21 +196,17 @@ describe("normalizeOptions", () => {
 
 	it("throws on duplicate option values", () => {
 		assert.throws(() => normalizeOptions([{ label: "a", value: "x" }, { label: "b", value: "x" }]), /duplicate/);
+	});
 
-		// GLM wobble guard (2026-09-26 gradient-descent session): the model
-		// sometimes emits `options` as a JSON-encoded string — 6 of 7 quiz
-		// validation failures in that session. The dock (and grading) coerce
-		// via the same parseOptionsIfString the server's prepareArguments
-		// runs pre-validation.
+	it("decodes saved options at the display parser before normalizing labels", () => {
 		const asString = JSON.stringify([{ label: "Slope", value: "slope" }, { label: "Value", value: "value" }]);
-		const coerced = normalizeOptions(asString);
-		assert.deepEqual(coerced, [
+		const parsed = parseAskInput({ question: "Which?", options: asString });
+		assert.ok(parsed);
+		assert.deepEqual(normalizeOptions(parsed.options), [
 			{ label: "Slope", value: "slope", description: undefined },
 			{ label: "Value", value: "value", description: undefined },
-		], "a JSON-encoded string coerces to the same normalized options");
-		// Non-JSON strings pass through and behave like no options (the
-		// server's schema validation reports the honest error instead).
-		assert.deepEqual(normalizeOptions("not json"), []);
+		]);
+		assert.equal(parseAskInput({ question: "Which?", options: "not json" }), undefined);
 	});
 
 it("quiz options carry NO description field; ask keeps it (owner nuke, 2026-09-26)", () => {
@@ -312,7 +308,7 @@ describe("resolveCorrect", () => {
 	});
 });
 
-describe("exact answer membership precedes debris cleanup", () => {
+describe("answer membership preserves punctuation", () => {
 	it("the calculus label's final period survives boundary, display, shuffle, and grading", () => {
 		const correct = "$f$ need not be differentiable at $a$.";
 		const input = {
@@ -369,14 +365,14 @@ describe("exact answer membership precedes debris cleanup", () => {
 		assert.deepEqual(options.map((o) => o.value), keys, "canonical keys stay distinct and untouched");
 	});
 
-	it("preserves exact multi-select entries while still healing non-matching copy debris", () => {
+	it("decodes multi-select arrays and keeps their exact keys", () => {
 		const input = {
 			question: "Which claims?",
 			options: [{ label: "First." }, { label: "Second", value: "second" }],
 			explanation: "Both claims follow.",
 			multiSelect: true,
 		};
-		for (const correctAnswer of [["First.", ': "second"'], JSON.stringify(["First.", ': "second"'])]) {
+		for (const correctAnswer of [["First.", "second"], JSON.stringify(["First.", "second"])]) {
 			assert.deepEqual(quizInputProblems({ ...input, correctAnswer }), []);
 			assert.ok(parseQuizInput({ ...input, correctAnswer }));
 			assert.deepEqual(resolveCorrect(correctAnswer, normalizeOptions(input.options)), { indices: [1, 2] });
