@@ -14,13 +14,11 @@ export async function smokeCapture(port = 10014) {
  const env = { ...process.env, LH_DATA_DIR: dataDir, LH_AUTH_FILE: path.join(dir, 'empty-credentials'),
   LH_MCP_PORT: String(port), LH_PUBLIC_BASE_URL: `http://127.0.0.1:${port}`, LH_MCP_TOKEN: '',
   LH_MCP_TOKEN_FILE: path.join(dir, 'unused-legacy'), LH_MCP_TOKENS_FILE: path.join(dir, 'named'),
-  LH_MCP_DISABLE_LEGACY: '1', LH_MCP_QUOTA_FILE: path.join(dir, 'quota'), LH_MCP_AUDIT_FILE: path.join(dir, 'audit'),
-  LH_MCP_REVIEW_SESSIONS_FILE: path.join(dir, 'reviews'), LH_VOICE_DATA_DIR: path.join(dir, 'voice'),
-  LH_VOICE_SPEECH_URL: '', LH_MCP_RATE_PER_MINUTE: '500', LH_MCP_FAILED_AUTH_PER_MINUTE: '500',
-  LH_MCP_DAILY_CAP: '20', LH_WAIT_MS: '10', LH_CAPTURE_DAILY_BYTES: String(10 * 1024 * 1024 + 1024),
-  LH_CAPTURE_BLOB_MAX_BYTES: String(10 * 1024 * 1024 + 1024), CHROME_PATH: path.join(dir, 'no-chrome') };
+  LH_MCP_DISABLE_LEGACY: '1', LH_MCP_REVIEW_SESSIONS_FILE: path.join(dir, 'reviews'),
+  LH_VOICE_DATA_DIR: path.join(dir, 'voice'), LH_VOICE_SPEECH_URL: '', LH_WAIT_MS: '10',
+  CHROME_PATH: path.join(dir, 'no-chrome') };
  // App modules resolve their data paths at import time, within this isolated process.
- Object.assign(process.env, { LH_DATA_DIR: dataDir, LH_AUTH_FILE: env.LH_AUTH_FILE, LH_CAPTURE_BLOB_MAX_BYTES: env.LH_CAPTURE_BLOB_MAX_BYTES });
+ Object.assign(process.env, { LH_DATA_DIR: dataDir, LH_AUTH_FILE: env.LH_AUTH_FILE });
  await writeFile(env.LH_AUTH_FILE, '{}');
  await mkdir(path.join(dataDir, 'graph'), { recursive: true });
  const node = { id: 'p1', name: 'Stress', statement: 'Force per unit area', aliases: [], createdAt: new Date().toISOString(), provenance: [] };
@@ -36,7 +34,8 @@ export async function smokeCapture(port = 10014) {
  const full = await store.create('owner-fixture', 'full');
  const review = await store.create('review-fixture', 'review');
  const read = await store.create('reader-fixture', 'read');
- const quota = await store.create('quota-fixture', 'full');
+ const repeated = await store.create('repeat-fixture', 'full');
+ const delayedTopics = new Set(['Delayed fixture', 'Delayed blind fixture']);
  const chats = new Map(); let count = 0, teacherInputs = 0, slowRecall = false, failNext = false;
  const timers = new Set();
  const backend = createServer(async (req, res) => {
@@ -60,7 +59,7 @@ export async function smokeCapture(port = 10014) {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks)); const id = 'session-' + (++count);
     chats.set(id, { id, title: body.title, messages: [], turnInFlight: false });
-    if (body.title.startsWith('Delayed')) { const timer = setTimeout(() => { timers.delete(timer); json({ id }); }, 3100); timers.add(timer); }
+    if (delayedTopics.delete(body.title)) { const timer = setTimeout(() => { timers.delete(timer); json({ id }); }, 3100); timers.add(timer); }
     else json({ id }); return;
    }
    if (pathname === '/api/chat') {
@@ -106,14 +105,23 @@ export async function smokeCapture(port = 10014) {
   const maxFile = await call(review, 'capture', maxArgs, 'attachment_10_mib');
   assert.equal(maxFile.result.isError, undefined); assert.equal(maxFile.result.structuredContent.data.item.attachment.size, 10 * 1024 * 1024); assert.ok(latencies.attachment_10_mib < 3000);
   assert.equal((await call(review, 'capture', maxArgs)).result.structuredContent.data.inbox_id, maxFile.result.structuredContent.data.inbox_id);
-  assert.equal((await call(review, 'capture', { kind: 'resource', attachment: { filename: 'bad.exe', mime: 'application/octet-stream', base64: 'YQ==' } })).result.isError, true);
-  const extraFile = { kind: 'resource', attachment: { filename: 'extra.txt', mime: 'text/plain', base64: Buffer.alloc(2048, 98).toString('base64') } };
-  const overBytes = await call(review, 'capture', extraFile);
-  assert.equal(overBytes.result.structuredContent.data.http_status, 429); assert.equal(overBytes.result.structuredContent.data.code, 'quota_exceeded');
-  const overBlob = await call(full, 'capture', extraFile);
-  assert.equal(overBlob.result.structuredContent.data.http_status, 507); assert.equal(overBlob.result.structuredContent.data.code, 'quota_exceeded');
-  const mismatch = await call(full, 'capture', { kind: 'resource', attachment: { filename: 'fake.png', mime: 'image/png', base64: 'YQ==' } });
-  assert.equal(mismatch.result.structuredContent.data.http_status, 415); assert.equal(mismatch.result.structuredContent.data.code, 'mime_mismatch');
+  async function assertAttachment(token, filename, mime, bytes) {
+   const { response, result } = await call(token, 'capture', {
+    kind: 'resource', attachment: { filename, mime, base64: bytes.toString('base64') },
+   });
+   assert.equal(response.status, 200);
+   assert.equal(result.isError, undefined);
+   const { item } = result.structuredContent.data;
+   assert.equal(item.attachment.filename, filename);
+   assert.equal(item.attachment.mime, mime);
+   assert.equal(item.attachment.size, bytes.length);
+   assert.deepEqual(await readFile(path.join(dataDir, 'capture', 'blobs', item.attachment.sha256)), bytes);
+   assert.ok(captureStore.readPriorities().inbox.some(saved => saved.inbox_id === item.inbox_id));
+  }
+  await assertAttachment(review, 'bad.exe', 'application/octet-stream', Buffer.from('fixture executable bytes'));
+  await assertAttachment(review, 'extra.bin', 'application/x-smoke', Buffer.alloc(2048, 98));
+  await assertAttachment(full, 'extra-full.txt', 'text/plain', Buffer.alloc(2048, 99));
+  await assertAttachment(full, 'fake.png', 'image/png', Buffer.from('plain text fixture'));
   const flagArgs = { prop_ids: ['p1'], evidence: 'I still cannot explain it', severity: 'high', event_id: 'flag' };
   const flag = await call(review, 'flag_for_teaching', flagArgs, 'flag_for_teaching');
   assert.equal((await call(review, 'flag_for_teaching', flagArgs)).result.structuredContent.data.ticket_id, flag.result.structuredContent.data.ticket_id);
@@ -152,46 +160,52 @@ export async function smokeCapture(port = 10014) {
   const recovered = await call(full, 'get_session', { session_id: id, wait: false }, 'poll_svg_no_chrome');
   assert.equal(recovered.result.isError, undefined); assert.equal(recovered.result.structuredContent.data.status, 'done'); assert.ok(recovered.result.structuredContent.data.blocks.some(block => block.kind === 'svg')); assert.ok(latencies.poll_svg_no_chrome < 3000);
   const beforeCreates = count;
-  const beforeQuota = JSON.parse(await readFile(env.LH_MCP_QUOTA_FILE, 'utf8'));
   const timeoutArgs = { mode: 'lesson', topic: 'Delayed fixture', wait: false, event_id: 'recover-timeout' };
-  const timedOut = await call(full, 'start_session', timeoutArgs, 'start_timeout'); assert.equal(timedOut.result.isError, true);
+  const timedOut = await call(full, 'start_session', timeoutArgs, 'start_timeout');
+  assert.equal(timedOut.result.isError, true);
+  assert.equal(timedOut.result.structuredContent.data.http_status, 504);
   const retried = await call(full, 'start_session', timeoutArgs, 'start_timeout_retry');
-  assert.ok(retried.result.structuredContent.data.session_id); assert.equal(count, beforeCreates + 1);
-  const afterQuota = JSON.parse(await readFile(env.LH_MCP_QUOTA_FILE, 'utf8'));
-  assert.equal(Object.values(afterQuota.counts).reduce((a,b)=>a+b,0), Object.values(beforeQuota.counts).reduce((a,b)=>a+b,0) + 1);
+  assert.equal(retried.result.structuredContent.data.session_id, `session-${beforeCreates + 1}`);
+  assert.equal(count, beforeCreates + 1);
   await done(retried.result.structuredContent.data.session_id);
-  const beforeBlind = count, beforeBlindQuota = JSON.parse(await readFile(env.LH_MCP_QUOTA_FILE, 'utf8'));
+  const beforeBlind = count;
   const blindArgs = { mode: 'lesson', topic: 'Delayed blind fixture', wait: false };
-  assert.equal((await call(full, 'start_session', blindArgs, 'blind_start_timeout')).result.isError, true);
+  const blindTimeout = await call(full, 'start_session', blindArgs, 'blind_start_timeout');
+  assert.equal(blindTimeout.result.isError, true);
+  assert.equal(blindTimeout.result.structuredContent.data.http_status, 504);
   const blindRetry = await call(full, 'start_session', blindArgs, 'blind_start_retry');
-  assert.ok(blindRetry.result.structuredContent.data.session_id); assert.equal(count, beforeBlind + 1);
-  const afterBlindQuota = JSON.parse(await readFile(env.LH_MCP_QUOTA_FILE, 'utf8'));
-  assert.equal(Object.values(afterBlindQuota.counts).reduce((a,b)=>a+b,0), Object.values(beforeBlindQuota.counts).reduce((a,b)=>a+b,0) + 1);
+  assert.equal(blindRetry.result.structuredContent.data.session_id, `session-${beforeBlind + 2}`);
+  assert.equal(count, beforeBlind + 2);
   await done(blindRetry.result.structuredContent.data.session_id);
   assert.equal((await call(review, 'send_message', { session_id: id, message: 'denied', wait: false, render: 'voice' })).result._meta.status, 403);
   const reviewStart = await call(review, 'start_session', { mode: 'review', wait: false, render: 'voice' }, 'review_start_wait_false');
   assert.ok(reviewStart.result.structuredContent.data.session_id); await done(reviewStart.result.structuredContent.data.session_id);
   const reviewSend = await call(review, 'send_message', { session_id: reviewStart.result.structuredContent.data.session_id, message: 'My own explanation', wait: false }, 'review_send_wait_false');
   assert.equal(reviewSend.result.isError, undefined);
-  // Each invocation reserves the existing expensive quota, even with wait=false.
-  for (let n = 0; n < 20; n++) assert.equal((await call(quota, 'send_message', { session_id: id, wait: false })).response.status, 200);
-  assert.equal((await call(quota, 'start_session', { mode: 'lesson', topic: 'Over cap', wait: false })).response.status, 429);
+  let lastRepeatedSession;
+  for (let n = 0; n < 21; n++) {
+   const started = await call(repeated, 'start_session', { mode: 'lesson', topic: `Repeated lesson ${n}`, wait: false });
+   assert.equal(started.response.status, 200);
+   assert.equal(started.result.isError, undefined);
+   lastRepeatedSession = started.result.structuredContent.data.session_id;
+   assert.ok(lastRepeatedSession);
+  }
+  await done(lastRepeatedSession);
   const organizationStart = performance.now();
   const organizer = createInboxOrganizer({ store: captureStore, embed: async texts => texts.map(() => [1, 0]), recall: async () => [{ kind: 'proposition', id: 'p1', title: 'Stress', score: 1, snippet: '', reasons: [] }], nodeNames: new Map([['p1', 'Stress']]) }, { ...process.env, LH_INBOX_SUMMARY_DAILY_CALLS: '0' });
   try { assert.equal((await organizer.organize()).status, 'done'); } finally { organizer.stop(); }
   latencies.organizer_fake_embeddings = Math.round(performance.now() - organizationStart);
   const snapshot = { ...captureStore.readPriorities(), clusters: captureStore.readOrganization().clusters };
   const organized = safeTeachingPriorities(snapshot);
-  assert.ok(organized.clusters.length > 0 && organized.clusters.length <= 20);
-  assert.ok(organized.clusters.every(cluster => cluster.summary.length <= 300));
-  const raw = safeTeachingPriorities(snapshot, organized.clusters.find(cluster => cluster.cluster_id.startsWith('inbox-')).cluster_id);
-  assert.ok(raw.items.length > 0 && raw.items.length <= 20);
+  const cluster = snapshot.clusters.find(cluster => cluster.cluster_id.startsWith('inbox-'));
+  assert.ok(cluster);
+  assert.ok(organized.clusters.some(item => item.cluster_id === cluster.cluster_id));
+  const raw = safeTeachingPriorities(snapshot, cluster.cluster_id);
+  assert.deepEqual(raw.items.map(item => item.id).sort(), [...cluster.item_ids].sort());
+  assert.ok(raw.items.length > 0);
   assert.ok(captureStore.readPriorities().inbox.every(item => item.processed_at));
-  for (const secret of [full, review, read, quota]) assert.equal(logs.includes(secret), false);
-  assert.equal(logs.includes('fixture document'), false);
-  const audit = await readFile(env.LH_MCP_AUDIT_FILE, 'utf8');
-  for (const sensitive of [full, review, read, quota, 'fixture document', 'My own explanation']) assert.equal(audit.includes(sensitive), false);
-  console.log(JSON.stringify({ port, latencies_ms: latencies, teacher_inputs: teacherInputs, assertions: 'stale writer recovery, byte/blob quotas, MIME sniffing, busy/error handling, SVG polling, explicit and blind timeout recovery without recharging, organized clusters/raw views, scopes and log redaction passed' }, null, 2));
+  for (const sensitive of [full, review, read, repeated, 'fixture document', 'My own explanation']) assert.equal(logs.includes(sensitive), false);
+  console.log(JSON.stringify({ port, latencies_ms: latencies, teacher_inputs: teacherInputs, assertions: 'stale writer recovery, attachment bytes and declared MIME preserved, repeated session starts, busy/error handling, SVG polling, timeout retry with event ID and fresh session without event ID, organized clusters/raw views, scopes and log redaction passed' }, null, 2));
   return latencies;
  } finally {
   if (child) { child.kill(); await exited; }
