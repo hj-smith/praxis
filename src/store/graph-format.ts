@@ -9,11 +9,8 @@
  * The contract:
  *  - LAZY v1: NO sidecar = v1 (the pre-stamp world stays valid forever);
  *    the first graph-family WRITE creates it. Reads never write.
- *  - Honest refusal (owner: refuse-honestly ruling): a sidecar stamped
- *    NEWER than this build (the downgrade scenario — user reverted the
- *    app) makes graph-family reads THROW. Read-modify-write stores must
- *    never rewrite what they don't understand; a ledger store must never
- *    silently skip lines it can't interpret as current-format data.
+ *  - An existing stamp is retained when this build reads or writes known
+ *    graph data, including stamps from newer builds.
  *
  * Version constants: contracts/graph.ts CURRENT_GRAPH_FORMAT_VERSION.
  */
@@ -33,17 +30,9 @@ function stampedVersion(): number | null {
 	throw new StoreFileError(GRAPH_FORMAT_FILE, "内容格式不对");
 }
 
-/** READ-SIDE GUARD: throws when the data dir was written by a NEWER build.
- *  Called by every graph-family read — never writes (the golden fixtures
- *  pin reads as byte-identical). */
+/** Check the sidecar's shape. All integer format stamps can be read. */
 export function assertGraphFormat(): void {
-	const v = stampedVersion();
-	if (v !== null && v > CURRENT_GRAPH_FORMAT_VERSION) {
-		throw new Error(
-			`Graph data is stamped with format version ${v}, but this build understands only ${CURRENT_GRAPH_FORMAT_VERSION}. ` +
-				"The app is older than its data — upgrade the app before touching the knowledge map.",
-		);
-	}
+	stampedVersion();
 }
 
 /** WRITE-SIDE STAMP: creates the sidecar on the first graph-family write

@@ -53,12 +53,11 @@ function createChat(title: string, kind?: "practice", language?: import("../core
 	return { ...record, version: CURRENT_CHAT_VERSION }; // the in-memory twin of what landed on disk
 }
 
-/** THE WRITE CHOKE POINT (schema-versioning wave, owner 2026-10-10): every
- *  record persist goes through here and carries the CURRENT version stamp —
- *  lazy migration means existing files only get stamped on their next write.
- *  A future-version guard lives on the read side (getChat). */
+/** Stamp unstamped and older records lazily. Preserve a newer stamp and
+ * the record's additional fields when a known field is updated. */
 function writeChat(record: ChatRecord): void {
-	writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: true });
+	const version = Math.max(typeof record.version === "number" ? record.version : CURRENT_CHAT_VERSION, CURRENT_CHAT_VERSION);
+	writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version }, null, "\t"), { allowInPlaceFallback: true });
 }
 
 function getChat(id: string): ChatRecord | null {
@@ -66,14 +65,6 @@ function getChat(id: string): ChatRecord | null {
 	const parsed = readJsonIfExists(file);
 	if (parsed === undefined) return null;
 	if (parsed === null) throw new StoreFileError(file, "内容格式不对");
-	// Honest refusal (owner ruling 2026-10-10): a record stamped NEWER than
-	// this build (the downgrade scenario) reads as absent, never misparsed —
-	// the next read-modify-write must not rewrite what it doesn't understand.
-	const v = (parsed as { version?: unknown }).version;
-	if (typeof v === "number" && v > CURRENT_CHAT_VERSION) {
-		console.error(`[chat ${id}] record stamped with schema version ${v} > ${CURRENT_CHAT_VERSION} — this app build is older; refusing to read it`);
-		return null;
-	}
 	return parsed as ChatRecord;
 }
 

@@ -55,13 +55,7 @@ function isFrontierItem(value: unknown): value is MissionFrontierItem {
 }
 
 function parseMissionRecord(raw: Record<string, unknown>, expectedId?: string): MissionRecord | null {
-	const version = raw.version;
-	if (typeof version === "number" && version > CURRENT_MISSION_VERSION) {
-		console.error(
-			`[mission ${expectedId ?? String(raw.id ?? "?")}] schema version ${version} > ${CURRENT_MISSION_VERSION} — refusing to read newer record`,
-		);
-		return null;
-	}
+	const { version, trashedAt, prunedOutCount, ...fields } = raw;
 	if (
 		typeof raw.id !== "string" ||
 		!VALID_ID.test(raw.id) ||
@@ -81,17 +75,18 @@ function parseMissionRecord(raw: Record<string, unknown>, expectedId?: string): 
 	}
 
 	return {
+		...(typeof version === "number" && version > CURRENT_MISSION_VERSION ? fields : {}),
 		id: raw.id,
 		title: raw.title,
 		objective: raw.objective,
 		deliverableType: raw.deliverableType,
 		createdAt: raw.createdAt,
 		updatedAt: raw.updatedAt,
-		...(typeof raw.trashedAt === "string" ? { trashedAt: raw.trashedAt } : {}),
+		...(typeof trashedAt === "string" ? { trashedAt } : {}),
 		sourceIds: [...raw.sourceIds],
 		frontier: raw.frontier,
 		draftMarkdown: raw.draftMarkdown,
-		...(typeof raw.prunedOutCount === "number" ? { prunedOutCount: raw.prunedOutCount } : {}),
+		...(typeof prunedOutCount === "number" ? { prunedOutCount } : {}),
 		version: typeof version === "number" ? version : CURRENT_MISSION_VERSION,
 	};
 }
@@ -123,7 +118,6 @@ export function createMissionStore(customDir?: string): MissionStore {
 		if (isRecord(raw)) {
 			const record = parseMissionRecord(raw, id);
 			if (record) return { raw, record };
-			if (typeof raw.version === "number" && raw.version > CURRENT_MISSION_VERSION) return null;
 		}
 		throw new StoreFileError(file, "内容格式不对");
 	}
@@ -160,7 +154,7 @@ export function createMissionStore(customDir?: string): MissionStore {
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		const stamped: MissionRecord = {
 			...record,
-			version: CURRENT_MISSION_VERSION,
+			version: Math.max(typeof record.version === "number" ? record.version : CURRENT_MISSION_VERSION, CURRENT_MISSION_VERSION),
 		};
 		writeFileAtomicSync(file, JSON.stringify(stamped, null, "\t"), { allowInPlaceFallback: true });
 		return stamped;

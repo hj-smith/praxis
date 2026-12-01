@@ -11,6 +11,7 @@ import { acquireLease } from "./lease-lock.ts";
 const key = (value: string) => createHash("sha256").update(value).digest("hex");
 export const REVIEW_LOCK_STALE_MS = 30000;
 interface QueueRecord { created_at: string; item_ids: string[] }
+interface ReviewLedger { version: number; entries: CompanionLedgerEntry[] }
 export class CompanionReviewStore {
 	constructor(readonly directory = path.join(PATHS.data, "review")) {}
 	private read<T>(file: string, empty: T): T {
@@ -22,11 +23,12 @@ export class CompanionReviewStore {
 		fs.mkdirSync(path.dirname(target), { recursive: true });
 		writeFileAtomicSync(target, JSON.stringify(data) + "\n");
 	}
-	entries(): CompanionLedgerEntry[] {
-		const ledger = this.read<{ version: number; entries: CompanionLedgerEntry[] }>("events.json", { version: 1, entries: [] });
-		if (ledger.version !== 1 || !Array.isArray(ledger.entries)) throw new Error("Unsupported review ledger");
-		return ledger.entries;
+	private ledger(): ReviewLedger {
+		const ledger = this.read<ReviewLedger>("events.json", { version: 1, entries: [] });
+		if (!Number.isInteger(ledger.version) || ledger.version < 1 || !Array.isArray(ledger.entries)) throw new Error("Unsupported review ledger");
+		return ledger;
 	}
+	entries(): CompanionLedgerEntry[] { return this.ledger().entries; }
 	savePack(pack: OfflinePack) { this.write(`packs/${key(pack.pack_id)}.json`, pack); }
 	pack(packId: string) { return this.read<OfflinePack | null>(`packs/${key(packId)}.json`, null); }
 	supersededEvents() { return this.entries().flatMap(entry => entry.superseded ?? []); }
@@ -55,7 +57,8 @@ export class CompanionReviewStore {
 		const replay = this.entries().find((entry) => entry.event_id === eventId);
 		if (replay) return replay.result;
 		return this.locked((assertOwner) => {
-			const entries = this.entries();
+			const ledger = this.ledger();
+			const { entries } = ledger;
 			const previous = entries.find((entry) => entry.event_id === eventId);
 			if (previous) return previous.result;
 			if (item) {
@@ -65,27 +68,29 @@ export class CompanionReviewStore {
 			}
 			const entry = build(entries);
 			assertOwner();
-			this.write("events.json", { version: 1, entries: [...entries, entry] });
+			this.write("events.json", { ...ledger, entries: [...entries, entry] });
 			return entry.result;
 
 		});
 	}
 	async correct(eventId: string, build: (original: CompanionLedgerEntry, entries: CompanionLedgerEntry[]) => CompanionLedgerEntry) {
 		return this.locked((assertOwner) => {
-			const entries = this.entries();
+			const ledger = this.ledger();
+			const { entries } = ledger;
 			const index = entries.findIndex((entry) => entry.event_id === eventId);
 			if (index === -1) throw new ReviewError("unknown_event", 404);
 			const entry = build(entries[index]!, entries);
 			entries[index] = entry;
 			assertOwner();
-			this.write("events.json", { version: 1, entries });
+			this.write("events.json", ledger);
 			return entry.result;
 		});
 	}
 	async recordMany<T>(build: (entries: CompanionLedgerEntry[]) => { added: CompanionLedgerEntry[]; output: T }) {
   return this.locked((assertOwner) => {
-   const entries = this.entries(), { added, output } = build(entries);
-   if (added.length) { assertOwner(); this.write("events.json", { version: 1, entries: [...entries, ...added] }); }
+   const ledger = this.ledger();
+   const { added, output } = build(ledger.entries);
+   if (added.length) { assertOwner(); this.write("events.json", { ...ledger, entries: [...ledger.entries, ...added] }); }
    return output;
   });
  }
