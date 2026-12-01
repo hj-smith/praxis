@@ -1,8 +1,27 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { types } from "node:util";
 import type { PluginAgentRecord } from "../core/plugin-agents.ts";
 import type { PluginAgentRecordStore } from "../core/ports.ts";
+import type { PluginTaskRecord } from "../core/plugin-workers.ts";
+
+/** Serialize once. An undefined field means "absent" and is simply omitted;
+ * values JSON would silently change (functions, NaN, Map/Set) are reported. */
+export function stringifyPluginRecord(record: PluginAgentRecord | PluginTaskRecord): string {
+	return JSON.stringify(record, function (key, value) {
+		if (value === undefined) return undefined;
+		if (typeof value === "function" || typeof value === "symbol" || (typeof value === "number" && !Number.isFinite(value))) {
+			const type = typeof value === "number" ? String(value) : typeof value;
+			throw new TypeError(`Cannot store ${type} in plugin record field ${JSON.stringify(key)}`);
+		}
+		if (value !== null && typeof value === "object" &&
+			(types.isMap(value) || types.isSet(value) || types.isWeakMap(value) || types.isWeakSet(value))) {
+			throw new TypeError(`Cannot store a Map or Set in plugin record field ${JSON.stringify(key)}`);
+		}
+		return value;
+	}, "\t");
+}
 
 function safeId(id: string): void {
 	if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error("Invalid plugin agent identifier");
@@ -56,10 +75,7 @@ export function createPluginAgentRecordStore(directory: string): PluginAgentReco
 		},
 		save(record) {
 			const file = filename(record.id);
-			// Round-trip and validate before touching disk. Circular/non-JSON values
-			// fail the acceptance barrier rather than corrupting an existing record.
-			const body = `${JSON.stringify(record, null, "\t")}\n`;
-			validate(JSON.parse(body), record.id);
+			const body = `${stringifyPluginRecord(record)}\n`;
 			const temporary = path.join(root, `.${record.id}.${randomUUID()}.tmp`);
 			let fd: number | undefined;
 			try {
