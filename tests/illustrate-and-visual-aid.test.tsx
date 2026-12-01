@@ -10,7 +10,6 @@ import { PATHS } from "../config.ts";
 import type { ArtifactPartProps, IllustrateItem } from "../src/core";
 import { createIllustrateTool } from "../src/agent/tools/illustrate.ts";
 import {
-	extractScientificSearchKeywords,
 	generateEducationalImage,
 	generateVisualAid,
 	illustrateResponse,
