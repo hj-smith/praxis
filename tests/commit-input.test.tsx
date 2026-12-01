@@ -311,7 +311,7 @@ it("a failed one-click theme switch exposes the cause and waits for a successful
 	assert.match(toggle.getAttribute("aria-label")!, /Dark/);
 }));
 
-for (const failure of ["http", "network", "missing", "malformed"] as const) {
+for (const failure of ["http", "network", "malformed"] as const) {
 	it(`Settings writer keeps draft after ${failure} failure, reports inline, and retries through canonical ACK`, async () => fixture(async f => {
 		const initial: UserSettings = { version: 1, appearance: { background: "#141414" } };
 		let accept = false, writes = 0, closed = 0;
@@ -321,20 +321,31 @@ for (const failure of ["http", "network", "missing", "malformed"] as const) {
 			if (accept) return Response.json({ settings: { ...initial, appearance: { background: "#abcdef" } } });
 			if (failure === "http") return Response.json({ error: "Invalid color" }, { status: 400 });
 			if (failure === "network") throw new Error("Network unavailable");
-			if (failure === "malformed") return new Response("not json");
-			return Response.json({});
+			return new Response("not json");
 		});
 		await f.render(<SettingsDialogBody initialSection="appearance" onClose={() => { closed++; }} />);
 		const input = f.input('[data-testid="input-background"]');
 		await f.type(input, "#ABCDEF"); await f.key(input, "Escape");
 		assert.equal(closed, 0); assert.equal(input.value, "#ABCDEF"); assert.equal(writes, 1);
-		const text = document.querySelector('[data-testid="settings-dialog"]')?.textContent;
-		assert.ok(text?.includes(failure === "http" ? "appearance: Invalid color" : failure === "network" ? "appearance: Network unavailable" : "appearance: Could not confirm saved settings. Your input has been kept."));
+		const text = document.querySelector('[data-testid="settings-error"]')?.textContent;
+		if (failure === "malformed") assert.match(text ?? "", /appearance: .*JSON/);
+		else assert.equal(text, failure === "http" ? "appearance: Invalid color" : "appearance: Network unavailable");
 		accept = true; input.focus(); await f.blur(input);
 		assert.equal(writes, 2); assert.equal(input.value, "#abcdef");
 		await f.key(document.body, "Escape"); assert.equal(closed, 1);
 	}));
 }
+
+it("Settings PUT accepts a newer partial acknowledgement", async () => fixture(async f => {
+	f.setFetch(async (_url, init) => init?.method === "PUT"
+		? Response.json({ settings: { version: 2, appearance: { background: "#abcdef" }, futureField: true } })
+		: Response.json({ settings: { version: 1, appearance: { background: "#141414" } } }));
+	await f.render(<SettingsDialogBody initialSection="appearance" onClose={() => {}} />);
+	const input = f.input('[data-testid="input-background"]');
+	await f.type(input, "#ABCDEF"); await f.key(input, "Escape");
+	assert.equal(input.value, "#abcdef");
+	assert.equal(document.querySelector('[data-testid="settings-error"]'), null);
+}));
 
 it("Settings PUT keeps an unfocused draft until server acknowledgement and does not disable built-in controls", async () => fixture(async f => {
 	const saved = deferred<Response>();

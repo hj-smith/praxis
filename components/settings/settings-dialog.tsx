@@ -38,7 +38,7 @@ import {
 } from "react";
 import { BotIcon, KeyIcon, KeyboardIcon, MicIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, UserRoundIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
-import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
+import { useInteractionLayers, useOptionalInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
 	CURRENT_SETTINGS_VERSION,
 	type AppearanceSettings,
@@ -52,7 +52,6 @@ import { UpdateSettings } from "./update-settings.tsx";
 import { AgentSection, composePromptSwitch } from "./agent-section.tsx";
 import type { ModelsSettings } from "@/src/core";
 import type { FileAccessDiagnostic } from "@/src/core/file-access";
-import { MENU_CLOSE_EVENT, MENU_OPEN_EVENT } from "@/components/menu-shell";
 import { notifySettingsSaved } from "@/components/settings-signal";
 import { KeysSection } from "./keys-section.tsx";
 import { Hint } from "@/components/ui/hint";
@@ -94,11 +93,11 @@ interface SettingsWriteOrder {
 	acknowledged: number;
 	record?: UserSettings;
 	fileAccessError?: FileAccessDiagnostic | null;
-	pendingWrites: number;
+	deletedPrompts: Map<string, number>;
 	promptDeletion?: Promise<void>;
 	listeners: Set<(record: UserSettings, fileAccessError: FileAccessDiagnostic | null) => void>;
 }
-const newWriteOrder = (): SettingsWriteOrder => ({ issued: 0, acknowledged: 0, pendingWrites: 0, listeners: new Set() });
+const newWriteOrder = (): SettingsWriteOrder => ({ issued: 0, acknowledged: 0, deletedPrompts: new Map(), listeners: new Set() });
 // Settings runs on supported browsers that predate Promise.withResolvers.
 function settingsCompletion() {
 	let resolve!: () => void;
@@ -213,38 +212,16 @@ export function SettingsDialogBody({
 	);
 	const [error, setError] = useState<string | null>(null);
 	const [fileAccessError, setFileAccessError] = useState<FileAccessDiagnostic | null>(null);
-	// MenuShell open-count — drives the content column's scroll lock.
-	const [openMenus, setOpenMenus] = useState(0);
-	const contentRef = useRef<HTMLDivElement | null>(null);
-	// Scroll-lock (fix wave, owner ruling: the scrollbar MAY stay,
-	// scrolling must NOT happen, nothing may move): the content column
-	// keeps overflow-y-auto — the scrollbar and every width stay exactly
-	// as they are — and while any MenuShell is open, non-passive wheel +
-	// touchmove listeners on the column preventDefault. React attaches
-	// synthetic wheel/touch passively at the root, so this needs the
-	// native-listener ref seam.
-	useEffect(() => {
-		const el = contentRef.current;
-		if (!el || openMenus === 0) return;
-		const block = (e: Event) => e.preventDefault();
-		el.addEventListener("wheel", block, { passive: false });
-		el.addEventListener("touchmove", block, { passive: false });
-		return () => {
-			el.removeEventListener("wheel", block);
-			el.removeEventListener("touchmove", block);
-		};
-	}, [openMenus]);
-
-	useEffect(() => {
-		const onOpen = () => setOpenMenus((n) => n + 1);
-		const onClose = () => setOpenMenus((n) => Math.max(0, n - 1));
-		window.addEventListener(MENU_OPEN_EVENT, onOpen);
-		window.addEventListener(MENU_CLOSE_EVENT, onClose);
-		return () => {
-			window.removeEventListener(MENU_OPEN_EVENT, onOpen);
-			window.removeEventListener(MENU_CLOSE_EVENT, onClose);
-		};
-	}, []);
+	const interactions = useOptionalInteractionLayers();
+	function closeMenusOnScroll(column: HTMLDivElement) {
+		if (!interactions) return;
+		for (const layer of [...interactions.getSnapshot()].reverse()) {
+			const anchor = layer.anchorRef?.current;
+			if (layer.rootRef.current?.hasAttribute("data-lh-menu") && anchor && column.contains(anchor)) {
+				interactions.requestClose(layer.id, "outside");
+			}
+		}
+	}
 	const [active, setActive] = useState<SectionId>(initialSection);
 	// A deep-link fired while the dialog is ALREADY open (first exercised by
 	// the wave-6 embedding picker's "Add a provider key first…" link — the
@@ -289,11 +266,12 @@ export function SettingsDialogBody({
 	// A GET started before a newer acknowledged save cannot roll it back.
 	useEffect(() => {
 		const authority = writeOrder.current;
+		const recordAtRead = authority.record;
 		const acknowledgedAtRead = authority.acknowledged;
 		let alive = true;
 		const applyLoaded = (loaded: UserSettings | null, fileAccessError: FileAccessDiagnostic | null = null) => {
 			if (!alive) return;
-			const unchanged = authority.acknowledged === acknowledgedAtRead;
+			const unchanged = authority.acknowledged === acknowledgedAtRead && authority.record === recordAtRead;
 			if (unchanged && loaded) {
 				authority.record = loaded;
 				authority.fileAccessError = fileAccessError;
@@ -302,14 +280,19 @@ export function SettingsDialogBody({
 			setFileAccessError(unchanged ? fileAccessError : authority.fileAccessError ?? null);
 		};
 		fetch("/api/settings")
-			.then((r) =>
-				r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`)),
-			)
-			.then((body: { settings: UserSettings | null; fileAccessError?: FileAccessDiagnostic; settingsNotice?: string }) => {
-				applyLoaded(body.settings ?? { version: CURRENT_SETTINGS_VERSION }, body.fileAccessError ?? null);
-				if (body.settingsNotice) setError(body.settingsNotice);
+			.then(async (response) => {
+				if (response.ok) return response.json();
+				const body = await response.json().catch(() => null) as { error?: string } | null;
+				throw new Error(body?.error ?? `status ${response.status}`);
 			})
-			.catch(() => applyLoaded(null));
+			.then((body: { settings: UserSettings | null; fileAccessError?: FileAccessDiagnostic; settingsNotice?: string }) => {
+				applyLoaded(body?.settings ?? { version: CURRENT_SETTINGS_VERSION }, body?.fileAccessError ?? null);
+				if (alive && body?.settingsNotice) setError(body.settingsNotice);
+			})
+			.catch((cause: unknown) => {
+				applyLoaded(null);
+				if (alive) setError(cause instanceof Error ? cause.message : String(cause));
+			});
 		return () => { alive = false; };
 	}, [writeOrder]);
 
@@ -326,7 +309,6 @@ export function SettingsDialogBody({
 			const authority = writeOrder.current;
 			while (authority.promptDeletion) await authority.promptDeletion;
 			const ticket = ++authority.issued;
-			authority.pendingWrites++;
 			setError(null);
 			try {
 				const res = request ? await request() : await fetch(`/api/settings/${section}`, {
@@ -343,18 +325,20 @@ export function SettingsDialogBody({
 				}
 				// Only the acknowledged record is canonical: never substitute the
 				// request body, including when normalization leaves the old value.
-				const reply = (await res.json().catch(() => null)) as { settings?: UserSettings; fileAccessError?: FileAccessDiagnostic } | null;
-				const stored = reply?.settings;
-				if (!stored || typeof stored !== "object" || Array.isArray(stored) || stored.version !== 1 ||
-					!stored[section] || typeof stored[section] !== "object" || Array.isArray(stored[section])) {
-					if (ticket === writeOrder.current.issued) setError(`${section}: ${t("upstream.settingsConfirmError")}`);
-					return false;
-				}
-				if (ticket >= writeOrder.current.acknowledged) {
-					writeOrder.current.acknowledged = ticket;
-					writeOrder.current.record = stored;
-					writeOrder.current.fileAccessError = reply?.fileAccessError ?? null;
-					for (const apply of writeOrder.current.listeners) apply(stored, writeOrder.current.fileAccessError);
+				const reply = await res.json() as { settings?: UserSettings; fileAccessError?: FileAccessDiagnostic } | null;
+				let stored = reply?.settings ?? { version: CURRENT_SETTINGS_VERSION };
+				if (ticket >= authority.acknowledged) {
+					// A PUT issued before DELETE can return its old prompt switch in a later ACK.
+					for (const [path, throughTicket] of authority.deletedPrompts) {
+						if (ticket > throughTicket) authority.deletedPrompts.delete(path);
+						else if (stored.agent?.prompts?.[path] !== undefined) {
+							stored = { ...stored, agent: composePromptSwitch(stored.agent, path, false) };
+						}
+					}
+					authority.acknowledged = ticket;
+					authority.record = stored;
+					authority.fileAccessError = reply?.fileAccessError ?? null;
+					for (const apply of authority.listeners) apply(stored, authority.fileAccessError);
 					// Every accepted response is a full canonical record, including
 					// appearance saved by an earlier, still-pending section request.
 					onAppearanceChange(stored.appearance);
@@ -364,26 +348,22 @@ export function SettingsDialogBody({
 			} catch (error) {
 				if (ticket === writeOrder.current.issued) setError(`${section}: ${error instanceof Error ? error.message : String(error)}`);
 				return false;
-			} finally {
-				authority.pendingWrites--;
 			}
 		},
-		[onAppearanceChange, t, writeOrder],
+		[onAppearanceChange, writeOrder],
 	);
 
 	async function deletePromptOverride(path: string, remove: () => Promise<boolean>) {
 		const authority = writeOrder.current;
-		// DELETE only acknowledges a key removal. Don't patch a mirror that
-		// hasn't seen preceding full-record ACKs, and never queue a delete.
-		if (authority.promptDeletion || authority.pendingWrites) return "settings-busy" as const;
+		while (authority.promptDeletion) await authority.promptDeletion;
 		const settled = settingsCompletion();
 		authority.promptDeletion = settled.promise;
 		try {
 			if (!await remove()) return "delete-failed" as const;
+			authority.deletedPrompts.set(path, authority.issued);
 			const stored = authority.record;
 			if (stored?.agent?.prompts?.[path] !== undefined) {
 				const patched = { ...stored, agent: composePromptSwitch(stored.agent, path, false) };
-				authority.acknowledged = ++authority.issued;
 				authority.record = patched;
 				for (const apply of authority.listeners) apply(patched, authority.fileAccessError ?? null);
 			}
@@ -463,14 +443,8 @@ export function SettingsDialogBody({
 					))}
 				</nav>
 
-				{/* Content column — one section at a time, this scrolls — and
-				    LOCKS while any MenuShell is open (owner ruling: no
-				    scrolling with a dropdown down; MenuShell announces
-				    open/close, the count keeps overlap honest). The lock
-				    intercepts wheel/touch instead of hiding the scrollbar —
-				    nothing may shift when the lock engages. */}
 				<div
-					ref={contentRef}
+					onScroll={(event) => closeMenusOnScroll(event.currentTarget)}
 					className="min-w-0 flex-1 overflow-y-auto"
 					data-testid="settings-content"
 				>
