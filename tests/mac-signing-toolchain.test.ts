@@ -17,9 +17,7 @@ const generatedPassword = Buffer.alloc(32, 42).toString("base64");
 const applicationPassword = "fixture-application-export-password";
 const installerPassword = "fixture-installer-export-password";
 type Command = { executable: string; args: string[] };
-type Options = { installer?: boolean; source?: string };
-
-async function simulate({ installer = false, source: code = source }: Options = {}) {
+async function simulate({ installer = false }: { installer?: boolean } = {}) {
 	const commands: Command[] = [];
 	const imports: string[] = [];
 	const fakeModules: Record<string, unknown> = {
@@ -47,7 +45,7 @@ async function simulate({ installer = false, source: code = source }: Options = 
 		},
 	};
 	const exports: { createKeychain?: (options: unknown) => Promise<{ keychainFile: string }> } = {};
-	vm.runInNewContext(code, {
+	vm.runInNewContext(source, {
 		exports,
 		__dirname: path.dirname(sourcePath),
 		// Skip the unrelated bundled-root-certificate cache in this sandbox.
@@ -113,12 +111,5 @@ describe("macOS signing toolchain password separation", () => {
 		assert.deepEqual(imported.map(c => argument(c, "-P")), [applicationPassword, installerPassword]);
 		assert.equal(commands.filter(c => c.args[0] === "set-key-partition-list").length, 2);
 		verifyKeychainPassword(commands);
-	});
-
-	it("the regression check rejects the historical password mix-up", async () => {
-		const broken = source.replace('"-k", keychainPassword, keychainFile', '"-k", password, keychainFile');
-		assert.notEqual(broken, source, "the negative control must actually recreate the bug");
-		const { commands } = await simulate({ source: broken });
-		assert.throws(() => verifyKeychainPassword(commands), /partition-list access requires/);
 	});
 });

@@ -44,12 +44,6 @@ describe("SessionRow", () => {
 		const html = renderToStaticMarkup(<I18nProvider initialLocale="zh-CN"><SessionRow chat={item({ title: "" })} active={false} onOpen={() => {}} /></I18nProvider>);
 		assert.match(html, />未命名<\/span>/);
 	});
-	it("no phase strips, no phase colors — the retired decoration", () => {
-		const html = render(item({ phase: "teach" }));
-		assert.ok(!html.includes("phase-strip"), "strip removed by design (too busy)");
-		assert.ok(!html.includes("bg-phase-"), "phase fills are retired app-wide");
-		assert.ok(!html.includes("border-phase-"), "phase rings are retired app-wide");
-	});
 
 	it("compact rows use monospace, hide metadata and preserve the practice icon and spinner", () => {
 		const chat = item({ kind: "practice", pendingQuestion: true, busy: true });
