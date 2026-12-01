@@ -137,8 +137,14 @@ async function add() {
   return root.id;
 }
 async function coldWalk() {
-  const { audioWalkOverviewResponse } = await import("../../src/server/audio-walk.ts");
   const cache = createRecallStore(path.join(data, "data", "recall"));
+  // Disable library startup rescans for this fixture so both runs read the
+  // same committed snapshot. Add, remove, and re-add are measured separately.
+  const rootsFile = path.join(data, "data", "recall", "libraries.json");
+  const libraries = JSON.parse(await fs.readFile(rootsFile, "utf8"));
+  for (const root of libraries.roots) root.sync = false;
+  await fs.writeFile(rootsFile, JSON.stringify(libraries));
+  const { audioWalkOverviewResponse } = await import("../../src/server/audio-walk.ts");
   let syncReads = 0, asyncReads = 0;
   const originalSync = recallStore.readIndex, originalAsync = recallStore.readIndexAsync;
   recallStore.readIndex = () => { syncReads++; return cache.readIndex(); };
