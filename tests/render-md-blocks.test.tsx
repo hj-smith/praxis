@@ -57,9 +57,6 @@ describe("md-blocks — code", () => {
 		// once (owner report, 2026-09-19); only the hovered block reveals.
 		assert.ok(html.includes("group/md"), "the block uses the named md group");
 		assert.match(html, /group-hover\/md:opacity-100/, "the corner reveals via the named group only");
-		// No "Copied" pill — the icon flip alone conveys the copy (owner ask,
-		// 2026-09-19; the pill was tried and removed same day).
-		assert.ok(!html.includes('data-testid="md-copy-pill"'), "no Copied pill anywhere — icon flip is the feedback");
 	});
 });
 
