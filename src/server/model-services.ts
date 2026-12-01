@@ -20,7 +20,7 @@ import {
   currentServicePolicy,
 } from "./model-service-runtime.ts";
 import { customAuthState, customKeyAuthorized } from "./custom-provider-auth.ts";
-import { applyCustomProviderMutation, CUSTOM_MUTATION_AUTH_ERROR, customProviderMutationAuthorized } from "./custom-provider-http.ts";
+import { applyCustomProviderMutation } from "./custom-provider-http.ts";
 import { discoverModels } from "./custom-provider.ts";
 import { keyValue, saveKey, deleteKey, keyStatuses, providerKeyPresent } from "./keys.ts";
 import { modelCatalog } from "./model-catalog.ts";
@@ -147,10 +147,7 @@ function scrub(text: string, submittedKey?: unknown) {
     .replace(/(?:Bearer|sk-)[A-Za-z0-9_.\-]+/gi, "[redacted]")
     .slice(0, 500);
 }
-async function applyCustomServiceMutation(request: Request, action: "save" | "purge", fields: Record<string, unknown> = {}) {
-  if (!customProviderMutationAuthorized(request)) {
-    return { ok: false, error: CUSTOM_MUTATION_AUTH_ERROR, status: 403 } as const;
-  }
+async function applyCustomServiceMutation(action: "save" | "purge", fields: Record<string, unknown> = {}) {
   try {
     return await applyCustomProviderMutation(action, fields, { allowDiscoveryFailure: true });
   } catch (error) {
@@ -229,7 +226,7 @@ export async function modelServicesRequest(request: Request) {
           modelServiceSchema.parse({ ...known, trashedAt: undefined, enabled: false }),
         );
         if (known.id === "custom") {
-          const result = await applyCustomServiceMutation(request, "purge");
+          const result = await applyCustomServiceMutation("purge");
           if (!result.ok) return Response.json({ error: result.error }, { status: result.status });
         } else {
           const name = AUTH_PROVIDER_KEYS.find(
@@ -294,7 +291,7 @@ export async function modelServicesRequest(request: Request) {
           service.authMode !== cp?.authMode ||
           !customBindingMatches(cp, customAuthState().binding))
       ) {
-        const result = await applyCustomServiceMutation(request, "save", {
+        const result = await applyCustomServiceMutation("save", {
           baseUrl: service.baseUrl,
           authMode: service.authMode,
           manualModels: service.models.map((m) => m.id),

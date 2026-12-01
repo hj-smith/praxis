@@ -116,10 +116,24 @@ it("blank names save through the organization route and round-trip on a subseque
 	assert.ok(read.sources.some((source: { id: string; label: string }) => source.id === id && source.label === "未命名"));
 });
 
-it("malformed, oversized and failed streams refuse before metadata writes", async () => {
+it("malformed JSON and failed streams return their cause before metadata writes", async () => {
 	const before = fs.readFileSync(SOURCE_ORGANIZATION_FILE, "utf8");
-	for (const request of [new Request("http://localhost/api/graph/sources", { method: "POST", body: "{" }), new Request("http://localhost/api/graph/sources", { method: "POST", body: "x".repeat(65537) }), new Request("http://localhost/api/graph/sources", { method: "POST", body: new ReadableStream({ start(c) { c.error(new Error("synthetic broken stream")); } }), duplex: "half" } as RequestInit)]) assert.equal((await POST(request)).status, 400);
+	const malformed = () => new Request("http://localhost/api/graph/sources", { method: "POST", body: "{bad json" });
+	const expected = await malformed().json().catch((error: SyntaxError) => error.message);
+	const response = await POST(malformed());
+	assert.equal(response.status, 400);
+	assert.deepEqual(await response.json(), { error: expected });
+	const failed = await POST(new Request("http://localhost/api/graph/sources", { method: "POST", body: new ReadableStream({ start(c) { c.error(new Error("synthetic broken stream")); } }), duplex: "half" } as RequestInit));
+	assert.equal(failed.status, 400);
+	assert.deepEqual(await failed.json(), { error: "synthetic broken stream" });
 	assert.equal(fs.readFileSync(SOURCE_ORGANIZATION_FILE, "utf8"), before);
+});
+
+it("organization accepts valid actions above the former byte limit", async () => {
+	const response = await change({ action: "create-folder", name: "Large request", parentId: null, padding: "字".repeat(65536) });
+	assert.equal(response.status, 200);
+	const { createdFolderId } = await response.json();
+	assert.equal(stores.sourceOrganizationStore.read().folders.find(folder => folder.id === createdFolderId)?.name, "Large request");
 });
 
 it("shows readable rows from a newer document and saves without changing the bad row or unknown fields", async () => {
