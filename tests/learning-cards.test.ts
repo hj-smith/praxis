@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { learningCardSchema, clusterVersion, validateInterpretation, learningCardQuery, type CardSource, type LearningCard, type ResearchPage } from "../src/core/learning-card.ts";
+import { learningCardSchema, cardSummary, clusterVersion, validateInterpretation, learningCardQuery, type CardSource, type LearningCard, type ResearchPage } from "../src/core/learning-card.ts";
 import type { InboxItem, InboxCluster } from "../src/core/capture.ts";
 import { createLearningCardStore } from "../src/store/learning-cards.ts";
 import { StoreFileError } from "../src/store/read-file.ts";
@@ -180,13 +180,14 @@ test("stale lease recovers, and original fetch/model failures are reported until
 		model: async () => async () => { if (modelFailure) throw new Error("fixture provider HTTP 429"); return interpretation(); },
 	});
 	assert.deepEqual((await worker.run()).errors, ["fixture DNS error ENOTFOUND"]);
-	assert.deepEqual(worker.errorsFor(cluster.cluster_id, version), ["fixture DNS error ENOTFOUND"]);
+	assert.deepEqual(cards.read(cluster.cluster_id, version)?.errors, ["fixture DNS error ENOTFOUND"]);
 	assert.equal(cards.read(cluster.cluster_id, version)?.status, "pending");
 	fetchFailure = false;
 	assert.deepEqual((await worker.run()).errors, ["fixture provider HTTP 429"]);
+	assert.deepEqual(cards.read(cluster.cluster_id, version)?.errors, ["fixture provider HTTP 429"]);
 	modelFailure = false;
 	assert.equal((await worker.run()).ready, 1);
-	assert.deepEqual(worker.errorsFor(cluster.cluster_id, version), []);
+	assert.equal(cards.read(cluster.cluster_id, version)?.errors, undefined);
 });
 test("injection stays in data, fixed system/tool-free contract and strict output schema survive hostile pages", async t => {
 	const { cards } = fixture(t); let fetches = 0;
@@ -207,7 +208,7 @@ test("SSRF blocks URL encodings, private DNS, IPv6, mixed answers and redirect t
 		const fetcher = createResearchFetcher({ resolve: async () => addresses, request: async () => { requests++; throw new Error("must not connect"); } }); await assert.rejects(fetcher("https://example.org/a"));
 	} assert.equal(requests, 0);
 	const wire: FetchNetwork = { resolve: async () => [{ address: "8.8.8.8", family: 4 }], request: async () => ({ status: 302, headers: { location: "http://127.0.0.1/" }, body: "" }) };
-	await assert.rejects(createResearchFetcher(wire)("https://example.org/a"), /Blocked/);
+	await assert.rejects(createResearchFetcher(wire)("https://example.org/a"), /不抓取局域网或本机地址：http:\/\/127\.0\.0\.1\//);
 });
 test("fetcher accepts public port 8443, skips robots.txt, removes HTML boilerplate and truncates a 2 MiB page", async t => {
 	const requests: string[] = [];
@@ -356,6 +357,77 @@ test("the actual GET route and MCP read old cards and expose the same error from
 	assert.deepEqual(mcpFailure.content, [{ type: "text", text: expected }]);
 	assert.equal(readFileSync(file, "utf8"), damaged);
 });
+test("a rejected local URL stays on the card read by HTTP, MCP and today's plan", async t => {
+	const { PATHS } = await import("../config.ts");
+	const { captureStore } = await import("../src/store/capture.ts");
+	const { GET } = await import("../app/api/inbox/cards/route.ts");
+	const { dailyPlanResponse, runDailyPlan } = await import("../src/server/daily-plan.ts");
+	const local = { ...item, url: "http://192.168.1.10/", created_at: "2026-11-11T12:00:00Z" };
+	const topic = { ...cluster, cluster_id: "g22b-local-source" };
+	const snapshot = { clusters: [topic], inbox: [local] };
+	t.mock.method(captureStore, "readOrganization", () => ({ clusters: snapshot.clusters }));
+	t.mock.method(captureStore, "readPriorities", () => ({ inbox: snapshot.inbox, needsTeaching: [] }));
+	const date = "2026-11-12";
+	const getPlan = () => dailyPlanResponse(new Request(`http://fixture/api/plan?date=${date}`));
+	const initialPlan = await runDailyPlan(date, "manual", { skip_triage: true, caps: { reviews: 0, teach: 0, followups: 1 } });
+	assert.equal(initialPlan.items[0]?.reason, "学习卡还没生成，稍后再试");
+	const job = createInboxResearch({
+		cards: createLearningCardStore(PATHS.data), snapshot: () => snapshot,
+		createFetcher: () => async () => assert.fail("local URL must never reach the fetcher"),
+		model: async () => async () => assert.fail("there is no readable source to generate a card"),
+	});
+	const reason = "不抓取局域网或本机地址：http://192.168.1.10/";
+	const outcome = await job.run();
+	assert.equal(outcome.pending, 1);
+	const reopened = createLearningCardStore(PATHS.data).read(topic.cluster_id, clusterVersion(topic, [local]));
+	assert.equal(reopened?.status, "pending");
+	assert.deepEqual(reopened?.errors, [reason]);
+	const pathname = `/api/inbox/cards?cluster_id=${topic.cluster_id}`;
+	const response = await GET(new Request(`http://fixture${pathname}`));
+	assert.equal(response.status, 502);
+	const result = await response.json();
+	assert.deepEqual(result.data.errors, [reason]);
+	assert.deepEqual(result.data.cards, [reopened]);
+	const handlers: Record<string, (input: unknown) => Promise<any>> = {};
+	const server = { registerTool: (name: string, _config: unknown, handler: (input: unknown) => Promise<any>) => { handlers[name] = handler; } } as unknown as McpServer;
+	registerLearningCardTools(server, { scope: () => "read", request: pathname => GET(new Request(`http://fixture${pathname}`)) });
+	const reply = await handlers.get_learning_card!({ cluster_id: topic.cluster_id });
+	assert.equal(reply.isError, true);
+	assert.deepEqual(reply.structuredContent.data.cards[0].errors, [reason]);
+	assert.deepEqual(reply.structuredContent.data.errors, [reason]);
+	assert.match(reply.content[0].text, /不抓取局域网或本机地址/);
+	const planReason = `学习卡生成失败：${reason}`;
+	assert.equal((await getPlan().json()).data.items[0].reason, planReason);
+	const rebuilt = await runDailyPlan(date, "manual", { skip_triage: true, caps: { reviews: 0, teach: 0, followups: 1 } });
+	assert.equal(rebuilt.items[0]?.reason, planReason);
+});
+
+test("ready cards retain partial research errors and redact credentials before writing", async t => {
+	const { cards, dir } = fixture(t);
+	const local = { ...item, inbox_id: "i2", url: "http://192.168.1.10/?token=fixture-query-secret" };
+	const topic = { ...cluster, item_ids: [item.inbox_id, local.inbox_id], item_count: 2 };
+	const version = clusterVersion(topic, [item, local]);
+	const configuredKey = "fixture-configured-research-key";
+	const { authStore } = await import("../src/store/auth.ts");
+	t.mock.method(authStore, "authVars", () => ({ OPENAI_API_KEY: configuredKey }));
+	const job = createInboxResearch({ cards, snapshot: () => ({ clusters: [topic], inbox: [item, local] }),
+		search: async () => { throw new Error(`Search HTTP 429 for ${configuredKey}`); },
+		createFetcher: () => async url => { assert.equal(url, item.url); return page; },
+		research: async () => { throw new Error("Web research failed", { cause: new Error("HTTP 503 upstream") }); },
+		model: async () => async () => interpretation(),
+	});
+	const errors = ["Search HTTP 429 for [redacted]", "不抓取局域网或本机地址：http://192.168.1.10/?token=[redacted]", "Web research failed（HTTP 503 upstream）"];
+	assert.deepEqual(await job.run(), { status: "done", ready: 1, pending: 0, errors });
+	const reopened = createLearningCardStore(dir).read(topic.cluster_id, version);
+	assert.equal(reopened?.status, "ready");
+	assert.deepEqual(reopened.errors, errors);
+	assert.equal(reopened.sources.length, 1);
+	assert.equal(reopened.interpretation.source_note, `有 1 个来源没读到：${errors[1]}`);
+	assert.deepEqual(cardSummary(reopened).errors, errors);
+	const saved = readFileSync(path.join(dir, "capture", "cards", `${topic.cluster_id}.${version}.json`), "utf8");
+	assert.doesNotMatch(saved, /fixture-(?:configured-research-key|query-secret)/);
+});
+
 test("MCP accepts a learning-card JSON body that arrives after 2.6 seconds", async () => {
 	const handlers: Record<string, (input: unknown) => Promise<any>> = {};
 	const server = { registerTool: (name: string, _config: unknown, handler: (input: unknown) => Promise<any>) => { handlers[name] = handler; } } as unknown as McpServer;

@@ -34,6 +34,11 @@ export function reviewReason(item: ReviewItem, now: number, names: Map<string, s
  const days = Math.max(0, Math.floor((now - Date.parse(item.due)) / 86400000));
  return `${days ? `已过期 ${days} 天` : "今天到期"}${item.retrievability === undefined ? "" : `，记得率约 ${Math.round(item.retrievability * 100)}%`}`;
 }
+function researchReason(card: LearningCard | undefined): string | undefined {
+ if (!card?.errors?.length) return undefined;
+ if (card.status === "pending") return `学习卡生成失败：${card.errors.join("；")}`;
+ return `学习卡已备好，研究遇到问题：${card.errors.join("；")}`;
+}
 export function buildPlanItems(input: PlanInputs, caps: PlanCaps, previous?: DailyPlan): PlanItem[] {
  const { review, priorities, cards, now, staleDays } = input, items: PlanItem[] = [];
  const oldItems = previous?.items ?? [];
@@ -56,7 +61,7 @@ export function buildPlanItems(input: PlanInputs, caps: PlanCaps, previous?: Dai
   if (taught >= caps.teach) break;
   const c = clusters.find(c => c.cluster_id === card.cluster_id);
   if (card.status !== "ready" || !c || c.status !== "open" || !active(`teach:card:${c.cluster_id}`) || (card.linked_node_ids.length > 0 && card.linked_node_ids.every(id => reviewed.has(id)))) continue;
-  add({ item_id: `teach:card:${c.cluster_id}`, kind: "teach", title: c.summary, reason: `学习卡已备好：收件箱里 ${c.item_count} 条相关内容`, refs: { cluster_id: c.cluster_id, cluster_version: card.cluster_version, node_ids: c.linked_node_ids, inbox_ids: c.item_ids } }); taught++;
+  add({ item_id: `teach:card:${c.cluster_id}`, kind: "teach", title: c.summary, reason: researchReason(card) ?? `学习卡已备好：收件箱里 ${c.item_count} 条相关内容`, refs: { cluster_id: c.cluster_id, cluster_version: card.cluster_version, node_ids: c.linked_node_ids, inbox_ids: c.item_ids } }); taught++;
  }
  let follows = 0;
  for (const c of clusters.filter(c => c.status === "open")) {
@@ -65,7 +70,8 @@ export function buildPlanItems(input: PlanInputs, caps: PlanCaps, previous?: Dai
   const card = cards.find(card => card.cluster_id === c.cluster_id), captured = priorities.inbox.filter(i => c.item_ids.includes(i.inbox_id));
   const age = Math.max(0, ...captured.map(i => Math.floor((now - Date.parse(i.created_at)) / 86400000)));
   if (card?.status === "ready") continue;
-  const reasons = [card?.status === "pending" && card.reason === "daily_cap" ? "学习卡还没生成（今天额度用完了），明晚再试" : card?.status === "pending" && card.reason === "model_unavailable" ? "学习卡还没生成（研究模型暂不可用），稍后再试" : card?.status === "pending" && card.reason === "generation_failed" ? "学习卡生成失败，稍后再试" : "学习卡还没生成，稍后再试"];
+  const pendingReason = card?.reason;
+  const reasons = [researchReason(card) ?? (pendingReason === "daily_cap" ? "学习卡还没生成（今天额度用完了），明晚再试" : pendingReason === "model_unavailable" ? "学习卡还没生成（研究模型暂不可用），稍后再试" : pendingReason === "generation_failed" ? "学习卡生成失败，稍后再试" : "学习卡还没生成，稍后再试")];
   if (captured.some(i => i.fetch_status === "pending")) reasons.push("链接还没抓取");
   if (age >= staleDays) reasons.push(`放了 ${age} 天还没整理，要不要保留？`);
   add({ item_id: `inbox:${c.cluster_id}`, kind: "inbox_followup", title: c.summary, reason: reasons.join("；"), refs: { cluster_id: c.cluster_id, cluster_version: clusterVersion(c, priorities.inbox), inbox_ids: c.item_ids, node_ids: c.linked_node_ids } }); follows++;
@@ -87,10 +93,15 @@ export function buildPlanItems(input: PlanInputs, caps: PlanCaps, previous?: Dai
 export function mergeLiveStatus(plan: DailyPlan, live: { review: ReviewSnapshot; priorities: TeachingPriorities; cards: LearningCard[] }): DailyPlan {
  return { ...plan, items: plan.items.map(item => {
   if (item.manual || item.trashedAt || item.status_at) return item;
+  const card = live.cards.find(card => card.cluster_id === item.refs.cluster_id);
+  let reason = item.reason;
+  if (item.kind === "inbox_followup" || (item.kind === "teach" && card?.status === "ready")) {
+   reason = researchReason(card) ?? (item.kind === "inbox_followup" && card?.status === "ready" ? "学习卡已备好" : item.reason);
+  }
   const done = item.kind === "review" ? live.review.scheduled.some(r => item.refs.prop_ids?.includes(r.id) && r.lastReview && Date.parse(r.lastReview) > Date.parse(plan.built_at))
    : item.refs.ticket_id ? !live.priorities.needsTeaching.some(t => t.ticket_id === item.refs.ticket_id && (!t.status || t.status === "open"))
    : item.kind === "teach" ? live.priorities.clusters?.some(c => c.cluster_id === item.refs.cluster_id && c.status === "resolved")
-   : live.cards.some(c => c.cluster_id === item.refs.cluster_id && c.status === "ready");
-  return done ? { ...item, status: "done" as const } : item;
+   : card?.status === "ready";
+  return { ...item, reason, ...(done ? { status: "done" as const } : {}) };
  }) };
 }

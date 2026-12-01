@@ -31,8 +31,11 @@ export function publicAddress(address: string): boolean {
 export function researchUrl(value: string) {
 	const url = new URL(value);
 	const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-	if (!/^https?:$/.test(url.protocol) || url.href.split("/")[2]?.includes("@") ||
-		/^(localhost|.*\.localhost|.*\.local|.*\.internal)$/.test(host) || (isIP(host) && !publicAddress(host))) throw new Error("Blocked research URL");
+	if (!/^https?:$/.test(url.protocol)) throw new Error(`只抓取 HTTP 或 HTTPS 地址：${url.origin === "null" ? url.protocol : url.origin}`);
+	if (url.href.split("/")[2]?.includes("@")) throw new Error(`不抓取含登录凭据的网址：${url.origin}`);
+	if (/^(localhost|.*\.localhost|.*\.local|.*\.internal)$/.test(host) || (isIP(host) && !publicAddress(host))) {
+		throw new Error(`不抓取局域网或本机地址：${url.href}`);
+	}
 	url.hash = ""; return url;
 }
 export interface WireResponse { status: number; headers: Record<string, string | undefined>; body: string }
@@ -69,7 +72,8 @@ export function createResearchFetcher(wire: FetchNetwork = network, clock = Date
 	async function get(url: URL, signal: AbortSignal) {
 		const host = url.hostname.replace(/^\[|\]$/g, "");
 		const addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await aborted(wire.resolve(host), signal);
-		if (!addresses.length || addresses.some(value => !publicAddress(value.address))) throw new Error("Blocked research address");
+		if (!addresses.length) throw new Error(`网址没有可用的 DNS 地址：${url.href}`);
+		if (addresses.some(value => !publicAddress(value.address))) throw new Error(`不抓取解析到局域网或本机地址的网址：${url.href}`);
 		return aborted(wire.request(url, addresses[0]!, signal), signal);
 	}
 	return async (value: string): Promise<ResearchPage> => {
