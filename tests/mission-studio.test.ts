@@ -581,6 +581,10 @@ test("the Claude Code adapter supplies JSON prerequisites to the mission route a
 	const models = piModels(), previous = models.getProvider("claude-code")!;
 	t.after(() => { models.setProvider(previous); });
 	t.mock.method(stores.settingsStore, "readSettings", () => ({ models: { strong: { model: { provider: "claude-code", id: "haiku" } } } }));
+	// Prerequisites are synthesized only when fewer than two graph propositions match the
+	// objective. Earlier tests in this file leave propositions behind, and a machine with a
+	// local embedding service would match them, so this test starts from an empty graph.
+	t.mock.method(stores.graphStore, "readNodes", () => []);
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-mission-claude-"));
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 	const scenario = path.join(dir, "scenario.jsonl");
