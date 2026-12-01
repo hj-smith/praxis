@@ -332,14 +332,21 @@ test("actual invalid_grant recovery preserves remembered identity and stages the
   assert.equal(f.tokenRequests, 1, "only the injected refresh response was requested"); assert.equal(f.browserAttempts, 0, "staging recovery never starts OAuth");
  } finally { await act(async () => f.service.close()); }
 });
-test("missing eligibility remains compatible but never implies authorization recovery; malformed eligibility is rejected", async () => {
+test("missing and unfamiliar eligibility values leave the account visible and the recovery action hidden", async () => {
  const initial = connected(); initial.accounts = [account()]; const f = fixture(initial); await mount(); await click(button("Manage…"));
  const legacy: ChatGPTStatus = { ...initial, accounts: initial.accounts.map(({ canSignInAgain: _ignored, ...a }) => ({ ...a, connected: false, planEnabled: false })) };
  await act(async () => f.push(legacy)); assert(!button("Sign in again")); assert(!document.querySelector('[role="alert"]'));
  for (const value of [null, "true", 1]) {
   await act(async () => f.push({ ...legacy, accounts: legacy.accounts.map((a) => ({ ...a, canSignInAgain: value })) } as unknown as ChatGPTStatus));
-  assert(!button("Sign in again")); assert.equal(document.querySelector('[role="alert"]')?.textContent, "The ChatGPT connection could not be changed. Try again.");
+  assert(!button("Sign in again")); assert(!document.querySelector('[role="alert"]'));
  }
+});
+test("a partial ChatGPT status accepts additional fields and keeps account controls available", async () => {
+ const partial = { available: true, activeId: "fixture", accounts: [{ id: "fixture", email: "fixture@example.test", connected: true }], version: 2 };
+ fixture(partial as unknown as ChatGPTStatus); await mount();
+ assert(button("Manage…"));
+ assert.match(byTest("chatgpt-connection").textContent ?? "", /fixture@example.test/);
+ assert(!document.querySelector('[role="alert"]'));
 });
 test("connected setup row retains the email dropdown before muted Manage", async () => {
  fixture(connected()); await mount(<ChatGPTConnection setup />);

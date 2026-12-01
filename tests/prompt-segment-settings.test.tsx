@@ -52,7 +52,7 @@ it("edits one segment with recoverable Settings writes and refreshes without Pro
 				agentWrites.push(next);
 				if (failActivation) return replyJson({ error: "fixture error" }, 503);
 				agent = next;
-				const reply = replyJson({ settings: { version: 1, agent } });
+				const reply = replyJson({ settings: { version: 2, agent, futureSetting: true } });
 				if (heldAgentAck) await new Promise<void>(resolve => { heldAgentAck = resolve; });
 				return reply;
 			}
@@ -172,18 +172,19 @@ it("edits one segment with recoverable Settings writes and refreshes without Pro
 		await click(row(), "Edit override");
 		assert.equal(field().value, revisedText);
 		const count = agentWrites.length;
-		failActivation = true; // The old redundant post-delete PUT would've failed here.
+		failActivation = true; // A redundant post-delete PUT would fail here.
+		await edit("Draft to discard when deleting the override");
+		assert.equal(button(dialog()!, "Delete override").disabled, false);
 		await click(dialog()!, "Delete override");
-		assert.match(dialog()!.querySelector('[role="alert"]')!.textContent ?? "", /Settings is still saving/);
-		assert.equal(overrideText, revisedText, "a pending full-record ACK prevents dispatch");
-		assert.equal(button(dialog()!, "Close").disabled, false);
-		await click(dialog()!, "Close");
+		assert.match(dialog()!.textContent ?? "", /Discard unsaved changes\?/);
+		assert.equal(overrideText, revisedText);
+		await click(dialog()!, "Keep editing");
+		assert.equal(field().value, "Draft to discard when deleting the override");
+		await click(dialog()!, "Delete override");
+		await click(dialog()!, "Delete override");
+		assert.equal(dialog(), null);
+		assert.equal(overrideText, null, "DELETE runs while the settings response is still pending");
 		await act(async () => { heldAgentAck?.(); heldAgentAck = undefined; });
-		assert.equal(dialog(), null);
-		assert.equal(overrideText, revisedText, "a declined delete must not run when the ACK arrives");
-		await click(row(), "Edit override");
-		await click(dialog()!, "Delete override");
-		assert.equal(dialog(), null);
 		assert.equal(agentWrites.length, count, "DELETE already cleared the switch; no mirror PUT");
 		assert.equal(agent.prompts?.[path], undefined);
 		assert.equal(research.getAttribute("aria-checked"), "false");

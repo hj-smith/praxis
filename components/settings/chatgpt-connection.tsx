@@ -19,12 +19,10 @@ const empty: ChatGPTStatus = { available: false, pending: false, allowBackground
 type Account = ChatGPTStatus["accounts"][number];
 type Dialog = { kind: "connect" } | { kind: "manage"; accountId: string; account: Account; confirm?: boolean } | { kind: "warning" };
 type LoginAttempt = { generation: number; dialog: Dialog; registration: string; background: boolean; backgroundDirty: boolean; pending: boolean; accountId?: string; phase: "starting" | "pending" | "consent" };
-function isStatus(value: unknown): value is ChatGPTStatus {
-	if (!value || typeof value !== "object") return false;
-	const s = value as ChatGPTStatus;
-	return typeof s.available === "boolean" && typeof s.pending === "boolean" && typeof s.allowBackgroundUse === "boolean" && (s.activeId === null || typeof s.activeId === "string") &&
-		(s.error === null || typeof s.error === "string") && (s.catalogError == null || typeof s.catalogError === "string") && Array.isArray(s.accounts) &&
-		s.accounts.every((a) => a && typeof a.id === "string" && typeof a.email === "string" && typeof a.registration === "string" && typeof a.connected === "boolean" && (a.planEnabled === undefined || typeof a.planEnabled === "boolean") && (a.canSignInAgain === undefined || typeof a.canSignInAgain === "boolean"));
+function connectionStatus(value: unknown): ChatGPTStatus | null {
+	const status = value as Partial<ChatGPTStatus> | null | undefined;
+	if (status?.error && !Object.keys(empty).some(key => key !== "error" && Object.hasOwn(status, key))) return null;
+	return { ...empty, ...status, accounts: status?.accounts ?? [] };
 }
 function replyError(value: unknown, t: T = englishT): string {
 	return value && typeof value === "object" && "error" in value && typeof value.error === "string" ? value.error : t("settings.chatGPTControlError");
@@ -68,9 +66,10 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 	const receive = useRef<(value: unknown) => void>(() => {});
 	function showDialog(next: Dialog | null) { dialogRef.current = next; setDialog(next); }
 	function publishStatus(value: unknown): ChatGPTStatus | null {
-		if (!isStatus(value)) { setError(replyError(value, t)); return null; }
-		statusSequence.current++; statusRef.current = value; setStatus(value);
-		return value;
+		const next = connectionStatus(value);
+		if (!next) { setError(replyError(value, t)); return null; }
+		statusSequence.current++; statusRef.current = next; setStatus(next);
+		return next;
 	}
 	function owns(attempt: LoginAttempt) { return mounted.current && loginAttempt.current === attempt && generation.current === attempt.generation; }
 	function finish(attempt: LoginAttempt) {
@@ -90,8 +89,9 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 				const request = ++statusSequence.current;
 				const result: unknown = await bridge!.consent(attempt.background);
 				if (!owns(attempt)) return;
-				if (!isStatus(result)) { setError(replyError(result, t)); finish(attempt); return; }
-				replyFailure = result.error;
+				const reply = connectionStatus(result);
+				if (!reply) { setError(replyError(result, t)); finish(attempt); return; }
+				replyFailure = reply.error;
 				let saved: ChatGPTStatus | null;
 				if (request !== statusSequence.current) {
 					const refresh = ++statusSequence.current;
@@ -106,7 +106,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 			const current = next.accounts.find((a) => a.id === account.id && a.id === next.activeId && a.connected);
 			if (replyFailure || next.error || next.pending || !next.available || !current || (attempt.backgroundDirty && next.allowBackgroundUse !== attempt.background)) setError(replyFailure || next.error || t("settings.chatGPTControlError"));
 			else if (dialogRef.current === attempt.dialog) showDialog(null);
-		} catch { if (owns(attempt)) setError(t("settings.chatGPTControlError")); }
+		} catch (cause) { if (owns(attempt)) setError(subscriptionError(cause, t("settings.chatGPTControlError"))); }
 		finally { finish(attempt); }
 	}
 	function reconcile(next: ChatGPTStatus, loginReply = false) {
@@ -177,7 +177,8 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 			const request = ++statusSequence.current;
 			void bridge?.cancel().then(async (value: unknown) => {
 				if (!mounted.current || generation.current !== intent) return;
-				if (!isStatus(value)) { setError(replyError(value, t)); return; }
+				const reply = connectionStatus(value);
+				if (!reply) { setError(replyError(value, t)); return; }
 				let next: ChatGPTStatus | null;
 				if (request !== statusSequence.current) {
 					const refresh = ++statusSequence.current;
@@ -186,7 +187,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 					next = refresh === statusSequence.current ? publishStatus(current) : statusRef.current;
 				} else next = publishStatus(value);
 				if (next && !next.pending) {
-					setDismissedError(value.error); // Dismiss only this cancellation's error, not a newer failure.
+					setDismissedError(reply.error); // Dismiss only this cancellation's error, not a newer failure.
 					if (dialogRef.current === owner) showDialog(null);
 				} else if (next) setError(t("settings.chatGPTControlError"));
 			}).catch((cause) => { if (mounted.current && generation.current === intent) setError(subscriptionError(cause, t("settings.chatGPTControlError"))); }).finally(() => {
@@ -207,7 +208,8 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 		try {
 			const value: unknown = await action();
 			if (!mounted.current || intent !== generation.current) return;
-			if (!isStatus(value)) { setError(replyError(value, t)); return; }
+			const reply = connectionStatus(value);
+			if (!reply) { setError(replyError(value, t)); return; }
 			let next: ChatGPTStatus | null;
 			if (request !== statusSequence.current) {
 				const refresh = ++statusSequence.current;
@@ -218,7 +220,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 			if (!next) return;
 			// Dismissed status warnings belong to an earlier action. Only a new
 			// disconnect outcome (or an explicit IPC error envelope above) reopens one.
-			const failure = [value.error, next.error].find((message) => message && (kind === "disconnect" || message !== dismissedError)) ?? null;
+			const failure = [reply.error, next.error].find((message) => message && (kind === "disconnect" || message !== dismissedError)) ?? null;
 			if (kind === "disconnect" && !next.accounts.some((a) => a.id === target)) {
 				if (dialogRef.current === owner) {
 					if (failure === REVOCATION_WARNING) showDialog({ kind: "warning" });
@@ -241,8 +243,9 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 			// Never publish an old acknowledgement over a newer event. If events
 			// coalesced past pending before the acknowledgement arrived, read the
 			// current backend state after it rather than losing that completion.
-			if (request !== statusSequence.current && isStatus(value)) {
-				if (value.error) { setError(value.error); finish(attempt); return; }
+			const reply = connectionStatus(value);
+			if (request !== statusSequence.current && reply) {
+				if (reply.error) { setError(reply.error); finish(attempt); return; }
 				attempt.pending = true; attempt.phase = "pending";
 				const refresh = ++statusSequence.current;
 				value = await bridge.status();

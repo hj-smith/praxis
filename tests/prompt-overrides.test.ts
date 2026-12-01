@@ -105,17 +105,17 @@ function deleteSegment(segment: string[]): Promise<Response> {
 }
 
 describe("isValidSegmentPath (the mirror-layout discipline)", () => {
-	it("accepts the shared base and numeric fragments, rejects everything else", () => {
+	it("accepts Markdown names in the root and known prompt folders", () => {
 		assert.equal(isValidSegmentPath("system-prompt.md"), true);
 		assert.equal(isValidSegmentPath("teacher/20-teaching.md"), true);
 		assert.equal(isValidSegmentPath("prober/10-probe-doctrine.md"), true);
 		// the shared/ fragments dir (sources v1): composed by BOTH agents,
 		// overridable like any other segment
 		assert.equal(isValidSegmentPath("shared/10-personality.md"), true);
+		assert.equal(isValidSegmentPath("my-extra.md"), true);
+		assert.equal(isValidSegmentPath("teacher/README.md"), true);
 		for (const bad of [
 			"", // empty
-			"README.md", // no agent dir
-			"teacher/README.md", // not numeric-prefixed
 			"teacher/20-teaching.txt", // not .md
 			"../system-prompt.md", // traversal
 			"agent/../teacher/20-teaching.md", // traversal
@@ -127,6 +127,24 @@ describe("isValidSegmentPath (the mirror-layout discipline)", () => {
 		]) {
 			assert.equal(isValidSegmentPath(bad), false, bad);
 		}
+	});
+});
+
+describe("changing override text with the prompt route", () => {
+	it("saves a new unlisted Markdown file and rejects paths outside the prompt directory", async () => {
+		const path = "my-extra.md";
+		const putSegment = (segment: string[], text: string) => putPromptText(new Request("http://test/api/settings/prompts", {
+			method: "PUT", body: JSON.stringify({ text }),
+		}), { params: Promise.resolve({ segment }) });
+		try {
+			const response = await putSegment([path], "Extra prompt text");
+			assert.equal(response.status, 200);
+			assert.equal(promptOverrides.readOverride(path), "Extra prompt text");
+			for (const invalid of [["..", "secret.md"], ["%2E%2E", "secret.md"], ["/secret.md"], ["C:\\secret.md"]]) {
+				assert.equal((await putSegment(invalid, "forbidden")).status, 400);
+			}
+			assert.equal((await deleteSegment([path])).status, 200);
+		} finally { promptOverrides.deleteOverride(path); }
 	});
 });
 
