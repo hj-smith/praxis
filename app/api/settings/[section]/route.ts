@@ -39,7 +39,6 @@ import {
 	fileAccessConfigurationError,
 	promptOverrides,
 	readSettingsRecord,
-	refreshWorkerRequestAdmission,
 	themeStore,
 	validateChatSettings,
 	validateModelsSettings,
@@ -130,6 +129,9 @@ async function putSection(request: Request, ctx: { params: Promise<{ section: st
 		// mirrored back by every write while the disabled toggle couldn't
 		// reach the OFF escape hatch. An ON with a real file stays valid.
 		const agent = parsed.settings as AgentSettings;
+		if (!Object.hasOwn(agent, "workerRequestConcurrency") && record.agent && Object.hasOwn(record.agent, "workerRequestConcurrency")) {
+			agent.workerRequestConcurrency = record.agent.workerRequestConcurrency;
+		}
 		const segments = new Set(allSegmentPaths());
 		const orphans: string[] = [];
 		for (const [path, on] of Object.entries(agent.prompts ?? {})) {
@@ -174,9 +176,6 @@ async function putSection(request: Request, ctx: { params: Promise<{ section: st
 		}
 		throw error;
 	}
-	// Only a successful durable write changes admission. Increasing the
-	// limit immediately drains queued requests; decreasing never cancels active work.
-	refreshWorkerRequestAdmission();
 	const fileAccessError = fileAccessConfigurationError();
 	return Response.json({ settings: stored, ...(fileAccessError ? { fileAccessError } : {}) });
 }

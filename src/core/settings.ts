@@ -354,10 +354,8 @@ export interface DictationSettings {
 
 /** Agent settings — everything about the non-conversation machinery. */
 export interface AgentSettings {
-	/** Maximum simultaneous background-worker model requests (default 8).
-	 *  Direct conversations bypass this limit. Positive safe integers only:
-	 *  no arbitrary ceiling, rounding, or clamping. */
-	workerRequestConcurrency?: number;
+	/** Retained for settings shared with older builds. */
+	workerRequestConcurrency?: unknown;
 	/** Background-role model/thinking overrides (absent role = config pin). */
 	models?: Partial<Record<BackgroundModelRole, RoleModelOverride>>;
 	/** Tool toggles keyed by tool id (absent key = enabled). User-level
@@ -447,7 +445,6 @@ export const UI_SCALE_RANGE = [50, 200] as const;
 export const PROSE_FONT_RANGE = [10, 32] as const;
 export const HEADING_WEIGHT_RANGE = [100, 900] as const;
 export const TRANSCRIPT_WIDTH_RANGE = [30, 200] as const;
-export const WORKER_REQUEST_CONCURRENCY_RANGE = [1, Number.MAX_SAFE_INTEGER] as const;
 
 /** Knowledge-graph settings — a strict dependency ladder (owner decision
  *  2026-09-19): graph → embedding → clustering → labeling, each rung only
@@ -543,7 +540,6 @@ export interface UserSettings {
  *  prompts default off — hence their absence here. */
 export interface FactorySettings {
 	version: number;
-	agent: Required<Pick<AgentSettings, "workerRequestConcurrency">>;
 	general: Required<GeneralSettings>;
 	dictation: Required<DictationSettings>;
 	appearance: {
@@ -572,7 +568,6 @@ export interface FactorySettings {
 
 export const FACTORY_SETTINGS: FactorySettings = {
 	version: CURRENT_SETTINGS_VERSION,
-	agent: { workerRequestConcurrency: 8 },
 	general: { autoUpdate: true },
 	dictation: { language: "en" },
 	appearance: {
@@ -774,10 +769,7 @@ export function parseFileAccessPreferences(raw: unknown): FileAccessSettingsResu
 
 function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
 	const out: AgentSettings = {};
-	// Invalid disk values drop: absence resolves to 8, never a silent clamp.
-	if (typeof raw.workerRequestConcurrency === "number" && Number.isSafeInteger(raw.workerRequestConcurrency) && raw.workerRequestConcurrency > 0) {
-		out.workerRequestConcurrency = raw.workerRequestConcurrency;
-	}
+	if (Object.hasOwn(raw, "workerRequestConcurrency")) out.workerRequestConcurrency = raw.workerRequestConcurrency;
 	if (raw.models !== null && typeof raw.models === "object" && !Array.isArray(raw.models)) {
 		const models: Partial<Record<BackgroundModelRole, RoleModelOverride>> = {};
 		for (const [role, override] of Object.entries(raw.models as Record<string, unknown>)) {

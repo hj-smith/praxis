@@ -5,7 +5,6 @@ import { processImage, type ProcessImageResult } from "../image-processing/index
 import { Type } from "typebox";
 import { resolveSourcePath } from "../tools/fs-shared.ts";
 import { piEngineFor, type PiEngine, type ThinkingLevel } from "../models.ts";
-import { createWorkerRequestScope } from "../worker-request-admission.ts";
 import type { PdfResult, PdfToolInput } from "../../core/contracts.ts";
 import { getHeadless, type HeadlessApi } from "./headless.ts";
 import { pdfExtract, pdfInfo, pdfProbe, pdfSearch, type PdfSearchHit } from "./pdf-ops.ts";
@@ -192,8 +191,8 @@ export async function runPdfReaderAgent(
 	// factory pin to consult (engine.level is the resolved/clamped value).
 	const reasoning = engine.level;
 	const sessionId = randomUUID();
-	const requests = createWorkerRequestScope(engine.streamFn, opts.abortSignal);
-	const streamEngine = { ...engine, streamFn: requests.streamFn };
+	const lifetime = new AbortController();
+	const signal = opts.abortSignal ? AbortSignal.any([opts.abortSignal, lifetime.signal]) : lifetime.signal;
 	const prompt = [
 		`PDF path: ${pdfPath}`,
 		`Question (what the teacher needs from this document): ${input.question || "(no question — give a structural overview)"}`,
@@ -214,13 +213,13 @@ export async function runPdfReaderAgent(
 	try {
 		for (let iteration = 0; maxIterations === undefined || iteration < maxIterations; iteration++) {
 			const result = await streamOnce(
-				streamEngine,
+				engine,
 				INSTRUCTIONS,
 				messages,
 				toolDeclarations,
 				sessionId,
 				reasoning,
-				opts.abortSignal,
+				signal,
 			);
 			// Money channel: each iteration is one model call.
 			opts.onUsage?.(result.usage);
@@ -353,7 +352,7 @@ export async function runPdfReaderAgent(
 		const msg = err instanceof Error ? err.message : String(err);
 		return { path: pdfPath, question: input.question, brief: `PDF failed: the reader crashed — ${msg}`, pagesRead: [...read].sort((a, b) => a - b), pagesConsulted: [...consulted].sort((a, b) => a - b) };
 	} finally {
-		requests.close();
+		lifetime.abort();
 	}
 
 	// Iteration limit: deliver whatever was honestly consulted (never invention).
