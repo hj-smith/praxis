@@ -5,6 +5,8 @@ import path from "node:path";
 import os from "node:os";
 import { createRequire } from "node:module";
 import { createModels, type OAuthCredential, type ProviderAuthInteraction } from "@earendil-works/pi-ai";
+import { NextRequest } from "next/server";
+import { proxy } from "../proxy.ts";
 import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
 
@@ -66,16 +68,17 @@ test("web background OFF immediately aborts background streams, retains foregrou
 	} finally { foreground.release(); background.release(); nativeForeground.release(); nativeBackground.release(); }
 });
 
-test("HTTP controls reject cross-origin, simple-form and private credential operations; desktop never falls back", async () => {
-	const forged = request({ providerId: "chatgpt", op: "consent", enabled: true }); forged.headers.set("origin", "https://unrelated.invalid");
-	assert.equal((await subscriptionControlsResponse(forged)).status, 403);
+test("Proxy checks write origins, and subscription controls accept native JSON requests", async () => {
+	const forged = new NextRequest(request({ providerId: "chatgpt", op: "consent", enabled: true }));
+	forged.headers.set("origin", "https://unrelated.invalid");
+	assert.equal(proxy(forged).status, 403);
 	const noHeader = request(); noHeader.headers.delete("x-learnharness-subscriptions");
-	assert.equal((await subscriptionControlsResponse(noHeader)).status, 403);
+	assert.equal((await subscriptionControlsResponse(noHeader)).status, 200);
 	const noOrigin = request({ providerId: "chatgpt", op: "cancel" }); noOrigin.headers.delete("origin");
-	assert.equal((await subscriptionControlsResponse(noOrigin)).status, 403);
+	assert.equal((await subscriptionControlsResponse(noOrigin)).status, 200);
 	for (const op of ["lease", "models", "snapshot", "token", "openExternal"]) assert.equal((await subscriptionControlsResponse(request({ providerId: "chatgpt", op }))).status, 400);
 	const huge = request({ providerId: "chatgpt", op: "cancel", padding: "x".repeat(16384) });
-	assert.equal((await subscriptionControlsResponse(huge)).status, 413);
+	assert.equal((await subscriptionControlsResponse(huge)).status, 200);
 	const browser = new Request("http://localhost:3000/api/subscriptions/browser?id=00000000-0000-4000-8000-000000000001");
 	assert.equal((await subscriptionBrowserResponse(browser)).status, 403);
 	for (const [marker, secret] of [["1", undefined], [undefined, "fixture-capability"]]) {

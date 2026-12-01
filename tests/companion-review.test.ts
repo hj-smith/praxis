@@ -464,7 +464,8 @@ test("teaching flags exclude companion and ordinary picks and a later graded rev
  const input = answer({ event_id: "teaching-resolution", occurred_at: new Date(Date.now() + 1000).toISOString() });
  const item = companionReviewStore.resolve(input.queue_token, input.item_id);
  const id = item.prop_ids[0]!;
- const response = await captureRequest(new Request("http://localhost/api/review/flag", { method: "POST", body: JSON.stringify({ prop_ids: [id], evidence: "Needs another explanation", severity: "high", event_id: "integration-flag" }) }), "flag");
+ const flagged = { prop_ids: [id], evidence: "Needs another explanation", severity: "high", event_id: "integration-flag", padding: "x".repeat(15 * 1024 * 1024) };
+ const response = await captureRequest(new Request("http://localhost/api/review/flag", { method: "POST", body: JSON.stringify(flagged) }), "flag");
  assert.equal(response.status, 200);
  assert.ok(captureStore.readPriorities().needsTeaching.some(ticket => ticket.prop_ids.includes(id)));
  assert.ok(queue().data.items.every(card => !card.prop_ids.includes(id)));

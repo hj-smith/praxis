@@ -71,35 +71,7 @@ export function createSourceDirectory(deps: { chatStore: ChatStore; graphStore: 
 
 export const sourceDirectory = createSourceDirectory(stores);
 
-/** Bound actual JSON bytes as well as declared size; never buffer an unbounded
- * operation body. A cancelled tee must not delay the refusal. */
 export async function readOrganizationAction(request: Request): Promise<unknown> {
-	const limit = 64 * 1024;
-	if (Number(request.headers.get("content-length")) > limit) {
-		void request.body?.cancel().catch(() => undefined);
-		throw new SourceOrganizationInputError("Source organization request is too large.");
-	}
-	const reader = request.body?.getReader();
-	if (!reader) throw new SourceOrganizationInputError("Missing source organization action.");
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	try {
-		for (;;) {
-			const { value, done } = await reader.read();
-			if (done) break;
-			total += value.byteLength;
-			if (total > limit) throw new SourceOrganizationInputError("Source organization request is too large.");
-			chunks.push(value);
-		}
-		const bytes = new Uint8Array(total);
-		let offset = 0;
-		for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-		return JSON.parse(new TextDecoder().decode(bytes));
-	} catch (error) {
-		if (error instanceof SourceOrganizationInputError) throw error;
-		throw new SourceOrganizationInputError("Could not read source organization action.");
-	} finally {
-		void reader.cancel().catch(() => undefined);
-		reader.releaseLock();
-	}
+	try { return await request.json(); }
+	catch (error) { throw new SourceOrganizationInputError(error instanceof Error ? error.message : String(error)); }
 }

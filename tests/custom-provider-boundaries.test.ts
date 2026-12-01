@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, beforeEach, test, mock } from "node:test";
+import { NextRequest } from "next/server";
+import { proxy } from "../proxy.ts";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-custom-boundaries-"));
 const originalEnv = process.env;
@@ -21,7 +23,11 @@ const setFileKey = (key: string) => { const auth = readCustomAuth(); persistCust
 const current = () => JSON.parse(fs.readFileSync(settingsFile, "utf8"));
 const get = (inspect = false) => route.GET(new Request(`http://localhost/api/custom-provider${inspect ? "?authMode=apiKey" : ""}`));
 function mutate(body: unknown, method = "POST", headers: Record<string, string> = {}) {
-	return route.POST(new Request("http://localhost/api/custom-provider", { method, headers: { origin: "http://localhost", "content-type": "application/json", "if-match": get().headers.get("etag")!, ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+	return throughProxy(new NextRequest("http://localhost/api/custom-provider", { method, headers: { origin: "http://localhost", "content-type": "application/json", "if-match": get().headers.get("etag")!, ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+}
+function throughProxy(request: NextRequest) {
+	const decision = proxy(request);
+	return decision.headers.has("x-middleware-next") ? route.POST(request) : Promise.resolve(decision);
 }
 let requests: { url: string; authorization: string | null }[];
 beforeEach(() => {
@@ -134,10 +140,11 @@ test("cross-origin/opaque/missing-origin and non-JSON writes cannot probe or mut
 	assert.equal((await mutate({}, "POST", { "content-type": "text/plain" })).status, 415);
 	assert.equal((await mutate({}, "POST", { "sec-fetch-site": "cross-site" })).status, 403);
 	assert.equal(requests.length, 0);
+	assert.equal(proxy(new NextRequest("http://foreign.invalid/api/custom-provider", { method: "POST" })).status, 403);
 });
 test("standalone internal URL uses the addressed Host origin, never forwarded origins", async () => {
 	const headers = { "content-type": "application/json", "if-match": get().headers.get("etag")!, host: "127.0.0.1:3317", origin: "http://127.0.0.1:3317" };
-	assert.equal((await route.DELETE(new Request("http://localhost:3317/api/custom-provider", { method: "DELETE", headers }))).status, 200);
+	assert.equal((await throughProxy(new NextRequest("http://localhost:3317/api/custom-provider", { method: "DELETE", headers }))).status, 200);
 	assert.equal((await mutate({}, "DELETE", { "x-forwarded-host": "evil", origin: "http://evil" })).status, 403);
 });
 test("empty DELETE streams normalize consistently without accepting malformed JSON", async () => {
@@ -172,10 +179,24 @@ test("redirects/auth failures/model and byte limits cannot be bypassed with type
 		assert.ok(!(await res.text()).includes("private response"));
 	}
 });
-test("write size bounds are explicit for streamed bodies", async () => {
-	assert.equal((await mutate({ baseUrl: "x".repeat(65536), authMode: "keyless" })).status, 413);
-	assert.equal((await mutate({ padding: "x".repeat(65536) }, "DELETE")).status, 413);
-	assert.equal(requests.length, 0);
+test("valid JSON above the former size limit reaches the operation", async () => {
+	const padding = "字".repeat(65536);
+	assert.equal((await mutate({ baseUrl: "http://new/v1", authMode: "keyless", padding })).status, 200);
+	assert.equal(current().customProvider.baseUrl, "http://new/v1");
+	assert.equal((await mutate({ padding }, "DELETE")).status, 200);
+	assert.equal(current().customProvider, undefined);
+});
+
+test("malformed JSON returns the parser message without saving", async () => {
+	const body = '{"value":}';
+	const headers = { "content-type": "application/json" };
+	const before = current();
+	const direct = () => new Request("http://localhost/api/custom-provider", { method: "POST", headers, body });
+	const expected = await direct().json().catch((error: SyntaxError) => error.message);
+	const response = await route.POST(direct());
+	assert.equal(response.status, 400);
+	assert.deepEqual(await response.json(), { error: expected });
+	assert.deepEqual(current(), before);
 });
 test("stale If-Match no longer gates saves, pin edits or disconnect", async () => {
 	assert.equal(get().headers.get("etag"), null);
