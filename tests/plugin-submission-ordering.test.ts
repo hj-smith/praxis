@@ -32,8 +32,12 @@ test("registration validation, owner binding, readiness refresh and predicate fa
 	let pending = false, notifications = 0;
 	manager.subscribe(() => { notifications++; });
 	const definition = { id: "pending", hasPendingInput(value: PluginSubmissionTarget) { assert.equal(this.id, "pending"); assert.equal(Object.isFrozen(value), false); return pending; }, intercept() { assert.equal(this.id, "pending"); } };
+	const first = context.registerSubmissionInterceptor(definition);
+	const old = manager.captureSubmissionInterceptors()[0]!;
 	const off = context.registerSubmissionInterceptor(definition);
-	assert.throws(() => context.registerSubmissionInterceptor(definition), /Duplicate/);
+	assert.equal(old.signal.aborted, true);
+	first();
+	assert.equal(manager.captureSubmissionInterceptors().length, 1);
 	assert.equal(manager.hasPendingSubmissionInput(target), false); pending = true;
 	const before = notifications; context.refreshSubmissions(); assert.ok(notifications > before); assert.equal(manager.hasPendingSubmissionInput(target), true);
 	context.registerSubmissionInterceptor({ id: "broken", hasPendingInput() { throw new Error("readiness failed"); }, intercept() {} });
