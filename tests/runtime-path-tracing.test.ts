@@ -52,9 +52,8 @@ test("plugin runtime and background capture paths never become deployment assets
 
 test("independent plugin-data and provider-debug filename producers retain their opt-outs", () => {
 	for (const [relative, matches, count] of [
-		// ZX-G19 moved the plugin data path producers into the shared data-path helper.
+		// ZX-G19 moved the plugin data and task-record path producers into the shared data-path helper.
 		["src/store/data-path.ts", (_call: ts.CallExpression) => true, 2],
-		["src/store/plugin-task-records.ts", (call: ts.CallExpression) => call.arguments.length === 2 && ts.isStringLiteral(call.arguments[1]!) && call.arguments[1]!.text === "tasks", 2],
 		["src/server/plugin-inference.ts", (call: ts.CallExpression) => call.arguments.length === 2 && ts.isStringLiteral(call.arguments[1]!) && call.arguments[1]!.text === "usage.jsonl", 1],
 		["src/agent/provider-events.ts", (call: ts.CallExpression, file: ts.SourceFile) => call.arguments[0]?.getText(file) === "providerEventsDir.current", 1],
 	] as const) {
