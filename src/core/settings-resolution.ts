@@ -26,6 +26,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ModelRole } from "../../config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
 import type { SearchEngineId } from "./search.ts";
+import { customModelSettings, readModelServices, savedCustomServiceModels } from "./model-services.ts";
 import {
 	BACKGROUND_MODEL_ROLES,
 	FACTORY_SETTINGS,
@@ -245,9 +246,8 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 		},
 		customProvider: {
 			baseUrl: record?.customProvider?.baseUrl ?? "",
-			models: record?.customProvider?.models ?? [],
-			overrides: record?.customProvider?.overrides ?? {},
-			manualModels: record?.customProvider?.manualModels ?? [],
+			...customModelSettings(savedCustomServiceModels(record?.customProvider,
+				readModelServices(record).providers.find(provider => provider.id === "custom")?.models)),
 		},
 	};
 }

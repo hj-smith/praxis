@@ -1,4 +1,5 @@
 import { clampThinkingLevel, getSupportedThinkingLevels } from "../core/thinking-levels.ts";
+import { gatewayModelUnlisted } from "./gateway-models.ts";
 import { currentServicePolicy } from "./model-service-runtime.ts";
 import { readModelServices } from "../core/model-services.ts";
 /**
@@ -180,6 +181,7 @@ export function toModelDto(model: Model<Api>): ModelDto {
 		id: model.id,
 		name: model.name,
 		provider: model.provider,
+		...(gatewayModelUnlisted(model.provider, model.baseUrl, model.id) ? { offline: true } : {}),
 		reasoning: model.reasoning,
 		input: [...model.input],
 		supportedLevels: getSupportedThinkingLevels(model),

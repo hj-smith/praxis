@@ -205,7 +205,7 @@ test("stale If-Match no longer gates saves, pin edits or disconnect", async () =
 	assert.equal((await mutate({ baseUrl: "http://second", authMode: "keyless" }, "POST", oldWindow)).status, 200);
 	assert.equal(current().customProvider.baseUrl, "http://second");
 	assert.equal((await mutate({ overrides: { m: { context: 1 } } }, "PATCH", oldWindow)).status, 200);
-	assert.equal(current().customProvider.overrides.m.context, 1);
+	assert.equal((await get().json()).overrides.m.context, 1);
 	assert.equal((await mutate({}, "DELETE", oldWindow)).status, 200);
 	assert.equal(current().customProvider, undefined);
 });
@@ -236,7 +236,7 @@ test("the last completed save binds the exact credential used for its probe", as
 test("offline pins accept 512/1, retain support declaration, and do not probe", async () => {
 	const res = await mutate({ overrides: { m: { context: 1, maxTokens: 512, reasoning: false } } }, "PATCH");
 	assert.equal(res.status, 200); assert.equal(requests.length, 0);
-	assert.deepEqual(current().customProvider.overrides.m, { context: 1, maxTokens: 512, reasoning: false });
+	assert.deepEqual((await get().json()).overrides.m, { context: 1, maxTokens: 512, reasoning: false });
 });
 test("settings-write failure restores previous key/config and reports the original reason without the key", async () => {
 	setFileKey("old-key");
