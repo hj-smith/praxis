@@ -71,6 +71,12 @@ module.exports = async function remoteShell(initialUrl, { openExternalLink, allo
     fs.mkdirSync(path.dirname(configFile), { recursive: true });
     fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
   };
+  let updater;
+  const addressChanged = (url) => updater?.setAddress(url);
+  const updateClient = app.isPackaged && require("../package.json").remoteOnly
+    ? require("../.desktop-client/remote-updater.cjs")
+    : null;
+  const startupHidden = updateClient?.takeHiddenAfterUpdate(config, save);
   let lastStart = 0;
   const startService = () => {
     if (Date.now() - lastStart < START_WAIT_MS) return;
@@ -95,10 +101,10 @@ module.exports = async function remoteShell(initialUrl, { openExternalLink, allo
   const tray = new Tray(icon);
   let quitting = false;
   const primary = await createRemoteWindow({
-    icon, config, save, origins, openExternalLink, startService,
+    icon, config, save, origins, openExternalLink, startService, addressChanged,
     url: initialUrl ?? config.url,
     saveAddress: initialUrl !== undefined,
-    hidden: process.argv.includes("--hidden"),
+    hidden: process.argv.includes("--hidden") || startupHidden,
     hideOnClose(event, win) {
       if (quitting) return;
       event.preventDefault();
@@ -116,6 +122,16 @@ module.exports = async function remoteShell(initialUrl, { openExternalLink, allo
       }
     },
   });
+  if (updateClient) {
+    updater = updateClient.setupRemoteUpdater({
+      version: app.getVersion(),
+      canInstall: () => BrowserWindow.getAllWindows().every((win) => !win.isVisible() || win.isMinimized()) &&
+        [...origins.keys()].every((contents) => !contents.isCurrentlyAudible()),
+      save,
+      log: (line) => console.log(`[lh ${new Date().toISOString()}] updater: ${line}`),
+    });
+    updater.setAddress(config.url);
+  }
   const atLogin = { args: ["--hidden"] };
   const trayMenu = () =>
     Menu.buildFromTemplate([
@@ -130,6 +146,7 @@ module.exports = async function remoteShell(initialUrl, { openExternalLink, allo
         click: (item) => app.setLoginItemSettings({ ...atLogin, openAtLogin: item.checked }),
       },
       { type: "separator" },
+      ...(updater ? [{ label: updater.label(), enabled: false }] : []),
       { label: text("退出", "Quit"), click: () => app.quit() },
     ]);
   tray.setToolTip("Praxis");
@@ -138,13 +155,15 @@ module.exports = async function remoteShell(initialUrl, { openExternalLink, allo
   tray.on("click", primary.reveal);
   app.on("activate", primary.reveal);
   app.on("before-quit", () => {
+    // Both the tray and electron-updater call app.quit(). Let it close the window.
     quitting = true;
+    updater?.stop();
     tray.destroy();
   });
-  return () => createRemoteWindow({ icon, config, save, origins, openExternalLink, startService, url: config.url });
+  return () => createRemoteWindow({ icon, config, save, origins, openExternalLink, startService, addressChanged, url: config.url });
 };
 
-async function createRemoteWindow({ icon, config, save, origins, openExternalLink, startService, url, saveAddress, hidden, hideOnClose }) {
+async function createRemoteWindow({ icon, config, save, origins, openExternalLink, startService, addressChanged, url, saveAddress, hidden, hideOnClose }) {
   const bounds = { ...(config.bounds ?? { width: 1440, height: 900 }) };
   if (
     bounds.x !== undefined &&
@@ -248,7 +267,10 @@ async function createRemoteWindow({ icon, config, save, origins, openExternalLin
     origins.set(view.webContents, url.origin);
     detach();
     send({ status: "loading", url: current });
-    if (remember) save({ url: current });
+    if (remember) {
+      save({ url: current });
+      addressChanged(current);
+    }
     if (config.startCommand && isLocal(current) && !(await answers(current))) {
       if (generation !== connection) return;
       send({ status: "starting", url: current });
@@ -273,21 +295,22 @@ async function createRemoteWindow({ icon, config, save, origins, openExternalLin
       attach();
       send({ status: "ready", url: current });
     };
-    view.webContents.once("dom-ready", ready);
+    const contents = view.webContents;
+    contents.once("dom-ready", ready);
     const timer = setTimeout(() => {
       if (generation === connection && !loaded) {
-        view.webContents.stop();
+        contents.stop();
         fail(generation);
       }
     }, 20000);
     try {
-      await view.webContents.loadURL(current);
+      await contents.loadURL(current);
       ready();
     } catch {
       fail(generation);
     } finally {
       clearTimeout(timer);
-      view.webContents.removeListener("dom-ready", ready);
+      contents.removeListener("dom-ready", ready);
     }
   };
   // A main-frame failure after the page is up (service restarted, network
