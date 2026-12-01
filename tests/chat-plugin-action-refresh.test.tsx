@@ -9,6 +9,9 @@ import { useInteractionLayers, type InteractionLayersController } from "../compo
 import { useNotifyHub, type createNotifyHub } from "../components/server-events.tsx";
 import { inputAppends } from "../src/core/input-events.ts";
 import { newUserMessage, type LhMessage } from "../src/core/native-messages.ts";
+import { readComposerDraft } from "../components/composer-draft.ts";
+import { PATH_SOURCE_ATTRIBUTE } from "../components/path-input-dom.ts";
+import { collectCitations, serializeCitation } from "../src/core/citations.ts";
 import type { PluginQuestionSnapshot } from "../src/core/plugin-questions.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
@@ -154,12 +157,16 @@ test("chat sync failures keep the transcript and last known session cost and sho
   }
 });
 
-test("the visible composer sends one text request while a plugin question is pending", async () => {
+test("a composer restores and sends a long annotated quotation after a session remount", async () => {
   const occurrence = { messageId: "pose", contentIndex: 0, toolCallId: "call", toolName: "plugin_code" };
   const questionInput = { question: "Code?", payload: {} };
   const question: PluginQuestionSnapshot = { protocolVersion: 1, questionId: "q1", pluginId: "fixture", typeId: "code", label: "Code", contractVersion: 1, variant: "probe", showThinking: false, requiresAnswerRefinement: false, occurrence, input: questionInput, questionSchema: { type: "object" }, answerSchema: { type: "string" } };
   let messages: LhMessage[] = [{ ...fauxAssistantMessage([fauxToolCall(occurrence.toolName, questionInput, { id: occurrence.toolCallId })], { stopReason: "toolUse" }), id: occurrence.messageId, lhQuestions: { "0": question } }];
-  const text = "我想先问个别的";
+  const comment = "注".repeat(20_000);
+  const citation = serializeCitation({ version: 1, chatId: "one", messageId: "pose", text: "引用", start: 0, end: 2, prefix: "", suffix: "", comment });
+  const text = `我想先问个别的 ${citation}`;
+  const persisted = new Map<string, string>();
+  let failDraftStorage = false;
   const input = { type: "text" as const, text };
   const posts: unknown[] = [];
   const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
@@ -170,7 +177,14 @@ test("the visible composer sends one text request while a plugin question is pen
       pathname: "/chat/one",
       prepareDom({ window }) {
         Object.defineProperty(window, "location", { configurable: true, value: new URL("http://fixture/chat/one") });
-        Object.defineProperty(window, "localStorage", { configurable: true, value: { getItem: () => null, setItem() {}, removeItem() {} } });
+        const checkStorage = (key: string) => {
+          if (failDraftStorage && key.startsWith("lh:composer-draft:")) throw new Error("Draft storage unavailable");
+        };
+        Object.defineProperty(window, "localStorage", { configurable: true, value: {
+          getItem: (key: string) => { checkStorage(key); return persisted.get(key) ?? null; },
+          setItem: (key: string, value: string) => { checkStorage(key); persisted.set(key, value); },
+          removeItem: (key: string) => { checkStorage(key); persisted.delete(key); },
+        } });
         Object.defineProperty(window.HTMLElement.prototype, "getAnimations", { configurable: true, value: () => [] });
         return () => { Reflect.deleteProperty(window, "location"); Reflect.deleteProperty(window, "localStorage"); Reflect.deleteProperty(window.HTMLElement.prototype, "getAnimations"); };
       },
@@ -184,7 +198,9 @@ test("the visible composer sends one text request while a plugin question is pen
         if (url === "/api/settings") return Response.json({});
         if (url === "/api/chats/one") return Response.json({ id: "one", messages, turnInFlight: false });
         if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
-        if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: false });
+        if (url === "/api/jobs?chatId=one" || url === "/api/jobs?chatId=other") return Response.json({ jobs: [], turnInFlight: false });
+        if (url === "/api/chats/other") return Response.json({ id: "other", messages: [] });
+        if (url === "/api/chats/other/side-chats") return Response.json({ threads: [] });
         assert.fail(`Unexpected fixture request: ${url}`);
       },
     });
@@ -194,9 +210,32 @@ test("the visible composer sends one text request while a plugin question is pen
     assert.equal(button.disabled, true);
     await act(async () => { editor.textContent = text; editor.dispatchEvent(new window.Event("input", { bubbles: true })); });
     assert.equal(button.disabled, false);
-    await act(async () => { composer.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
+    assert.equal(readComposerDraft("one"), text);
+    await fixture.render(null);
+    await fixture.render(<Chat key="other" chatId="other" title="Other lesson" initialMessages={[]} />);
+    const other = fixture.document.querySelector<HTMLElement>('[data-testid="composer"] [data-file-path-input]')!;
+    assert.equal(other.textContent, "");
+    await act(async () => { other.textContent = "Independent draft"; other.dispatchEvent(new window.Event("input", { bubbles: true })); });
+    await fixture.render(<Chat key="one" chatId="one" title="Synthetic lesson" initialMessages={messages} />);
+    const restored = fixture.document.querySelector<HTMLElement>('[data-testid="composer"]')!;
+    const chip = restored.querySelector(`[${PATH_SOURCE_ATTRIBUTE}]`);
+    assert.equal(chip?.getAttribute(PATH_SOURCE_ATTRIBUTE), citation);
+    assert.ok(collectCitations(readComposerDraft("one")!)[0]?.citation.comment === comment, "the full annotation survives the remount");
+    assert.equal(readComposerDraft("other"), "Independent draft");
+    await act(async () => { restored.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
     assert.deepEqual(posts, [{ url: "/api/chat", body: { chatId: "one", input } }]);
     assert.deepEqual(messages.slice(-2).map(message => message.role), ["toolResult", "user"]);
+    assert.equal(readComposerDraft("one"), null);
+    assert.equal(readComposerDraft("other"), "Independent draft");
+
+    failDraftStorage = true;
+    await fixture.render(<Chat key="other" chatId="other" title="Other lesson" initialMessages={[]} />);
+    const unsaved = fixture.document.querySelector<HTMLElement>('[data-testid="composer"] [data-file-path-input]')!;
+    assert.equal(unsaved.textContent, "");
+    await act(async () => { unsaved.textContent = "Still editable"; unsaved.dispatchEvent(new window.Event("input", { bubbles: true })); });
+    assert.equal(unsaved.textContent, "Still editable");
+    assert.equal(fixture.document.querySelector<HTMLButtonElement>('[data-testid="composer"] button[aria-label="Send"]')?.disabled, false);
+    assert.equal(readComposerDraft("other"), null);
   } finally {
     await fixture?.close();
     if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver); else Reflect.deleteProperty(globalThis, "ResizeObserver");

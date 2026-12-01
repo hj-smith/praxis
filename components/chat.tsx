@@ -39,6 +39,7 @@ import { Separator } from "@/components/ui/separator";
 import { AnsweredCard } from "@/components/answered-card";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { SubagentSteerCard } from "@/components/artifacts/steer-card";
+import { useComposerDraft } from "@/components/composer-draft";
 import { ChatSessionComposer } from "@/components/composer";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
@@ -720,19 +721,7 @@ export function Chat({
 	// session's current phase.
 	const phases = useMemo(() => phaseTimeline(messages), [messages]);
 
-	const [composerDraftRevision, setComposerDraftRevision] = useState(0);
-	/* The composer draft ref is synchronous, so sends and dictation flushes
-	 * read the latest text without a parent render per input event. Explicit
-	 * resets still bump a revision so the local field can sync. */
-	const textRef = useRef("");
-	const composerEditRevision = useRef(0);
-	const applyText = useCallback((v: string) => {
-		textRef.current = v; composerEditRevision.current++;
-		setComposerDraftRevision((revision) => revision + 1);
-	}, []);
-	const recordComposerText = useCallback((v: string) => {
-		textRef.current = v; composerEditRevision.current++;
-	}, []);
+	const { composerDraftRevision, composerEditRevision, textRef, applyText, recordComposerText, clearSentComposerText } = useComposerDraft(chatId);
 	// Read the saved main slot live for setup. The session's selected model
 	// comes from its own ordinary model control.
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
@@ -859,7 +848,7 @@ export function Chat({
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error(t("upstream.chatNeedMessage"));
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
 			draftRef.current = captured;
-			const accepted = () => { if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) applyText(""); openingAccepted?.(); attempt.accepted(); };
+			const accepted = () => { clearSentComposerText(captured, capturedRevision); openingAccepted?.(); attempt.accepted(); };
 			attempt.deliver();
 			if (busyRef.current) return steer(prepared.content.text, prepared.content.images, accepted, attempt.refused);
 			return send({ type: "text", text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, accepted, undefined, attempt.refused);
@@ -908,6 +897,7 @@ export function Chat({
 					return;
 				}
 				openingDraftRef.current = prompt!;
+				if (textRef.current) return; // A saved edit takes precedence over the opening seed.
 				if (entry?.attempted || initiallyInFlight) {
 					applyText(prompt!); // Interrupted start: the learner explicitly resends.
 					return;
@@ -923,11 +913,11 @@ export function Chat({
 		// A later canonical read may confirm a lost acknowledgment. Clear
 		// only the unchanged recovered draft, never the learner's newer work.
 		const opening = openingDraftRef.current;
-		if (opening !== null && textRef.current === opening) applyText("");
+		if (opening !== null && textRef.current === opening) clearSentComposerText(opening.trim(), composerEditRevision.current);
 		if (draftRef.current === opening) draftRef.current = null;
 		openingDraftRef.current = null;
 		setOpeningError(false);
-	}, [chatId, hasConfirmedConversation, applyText]);
+	}, [chatId, hasConfirmedConversation, clearSentComposerText, composerEditRevision, textRef]);
 
 	// THE BYOK REFUSAL (owner, 2026-09-22): a send that lands the server's
 	// 503 models_not_configured envelope renders as the SETUP FLOW, never
