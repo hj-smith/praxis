@@ -5,6 +5,17 @@ import { test, type TestContext } from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 
+// Typed by hand: importing the .cjs type would pull in electron.d.ts, whose
+// extra createElement("webview") overload breaks other tests' type checks.
+type RemoteUpdaterModule = {
+	setupRemoteUpdater(options: { version: string; canInstall: () => boolean; save: (changes: object) => unknown; log: (line: string) => unknown }): {
+		label(): string;
+		setAddress(address: string): void;
+		stop(): void;
+	};
+	takeHiddenAfterUpdate(config: Record<string, unknown>, save: (changes: object) => unknown): boolean;
+};
+
 const source = readFileSync(new URL("../electron/remote-updater.cjs", import.meta.url), "utf8");
 const local = "http://127.0.0.1:3000/today";
 const gateway = "https://ring.iepose.cn/learn/today?from=last#top";
@@ -46,7 +57,7 @@ function fixture(t: TestContext) {
 		setInterval: (fn: () => unknown, ms: number) => (repeats.set(ms, fn), ms),
 		clearInterval: (ms: number) => repeats.delete(ms),
 	});
-	const { setupRemoteUpdater, takeHiddenAfterUpdate } = module.exports as typeof import("../electron/remote-updater.cjs");
+	const { setupRemoteUpdater, takeHiddenAfterUpdate } = module.exports as RemoteUpdaterModule;
 	const save = (changes: object) => calls.push(["save", changes]);
 	const app = setupRemoteUpdater({ version: "1.2.0", canInstall: () => allowInstall, save, log: (line: string) => logs.push(line) });
 	t.after(app.stop);
