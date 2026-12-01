@@ -22,8 +22,8 @@ describe("commentDismissalOutcome", () => {
 		assert.equal(commentDismissalOutcome({ reason: "outside", draft: null, saved: "old" }), "close");
 		assert.equal(commentDismissalOutcome({ reason: "outside", draft: " old ", saved: "old" }), "close");
 	});
-	it("keeps the popover open instead of dropping an over-length draft", () => {
-		assert.equal(commentDismissalOutcome({ reason: "outside", draft: "x".repeat(8_001), saved: undefined }), "keep-open");
+	it("commits a long comment on dismissal", () => {
+		assert.equal(commentDismissalOutcome({ reason: "outside", draft: "评".repeat(20_000), saved: undefined }), "commit");
 	});
 });
 
@@ -46,12 +46,13 @@ describe("CitationCommentEditor", () => {
 		assert.equal(area.getAttribute("placeholder"), "Add an optional comment...");
 		assert.deepEqual([...document.querySelectorAll("button")].map((b) => b.textContent), ["Cancel", "Save"]);
 	});
-	it("blocks saving an over-length comment and says why", () => {
-		const document = documentFor(<CitationCommentEditor initial={"x".repeat(8_001)} onDraftChange={() => {}} onSave={() => {}} onCancel={() => {}} />);
+	it("leaves Save enabled with a long comment", () => {
+		const comment = "评".repeat(20_000);
+		const document = documentFor(<CitationCommentEditor initial={comment} onDraftChange={() => {}} onSave={() => {}} onCancel={() => {}} />);
 		const save = [...document.querySelectorAll("button")].at(-1)!;
-		assert.equal(save.textContent, "Shorten comment");
-		assert.ok(save.hasAttribute("disabled"));
-		assert.match(document.body.textContent!, /Comments can contain up to 8,000 characters\./);
+		assert.equal(save.textContent, "Save");
+		assert.equal(save.hasAttribute("disabled"), false);
+		assert.equal(document.querySelector("textarea")!.value, comment);
 	});
 	it("shows the original save error, retains the draft and can still cancel", async () => {
 		const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	CITATION_MAX_TEXT_LENGTH, citationLabel, citationsToReadableText, collectCitations, createTextSelector,
+	citationLabel, citationsToReadableText, collectCitations, createTextSelector,
 	expandCitationsForModel, findCitationText, parseCitationHref, serializeCitation, withCitationComment,
 	type TutorCitation,
 } from "../src/core/citations.ts";
@@ -38,9 +38,15 @@ describe("citation codec", () => {
 			good.replace("?text=", "?text=&text="),
 		]) assert.equal(parseCitationHref(bad), null, bad);
 	});
-	it("bounds text and context lengths", () => {
-		const long = "x".repeat(CITATION_MAX_TEXT_LENGTH + 1);
-		assert.equal(parseCitationHref(hrefOf(serializeCitation({ ...base, text: long, end: base.start + long.length }))), null);
+	it("preserves long Unicode quotes, comments, and IDs in stored links", () => {
+		const text = "原文".repeat(6_000);
+		const comment = "批注".repeat(10_000);
+		const citation = { ...base, chatId: "c".repeat(513), messageId: "m".repeat(513), text, end: base.start + text.length, comment };
+		const link = serializeCitation(citation);
+		assert.deepEqual(collectCitations(`Before ${link} after`)[0]?.citation, citation);
+		assert.deepEqual(parseCitationHref(hrefOf(link)), citation);
+	});
+	it("keeps the selector context window", () => {
 		assert.equal(parseCitationHref(hrefOf(serializeCitation({ ...base, prefix: "p".repeat(33) }))), null);
 	});
 	it("labels with the comment, else the quote, collapsed and cut at 64", () => {

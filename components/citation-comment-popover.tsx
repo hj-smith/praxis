@@ -2,7 +2,7 @@
 import { useT } from "@/lib/i18n";
 
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { serializeCitation, withCitationComment } from "@/src/core";
 import { MenuShell } from "./menu-shell";
 import { useInteractionLayers, type CloseOutcome } from "./interaction-layers";
@@ -29,6 +29,7 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 	const anchorRef = useRef<HTMLElement | null>(null);
 	const controller = useInteractionLayers();
 	const draftRef = useRef<string | null>(null);
+	const [saveError, setSaveError] = useState<string>();
 	const { citation } = target;
 
 	const sourceRange = () => (transcript ? resolveCitationRange(transcript, citation.messageId, citation) : null);
@@ -36,9 +37,9 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 		: Array.from(composer()?.querySelectorAll<HTMLElement>(`[${PATH_SOURCE_ATTRIBUTE}]`) ?? []).find((host) => host.getAttribute(PATH_SOURCE_ATTRIBUTE) === target.link) ?? null;
 	anchorRef.current = chipHost() ?? composer();
 
-	const update = (source: string | null) => {
-		const root = composer();
-		if (!root) return;
+	const update = (source: string | null): NonNullable<UpdateCitationDetail["result"]> => {
+		const root = target.input ?? composer();
+		if (!root?.isConnected) return "citation-missing";
 		const detail: UpdateCitationDetail = {
 			start: target.start,
 			end: target.start + target.link.length,
@@ -48,12 +49,25 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 		};
 		const View = root.ownerDocument.defaultView;
 		root.dispatchEvent(new (View?.CustomEvent ?? CustomEvent)(UPDATE_CITATION_EVENT, { detail }));
+		return detail.result ?? "citation-missing";
 	};
-	const save = (comment: string, andSend: boolean) => {
-		const next = serializeCitation(withCitationComment(citation, comment));
-		if (next !== target.link) update(next);
+	const save = (comment: string, andSend: boolean): CloseOutcome => {
+		try {
+			const next = serializeCitation(withCitationComment(citation, comment));
+			if (next !== target.link) {
+				const result = update(next);
+				if (result !== "updated") {
+					setSaveError(t(result === "composing" ? "upstream.citationStillComposing" : "upstream.citationMissingFromInput"));
+					return "handled-without-close";
+				}
+			}
+		} catch (error) {
+			setSaveError(error instanceof Error ? error.message : String(error));
+			return "handled-without-close";
+		}
 		onClose();
 		if (andSend) onSend();
+		return "closed";
 	};
 	const cancel = () => {
 		if (target.fresh) update(null); // a just-cited chip leaves with its spaces
@@ -61,9 +75,8 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 	};
 	const dismiss = (reason: CommentDismissal): CloseOutcome => {
 		const outcome = commentDismissalOutcome({ reason, draft: draftRef.current, saved: citation.comment });
-		if (outcome === "keep-open") return "handled-without-close";
-		if (outcome === "commit") save(draftRef.current!, false);
-		else if (reason === "escape") cancel();
+		if (outcome === "commit") return save(draftRef.current!, false);
+		if (reason === "escape") cancel();
 		else onClose();
 		return "closed";
 	};
@@ -106,6 +119,7 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 					onSave={save}
 					onCancel={cancel}
 				/>
+				{saveError && <p role="alert" className="mt-2 text-xs text-destructive">{saveError}</p>}
 			</div>
 		</MenuShell>
 	);

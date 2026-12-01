@@ -4,6 +4,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { createSideQuestionActions, SideThreadBody, sideThreadPlaceholder, type SideThreadHandlers } from "../components/side-thread.tsx";
+import { CitationActionsContext } from "../components/citation-chip.tsx";
+import { serializeCitation } from "../src/core/citations.ts";
 import type { SideThreadState } from "../components/use-side-thread.ts";
 
 const state: SideThreadState = { threadId: "side_lesson", segmentId: "lesson", messages: [
@@ -35,6 +37,17 @@ describe("floating/docked raw side conversation", () => {
 		const previews = Array.from(doc.querySelectorAll("blockquote"));
 		assert.deepEqual(previews.map((preview) => preview.textContent), quotes);
 		assert.ok(previews.every((preview) => preview.classList.contains("line-clamp-3")));
+	});
+	it("keeps the source button for a stored 12,000-character quotation", () => {
+		const text = "引文".repeat(6_000);
+		const source = serializeCitation({ version: 1, chatId: "chat_long", messageId: "lesson", text, start: 0, end: text.length, prefix: "", suffix: "" });
+		const stored = JSON.parse(JSON.stringify({ ...state, messages: [{ ...state.messages[0]!, quotes: [text], quoteCitations: [source] }] })) as SideThreadState;
+		const { document } = parseHTML(renderToStaticMarkup(<CitationActionsContext.Provider value={{ openSource() {} }}>
+			<SideThreadBody state={stored} {...handlers} />
+		</CitationActionsContext.Provider>));
+		const button = document.querySelector('[data-testid="side-passage-link"]')!;
+		assert.equal(button.tagName, "BUTTON");
+		assert.equal(button.textContent, text);
 	});
 	it("keeps an old conversation editable without adding a context-status line", () => {
 		const doc = render(state, undefined, () => {});
