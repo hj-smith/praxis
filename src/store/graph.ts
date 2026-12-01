@@ -52,12 +52,20 @@ import type { GraphStore } from "../core/ports.ts";
 import {
 	isGraphMutationRecord,
 	normalizeEpistemicRecord,
+	type ArenaEpistemicLedgerRow,
 	type EpistemicLedgerInput,
 	type EpistemicRecord,
 	type GraphMutationRecord,
 } from "../core/graph-mutations.ts";
 
 // ─── JSONL primitives + mtimeMs/size ledger memoization ─────────────────────
+
+// Known keys from both ledger shapes. The canonical form supplies their values.
+const epistemicFields = {
+	nodeId: true, status: true, conflictWith: true, scopeConditions: true, rejectedFallacies: true,
+	refinedStatement: true, reason: true, verifiedBy: true, arenaSessionId: true, verdict: true, updatedAt: true,
+	id: true, targetNodeId: true, sourceId: true, createdAt: true,
+} satisfies Record<keyof EpistemicRecord | keyof ArenaEpistemicLedgerRow, true>;
 
 interface RawLedgerCacheEntry {
 	mtimeMs: number;
@@ -118,7 +126,7 @@ const isString = (v: unknown): v is string => typeof v === "string";
 
 /** Strict shape guards — anything not matching a W4 ledger shape is skipped. */
 function readValid<T>(file: string, isValid: (v: unknown) => v is T): T[] {
-	assertGraphFormat(); // honest refusal on a newer-stamped data dir
+	assertGraphFormat();
 	return readRawLines(file).filter(isValid);
 }
 
@@ -210,7 +218,10 @@ export const graphStore: GraphStore = {
 		const out: EpistemicRecord[] = [];
 		for (const raw of readRawLines(LEDGER_FILES.epistemic)) {
 			const normalized = normalizeEpistemicRecord(raw);
-			if (normalized !== null) out.push(normalized);
+			if (normalized === null) continue;
+			const additionalFields = Object.fromEntries(Object.entries(raw as Record<string, unknown>)
+				.filter(([key]) => !Object.hasOwn(epistemicFields, key)));
+			out.push({ ...additionalFields, ...normalized });
 		}
 		return out;
 	},
@@ -221,7 +232,12 @@ export const graphStore: GraphStore = {
 	upsertSource(source: NotesSource): void {
 		const all = readSourceMap();
 		const prev = all[source.id];
-		all[source.id] = prev ? { ...source, extractions: prev.extractions } : source;
+		if (prev) {
+			const { id: _id, filePath: _filePath, importedAt: _importedAt, contentFp: _contentFp, extractions, ...additionalFields } = prev;
+			all[source.id] = { ...additionalFields, ...source, extractions };
+		} else {
+			all[source.id] = source;
+		}
 		writeSourceMap(all);
 	},
 	readSources(): NotesSource[] {
@@ -319,7 +335,7 @@ const isPosition = (v: unknown): v is Position =>
 /** sources.json — { id: NotesSource }. Read-modify-write, NOT append-only:
  *  the usage log lives inside the record (like a chat's JSON file). */
 function readSourceMap(): Record<string, NotesSource> {
-	assertGraphFormat(); // honest refusal on a newer-stamped data dir
+	assertGraphFormat();
 	const parsed = readJsonIfExists(SOURCES_FILE);
 	if (parsed === undefined) return {};
 	if (!isRecord(parsed)) throw new StoreFileError(SOURCES_FILE, "内容格式不对");
