@@ -1,6 +1,6 @@
-import { serviceLevels, readModelServices } from "../core/model-services.ts";
+import { serviceLevels, readModelServices, savedCustomServiceModels } from "../core/model-services.ts";
 import { authStore } from "../store/auth.ts";
-import { currentServicePolicy, managedServiceProvider, applyServiceModel } from "./model-service-runtime.ts";
+import { currentServicePolicy, managedServiceProvider, applyServiceModel, selectableServiceModels } from "./model-service-runtime.ts";
 import { gatewayRevision, liveGatewayModels } from "./gateway-models.ts";
 /**
  * The custom OpenAI-compatible endpoint: turns the user's non-secret config
@@ -53,11 +53,22 @@ export function installCustomProviderSource(readAuth = customAuthState): void {
 			const services = readModelServices(readSettings());
  const next = JSON.stringify([cp, auth, services, authStore.authVars(), gatewayRevision()]); // Private in-memory fingerprint, never a public revision.
 			if (next === fingerprint) return;
-			if (ready) models.setProvider(buildOpenAiCompatibleProvider({ ...cp, baseUrl: cp.baseUrl, models: liveGatewayModels(CUSTOM_PROVIDER.id) ?? cp.models ?? [], apiKey: key }));
-			else models.deleteProvider(CUSTOM_PROVIDER.id);
+			if (ready) {
+				const service = services.providers.find(p => p.id === CUSTOM_PROVIDER.id);
+				const live = liveGatewayModels(CUSTOM_PROVIDER.id, cp.baseUrl);
+				const rows = selectableServiceModels(savedCustomServiceModels(cp, service?.models), live);
+				models.setProvider(buildOpenAiCompatibleProvider({
+					baseUrl: cp.baseUrl,
+					models: rows.map(row => ({ ...row, levels: row.levels ?? row.advertisedLevels })),
+					apiKey: key,
+				}));
+			} else models.deleteProvider(CUSTOM_PROVIDER.id);
 			for(const [id,provider] of originals)models.setProvider(provider);
  for (const service of services.providers) {
-  if(service.managed)models.setProvider(managedServiceProvider(service, liveGatewayModels(service.id)));
+  if (service.managed && service.id !== CUSTOM_PROVIDER.id) {
+    const live = service.type === "openai" ? liveGatewayModels(service.id, service.baseUrl ?? "") : undefined;
+    models.setProvider(managedServiceProvider(service, live));
+  }
   else {
     const provider = models.getProvider(service.id);
     if (!provider) continue;
@@ -70,7 +81,7 @@ export function installCustomProviderSource(readAuth = customAuthState): void {
       ...applyServiceModel(model, service.models.find((pin) => pin.id === model.id)),
       ...(!legacy && service.baseUrl ? { baseUrl: service.baseUrl } : {}),
     }));
-    if (!liveGatewayModels(service.id)) {
+    if (!legacy) {
       for (const pin of service.models) {
         if (!rows.some((model) => model.id === pin.id) && rows[0]) {
           rows.push(applyServiceModel({ ...rows[0], id: pin.id, name: pin.id }, pin));
