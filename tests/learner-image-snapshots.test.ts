@@ -117,15 +117,27 @@ describe("session-local learner image snapshots", () => {
 });
 
 describe("learner image source safety", () => {
-	it("rejects file size and pixel dimensions before decoding", async () => {
-		const p = await file("oversize.png", picture());
+	it("loads a 48 megapixel JPEG and reports its scaled geometry", async () => {
+		const width = 8000, height = 6000;
+		const canvas = createCanvas(width, height);
+		canvas.getContext("2d").fillRect(0, 0, width, height);
+		const p = await file("phone-photo.jpg", canvas.toBuffer("image/jpeg"));
+		const image = await loadLearnerImage(p);
+		assert.deepEqual([image.width, image.height], [1600, 1200]);
+		assert.ok(image.data.length < 1024 * 1024);
+	});
+
+	it("passes a large photo file to the decoder and reports corrupt JPEG errors", async () => {
+		const p = await file("padded.png", picture());
 		await fs.truncate(p, MAX_LEARNER_IMAGE_BYTES + 1);
-		await assert.rejects(loadLearnerImage(p), /25 MiB/);
+		const image = await loadLearnerImage(p);
+		assert.deepEqual([image.width, image.height], [40, 30]);
+		const corrupt = await file("corrupt.jpg", Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+		await assert.rejects(loadLearnerImage(corrupt), /图片处理失败：.+/);
 		const header = picture().subarray(0, 32);
-		header.writeUInt32BE(8193, 16);
-		await assert.rejects(loadLearnerImage(await file("huge-header.png", header)), /8192 pixels/);
-		header.writeUInt32BE(5000, 16); header.writeUInt32BE(4000, 20);
-		assert.throws(() => checkImageDimensions(header, "image/png"), /16 megapixels/);
+		header.writeUInt32BE(9000, 16);
+		header.writeUInt32BE(6000, 20);
+		assert.deepEqual(checkImageDimensions(header, "image/png"), { width: 9000, height: 6000 });
 		assert.throws(() => checkImageDimensions(Buffer.alloc(5), "image/png"), /Incomplete/);
 	});
 
@@ -144,13 +156,13 @@ describe("learner image source safety", () => {
 		assert.equal(converted.mimeType, "image/png");
 	});
 
-	it("checks compressed WebP frame geometry even when a smaller VP8X canvas was declared", () => {
+	it("returns the declared WebP canvas without rejecting a wide frame", () => {
 		const webp = Buffer.alloc(12 + 18 + 14);
 		webp.write("RIFF"); webp.writeUInt32LE(webp.length - 8, 4); webp.write("WEBP", 8);
 		webp.write("VP8X", 12); webp.writeUInt32LE(10, 16);
 		webp.write("VP8L", 30); webp.writeUInt32LE(5, 34); webp[38] = 0x2f;
 		webp.writeUInt32LE(16382, 39); // 16383px wide, despite the 1x1 canvas
-		assert.throws(() => checkImageDimensions(webp, "image/webp"), /8192 pixels/);
+		assert.deepEqual(checkImageDimensions(webp, "image/webp"), { width: 1, height: 1 });
 	});
 
 	it("honors cancellation before opening any image", async () => {

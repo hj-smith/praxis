@@ -41,15 +41,11 @@ export async function prepareSubmissionImages(
 	});
 	const prepared: ImageContent[] = [];
 	for (const image of captured) {
-		try {
-			const result = await processImage(image.bytes, image.mimeType, { resizeOptions });
-			if (!result.ok) throw new Error("Image processing failed");
-			// Processor hints are not learner text; only normalized image bytes
-			// become accepted native content. Never substitute an omission marker.
-			prepared.push({ type: "image", data: result.data, mimeType: result.mimeType });
-		} catch {
-			throw new ChatInputError("Could not prepare the submitted image. Your input has been kept.");
-		}
+		const result = await processImage(image.bytes, image.mimeType, { resizeOptions });
+		if (!result.ok) throw new ChatInputError(result.message);
+		// Processor hints are not learner text; only normalized image bytes
+		// become accepted native content. Never substitute an omission marker.
+		prepared.push({ type: "image", data: result.data, mimeType: result.mimeType });
 	}
 	return prepared;
 }

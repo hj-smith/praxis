@@ -21,11 +21,10 @@ function normalizeSupportedImageMimeType(mimeType: string): string | null {
 	}
 }
 
-async function normalizeImage(bytes: Uint8Array, mimeType: string): Promise<{ bytes: Uint8Array; mimeType: string; convertedFrom?: string } | null> {
+async function normalizeImage(bytes: Uint8Array, mimeType: string): Promise<{ bytes: Uint8Array; mimeType: string; convertedFrom?: string }> {
 	const normalizedMimeType = normalizeSupportedImageMimeType(mimeType);
 	if (normalizedMimeType) return { bytes, mimeType: normalizedMimeType };
 	const pngBytes = await convertImageBytesToPng(bytes);
-	if (!pngBytes) return null;
 	return { bytes: pngBytes, mimeType: "image/png", convertedFrom: baseMimeType(mimeType) };
 }
 
@@ -34,26 +33,27 @@ function conversionHint(from: string | undefined, to: string): string | undefine
 	return `[Image converted from ${from} to ${to}.]`;
 }
 
+export function imageProcessingError(error: unknown): string {
+	return `图片处理失败：${error instanceof Error ? error.message : String(error)}`;
+}
+
 export async function processImage(bytes: Uint8Array, mimeType: string, options?: ProcessImageOptions): Promise<ProcessImageResult> {
-	const autoResizeImages = options?.autoResizeImages ?? true;
-	const normalized = await normalizeImage(bytes, mimeType);
-	if (!normalized) {
-		return { ok: false, message: "[Image omitted: could not be converted to a supported inline image format.]" };
-	}
-	if (autoResizeImages) {
+	try {
+		const normalized = await normalizeImage(bytes, mimeType);
+		const hints: string[] = [];
+		const convertedHint = conversionHint(normalized.convertedFrom, normalized.mimeType);
+		if (convertedHint) hints.push(convertedHint);
+		if (options?.autoResizeImages === false) {
+			return { ok: true, data: Buffer.from(normalized.bytes).toString("base64"), mimeType: normalized.mimeType, hints };
+		}
 		const resized = await resizeImage(normalized.bytes, normalized.mimeType, options?.resizeOptions);
 		if (!resized) {
 			return { ok: false, message: "[Image omitted: could not be resized below the inline image size limit.]" };
 		}
-		const hints: string[] = [];
-		const convertedHint = conversionHint(normalized.convertedFrom, resized.mimeType);
-		if (convertedHint) hints.push(convertedHint);
 		const dimensionNote = formatDimensionNote(resized);
 		if (dimensionNote) hints.push(dimensionNote);
 		return { ok: true, data: resized.data, mimeType: resized.mimeType, hints };
+	} catch (error) {
+		return { ok: false, message: imageProcessingError(error) };
 	}
-	const hints: string[] = [];
-	const convertedHint = conversionHint(normalized.convertedFrom, normalized.mimeType);
-	if (convertedHint) hints.push(convertedHint);
-	return { ok: true, data: Buffer.from(normalized.bytes).toString("base64"), mimeType: normalized.mimeType, hints };
 }
