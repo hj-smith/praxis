@@ -29,10 +29,13 @@ export function activate(ctx: PluginBackendContext): () => void {
   });
   const persist = (change: Partial<Pick<Settings, "darkInkColor" | "lightInkColor" | "imageScale">>) => {
     assertActive();
-    const next = { ...settings, ...change, revision: settings.revision + 1 };
-    if (next.darkInkColor === settings.darkInkColor && next.lightInkColor === settings.lightInkColor &&
-      next.imageScale === settings.imageScale) return { ...settings };
-    if (settings.revision === Number.MAX_SAFE_INTEGER) throw new Error("Settings revision limit reached.");
+    if ((change.darkInkColor ?? settings.darkInkColor) === settings.darkInkColor &&
+      (change.lightInkColor ?? settings.lightInkColor) === settings.lightInkColor &&
+      (change.imageScale ?? settings.imageScale) === settings.imageScale) return { ...settings };
+    // Advance at the number's precision so further edits still notify other windows.
+    const current = settings.revision;
+    const revision = current + 1 > current ? current + 1 : current + 2 ** (Math.floor(Math.log2(current)) - 52);
+    const next = { ...settings, ...change, revision };
     fs.mkdirSync(ctx.dataDirectory, { recursive: true });
     const temporary = path.join(ctx.dataDirectory, `.settings-${randomUUID()}.tmp`);
     try {

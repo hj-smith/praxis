@@ -22,9 +22,10 @@ export function activate(ctx: PluginBackendContext): () => void {
   const assertActive = () => { if (ctx.signal.aborted) throw new Error("Rich code blocks is disabled."); };
   updateInstructions();
   const unregisterGet = ctx.handle("get-settings", () => { assertActive(); return { ...settings }; });
+  // Advance at the number's precision so further edits still notify other windows.
   const nextRevision = () => {
-    if (settings.revision === Number.MAX_SAFE_INTEGER) throw new Error("Settings revision limit reached.");
-    return settings.revision + 1;
+    const current = settings.revision;
+    return current + 1 > current ? current + 1 : current + 2 ** (Math.floor(Math.log2(current)) - 52);
   };
   const commit = (next: Settings, instructionsChanged = false) => {
     fs.mkdirSync(ctx.dataDirectory, { recursive: true });

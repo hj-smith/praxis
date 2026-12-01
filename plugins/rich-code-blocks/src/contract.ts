@@ -2,7 +2,7 @@ export const FAMILIES = ["chemicalStructures", "musicalNotation", "technicalDiag
 export type Family = typeof FAMILIES[number];
 export type Language = "smiles" | "abc" | "tikz";
 export interface Settings {
-  version: 1;
+  version: number;
   revision: number;
   chemicalStructures: boolean;
   musicalNotation: boolean;
@@ -39,15 +39,16 @@ export const CACHE_BYTES = 8 * 1024 * 1024;
 export function parseSettings(value: unknown): Settings {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Rich code blocks settings.");
   const record = value as Record<string, unknown>;
-  if (record.version !== 1) throw new Error("Unsupported Rich code blocks settings version; the saved file has not been changed.");
-  if (Object.keys(record).some(key => !["version", "revision", "inkColor", ...FAMILIES].includes(key))) throw new Error("Unknown Rich code blocks settings fields.");
-  if (!Number.isSafeInteger(record.revision) || (record.revision as number) < 0 || FAMILIES.some(key => typeof record[key] !== "boolean")) {
-    throw new Error("Invalid Rich code blocks settings.");
-  }
-  // Legacy v1 inkColor is accepted above but deliberately omitted: theme Text
-  // now owns neutral ink. Reads never rewrite disk; normal saves drop the key.
-  return { version: 1, revision: record.revision as number, chemicalStructures: record.chemicalStructures as boolean,
-    musicalNotation: record.musicalNotation as boolean, technicalDiagrams: record.technicalDiagrams as boolean };
+  // Theme Text owns neutral ink. This obsolete key is dropped on the next save.
+  const { version, revision, inkColor: _inkColor, chemicalStructures, musicalNotation, technicalDiagrams, ...additionalSettings } = record;
+  return {
+    ...additionalSettings,
+    version: typeof version === "number" && Number.isInteger(version) && version >= 0 ? version : DEFAULT_SETTINGS.version,
+    revision: typeof revision === "number" && Number.isInteger(revision) && revision >= 0 ? revision : DEFAULT_SETTINGS.revision,
+    chemicalStructures: typeof chemicalStructures === "boolean" ? chemicalStructures : DEFAULT_SETTINGS.chemicalStructures,
+    musicalNotation: typeof musicalNotation === "boolean" ? musicalNotation : DEFAULT_SETTINGS.musicalNotation,
+    technicalDiagrams: typeof technicalDiagrams === "boolean" ? technicalDiagrams : DEFAULT_SETTINGS.technicalDiagrams,
+  };
 }
 
 export function parseChange(value: unknown): { family: Family; enabled: boolean } {
