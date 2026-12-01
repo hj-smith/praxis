@@ -15,6 +15,8 @@ export interface ModelCatalogEntry {
 	id: string;
 	name: string;
 	provider: string;
+	/** The gateway list omitted this selectable, manually added model. */
+	offline?: boolean;
 	reasoning: boolean;
 	input: ("text" | "image")[];
 	/** Thinking levels accepted by this model, as reported by the host catalog. */

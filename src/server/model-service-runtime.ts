@@ -43,26 +43,40 @@ export function applyServiceModel(
 }
 const supportedLevels = (levels: string[] | undefined) =>
   (levels ?? []).filter((level): level is (typeof serviceLevels)[number] => (serviceLevels as readonly string[]).includes(level));
-/** The gateway's live list with saved per-model settings laid over it;
- *  saved models the gateway no longer lists drop out. */
-export function liveServiceModels(saved: ServiceModel[], live: CustomModel[]): ServiceModel[] {
-  return live.map((model) => ({
-    id: model.id,
-    enabled: true,
+function modelMetadata(model: Omit<CustomModel, "id">) {
+  const levels = supportedLevels(model.levels);
+  return {
     ...(model.name ? { name: model.name } : {}),
     ...(model.image !== undefined ? { image: model.image } : {}),
     ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
     ...(model.context ? { context: model.context } : {}),
     ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
     ...(model.levels?.length ? { advertisedLevels: model.levels } : {}),
-    ...(supportedLevels(model.levels).length ? { levels: supportedLevels(model.levels) } : {}),
-    ...saved.find((pin) => pin.id === model.id),
-  }));
+    ...(levels.length ? { levels } : {}),
+  };
 }
+
+export function liveServiceModels(saved: ServiceModel[], live?: readonly CustomModel[]): ServiceModel[] {
+  const pins = new Map(saved.map((pin) => [pin.id, pin]));
+  const rows = (live ?? []).map(({ id, ...discovered }): ServiceModel => {
+    const pin = pins.get(id);
+    pins.delete(id);
+    return { id, enabled: true, ...modelMetadata(discovered), ...pin, discovered };
+  });
+  return rows.concat([...pins.values()].map(pin => ({ ...modelMetadata(pin.discovered ?? {}), ...pin })));
+}
+
+export function selectableServiceModels(saved: ServiceModel[], live?: readonly CustomModel[]): ServiceModel[] {
+  const rows = liveServiceModels(saved, live);
+  if (!live) return rows;
+  const advertised = new Set(live.map(model => model.id));
+  return rows.filter(row => row.manual || advertised.has(row.id));
+}
+
 export function managedServiceProvider(service: ModelService, live?: CustomModel[]) {
   const baseUrl = normalizeBaseUrl(service.baseUrl ?? "");
   if (!baseUrl) throw new Error("invalid_base_url");
-  const rows = live ? liveServiceModels(service.models, live) : service.models;
+  const rows = selectableServiceModels(service.models, live);
   return createProvider<Api>({
     id: service.id,
     name: service.name,

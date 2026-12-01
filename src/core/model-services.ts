@@ -1,5 +1,6 @@
 import { ULTRA } from "./thinking-level-value.ts";
 import { z } from "zod";
+import type { CustomModel, CustomProviderSettings } from "./settings.ts";
 export const serviceLevels = [
   "off",
   "minimal",
@@ -11,8 +12,18 @@ export const serviceLevels = [
   ULTRA,
 ] as const;
 export const serviceModelSchema = z.object({
-  id: z.string().min(1).max(256),
+  id: z.string().min(1),
   name: z.string().optional(),
+  manual: z.literal(true).optional(),
+  /** Last advertised metadata, kept apart from user overrides. */
+  discovered: z.object({
+    name: z.string().optional(),
+    levels: z.array(z.string()).optional(),
+    image: z.boolean().optional(),
+    reasoning: z.boolean().optional(),
+    context: z.number().int().positive().optional(),
+    maxTokens: z.number().int().positive().optional(),
+  }).optional(),
   advertisedLevels: z.array(z.string()).optional(),
   enabled: z.boolean().default(true),
   context: z.number().int().positive().optional(),
@@ -97,6 +108,39 @@ export function readModelServices(
     ...(!parsedDefaults.success ? { invalidDefaults: raw?.defaults } : {}),
   };
 }
+/** Read old custom rows until a model write moves them to the service. */
+export function savedCustomServiceModels(cp: CustomProviderSettings | undefined, saved: ServiceModel[] = []): ServiceModel[] {
+  const rows = new Map<string, ServiceModel>();
+  for (const id of cp?.manualModels ?? []) {
+    rows.set(id, { id, enabled: true, ...cp?.overrides?.[id], manual: true });
+  }
+  for (const { id, ...discovered } of cp?.models ?? []) {
+    rows.set(id, { id, enabled: true, ...rows.get(id), discovered, ...cp?.overrides?.[id] });
+  }
+  for (const pin of saved) rows.set(pin.id, { ...rows.get(pin.id), ...pin });
+  return [...rows.values()];
+}
+
+export function customProviderConnection(cp: CustomProviderSettings): CustomProviderSettings {
+  const { models: _models, manualModels: _manual, overrides: _overrides, ...connection } = cp;
+  return connection;
+}
+
+/** Model data in the shape used by the legacy endpoint and settings response. */
+export function customModelSettings(rows: ServiceModel[]) {
+  const models: CustomModel[] = rows.map(row => ({ id: row.id, ...row.discovered })).sort((a, b) => a.id.localeCompare(b.id));
+  const manualModels = rows.filter(row => row.manual).map(row => row.id);
+  const overrides = Object.fromEntries(rows.flatMap(({ id, context, maxTokens, reasoning }) => {
+    const pin = {
+      ...(context !== undefined ? { context } : {}),
+      ...(maxTokens !== undefined ? { maxTokens } : {}),
+      ...(reasoning !== undefined ? { reasoning } : {}),
+    };
+    return Object.keys(pin).length ? [[id, pin]] : [];
+  }));
+  return { models, manualModels, overrides };
+}
+
 export function serviceModelPolicy(
   settings: ModelServices,
   provider: string,

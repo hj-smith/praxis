@@ -5,6 +5,8 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   readModelServices,
+  customProviderConnection,
+  savedCustomServiceModels,
   modelServiceSchema,
   modelServicesSchema,
   type ModelService,
@@ -17,6 +19,7 @@ import { authStore } from "../store/auth.ts";
 import { piModels, piEngineForSpec } from "../agent/models.ts";
 import {
   serviceKeyName,
+  liveServiceModels,
   currentServicePolicy,
 } from "./model-service-runtime.ts";
 import { customAuthState, customKeyAuthorized } from "./custom-provider-auth.ts";
@@ -24,7 +27,7 @@ import { applyCustomProviderMutation } from "./custom-provider-http.ts";
 import { discoverModels } from "./custom-provider.ts";
 import { keyValue, saveKey, deleteKey, keyStatuses, providerKeyPresent } from "./keys.ts";
 import { modelCatalog } from "./model-catalog.ts";
-import { liveGatewayModels, refreshGatewayModels, setGatewayModels } from "./gateway-models.ts";
+import { gatewayModelUnlisted, liveGatewayModels, refreshGatewayModels, setGatewayModels } from "./gateway-models.ts";
 import "./stores.ts";
 
 function servicesView() {
@@ -62,6 +65,13 @@ function servicesView() {
         : nativeKey
           ? keyStatuses().find((s) => s.id === nativeKey)?.source
           : undefined;
+    const baseUrl = cp?.baseUrl ?? saved?.baseUrl ?? provider?.baseUrl ?? "";
+    const isGateway = id === "custom" || (saved?.managed && saved.type === "openai");
+    const live = isGateway ? liveGatewayModels(id, baseUrl) : undefined;
+    const gatewayRows = isGateway ? liveServiceModels(
+      id === "custom" ? savedCustomServiceModels(cp, saved?.models) : (saved?.models ?? []),
+      live,
+    ).map(model => ({ ...model, ...(gatewayModelUnlisted(id, baseUrl, model.id) ? { offline: true } : {}) })) : undefined;
     return {
       id,
       // The legacy custom endpoint is the local Magpie gateway on this machine.
@@ -71,7 +81,7 @@ function servicesView() {
         (id === "claude-code" ? "cli" : id === "custom" ? "openai" : "builtin"),
       managed: saved?.managed ?? false,
       enabled: saved?.enabled ?? true,
-      baseUrl: cp?.baseUrl ?? saved?.baseUrl ?? provider?.baseUrl ?? "",
+      baseUrl,
       authMode:
         cp?.authMode ?? saved?.authMode ?? (nativeKey ? "apiKey" : "keyless"),
       keyNeedsReentry: Boolean(keyNeedsReentry),
@@ -82,10 +92,9 @@ function servicesView() {
               keyValue(saved?.managed ? serviceKeyName(id) : (nativeKey ?? "")),
             ),
       keySource,
-      models: [...rows.map((model) => ({
+      models: gatewayRows ?? (rows.length ? rows.map((model) => ({
         id: model.id,
         name: model.name,
-        advertisedLevels: (liveGatewayModels(id) ?? cp?.models)?.find(m => m.id === model.id)?.levels,
         enabled: true,
         context: id === "claude-code" ? undefined : model.contextWindow ?? undefined,
         maxTokens: id === "claude-code" ? undefined : model.maxTokens ?? undefined,
@@ -98,13 +107,7 @@ function servicesView() {
                 (m) => m.provider === id && m.id === model.id,
               )?.supportedLevels ?? ["off"]),
         ...saved?.models.find((pin) => pin.id === model.id),
-      })),
-        // Saved models the gateway no longer lists: shown, never offered.
-        ...(liveGatewayModels(id)
-          ? (saved?.models ?? []).filter((pin) => !rows.some((model) => model.id === pin.id)).map((pin) => ({ ...pin, offline: true }))
-          : []),
-      ],
-      ...(!provider && !rows.length ? { models: saved?.models ?? [] } : {}),
+      })) : saved?.models ?? []),
     };
   });
   return {
@@ -118,9 +121,11 @@ function servicesView() {
     })).filter((p) => !ids.has(p.id) && !trashedIds.has(p.id)),
   };
 }
-function writeServices(value: ReturnType<typeof readModelServices>) {
+function writeServices(value: ReturnType<typeof readModelServices>, migrateCustomModels = false) {
+  const record = readSettings() ?? { version: 1 };
   writeSettings({
-    ...(readSettings() ?? { version: 1 }),
+    ...record,
+    ...(migrateCustomModels && record.customProvider ? { customProvider: customProviderConnection(record.customProvider) } : {}),
     modelServices: { providers: [...value.providers, ...(value.invalid ?? [])], defaults: value.defaults },
   });
 }
@@ -147,9 +152,9 @@ function scrub(text: string, submittedKey?: unknown) {
     .replace(/(?:Bearer|sk-)[A-Za-z0-9_.\-]+/gi, "[redacted]")
     .slice(0, 500);
 }
-async function applyCustomServiceMutation(action: "save" | "purge", fields: Record<string, unknown> = {}) {
+async function applyCustomServiceMutation(action: "save" | "purge", fields: Record<string, unknown> = {}, service?: ModelService) {
   try {
-    return await applyCustomProviderMutation(action, fields, { allowDiscoveryFailure: true });
+    return await applyCustomProviderMutation(action, fields, { allowDiscoveryFailure: true, service });
   } catch (error) {
     return { ok: false, error: scrub(error instanceof Error ? error.message : String(error), fields.key), status: 500 } as const;
   }
@@ -283,6 +288,7 @@ export async function modelServicesRequest(request: Request) {
       )
         return Response.json({ error: "new_key_required" }, { status: 400 });
       let discoveryWarning: string | undefined;
+      let discovered: Awaited<ReturnType<typeof discoverModels>> | undefined;
       const cp = record.customProvider;
       if (
         service.id === "custom" &&
@@ -294,19 +300,19 @@ export async function modelServicesRequest(request: Request) {
         const result = await applyCustomServiceMutation("save", {
           baseUrl: service.baseUrl,
           authMode: service.authMode,
-          manualModels: service.models.map((m) => m.id),
+          manualModels: service.models.filter(m => m.manual).map(m => m.id),
           ...(body.key ? { key: body.key } : {}),
-        });
+        }, service);
         if (!result.ok) return Response.json({ error: result.error }, { status: result.status });
-        discoveryWarning = result.discoveryWarning;
+        return Response.json({ ...servicesView(), ...(result.discoveryWarning ? { discoveryWarning: scrub(result.discoveryWarning) } : {}) });
       } else {
         if (service.managed && service.type === "openai" && service.baseUrl &&
           (!known || service.baseUrl !== known.baseUrl || service.type !== known.type || service.authMode !== known.authMode || body.key)) {
           const key = service.authMode === "apiKey" ? body.key || serviceCredential(service) : undefined;
-          const result = await discoverModels(service.baseUrl, key);
-          if (!result.ok) {
-            if (result.redirected) return Response.json({ error: result.error }, { status: 502 });
-            discoveryWarning = result.error;
+          discovered = await discoverModels(service.baseUrl, key);
+          if (!discovered.ok) {
+            if (discovered.redirected) return Response.json({ error: discovered.error }, { status: 502 });
+            discoveryWarning = discovered.error;
           }
         }
         if (body.key) {
@@ -321,7 +327,8 @@ export async function modelServicesRequest(request: Request) {
       }
       const latest = readModelServices(readSettings(), true);
       latest.providers = latest.providers.filter((p) => p.id !== service.id).concat(service);
-      writeServices(latest);
+      writeServices(latest, service.id === "custom");
+      if (discovered?.ok) setGatewayModels(service.id, service.baseUrl!, discovered.models);
       return Response.json({ ...servicesView(), ...(discoveryWarning ? { discoveryWarning: scrub(discoveryWarning) } : {}) });
     }
     if (!known)

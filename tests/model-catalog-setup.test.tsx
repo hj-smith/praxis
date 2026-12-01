@@ -420,6 +420,53 @@ test("model services shows the address-binding prompt and successful discovery w
 	assert.equal(panel.querySelector('[role="status"]')?.textContent, "已保存。探测模型失败：Endpoint returned HTTP 500");
 });
 
+test("model services saves and removes a manual row, and both slots can pick an unlisted gateway model", async () => {
+	const manual = { ...a, provider: "custom", id: "gateway-manual", name: "Gateway manual", offline: true };
+	const service = { id: "custom", name: "Gateway", type: "openai", authMode: "keyless", enabled: true, managed: false, models: [] };
+	const saves: { models: { id: string; enabled: boolean; manual?: boolean; offline?: boolean }[] }[] = [];
+	const chooseButton = (label: string) => {
+		const button = [...element("model-services-panel").querySelectorAll("button")].find(item => item.textContent === label);
+		assert.ok(button, label);
+		return act(async () => button.click());
+	};
+	globalThis.fetch = async (_input, init) => {
+		if (init?.method === "POST") saves.push(JSON.parse(String(init.body)).provider);
+		const models = saves.at(-1)?.models.map(row => ({ ...row, offline: true })) ?? [];
+		return Response.json({ providers: [{ ...service, models }], defaults: {}, available: [], addable: [] });
+	};
+	await render(<I18nProvider initialLocale="zh-CN"><ModelServicesPanel /></I18nProvider>);
+	const input = element("model-services-panel").querySelector<HTMLInputElement>('input[aria-label="手动添加模型 ID"]');
+	assert.ok(input);
+	// LinkeDOM does not implement React's input value tracking.
+	const key = Object.keys(input).find(name => name.startsWith("__reactProps$"));
+	assert.ok(key);
+	const props = (input as unknown as Record<string, { onChange: (event: { target: { value: string } }) => void }>)[key]!;
+	await act(async () => props.onChange({ target: { value: manual.id } }));
+	await chooseButton("添加模型");
+	await chooseButton("保存服务商");
+	assert.deepEqual(saves[0]?.models, [{ id: manual.id, enabled: true, manual: true }]);
+	assert.match(element("model-services-panel").textContent ?? "", /网关未列出/);
+	await chooseButton("移除手动添加的模型");
+	await chooseButton("保存服务商");
+	assert.deepEqual(saves[1]?.models, []);
+
+	installFetch();
+	const body = { ...catalog(), models: [manual] };
+	await warm(body);
+	const changes: ModelsSettings[] = [];
+	await render(<I18nProvider initialLocale="zh-CN"><AgentSection agent={undefined} models={{}} graph={undefined} compaction={undefined} onCompactionChange={() => true} onSectionChange={() => true} onModelsChange={next => { changes.push(next); }} /></I18nProvider>);
+	await answer(1, body);
+	await click("models-advanced");
+	for (const slot of ["strong", "cheap"] as const) {
+		await click(`slot-model-${slot}`);
+		const row = element("model-option-gateway-manual");
+		assert.match(row.textContent ?? "", /网关未列出/);
+		assert.equal(row.hasAttribute("disabled"), false);
+		await click("model-option-gateway-manual");
+		assert.deepEqual(changes.at(-1)?.[slot]?.model, { provider: "custom", id: manual.id });
+	}
+});
+
 test("an empty slot holds thinking and cache preferences before a model is picked", async () => {
 	installFetch(); await warm();
 	const changes: ModelsSettings[] = [];

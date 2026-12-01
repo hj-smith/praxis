@@ -10,7 +10,7 @@ import {
   type ModelCatalogEntry,
 } from "@/src/core";
 import { notifySettingsSaved } from "@/components/settings-signal";
-type Provider = ModelService & { keyPresent?: boolean; keySource?: string; keyNeedsReentry?: boolean };
+type Provider = Omit<ModelService, "models"> & { models: (ServiceModel & { offline?: boolean })[]; keyPresent?: boolean; keySource?: string; keyNeedsReentry?: boolean };
 type View = {
   providers: Provider[];
   trashed?: Provider[];
@@ -392,12 +392,15 @@ export function ModelServicesPanel() {
                             context?: number;
                             maxTokens?: number;
                           }[]
-                        ).map((model) => ({
-                          ...selected.models.find((old) => old.id === model.id),
-                          ...model,
-                          enabled: selected.models.find((old) => old.id === model.id)?.enabled ?? true,
-                          advertisedLevels: model.levels,
-                          levels: model.levels?.filter((level): level is (typeof serviceLevels)[number] => serviceLevels.includes(level as (typeof serviceLevels)[number])),
+                        ).map(({ id, ...discovered }) => ({
+                          id,
+                          enabled: true,
+                          ...discovered,
+                          advertisedLevels: discovered.levels,
+                          levels: discovered.levels?.filter((level): level is (typeof serviceLevels)[number] => serviceLevels.includes(level as (typeof serviceLevels)[number])),
+                          ...selected.models.find((old) => old.id === id),
+                          discovered,
+                          offline: undefined,
                         }));
                         update({
                           models: [
@@ -428,13 +431,12 @@ export function ModelServicesPanel() {
                     className="lh-button"
                     disabled={busy || !manual.trim()}
                     onClick={() => {
-                      if (!selected.models.some((m) => m.id === manual.trim()))
-                        update({
-                          models: [
-                            ...selected.models,
-                            { id: manual.trim(), enabled: true },
-                          ],
-                        });
+                      const id = manual.trim();
+                      if (selected.models.some((model) => model.id === id)) {
+                        updateModel(id, { manual: true });
+                      } else {
+                        update({ models: [...selected.models, { id, enabled: true, manual: true }] });
+                      }
                       setManual("");
                     }}
                   >
@@ -467,7 +469,7 @@ export function ModelServicesPanel() {
                             {model.id}
                             {model.name && model.name !== model.id && <span className="block text-xs text-muted-foreground">{model.name}</span>}
                           </span>
-                          {(model as ServiceModel & { offline?: boolean }).offline && (
+                          {model.offline && (
                             <span className="rounded-sm bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                               {t("services.offline")}
                             </span>
@@ -605,6 +607,16 @@ export function ModelServicesPanel() {
                           >
                             {t("services.testModel")}
                           </button>
+                          {model.manual && (
+                            <button
+                              type="button"
+                              className="lh-button ml-2"
+                              disabled={busy}
+                              onClick={() => update({ models: selected.models.filter(({ id }) => id !== model.id) })}
+                            >
+                              {t("services.removeManualModel")}
+                            </button>
+                          )}
                         </div>
                       </details>
                     ))}
