@@ -18,7 +18,7 @@
  */
 
 import { Type, type Static } from "typebox";
-import { stripModelValueDebris } from "./value-debris.ts";
+import { healEncodedArguments } from "./argument-heal.ts";
 import { expandCitationsForModel } from "./citations.ts";
 import type { PluginSubmissionImages } from "./plugin-submissions.ts";
 import type { ImageSnapshot } from "./contracts/chat.ts";
@@ -62,21 +62,16 @@ const askOptionProps = {
 	),
 };
 
-/** GLM wobble guard (owner-approved, 2026-09-26): models sometimes emit
- *  `options` as a JSON-ENCODED STRING instead of an array. Parse it before
- *  use. Shared by the tools' prepareArguments (server, pre-validation) and
- *  normalizeOptions (client — the persisted call keeps the raw string, so
- *  the dock must coerce again). Returns the input untouched when it isn't
- *  a parseable array — validation then reports honestly. */
-export function parseOptionsIfString<T>(options: string | T[] | undefined): unknown {
-	if (typeof options !== "string") return options;
-	try {
-		const parsed: unknown = JSON.parse(options);
-		if (Array.isArray(parsed)) return parsed;
-	} catch {
-		/* not JSON — fall through untouched */
-	}
-	return options;
+type ArgumentSchema = Parameters<typeof healEncodedArguments>[1];
+
+/** Decode persisted and live choice arguments with the same schema-driven
+ * repair. String labels in an encoded options list denote bare choices. */
+export function healQuestionArguments(args: unknown, schema: ArgumentSchema): unknown {
+	const healed = healEncodedArguments(args, schema);
+	const rawOptions = (args as { options?: unknown } | null)?.options;
+	const options = (healed as { options?: unknown } | null)?.options;
+	if (typeof rawOptions !== "string" || !Array.isArray(options) || !options.some((item) => typeof item === "string")) return healed;
+	return { ...(healed as Record<string, unknown>), options: options.map((item) => typeof item === "string" ? { label: item } : item) };
 }
 
 // ─── cross-field authoring validation (tool-schema refinements) ──────────
@@ -288,15 +283,12 @@ export type QuizAnswerSpec = Static<typeof quizInputBase>;
 export const QUIZ_QUESTION_TYPES = ["predict", "check"] as const;
 export type QuizQuestionType = (typeof QUIZ_QUESTION_TYPES)[number];
 
-/** Normalize a persisted quiz `type` (display seam): old records carry
- *  none, and unhealable wobble degrades to undefined — callers render
- *  "Quiz" and the check-style card. The debris strip (whitehead,
- *  2026-10-09) heals the recorded `"\"predict\""` wobble — a raw
- *  persisted record displays its intended role. */
+/** Old records keep the raw argument. Decode recognized JSON-encoded roles
+ * with the same literal schema used when the question is posed. */
 export function normalizeQuizType(raw: unknown): QuizQuestionType | undefined {
 	if (typeof raw !== "string") return undefined;
-	const v = stripModelValueDebris(raw);
-	return v === "predict" ? "predict" : v === "check" ? "check" : undefined;
+	const { type } = healEncodedArguments({ type: raw }, { properties: { type: predictCheckType } }) as { type: unknown };
+	return type === "predict" || type === "check" ? type : undefined;
 }
 
 /** The reveal law as a pure predicate (owner 2026-10-03; explain joined
@@ -653,7 +645,7 @@ export function toggleOther(mode: SelectMode, sel: DockSelection): DockSelection
 
 // ─── options ────────────────────────────────────────────────────────────────
 
-type RawOptions = string | Array<{ label: string; value?: string; description?: string }> | undefined;
+type RawOptions = Array<{ label: string; value?: string; description?: string }> | undefined;
 
 export function normalizeOptions(options: RawOptions): QuizOption[] {
 	return normalizeWithPositions(options).map(({ option }) => option);
@@ -661,14 +653,7 @@ export function normalizeOptions(options: RawOptions): QuizOption[] {
 
 function normalizeWithPositions(options: RawOptions): { option: QuizOption; position: number }[] {
 	const seen = new Set<string>();
-	// The persisted tool call can carry GLM's string-encoded options —
-	// parseOptionsIfString is the same coercion the server's
-	// prepareArguments runs pre-validation (see parseOptionsIfString).
-	const coerced = parseOptionsIfString(options);
-	const list = Array.isArray(coerced)
-		? (coerced as Array<{ label: string; value?: string; description?: string }>)
-		: [];
-	return list
+	return (options ?? [])
 		.map((option, i) => ({
 			position: i + 1,
 			option: {
@@ -794,15 +779,7 @@ function matchOptionEntry(
 ): OptionMatchResult {
 	const trimmed = raw.trim();
 	if (optionValues.includes(trimmed)) return { kind: "matched", value: trimmed };
-	const stripped = stripModelValueDebris(raw);
-	if (stripped.length > 0 && optionValues.includes(stripped)) return { kind: "matched", value: stripped };
-	const directLabel = matchByUniqueLabel(trimmed, resolvedOptions);
-	if (directLabel !== null) return directLabel;
-	if (stripped !== trimmed && stripped.length > 0) {
-		const strippedLabel = matchByUniqueLabel(stripped, resolvedOptions);
-		if (strippedLabel !== null) return strippedLabel;
-	}
-	return { kind: "unmatched", value: stripped };
+	return matchByUniqueLabel(trimmed, resolvedOptions) ?? { kind: "unmatched", value: trimmed };
 }
 
 function resolveCorrectAnswerEntries(
@@ -818,25 +795,13 @@ function resolveCorrectAnswerEntries(
 	if (optionValues.includes(trimmed)) return [{ kind: "matched", value: trimmed }];
 	const exactSingleLabel = resolvedOptions.filter((o) => o.label === trimmed);
 	if (exactSingleLabel.length === 1) return [{ kind: "matched", value: exactSingleLabel[0]!.value }];
-	if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-		try {
-			const parsed: unknown = JSON.parse(trimmed);
-			if (Array.isArray(parsed)) {
-				return parsed.map((v) => matchOptionEntry(String(v), optionValues, resolvedOptions));
-			}
-		} catch {
-			// not valid JSON — treat as a single literal value
-		}
-	}
+	const { correctAnswer: decoded } = healEncodedArguments({ correctAnswer: trimmed }, { properties: { correctAnswer: { type: "array" } } }) as { correctAnswer: unknown };
+	if (Array.isArray(decoded)) return decoded.map((value) => matchOptionEntry(String(value), optionValues, resolvedOptions));
 	return [matchOptionEntry(correctAnswer, optionValues, resolvedOptions)];
 }
 
-/** Preserve an exact option key before trying copy-syntax cleanup: a
- *  label's final period, quotes, or backticks can be CONTENT (calculus
- *  incident, 2026-10-12), not model debris. When an entry still matches no
- *  option value, fall back to an UNAMBIGUOUS option label match (trimmed
- *  exact first, then trimmed case-insensitive). Ambiguous multi-option label
- *  collisions are never normalized. */
+/** Prefer exact option keys, then resolve unambiguous labels (trimmed exact
+ * first, then trimmed case-insensitive). Punctuation is part of the key. */
 export function coerceCorrectAnswer(
 	correctAnswer: string | string[],
 	optionsOrValues: readonly (string | { label: string; value?: string })[],

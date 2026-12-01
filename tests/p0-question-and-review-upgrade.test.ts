@@ -269,7 +269,7 @@ describe("P0.1: quiz / probe option label-to-value normalization", () => {
 			options,
 			multiSelect: true,
 			explanation: "Both apply.",
-			correctAnswer: ["$6\\cos(2x)$", ":opt_b"],
+			correctAnswer: ["$6\\cos(2x)$", "opt_b"],
 		};
 		const healed = quiz.prepareArguments!(multiRaw) as typeof multiRaw;
 		assert.deepEqual(healed.correctAnswer, ["opt_a", "opt_b"]);

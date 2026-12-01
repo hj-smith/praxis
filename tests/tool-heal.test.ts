@@ -1,30 +1,10 @@
-/**
- * THE WHITEHEAD INCIDENT PINS (owner, 2026-10-09): glm-5.3 (z-ai via
- * OpenRouter) emitted two argument-wobble shapes in one real session —
- * quiz `type: "\"predict\""` (the literal with quotes baked in; the
- * schema's own description displayed the values quoted+colon) rejected
- * TEN times with byte-identical retries while the lesson never started,
- * and `correctAnswer: [":parmenides"]` (the option value with the JSON
- * key-value colon glued on) rejected four times.
- *
- * The fixes these pins hold:
- *  1. THE STANDARD HEAL EVERYWHERE — healToolRecord wraps every registry
- *     (bareQuestionTools carried NO prepareArguments at all), and the
- *     quote-encoded literal heals before TypeBox validation.
- *  2. THE DEBRIS STRIP AT MEMBERSHIP SEAMS — stripModelValueDebris in
- *     coerceCorrectAnswer (boundary check + grading), normalizeQuizType,
- *     and resolveTargetId.
- *  3. THE DISPLAY MIRROR — the record keeps RAW arguments, so
- *     parseQuizInput heals the same wobble on read (the tool-parts law:
- *     a healed-at-boundary quiz whose display parse rejects is an
- *     invisible pending quiz and a learner lockout).
- */
+/** Shared tool argument repair and the browser's read path for saved calls. */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { healEncodedArguments } from "../src/core/argument-heal.ts";
-import { stripModelValueDebris } from "../src/core/value-debris.ts";
+import { withArgumentHeal } from "../src/agent/tools/heal.ts";
 import {
 	coerceCorrectAnswer,
 	normalizeQuizType,
@@ -117,26 +97,11 @@ describe("the death-loop shape — quiz type with quotes baked in", () => {
 	});
 });
 
-describe("the colon shape — correctAnswer with copy-syntax debris", () => {
-	it("stripModelValueDebris: the observed shapes heal, interiors stay", () => {
-		assert.equal(stripModelValueDebris(":parmenides"), "parmenides");
-		assert.equal(stripModelValueDebris(QUOTED("predict")), "predict");
-		assert.equal(stripModelValueDebris(`: "primary-external" `), "primary-external");
-		assert.equal(stripModelValueDebris("`value`"), "value");
-		assert.equal(stripModelValueDebris("a:b"), "a:b"); // interior colon is content
-		assert.equal(stripModelValueDebris('["x"]'), '["x"]'); // interior quotes are content (JSON-array strings)
-	});
-
-	it("coerceCorrectAnswer cleans non-matching entries (boundary check + grading seam)", () => {
-		assert.deepEqual(coerceCorrectAnswer([":parmenides"], ["parmenides"]), ["parmenides"]);
-		assert.deepEqual(coerceCorrectAnswer(QUOTED("primary-external"), ["primary-external"]), ["primary-external"]);
-	});
-
-	it("the incident's exact call passes the semantic boundary (quizInputProblems)", () => {
-		const input = whiteheadQuiz("predict", [":parmenides"]) as Parameters<
-			typeof quizInputProblems
-		>[0];
-		assert.deepEqual(quizInputProblems(input), []);
+describe("punctuation belongs to option values and graph names", () => {
+	it("preserves unanswered membership references and recognizes literal punctuation", () => {
+		assert.deepEqual(coerceCorrectAnswer([":parmenides"], ["parmenides"]), [":parmenides"]);
+		assert.deepEqual(coerceCorrectAnswer('"Oui."', [{ label: '"Oui."', value: "literal" }]), ["literal"]);
+		assert.ok(quizInputProblems(whiteheadQuiz("predict", [":parmenides"]) as Parameters<typeof quizInputProblems>[0]).length > 0);
 	});
 
 	it("normalizeQuizType heals a persisted wobbled record", () => {
@@ -146,11 +111,11 @@ describe("the colon shape — correctAnswer with copy-syntax debris", () => {
 		assert.equal(normalizeQuizType("bogus"), undefined);
 	});
 
-	it("resolveTargetId heals copy-syntax on targets", () => {
-		const nodes = [{ id: "experience-first", name: "Experience first" }];
-		assert.equal(resolveTargetId(":experience-first", nodes), "experience-first");
-		assert.equal(resolveTargetId('"Experience first"', nodes), "experience-first");
-		assert.equal(resolveTargetId("nope", nodes), null);
+	it("resolveTargetId trims whitespace and matches literal punctuation", () => {
+		const nodes = [{ id: "experience-first", name: "Experience first" }, { id: "quoted", name: '"Experience first."' }];
+		assert.equal(resolveTargetId(":experience-first", nodes), null);
+		assert.equal(resolveTargetId('  "Experience first."  ', nodes), "quoted");
+		assert.equal(resolveTargetId(" experience FIRST  ", nodes), "experience-first");
 	});
 });
 
@@ -166,7 +131,7 @@ describe("the calculus retry loop — an exact answer was incorrectly stripped",
 			type: "toolCall",
 			id: "calculus-period",
 			name: "probe",
-			arguments: probeQuizTool.prepareArguments!(input),
+			arguments: withArgumentHeal(probeQuizTool).prepareArguments!(input),
 		});
 		assert.equal(validated.correctAnswer, input.correctAnswer);
 		const result = await probeQuizTool.execute("calculus-period", validated);
@@ -176,15 +141,12 @@ describe("the calculus retry loop — an exact answer was incorrectly stripped",
 });
 
 describe("the display mirror — raw records heal on read", () => {
-	it("parseQuizInput renders the incident's persisted raw record (no invisible quiz)", () => {
-		const raw = whiteheadQuiz(QUOTED("predict"), [":parmenides"]);
+	it("reads a recorded encoded role and options", () => {
+		const source = whiteheadQuiz(QUOTED("predict"), ["parmenides"]);
+		const raw = { ...source, options: JSON.stringify(source.options) };
 		const parsed = parseQuizInput(raw);
-		assert.ok(parsed, "the wobbled record must parse — else the quiz is invisible");
-		// The display schema's type is DELIBERATELY a lenient string (old
-		// and probe records carry none); the read seam is normalizeQuizType —
-		// which strips the recorded wobble to the intended role.
-		assert.equal(normalizeQuizType(parsed?.type), "predict");
-		// The graded answer resolves to the option despite the recorded colon.
-		assert.deepEqual(parsed ? coerceCorrectAnswer(parsed.correctAnswer!, parsed.options!.map((o) => o.value ?? o.label)) : [], ["parmenides"]);
+		assert.ok(parsed);
+		assert.equal(normalizeQuizType(parsed.type), "predict");
+		assert.deepEqual(parsed.options, source.options);
 	});
 });

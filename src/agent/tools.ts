@@ -8,7 +8,6 @@ import {
 	explainInputBase,
 	explainInputObject,
 	explainInputProblems,
-	parseOptionsIfString,
 	probeQuizInputSchema,
 	quizInputObject,
 	quizInputProblems,
@@ -58,26 +57,6 @@ export type { ProbeDoneContext } from "./tools/probe.ts";
  *   only.
  */
 
-/** GLM wobble guard (owner-approved, 2026-09-26): models sometimes emit
- *  `options` as a JSON-encoded string instead of an array; pi runs this
- *  BEFORE schema validation, so a double-encoded call lands instead of
- *  bouncing back as a validation error + wasted retry turn. NOTE: pi
- *  persists the tool call with its RAW arguments — the client coerces
- *  again in normalizeOptions (question-core), the same parseOptionsIfString.
- *  Anything unparseable passes through untouched: validation then reports
- *  honestly and the agent retries with a real error to learn from. */
-function prepareQuestionArguments<T extends object>(args: unknown): T {
-	if (args && typeof args === "object" && !Array.isArray(args)) {
-		const o = args as { options?: unknown };
-		if (typeof o.options === "string") {
-			const parsed = parseOptionsIfString(o.options);
-			if (parsed !== o.options) return { ...o, options: parsed } as T;
-		}
-		return o as T;
-	}
-	return args as T;
-}
-
 const optionLetterDescription = "When single-select options are lettered, the result’s `optionOrder` maps each displayed letter to its one-based position in your original `options` array, and each selected answer includes its displayed `letter`.";
 
 export const askUserQuestionTool: AgentTool<typeof askInputSchema> = {
@@ -88,7 +67,6 @@ export const askUserQuestionTool: AgentTool<typeof askInputSchema> = {
 		"Use when requirements are ambiguous, preferences are needed, a decision would materially affect the lesson, " +
 		"or you need an open-ended response. " + optionLetterDescription,
 	parameters: askInputSchema,
-	prepareArguments: prepareQuestionArguments,
 	executionMode: "sequential",
 	execute: async (_toolCallId, input) => {
 		const problems = askOptionProblems(input.options ?? []);
@@ -210,7 +188,6 @@ export const probeQuizTool: AgentTool<typeof probeQuizInputSchema> = {
 	label: "probe",
 	description: quizDescription({ name: "probe", nodeId: false, types: false }),
 	parameters: probeQuizInputSchema,
-	prepareArguments: prepareQuestionArguments,
 	executionMode: "sequential",
 	execute: async (_toolCallId, input) => {
 		const problems = quizInputProblems(input);
@@ -229,7 +206,6 @@ export function teachExplainToolFor(
 		label: "explain",
 		description: explainDescription("explain", true),
 		parameters: explainInputObject,
-		prepareArguments: prepareQuestionArguments,
 		executionMode: "sequential",
 		execute: async (_toolCallId, input) => {
 			const problems = [...explainInputProblems(input)];
@@ -250,7 +226,6 @@ export const probeExplainTool: AgentTool<typeof explainInputBase> = {
 	label: "explain", // [recall]
 	description: explainDescription("explain", false), // [recall]
 	parameters: explainInputBase,
-	prepareArguments: prepareQuestionArguments,
 	executionMode: "sequential",
 	execute: async (_toolCallId, input) => {
 		const problems = explainInputProblems(input);
@@ -377,7 +352,6 @@ export function teachQuizToolFor(ctx: Pick<PlanToolContext, "chatId" | "chatStor
 		label: "quiz",
 		description: quizDescription({ name: "quiz", nodeId: true, types: true }),
 		parameters: quizInputObject,
-		prepareArguments: prepareQuestionArguments,
 		executionMode: "sequential",
 		execute: async (_toolCallId, input) => {
 			const problems = [...quizInputProblems(input)];
