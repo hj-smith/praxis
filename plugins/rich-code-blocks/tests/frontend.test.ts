@@ -26,20 +26,26 @@ function fixture() {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-test("all-off registrations and accepted cross-window revisions alone control families and settings", async () => {
+test("only accepted family changes replace their renderers, including across windows", async () => {
   const host = fixture(); const activation = host.activate(); await flush();
   assert.equal(host.calls[0]!.operation, "get-settings"); host.calls[0]!.result.resolve(DEFAULT_SETTINGS); const dispose = await activation;
-  assert.equal(host.renderers.size, 0); assert.deepEqual(host.schema!.rows.map(row => [row.label, row.value]), [["Chemical structures", false], ["Musical notation", false], ["Technical diagrams", false]]);
-  const save = host.schema!.rows[0]!.onChange(true as never);
-  assert.deepEqual(host.calls[1]!.input, { family: "chemicalStructures", enabled: true }); assert.equal(host.renderers.size, 0);
+  assert.deepEqual(host.schema!.rows.map(row => [row.label, row.value]), [["Chemical structures", true], ["Musical notation", true], ["Technical diagrams", true]]);
+  const initialScore = host.renderers.get("abc");
+  const initialTikz = host.renderers.get("tikz");
+  const save = host.schema!.rows[1]!.onChange(false as never);
+  assert.deepEqual(host.calls[1]!.input, { family: "musicalNotation", enabled: false });
   host.calls[1]!.result.reject(new Error("disk failure")); await assert.rejects(Promise.resolve(save), /disk failure/);
-  assert.equal(host.schema!.rows[0]!.value, false);
-  host.publish({ ...DEFAULT_SETTINGS, revision: 2, chemicalStructures: true, technicalDiagrams: true });
-  assert.deepEqual([...host.renderers.keys()], ["smiles", "tikz"]);
+  assert.equal(host.schema!.rows[1]!.value, true);
+  assert.equal(host.renderers.get("abc"), initialScore);
+  host.publish({ ...DEFAULT_SETTINGS, revision: 2, musicalNotation: false });
+  assert.equal(host.schema!.rows[1]!.value, false);
+  assert.notEqual(host.renderers.get("abc"), initialScore);
+  assert.equal(host.renderers.get("tikz"), initialTikz);
   host.reconnect(); await flush();
-  host.publish({ ...DEFAULT_SETTINGS, revision: 3, musicalNotation: true });
-  host.calls[2]!.result.resolve({ ...DEFAULT_SETTINGS, revision: 1, chemicalStructures: true }); await flush();
-  assert.deepEqual([...host.renderers.keys()], ["abc"], "An older reconnect snapshot cannot roll back accepted settings.");
+  host.publish({ ...DEFAULT_SETTINGS, revision: 3 });
+  const restored = host.renderers.get("abc");
+  host.calls[2]!.result.resolve({ ...DEFAULT_SETTINGS, revision: 1, musicalNotation: false }); await flush();
+  assert.equal(host.renderers.get("abc"), restored, "An older reconnect snapshot cannot roll back accepted settings.");
   dispose(); dispose(); assert.equal(host.renderers.size, 0); assert.equal(host.schema, undefined); assert.equal(host.notifications.size, 0); assert.equal(host.reconnects.size, 0);
 });
 
@@ -60,8 +66,8 @@ test("legacy ink snapshots expose only family toggles and do not replace rendere
 test("a reconnect during an earlier snapshot gets its own fresh read; disable fences late activation", async () => {
   const host = fixture(); const activation = host.activate(); await flush(); host.reconnect();
   host.calls[0]!.result.resolve(DEFAULT_SETTINGS); await activation; await flush();
-  assert.equal(host.calls.length, 2); host.calls[1]!.result.resolve({ ...DEFAULT_SETTINGS, revision: 1, musicalNotation: true }); await flush();
-  assert.deepEqual([...host.renderers.keys()], ["abc"]); host.cleanup();
+  assert.equal(host.calls.length, 2); host.calls[1]!.result.resolve({ ...DEFAULT_SETTINGS, revision: 1, musicalNotation: false }); await flush();
+  assert.equal(host.schema!.rows[1]!.value, false); assert.equal(host.renderers.size, 3); host.cleanup();
   const late = fixture(); const pending = late.activate(); await flush(); late.controller.abort(); late.cleanup();
   late.calls[0]!.result.resolve({ ...DEFAULT_SETTINGS, revision: 1, chemicalStructures: true }); const dispose = await pending;
   assert.equal(late.renderers.size, 0); assert.equal(late.schema, undefined); dispose();
