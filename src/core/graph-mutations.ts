@@ -838,7 +838,7 @@ export function deriveEpistemicMap(
 
 // ─── Historical Graph Reconstruction & Window Diffing ───────────────────────
 
-function canonicalChainKey(premises: readonly string[], conclusion: string): string {
+export function canonicalChainKey(premises: readonly string[], conclusion: string): string {
 	return `${[...premises].sort().join("+")}>${conclusion}`;
 }
 

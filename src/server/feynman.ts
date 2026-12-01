@@ -1,6 +1,5 @@
 import "./keys.ts";
 import { randomBytes } from "node:crypto";
-import { Agent } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { GraphChain, GraphNode } from "../core/contracts.ts";
@@ -16,7 +15,8 @@ import {
 	type FeynmanSession,
 	type FeynmanTurnEvaluation,
 } from "../core/feynman.ts";
-import { APP_IDENTITY, piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { promptModelJson } from "./model-json.ts";
 import { stores } from "./stores.ts";
 
 export class FeynmanServiceError extends Error {
@@ -94,52 +94,10 @@ const apprenticeReplySchema = Type.Object({
 	activeDoubt: Type.Optional(Type.String()),
 });
 
-function extractJsonObject(raw: string): unknown {
-	const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-	try {
-		return JSON.parse(cleaned);
-	} catch (error) {
-		const start = cleaned.indexOf("{");
-		const end = cleaned.lastIndexOf("}");
-		if (start >= 0 && end > start) {
-			return JSON.parse(cleaned.slice(start, end + 1));
-		}
-		throw error;
-	}
-}
-
-async function promptEngineJson(engine: PiEngine, systemPrompt: string, userPrompt: string): Promise<unknown> {
-	const agent = new Agent({
-		identity: APP_IDENTITY,
-		initialState: {
-			systemPrompt,
-			model: engine.model,
-			thinkingLevel: engine.level,
-			tools: [],
-			messages: [],
-		},
-		streamFn: engine.streamFn,
-		finishTurn: () => ({ action: "end" }),
-	});
-	await agent.prompt({
-		role: "user",
-		timestamp: Date.now(),
-		content: userPrompt,
-	});
-	const message = agent.state.messages.findLast((m) => m.role === "assistant");
-	if (!message || message.role !== "assistant") {
-		throw new Error("Feynman agent returned no assistant reply");
-	}
-	if (message.stopReason === "error" || message.stopReason === "aborted") {
-		const reason = message.errorMessage || "Feynman model generation failed";
-		throw Object.assign(new Error(reason), { status: Number(/^(?:HTTP\s+)?([45]\d{2})\b/i.exec(reason)?.[1] ?? 502) });
-	}
-	const text = message.content
-		.filter((part) => part.type === "text")
-		.map((part) => part.text)
-		.join("");
-	return extractJsonObject(text);
-}
+const feynmanJsonTurn = {
+	noAssistant: "Feynman agent returned no assistant reply",
+	generationFailed: "Feynman model generation failed",
+};
 
 function createSlotFeynmanLlm(settingsStore: Pick<SettingsStore, "readSettings">): FeynmanLlmPort {
 	const resolveCheapEngine = (): PiEngine | null => {
@@ -161,8 +119,9 @@ function createSlotFeynmanLlm(settingsStore: Pick<SettingsStore, "readSettings">
 			const engine = resolveCheapEngine();
 			if (!engine) throw new FeynmanServiceError(503, "Feynman requires a configured cheap model");
 			const langNote = session.locale === "zh-CN" ? "Respond strictly in Simplified Chinese (zh-CN)." : "Respond strictly in English.";
-			const parsed = await promptEngineJson(
+			const parsed = await promptModelJson(
 				engine,
+				feynmanJsonTurn,
 				[
 					`You are ${session.persona.name}, an earnest learner apprentice who holds a specific misconception.`,
 					"Never lecture or teach the user. Express your honest confusion in 2 concise sentences and invite the user to teach you step by step.",
@@ -182,8 +141,9 @@ function createSlotFeynmanLlm(settingsStore: Pick<SettingsStore, "readSettings">
 		async evaluateStructure(session, explanation) {
 			const engine = resolveStrongEngine();
 			if (!engine) throw new FeynmanServiceError(503, "Feynman requires a configured strong model to evaluate explanations");
-			const parsed = await promptEngineJson(
+			const parsed = await promptModelJson(
 				engine,
+				feynmanJsonTurn,
 				[
 					"You are a strict epistemic referee evaluating a learner's Feynman explanation of a logical hypergraph.",
 					"Determine which hidden propositions in `nodes` the learner genuinely explained (by mechanism/substance, not mere buzzword dropping).",
@@ -213,8 +173,9 @@ function createSlotFeynmanLlm(settingsStore: Pick<SettingsStore, "readSettings">
 			const engine = resolveCheapEngine();
 			if (!engine) throw new FeynmanServiceError(503, "Feynman requires a configured cheap model");
 			const langNote = session.locale === "zh-CN" ? "Speak in natural Simplified Chinese (zh-CN)." : "Speak in natural English.";
-			const parsed = await promptEngineJson(
+			const parsed = await promptModelJson(
 				engine,
+				feynmanJsonTurn,
 				[
 					`You are ${session.persona.name}, an inquisitive AI apprentice being taught by the user.`,
 					"Stay strictly in character as the student. Never grade the user or break the fourth wall.",
