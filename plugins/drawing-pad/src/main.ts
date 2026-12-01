@@ -46,7 +46,6 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     sheets.dropUntouched(pad.session);
   }
   function toggle(context: SessionAction): void {
-    if (!context.view) throw new Error(pluginText("This LearnHarness build does not expose the session view context required by Drawing Pad."));
     const hadState = sheets.sessions.has(context.sessionId);
     const state = sheets.session(context.sessionId, context.kind);
     const wasOpen = open?.session === state;

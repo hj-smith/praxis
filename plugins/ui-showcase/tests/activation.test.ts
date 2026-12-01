@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PluginAction, PluginActionPlacement, PluginFrontendContext, PluginUi, PluginView } from "learnharness-plugin-api";
-import { activate, REQUIRED_UI_METHODS } from "../src/main.ts";
+import { activate } from "../src/main.ts";
 import { createFixture } from "./fixture.ts";
 
 function registrationContext(ui: PluginUi) {
@@ -113,27 +113,16 @@ test("native close clears the toggle; retired targets and stale callbacks cannot
   } finally { fixture.restore(); }
 });
 
-test("every required capability fails closed with no partial registrations or fallback UI", () => {
-  for (const missing of REQUIRED_UI_METHODS) {
-    const ui = Object.fromEntries(REQUIRED_UI_METHODS.filter(method => method !== missing).map(method => [method, () => { throw new Error("No UI may mount during activation"); }])) as unknown as PluginUi;
-    const f = registrationContext(ui);
-    assert.throws(() => activate(f.context), new RegExp(`Missing capabilities: ui\\.${missing}`));
-    assert.deepEqual(f.views, []); assert.deepEqual(f.actions, []); assert.deepEqual(f.placements, []);
-  }
-});
-
-test("Tree and Badge are required current-feature capabilities, never optional fallbacks", () => {
-  assert.equal(REQUIRED_UI_METHODS.length, 15);
-  assert.ok(REQUIRED_UI_METHODS.includes("mountBadge"));
-  assert.ok(REQUIRED_UI_METHODS.includes("mountTree"));
-  const ui = Object.fromEntries(REQUIRED_UI_METHODS.filter(method => method !== "mountTree").map(method => [method, () => {}])) as unknown as PluginUi;
-  const f = registrationContext(ui);
-  assert.throws(() => activate(f.context), /Missing capabilities: ui\.mountTree.*No fallback UI/);
-  assert.deepEqual(f.views, []); assert.deepEqual(f.actions, []); assert.deepEqual(f.placements, []);
+test("activation registers the gallery and actions with a partial UI host", () => {
+  const f = registrationContext({} as PluginUi);
+  const dispose = activate(f.context);
+  assert.deepEqual(f.views.map(view => view.id), ["gallery"]);
+  assert.equal(f.placements.length, 2);
+  assert.throws(() => f.actions.find(action => action.id === "open-surface")!.run(sessionContext()), /ui\.openSurface is not a function/);
+  dispose();
 });
 
 test("already-aborted activation is inert", () => {
-  const ui = Object.fromEntries(REQUIRED_UI_METHODS.map(method => [method, () => {}])) as unknown as PluginUi;
-  const f = registrationContext(ui); f.controller.abort(); activate(f.context)();
+  const f = registrationContext({} as PluginUi); f.controller.abort(); activate(f.context)();
   assert.deepEqual(f.views, []); assert.deepEqual(f.actions, []); assert.deepEqual(f.placements, []);
 });

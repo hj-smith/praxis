@@ -83,7 +83,7 @@ export function pluginViewPath(pluginId: string, viewId: string): string {
 	return `/plugins/${encodeURIComponent(pluginId)}/${encodeURIComponent(viewId)}`;
 }
 export function pluginAssetUrl(info: PluginInfo, path: string): string {
-	return `/api/plugins/${encodeURIComponent(info.id)}/assets/${encodeURIComponent(path)}?revision=${encodeURIComponent(info.revision)}`;
+	return `/api/plugins/${encodeURIComponent(info.id)}/assets/${path.split("/").map(encodeURIComponent).join("/")}?revision=${encodeURIComponent(info.revision)}`;
 }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 

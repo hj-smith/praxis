@@ -264,13 +264,10 @@ test("context-specific factory errors omit that turn only; successful re-evaluat
 	assert.match(f.host.list()[0]!.error!, /factory context rejected/);
 	fs.writeFileSync(path.join(f.directory, "example", "dist", "main.js"), "export const updated = true;");
 	await f.host.refresh();
-	assert.match(f.host.list()[0]!.error!, /Restart required.*factory context rejected/);
-	const changes = f.changes();
-	assert.equal(f.host.agentContributions(turn("good"), []).tools[0]!.name, "recovered");
+	assert.equal(ctx.signal.aborted, true);
 	assert.equal(f.host.list()[0]!.status, "active");
-	assert.match(f.host.list()[0]!.error!, /Restart required/);
-	assert.doesNotMatch(f.host.list()[0]!.error!, /factory context rejected|Agent contributions/);
-	assert.ok(f.changes() > changes);
+	assert.equal(f.host.list()[0]!.error, undefined);
+	assert.deepEqual(f.host.agentContributions(turn("good"), []), { instructions: [], tools: [] });
 });
 
 test("invalid native names, duplicate names, and malformed factories isolate their package loadout", async t => {

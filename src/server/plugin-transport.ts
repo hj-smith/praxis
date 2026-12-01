@@ -31,9 +31,7 @@ export function createPluginTransport(deps: { getHost(): Promise<PluginTransport
 	const catalog = (host: PluginTransportHost) => ({ plugins: host.list(), directory: deps.directory, conflicts: host.conflicts() });
 	return {
 		list: () => guarded(async () => json(catalog(await deps.getHost()))),
-		refresh: (request: Request) => guarded(async () => {
-			const body = await objectBody(request);
-			if (body.action !== "refresh") throw new InputError("Expected action: refresh");
+		refresh: (_request: Request) => guarded(async () => {
 			const host = await deps.getHost();
 			await host.refresh();
 			return json(catalog(host));
