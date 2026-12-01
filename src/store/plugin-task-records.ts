@@ -15,7 +15,7 @@ function validate(value: unknown, expected: string): PluginTaskRecord {
 	const invalid = () => { throw new Error(`Corrupt or unsupported plugin task record: ${expected}`); };
 	if (!object(value)) return invalid();
 	const r = value;
-	if (r.version !== 1 || r.id !== expected || !safeId(r.id) || !safeId(r.definitionId) || typeof r.requestId !== "string" || !r.requestId.length) return invalid();
+	if (typeof r.version !== "number" || !Number.isInteger(r.version) || r.version < 1 || r.id !== expected || !safeId(r.id) || !safeId(r.definitionId) || typeof r.requestId !== "string" || !r.requestId.length) return invalid();
 	if (!timestamp(r.createdAt) || !timestamp(r.updatedAt) || typeof r.prompt !== "string" || !Object.hasOwn(r, "input")) return invalid();
 	if (r.maxTurns !== undefined && (!Number.isSafeInteger(r.maxTurns) || (r.maxTurns as number) < 1)) return invalid();
 	if (!Number.isSafeInteger(r.turns) || (r.turns as number) < 0) return invalid();

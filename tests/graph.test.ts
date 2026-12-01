@@ -574,16 +574,18 @@ describe("the merger (mergeFindings)", () => {
 		}
 	});
 
-	it("refuses a newer graph format before resolving source paths and leaves stored bytes untouched", () => {
+	it("builds a graph snapshot with a newer format stamp and keeps its bytes", () => {
 		const original = fs.existsSync(GRAPH_FORMAT_FILE) ? fs.readFileSync(GRAPH_FORMAT_FILE) : null;
+		const expectedNodes = graphSnapshot({ chatStore, graphStore }).nodes;
 		const newer = Buffer.from(JSON.stringify({ version: CURRENT_GRAPH_FORMAT_VERSION + 1 }));
 		fs.writeFileSync(GRAPH_FORMAT_FILE, newer);
 		let sourceReads = 0;
 		try {
-			assert.throws(() => graphSnapshot({ chatStore, graphStore: {
+			const snapshot = graphSnapshot({ chatStore, graphStore: {
 				...graphStore, readSources: () => { sourceReads++; return graphStore.readSources(); },
-			} }), /older than its data/);
-			assert.equal(sourceReads, 0, "the existing node-read guard still refuses before the new lookup map is built");
+			} });
+			assert.equal(sourceReads, 1);
+			assert.deepEqual(snapshot.nodes, expectedNodes);
 			assert.deepEqual(fs.readFileSync(GRAPH_FORMAT_FILE), newer, "snapshot reads never rewrite the format stamp");
 		} finally {
 			if (original === null) fs.rmSync(GRAPH_FORMAT_FILE);
