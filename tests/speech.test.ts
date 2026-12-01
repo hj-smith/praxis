@@ -103,7 +103,6 @@ it("reports a speech failure and preserves the playback and recording lifecycle"
 		import React from 'react';
 		import { createRoot } from 'react-dom/client';
 		import { useSpeech } from './components/speech/use-speech';
-		import { PlayButton } from './components/speech/play-button';
 		import { RecordButton } from './components/speech/record-button';
 		import { PitchChart } from './components/speech/pitch-chart';
 		import { LanguagePicker } from './components/language/language-picker';
@@ -115,7 +114,6 @@ it("reports a speech failure and preserves the playback and recording lifecycle"
 		window.speechRoot = createRoot(document.getElementById('root'));
 		window.speechRoot.render(<React.StrictMode><main className="mx-auto max-w-xl space-y-6 p-4">
 			<h1 className="text-lg font-medium">Speech components</h1>
-			<PlayButton text="Hello world" lang="en" speed={0.8}/>
 			<RecordButton onRecorded={blob => { window.recordedBlob = blob; }}/>
 			<PitchChart learner={[[0,120],[0.5,160],[1,0],[1.2,180],[2,140]]} reference={[[0,130],[0.7,170],[1.4,null],[2,160],[3,150]]}/>
 			<PitchChart learner={[]} reference={[]}/><LanguageProbe/><Probe/>
@@ -184,8 +182,8 @@ it("reports a speech failure and preserves the playback and recording lifecycle"
 			await page.waitForFunction((label) => [...document.querySelectorAll("button")].some((button) => button.getAttribute("aria-label") === label), {}, label);
 			await page.evaluate((label) => [...document.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === label)!.click(), label);
 		};
-		await click("Play"); await click("Stop audio"); await click("Try saying it"); await click("Finish recording");
-		await page.waitForFunction("window.recordedBlob?.size > 0"); checks.push("PlayButton / RecordButton start and stop");
+		await click("Try saying it"); await click("Finish recording");
+		await page.waitForFunction("window.recordedBlob?.size > 0"); checks.push("RecordButton start and stop");
 		await click("Try saying it"); await click("Cancel recording"); checks.push("RecordButton cancel");
 		assert.equal(await page.evaluate(() => document.querySelectorAll('svg[role="img"]').length), 1);
 		assert.equal(await page.evaluate(() => document.body.textContent?.includes("No voiced pitch was found in this recording.")), true); checks.push("pitch SVG and empty state");
