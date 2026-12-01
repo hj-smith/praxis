@@ -390,21 +390,89 @@ describe("local library scanning", () => {
 		assert.deepEqual(f.service.readLibrarySources().map((source) => source.filePath), [filePath]);
 	});
 
-	it("removing a root during indexing cannot recreate its metadata when the pending scan settles", async () => {
+	it("returns 200 and the current roots for both the first removal and its retry", async (t) => {
 		const f = await fixture();
-		const filePath = await f.source("notes.md", "Keep the original file");
-		let release!: () => void;
-		let entered!: () => void;
-		const indexing = new Promise<void>((resolve) => { entered = resolve; });
-		const pause = new Promise<void>((resolve) => { release = resolve; });
-		f.setIndexer(async () => { entered(); await pause; return [{ filePath, chunks: 1, embedded: 1 }]; });
-		const id = f.service.add([f.library])[0]!.id;
-		await indexing;
-		const removing = f.service.remove(id);
+		t.after(() => fs.rm(f.directory, { recursive: true, force: true }));
+		const removed = await f.source("remove.md", "Original to preserve");
+		const kept = await f.source("keep.md", "A separate retained root");
+		const id = f.service.add([removed, kept])[0]!.id;
+		await f.service.settled();
+		const deleteRequest = () => new Request(`http://test/api/library?id=${id}`, { method: "DELETE" });
+		const first = await f.service.removeResponse(deleteRequest());
+		const retry = await f.service.removeResponse(deleteRequest());
+		const current = f.service.list();
+		assert.deepEqual(current.map((root) => root.path), [kept]);
+		for (const response of [first, retry]) {
+			assert.equal(response.status, 200);
+			assert.deepEqual(await response.json(), { ok: true, roots: current });
+		}
+		assert.deepEqual(f.service.exclusions(), [removed]);
+		assert.equal(f.calls.length, 3, "only the first removal needs to refresh the index");
+	});
+
+	it("lists and scans a saved root whose file list has not been recorded yet", async (t) => {
+		const f = await fixture();
+		t.after(() => fs.rm(f.directory, { recursive: true, force: true }));
+		const filePath = await f.source("notes.md", "First scan of an old root");
+		const root = { id: "lib_old", path: f.library, addedAt: new Date().toISOString(), sync: false,
+			lastScan: null, status: "idle", processed: 0, total: 0, changed: 0 };
+		await fs.mkdir(path.dirname(f.file), { recursive: true });
+		await fs.writeFile(f.file, JSON.stringify({ roots: [root] }));
+		assert.deepEqual(await f.service.response().json(), { roots: [{ ...root, files: [] }] });
 		assert.deepEqual(f.service.readLibrarySources(), []);
-		release();
-		await removing;
+		f.service.scan(root.id);
+		await f.service.settled();
+		assert.deepEqual(f.service.readLibrarySources().map((source) => source.filePath), [filePath]);
+		assert.equal((await f.roots())[0]!.status, "idle");
+	});
+
+	it("removes a root during vector indexing and leaves its files out of the committed index", async (t) => {
+		const f = await fixture();
+		t.after(() => fs.rm(f.directory, { recursive: true, force: true }));
+		const filePath = await f.source("notes.md", "Keep the original file");
+		const cache = createRecallStore(path.join(f.directory, "index"));
+		const embeddingStarted = Promise.withResolvers<void>();
+		const releaseEmbedding = Promise.withResolvers<void>();
+		const recall = createRecallService({
+			chatStore: { listChats: () => [], getChat: () => null },
+			graphStore: { readNodes: () => [], readChains: () => [], readSources: () => [] },
+			cache, policy: () => ({ restricted: false, folders: [] }), readSource: (file) => fs.readFile(file),
+			librarySources: f.service.readLibrarySources, libraryExclusions: f.service.exclusions,
+			embedding: {
+				model: "fixture", url: "http://fixture", available: async () => true,
+				embedder: { embed: async (texts) => {
+					embeddingStarted.resolve();
+					await releaseEmbedding.promise;
+					return texts.map(() => [1, 0]);
+				} },
+			},
+		});
+		f.setIndexer(async () => {
+			const index = await recall.index();
+			return [{ filePath, chunks: index.documents.length, embedded: Object.keys(index.embeddings?.vectors ?? {}).length }];
+		});
+		const id = f.service.add([f.library])[0]!.id;
+		await embeddingStarted.promise;
+		const deleteRequest = () => new Request(`http://test/api/library?id=${id}`, { method: "DELETE" });
+		const removing = f.service.removeResponse(deleteRequest());
+		try {
+			assert.equal(cache.committedIndex()?.documents.length, 1, "lexical snapshot has the file during embedding");
+			assert.deepEqual(f.service.readLibrarySources(), []);
+			const retry = await f.service.removeResponse(deleteRequest());
+			assert.equal(retry.status, 200);
+			assert.deepEqual(await retry.json(), { ok: true, roots: [] });
+		} finally {
+			releaseEmbedding.resolve();
+			await removing;
+		}
+		const removed = await removing;
+		assert.equal(removed.status, 200);
+		assert.deepEqual(await removed.json(), { ok: true, roots: [] });
 		assert.deepEqual(await f.roots(), []);
+		const committed = await cache.readIndexAsync();
+		assert.deepEqual(committed?.documents, []);
+		assert.deepEqual(Object.keys(committed?.embeddings?.vectors ?? {}), []);
+		assert.deepEqual(await recall.recall("original file"), []);
 		assert.equal(await fs.readFile(filePath, "utf8"), "Keep the original file");
 		assert.deepEqual(f.calls.at(-1), { paths: [], extract: false });
 	});

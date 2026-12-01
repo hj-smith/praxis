@@ -54,7 +54,10 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 
 	function read(): NamedLibraryRoot[] {
 		try {
-			return (JSON.parse(fs.readFileSync(deps.file, "utf8")) as { roots: NamedLibraryRoot[] }).roots;
+			const { roots } = JSON.parse(fs.readFileSync(deps.file, "utf8")) as {
+				roots: Array<Omit<NamedLibraryRoot, "files"> & { files?: LibraryFile[] }>;
+			};
+			return roots.map((root) => ({ ...root, files: root.files ?? [] }));
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 			throw error;
@@ -247,7 +250,8 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 
 	async function remove(id: string): Promise<void> {
 		const roots = read();
-		const removed = roots.find((root) => root.id === id)!;
+		const removed = roots.find((root) => root.id === id);
+		if (removed === undefined) return;
 		const excluded = new Set([...exclusions(), ...removed.files.map((file) => file.filePath)]);
 		fs.writeFileSync(exclusionsFile, JSON.stringify([...excluded]) + "\n");
 		write(roots.filter((root) => root.id !== id));
@@ -271,8 +275,9 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 	}
 
 	async function removeResponse(request: Request): Promise<Response> {
-		await remove(new URL(request.url).searchParams.get("id")!);
-		return Response.json({ ok: true });
+		const id = new URL(request.url).searchParams.get("id");
+		if (id !== null) await remove(id);
+		return Response.json({ ok: true, roots: read() });
 	}
 
 	return {
