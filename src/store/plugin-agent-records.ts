@@ -6,18 +6,11 @@ import type { PluginAgentRecord } from "../core/plugin-agents.ts";
 import type { PluginAgentRecordStore } from "../core/ports.ts";
 import type { PluginTaskRecord } from "../core/plugin-workers.ts";
 
-/** Serialize once. The host uses explicit undefined for a few optional fields. */
+/** Serialize once. An undefined field means "absent" and is simply omitted;
+ * values JSON would silently change (functions, NaN, Map/Set) are reported. */
 export function stringifyPluginRecord(record: PluginAgentRecord | PluginTaskRecord): string {
-	const messages = new Set(record.messages);
-	const usage = "usage" in record ? record.usage : undefined;
-	const accounting = new Set([usage, usage?.lastStep, ...(usage?.calls ?? [])]);
 	return JSON.stringify(record, function (key, value) {
-		if (value === undefined) {
-			if ((key === "error" && this === record && "pending" in record) ||
-				((key === "details" || key === "usage") && messages.has(this) && this.role === "toolResult") ||
-				(accounting.has(this) && key.endsWith("Tokens"))) return undefined;
-			throw new TypeError(`Cannot store undefined in plugin record field ${JSON.stringify(key)}`);
-		}
+		if (value === undefined) return undefined;
 		if (typeof value === "function" || typeof value === "symbol" || (typeof value === "number" && !Number.isFinite(value))) {
 			const type = typeof value === "number" ? String(value) : typeof value;
 			throw new TypeError(`Cannot store ${type} in plugin record field ${JSON.stringify(key)}`);

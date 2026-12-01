@@ -47,7 +47,10 @@ test("unbounded tasks round-trip while legacy caps and max_turns outcomes remain
 test("serializes task data once and reports values JSON would lose", t => {
 	const store = createPluginTaskRecordStore(fixture(t));
 	for (const value of [false, 0, "", null]) { store.save(success(value)); assert.equal(store.get("task_one")?.result, value); }
-	for (const [value, reason] of [[undefined, /undefined.*result/], [Infinity, /Infinity.*result/], [NaN, /NaN.*result/], [() => {}, /function.*result/], [BigInt(3), /BigInt/], [new Map([["x", 1]]), /Map or Set.*result/]] as const) {
+	store.save({ ...success(), result: undefined }); assert.equal(store.get("task_one")?.result, null);
+	store.save(record({ input: { item: undefined, kept: 1 } })); assert.deepEqual(store.get("task_one")?.input, { kept: 1 });
+	store.save(success(null));
+	for (const [value, reason] of [[Infinity, /Infinity.*result/], [NaN, /NaN.*result/], [() => {}, /function.*result/], [BigInt(3), /BigInt/], [new Map([["x", 1]]), /Map or Set.*result/]] as const) {
 		assert.throws(() => store.save({ ...success(), result: value }), reason);
 		assert.equal(store.get("task_one")?.result, null);
 	}
@@ -84,7 +87,7 @@ test("record shape is checked on read, and serialization or rename failures pres
 	store.save(record({ id: "unchecked", turns: -1 }));
 	assert.equal(JSON.parse(readFileSync(join(directory, "unchecked.json"), "utf8")).turns, -1);
 	assert.throws(() => store.get("unchecked"), /Corrupt or unsupported/);
-	assert.throws(() => store.save(record({ input: { item: undefined } })), /undefined.*item/);
+	assert.throws(() => store.save(record({ input: { item: () => 1 } })), /function.*item/);
 	assert.equal(readFileSync(join(directory, "task_one.json"), "utf8"), before);
 	mkdirSync(join(directory, "blocked.json"));
 	assert.throws(() => store.save(record({ id: "blocked" })));

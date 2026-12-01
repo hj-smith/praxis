@@ -87,7 +87,8 @@ export function createPluginTaskRecordStore(directory: string): PluginTaskRecord
 		},
 		save(record) {
 			const file = filename(record.id);
-			const data = stringifyPluginRecord(record);
+			// A worker that returns nothing succeeded with no value: store null so the record reads back.
+			const data = stringifyPluginRecord(record.status === "succeeded" && record.result === undefined ? { ...record, result: null } : record);
 			if (!directoryExists()) fs.mkdirSync(root, { recursive: true });
 			directoryExists();
 			const target = dataWriteTarget(file);
