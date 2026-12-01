@@ -28,7 +28,7 @@ export const sourceSchema = z.object({
 });
 const metadata = {
 	cluster_id: id, cluster_version: z.string().regex(/^[a-f0-9]{64}$/),
-	linked_node_ids: z.array(id), created_at: z.iso.datetime(),
+	linked_node_ids: z.array(id), created_at: z.iso.datetime(), errors: z.array(z.string()).optional(),
 };
 export const learningCardSchema = z.discriminatedUnion("status", [
 	z.object({ ...metadata, status: z.literal("pending"), reason: z.enum(["model_unavailable", "daily_cap", "generation_failed"]), sources: z.array(sourceSchema).max(5) }),
@@ -37,7 +37,7 @@ export const learningCardSchema = z.discriminatedUnion("status", [
 export type LearningCard = z.infer<typeof learningCardSchema>;
 export type CardSource = z.infer<typeof sourceSchema>;
 export interface ResearchPage { url: string; title: string; text: string; links: string[]; fetched_at: string; retrieval?: "model_citation" | "page_fetch" }
-export interface CardSummary { status: "pending" | "ready"; cluster_version: string; summary?: string; reason?: string }
+export interface CardSummary { status: "pending" | "ready"; cluster_version: string; summary?: string; reason?: string; errors?: string[] }
 export function clusterVersion(cluster: InboxCluster, items: InboxItem[]) {
 	const captures = items.filter(item => cluster.item_ids.includes(item.inbox_id)).map(item => ({
 		id: item.inbox_id, kind: item.kind, title: item.title, text: item.text, context: item.context ?? "", url: item.url ?? "", attachment: item.attachment?.sha256 ?? "",
@@ -83,8 +83,9 @@ export function validateInterpretation(raw: unknown, items: InboxItem[], sources
 	return { ...result, source_note: `有 ${omitted} 条出处未在原文找到，已略去` };
 }
 export function cardSummary(card: LearningCard): CardSummary {
-	return card.status === "ready" ? { status: "ready", cluster_version: card.cluster_version, summary: card.interpretation.what_it_says.map(claim => claim.text).join(" ").slice(0, 250) }
-		: { status: "pending", cluster_version: card.cluster_version, reason: card.reason };
+	const metadata = { cluster_version: card.cluster_version, ...(card.errors?.length ? { errors: card.errors } : {}) };
+	return card.status === "ready" ? { ...metadata, status: "ready", summary: card.interpretation.what_it_says.map(claim => claim.text).join(" ").slice(0, 250) }
+		: { ...metadata, status: "pending", reason: card.reason };
 }
 /** Explicit projection drops answer fields even from serialized MCP text. */
 export function publicCard(card: LearningCard, answers = false) {
