@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { writeFileAtomicSync } from "../src/store/atomic-write.ts";
 
 interface Entry { fingerprint: string; expires: number; session_id?: string }
 const START_RETRY_WINDOW_MS = 7 * 86_400_000;
@@ -25,9 +26,7 @@ export class StartRequests {
 
 	private save(key: string, entry: Entry) {
 		mkdirSync(this.dir, { recursive: true });
-		const file = path.join(this.dir, key), temp = `${file}.${randomUUID()}.tmp`;
-		writeFileSync(temp, JSON.stringify(entry), { flag: "wx", mode: 0o600 });
-		renameSync(temp, file);
+		writeFileAtomicSync(path.join(this.dir, key), JSON.stringify(entry), { mode: 0o600 });
 	}
 
 	execute<T>(owner: string, args: Record<string, unknown>, work: (identified: (id: string) => void) => Promise<T>, recover: (id: string) => Promise<T>): Promise<T> {

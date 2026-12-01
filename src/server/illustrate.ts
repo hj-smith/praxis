@@ -14,6 +14,7 @@ import {
 } from "../core/visual-blocks.ts";
 import { APP_IDENTITY, piEngineForSpec, piModels } from "../agent/models.ts";
 import { readModelServices } from "../core/model-services.ts";
+import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { stores } from "./stores.ts";
 
 export const DEFAULT_MAGPIE_BASE_URL = "http://127.0.0.1:3425/v1";
@@ -142,6 +143,10 @@ function detectMimeAndExt(
 function writeAtomic(targetPath: string, content: Buffer | string): void {
 	const dir = path.dirname(targetPath);
 	mkdirSync(dir, { recursive: true });
+	if (typeof content === "string") {
+		writeFileAtomicSync(targetPath, content, { allowInPlaceFallback: true });
+		return;
+	}
 	const tmpPath = `${targetPath}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
 	writeFileSync(tmpPath, content);
 	try {
@@ -310,14 +315,15 @@ export async function generateEducationalImage(
 		throw new Error(`Educational image generation failed (${errors.join(" | ")})`);
 	}
 
-	let { bytes } = generated;
+	const { bytes } = generated;
 	const { mimeType, ext } = detectMimeAndExt(bytes, generated.mimeHint);
+	let content: Buffer | string = bytes;
 	if (mimeType === "image/svg+xml") {
 		const sanitized = sanitizeInlineSvg(bytes.toString("utf8"));
 		if (!sanitized) {
 			throw new Error("Generated SVG failed safety sanitization");
 		}
-		bytes = Buffer.from(sanitized, "utf8");
+		content = sanitized;
 	}
 
 	const id = `ill_${Date.now().toString(36)}_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
@@ -335,7 +341,7 @@ export async function generateEducationalImage(
 
 	const binPath = path.join(illustrationsDir, `${id}.${ext}`);
 	const metaPath = path.join(illustrationsDir, `${id}.json`);
-	writeAtomic(binPath, bytes);
+	writeAtomic(binPath, content);
 	writeAtomic(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
 
 	return {
