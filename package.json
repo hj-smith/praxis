@@ -13,8 +13,8 @@
 	"private": true,
 	"main": "electron/main.cjs",
 	"scripts": {
-		"dev": "npm run plugins:build-core && npm run plugins:build-authoring && next dev -H localhost",
-		"build": "npm run plugins:build-core && npm run plugins:build-authoring && next build",
+		"dev": "npm run plugins:build-core && npm run plugins:build-authoring -- --if-changed && next dev -H localhost",
+		"build": "npm run plugins:build-core && npm run plugins:build-authoring -- --if-changed && next build",
 		"start": "next start -H localhost",
 		"test": "node scripts/run-tests.mjs",
 		"lint": "eslint .",

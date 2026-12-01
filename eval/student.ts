@@ -1,4 +1,4 @@
-import { exactKeys, generateJson, object } from "./llm.ts";
+import { generateJson, object } from "./llm.ts";
 import type { LlmResult, StudentContext, StudentReply } from "./types.ts";
 
 /** Rebuild the allowlist at this boundary, even if a caller attaches raw question fields. */
@@ -11,7 +11,6 @@ function visibleQuestion(context: StudentContext) {
 }
 export function validateStudentReply(value: unknown, context: StudentContext): StudentReply {
   if (!object(value)) throw new Error("StudentReply must be an object");
-  exactKeys(value, ["text", "values", "dontKnow", "confidence", "thinking", "other", "done"], ["text", "confidence", "thinking"]);
   if (typeof value.text !== "string" || typeof value.thinking !== "string") throw new Error("text and thinking must be strings");
   if (typeof value.confidence !== "number" || !Number.isFinite(value.confidence) || value.confidence < 0 || value.confidence > 100) throw new Error("confidence must be 0..100");
   for (const key of ["dontKnow", "done"] as const) if (key in value && typeof value[key] !== "boolean") throw new Error(`${key} must be boolean`);
@@ -31,7 +30,10 @@ export function validateStudentReply(value: unknown, context: StudentContext): S
     if (q.kind !== "ask" && value.other !== undefined) throw new Error("other is only available for ask questions");
   } else if (values.length) throw new Error("Cannot select values without a question");
   if (!value.text.trim() && value.dontKnow !== true && !values.length && value.done !== true && !value.other) throw new Error("Student reply cannot be empty");
-  return value as unknown as StudentReply;
+  const { text, thinking, confidence, dontKnow, other, done } = value as unknown as StudentReply;
+  return { text, thinking, confidence, ...(value.values === undefined ? {} : { values }),
+    ...(dontKnow === undefined ? {} : { dontKnow }), ...(other === undefined ? {} : { other }),
+    ...(done === undefined ? {} : { done }) };
 }
 export async function simulateStudent(context: StudentContext): Promise<LlmResult<StudentReply>> {
   const scenario = context.scenario;

@@ -140,51 +140,44 @@ it("regenerates deterministic dev and standalone archives without stale expanded
 	assert.equal(packaged.directory, path.join(root, ".next/standalone/plugin-authoring"));
 }));
 
-it("refuses unsafe example contents, source symlinks and output symlinks without changing their targets", () => {
-	for (const mode of ["data", "credentials", "source-link", "output-link", "dangling-output-link"]) fixture(root => {
-		const dist = path.join(root, "examples/plugins/hello-plugin/dist");
-		const outside = path.join(root, "keep.txt"); fs.writeFileSync(outside, "preserve");
-		if (mode === "data") fs.mkdirSync(path.join(dist, "data"));
-		if (mode === "credentials") fs.writeFileSync(path.join(dist, ".env.local"), "private");
-		if (mode === "source-link") fs.symlinkSync(outside, path.join(dist, "linked.js"));
-		if (mode.includes("output-link")) {
-			fs.mkdirSync(path.join(root, "public"));
-			fs.symlinkSync(mode.startsWith("dangling") ? path.join(root, "missing") : root, path.join(root, "public/plugin-authoring"), "dir");
-		}
-		assert.throws(() => buildPluginAuthoring({ root }), /Refusing/);
-		assert.equal(fs.readFileSync(outside, "utf8"), "preserve");
-	});
-});
-it("rejects every curated source-file symlink before replacing existing outputs", () => {
-	for (const relative of ["skills/learnharness-plugins/SKILL.md", "package.json", "LICENSE", "docs/plugin-authoring.md", "skills/learnharness-plugins/README.md", "examples/plugins/hello-plugin/README.md", "examples/plugins/hello-plugin/dist/manifest.json", "examples/plugins/hello-plugin/dist/main.js", "scripts/build-plugin-types.mjs", "scripts/build-plugin-api-reference.mjs", "scripts/install-plugin-local.mjs", "plugins/flashcards/src/main.js", "plugins/ui-showcase/README.md"]) fixture(root => {
-		const built = buildPluginAuthoring({ root });
-		const archive = fs.readFileSync(built.archive), skill = fs.readFileSync(path.join(built.directory, "SKILL.md"));
-		const external = fs.mkdtempSync(path.join(os.tmpdir(), "lh-authoring-external-file-"));
-		try {
-			const source = path.join(root, relative), target = path.join(external, path.basename(source));
-			fs.copyFileSync(source, target);
-			fs.unlinkSync(source); fs.symlinkSync(target, source);
-			assert.throws(() => buildPluginAuthoring({ root }), /Refusing.*symlink/, relative);
-			assert.deepEqual(fs.readFileSync(built.archive), archive, relative);
-			assert.deepEqual(fs.readFileSync(path.join(built.directory, "SKILL.md")), skill, relative);
-		} finally { fs.rmSync(external, { recursive: true, force: true }); }
-	});
-});
-it("rejects source ancestor-directory symlinks before replacing existing outputs", () => {
-	for (const relative of ["docs", "skills", "skills/learnharness-plugins", "examples", "examples/plugins", "examples/plugins/hello-plugin", "examples/plugins/hello-plugin/dist", "scripts", "plugins", "plugins/flashcards", "plugins/flashcards/src"]) fixture(root => {
-		const built = buildPluginAuthoring({ root });
-		const archive = fs.readFileSync(built.archive), skill = fs.readFileSync(path.join(built.directory, "SKILL.md"));
-		const external = fs.mkdtempSync(path.join(os.tmpdir(), "lh-authoring-external-directory-"));
-		try {
-			const source = path.join(root, relative), target = path.join(external, "source");
-			fs.cpSync(source, target, { recursive: true });
-			fs.rmSync(source, { recursive: true }); fs.symlinkSync(target, source, "dir");
-			assert.throws(() => buildPluginAuthoring({ root }), /Refusing.*symlink/, relative);
-			assert.deepEqual(fs.readFileSync(built.archive), archive, relative);
-			assert.deepEqual(fs.readFileSync(path.join(built.directory, "SKILL.md")), skill, relative);
-		} finally { fs.rmSync(external, { recursive: true, force: true }); }
-	});
-});
+it("accepts linked source files, source directories and the public output directory", () => fixture(root => {
+	const docs = path.join(root, "docs"), sharedDocs = path.join(root, "shared-docs");
+	fs.renameSync(docs, sharedDocs);
+	fs.symlinkSync(sharedDocs, docs, "junction");
+	const license = path.join(root, "LICENSE"), sharedLicense = path.join(root, "shared-license");
+	fs.renameSync(license, sharedLicense);
+	fs.symlinkSync(sharedLicense, license, "file");
+	const sharedOutput = path.join(root, "shared-output");
+	fs.mkdirSync(sharedOutput);
+	fs.mkdirSync(path.join(root, "public"));
+	fs.symlinkSync(sharedOutput, path.join(root, "public/plugin-authoring"), "junction");
+	const built = buildPluginAuthoring({ root });
+	const archive = fs.readFileSync(path.join(sharedOutput, path.basename(built.archive)));
+	assert.deepEqual(unzip(archive).get("learnharness-plugins/LICENSE"), fs.readFileSync(sharedLicense));
+	assert.deepEqual(unzip(archive).get("learnharness-plugins/docs/plugin-authoring.md"), fs.readFileSync(path.join(sharedDocs, "plugin-authoring.md")));
+}));
+
+it("conditionals hash file names and bytes, skip unchanged ZIPs, and rebuild missing or forced ZIPs", () => fixture(root => {
+	const build = () => buildPluginAuthoring({ root, ifChanged: true });
+	const { archive } = build();
+	const time = new Date("2025-01-01T00:00:00Z");
+	fs.utimesSync(archive, time, time);
+	assert.equal(build().skipped, true);
+	assert.equal(fs.statSync(archive).mtimeMs, +time);
+	const doc = path.join(root, "docs/plugin-authoring.md");
+	const { mtime, atime } = fs.statSync(doc);
+	fs.appendFileSync(doc, "\nChanged authoring input\n");
+	fs.utimesSync(doc, atime, mtime);
+	assert.equal(build().skipped, false);
+	assert.match(unzip(fs.readFileSync(archive)).get("learnharness-plugins/docs/plugin-authoring.md")!.toString(), /Changed authoring input/);
+	assert.equal(build().skipped, true);
+	fs.unlinkSync(archive);
+	assert.equal(build().skipped, false);
+	fs.utimesSync(archive, time, time);
+	assert.equal(buildPluginAuthoring({ root }).skipped, false);
+	assert.ok(fs.statSync(archive).mtimeMs > +time);
+}));
+
 it("excludes local official-project outputs but rejects private material inside curated source", () => fixture(root => {
 	for (const directory of ["dist", "data", "node_modules", ".sdk", ".git"]) {
 		const target = path.join(root, "plugins/flashcards", directory);

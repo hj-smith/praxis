@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { constants, setPriority } from "node:os";
+import { constants, setPriority, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { startServer } from "./server.ts";
 import { runScenario } from "./driver.ts";
@@ -58,7 +58,7 @@ async function main() {
   const buildId = (await readFile(path.join(appDir, ".next", "BUILD_ID"), "utf8")).trim();
   await writeFile(path.join(outDir, "run-options.json"), JSON.stringify({ ...options, appDir, startedAt, scenarios: scenarios.map(s => s.id), node: process.version, serverMode: "production", buildId, models: { teacher: process.env.EVAL_TEACHER_MODEL ?? "group/smart-split", student: process.env.EVAL_STUDENT_MODEL ?? "auto/deepseek-v4.1-flash", judge: process.env.EVAL_JUDGE_MODEL ?? "group/smart-split" }, evaluatorBaseUrl: process.env.EVAL_LLM_BASE_URL ?? "http://127.0.0.1:3425/v1" }, null, 2));
   console.log(`评测输出：${outDir}`);
-  const server = await startServer({ root, appDir, scratchDir: path.join(outDir, "runtime"), prompts: options.prompts, port: 3301 });
+  const server = await startServer({ root, appDir, scratchDir: tmpdir(), prompts: options.prompts, port: 3301 });
   let failed = false;
   try {
     for (const scenario of scenarios) {
