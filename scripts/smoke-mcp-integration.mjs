@@ -15,10 +15,7 @@ const base = 'http://127.0.0.1:10012';
 const legacy = randomBytes(32).toString('base64url');
 const env = { ...process.env, LH_MCP_TOKEN: '', LH_MCP_PORT: '10012', LH_PUBLIC_BASE_URL: base,
  LH_MCP_TOKEN_FILE: path.join(dir, 'legacy'), LH_MCP_TOKENS_FILE: path.join(dir, 'named-tokens.json'),
- LH_MCP_DISABLE_LEGACY: '0', LH_MCP_AUDIT_FILE: path.join(dir, 'audit.jsonl'), LH_MCP_QUOTA_FILE: path.join(dir, 'quota.json'),
- LH_MCP_REVIEW_SESSIONS_FILE: path.join(dir, 'reviews.json'), LH_VOICE_DATA_DIR: path.join(dir, 'voice'),
- LH_MCP_RATE_PER_MINUTE: '100', LH_MCP_DAILY_CAP: '100', LH_MCP_CAPABILITY_PER_MINUTE: '100',
- LH_MCP_CAPABILITY_GLOBAL_PER_MINUTE: '100', LH_MCP_FAILED_AUTH_PER_MINUTE: '100', LH_MCP_TRUST_LOOPBACK_PROXY: '0',
+ LH_MCP_DISABLE_LEGACY: '0', LH_MCP_REVIEW_SESSIONS_FILE: path.join(dir, 'reviews.json'), LH_VOICE_DATA_DIR: path.join(dir, 'voice'),
  LH_VOICE_SPEECH_URL: '', LH_WAIT_MS: '1' };
 const messages = [{ role: 'assistant', id: 'a', content: [{ type: 'toolCall', id: 'question', name: 'probe', arguments: { question: 'Say hello', answerType: 'spoken', expected: 'Hello world', referenceAnswer: 'Say hello', explanation: 'e', correctAnswer: 'x' } }], timestamp: 1 }];
 const backend = createServer((req, res) => {

@@ -123,7 +123,7 @@ test("voice summaries remove visual syntax and cap Chinese and English to five s
 });
 test("review scopes grant capture/flag; wait/render never broaden review chat authority", async t => {
 	const { dir } = fixture(t);
-	const auth = new Auth({ ...process.env, LH_MCP_TOKEN_FILE: path.join(dir, "legacy"), LH_MCP_TOKENS_FILE: path.join(dir, "named"), LH_MCP_QUOTA_FILE: path.join(dir, "quota"), LH_MCP_REVIEW_SESSIONS_FILE: path.join(dir, "reviews") });
+	const auth = new Auth({ ...process.env, LH_MCP_TOKEN_FILE: path.join(dir, "legacy"), LH_MCP_TOKENS_FILE: path.join(dir, "named"), LH_MCP_REVIEW_SESSIONS_FILE: path.join(dir, "reviews") });
 	const identity = { key: "a".repeat(64), name: "review", scope: "review" as const };
 	for (const tool of ["capture", "flag_for_teaching"]) { assert.equal(canCall("read", tool), false); assert.equal(canCall("review", tool), true); }
 	for (const wait of [true, false]) for (const render of ["text", "voice"]) {
@@ -134,9 +134,9 @@ test("review scopes grant capture/flag; wait/render never broaden review chat au
 	assert.equal(await auth.canInvoke(identity, "send_message", { session_id: "registered", wait: false, render: "voice" }), true);
 });
 
-test("attachments ignore former storage quotas and capture event deduplication still expires", t => {
+test("capture event deduplication is isolated by owner and expires", t => {
 	const { dir } = fixture(t); let now = Date.now();
-	const store = createCaptureStore(dir, { ...process.env, LH_CAPTURE_BLOB_MAX_BYTES: "1", LH_CAPTURE_MIN_FREE_BYTES: "99999999999999", LH_CAPTURE_EVENT_TTL_DAYS: "1" }, () => now);
+	const store = createCaptureStore(dir, { ...process.env, LH_CAPTURE_EVENT_TTL_DAYS: "1" }, () => now);
 	const input = { kind: "resource" as const, text: "", title: "", event_id: "event", attachment: { filename: "a.txt", mime: "text/plain", base64: Buffer.from("same").toString("base64") } };
 	const first = store.capture(input, "owner-a");
 	assert.equal(store.capture(input, "owner-a").inbox_id, first.inbox_id);
