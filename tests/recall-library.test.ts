@@ -59,6 +59,7 @@ const request = (body: object) => new Request("http://test/api/library", {
 
 describe("local library scanning", () => {
 	it("answers health and library requests within one second while indexing a 40 MiB text", async (t) => {
+		await fs.mkdir(PATHS.data, { recursive: true });
 		const directory = await fs.mkdtemp(path.join(PATHS.data, "library-latency-"));
 		const materials = path.join(directory, "materials");
 		await fs.mkdir(materials);
