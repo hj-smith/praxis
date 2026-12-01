@@ -77,6 +77,17 @@ describe("session-local learner image snapshots", () => {
 		assert.equal((await GET(new Request("http://localhost/snapshot"), { params: Promise.resolve({ id: chat.id, snapshotId: "../file" }) })).status, 404);
 	});
 
+	it("writes under the caller's snapshot ID and serves the saved image after a later session write", async () => {
+		const chat = newChat();
+		const snapshotId = "a".repeat(64);
+		const image = { mimeType: "image/png" as const, data: picture().toString("base64"), width: 40, height: 30 };
+		chatStore.saveImageSnapshot(chat.id, snapshotId, image);
+		chatStore.saveMessages(chat.id, []);
+		const response = await GET(new Request("http://localhost/snapshot"), { params: Promise.resolve({ id: chat.id, snapshotId }) });
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), image);
+	});
+
 	it("stores annotation marks without duplicating the base and exports self-contained SVGs", async () => {
 		const chat = newChat();
 		const image = await loadLearnerImage(await file("annotation.png", picture()));

@@ -5,6 +5,7 @@ import type { PluginTaskRecordStore } from "../core/ports.ts";
 import type { PluginTaskRecord } from "../core/plugin-workers.ts";
 import { safePluginDataDirectory, type CorePluginDataLocation } from "./plugin-data-paths.ts";
 import { dataPath, dataWriteTarget } from "./data-path.ts";
+import { stringifyPluginRecord } from "./plugin-agent-records.ts";
 
 const safeId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -86,18 +87,8 @@ export function createPluginTaskRecordStore(directory: string): PluginTaskRecord
 		},
 		save(record) {
 			const file = filename(record.id);
-			// Serialize first, checking unsupported JSON values instead of silently
-			// dropping a result, coercing NaN, or executing custom toJSON methods.
-			const seen = new Set<object>();
-			const jsonSafe = (v: unknown): void => {
-				if (v === undefined || v === null || typeof v === "string" || typeof v === "boolean") return;
-				if (typeof v === "number" && Number.isFinite(v)) return;
-				if (!v || typeof v !== "object" || (!Array.isArray(v) && Object.getPrototypeOf(v) !== Object.prototype) || seen.has(v)) throw new Error("Plugin task record must contain finite JSON data");
-				seen.add(v); for (const child of Object.values(v)) jsonSafe(child); seen.delete(v);
-			};
-			jsonSafe(record);
-			const data = JSON.stringify(record, null, "\t");
-			validate(JSON.parse(data), record.id);
+			// A worker that returns nothing succeeded with no value: store null so the record reads back.
+			const data = stringifyPluginRecord(record.status === "succeeded" && record.result === undefined ? { ...record, result: null } : record);
 			if (!directoryExists()) fs.mkdirSync(root, { recursive: true });
 			directoryExists();
 			const target = dataWriteTarget(file);
