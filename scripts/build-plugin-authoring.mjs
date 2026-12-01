@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { crc32 } from "node:zlib";
+import { createHash } from "node:crypto";
 
 export const AUTHORING_DOCS = [
 	"plugin-authoring.md", "plugin-architecture.md", "plugin-question-contract.md",
@@ -17,33 +18,15 @@ const PROJECT_FILES = [".gitignore", "README.md", "LICENSE", "THIRD-PARTY.md", "
 const PROJECT_DIRECTORIES = ["src", "scripts", "tests", "licenses"];
 export const AUTHORING_ZIP = "learnharness-plugins.zip";
 
-/** Admit every component below the intended source root before dereferencing it.
- * Final-component checks alone miss linked parent directories. */
-function sourcePath(root, source, kind) {
-	root = path.resolve(root);
-	const filename = path.resolve(source), relative = path.relative(root, filename);
-	if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) throw Error(`Refusing authoring source outside root: ${filename}`);
-	let current = root;
-	const components = relative ? ["", ...relative.split(path.sep)] : [""];
-	for (let index = 0; index < components.length; index++) {
-		current = path.join(current, components[index]);
-		const stat = fs.lstatSync(current);
-		if (stat.isSymbolicLink()) throw Error(`Refusing authoring source symlink: ${current}`);
-		const directory = index < components.length - 1 || kind === "directory";
-		if (directory ? !stat.isDirectory() : !stat.isFile()) throw Error(`Refusing non-${directory ? "directory" : "file"} authoring source: ${current}`);
-	}
-	return filename;
-}
-function files(directory, prefix = "", root = directory) {
-	return fs.readdirSync(sourcePath(root, directory, "directory"), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, "en")).flatMap(entry => {
-		const relative = prefix + entry.name, filename = path.join(directory, entry.name);
-		if (entry.isSymbolicLink()) throw Error(`Refusing authoring symlink: ${filename}`);
-		if (entry.isDirectory()) {
-			if (["data", "node_modules", ".git"].includes(entry.name)) throw Error(`Refusing non-authoring directory: ${filename}`);
-			return files(filename, relative + "/", root);
+function files(directory, prefix = "") {
+	return fs.readdirSync(directory).sort((a, b) => a.localeCompare(b, "en")).flatMap(name => {
+		const relative = prefix + name, filename = path.join(directory, name);
+		if (fs.statSync(filename).isDirectory()) {
+			if (["data", "node_modules", ".git"].includes(name)) throw Error(`Refusing non-authoring directory: ${filename}`);
+			return files(filename, relative + "/");
 		}
-		if (!entry.isFile() || /^(?:\.env(?:\..*)?|auth\.json|.*-credentials\.json.*)$/.test(entry.name)) throw Error(`Refusing non-authoring file: ${filename}`);
-		return [{ name: relative, data: fs.readFileSync(sourcePath(root, filename, "file")) }];
+		if (/^(?:\.env(?:\..*)?|auth\.json|.*-credentials\.json.*)$/.test(name)) throw Error(`Refusing non-authoring file: ${filename}`);
+		return [{ name: relative, data: fs.readFileSync(filename) }];
 	});
 }
 
@@ -78,63 +61,88 @@ export function createAuthoringZip(entries) {
 	return Buffer.concat([...local, directory, end]);
 }
 
-function copyFile(root, source, destination) {
-	const admitted = sourcePath(root, source, "file");
-	fs.mkdirSync(path.dirname(destination), { recursive: true });
-	fs.copyFileSync(admitted, destination);
-}
-function copyDirectory(root, source, destination) {
-	for (const entry of files(source, "", root)) {
-		const filename = path.join(destination, entry.name);
-		fs.mkdirSync(path.dirname(filename), { recursive: true }); fs.writeFileSync(filename, entry.data);
+function authoringInputs(root) {
+	const entries = [];
+	const file = (source, name = source) => entries.push({ name, data: fs.readFileSync(path.join(root, source)) });
+	const directory = (source) => entries.push(...files(path.join(root, source), `${source}/`));
+	file("LICENSE");
+	file("scripts/install-plugin-local.mjs", "tools/install-plugin-local.mjs");
+	file("skills/learnharness-plugins/README.md", "README.md");
+	file("skills/learnharness-plugins/SKILL.md", "SKILL.md");
+	for (const doc of AUTHORING_DOCS) file(`docs/${doc}`);
+	for (const id of AUTHORING_EXAMPLES) {
+		file(`examples/plugins/${id}/README.md`);
+		directory(`examples/plugins/${id}/dist`);
 	}
-}
-function ownedOutput(root, destination) {
-	const relative = path.relative(root, destination);
-	if (relative.startsWith("..") || path.isAbsolute(relative) || !relative || !["dist", ".next", "public"].includes(relative.split(path.sep)[0]) || relative.split(path.sep).length < 2) throw Error(`Refusing unsafe authoring output: ${destination}`);
-	let current = root;
-	for (const part of relative.split(path.sep)) {
-		current = path.join(current, part);
-		if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error(`Refusing symlinked authoring output: ${current}`);
+	for (const id of AUTHORING_PROJECTS) {
+		const project = `plugins/${id}`;
+		for (const filename of PROJECT_FILES) {
+			const source = `${project}/${filename}`;
+			if (fs.existsSync(path.join(root, source))) file(source);
+		}
+		for (const dirname of PROJECT_DIRECTORIES) {
+			const source = `${project}/${dirname}`;
+			if (fs.existsSync(path.join(root, source))) directory(source);
+		}
 	}
+	return entries;
 }
 
-export function buildPluginAuthoring({ root = path.resolve(import.meta.dirname, ".."), standalone = false } = {}) {
+function fingerprint(root, inputs, typeSources) {
+	const hash = createHash("sha256");
+	const add = (name, data) => { hash.update(JSON.stringify([name, data?.length ?? -1])); if (data) hash.update(data); };
+	for (const { name, data } of inputs) add(name, data);
+	add("authoring recipe", fs.readFileSync(new URL(import.meta.url)));
+	for (const name of ["package.json", "package-lock.json", "scripts/build-plugin-types.mjs", "scripts/build-plugin-api-reference.mjs", ...typeSources]) {
+		const file = path.join(root, name);
+		add(name, fs.existsSync(file) ? fs.readFileSync(file) : undefined);
+	}
+	return hash.digest("hex");
+}
+
+function previousFingerprint(file) {
+	try { return JSON.parse(fs.readFileSync(file, "utf8")); }
+	catch (error) { if (error.code === "ENOENT" || error instanceof SyntaxError) return null; throw error; }
+}
+
+export function buildPluginAuthoring({ root = path.resolve(import.meta.dirname, ".."), standalone = false, ifChanged = false } = {}) {
 	const base = standalone ? path.join(root, ".next", "standalone") : root;
 	const directory = path.join(base, standalone ? "plugin-authoring" : "dist/plugin-authoring");
 	const publicDirectory = path.join(base, "public", "plugin-authoring");
-	ownedOutput(root, directory); ownedOutput(root, publicDirectory);
-	const app = JSON.parse(fs.readFileSync(sourcePath(root, path.join(root, "package.json"), "file"), "utf8"));
+	const output = path.join(publicDirectory, AUTHORING_ZIP);
+	const fingerprintFile = `${output}.sha256.json`;
+	const inputs = authoringInputs(root);
+	if (ifChanged && fs.existsSync(output)) {
+		const previous = previousFingerprint(fingerprintFile);
+		if (previous && fingerprint(root, inputs, previous.typeSources) === previous.hash) {
+			console.log("[plugin-authoring] up to date:", output);
+			return { directory, archive: output, skipped: true };
+		}
+	}
+	const app = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 	if (!/^\d+\.\d+\.\d+$/.test(app.version)) throw Error("Authoring requires a numeric app version");
 	const stage = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lh-authoring-")));
 	try {
-		copyFile(root, path.join(root, "LICENSE"), path.join(stage, "LICENSE"));
-		copyFile(root, path.join(root, "scripts", "install-plugin-local.mjs"), path.join(stage, "tools", "install-plugin-local.mjs"));
-		for (const filename of AUTHORING_DOCS) copyFile(root, path.join(root, "docs", filename), path.join(stage, "docs", filename));
+		for (const { name, data } of inputs) {
+			const destination = path.join(stage, name);
+			fs.mkdirSync(path.dirname(destination), { recursive: true });
+			fs.writeFileSync(destination, data);
+		}
 		for (const id of AUTHORING_EXAMPLES) {
-			const source = path.join(root, "examples", "plugins", id), destination = path.join(stage, "examples", "plugins", id);
-			copyFile(root, path.join(source, "README.md"), path.join(destination, "README.md"));
-			copyDirectory(root, path.join(source, "dist"), path.join(destination, "dist"));
-			const manifestPath = path.join(destination, "dist", "manifest.json"), manifest = JSON.parse(fs.readFileSync(sourcePath(stage, manifestPath, "file"), "utf8"));
+			const manifestPath = path.join(stage, "examples", "plugins", id, "dist", "manifest.json");
+			const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 			if (manifest.id !== id || manifest.apiVersion !== 1) throw Error(`Invalid authoring example: ${id}`);
 			manifest.minAppVersion = app.version;
 			fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, "\t") + "\n");
 		}
-		// Export canonical source references, never local builds, SDKs, dependencies or learner data.
-		for (const id of AUTHORING_PROJECTS) {
-			const source = sourcePath(root, path.join(root, "plugins", id), "directory"), destination = path.join(stage, "plugins", id);
-			for (const filename of PROJECT_FILES) if (fs.lstatSync(path.join(source, filename), { throwIfNoEntry: false })) copyFile(root, path.join(source, filename), path.join(destination, filename));
-			for (const dirname of PROJECT_DIRECTORIES) if (fs.lstatSync(path.join(source, dirname), { throwIfNoEntry: false })) copyDirectory(root, path.join(source, dirname), path.join(destination, dirname));
-			for (const filename of ["README.md", "LICENSE", "manifest.json", "package.json", "package-lock.json"]) sourcePath(stage, path.join(destination, filename), "file");
-		}
-		const skill = fs.readFileSync(sourcePath(root, path.join(root, "skills", "learnharness-plugins", "SKILL.md"), "file"), "utf8").replaceAll("../../docs/", "./docs/").replaceAll("../../examples/", "./examples/");
-		fs.writeFileSync(path.join(stage, "SKILL.md"), skill);
-		copyFile(root, path.join(root, "skills", "learnharness-plugins", "README.md"), path.join(stage, "README.md"));
-		const types = spawnSync(process.execPath, [sourcePath(root, path.join(root, "scripts", "build-plugin-types.mjs"), "file"), path.join(stage, "types")], { cwd: root, stdio: "inherit" });
+		const skillPath = path.join(stage, "SKILL.md");
+		const skill = fs.readFileSync(skillPath, "utf8").replaceAll("../../docs/", "./docs/").replaceAll("../../examples/", "./examples/");
+		fs.writeFileSync(skillPath, skill);
+		const types = spawnSync(process.execPath, [path.join(root, "scripts", "build-plugin-types.mjs"), path.join(stage, "types")], { cwd: root, stdio: "inherit" });
 		if (types.error || types.status !== 0) throw Error(`Authoring API declaration emission failed: ${types.error ?? types.status}`);
-		const reference = spawnSync(process.execPath, [sourcePath(root, path.join(root, "scripts", "build-plugin-api-reference.mjs"), "file"), path.join(stage, "types"), path.join(stage, "docs", "plugin-api")], { cwd: root, stdio: "inherit" });
+		const reference = spawnSync(process.execPath, [path.join(root, "scripts", "build-plugin-api-reference.mjs"), path.join(stage, "types"), path.join(stage, "docs", "plugin-api")], { cwd: root, stdio: "inherit" });
 		if (reference.error || reference.status !== 0) throw Error(`Authoring API reference generation failed: ${reference.error ?? reference.status}`);
-		const sdk = JSON.parse(fs.readFileSync(sourcePath(stage, path.join(stage, "types", "package.json"), "file"), "utf8"));
+		const sdk = JSON.parse(fs.readFileSync(path.join(stage, "types", "package.json"), "utf8"));
 		const metadata = { appVersion: app.version, pluginApiVersion: 1, sdkVersion: sdk.version };
 		fs.writeFileSync(path.join(stage, "bundle.json"), JSON.stringify(metadata, null, "\t") + "\n");
 		const entries = files(stage).map(entry => ({ ...entry, name: "learnharness-plugins/" + entry.name }));
@@ -142,15 +150,20 @@ export function buildPluginAuthoring({ root = path.resolve(import.meta.dirname, 
 		fs.rmSync(directory, { recursive: true, force: true }); fs.mkdirSync(directory, { recursive: true });
 		fs.cpSync(stage, directory, { recursive: true });
 		fs.mkdirSync(publicDirectory, { recursive: true });
-		const output = path.join(publicDirectory, AUTHORING_ZIP);
-		if (fs.lstatSync(output, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error(`Refusing symlinked authoring ZIP: ${output}`);
+		// The SDK emits the transitive local sources it consumes. Track those inputs too.
+		const typeSources = entries.filter(({ name }) => name.startsWith("learnharness-plugins/types/src/") && /\.d\.[cm]?ts$/.test(name))
+			.flatMap(({ name }) => {
+				const source = name.slice("learnharness-plugins/types/".length).replace(/\.d\./, ".");
+				return [source, `${source}x`].filter(file => fs.existsSync(path.join(root, file)));
+			});
 		fs.writeFileSync(output, archive);
+		fs.writeFileSync(fingerprintFile, JSON.stringify({ hash: fingerprint(root, inputs, typeSources), typeSources }) + "\n");
 		console.log("[plugin-authoring] complete skill ready:", output);
-		return { directory, archive: output, metadata, entries: entries.length };
+		return { directory, archive: output, skipped: false, metadata, entries: entries.length };
 	} finally { fs.rmSync(stage, { recursive: true, force: true }); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-	if (process.argv.slice(2).some(argument => argument !== "--standalone")) throw Error("Usage: node scripts/build-plugin-authoring.mjs [--standalone]");
-	buildPluginAuthoring({ standalone: process.argv.includes("--standalone") });
+	if (process.argv.slice(2).some(argument => !["--standalone", "--if-changed"].includes(argument))) throw Error("Usage: node scripts/build-plugin-authoring.mjs [--standalone] [--if-changed]");
+	buildPluginAuthoring({ standalone: process.argv.includes("--standalone"), ifChanged: process.argv.includes("--if-changed") });
 }

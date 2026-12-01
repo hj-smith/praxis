@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdir, mkdtemp, open, readFile, readdir, copyFile, writeFile, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, copyFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { isValidSegmentPath } from "../src/core/prompt-segments.ts";
 import type { EvalServer, ServerOptions } from "./types.ts";
@@ -39,7 +39,7 @@ async function mirrorPrompts(source: string, destination: string, root: string):
   return switches;
 }
 
-/** Start an isolated production server; retain all scratch evidence on stop. */
+/** Start an isolated production server and remove its working directory on stop. */
 export async function startServer(options: ServerOptions): Promise<EvalServer> {
   const root = path.resolve(options.root);
   const appDir = path.resolve(options.appDir ?? process.env.LH_EVAL_APP_DIR ?? root);
@@ -48,16 +48,18 @@ export async function startServer(options: ServerOptions): Promise<EvalServer> {
   const port = options.port ?? 3301;
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("Invalid server port");
   await ensurePortFree(port);
-  const allowedOut = path.join(root, "eval", "out");
   const scratchBase = path.resolve(options.scratchDir);
-  const relative = path.relative(allowedOut, scratchBase);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("scratchDir must be inside eval/out");
   await mkdir(scratchBase, { recursive: true });
-  const realOut = await realpath(allowedOut);
-  const realScratch = await realpath(scratchBase);
-  const realRelative = path.relative(realOut, realScratch);
-  if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) throw new Error("scratchDir resolves outside eval/out");
-  const scratch = await mkdtemp(path.join(realScratch, "server-"));
+  const scratch = await mkdtemp(path.join(scratchBase, "lh-eval-server-"));
+  try {
+    return await launchServer(options, appDir, port, scratch);
+  } catch (error) {
+    await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
+    throw error;
+  }
+}
+
+async function launchServer(options: ServerOptions, appDir: string, port: number, scratch: string): Promise<EvalServer> {
   const dataDir = path.join(scratch, "data");
   await mkdir(dataDir, { recursive: true });
   const authFile = path.join(scratch, "auth.json");
@@ -74,7 +76,6 @@ export async function startServer(options: ServerOptions): Promise<EvalServer> {
     const cheap = process.env.EVAL_STUDENT_MODEL || "auto/deepseek-v4.1-flash";
     const vision = process.env.EVAL_VISION_MODEL ?? teacher;
     const ids = [...new Set([teacher, cheap, vision])];
-    if (ids.some(model => /claude|anthropic/i.test(model))) throw new Error("Evaluation models must explicitly pin non-Claude families");
     settings.customProvider = { baseUrl, authMode: "keyless", credentialBindingId: id,
       models: ids.map(model => ({ id: model, context: 128000, maxTokens: 8192, reasoning: true, image: model === vision })) };
     settings.models = Object.fromEntries([["strong", teacher], ["cheap", cheap], ["vision", vision]].map(([slot, model]) => [slot, { model: { provider: "custom", id: model }, thinkingLevel: "low" }]));
@@ -83,12 +84,13 @@ export async function startServer(options: ServerOptions): Promise<EvalServer> {
   }
   await writeFile(authFile, JSON.stringify(auth) + "\n", { mode: 0o600, flag: "wx" });
   await writeFile(path.join(dataDir, "settings.json"), `${JSON.stringify(settings, null, 2)}\n`, { flag: "wx" });
-  const stdout = await open(path.join(scratch, "server.stdout.log"), "a");
-  const stderr = await open(path.join(scratch, "server.stderr.log"), "a");
+  await using stdout = await open(path.join(scratch, "server.stdout.log"), "a");
+  await using stderr = await open(path.join(scratch, "server.stderr.log"), "a");
   const child = spawn(process.execPath, [path.join(appDir, "node_modules", "next", "dist", "bin", "next"), "start", "-p", String(port), "-H", "127.0.0.1"], {
     cwd: appDir, env: { ...process.env, NODE_ENV: "production", LH_DATA_DIR: dataDir, LH_AUTH_FILE: authFile, NEXT_TELEMETRY_DISABLED: "1" },
     stdio: ["ignore", stdout.fd, stderr.fd], windowsHide: true, detached: process.platform !== "win32",
   });
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
   let failure: string | undefined;
   child.once("error", error => { failure = error.message; });
   child.once("exit", (code, signal) => { failure = `Next exited with code ${code}, signal ${signal}`; });
@@ -112,13 +114,14 @@ export async function startServer(options: ServerOptions): Promise<EvalServer> {
         }
       }
     }
-    await Promise.all([stdout.close(), stderr.close()]);
+    await closed;
+    await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
   };
   const baseUrl = `http://127.0.0.1:${port}`;
   try {
     const deadline = Date.now() + 90_000;
     while (Date.now() < deadline) {
-      if (failure) throw new Error(`${failure}. Logs: ${scratch}`);
+      if (failure) throw new Error(failure);
       try {
         const response = await fetch(`${baseUrl}/api/chats`, { signal: AbortSignal.timeout(2000) });
         if (response.ok) {
@@ -128,9 +131,13 @@ export async function startServer(options: ServerOptions): Promise<EvalServer> {
       } catch { /* readiness probe only; exit status is checked above */ }
       await delay(250);
     }
-    throw new Error(`Next server readiness timed out. Logs: ${scratch}`);
+    throw new Error("Next server readiness timed out");
   } catch (error) {
+    const detail = await readFile(path.join(scratch, "server.stderr.log"), "utf8").catch(() => "");
+    await stdout.close();
+    await stderr.close();
     await stop();
+    if (detail.trim()) throw new Error(`${error instanceof Error ? error.message : String(error)}\n${detail.trim()}`, { cause: error });
     throw error;
   }
 }

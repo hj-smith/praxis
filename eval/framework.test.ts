@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { test } from "node:test";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { generateJson, LlmError } from "./llm.ts";
+import { validateStudentReply } from "./student.ts";
+import { validateJudgement } from "./judge.ts";
+import { startServer } from "./server.ts";
+import { DIMENSIONS } from "./types.ts";
 import { runScenario, learnerHistory, awaitingHandoff } from "./driver.ts";
 import { computeMetrics, escapeHtml, renderTranscript } from "./report.ts";
 import { compareReports } from "./compare.ts";
@@ -9,7 +17,7 @@ import { newAnswerResult, newUserMessage } from "../src/core/native-messages.ts"
 import type { ChatRecord } from "../src/core/contracts/chat.ts";
 import type { ChatInput } from "../src/core/input-events.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
-import type { RunReport, Scenario, ScenarioScore } from "./types.ts";
+import type { DriverResult, RunReport, Scenario, ScenarioScore } from "./types.ts";
 
 const scenario: Scenario = { id: "fixture", title: "协议验证", language: "zh", opening: "我想学习", profile: "知道一加一", misconceptions: [], goal: "理解加法", maxLearnerTurns: 2 };
 const question = { question: "1 + 1 = ?", options: [{ label: "2", value: "two" }, { label: "3", value: "three" }], correctAnswer: "two", explanation: "HIDDEN_FEEDBACK" };
@@ -78,6 +86,75 @@ test("handoff 已有老师可见回复时不因漏掉 plan_init 而假超时", (
   assert.equal(awaitingHandoff(record), true);
   record.messages.push(assistant([{ type: "text", text: "这是我的教学路线，你想调整吗？" }], "teacher"));
   assert.equal(awaitingHandoff(record), false);
+});
+
+test("学生和评审照收额外字段，只保留已定义的结果", () => {
+  const reply = { text: "答案是二", confidence: 70, thinking: "一加一", done: false };
+  assert.deepEqual(validateStudentReply({ ...reply, extra: "ignore" }, { scenario, history: "" }), reply);
+  assert.throws(() => validateStudentReply({ ...reply, confidence: 150 }, { scenario, history: "" }), /confidence/);
+  const evidence = "学生说「答案是二」";
+  const dimensions = Object.fromEntries(DIMENSIONS.map(([key]) => [key, { score: 4, evidence }]));
+  const content = "以为答案是三";
+  const misconceptions = [{ content, discovered: true, repaired: true, evidence }];
+  const judgement = { dimensions, misconceptions, summary: "讲清了加法", improvement: "可再举一例" };
+  const result: DriverResult = {
+    record: { id: "fixture", title: "fixture", createdAt: "2026-01-01", updatedAt: "2026-01-01", messages: [newUserMessage(reply.text)] },
+    turns: [], issues: [], stopReason: "max_turns", startedAt: "2026-01-01", durationMs: 0, llmUsage: [],
+  };
+  const withMisconception = { ...scenario, misconceptions: [{ content, trigger: "摸底" }] };
+  assert.deepEqual(validateJudgement({ ...judgement, extra: true,
+    dimensions: { ...dimensions, probing: { ...dimensions.probing, extra: true }, extra: 1 },
+    misconceptions: misconceptions.map(item => ({ ...item, extra: 1 })),
+  }, withMisconception, result), judgement);
+  assert.throws(() => validateJudgement({ ...judgement, dimensions: {} }, withMisconception, result), /probing/);
+});
+
+test("无效模型回答只请求一次并保留错误和用量", async (t) => {
+  const previous = process.env.EVAL_LLM_PROVIDER;
+  delete process.env.EVAL_LLM_PROVIDER;
+  t.after(() => { if (previous !== undefined) process.env.EVAL_LLM_PROVIDER = previous; });
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    requests++;
+    return Response.json({ choices: [{ message: { content: "invalid JSON" } }], usage: { completion_tokens: 3 } });
+  });
+  await assert.rejects(generateJson("student", "fixture", value => value), (error: unknown) => {
+    assert.ok(error instanceof LlmError);
+    assert.match(error.message, /Invalid student JSON: Expected exactly one JSON payload/);
+    assert.equal(error.usage[0]?.outputTokens, 3);
+    assert.equal("responseFiles" in error, false);
+    return true;
+  });
+  assert.equal(requests, 1);
+});
+
+test("Claude 模型可配置并启动，评测服务在停机和启动失败时回收目录", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "lh-eval-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const previous = process.env.EVAL_TEACHER_MODEL;
+  process.env.EVAL_TEACHER_MODEL = "provider/claude-fixture";
+  t.after(() => { if (previous === undefined) delete process.env.EVAL_TEACHER_MODEL; else process.env.EVAL_TEACHER_MODEL = previous; });
+  const scratchDir = path.join(root, "outside-eval-out");
+  const probe = createServer();
+  probe.listen(0, "127.0.0.1"); await once(probe, "listening");
+  const address = probe.address(); assert.ok(address && typeof address === "object");
+  await new Promise<void>(resolve => probe.close(() => resolve()));
+  await mkdir(path.join(root, ".next"));
+  await writeFile(path.join(root, ".next/BUILD_ID"), "fixture");
+  const cli = path.join(root, "node_modules/next/dist/bin/next");
+  await mkdir(path.dirname(cli), { recursive: true });
+  await writeFile(cli, `require('node:http').createServer((_req, res) => res.end('ok')).listen(${address.port}, '127.0.0.1');`);
+  const options = { root, scratchDir, port: address.port };
+  const server = await startServer(options);
+  try {
+    const settings = JSON.parse(await readFile(path.join(server.dataDir, "settings.json"), "utf8"));
+    assert.equal(settings.models.strong.model.id, "provider/claude-fixture");
+    assert.equal(await (await fetch(`${server.baseUrl}/api/chats`)).text(), "ok");
+  } finally { await server.stop(); }
+  assert.deepEqual(await readdir(scratchDir), []);
+  await writeFile(cli, `console.error('fixture startup failure'); process.exitCode = 17;`);
+  await assert.rejects(startServer(options), /Next exited with code 17[\s\S]*fixture startup failure/);
+  assert.deepEqual(await readdir(scratchDir), []);
 });
 
 test("A/B按场景ID匹配、缺失评分不冒充0；HTML正文转义", () => {
