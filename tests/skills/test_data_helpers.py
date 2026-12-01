@@ -127,24 +127,31 @@ class DataHelpersTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), before)
         self.assertEqual(sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")), ["chats", "chats/chat_one.json"])
 
-    def test_future_chat_version_is_refused(self):
-        self.save_chat(version=2)
-        with self.assertRaisesRegex(_data.DataError, "Update the skill"):
-            _data.read_chat(self.root, "chat_one")
-        self.save_chat(version=True)
-        with self.assertRaisesRegex(_data.DataError, "invalid version"):
-            _data.read_chat(self.root, "chat_one")
+    def test_future_chat_version_preserves_known_and_additional_fields(self):
+        self.save_chat(version=2, futureField={"layout": "wide"})
+        chat = _data.read_chat(self.root, "chat_one")
+        self.assertEqual(chat, self.record(version=2, futureField={"layout": "wide"}))
 
-    def test_pre_native_parts_dialect_is_not_silently_empty(self):
-        self.save_chat(messages=[{"role": "user", "parts": [{"type": "text", "text": "old shape"}]}])
-        with self.assertRaisesRegex(_data.DataError, "older UIMessage"):
-            _data.read_chat(self.root, "chat_one")
+    def test_old_parts_supply_text_without_discarding_other_parts(self):
+        parts = [{"type": "text", "text": "old "}, {"type": "futurePart", "value": 7},
+                 {"type": "text", "text": "shape"}]
+        self.save_chat(messages=[{"role": "user", "parts": parts}])
+        self.assertEqual(_data.read_chat(self.root, "chat_one")["messages"],
+                         [{"role": "user", "parts": parts, "content": "old shape"}])
 
-    def test_read_chat_rejects_missing_and_mismatched_records(self):
+    def test_read_chat_uses_filename_and_blank_metadata(self):
+        (self.root / "chats").mkdir()
+        target = self.root / "chats" / "chat_one.json"
+        target.write_text('{"id": "chat_other", "messages": {"unusable": true}}', encoding="utf-8")
+        self.assertEqual(_data.read_chat(self.root, "chat_one"),
+                         {"id": "chat_one", "title": "", "createdAt": "", "updatedAt": "", "messages": []})
+
+    def test_read_chat_reports_missing_files_and_non_object_records(self):
         with self.assertRaisesRegex(_data.DataError, "not found"):
             _data.read_chat(self.root, "chat_one")
-        self.save_chat(id="chat_other")
-        with self.assertRaisesRegex(_data.DataError, "mismatch"):
+        (self.root / "chats").mkdir()
+        (self.root / "chats" / "chat_one.json").write_text("null", encoding="utf-8")
+        with self.assertRaisesRegex(_data.DataError, "not a JSON object"):
             _data.read_chat(self.root, "chat_one")
 
     def test_read_chat_rejects_path_in_place_of_id(self):
