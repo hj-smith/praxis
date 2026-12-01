@@ -147,7 +147,7 @@ class GraphTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in self.result("propositions", "--session", "chat_old")], ["n_b"])
         self.assertEqual(self.result("propositions", "--session", "nonexistent"), [])
 
-    def test_bad_chat_metadata_is_isolated_and_diagnosed(self):
+    def test_graph_labels_use_available_chat_metadata_and_warn_about_unreadable_files(self):
         self.fixture()
         corrupted = self.root / "chats" / "chat_old.json"
         corrupted.write_text("{torn", encoding="utf-8")
@@ -159,29 +159,34 @@ class GraphTests(unittest.TestCase):
             "id": "src_notes", "title": "Older parts metadata", "createdAt": "2026-01-01",
             "updatedAt": "2026-01-01", "messages": [{"role": "assistant", "parts": []}],
         })
-        self.write_json("chats/chat_mismatch.json", {
-            "id": "another_id", "title": "Wrong filename", "createdAt": "2026-01-01",
-            "updatedAt": "2026-01-01", "messages": [],
-        })
+        self.write_json("chats/chat_mismatch.json", {"id": "another_id", "messages": "future shape"})
+        with (self.root / "graph" / "nodes.jsonl").open("a", encoding="utf-8") as ledger:
+            for identifier in ("chat_future", "chat_mismatch"):
+                ledger.write(json.dumps(node(f"n_{identifier}", identifier)) + "\n")
         before = snapshot(self.root)
         for arguments, format in [(("sessions",), "json"), (("propositions",), "markdown")]:
             with self.subTest(arguments=arguments):
                 status, output, diagnostics = self.invoke(*arguments, format=format)
                 self.assertEqual(status, 0, diagnostics)
-                for name in ("chat_old.json", "chat_future.json", "src_notes.json", "chat_mismatch.json"):
-                    self.assertIn(name, diagnostics)
-                for reason in ("format 2", "older UIMessage/parts", "filename/ID mismatch", "skipped"):
-                    self.assertIn(reason, diagnostics)
+                self.assertIn("chat_old.json", diagnostics)
+                self.assertIn("Cannot read", diagnostics)
+                self.assertIn("skipped", diagnostics)
+                for name in ("chat_future.json", "src_notes.json", "chat_mismatch.json"):
+                    self.assertNotIn(name, diagnostics)
                 if format == "json":
                     sessions = {item["id"]: item for item in json.loads(output)["records"]}
                     self.assertEqual(sessions["chat_old"]["name"], "chat_old")
                     self.assertIsNone(sessions["chat_old"]["createdAt"])
                     self.assertEqual(sessions["chat_new"]["name"], "Recent conversation")
-                    self.assertEqual(sessions["src_notes"]["name"], "/never/open/these notes.md")
+                    self.assertEqual(sessions["src_notes"]["name"], "Older parts metadata")
+                    self.assertEqual(sessions["chat_future"]["name"], "Future metadata")
+                    self.assertEqual(sessions["chat_mismatch"], {"id": "chat_mismatch", "name": "", "kind": "chat",
+                                                                 "createdAt": "", "updatedAt": "", "propositions": 1})
                 else:
                     self.assertIn("First precise statement", output)
                     self.assertIn("Recent conversation", output)
-                    self.assertIn("/never/open/these notes.md", output)
+                    self.assertIn("Older parts metadata", output)
+                    self.assertIn("Future metadata", output)
         self.assertEqual(snapshot(self.root), before)
 
     def test_explicit_empty_query_and_ids_rejected_but_whitespace_accepted(self):
