@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
+import { NextRequest } from "next/server";
+import { proxy } from "../proxy.ts";
 import { createAssistantMessageEventStream, fauxAssistantMessage } from "@earendil-works/pi-ai";
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), "lh-services-trash-"));
@@ -154,7 +156,7 @@ test("model services saves and purges the legacy custom provider without constru
 	assert.equal(constructor.mock.callCount(), 0);
 });
 
-test("model services preserves the same-origin rule and reports the original write failure", async (t) => {
+test("Proxy rejects cross-site model service writes and the route returns the original write failure", async (t) => {
 	const baseUrl = "https://legacy-existing.example.test/v1";
 	const initialKey = "old-fixture-key";
 	const original = authorizeFixture({ baseUrl, authMode: "apiKey", models: [{ id: "m" }] }, initialKey);
@@ -162,7 +164,7 @@ test("model services preserves the same-origin rule and reports the original wri
 	const key = "new-fixture-key";
 	const body = { action: "save", provider: { id: "custom", type: "openai", name: "Custom", authMode: "apiKey", baseUrl }, key };
 	const upstream = t.mock.method(globalThis, "fetch", async () => Response.json({ data: [{ id: "m" }] }));
-	const rejected = await POST(new Request(url, { method: "POST", body: JSON.stringify(body), headers: { origin: "http://different.test" } }));
+	const rejected = proxy(new NextRequest("http://localhost/api/model-services", { method: "POST", headers: { origin: "http://different.test" } }));
 	assert.equal(rejected.status, 403);
 	assert.equal(upstream.mock.callCount(), 0);
 	const rename = fs.renameSync;
@@ -170,7 +172,7 @@ test("model services preserves the same-origin rule and reports the original wri
 		if (to === settingsFile) throw new Error(`ENOSPC: disk is full while saving ${key}`);
 		return rename(from, to);
 	});
-	const failed = await post(body);
+	const failed = await POST(new Request(url, { method: "POST", body: JSON.stringify(body) }));
 	assert.equal(failed.status, 500);
 	assert.deepEqual(await failed.json(), { error: "ENOSPC: disk is full while saving [redacted]" });
 	assert.deepEqual(stored().customProvider, original);

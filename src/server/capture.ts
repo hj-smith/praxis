@@ -1,5 +1,5 @@
 import { captureStore, CaptureError } from "../store/capture.ts";
-import { MAX_CAPTURE_BODY_BYTES, type CaptureInput, type TeachingFlagInput } from "../core/capture.ts";
+import type { CaptureInput, TeachingFlagInput } from "../core/capture.ts";
 import { teachingTicketEvidence } from "../core/teaching-ticket-evidence.ts";
 import type { GraphNode } from "../core/contracts/graph.ts";
 import type { ReviewEvent } from "../core/review.ts";
@@ -8,28 +8,11 @@ import { stores } from "./stores.ts";
 import { learningCardSummaries } from "./inbox-research.ts";
 import { storeFileErrorResponse } from "../store/read-file.ts";
 
-/** Teaching flags retain their existing request size limit. */
-async function readFlagBody(req: Request): Promise<unknown> {
-	if (Number(req.headers.get("content-length")) > MAX_CAPTURE_BODY_BYTES) throw new CaptureError("Request too large", 413);
-	const reader = req.body?.getReader();
-	const chunks: Uint8Array[] = [];
-	let length = 0;
-	if (reader) {
-		try {
-			for (;;) {
-				const { value, done } = await reader.read(); if (done) break;
-				length += value.length;
-				if (length > MAX_CAPTURE_BODY_BYTES) { await reader.cancel(); throw new CaptureError("Request too large", 413); }
-				chunks.push(value);
-			}
-		} finally { reader.releaseLock(); }
-	}
-	return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-}
-
 export async function captureRequest(req: Request, operation: "capture" | "flag", schedule?: () => unknown, store = captureStore) {
 	try {
-		const body = operation === "capture" ? await req.json() : await readFlagBody(req);
+		let body: unknown;
+		try { body = await req.json(); }
+		catch (error) { throw new CaptureError(error instanceof Error ? error.message : String(error), 400, "capture_failed"); }
 		const owner = req.headers.get("x-lh-capture-owner") ?? "local";
 		const data = operation === "capture" ? store.capture(body as CaptureInput, owner)
 			: store.flag(body as TeachingFlagInput, new Set(stores.graphStore.readNodes().map(node => node.id)), owner);
