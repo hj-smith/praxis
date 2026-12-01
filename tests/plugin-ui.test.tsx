@@ -90,21 +90,19 @@ describe("controlled plugin tree integration", () => {
 		keys.forEach(key => assert.equal(signals.get(key)!.aborted, true));
 	}));
 
-	it("validates mount/update before mutating owned DOM and leaves aborted handles inert", () => withDom(async () => {
+	it("tree handles accept controlled rows and stay inert after abort", () => withDom(async () => {
 		const store = createPluginUiStore(), scope = new AbortController();
 		const ui = store.createUi({ signal: scope.signal }), target = document.querySelector<HTMLElement>("#target")!;
 		target.textContent = "caller-owned";
 		const valid: PluginTreeProps = { label: "Files", rows: [{ key: "one", content: "One" }] };
-		const duplicate = [{ key: "same", content: "One" }, { key: "same", content: "Two" }];
+		const next = [{ key: "one", content: "Updated" }, { key: "two", content: "Two" }];
 		try {
-			assert.throws(() => ui.mountTree(target, { ...valid, rows: duplicate }, { signal: scope.signal }), TypeError);
-			assert.equal(target.textContent, "caller-owned"); assert.equal(store.getSnapshot().length, 0);
-			const handle = ui.mountTree(target, valid, { signal: scope.signal }), snapshot = store.getSnapshot();
-			assert.equal(snapshot[0]!.surface, false, "this is an ordinary container widget, not a surface");
-			assert.throws(() => handle.update({ rows: duplicate }), TypeError);
-			assert.equal(store.getSnapshot(), snapshot, "invalid updates cannot replace the current tree");
-			scope.abort(); handle.dispose(); handle.update({ rows: duplicate });
-			ui.mountTree(target, { ...valid, rows: duplicate }, { signal: scope.signal });
+			const handle = ui.mountTree(target, valid, { signal: scope.signal });
+			assert.equal(store.getSnapshot()[0]!.surface, false);
+			handle.update({ rows: next });
+			assert.deepEqual((store.getSnapshot()[0]!.props as PluginTreeProps).rows, next);
+			scope.abort(); handle.dispose(); handle.update({ rows: next });
+			ui.mountTree(target, { ...valid, rows: next }, { signal: scope.signal });
 			assert.equal(store.getSnapshot().length, 0); assert.equal(target.textContent, "caller-owned");
 		} finally { scope.abort(); }
 	}));
@@ -143,6 +141,17 @@ describe("controlled plugin tree integration", () => {
 });
 
 describe("controlled plugin UI", () => {
+	it("settings panel displays the original render error and accepts a corrected schema", () => withDom(async () => {
+		const container = document.querySelector("#root")!;
+		const root = createRoot(container);
+		const malformed = { rows: null } as unknown as Parameters<typeof PluginSettingsRows>[0]["schema"];
+		try {
+			await act(async () => { root.render(<PluginSettingsRows schema={malformed} />); });
+			assert.match(container.querySelector('[role="alert"]')?.textContent ?? "", /Cannot read properties of null.*map/);
+			await act(async () => { root.render(<PluginSettingsRows schema={{ rows: [] }} />); });
+			assert.equal(container.querySelector('[role="alert"]'), null);
+		} finally { await act(async () => { root.unmount(); }); }
+	}));
 	it("renders trusted leading button icons with native sizes and accessible icon-only labels", () => withDom(async () => {
 		const store = createPluginUiStore(), scope = new AbortController();
 		const ui = store.createUi({ signal: scope.signal }), target = document.querySelector<HTMLElement>("#target")!;
@@ -208,24 +217,17 @@ describe("controlled plugin UI", () => {
 		} finally { await act(async () => { scope.abort(); root.unmount(); }); }
 	}));
 
-	it("rejects invalid button icon props atomically and leaves aborted handles inert", () => withDom(async () => {
+	it("forwards button display options and keeps aborted handles inert", () => withDom(async () => {
 		const store = createPluginUiStore(), scope = new AbortController();
 		const ui = store.createUi({ signal: scope.signal }), target = document.querySelector<HTMLElement>("#target")!;
 		target.textContent = "caller-owned";
-		const props: PluginButtonProps = { label: "Run", onClick() {} }, icon = '<svg viewBox="0 0 16 16"><path d="M4 8h8" /></svg>';
-		const invalid: PluginButtonProps[] = [
-			{ ...props, icon: 42 as unknown as string }, { ...props, iconOnly: "yes" as unknown as boolean },
-			{ ...props, iconOnly: true }, { ...props, iconOnly: true, icon: "  " },
-			{ ...props, iconOnly: true, icon, label: "  " },
-		];
+		const props: PluginButtonProps = { label: "Run", onClick() {} };
 		try {
-			for (const value of invalid) assert.throws(() => ui.mountButton(target, value, { signal: scope.signal }), TypeError);
-			assert.equal(target.textContent, "caller-owned"); assert.equal(store.getSnapshot().length, 0);
-			const handle = ui.mountButton(target, props, { signal: scope.signal }), snapshot = store.getSnapshot();
-			assert.throws(() => handle.update({ label: "Not accepted", iconOnly: true }), TypeError);
-			assert.equal(store.getSnapshot(), snapshot); assert.equal((snapshot[0]!.props as PluginButtonProps).label, "Run");
+			const handle = ui.mountButton(target, props, { signal: scope.signal });
+			handle.update({ label: "Updated", iconOnly: true });
+			assert.equal((store.getSnapshot()[0]!.props as PluginButtonProps).label, "Updated");
 			scope.abort(); handle.update({ iconOnly: true }); handle.dispose();
-			ui.mountButton(target, invalid[0]!, { signal: scope.signal });
+			ui.mountButton(target, { ...props, iconOnly: true }, { signal: scope.signal });
 			assert.equal(target.textContent, "caller-owned"); assert.equal(store.getSnapshot().length, 0);
 		} finally { scope.abort(); }
 	}));

@@ -172,6 +172,25 @@ test("omitted maxTurns permits corrections beyond the old budget and stops at th
 	assert.equal(saved.usage?.steps, 21);
 });
 
+test("worker listener failures reach logs and the live snapshot without changing the outcome", async t => {
+	const errors = t.mock.method(console, "error", (..._args: unknown[]) => {});
+	const f = fixture(t);
+	f.register();
+	const started = f.service.start("worker", options());
+	const initial = new Error("initial boom");
+	assert.throws(() => f.service.subscribe(started.id, () => { throw initial; }), error => error === initial);
+	const seen: string[] = [];
+	f.service.subscribe(started.id, snapshot => { if (snapshot.activity) seen.push(snapshot.activity); });
+	const live = new Error("live boom");
+	f.service.subscribe(started.id, snapshot => { if (snapshot.status === "running") throw live; });
+	assert.equal((await f.service.wait(started.id)).status, "succeeded");
+	await tick();
+	assert.ok(seen.includes(live.message));
+	assert.ok(errors.mock.calls.some(call => call.arguments.includes(live)));
+	assert.equal(f.service.get(started.id).activity, live.message);
+	assert.equal(f.store.get(started.id)?.status, "succeeded");
+});
+
 test("cancel fences async validation; waiter abort and unsubscription do not cancel the task", async t => {
 	const validating = deferred<void>(); const release = deferred<void>();
 	const f = fixture(t); f.register({ validateResult: async () => { validating.resolve(); await release.promise; } });

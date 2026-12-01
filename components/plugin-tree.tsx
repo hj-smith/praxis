@@ -7,27 +7,6 @@ import { navigateTreeRows } from "./tree-navigation";
 import { useOptionalInteractionLayers, isInteractionElementVisible } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 
-/** Private widget validation: validate the full controlled update before mounting. */
-export function validatePluginTree(tree: PluginTreeProps): void {
-	const columns = new Set<string>();
-	for (const column of tree.columns ?? []) {
-		if (typeof column.key !== "string" || columns.has(column.key)) throw new TypeError("Tree column keys must be unique strings.");
-		columns.add(column.key);
-		if (typeof column.width === "number" ? !Number.isFinite(column.width) || column.width < 0 : typeof column.width !== "string" || !column.width.trim()) {
-			throw new TypeError("Tree column width must be a finite nonnegative number or a nonblank CSS width string.");
-		}
-	}
-	const rows = new Set<string>();
-	const visit = (entries: readonly PluginTreeRow[]) => {
-		for (const row of entries) {
-			if (typeof row.key !== "string" || rows.has(row.key)) throw new TypeError("Tree row keys must be globally unique strings.");
-			rows.add(row.key);
-			if (row.children) visit(row.children);
-		}
-	};
-	visit(tree.rows);
-}
-
 function Content({ value, renderContent }: { value: PluginTreeContent; renderContent: (content: PluginUiContent) => ReactNode }) {
 	return typeof value === "string" ? value : renderContent(value);
 }
