@@ -36,21 +36,13 @@ describe("parseGeneralSettingsBody", () => {
 });
 
 describe("parseAgentSettingsBody", () => {
-	it("worker concurrency rounds and clips finite numbers; absent resets to the default", () => {
-		for (const value of [1, 8, 100_000, Number.MAX_SAFE_INTEGER]) {
+	it("keeps the legacy concurrency field verbatim", () => {
+		for (const value of [1, 1.5, "8", null, { previous: 3 }]) {
 			assert.deepEqual(parseAgentSettingsBody({ workerRequestConcurrency: value, tools: { research: false } }), {
 				ok: true, settings: { workerRequestConcurrency: value, tools: { research: false } },
 			});
 		}
-		for (const [input, expected] of [[0, 1], [-1, 1], [1.5, 2], [Number.MAX_SAFE_INTEGER + 1, Number.MAX_SAFE_INTEGER]]) {
-			assert.deepEqual(parseAgentSettingsBody({ workerRequestConcurrency: input }), { ok: true, settings: { workerRequestConcurrency: expected } });
-		}
-		for (const value of [NaN, Infinity, -Infinity, "8", "", null, true, [], {}]) {
-			const result = parseAgentSettingsBody({ workerRequestConcurrency: value });
-			assert.equal(result.ok, false, String(value));
-			if (!result.ok) assert.match(result.error, /workerRequestConcurrency must be a number/);
-		}
-		assert.deepEqual(parseAgentSettingsBody({ workerRequestConcurrency: undefined }), { ok: true, settings: {} });
+		assert.deepEqual(parseAgentSettingsBody({}), { ok: true, settings: {} });
 	});
 
 	it("models: valid roles with model pair and/or thinkingLevel; unknown roles are ignored", () => {

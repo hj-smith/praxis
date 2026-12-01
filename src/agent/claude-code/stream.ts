@@ -26,7 +26,6 @@ import { parseStreamingJson, parseToolCallArguments } from "@earendil-works/pi-a
 
 import { externalCliEnv } from "../../core/auth-env.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
-import { offerWorkerContinuation } from "../worker-request-admission.ts";
 import { createClaudeLauncher } from "./launch.ts";
 import { parseCliLine, type CliBlock, type CliEvent, type CliUsage } from "./cli-events.ts";
 import { ClaudeCodeError } from "./constants.ts";
@@ -262,7 +261,7 @@ class ClaudeTurn {
 		}
 	}
 
-	get waitingForAdmission(): boolean { return !this.finished && this.output.stopReason === "toolUse"; }
+	get waitingForToolCalls(): boolean { return !this.finished && this.output.stopReason === "toolUse"; }
 
 	getIntents(): ToolCall[] { return this.intents; }
 
@@ -450,7 +449,6 @@ class ClaudeProcess implements LiveProcess {
 	private stopping = false;
 	private killTimer: NodeJS.Timeout | undefined;
 	private signal: AbortSignal | undefined;
-	private workerOwner: AbortSignal | undefined;
 	private sourceCalls: ToolCall[] = [];
 	private sourceComplete = false;
 	private admitted: PendingToolCall[] = [];
@@ -514,19 +512,17 @@ class ClaudeProcess implements LiveProcess {
 		this.turn = turn;
 		this.turn.setContextWindow(this.contextWindow);
 		this.sourceComplete = this.sourceCalls.length > 0;
-		this.workerOwner = undefined;
 		this.setSignal(signal);
 		if (this.stopping) return;
 		for (const call of admitted) {
 			const result = results.find((candidate) => candidate.toolCallId === call.id)!;
 			this.bridge.resolveToolCall(call, result);
 		}
-		this.flushAdmissions();
+		this.flushToolCalls();
 	}
 
 	kill(): void {
 		this.pendingError = undefined;
-		this.workerOwner = undefined;
 		this.setSignal(undefined);
 		this.stopChild();
 	}
@@ -573,7 +569,7 @@ class ClaudeProcess implements LiveProcess {
 	}
 
 	/** Only authenticated MCP requests, never stdout intent alone, admit side effects. */
-	flushAdmissions(): void {
+	flushToolCalls(): void {
 		if (this.stopping || this.turn.finished) return;
 		if (this.turn.awaitingRetry && this.bridge.getPendingToolCalls().length > 0) {
 			this.fail("claude CLI called a tool from a response it did not stream");
@@ -596,23 +592,8 @@ class ClaudeProcess implements LiveProcess {
 		this.toolCallIds = pending.map((call) => call.id);
 		this.turn.admit(calls);
 		this.conversation.push(...structuredClone(conversationForReuse([this.turn.getMessage()])));
-		if (this.sessionId) {
-			addLiveProcess(this);
-			const parkedTurn = this.turn;
-			const request = this.signal;
-			offerWorkerContinuation(request, {
-				message: parkedTurn.getMessage(),
-				handoff: owner => {
-					if (this.turn !== parkedTurn || this.signal !== request || (!this.pendingError && (this.stopping || this.closed))) return;
-					// Successful slice cleanup may still abort the request signal.
-					// A parked child (or its pending continuation error) now belongs
-					// to the worker; continueTurn installs the next request signal.
-					this.workerOwner = owner;
-					this.setSignal(owner);
-					return () => { if (this.turn === parkedTurn && this.workerOwner === owner) this.kill(); };
-				},
-			});
-		} else this.kill(); // No trusted scope: return the batch, then use fresh replay.
+		if (this.sessionId) addLiveProcess(this);
+		else this.kill(); // No trusted scope: return the batch, then use fresh replay.
 	}
 
 	private readonly abort = () => {
@@ -651,7 +632,7 @@ class ClaudeProcess implements LiveProcess {
 		if (event.type === "messageStart") this.contextProbe?.refresh();
 		this.turn.handle(event);
 		if (this.turn.finished) { this.kill(); return; }
-		if (event.type === "messageStop" && this.turn.waitingForAdmission) {
+		if (event.type === "messageStop" && this.turn.waitingForToolCalls) {
 			const intents = this.turn.getIntents();
 			// Only rejected bare calls: keep the turn open for the model's retry in its next message.
 			if (intents.length === 0 && this.turn.skippedBareCall) return;
@@ -661,7 +642,7 @@ class ClaudeProcess implements LiveProcess {
 			}
 			this.sourceCalls = intents.filter((call) => !this.cancelledIds.has(call.id));
 			this.sourceComplete = true;
-			this.flushAdmissions();
+			this.flushToolCalls();
 		}
 	}
 
@@ -672,9 +653,7 @@ class ClaudeProcess implements LiveProcess {
 		clearTimeout(this.killTimer);
 		removeLiveProcess(this);
 		if (this.pendingError) addLiveProcess(this);
-		// A parked worker still owns the pending error after the child exits.
-		// Keep the abort listener until that error is consumed or retired.
-		if (!this.pendingError || !this.workerOwner) this.setSignal(undefined);
+		if (!this.pendingError) this.setSignal(undefined);
 		// A structured CLI failure already ended the stream, so exit diagnostics cannot replace it.
 		this.turn.fail(message, "error");
 		removeTurnResources(this.bridge, this.files).catch((error: unknown) => {
@@ -728,7 +707,7 @@ async function startProcess(
 	const input = toClaudeInput(context.messages);
 	let cliProcess: ClaudeProcess | undefined;
 	const bridge = await createToolBridge(input.tools, {
-		onCall: () => cliProcess?.flushAdmissions(),
+		onCall: () => cliProcess?.flushToolCalls(),
 		onError: (error) => cliProcess?.fail(error.message),
 		onCancel: (call) => cliProcess?.cancelCall(call),
 	});

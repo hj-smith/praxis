@@ -27,7 +27,7 @@ import type {
 	ModelSlot,
 	RoleModelOverride,
 } from "../core/settings.ts";
-import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, HEADING_WEIGHT_RANGE, MODEL_SLOTS, parseFileAccessPreferences, PROSE_FONT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE, WORKER_REQUEST_CONCURRENCY_RANGE } from "../core/settings.ts";
+import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, HEADING_WEIGHT_RANGE, MODEL_SLOTS, parseFileAccessPreferences, PROSE_FONT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE } from "../core/settings.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
@@ -151,17 +151,14 @@ function parseBooleanMap(value: unknown, field: string, supported?: readonly str
 	return { map: out };
 }
 
-/** agent: { workerRequestConcurrency?, models?, tools?, prompts? } — model/thinking validity against
+/** Agent model/thinking validity against
  *  the catalog is checked by the route (validateChatSettings discipline);
  *  prompt switch-on membership is checked by the route (needs the store). */
 export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentSettings> {
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const settings: AgentSettings = {};
-	if (raw.workerRequestConcurrency !== undefined) {
-		if (!isFiniteNumber(raw.workerRequestConcurrency)) return { ok: false, error: "workerRequestConcurrency must be a number" };
-		settings.workerRequestConcurrency = clamp(Math.round(raw.workerRequestConcurrency), ...WORKER_REQUEST_CONCURRENCY_RANGE);
-	}
+	if (Object.hasOwn(raw, "workerRequestConcurrency")) settings.workerRequestConcurrency = raw.workerRequestConcurrency;
 	if (raw.models !== undefined) {
 		const models = asRecord(raw.models);
 		if (!models) return { ok: false, error: "models must be an object" };

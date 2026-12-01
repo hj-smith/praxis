@@ -3,7 +3,6 @@ import type { AssistantMessage, ToolResultMessage, Usage } from "@earendil-works
 import { randomUUID } from "node:crypto";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "../models.ts";
 import { usageWasAdmitted } from "../subscription-request-cycle.ts";
-import { createWorkerRequestScope } from "../worker-request-admission.ts";
 import type { ModelRole } from "../../../config.ts";
 
 /**
@@ -41,8 +40,6 @@ export interface SubagentRunOptions {
 	onEvent?: (event: AgentEvent) => void | Promise<void>;
 	/** Guard immediately before each native provider request. */
 	beforeRequest?: () => void | Promise<void>;
-	/** Internal runner exception: conversation compaction is not worker work. */
-	bypassWorkerRequestAdmission?: boolean;
 	/** Per completed assistant message (extraction's step log). */
 	onAssistantMessage?: (message: AssistantMessage, step: number) => void;
 	/** Extra stop rule (extractor: stop after a clean submit). */
@@ -72,7 +69,8 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 	const engine = subagentEngine(opts.role, opts.engine);
 	let turns = 0;
 	const sessionId = randomUUID();
-	const requests = opts.bypassWorkerRequestAdmission ? undefined : createWorkerRequestScope(engine.streamFn, opts.abortSignal);
+	// A Claude child can stay parked between calls. Retire it when the run ends.
+	const lifetime = new AbortController();
 	const agent = new Agent({
 		identity: APP_IDENTITY,
 		// One unsaved conversation per invocation, stable through every turn.
@@ -84,7 +82,10 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 			tools,
 			messages: opts.messages ?? [],
 		},
-		streamFn: requests?.streamFn ?? engine.streamFn,
+		streamFn: (model, context, options) => engine.streamFn(model, context, {
+			...options,
+			signal: options?.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal,
+		}),
 		prepareRequest: async () => {
 			if (opts.abortSignal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
 			await opts.beforeRequest?.();
@@ -140,7 +141,7 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 		else await agent.continue();
 	} finally {
 		opts.abortSignal?.removeEventListener("abort", onAbort);
-		requests?.close();
+		lifetime.abort();
 	}
 
 	if (aborted || opts.abortSignal?.aborted) {
