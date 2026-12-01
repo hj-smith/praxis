@@ -7,13 +7,19 @@ import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-sig
 import { Button } from "@/components/ui/button";
 import { Toggle } from "./controls";
 
-export function claudeCodeStatusLabel(status: ClaudeCodeStatus | null, t: T = englishT): string {
+export function claudeCodeStatusLabel(status: Partial<ClaudeCodeStatus> | null, t: T = englishT): string {
 	switch (status?.state) {
 		case "not-found": return t("settings.notFound");
-		case "meets-minimum": return t("settings.versionMeets", { version: status.version! });
-		case "update-required": return t("settings.versionUpdate", { version: status.version! });
+		case "meets-minimum": return status.version ? t("settings.versionMeets", { version: status.version }) : t("settings.versionUnchecked");
+		case "update-required": return status.version ? t("settings.versionUpdate", { version: status.version }) : t("settings.versionUnchecked");
 		default: return t("settings.versionUnchecked");
 	}
+}
+
+async function responseBody<T>(response: Response): Promise<T> {
+	if (response.ok) return response.json();
+	const body = await response.json().catch(() => null) as { error?: string } | null;
+	throw new Error(body?.error ?? `HTTP ${response.status}`);
 }
 
 export function ClaudeCodeInstallationStatus() {
@@ -22,7 +28,8 @@ export function ClaudeCodeInstallationStatus() {
 	const [loaded, setLoaded] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [status, setStatus] = useState<ClaudeCodeStatus | null>(null);
+	const [status, setStatus] = useState<Partial<ClaudeCodeStatus> | null>(null);
+	const [statusError, setStatusError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const request = useRef<AbortController | null>(null);
 	const settingsRead = useRef<AbortController | null>(null);
@@ -35,15 +42,14 @@ export function ClaudeCodeInstallationStatus() {
 		setLoaded(false);
 		try {
 			const response = await fetch("/api/settings", { cache: "no-store", signal: controller.signal });
-			if (!response.ok) throw new Error("settings unavailable");
-			const body = await response.json() as { settings: UserSettings | null };
+			const body = await responseBody<{ settings?: UserSettings | null } | null>(response);
 			if (!controller.signal.aborted) {
-				setEnabled(body.settings?.claudeCode?.enabled === true);
+				setEnabled(body?.settings?.claudeCode?.enabled === true);
 				setLoaded(true);
 				setError(null);
 			}
-		} catch {
-			if (!controller.signal.aborted) setError(t("settings.claudeLoadFailed"));
+		} catch (cause) {
+			if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : t("settings.claudeLoadFailed"));
 		}
 	}, [t]);
 	useEffect(() => {
@@ -61,15 +67,13 @@ export function ClaudeCodeInstallationStatus() {
 		try {
 			const response = await fetch("/api/settings/claudeCode", { method: "PUT", headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ enabled: next }), signal: controller.signal });
-			if (!response.ok) throw new Error("settings write failed");
-			const body = await response.json() as { settings: UserSettings };
-			if (typeof body.settings?.claudeCode?.enabled !== "boolean") throw new Error("invalid settings response");
+			const body = await responseBody<{ settings?: UserSettings | null } | null>(response);
 			if (!controller.signal.aborted) {
-				setEnabled(body.settings.claudeCode.enabled);
+				setEnabled(body?.settings?.claudeCode?.enabled === true);
 				notifySettingsSaved("claudeCode");
 			}
-		} catch {
-			if (!controller.signal.aborted) setError(t("settings.claudeSaveFailed"));
+		} catch (cause) {
+			if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : t("settings.claudeSaveFailed"));
 		} finally {
 			if (!controller.signal.aborted) setSaving(false);
 		}
@@ -81,16 +85,16 @@ export function ClaudeCodeInstallationStatus() {
 		const controller = new AbortController();
 		request.current = controller;
 		setBusy(true);
+		setStatusError(null);
 		try {
-			const response = await fetch("/api/claude-code", { cache: "no-store", signal: controller.signal, headers: { "x-learnharness-claude-code": "1" } });
-			if (!response.ok) throw new Error("status unavailable");
-			const value = await response.json() as ClaudeCodeStatus;
-			if (!["not-found", "meets-minimum", "update-required", "version-unchecked"].includes(value.state)
-				|| value.minimumVersion !== CLAUDE_CODE_MINIMUM_VERSION
-				|| (value.version !== null && (typeof value.version !== "string" || !/^\d+\.\d+\.\d+$/.test(value.version)))) throw new Error("invalid status");
+			const response = await fetch("/api/claude-code", { cache: "no-store", signal: controller.signal });
+			const value = await responseBody<Partial<ClaudeCodeStatus> | null>(response);
 			if (!controller.signal.aborted) setStatus(value);
-		} catch {
-			if (!controller.signal.aborted) setStatus(null);
+		} catch (cause) {
+			if (!controller.signal.aborted) {
+				setStatus(null);
+				setStatusError(cause instanceof Error ? cause.message : String(cause));
+			}
 		} finally {
 			if (!controller.signal.aborted) setBusy(false);
 		}
@@ -108,12 +112,13 @@ export function ClaudeCodeInstallationStatus() {
 		</div>
 		{error && <p role="alert" className="text-xs text-error">{error}</p>}
 		{enabled && <>
+			{statusError && <p role="alert" className="text-xs text-error">{statusError}</p>}
 			<div className="flex flex-wrap items-center gap-3">
 				<span role="status" className="text-xs text-muted-foreground">{busy ? t("settings.checking") : claudeCodeStatusLabel(status, t)}</span>
 				<Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy} onClick={() => void refresh()} data-testid="claude-code-check-again">{t("settings.checkAgain")}</Button>
 			</div>
 			<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">{t("settings.claudeInstallHint")}</strong> {" "}{t("settings.claudeStartsHint")}</p>
-			<p className="text-xs leading-relaxed text-muted-foreground">{t("settings.claudeChecksHint")}{CLAUDE_CODE_MINIMUM_VERSION}+. <a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">{t("settings.claudeSetup")}</a></p>
+			<p className="text-xs leading-relaxed text-muted-foreground">{t("settings.claudeChecksHint")}{status?.minimumVersion ?? CLAUDE_CODE_MINIMUM_VERSION}+. <a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">{t("settings.claudeSetup")}</a></p>
 			<p className="text-xs leading-relaxed text-muted-foreground">{t("settings.verifyClaims")}</p>
 		</>}
 	</div>;

@@ -7,10 +7,8 @@
  * (src/store/prompt-overrides.ts). Both import THIS grammar so the
  * mirror-layout rules are defined exactly once.
  *
- * Path grammar: "system-prompt.md" (the shared base), "shared/<fragment>"
- * (sources v1: fragments composed by BOTH agents), "prober/<fragment>" /
- * "teacher/<fragment>" — where <fragment> is numeric-prefixed + .md
- * (e.g. 20-teaching.md). POSIX-relative, no traversal, no nesting.
+ * Override paths are relative Markdown filenames in the prompt root or the
+ * existing agent directories. Composition selects its own numeric fragments.
  */
 
 /** A prompt fragment: numeric order key + .md (e.g. 20-teaching.md). Nothing else loads. */
@@ -39,12 +37,6 @@ export interface PromptSegmentInfo {
 	shared: boolean;
 }
 
-/** Validate a segment path against the mirror-layout rules (see module
- *  doc). Exported for the routes, which also check membership in the
- *  CURRENT source segment list. */
 export function isValidSegmentPath(segmentPath: string): boolean {
-	if (segmentPath === "system-prompt.md") return true;
-	const m = /^(?:language\/)?(prober|teacher|practice|shared)\/([\w.-]+\.md)$/.exec(segmentPath);
-	if (!m || m[2] === undefined) return false;
-	return FRAGMENT_RE.test(m[2]);
+	return /^(?:(?:language\/)?(?:prober|teacher|practice|shared)\/)?[\w-][\w.-]*\.md$/.test(segmentPath);
 }

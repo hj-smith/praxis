@@ -27,14 +27,13 @@ function fixture(probe: (init?: RequestInit) => Promise<Response>, enabled = tru
 		if (url === "/api/settings") return Response.json({ settings: { version: 1, claudeCode: { enabled: on } } });
 		if (url === "/api/settings/claudeCode") {
 			assert.equal(init?.method, "PUT"); assert.equal(new Headers(init.headers).get("Content-Type"), "application/json");
-			if (failSave) return new Response(null, { status: 500 });
+			if (failSave) return Response.json({ error: "fixture settings write failed" }, { status: 500 });
 			on = JSON.parse(String(init.body)).enabled;
 			return Response.json({ settings: { version: 1, claudeCode: { enabled: on } } });
 		}
 		if (url === "/api/models") return Response.json({ models: on ? [{ provider: "claude-code", id: "sonnet" }] : [] });
 		assert.equal(url, "/api/claude-code");
 		assert.equal(init?.cache, "no-store");
-		assert.equal(new Headers(init?.headers).get("x-learnharness-claude-code"), "1");
 		return probe(init);
 	}) as typeof fetch;
 	return calls;
@@ -103,7 +102,7 @@ test("failed opt-in save stays collapsed/off and never probes", async () => {
 	const calls = fixture(async () => assert.fail("must not probe"), false, true);
 	await mount(); await act(async () => toggle().click());
 	assert.equal(toggle().getAttribute("aria-checked"), "false"); assert(!button());
-	assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /Could not save/);
+	assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /fixture settings write failed/);
 	assert(!calls.includes("GET /api/claude-code"));
 });
 
@@ -116,15 +115,24 @@ test("slow checks disable recheck; switching off aborts pending version work wit
 	await act(async () => resolve(Response.json(status("meets-minimum", "2.1.310")))); assert.equal(label(), undefined);
 });
 
-for (const failure of ["network", "http", "payload"] as const) test(`${failure} failure never retains a stale meets-minimum status`, async () => {
+for (const failure of ["network", "http"] as const) test(`${failure} failure reports the cause and clears stale status`, async () => {
 	let calls = 0;
 	fixture(async () => {
 		if (++calls === 1) return Response.json(status("meets-minimum", "2.1.310"));
 		if (failure === "network") throw new Error("offline");
-		return failure === "http" ? new Response(null, { status: 503 }) : Response.json({ state: "authenticated" });
+		return Response.json({ error: "fixture probe unavailable" }, { status: 503 });
 	});
 	await mount(); assert.equal(label(), "Version 2.1.310 · meets minimum");
 	await act(async () => button().click()); assert.equal(label(), "Version could not be checked"); assert(!button().disabled);
+	assert.equal(document.querySelector('[role="alert"]')?.textContent, failure === "network" ? "offline" : "fixture probe unavailable");
+});
+
+test("displays partial status from a newer endpoint", async () => {
+	fixture(async () => Response.json({ state: "meets-minimum", version: "2.2.0-preview", minimumVersion: "2.2.0", futureStatusVersion: 2 }));
+	await mount();
+	assert.equal(label(), "Version 2.2.0-preview · meets minimum");
+	assert.match(document.body.textContent ?? "", /2\.2\.0\+/);
+	assert.equal(claudeCodeStatusLabel({ state: "meets-minimum" }), "Version could not be checked");
 });
 
 function CatalogReader() {
