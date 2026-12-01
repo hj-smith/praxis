@@ -69,7 +69,6 @@ import type React from "react";
 import {
 	clamp,
 	COMPACTION_THRESHOLD_FLOOR,
-	WORKER_REQUEST_CONCURRENCY_RANGE,
 	MODEL_SLOTS,
 	SEARCH_ENGINES,
 	resolveSettings,
@@ -168,14 +167,6 @@ export function composeAddFolder(agent: AgentSettings | undefined, folder: strin
 /** Remove only the chosen entry, including when paths repeat. */
 export function composeRemoveFolder(agent: AgentSettings | undefined, index: number): AgentSettings {
 	return { ...agent, fileAccess: { restricted: agent?.fileAccess?.restricted ?? false, folders: (agent?.fileAccess?.folders ?? []).filter((_, i) => i !== index) } };
-}
-
-/** Empty removes the override. Numeric drafts round to the nearest in-range integer. */
-export function composeWorkerRequestConcurrency(agent: AgentSettings | undefined, value: string): AgentSettings {
-	const next = { ...agent };
-	if (value.trim() === "") delete next.workerRequestConcurrency;
-	else next.workerRequestConcurrency = clamp(Math.round(Number(value)), ...WORKER_REQUEST_CONCURRENCY_RANGE);
-	return next;
 }
 
 /** The quizzing mechanics (owner 2026-09-27): a segmented control, not a
@@ -582,7 +573,6 @@ export function AgentSection({
 	// Resolved through the SAME core resolver the server's effective
 	// settings use (the GraphSection precedent): the hint and placeholder
 	// report exactly the number the trigger waits for.
-	const resolvedAgent = resolveSettings(agent === undefined ? null : { version: 1, agent }).agent;
 	const resolvedCompaction = resolveSettings(
 		compaction === undefined ? null : { version: 1, compaction },
 	).compaction;
@@ -737,22 +727,6 @@ export function AgentSection({
 					);
 				})}
 				<ModelCatalogRefreshRow />
-				<SettingsRow
-					label={t("upstream.agentConcurrentWorkers")}
-					hint={t("upstream.agentConcurrentHint")}
-					testid="worker-request-concurrency-row"
-				>
-					<CommitInput
-						type="number"
-						min={WORKER_REQUEST_CONCURRENCY_RANGE[0]}
-						step={1}
-						value={String(agent?.workerRequestConcurrency ?? "")}
-						placeholder={String(resolvedAgent.workerRequestConcurrency)}
-						ariaLabel={t("upstream.agentConcurrentWorkers")}
-						testid="input-worker-request-concurrency"
-						onCommit={(value) => onSectionChange(composeWorkerRequestConcurrency(agent, value))}
-					/>
-				</SettingsRow>
 			</SettingsGroup>
 
 			<SettingsGroup label={t("settings.tools")} testid="group-tools">

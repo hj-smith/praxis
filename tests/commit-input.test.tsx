@@ -245,23 +245,15 @@ it("all built-in number adapters preserve normalization and empty/unset acknowle
 	await f.type(input, ""); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, undefined);
 }));
 
-it("worker/compaction adapters acknowledge invalid, accepted and unset outcomes", async () => fixture(async f => {
-	const agent: AgentSettings[] = [];
+it("compaction accepts and clears numeric overrides", async () => fixture(async f => {
 	const compaction: CompactionSettings[] = [];
 	function Agent() {
-		const [value, setValue] = React.useState<AgentSettings>({});
 		const [compact, setCompact] = React.useState<CompactionSettings>({});
-		return <AgentSection agent={value} models={undefined} graph={undefined} compaction={compact}
-			onModelsChange={() => {}} onSectionChange={next => { agent.push(next); setValue(next); return true; }}
+		return <AgentSection agent={{ workerRequestConcurrency: 1 }} models={undefined} graph={undefined} compaction={compact}
+			onModelsChange={() => {}} onSectionChange={() => true}
 			onCompactionChange={next => { compaction.push(next); setCompact(next); return true; }} />;
 	}
 	await f.render(<Agent />);
-	const input = f.input('[data-testid="input-worker-request-concurrency"]');
-	await f.type(input, "1.5"); await f.key(input, "Escape");
-	assert.equal(agent.at(-1)?.workerRequestConcurrency, 2); assert.equal(input.value, "2");
-	await f.type(input, "-1"); await f.blur(input);
-	assert.equal(agent.at(-1)?.workerRequestConcurrency, 1); assert.equal(input.value, "1");
-	await f.type(input, ""); await f.blur(input); assert.equal(agent.at(-1)?.workerRequestConcurrency, undefined);
 	const threshold = f.input('[data-testid="input-compaction-threshold"]');
 	await f.type(threshold, "1"); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, 32000);
 	await f.type(threshold, "0"); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, 32000); assert.equal(threshold.value, "32000");

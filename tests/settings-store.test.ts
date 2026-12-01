@@ -36,16 +36,15 @@ afterEach(() => {
 });
 
 describe("the settings store", () => {
-	it("persists worker concurrency, drops invalid disk values, and resets to 8 when unset", () => {
+	it("retains old concurrency fields on disk without resolving them", () => {
 		writeSettings({ version: 1, agent: { workerRequestConcurrency: 29, tools: { research: false } } });
 		assert.deepEqual(readSettings()?.agent, { workerRequestConcurrency: 29, tools: { research: false } });
 		assert.equal(JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf-8")).agent.workerRequestConcurrency, 29);
 		fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ version: 1, agent: { workerRequestConcurrency: 1.5, tools: { research: false } } }));
-		assert.deepEqual(readSettings()?.agent, { tools: { research: false } });
-		assert.equal(resolveSettings(readSettings()).agent.workerRequestConcurrency, 8);
-		writeSettings({ version: 1, agent: { tools: { research: false } } });
-		assert.equal("workerRequestConcurrency" in JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf-8")).agent, false);
-		assert.equal(resolveSettings(readSettings()).agent.workerRequestConcurrency, 8);
+		assert.deepEqual(readSettings()?.agent, { workerRequestConcurrency: 1.5, tools: { research: false } });
+		writeSettings(readSettings()!);
+		assert.equal(JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf-8")).agent.workerRequestConcurrency, 1.5);
+		assert.equal(Object.hasOwn(resolveSettings(readSettings()).agent, "workerRequestConcurrency"), false);
 	});
 
 	it("code ligatures persist in either state; omitted and invalid existing settings resolve OFF", () => {

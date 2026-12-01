@@ -4,7 +4,6 @@ import { normalizeContext } from "@earendil-works/pi-ai";
 import { processImage, type ProcessImageResult } from "../image-processing/index.ts";
 import { Type } from "typebox";
 import { piEngineFor, type PiEngine, type ThinkingLevel } from "../models.ts";
-import { createWorkerRequestScope } from "../worker-request-admission.ts";
 import type { VisualResult } from "../../core/contracts.ts";
 import type { LearnerImage } from "../tools/learner-image.ts";
 import type { PdfFigureImage, PdfFigureSource } from "../tools/pdf-figure.ts";
@@ -268,21 +267,21 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 	/** The svg shown in the most recent render (null = never rendered). */
 	let renderedSvg: string | null = null;
 	let finalText = "";
-	const requests = createWorkerRequestScope(engine.streamFn, opts.abortSignal);
-	const streamEngine = { ...engine, streamFn: requests.streamFn };
+	const lifetime = new AbortController();
+	const signal = opts.abortSignal ? AbortSignal.any([opts.abortSignal, lifetime.signal]) : lifetime.signal;
 
 	try {
 		for (let iteration = 0; maxIterations === undefined || iteration < maxIterations; iteration++) {
 			// One model call per iteration (streamSimple, no agent loop — this
 			// loop owns tool execution and the image-in-the-loop injection).
 			const result = await streamOnce(
-				streamEngine,
+				engine,
 				systemPrompt,
 				messages,
 				toolDeclarations,
 				sessionId,
 				reasoning,
-				opts.abortSignal,
+				signal,
 			);
 			// Money channel: each iteration is one model call.
 			opts.onUsage?.(result.usage);
@@ -488,7 +487,7 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 		const msg = err instanceof Error ? err.message : String(err);
 		return { svg: "", notes: `FAILED: the maker crashed — ${msg}` };
 	} finally {
-		requests.close();
+		lifetime.abort();
 	}
 
 	// Iteration limit: deliver the last written SVG only if it was looked at.

@@ -23,7 +23,6 @@ process.env = {
 	LH_DATA_DIR: path.join(scratch, "data"), LH_AUTH_FILE: path.join(scratch, "auth.json"),
 };
 globalThis.fetch = async () => { throw new Error("CLOSED: unexpected network request"); };
-const { configureWorkerRequestAdmission } = await import("../src/agent/worker-request-admission.ts");
 const { runSubagent } = await import("../src/agent/subagents/pi-run.ts");
 const { runVisualMaker } = await import("../src/agent/subagents/visual-maker.ts");
 const { runPdfReaderAgent } = await import("../src/agent/subagents/pdf-reader.ts");
@@ -35,7 +34,6 @@ const { createPluginWorkerService } = await import("../src/agent/plugin-workers.
 const { createPluginTaskRecordStore } = await import("../src/store/plugin-task-records.ts");
 const { createExtractionPipeline, extractionStatuses, abortExtraction } = await import("../src/agent/subagents/extraction.ts");
 after(() => {
-	configureWorkerRequestAdmission(() => 8);
 	process.env = originalEnv;
 	globalThis.fetch = originalFetch;
 	fs.rmSync(scratch, { recursive: true, force: true });
@@ -109,7 +107,6 @@ function submit(name: string, value: unknown, onCall?: () => void, gate?: Promis
 }
 
 test("actual audit lock: cancelling middle B cannot let C audit while A still holds audit+merge", { timeout: 8_000 }, async () => {
-	configureWorkerRequestAdmission(() => 8); // admission must not mask lock overlap
 	const graphStore = memoryLedgers();
 	const a = teachingChat("Alpha"), b = teachingChat("Beta"), c = teachingChat("Gamma");
 	const gate = deferred();
@@ -147,8 +144,7 @@ test("actual audit lock: cancelling middle B cannot let C audit while A still ho
 	}
 });
 
-test("shared injected engine: each request releases before tools, and continuations reacquire without nested permits", { timeout: 8_000 }, async () => {
-	configureWorkerRequestAdmission(() => 1);
+test("shared injected engine starts sibling work during a tool call and continues when its result arrives", { timeout: 8_000 }, async () => {
 	const toolEntered = deferred(), toolGate = deferred();
 	let usage = 0, calls = 0;
 	const engine = scripted([
@@ -165,44 +161,52 @@ test("shared injected engine: each request releases before tools, and continuati
 		await toolEntered.promise;
 		// No role: the explicit-engine path used by ctx.workers tasks.
 		assert.equal((await run(engine, { onUsage: () => { usage++; } })).text, "Synthetic answer.");
-		assert.equal(calls, 2, "a running tool does not retain a worker model permit");
+		assert.equal(calls, 2, "the sibling dispatches while the first worker is in a tool");
 		assert.equal(engine.streamFn, sharedStream, "shared engine is not mutated or globally classified");
 	} finally { toolGate.resolve(); await first; }
-	assert.equal(calls, 3, "the first worker's next model request reacquired the same pool");
+	assert.equal(calls, 3, "the first worker continues after its tool result");
 	assert.equal(usage, 3, "money channel still sees one admitted step per request");
 });
 
-test("raw PDF + visual loops share request admission with the native worker runner", { timeout: 8_000 }, async () => {
-	configureWorkerRequestAdmission(() => 1);
-	const gate = deferred(), entered = deferred();
-	let active = 0, peak = 0, visualCalls = 0, nativeCalls = 0, pdfUsage = 0, visualUsage = 0;
-	const observed = (onCall: () => void, hold?: Promise<void>) => scripted([async () => {
-		onCall(); active++; peak = Math.max(peak, active);
-		try { await hold; return answer(); } finally { active--; }
-	}]);
-	const pdf = runPdfReaderAgent({ path: path.join(import.meta.dirname, "fixtures/sample-3page.pdf"), question: "Synthetic?" }, {
-		engine: observed(() => entered.resolve(), gate.promise), headless, maxIterations: 1, onUsage: () => { pdfUsage++; },
+test("PDF, visual and native background requests all dispatch before any completes", { timeout: 8_000 }, async (t) => {
+	const gate = deferred();
+	const started = performance.now();
+	const timings: Record<string, { start: number; done?: number }> = {};
+	const observed = (label: string, first = answer(), more: FauxResponseStep[] = []) => scripted([async () => {
+		timings[label] = { start: Math.round(performance.now() - started) };
+		await gate.promise;
+		return first;
+	}, ...more]);
+	const completed = <T>(label: string, work: Promise<T>) => work.then(result => {
+		timings[label]!.done = Math.round(performance.now() - started);
+		return result;
 	});
-	const work: Promise<unknown>[] = [pdf];
+	const pdfFirst = fauxAssistantMessage([fauxToolCall("pdf_extract", { pages: "1" })], { stopReason: "toolUse" });
+	const pdf = completed("pdf", runPdfReaderAgent({ path: path.join(import.meta.dirname, "fixtures/sample-3page.pdf"), question: "Synthetic?" }, {
+		engine: observed("pdf", pdfFirst, [answer()]), headless, maxIterations: 2,
+	}));
+	const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="white"/></svg>';
+	const visualFirst = fauxAssistantMessage([fauxToolCall("write_svg", { svg }), fauxToolCall("render_svg", {})], { stopReason: "toolUse" });
+	const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==", "base64");
+	const visual = completed("visual", runVisualMaker({ brief: "Synthetic" }, {
+		engine: observed("visual", visualFirst, [answer()]), headless: { ...headless, renderSvg: async () => png }, maxIterations: 2,
+	}));
+	const native = completed("native", run(observed("native")));
 	try {
-		await entered.promise;
-		work.push(runVisualMaker({ brief: "Synthetic" }, { engine: observed(() => { visualCalls++; }), headless, maxIterations: 1, onUsage: () => { visualUsage++; } }));
-		work.push(run(observed(() => { nativeCalls++; })));
-		await flush();
-		assert.equal(visualCalls, 0, "queued visual request never invokes transport");
-		assert.equal(nativeCalls, 0, "queued native request never invokes transport");
+		await until(() => Object.keys(timings).length === 3);
+		assert.ok(Object.values(timings).every(entry => entry.done === undefined));
 		gate.resolve();
-		await Promise.all(work);
-		assert.equal(peak, 1);
-		assert.equal(visualCalls, 1);
-		assert.equal(nativeCalls, 1);
-		assert.equal(pdfUsage, 1);
-		assert.equal(visualUsage, 1);
-	} finally { gate.resolve(); await Promise.allSettled(work); }
+		const results = await Promise.all([pdf, visual, native]);
+		assert.deepEqual(results[0].pagesRead, [1]);
+		assert.equal(results[0].brief, "Synthetic answer.");
+		assert.equal(results[1].svg, svg);
+		assert.equal(results[2].text, "Synthetic answer.");
+		assert.ok(Object.values(timings).every(entry => entry.done !== undefined));
+		t.diagnostic(`start/done elapsed ms: ${JSON.stringify(timings)}`);
+	} finally { gate.resolve(); await Promise.allSettled([pdf, visual, native]); }
 });
 
-test("chat and notes extraction share the configured request limit, not the old fixed-three extraction gate", { timeout: 8_000 }, async () => {
-	configureWorkerRequestAdmission(() => 4);
+test("chat and notes extraction dispatch together and another worker can finish alongside them", { timeout: 8_000 }, async () => {
 	const graphStore = memoryLedgers(), gate = deferred();
 	let extractCalls = 0;
 	const pipeline = (label: string, notes: boolean) => createExtractionPipeline({
@@ -216,29 +220,19 @@ test("chat and notes extraction share the configured request limit, not the old 
 		pipeline("Notes one", true).importNotes({ filePath: "/synthetic/one.md", text: "Notes one is synthetic." }),
 		pipeline("Notes two", true).importNotes({ filePath: "/synthetic/two.md", text: "Notes two is synthetic." }),
 	];
-	let extraCalls = 0, billed = 0;
-	const controller = new AbortController();
-	let extra: Promise<unknown> | undefined;
 	try {
 		await until(() => extractCalls === 4);
-		extra = assert.rejects(run(submit("unused", {}, () => { extraCalls++; }), {
-			abortSignal: controller.signal, onUsage: () => { billed++; },
-		}), { name: "AbortError" });
-		await flush();
-		assert.equal(extraCalls, 0, "all four extraction requests occupy the same worker pool");
-		controller.abort(); await extra;
-		assert.equal(billed, 0, "queued cancellation never becomes a billed model step");
+		assert.equal((await run(scripted([answer()]))).text, "Synthetic answer.");
 		gate.resolve();
 		await Promise.all(work);
 		assert.equal(graphStore.readNodes().length, 4, "both front doors still audit and merge normally");
 	} finally {
-		controller.abort(); gate.resolve();
-		await Promise.allSettled([...work, ...(extra ? [extra] : [])]);
+		gate.resolve();
+		await Promise.allSettled(work);
 	}
 });
 
-test("auditor model requests share admission with other workers, independently of the audit consistency lock", { timeout: 8_000 }, async () => {
-	configureWorkerRequestAdmission(() => 1);
+test("another worker dispatches while an auditor holds the audit consistency lock", { timeout: 8_000 }, async () => {
 	const graphStore = memoryLedgers(), gate = deferred(), entered = deferred();
 	let called = false;
 	const pipeline = createExtractionPipeline({
@@ -251,47 +245,34 @@ test("auditor model requests share admission with other workers, independently o
 	try {
 		await entered.promise;
 		sibling = run(scripted([() => { called = true; return answer(); }]));
-		await flush();
-		assert.equal(called, false, "auditor model traffic uses the same pool as other workers");
-		gate.resolve();
-		await Promise.all([extraction, sibling]);
+		await sibling;
 		assert.equal(called, true);
+		gate.resolve();
+		await extraction;
 		assert.equal(graphStore.readNodes().length, 1);
 	} finally { gate.resolve(); await Promise.allSettled([extraction, ...(sibling ? [sibling] : [])]); }
 });
 
-test("actual ctx.workers service admits user-purpose tasks and never dispatches cancelled queued transport", { timeout: 8_000 }, async () => {
-	configureWorkerRequestAdmission(() => 1);
-	const gate = deferred(), entered = deferred();
-	const worker = run(scripted([async () => { entered.resolve(); await gate.promise; return answer(); }]));
-	let calls = 0, usage = 0;
+test("plugin background tasks persist the provider's rate-limit error while a sibling succeeds", { timeout: 8_000 }, async () => {
+	const error = "429 Too Many Requests: fixture quota exhausted";
+	const rateLimited = scripted([fauxAssistantMessage("", { stopReason: "error", errorMessage: error })]);
+	const store = createPluginTaskRecordStore(path.join(scratch, "plugin-tasks"));
 	const service = createPluginWorkerService({
-		store: createPluginTaskRecordStore(path.join(scratch, "plugin-tasks")),
-		engineFor: () => submit("submit_result", { result: "answer" }, () => { calls++; }),
-		onUsage: () => { usage++; },
+		store,
+		engineFor: (model) => model.id === "limited" ? rateLimited : submit("submit_result", { result: "answer" }),
 	});
 	service.register({ id: "synthetic", instructions: "Return a synthetic result.", resultSchema: Type.String() });
 	try {
-		await entered.promise;
-		const options = { requestId: "queued-user", input: null, prompt: "Synthetic worker", model: { provider: "faux", id: "test" }, purpose: "user" as const, maxTurns: 1 };
-		const queued = service.start("synthetic", options);
-		await until(() => service.get(queued.id).status === "running");
-		await flush();
-		assert.equal(calls, 0, "worker classification is the execution boundary, not purpose=background");
-		service.cancel(queued.id);
-		assert.equal((await service.wait(queued.id)).status, "cancelled");
-		assert.equal(calls, 0);
-		assert.equal(usage, 0);
-		gate.resolve(); await worker;
-		const next = service.start("synthetic", { ...options, requestId: "next-user" });
-		assert.equal((await service.wait(next.id)).status, "succeeded");
-		assert.equal(calls, 1, "the same task runner dispatches after the shared pool clears");
-		assert.equal(usage, 1);
-	} finally { gate.resolve(); await worker; await service.dispose(); }
+		const options = { requestId: "limited", input: null, prompt: "Synthetic worker", model: { provider: "faux", id: "limited" }, purpose: "background" as const, maxTurns: 1 };
+		const limited = service.start("synthetic", options);
+		const sibling = service.start("synthetic", { ...options, requestId: "success", model: { ...options.model, id: "success" } });
+		assert.equal((await service.wait(limited.id)).status, "failed");
+		assert.equal(store.get(limited.id)?.error?.message, error);
+		assert.equal((await service.wait(sibling.id)).status, "succeeded");
+	} finally { await service.dispose(); }
 });
 
-test("same injected engine stays ungated for direct teacher/prober/practice, raw inference and production compaction", { timeout: 8_000 }, async () => {
-	configureWorkerRequestAdmission(() => 1);
+test("a background request does not delay tutoring, raw inference or compaction", { timeout: 8_000 }, async () => {
 	const gate = deferred(), entered = deferred();
 	let calls = 0;
 	const engine = scripted([async () => { entered.resolve(); await gate.promise; return answer(); }, answer(), answer(), answer(), answer(), answer()]);
