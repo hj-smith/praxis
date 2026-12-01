@@ -139,6 +139,28 @@ test("missing config opens the setup window with default size and no minimum", a
 	assert.deepEqual(f.dialogs, []);
 });
 
+test("closing a shell window during a failed reconnect releases its listener", async t => {
+	const f = fixture(t, '{"url":"http://127.0.0.1:3000/today"}');
+	f.boot();
+	await turn();
+	const win = f.windows[0]!;
+	const view = f.views[0]!;
+	const contents = view.webContents;
+	let rejectLoad!: (error: Error) => void;
+	const pending = new Promise<void>((_resolve, reject) => { rejectLoad = reject; });
+	contents.loadURL = () => pending;
+	contents.close = () => {
+		Reflect.deleteProperty(view, "webContents");
+		rejectLoad(new Error("ERR_ABORTED"));
+	};
+	win.webContents.ipc.emit("remote:connect", { sender: win.webContents }, "http://127.0.0.1:3001/today");
+	assert.equal(contents.listenerCount("dom-ready"), 1);
+	win.emit("closed");
+	await turn();
+	assert.equal(contents.listenerCount("dom-ready"), 0);
+	assert.deepEqual(f.dialogs, []);
+});
+
 test("a second launch opens a new window using the saved credentialed address and the same tray", async t => {
 	const saved = "https://fixture-user:fixture-pass@saved.example/today";
 	const f = fixture(t, JSON.stringify({ url: saved, extraField: 42 }));

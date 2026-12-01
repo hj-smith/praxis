@@ -11,12 +11,14 @@ extraMetadata:
   # it must differ from the full LearnHarness app's folder.
   name: praxis
   remoteOnly: true
-  version: 1.1.0
+  version: 1.2.0
 directories:
   output: dist/desktop-client
 files:
   - '!**/*'
   - electron/**/*
+  - '!electron/remote-updater.cjs'
+  - .desktop-client/remote-updater.cjs
   - src/core/themes.ts
   - package.json
 win:
@@ -34,4 +36,6 @@ nsis:
   shortcutName: Praxis
   runAfterFinish: true
   deleteAppDataOnUninstall: false
-publish: null
+publish:
+  - provider: generic
+    url: http://127.0.0.1:3000/desktop-updates/
