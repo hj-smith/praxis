@@ -28,7 +28,7 @@ import type {
 	Tool,
 	ToolResultMessage,
 } from "@earendil-works/pi-ai";
-import { createAssistantMessageEventStream, createModels, fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
@@ -43,7 +43,6 @@ import { createClaudeCodeStreamFunction, toClaudeArgs, toEffort, type RunClaude 
 import { toStreamJsonLine } from "../src/agent/claude-code/transcript.ts";
 import { runSubagent } from "../src/agent/subagents/pi-run.ts";
 import { runResearcherAgent } from "../src/agent/subagents/researcher.ts";
-import { configureWorkerRequestAdmission, createWorkerRequestScope, workerRequestStream } from "../src/agent/worker-request-admission.ts";
 
 const FAKE_CLAUDE = fileURLToPath(new URL("./fixtures/claude-code/fake-claude.mjs", import.meta.url));
 const FIXTURES = fileURLToPath(new URL("./fixtures/claude-code/", import.meta.url));
@@ -1025,11 +1024,6 @@ function admittedClaude(runClaude: RunClaude): StreamFunction {
 	return models.streamSimple.bind(models); // Same lazy forwarding as the production engine.
 }
 
-function singleWorkerSlot(t: TestContext): void {
-	configureWorkerRequestAdmission(() => 1);
-	t.after(() => configureWorkerRequestAdmission(() => 8));
-}
-
 function offlineWorkerTool(execute: () => Promise<string>) {
 	return { name: "read", label: "Read", description: "Read", parameters: Type.Object({ path: Type.String() }),
 		execute: async () => ({ content: [{ type: "text" as const, text: await execute() }], details: null }),
@@ -1038,8 +1032,7 @@ function offlineWorkerTool(execute: () => Promise<string>) {
 
 const HELD_READ = { id: "toolu_worker_held", name: "read", arguments: { path: "offline" } };
 
-test("worker releases its only permit before tools but continues in the same Claude child through Pi lazy forwarding", { timeout: 8000 }, async t => {
-	singleWorkerSlot(t);
+test("a worker continues in the same Claude child through Pi lazy forwarding", { timeout: 8000 }, async t => {
 	const second = { ...HELD_READ, id: "toolu_worker_second" };
 	const source = toToolUseMessage([HELD_READ, second]);
 	source[0] = streamEvent({ type: "message_start", message: { usage: { input_tokens: 7, output_tokens: 10 } } });
@@ -1050,13 +1043,6 @@ test("worker releases its only permit before tools but continues in the same Cla
 		const { child } = getOnlyCall(calls);
 		assert.equal(child.exitCode, null);
 		assert.equal(child.signalCode, null);
-		// A new admitted request must fit while the Claude tool is still running.
-		const competing = workerRequestStream(() => {
-			const stream = createAssistantMessageEventStream();
-			stream.end(fauxAssistantMessage("admitted", { stopReason: "stop" }) as AssistantMessage);
-			return stream;
-		});
-		assert.equal((await competing(getModel(), normalizeContext({ messages: [HI] }), { signal: AbortSignal.timeout(2000) }).result()).stopReason, "stop");
 		return `evidence ${++reads}`;
 	})], {
 		engine: { model: getModel(), streamFn: admittedClaude(runClaude) }, systemPrompt: "Offline", prompt: "Offline", maxTurns: 3,
@@ -1067,7 +1053,7 @@ test("worker releases its only permit before tools but continues in the same Cla
 	await assertCleanedUp(getOnlyCall(calls));
 });
 
-test("uncapped research through normal admission delivers a brief after thirteen Claude tool-use responses", { timeout: 8000 }, async t => {
+test("uncapped research streams a brief after thirteen Claude tool-use responses", { timeout: 8000 }, async t => {
 	const scenario: string[] = [];
 	const queries = Array.from({ length: 26 }, (_, index) => `fixture angle ${index + 1}`);
 	for (let index = 0; index < queries.length; index += 2) {
@@ -1147,49 +1133,21 @@ for (const outcome of ["stop", "cancel", "error"] as const) {
 	});
 }
 
-test("a worker continuation waits for admission; cancellation retires the parked child without invoking transport", { timeout: 8000 }, async t => {
-	singleWorkerSlot(t);
+test("a worker continuation dispatches immediately and can cancel the running child", { timeout: 8000 }, async t => {
 	const { runClaude, calls } = createFakeRun(t, [...toToolUseMessage([HELD_READ]), callTool(HELD_READ), HOLD]);
 	const controller = new AbortController();
+	t.after(() => controller.abort());
 	const transport = admittedClaude(runClaude);
-	let dispatches = 0;
-	const worker = createWorkerRequestScope((...args) => { dispatches++; return transport(...args); }, controller.signal);
-	t.after(() => worker.close());
-	const parked = await runTurn(worker.streamFn, [HI], { signal: controller.signal });
+	const parked = await runTurn(transport, [HI], { signal: controller.signal });
 	const call = getOnlyCall(calls);
-	const blocking = new AbortController();
-	t.after(() => blocking.abort());
-	let started!: () => void;
-	const occupied = new Promise<void>(resolve => { started = resolve; });
-	const blockingResult = workerRequestStream(() => {
-		started();
-		return createAssistantMessageEventStream();
-	})(getModel(), normalizeContext({ messages: [HI] }), { signal: blocking.signal }).result();
-	await occupied;
-	const continuation = worker.streamFn(getModel(), normalizeContext({ systemPrompt: "You are a tutor.", messages: [HI, parked, toToolResult(HELD_READ, "evidence")], tools: [READ_TOOL] }), {
+	const continuation = transport(getModel(), normalizeContext({ systemPrompt: "You are a tutor.", messages: [HI, parked, toToolResult(HELD_READ, "evidence")], tools: [READ_TOOL] }), {
 		sessionId: SESSION_ID, signal: controller.signal,
-	}).result();
-	assert.equal(dispatches, 1);
+	});
+	const result = continuation.result();
 	assert.equal(call.child.signalCode, null);
 	controller.abort();
-	assert.equal((await continuation).stopReason, "aborted");
+	assert.equal((await result).stopReason, "aborted");
 	await assertCleanedUp(call);
-	blocking.abort();
-	assert.equal((await blockingResult).stopReason, "aborted");
-	assert.equal(dispatches, 1, "cancelled queued continuation did not reach transport");
-});
-
-test("abandoning the worker iterator before consuming the tool slice retires the child", { timeout: 8000 }, async t => {
-	const { runClaude, calls } = createFakeRun(t, [...toToolUseMessage([HELD_READ]), callTool(HELD_READ), HOLD]);
-	const scope = createWorkerRequestScope(admittedClaude(runClaude));
-	t.after(() => scope.close());
-	const stream = scope.streamFn(getModel(), normalizeContext({ messages: [HI], tools: [READ_TOOL] }), { sessionId: SESSION_ID });
-	const iterator = stream[Symbol.asyncIterator]();
-	assert.equal((await stream.result()).stopReason, "toolUse"); // The iterator has not consumed the event.
-	const call = getOnlyCall(calls);
-	assert.equal(call.child.signalCode, null);
-	await iterator.return?.();
-	await assertCleanedUp(call); // Before closing the run scope.
 });
 
 test("mismatched result id starts fresh and kills the old process", async (t) => {
@@ -1333,12 +1291,11 @@ test("an admitted parked child still expires and its tool result falls back to f
 	t.after(() => rmSync(dirname(stdinFile), { recursive: true, force: true }));
 	const waiting = createFakeRun(t, [...toToolUseMessage([HELD_READ]), callTool(HELD_READ), HOLD]);
 	const fresh = createFakeRun(t, readFixtureLines("text.jsonl"), { FAKE_CLAUDE_STDIN: stdinFile });
-	const scope = createWorkerRequestScope(admittedClaude((args, options) => (waiting.calls.length === 0 ? waiting : fresh).runClaude(args, options)));
-	t.after(() => scope.close());
-	const message = await runTurn(scope.streamFn, [HI]);
+	const stream = admittedClaude((args, options) => (waiting.calls.length === 0 ? waiting : fresh).runClaude(args, options));
+	const message = await runTurn(stream, [HI]);
 	assert.equal(getOnlyCall(waiting.calls).child.signalCode, null);
 	await assertCleanedUp(getOnlyCall(waiting.calls));
-	const reply = await runTurn(scope.streamFn, [HI, message, toToolResult(HELD_READ, "worker evidence")]);
+	const reply = await runTurn(stream, [HI, message, toToolResult(HELD_READ, "worker evidence")]);
 	assert.equal(getText(reply), "hello there");
 	assert.match(readFileSync(stdinFile, "utf8"), /\[tool result read\].*worker evidence/s);
 	await assertCleanedUp(getOnlyCall(fresh.calls));
@@ -1406,9 +1363,7 @@ for (const worker of [false, true]) test(`a parallel identity failure after a ${
 		JSON.stringify({ fake: "start-call", id: first.id, name: first.name, arguments: first.arguments }),
 		JSON.stringify({ fake: "wait-for-message" }),
 		JSON.stringify({ fake: "call", name: second.name, arguments: second.arguments }), HOLD]);
-	const scope = worker ? createWorkerRequestScope(admittedClaude(runClaude)) : undefined;
-	t.after(() => scope?.close());
-	const stream = scope?.streamFn ?? createClaudeCodeStreamFunction(runClaude);
+	const stream = worker ? admittedClaude(runClaude) : createClaudeCodeStreamFunction(runClaude);
 	const message = await runTurn(stream, [HI]);
 	getOnlyCall(calls).child.send("continue");
 	await waitForExit(getOnlyCall(calls).child);
@@ -1428,14 +1383,12 @@ test("a late MCP compatibility error cannot restore a cancelled worker continuat
 	const fresh = createFakeRun(t, readFixtureLines("text.jsonl"));
 	const transport = admittedClaude((args, options) => (retiring.calls.length === 0 ? retiring : fresh).runClaude(args, options));
 	const controller = new AbortController();
-	const worker = createWorkerRequestScope(transport, controller.signal);
-	t.after(() => worker.close());
-	const parked = await runTurn(worker.streamFn, [HI], { signal: controller.signal });
+	t.after(() => controller.abort());
+	const parked = await runTurn(transport, [HI], { signal: controller.signal });
 	const retired = getOnlyCall(retiring.calls);
 	let stderr = "";
 	retired.child.stderr.on("data", chunk => { stderr += String(chunk); });
 	controller.abort();
-	worker.close();
 	assert.equal(retired.child.killed, true, "retirement has signalled the child");
 	retired.child.send("send late incompatible call");
 	await assertCleanedUp(retired);
@@ -1444,9 +1397,7 @@ test("a late MCP compatibility error cannot restore a cancelled worker continuat
 	await assert.rejects(fetch(getMcpUrl(retired)), "the retired bridge is closed");
 
 	// A synthetic probe reuses the exact lookup key; real worker runs use new IDs.
-	const probe = createWorkerRequestScope(transport);
-	t.after(() => probe.close());
-	const reply = await runTurn(probe.streamFn, [HI, parked, toToolResult(HELD_READ, "evidence")]);
+	const reply = await runTurn(transport, [HI, parked, toToolResult(HELD_READ, "evidence")]);
 	assert.equal(getText(reply), "hello there");
 	await assertCleanedUp(getOnlyCall(fresh.calls));
 });

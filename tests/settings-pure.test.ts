@@ -15,14 +15,13 @@ import {
 	composeSearchEngine,
 	composeSlotModel,
 	composeTool,
-	composeWorkerRequestConcurrency,
 	composeQuizMechanics,
 	sectionedSegments,
 } from "../components/settings/agent-section.tsx";
 import { nextOverrides } from "../components/settings/keyboard-section.tsx";
 import { classifyKeys, keyStatusLine, type ProviderKeyInfo } from "../components/settings/keys-section.tsx";
 import type { AgentSettings, AuthKeyStatus, ModelsSettings } from "../src/core";
-import { resolveSettings, slotsConfigured } from "../src/core";
+import { slotsConfigured } from "../src/core";
 import { setupStage } from "../components/setup-dialog.tsx";
 
 const mocha = BUILTIN_THEMES.find((t) => t.id === "catppuccin-mocha")!;
@@ -166,22 +165,6 @@ describe("Colors block compose helpers — overrides in their two homes", () => 
 });
 
 describe("agent section compose helpers — the replace-whole PUT body", () => {
-	it("worker concurrency rounds and clips numeric drafts, preserving sibling settings", () => {
-		const before: AgentSettings = {
-			workerRequestConcurrency: 3,
-			models: { auditor: { thinkingLevel: "high" } }, tools: { research: false },
-			prompts: { "system-prompt.md": true }, search: { engine: "brave" }, graphTools: { enabled: false },
-		};
-		for (const [draft, value] of [["1", 1], ["1.5", 2], ["8.0", 8], ["1e1", 10], ["-1", 1], ["9007199254740992", Number.MAX_SAFE_INTEGER]] as const) {
-			assert.deepEqual(composeWorkerRequestConcurrency(before, draft), { ...before, workerRequestConcurrency: value });
-		}
-		assert.equal(before.workerRequestConcurrency, 3, "input record is not mutated");
-		const reset = composeWorkerRequestConcurrency(before, "");
-		const { workerRequestConcurrency: _drop, ...siblings } = before;
-		assert.deepEqual(reset, siblings);
-		assert.equal(resolveSettings({ version: 1, agent: reset }).agent.workerRequestConcurrency, 8);
-	});
-
 	it("composeTool carries the rest of the section verbatim", () => {
 		const before = { tools: { demo: false }, prompts: { "system-prompt.md": true } };
 		const after = composeTool(before, "visual", false);
