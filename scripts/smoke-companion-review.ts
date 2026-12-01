@@ -22,10 +22,8 @@ const isolated = {
 	LH_DATA_DIR: data, LH_AUTH_FILE: path.join(root, "empty-credentials-fixture"),
 	LH_MCP_TOKEN_FILE: path.join(root, "absent-legacy-fixture"), LH_MCP_TOKENS_FILE: path.join(root, "mcp-credentials-fixture"),
 	LH_MCP_DISABLE_LEGACY: "1", LH_VOICE_DATA_DIR: path.join(root, "synthetic-voice"),
-	LH_MCP_QUOTA_FILE: path.join(root, "quota.json"), LH_MCP_AUDIT_FILE: path.join(root, "audit.jsonl"),
-	LH_MCP_REVIEW_SESSIONS_FILE: path.join(root, "review-sessions.json"), LH_MCP_DAILY_CAP: "1",
+	LH_MCP_REVIEW_SESSIONS_FILE: path.join(root, "review-sessions.json"),
 	LH_MCP_PORT: String(mcpPort), LH_URL: `http://127.0.0.1:${appPort}`,
-	LH_MCP_RATE_PER_MINUTE: "60", LH_MCP_TRUST_LOOPBACK_PROXY: "0",
 };
 // Do not inherit a desktop instance's private API gate or voice origin.
 delete (isolated as NodeJS.ProcessEnv).LH_PUBLIC_BASE_URL;
@@ -95,12 +93,11 @@ try {
 	}
 	const sessionsAfter = fs.readdirSync(path.join(data, "chats")).length;
 	assert.equal(sessionsAfter, sessionsBefore);
-	assert.equal(fs.existsSync(isolated.LH_MCP_QUOTA_FILE), false);
 	const review = await (await fetch(`${isolated.LH_URL}/api/review`)).json();
 	const persistedEvents = review.events.filter((event: { source: string }) => event.source === "xueban").length;
 	assert.ok(persistedEvents >= toRecord.length);
 	const report = { mode: copySource ? "real MCP -> isolated Next app with copied real learning data" : "real MCP -> isolated Next app", mcp_url: `http://127.0.0.1:${mcpPort}/mcp`, ...(copied ? { copied } : { seeded_due_cards: 12 }),
-		sessions_before: sessionsBefore, sessions_after: sessionsAfter, exclude_active_lessons: !copySource, recorded_items: toRecord.length, persisted_review_events: persistedEvents, daily_cap_charged: false,
+		sessions_before: sessionsBefore, sessions_after: sessionsAfter, exclude_active_lessons: !copySource, recorded_items: toRecord.length, persisted_review_events: persistedEvents,
 		calls: latencies, overall: stats(latencies.map((entry) => entry.ms)),
 		by_tool: Object.fromEntries([...new Set(latencies.map((entry) => entry.tool))].map((tool) => [tool, stats(latencies.filter((entry) => entry.tool === tool).map((entry) => entry.ms))])) };
 	fs.writeFileSync(path.join(root, "results.json"), JSON.stringify(report, null, 2));

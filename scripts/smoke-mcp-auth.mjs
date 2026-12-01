@@ -2,14 +2,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
 
 const dir = await mkdtemp(path.join(tmpdir(), "lh-mcp-smoke-"));
-const env = { ...process.env, LH_VOICE_DATA_DIR: path.join(dir, "voice"), LH_MCP_PORT: "10011", LH_MCP_TOKENS_FILE: path.join(dir, "tokens.json"), LH_MCP_TOKEN_FILE: path.join(dir, "unused-legacy"), LH_MCP_AUDIT_FILE: path.join(dir, "audit.jsonl"), LH_MCP_QUOTA_FILE: path.join(dir, "usage.json"), LH_MCP_DISABLE_LEGACY: "1", LH_MCP_RATE_PER_MINUTE: "8", LH_MCP_DAILY_CAP: "2", LH_MCP_CAPABILITY_PER_MINUTE: "2", LH_MCP_REVIEW_SESSIONS_FILE: path.join(dir, "reviews.json"), LH_MCP_CAPABILITY_GLOBAL_PER_MINUTE: "10", LH_MCP_TRUST_LOOPBACK_PROXY: "0", LH_WAIT_MS: "1" };
-let child; let exited;
+const env = { ...process.env, LH_VOICE_DATA_DIR: path.join(dir, "voice"), LH_MCP_PORT: "10011", LH_MCP_TOKENS_FILE: path.join(dir, "tokens.json"), LH_MCP_TOKEN_FILE: path.join(dir, "unused-legacy"), LH_MCP_DISABLE_LEGACY: "1", LH_MCP_REVIEW_SESSIONS_FILE: path.join(dir, "reviews.json"), LH_WAIT_MS: "1" };
+let child; let exited; let logs = "";
 const probe = createServer();
 const backend = createServer((req, res) => {
 	const data = req.url === "/api/chats" ? (req.method === "POST" ? { id: "smoke-review" } : { chats: [] }) : req.url === "/api/review" ? { dueReviews: [], dueNew: [], groups: [{ picks: [], due: 0 }], stats: {} } : { id: "smoke-review", title: "Smoke fixture", kind: "practice", messages: [], turnInFlight: false };
@@ -25,6 +25,8 @@ try {
 	}
 	child = spawn(process.execPath, ["--import", "tsx", "mcp/learnharness-mcp.ts"], { env, stdio: ["ignore", "pipe", "pipe"] });
 	exited = once(child, "exit");
+	child.stderr.on("data", b => { logs += b; });
+	child.stdout.on("data", b => { logs += b; });
 	await new Promise((resolve, reject) => {
 		const timer = setTimeout(() => reject(new Error("Startup timed out")), 20_000);
 		child.stdout.on("data", (b) => { if (String(b).includes("LearnHarness MCP on")) { clearTimeout(timer); resolve(); } });
@@ -54,18 +56,17 @@ try {
 	assert.equal((await curl(tokens.review, "tools/call", { name: "start_session", arguments: { mode: "review" } })).body.result.isError, undefined);
 	assert.equal((await curl(tokens.review, "tools/call", { name: "send_message", arguments: { session_id: "smoke-review", message: "private-smoke-answer" } })).body.result.isError, undefined);
 	console.log("Review write: created tracked review and answered via mock backend; untracked chat denied");
-	const daily = await curl(tokens.review, "tools/call", { name: "send_message", arguments: { session_id: "smoke-review", message: "again" } });
-	assert.equal(daily.status, 429); assert.match(daily.headers, /Retry-After: [1-9]\d*/i); console.log("Daily cap: HTTP 429 with Retry-After");
-	let limited;
-	for (let i = 0; i < 8; i++) { limited = await curl(tokens.read); if (limited.status === 429) break; }
-	assert.equal(limited.status, 429); assert.match(limited.headers, /Retry-After: [1-9]\d*/i); console.log("Token minute bucket: HTTP 429 with Retry-After");
+	const again = await curl(tokens.review, "tools/call", { name: "send_message", arguments: { session_id: "smoke-review", message: "again" } });
+	assert.equal(again.status, 200);
+	assert.equal(again.body.result.isError, undefined);
+	for (let i = 0; i < 9; i++) assert.equal((await curl(tokens.read)).status, 200);
+	console.log("Repeated review writes and read calls succeeded");
 	assert.equal((await curl(undefined, "", undefined, "/r/temporary-capability", "GET")).status, 404);
 	assert.equal((await curl(undefined, "", undefined, "/r/temporary-capability/status", "GET")).status, 404);
-	console.log("Forged capability routes rejected before per-capability allocation (HTTP 404)");
+	console.log("Forged capability routes returned HTTP 404");
 	assert.equal((await curl(undefined, "", undefined, "/r/different-capability", "GET")).status, 404);
-	const audit = await readFile(env.LH_MCP_AUDIT_FILE, "utf8");
-	for (const token of [...Object.values(tokens), "temporary-capability", "different-capability", "private-smoke-answer"]) assert.equal(audit.includes(token), false);
-	console.log("Audit: temporary token strings and signed path token absent");
+	for (const token of [...Object.values(tokens), "temporary-capability", "different-capability", "private-smoke-answer"]) assert.equal(logs.includes(token), false);
+	console.log("MCP output contains no temporary credentials or fixture answer");
 } finally {
 	if (child) { child.kill(); await exited; }
 	if (probe.listening) await new Promise((r) => probe.close(r));
