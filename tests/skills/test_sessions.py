@@ -337,29 +337,55 @@ class SessionsTest(unittest.TestCase):
         self.assertNotIn("<script>", self.render(source))
         self.assertIn("&lt;script&gt;", self.render(source))
 
-    def test_cli_errors_isolated_list_and_missing_defaults(self):
+    def test_cli_reads_older_and_newer_sessions_and_isolates_parse_errors(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.save(root, record())
-            self.save(root, record(session_id="future", version=2))
-            self.save(root, record(session_id="old", messages=[{"role": "assistant", "parts": []}]))
+            self.save(root, record([{"role": "assistant", "content": "Future teacher message"}],
+                                   session_id="future", version=2, futureField={"tag": "future"}))
+            unknown = [None, "verbatim message", {"role": ["future"], "data": {"value": 3}}]
+            self.save(root, record([{"role": "user", "parts": [{"type": "text", "text": "old "},
+                                                               {"type": "text", "text": "message"}]},
+                                    *unknown, {"role": "assistant", "content": "after unknown messages"}],
+                                   session_id="old"))
+            self.save(root, {"id": "xyz", "messages": {"future": True}}, filename="abc.json")
             (root / "chats" / "broken.json").write_text("{bad", encoding="utf-8")
             before = snapshot(root)
             output = self.cli(root, "--format", "json", "list")
             self.assertEqual(output.returncode, 0, output.stderr)
             value = json.loads(output.stdout)
-            self.assertEqual(value["sessions"][0]["kind"], "teach")
-            self.assertEqual(value["skipped_count"], 3)
-            self.assertEqual({s["id"] for s in value["skipped"]}, {"future", "old", "broken"})
-            self.assertEqual(output.stderr.count("Warning: skipped session"), 3)
+            rows = {item["id"]: item for item in value["sessions"]}
+            self.assertEqual(set(rows), {"sample", "future", "old", "abc"})
+            self.assertEqual(rows["sample"]["kind"], "teach")
+            self.assertEqual(rows["abc"], {"id": "abc", "kind": "teach", "title": "", "createdAt": "", "updatedAt": ""})
+            self.assertEqual(value["skipped_count"], 1)
+            self.assertEqual(value["skipped"][0]["id"], "broken")
+            self.assertEqual(output.stderr.count("Warning: skipped session"), 1)
             plain = self.cli(root, "list")
-            self.assertIn("Skipped/unreadable sessions: 3", plain.stdout)
-            for session_id, phrase in (("future", "Update the skill"), ("old", "UIMessage"), ("broken", "Cannot read"), ("missing", "Session not found"), ("../escape", "session ID")):
+            self.assertIn("Skipped/unreadable sessions: 1", plain.stdout)
+            self.assertIn("abc · (untitled)", plain.stdout)
+            for session_id, phrase in (("broken", "Cannot read"), ("missing", "Session not found"), ("../escape", "session ID")):
                 result_ = self.cli(root, "read", session_id)
                 self.assertNotEqual(result_.returncode, 0)
                 self.assertIn(phrase, result_.stderr)
                 self.assertNotIn("Traceback", result_.stderr)
                 self.assertEqual(result_.stdout, "")
+            future = self.cli(root, "show", "future")
+            self.assertEqual(future.returncode, 0, future.stderr)
+            for phrase in ("Evidence session", "native format: 2", "Future teacher message"):
+                self.assertIn(phrase, future.stdout)
+            old = self.cli(root, "read", "old")
+            self.assertEqual(old.returncode, 0, old.stderr)
+            self.assertIn("old message", old.stdout)
+            self.assertEqual(old.stdout.count("Unrecognized message"), 3)
+            self.assertIn("after unknown messages", old.stdout)
+            old_json = self.cli(root, "--format", "json", "show", "old")
+            self.assertEqual(old_json.returncode, 0, old_json.stderr)
+            self.assertEqual(json.loads(old_json.stdout)["record"]["messages"][1:4], unknown)
+            abc = self.cli(root, "--format", "json", "show", "abc")
+            self.assertEqual(abc.returncode, 0, abc.stderr)
+            self.assertEqual(json.loads(abc.stdout)["record"],
+                             {"id": "abc", "title": "", "createdAt": "", "updatedAt": "", "messages": []})
             good = self.cli(root, "--format", "json", "read", "sample", "--include-agent-thinking", "--include-operations")
             self.assertEqual(good.returncode, 0, good.stderr)
             selected = json.loads(good.stdout)

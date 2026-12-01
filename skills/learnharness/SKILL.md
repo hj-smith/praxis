@@ -105,8 +105,9 @@ python3 -B scripts/sessions.py read chat_EXAMPLE --include-operations
 ```
 
 `list` indexes all saved teaching/practice sessions, including ones that have not
-contributed to the graph. `read` returns the complete selected content, without an
-automatic size cap or summary replacing the learner's words.
+contributed to the graph. `read` (also available as `show`) returns the complete
+selected content, without an automatic size cap or summary replacing the
+learner's words.
 
 The default includes teacher/learner prose, questions and options, learner answers,
 confidence and both learner-thinking channels, practice submissions, stored answer
@@ -153,8 +154,11 @@ graph provenance `chatId` with `sessions.py read`; `messageId` locates the exact
 stored message when nonempty. Imported notes can have a `src_…` ID and no message
 anchor; their file paths are references, not permission to open arbitrary files.
 
-These readers support native session/graph format 1; an absent stamp is treated
-as v1. Newer formats are refused rather than guessed or migrated. Invalid records
-produce explicit errors or warnings, not an apparently complete empty history.
+Session readers use the fields they recognize in older and newer records. The
+filename provides the session ID. Missing titles and dates are left blank, and
+legacy `parts` contribute their text to the transcript. Unrecognized messages are
+preserved with a label in the transcript and the usual artifact omissions apply.
+Unreadable files produce an error or a warning with the original reason.
+Graph ledgers support format 1 and treat an absent stamp as v1.
 Files may change while the app runs: output is a read, not a cross-file atomic
 snapshot. Re-read, or ask the user to close the app when a stable snapshot matters.
