@@ -5,6 +5,9 @@ import { RenderCache } from "../src/render.ts";
 
 test("reads settings independently and validates specific family changes", () => {
   assert.deepEqual(parseSettings(DEFAULT_SETTINGS), DEFAULT_SETTINGS);
+  assert.deepEqual(parseSettings({ chemicalStructures: false, musicalNotation: false, technicalDiagrams: false }), {
+    ...DEFAULT_SETTINGS, chemicalStructures: false, musicalNotation: false, technicalDiagrams: false,
+  });
   assert.deepEqual(parseSettings({}), DEFAULT_SETTINGS);
   assert.deepEqual(parseSettings({ version: 2, revision: -1, chemicalStructures: true, musicalNotation: "false", futureOption: true }),
     { ...DEFAULT_SETTINGS, version: 2, chemicalStructures: true, futureOption: true });
