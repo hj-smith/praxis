@@ -1,5 +1,4 @@
 import "./keys.ts";
-import { Agent } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { GraphChain, GraphNode } from "../core/contracts.ts";
@@ -23,7 +22,8 @@ import {
 	type PerturbationResult,
 } from "../core/graph-counterfactual.ts";
 import { resolveSlot } from "../core/settings-resolution.ts";
-import { APP_IDENTITY, piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { promptModelJson } from "./model-json.ts";
 import { graphRevision } from "./graph.ts";
 import { stores } from "./stores.ts";
 
@@ -104,57 +104,6 @@ const counterfactualLlmSchema = Type.Object({
 	suggestedPrompts: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
 });
 
-function parseJsonBlock(raw: string): unknown {
-	const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-	try {
-		return JSON.parse(cleaned);
-	} catch (error) {
-		const start = cleaned.indexOf("{");
-		const end = cleaned.lastIndexOf("}");
-		if (start >= 0 && end > start) {
-			return JSON.parse(cleaned.slice(start, end + 1));
-		}
-		throw error;
-	}
-}
-
-async function runStrongJsonPrompt(
-	engine: PiEngine,
-	systemPrompt: string,
-	userPrompt: string,
-): Promise<unknown> {
-	const agent = new Agent({
-		identity: APP_IDENTITY,
-		initialState: {
-			systemPrompt,
-			model: engine.model,
-			thinkingLevel: engine.level,
-			tools: [],
-			messages: [],
-		},
-		streamFn: engine.streamFn,
-		finishTurn: () => ({ action: "end" }),
-	});
-	await agent.prompt({
-		role: "user",
-		timestamp: Date.now(),
-		content: userPrompt,
-	});
-	const message = agent.state.messages.findLast((m) => m.role === "assistant");
-	if (!message || message.role !== "assistant") {
-		throw new Error("Model returned no assistant message");
-	}
-	if (message.stopReason === "error" || message.stopReason === "aborted") {
-		const reason = message.errorMessage || "Model generation aborted or errored";
-		throw Object.assign(new Error(reason), { status: Number(/^(?:HTTP\s+)?([45]\d{2})\b/i.exec(reason)?.[1] ?? 502) });
-	}
-	const text = message.content
-		.filter((part) => part.type === "text")
-		.map((part) => part.text)
-		.join("");
-	return parseJsonBlock(text);
-}
-
 function createStrongSlotLlm(
 	settingsStore: Pick<SettingsStore, "readSettings">,
 ): HypergraphIntelLlmPort {
@@ -176,8 +125,9 @@ function createStrongSlotLlm(
 			if (!engine) throw new HypergraphIntelError(503, "Hypergraph synthesis requires a configured strong model");
 			const topIso = isomorphisms[0];
 			const topModel = mentalModels[0];
-			const parsed = await runStrongJsonPrompt(
+			const parsed = await promptModelJson(
 				engine,
+				{ generationFailed: "Model generation aborted or errored" },
 				[
 					"You are a cross-disciplinary structural epistemologist.",
 					"Explain the deep mechanistic invariance linking the matched hypergraph reasoning sub-cones or archetype in 2–4 crisp sentences, without superficial metaphors.",
@@ -210,8 +160,9 @@ function createStrongSlotLlm(
 		async synthesizeCounterfactual(perturbation) {
 			const engine = resolveStrongEngine();
 			if (!engine) throw new HypergraphIntelError(503, "Hypergraph synthesis requires a configured strong model");
-			const parsed = await runStrongJsonPrompt(
+			const parsed = await promptModelJson(
 				engine,
+				{ generationFailed: "Model generation aborted or errored" },
 				[
 					"You are a causal hypergraph perturbation analyst.",
 					"Summarize how the counterfactual assumption ripples across waves, contrasting destabilized conclusions with reconfigured multi-premise conclusions where intact co-premises open invention opportunities.",

@@ -9,6 +9,7 @@
  */
 
 import type { GraphChain, GraphNode } from "./contracts.ts";
+import { canonicalChainKey } from "./graph-mutations.ts";
 
 // ─── Public Types ───────────────────────────────────────────────────────────
 
@@ -196,10 +197,6 @@ export function computeLexicalJaccard(
 }
 
 // ─── DAG Layering, 1-WL Hypergraph Hash & Role Classification ───────────────
-
-function canonicalChainKey(premises: readonly string[], conclusion: string): string {
-	return `${[...premises].sort().join("+")}>${conclusion}`;
-}
 
 function deduplicateLiveChains(
 	nodes: readonly GraphNode[],
