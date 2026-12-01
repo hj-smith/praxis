@@ -3,7 +3,6 @@ import { useT } from "@/lib/i18n";
 
 
 import { useEffect, useRef, useState } from "react";
-import { CITATION_MAX_COMMENT_LENGTH } from "@/src/core";
 import { Button } from "./ui/button";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -12,8 +11,7 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
  * THE CITATION COMMENT EDITOR (2026-10-31; behaviour follows T3 Code's
  * citation comment editor, MIT). Enter saves, ⌘/Ctrl+Enter saves and
  * sends, Shift+Enter is a newline, Escape cancels. Clicking away or moving
- * focus out commits a typed draft. A comment that exceeds the citation
- * format's current limit stays in the editor.
+ * focus out commits a typed draft.
  */
 
 export type CommentDismissal = "escape" | "outside" | "focus-out";
@@ -23,10 +21,9 @@ export function commentDismissalOutcome({ reason, draft, saved }: {
 	/** null = nothing typed since opening. */
 	draft: string | null;
 	saved: string | undefined;
-}): "close" | "commit" | "keep-open" {
+}): "close" | "commit" {
 	if (reason === "escape" || draft === null) return "close";
 	if (draft.trim() === (saved ?? "").trim()) return "close";
-	if (draft.length > CITATION_MAX_COMMENT_LENGTH) return "keep-open";
 	return "commit";
 }
 
@@ -49,7 +46,6 @@ export function CitationCommentEditor({ initial, onDraftChange, onSave, onCancel
 	const [draft, setDraft] = useState(initial ?? "");
 	const [error, setError] = useState<string>();
 	const areaRef = useRef<HTMLTextAreaElement>(null);
-	const tooLong = draft.length > CITATION_MAX_COMMENT_LENGTH;
 	useEffect(() => { if (isInteractionScopeEligible(areaRef.current, controller)) areaRef.current?.focus(); }, [controller]);
 	const save = (andSend: boolean) => {
 		try {
@@ -76,15 +72,14 @@ export function CitationCommentEditor({ initial, onDraftChange, onSave, onCancel
 					event.preventDefault();
 					event.stopPropagation();
 					if (action === "cancel") onCancel();
-					else if (!tooLong) save(action === "save-send");
+					else save(action === "save-send");
 				}}
 			/>
-			{tooLong && <p role="status" className="text-xs text-destructive">{t("upstream.citationLength")}</p>}
 			{error && <p role="alert" className="text-xs text-destructive">{error}</p>}
 			<div className="flex justify-end gap-2">
 				<Button type="button" size="xs" variant="outline" onPointerDown={(event) => event.preventDefault()} onClick={onCancel}>{t("upstream.cancel")}</Button>
-				<Button type="button" size="xs" disabled={tooLong} onPointerDown={(event) => event.preventDefault()} onClick={() => save(false)}>
-					{tooLong ? t("upstream.citationShorten") : t("upstream.save")}
+				<Button type="button" size="xs" onPointerDown={(event) => event.preventDefault()} onClick={() => save(false)}>
+					{t("upstream.save")}
 				</Button>
 			</div>
 		</div>

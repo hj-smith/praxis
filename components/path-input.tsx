@@ -15,13 +15,19 @@ import {
 export const INSERT_FILE_PATHS_EVENT = "lh:insert-file-paths";
 /** detail: { link, onInserted?(range) } — insert a citation link at the saved caret. */
 export const INSERT_CITATION_EVENT = "lh:insert-citation";
-/** detail: { start, end, previous, source, spaceBefore?, spaceAfter? } —
- *  replace a citation link (new comment), or remove it when source is null
- *  (with the spaces its insertion added, for a cancelled fresh cite). */
+/** Replace or remove a citation and report the result synchronously in the detail. */
 export const UPDATE_CITATION_EVENT = "lh:update-citation";
 export type CitationInsertedRange = { start: number; end: number; spaceBefore: boolean; spaceAfter: boolean };
 export type InsertCitationDetail = { link: string; onInserted?: (range: CitationInsertedRange) => void };
-export type UpdateCitationDetail = { start: number; end: number; previous: string; source: string | null; spaceBefore?: boolean; spaceAfter?: boolean };
+export type UpdateCitationDetail = {
+	start: number;
+	end: number;
+	previous: string;
+	source: string | null;
+	spaceBefore?: boolean;
+	spaceAfter?: boolean;
+	result?: "updated" | "citation-missing" | "composing";
+};
 export type PathInputProps = Omit<React.HTMLAttributes<HTMLDivElement>, "children" | "dangerouslySetInnerHTML" | "defaultValue" | "onChange"> & {
 	value: string;
 	onValueChange: (value: string) => void;
@@ -137,9 +143,9 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 		function updateCitationEvent(event: Event) {
 			const detail = (event as CustomEvent<unknown>).detail as Partial<UpdateCitationDetail> | null;
 			if (!detail || typeof detail.previous !== "string" || typeof detail.start !== "number") return;
-			if (composing.current) return;
+			if (composing.current) { detail.result = "composing"; return; }
 			const found = locateToken(current, detail.start, detail.previous);
-			if (!found) return; // moved beyond recognition or deleted: never edit other text
+			if (!found) { detail.result = "citation-missing"; return; }
 			let { start, end } = found;
 			const source = typeof detail.source === "string" ? detail.source : "";
 			if (detail.source === null) {
@@ -149,6 +155,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			const value = current.slice(0, start) + source + current.slice(end);
 			const caret = start + source.length + (detail.source === null ? 0 : 1);
 			change({ value, selection: { anchor: Math.min(caret, value.length), focus: Math.min(caret, value.length) } });
+			detail.result = "updated";
 		}
 		function insertEvent(event: Event) {
 			if (!callbacks.current.fileInsertion) return;

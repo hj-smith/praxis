@@ -11,16 +11,11 @@
  * context and never guesses between equal candidates.
  */
 
-export const CITATION_MAX_TEXT_LENGTH = 8_000;
-export const CITATION_MAX_COMMENT_LENGTH = 8_000;
 export const CITATION_CONTEXT_LENGTH = 32;
 export const CITATION_LABEL = "Tutor quote";
 
 const SCHEME = "lh-citation:";
-const MAX_ID_LENGTH = 512;
-// Worst case: every character percent-encoded as UTF-8 (≤ 9 bytes of %XX).
-const MAX_HREF_LENGTH = 9 * (CITATION_MAX_TEXT_LENGTH + CITATION_MAX_COMMENT_LENGTH) + 16_000;
-const LINK = new RegExp(`\\[${CITATION_LABEL}\\]\\((lh-citation://v1/[^\\s)]{1,${MAX_HREF_LENGTH}})\\)`, "g");
+const LINK = new RegExp(String.raw`\[${CITATION_LABEL}\]\((lh-citation://v1/[^\s)]+)\)`, "g");
 const REQUIRED = ["text", "start", "end", "prefix", "suffix"] as const;
 
 export interface TextSelector {
@@ -64,10 +59,6 @@ export function serializeCitation(c: TutorCitation): string {
 	return `[${CITATION_LABEL}](lh-citation://v1/${encodePart(c.chatId)}/${encodePart(c.messageId)}?${query})`;
 }
 
-function validId(id: string): boolean {
-	return id.length > 0 && id.length <= MAX_ID_LENGTH;
-}
-
 /** Strict: anything unexpected returns null and the link stays ordinary text. */
 export function parseCitationHref(href: string): TutorCitation | null {
 	let url: URL;
@@ -94,7 +85,7 @@ export function parseCitationHref(href: string): TutorCitation | null {
 	const query = url.searchParams;
 	const startRaw = query.get("start")!;
 	const endRaw = query.get("end")!;
-	if (!/^\d{1,16}$/.test(startRaw) || !/^\d{1,16}$/.test(endRaw)) return null;
+	if (!/^\d+$/.test(startRaw) || !/^\d+$/.test(endRaw)) return null;
 	const citation: TutorCitation = {
 		version: 1,
 		chatId,
@@ -106,9 +97,7 @@ export function parseCitationHref(href: string): TutorCitation | null {
 		suffix: query.get("suffix")!,
 		...(query.has("comment") ? { comment: query.get("comment")! } : {}),
 	};
-	if (!validId(chatId) || !validId(messageId)) return null;
-	if (!citation.text.trim() || citation.text.length > CITATION_MAX_TEXT_LENGTH) return null;
-	if ((citation.comment?.length ?? 0) > CITATION_MAX_COMMENT_LENGTH) return null;
+	if (!chatId || !messageId || !citation.text.trim()) return null;
 	if (citation.prefix.length > CITATION_CONTEXT_LENGTH || citation.suffix.length > CITATION_CONTEXT_LENGTH) return null;
 	if (!Number.isSafeInteger(citation.start) || !Number.isSafeInteger(citation.end) || citation.end <= citation.start) return null;
 	return citation;

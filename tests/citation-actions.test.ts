@@ -27,11 +27,24 @@ describe("createCiteAction", () => {
 		assert.equal((opened[0] as { fresh: { start: number } }).fresh.start, 3);
 	});
 
-	it("is hidden without a mounted composer and disabled over the length limit", () => {
+	it("hides the action without a mounted composer", () => {
 		const action = createCiteAction({ chatId: "c1", composer: () => null, openEditor: () => {} });
 		assert.equal(action.visible(capture("x")), false);
 		assert.equal(action.onSelect(capture("x")), false);
-		assert.equal(action.disabledLabel!(capture("x".repeat(8_001))), "Shorten selection");
-		assert.equal(action.disabledLabel!(capture("x")), null);
+	});
+
+	it("inserts all of a long tutor selection", () => {
+		const { document } = parseHTML("<html><body><div id='c'></div></body></html>");
+		const composer = document.getElementById("c")! as unknown as HTMLElement;
+		let text: string | undefined;
+		composer.addEventListener(INSERT_CITATION_EVENT, event => {
+			const { link } = (event as CustomEvent).detail;
+			text = parseCitationHref(link.slice(link.indexOf("(") + 1, -1))?.text;
+		});
+		const action = createCiteAction({ chatId: "c1", composer: () => composer, openEditor: () => {} });
+		const selection = capture("引文".repeat(6_000));
+		assert.equal(action.disabledLabel?.(selection) ?? null, null);
+		assert.equal(action.onSelect(selection), true);
+		assert.ok(text === selection.selector.text);
 	});
 });
