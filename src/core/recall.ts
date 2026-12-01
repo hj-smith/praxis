@@ -162,6 +162,25 @@ function snippet(text: string, terms: readonly string[]): string {
 	return `${start > 0 ? "…" : ""}${compact.slice(start, end)}${end < compact.length ? "…" : ""}`;
 }
 
+/** Keep stable ties when selecting a small sorted prefix. Large requests (such
+ * as suggestions) keep the complete ranking. */
+function* rankedPrefix<T>(rankable: Iterable<T>, compare: (left: T, right: T) => number, limit: number): Generator<void, T[]> {
+	const selected: T[] = [];
+	const keepPrefix = Number.isInteger(limit) && limit > 0 && limit <= 32;
+	let i = 0;
+	for (const candidate of rankable) {
+		if (!keepPrefix) selected.push(candidate);
+		else if (selected.length < limit || compare(candidate, selected.at(-1)!) < 0) {
+			let at = selected.length;
+			while (at > 0 && compare(candidate, selected[at - 1]!) < 0) at--;
+			selected.splice(at, 0, candidate);
+			if (selected.length > limit) selected.pop();
+		}
+		if (++i % 128 === 0) yield;
+	}
+	return keepPrefix ? selected : selected.sort(compare).slice(0, limit);
+}
+
 /** BM25 plus bounded structure, co-occurrence, source bridges, optional vectors and one lexical expansion pass. */
 function* searchRecallSteps(
 	index: RecallIndex,
@@ -244,16 +263,19 @@ function* searchRecallSteps(
 		}
 	}
 	const groups = new Map<string, typeof seeds>();
-	for (const seed of seeds) {
+	for (const [i, seed] of seeds.entries()) {
 		const group = seed.candidate.document.groupId;
 		if (group !== undefined) {
-			const anchors = groups.get(group);
-			if (anchors === undefined) groups.set(group, [seed]);
-			else anchors.push(seed);
+			let anchors = groups.get(group);
+			if (anchors === undefined) groups.set(group, anchors = []);
+			const at = anchors.findIndex((anchor) => seed.score > anchor.score);
+			if (at !== -1) anchors.splice(at, 0, seed);
+			else if (anchors.length < 2) anchors.push(seed);
+			if (anchors.length > 2) anchors.pop();
 		}
+		if (i % 128 === 127) yield;
 	}
-	for (const anchors of groups.values()) anchors.sort((left, right) => right.score - left.score);
-	for (const candidate of candidates) {
+	for (const [i, candidate] of candidates.entries()) {
 		const group = candidate.document.groupId;
 		const anchors = group === undefined ? undefined : groups.get(group);
 		const anchor = anchors?.find((seed) => seed.candidate !== candidate);
@@ -261,12 +283,12 @@ function* searchRecallSteps(
 			boost(candidate, "cooccur", anchor.score * 0.15,
 				`In the same session or source as “${anchor.candidate.document.title}” (${group})`);
 		}
+		if (i % 128 === 127) yield;
 	}
 	// Only original hits can start a bridge. Each path has exactly source -> proposition -> source.
 	const sources = candidates.filter((candidate) => candidate.document.kind === "source" && !excluded.has(candidate.document.id));
-	const sourceAnchors = seeds.filter(({ candidate }) => candidate.document.kind === "source")
-		.sort((left, right) => right.score - left.score || left.candidate.document.id.localeCompare(right.candidate.document.id))
-		.slice(0, 6);
+	const sourceAnchors = yield* rankedPrefix(seeds.filter(({ candidate }) => candidate.document.kind === "source"),
+		(left, right) => right.score - left.score || left.candidate.document.id.localeCompare(right.candidate.document.id), 6);
 	for (const anchor of sourceAnchors) {
 		const via = [...propositions.values()].filter((candidate) => !excluded.has(candidate.document.id))
 			.map((candidate) => ({ candidate, similarity: propositionAffinity(anchor.candidate, candidate, embeddings) }))
@@ -306,8 +328,7 @@ function* searchRecallSteps(
 		return total(right) * penalties.get(right)! - total(left) * penalties.get(left)! ||
 			left.document.kind.localeCompare(right.document.kind) || left.document.id.localeCompare(right.document.id);
 	}
-	const firstRound = candidates.filter((candidate) => !excluded.has(candidate.document.id) && total(candidate) > 0)
-		.sort(compare).slice(0, 5);
+	const firstRound = yield* rankedPrefix(candidates.filter((candidate) => !excluded.has(candidate.document.id) && total(candidate) > 0), compare, 5);
 	const sharedTerms = new Map<string, number>();
 	for (const candidate of firstRound) {
 		for (const token of candidate.tokens) sharedTerms.set(token, (sharedTerms.get(token) ?? 0) + 1);
@@ -323,9 +344,10 @@ function* searchRecallSteps(
 		if (excluded.has(candidate.document.id)) continue;
 		const { score, matched } = bm25(i, expandedTerms);
 		if (score > 0) boost(candidate, "expanded", score * 0.2, `Expanded with: ${matched.join(", ")}`);
+		if (i % 128 === 127) yield;
 	}
-	return candidates.filter((candidate) => !excluded.has(candidate.document.id) && total(candidate) > 0).sort(compare)
-		.slice(0, limit).map((candidate) => {
+	const ranked = yield* rankedPrefix(candidates.filter((candidate) => !excluded.has(candidate.document.id) && total(candidate) > 0), compare, limit);
+	return ranked.map((candidate) => {
 			const document = candidate.document;
 			return {
 				kind: document.kind,

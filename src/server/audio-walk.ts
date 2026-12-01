@@ -73,7 +73,7 @@ export interface AudioWalkServiceDeps {
 	graphStore: Pick<GraphStore, "readNodes" | "readChains" | "readSources">;
 	settingsStore: Pick<SettingsStore, "readSettings">;
 	getReviewSnapshot?: (nowMs?: number) => ReviewSnapshot;
-	readLibraryDocs?: () => RecallDocument[];
+	readLibraryDocs?: () => RecallDocument[] | Promise<RecallDocument[]>;
 	generateEpisodeWithModel?: (input: {
 		candidates: readonly WalkStopCandidate[];
 		locale: WalkLocale;
@@ -159,12 +159,12 @@ async function promptSingleJsonTurn(engine: PiEngine, systemPrompt: string, user
 	return extractJsonObject(text);
 }
 
-function defaultReadLibraryDocs(graphStore: Pick<GraphStore, "readSources">): RecallDocument[] {
+async function defaultReadLibraryDocs(graphStore: Pick<GraphStore, "readSources">): Promise<RecallDocument[]> {
 	const docs: RecallDocument[] = [];
 	const seenFiles = new Set<string>();
 
 	try {
-		const cached = recallStore.readIndex();
+		const cached = await recallStore.readIndexAsync();
 		if (cached) {
 			for (const doc of cached.documents) {
 				if (doc.kind !== "source") continue;
@@ -456,11 +456,11 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		};
 	};
 
-	function getOverview(maxStops = 5): WalkOverview {
+	async function getOverview(maxStops = 5): Promise<WalkOverview> {
 		const nowMs = nowFn();
 		const graph = getGraph(deps.graphStore as GraphStore);
 		const review = computeReview(nowMs);
-		const libraryDocuments = (deps.readLibraryDocs ?? (() => defaultReadLibraryDocs(deps.graphStore)))();
+		const libraryDocuments = await (deps.readLibraryDocs ?? (() => defaultReadLibraryDocs(deps.graphStore)))();
 		const practicedPaths = practicedSourceSet(deps.graphStore, review);
 		const { candidates, stats } = planWalkCandidates({
 			propositions: graph.nodes,
@@ -486,7 +486,7 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		const locale: WalkLocale = request.locale === "en" ? "en" : "zh-CN";
 		const maxStops = Math.max(1, Math.trunc(request.maxStops ?? 5));
 		const nowMs = nowFn();
-		const overview = getOverview(maxStops);
+		const overview = await getOverview(maxStops);
 		const fallback = buildDeterministicWalkEpisode({
 			candidates: overview.candidates,
 			locale,
@@ -682,7 +682,7 @@ export async function audioWalkOverviewResponse(
 	const url = new URL(req.url);
 	const rawMax = Number(url.searchParams.get("maxStops") ?? "5");
 	const maxStops = Number.isFinite(rawMax) ? Math.max(1, Math.trunc(rawMax)) : 5;
-	return Response.json(service.getOverview(maxStops), {
+	return Response.json(await service.getOverview(maxStops), {
 		headers: { "Cache-Control": "no-store" },
 	});
 }
