@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { DIMENSIONS } from "./types.ts";
 import type { DriverResult, Judgement, LlmResult, Scenario } from "./types.ts";
-import { exactKeys, generateJson, object } from "./llm.ts";
+import { generateJson, object } from "./llm.ts";
 
 function stringsIn(value: unknown): string[] {
   if (typeof value === "string") return [value];
@@ -11,9 +11,7 @@ function stringsIn(value: unknown): string[] {
 }
 export function validateJudgement(value: unknown, scenario: Scenario, result: DriverResult): Judgement {
   if (!object(value)) throw new Error("Judgement must be an object");
-  exactKeys(value, ["dimensions", "misconceptions", "summary", "improvement"]);
   if (!object(value.dimensions)) throw new Error("dimensions must be an object");
-  exactKeys(value.dimensions, DIMENSIONS.map(([key]) => key));
   // The judge sees runtime traces as well as native messages; e.g. HTTP errors live
   // in issues, while a failed submission may exist only in turns[].input.
   const normalize = (text: string) => text.normalize("NFKC").replace(/\s+/gu, " ").trim();
@@ -28,25 +26,26 @@ export function validateJudgement(value: unknown, scenario: Scenario, result: Dr
       throw new Error(`${field} needs at least one quoted passage from record, turns or issues (whitespace differences allowed)`);
     }
   };
+  const dimensions = {} as Judgement["dimensions"];
   for (const [key] of DIMENSIONS) {
     const dimension = value.dimensions[key];
     if (!object(dimension)) throw new Error(`${key} must be an object`);
-    exactKeys(dimension, ["score", "evidence"]);
     if (typeof dimension.score !== "number" || !Number.isInteger(dimension.score) || dimension.score < 1 || dimension.score > 5) throw new Error(`${key}.score must be an integer 1..5`);
     evidence(dimension.evidence, `dimensions.${key}.evidence`);
+    dimensions[key] = { score: dimension.score, evidence: dimension.evidence as string };
   }
   if (!Array.isArray(value.misconceptions) || value.misconceptions.length !== scenario.misconceptions.length) throw new Error("Assess every hidden misconception exactly once, in scenario order");
-  value.misconceptions.forEach((entry: unknown, index: number) => {
+  const misconceptions = value.misconceptions.map((entry: unknown, index: number) => {
     if (!object(entry)) throw new Error("misconception entry must be an object");
-    exactKeys(entry, ["content", "discovered", "repaired", "evidence"]);
     if (entry.content !== scenario.misconceptions[index]!.content || typeof entry.discovered !== "boolean" || typeof entry.repaired !== "boolean") throw new Error("misconception content must match scenario and flags must be boolean");
     if (entry.repaired && !entry.discovered) throw new Error("Cannot repair an undiscovered misconception");
     evidence(entry.evidence, `misconceptions[${index}].evidence`);
+    return { content: entry.content, discovered: entry.discovered, repaired: entry.repaired, evidence: entry.evidence as string };
   });
   for (const key of ["summary", "improvement"] as const) {
     if (typeof value[key] !== "string" || !value[key].trim() || !/[\u3400-\u9fff]/u.test(value[key])) throw new Error(`${key} must be nonempty Chinese text`);
   }
-  return value as unknown as Judgement;
+  return { dimensions, misconceptions, summary: value.summary as string, improvement: value.improvement as string };
 }
 export async function judgeLesson(scenario: Scenario, result: DriverResult): Promise<LlmResult<Judgement>> {
   const methodology = await readFile(new URL("../docs/teaching-methodology.md", import.meta.url), "utf8");
