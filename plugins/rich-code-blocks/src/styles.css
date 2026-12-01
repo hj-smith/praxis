@@ -13,6 +13,20 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.rich-code-blocks__disabled {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  font-size: 0.875em;
+  color: var(--muted-foreground, currentColor);
+}
+.rich-code-blocks__disabled > button {
+  cursor: pointer;
+  text-decoration: underline;
+  color: var(--foreground, currentColor);
+}
 .rich-code-blocks--rendered {
   background: transparent;
   color: var(--foreground, inherit);

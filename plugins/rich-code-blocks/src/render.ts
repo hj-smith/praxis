@@ -69,7 +69,7 @@ export class RenderService {
   stopTex(): void { this.tex?.dispose(); this.tex = undefined; }
   clearCache(): void { this.cache.clear(); }
 
-  async mount(container: HTMLElement, block: PluginCodeBlockProps): Promise<() => void> {
+  async mount(container: HTMLElement, block: PluginCodeBlockProps, disabled?: { message: string; enable: () => Promise<void> }): Promise<() => void> {
     const controller = new AbortController();
     const abort = () => controller.abort();
     const root = document.createElement("div");
@@ -87,6 +87,27 @@ export class RenderService {
     block.signal.addEventListener("abort", abort, { once: true });
     controller.signal.addEventListener("abort", () => { root.remove(); }, { once: true });
     container.append(root);
+    if (disabled) {
+      const note = document.createElement("div");
+      note.className = "rich-code-blocks__disabled";
+      const message = document.createElement("span");
+      message.textContent = disabled.message;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = pluginText("Enable rendering");
+      const error = document.createElement("span");
+      error.setAttribute("role", "alert");
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        error.textContent = "";
+        try { await disabled.enable(); }
+        catch (failure) { error.textContent = failure instanceof Error ? failure.message : String(failure); }
+        finally { button.disabled = false; }
+      }, { signal: controller.signal });
+      note.append(message, button, error);
+      root.prepend(note);
+      return dispose;
+    }
     if (block.incomplete) return dispose;
     try {
       const language = block.language as Language;
