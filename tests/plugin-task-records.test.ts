@@ -42,21 +42,24 @@ test("unbounded tasks round-trip while legacy caps and max_turns outcomes remain
 	assert.deepEqual(store.get(legacy.id), legacy);
 	assert.equal(store.list().length, 2);
 	assert.equal(readFileSync(file, "utf8"), before);
-	for (const maxTurns of [0, -1, 1.5, null, "3", Number.MAX_SAFE_INTEGER + 1]) {
-		assert.throws(() => store.save({ ...unbounded, maxTurns } as never), /Corrupt|unsupported/);
-	}
 });
 
-test("all falsy JSON results persist, while absent success and non-JSON data cannot be coerced", t => {
+test("serializes task data once and reports values JSON would lose", t => {
 	const store = createPluginTaskRecordStore(fixture(t));
 	for (const value of [false, 0, "", null]) { store.save(success(value)); assert.equal(store.get("task_one")?.result, value); }
-	for (const value of [undefined, Infinity, NaN, () => {}, BigInt(3), new Date()]) assert.throws(() => store.save({ ...success(), result: value }));
-	assert.equal(store.get("task_one")?.result, null);
+	for (const [value, reason] of [[undefined, /undefined.*result/], [Infinity, /Infinity.*result/], [NaN, /NaN.*result/], [() => {}, /function.*result/], [BigInt(3), /BigInt/], [new Map([["x", 1]]), /Map or Set.*result/]] as const) {
+		assert.throws(() => store.save({ ...success(), result: value }), reason);
+		assert.equal(store.get("task_one")?.result, null);
+	}
+	let reads = 0;
+	store.save(success(new class { get value() { reads++; return 1; } toJSON() { return { value: this.value }; } }));
+	assert.equal(reads, 1);
+	assert.deepEqual(store.get("task_one")?.result, { value: 1 });
 });
 
 test("corrupt JSON, unsupported versions and malformed known fields never disappear from get/list", t => {
 	const directory = fixture(t); const store = createPluginTaskRecordStore(directory); const file = join(directory, "task_one.json");
-	for (const value of ["{", JSON.stringify(record({ version: 2 } as never)), JSON.stringify(record({ id: "different" })), JSON.stringify(record({ purpose: "other" } as never)), JSON.stringify(record({ messages: [] })), JSON.stringify(record({ status: "succeeded" })), JSON.stringify(record({ status: "failed", error: { code: "bogus", message: "x" } } as never))]) {
+	for (const value of ["{", JSON.stringify(record({ version: 2 } as never)), JSON.stringify(record({ id: "different" })), JSON.stringify(record({ purpose: "other" } as never)), ...[0, -1, 1.5, null, "3", Number.MAX_SAFE_INTEGER + 1].map(maxTurns => JSON.stringify({ ...record(), maxTurns })), JSON.stringify(record({ messages: [] })), JSON.stringify(record({ status: "succeeded" })), JSON.stringify(record({ status: "failed", error: { code: "bogus", message: "x" } } as never))]) {
 		writeFileSync(file, value); assert.throws(() => store.get("task_one"), /Corrupt|unsupported/); assert.throws(() => store.list(), /Corrupt|unsupported/);
 	}
 	for (const id of ["../escape", "with.dot", "", "a".repeat(129)]) {
@@ -64,18 +67,25 @@ test("corrupt JSON, unsupported versions and malformed known fields never disapp
 	}
 });
 
-test("legacy task records with extra inference options remain readable", t => {
+test("legacy task records with extra inference options can be reopened and updated", t => {
 	const directory = fixture(t);
 	const options = { temperature: -1, foo: 1 };
 	writeFileSync(join(directory, "task_one.json"), JSON.stringify({ ...record(), options }));
 	const store = createPluginTaskRecordStore(directory);
-	assert.deepEqual(store.get("task_one")?.options, options);
+	const saved = store.get("task_one")!;
+	assert.deepEqual(saved.options, options);
+	store.save({ ...saved, status: "running", turns: 1 });
+	assert.deepEqual(createPluginTaskRecordStore(directory).list(), [{ ...saved, status: "running", turns: 1 }]);
 });
 
-test("invalid save and failed rename preserve the previous file and remove temporary artifacts", t => {
+test("record shape is checked on read, and serialization or rename failures preserve the previous file", t => {
 	const directory = fixture(t); const store = createPluginTaskRecordStore(directory); store.save(record());
 	const before = readFileSync(join(directory, "task_one.json"), "utf8");
-	assert.throws(() => store.save(record({ turns: -1 }))); assert.equal(readFileSync(join(directory, "task_one.json"), "utf8"), before);
+	store.save(record({ id: "unchecked", turns: -1 }));
+	assert.equal(JSON.parse(readFileSync(join(directory, "unchecked.json"), "utf8")).turns, -1);
+	assert.throws(() => store.get("unchecked"), /Corrupt or unsupported/);
+	assert.throws(() => store.save(record({ input: { item: undefined } })), /undefined.*item/);
+	assert.equal(readFileSync(join(directory, "task_one.json"), "utf8"), before);
 	mkdirSync(join(directory, "blocked.json"));
 	assert.throws(() => store.save(record({ id: "blocked" })));
 	assert(!readdirSync(directory).some(name => name.endsWith(".tmp")));
