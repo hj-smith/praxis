@@ -62,8 +62,8 @@ export async function customProviderMutation(request: Request): Promise<Response
 	try {
 		const result = await applyCustomProviderMutation(action, body as Record<string, unknown>);
 		return result.ok ? response(result) : failure(result.error, result.status);
-	} catch {
-		return failure("Unable to save custom configuration. Reload configuration and retry.", 500);
+	} catch (error) {
+		return failure(`Unable to save custom configuration: ${error instanceof Error ? error.message : String(error)}`, 500);
 	}
 }
 
