@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { Sheets, type PublishReason } from "../src/state.ts";
 import type { Stroke } from "../src/strokes.ts";
 const stroke = (x = 10): Stroke => ({ tool: "pen", points: [{ x, y: 10, pressure: .5 }] });
-const blank = { background: "data:image/png;base64,fixture", backgroundColor: "#141414", width: 500, height: 400, pixelRatio: 2 };
+const blank = { background: "data:image/png;base64,fixture", backgroundColor: "#141414", palette: "dark", width: 500, height: 400, pixelRatio: 2 };
 function fixture(kind: "teaching" | "practice" = "teaching") {
   let changes = 0, resets = 0;
   const sheets = new Sheets(() => changes++, () => resets++), state = sheets.session("a", kind);
@@ -24,7 +24,7 @@ it("teaching late acceptance cannot erase newer strokes or recoloring", () => {
   const { sheets, state } = fixture(); sheets.update(state, [stroke()]); const captured = sheets.capture(state)!;
   sheets.update(state, [...state.draft!.strokes, stroke(50)]); sheets.accepted(captured);
   assert.equal(state.draft!.strokes.length, 2);
-  const recolor = sheets.capture(state)!; sheets.setColor("#ff0000"); sheets.accepted(recolor);
+  const recolor = sheets.capture(state)!; sheets.setInkForPalette("#ff0000", "dark"); sheets.accepted(recolor);
   assert.equal(state.draft!.strokes.length, 2);
 });
 it("practice keeps strokes and undo after acceptance and suppresses unchanged resends", () => {
@@ -81,10 +81,10 @@ it("camera position belongs to each session and resets only with a new sheet/pro
   sheets.setTool(state, "hand"); sheets.observePoses(state, ["p1", "p2"]);
   assert.deepEqual(state.pan, { x: 0, y: 0 }); assert.equal(state.tool, "pen");
 });
-it("color changes recolor all held sheets and count as practice changes", () => {
+it("color changes recolor held sheets in the matching palette and count as practice changes", () => {
   const { sheets, state } = fixture("practice"); sheets.update(state, [stroke()]); sheets.accepted(sheets.capture(state)!);
   const other = sheets.session("b", "teaching"); sheets.create(other, blank); sheets.update(other, [stroke(50)]);
-  const before = other.draft!.revision; sheets.setColor("#ff0000");
+  const before = other.draft!.revision; sheets.setInkForPalette("#ff0000", "dark");
   assert.equal(sheets.pending(state), true); assert.equal(other.draft!.revision, before + 1);
   assert.equal(sheets.capture(other)!.color, "#ff0000");
 });
@@ -188,7 +188,7 @@ it("publishes the reason for every change: ink for strokes, camera for pan, tool
   sheets.setPan(state, { x: 5, y: 6 }); assert.deepEqual(reasons, ["camera"]); reasons.length = 0;
   sheets.setTool(state, "eraser"); assert.deepEqual(reasons, ["tool"]); reasons.length = 0;
   sheets.undo(state); sheets.clear(state); assert.deepEqual(reasons, ["ink", "ink"]); reasons.length = 0;
-  sheets.setColor("#ff0000"); sheets.dropUntouched(state); assert.deepEqual(reasons, ["sheet", "sheet"]);
+  sheets.setInkForPalette("#ff0000", "dark"); sheets.dropUntouched(state); assert.deepEqual(reasons, ["sheet", "sheet"]);
   assert.deepEqual(local, ["sheet", "ink", "ink", "ink", "ink", "ink", "camera", "tool", "ink", "ink", "sheet", "sheet"]);
   const practice = sheets.session("p", "practice"); sheets.create(practice, blank); sheets.update(practice, [stroke()]); reasons.length = 0;
   sheets.accepted(sheets.capture(practice)!); assert.deepEqual(reasons, ["ink"]); reasons.length = 0;
@@ -202,5 +202,5 @@ it("pending and signatures keep their meaning: undo to the sent drawing, missed 
   const signature = sheets.signature(state);
   sheets.update(state, [...state.draft!.strokes, { tool: "eraser", points: [{ x: 400, y: 400, pressure: .5 }] }]);
   assert.equal(sheets.signature(state), signature, "an eraser that misses everything changes nothing"); assert.equal(sheets.pending(state), false);
-  sheets.setColor("#ff0000"); assert.notEqual(sheets.signature(state), signature); assert.equal(sheets.pending(state), true);
+  sheets.setInkForPalette("#ff0000", "dark"); assert.notEqual(sheets.signature(state), signature); assert.equal(sheets.pending(state), true);
 });

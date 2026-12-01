@@ -32,10 +32,14 @@ export function parseColor(value: unknown): string {
 export function parseSettings(value: unknown): Settings {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Drawing Pad settings.");
   const input = value as Record<string, unknown>;
-  if (Object.keys(input).some(key => key !== "revision" && key !== "darkInkColor" && key !== "lightInkColor" && key !== "imageScale") ||
-    !Number.isSafeInteger(input.revision) || (input.revision as number) < 0) throw new Error("Invalid Drawing Pad settings revision.");
-  return { revision: input.revision as number, darkInkColor: parseColor(input.darkInkColor), lightInkColor: parseColor(input.lightInkColor),
-    imageScale: Object.hasOwn(input, "imageScale") ? parseImageScale(input.imageScale) : DEFAULT_IMAGE_SCALE };
+  const { revision, darkInkColor, lightInkColor, imageScale, ...additionalSettings } = input;
+  return {
+    ...additionalSettings,
+    revision: typeof revision === "number" && Number.isInteger(revision) && revision >= 0 ? revision : DEFAULT_SETTINGS.revision,
+    darkInkColor: colorError(darkInkColor) ? DEFAULT_SETTINGS.darkInkColor : (darkInkColor as string).toLowerCase(),
+    lightInkColor: colorError(lightInkColor) ? DEFAULT_SETTINGS.lightInkColor : (lightInkColor as string).toLowerCase(),
+    imageScale: imageScaleError(imageScale) ? DEFAULT_SETTINGS.imageScale : imageScale as number,
+  };
 }
 export type ColorChange = { darkInkColor: string; lightInkColor?: never } | { lightInkColor: string; darkInkColor?: never };
 export function parseColorChange(value: unknown): ColorChange {
