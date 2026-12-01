@@ -22,7 +22,9 @@ test("problem renderer registration is owner-scoped, receiver-bound and removed 
     const registrations = manager.getSnapshot().problemRenderers!;
     assert.deepEqual(registrations.map(entry => entry.pluginId), ["one", "two"]);
     registrations[0]!.renderer.mountSubmissionEditor({} as HTMLElement, {} as PluginProblemEditorProps);
-    assert.throws(() => contexts[0]!.registerProblemRenderer({ ...registrations[0]!.renderer, supportedContractVersions: [] }), /contract versions/);
+    const replacement = { ...registrations[0]!.renderer, supportedContractVersions: [2] };
+    contexts[0]!.registerProblemRenderer(replacement);
+    assert.deepEqual(manager.getSnapshot().problemRenderers!.find(entry => entry.pluginId === "one")!.renderer.supportedContractVersions, [2]);
     manager.reconcile([info("two")]); assert.deepEqual(manager.getSnapshot().problemRenderers!.map(entry => entry.pluginId), ["two"]);
   } finally { manager.dispose(); }
 });

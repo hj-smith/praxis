@@ -82,6 +82,7 @@ interface Task {
 	notifying?: boolean;
 	poisoned?: Error;
 	closed?: boolean;
+	listenerError?: string;
 	activityRecord?: PluginTaskRecord;
 }
 
@@ -93,7 +94,12 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 	let disposed = false;
 	let acceptanceError: Error | undefined;
 	const open = () => { if (acceptanceError) throw acceptanceError; if (disposed || deps.signal?.aborted) throw new Error("Plugin workers are disabled or disposed"); };
-	const snapshot = (t: Task): PluginTaskSnapshot => clone({ ...t.record, ...(t.partial ? { partial: t.partial } : {}) });
+	const snapshot = (t: Task): PluginTaskSnapshot => clone({ ...t.record,
+		...(t.listenerError !== undefined ? { activity: t.listenerError } : {}), ...(t.partial ? { partial: t.partial } : {}) });
+	const reportListenerError = (t: Task, error: unknown) => {
+		console.error(`Plugin worker listener failed (${t.record.id})`, error);
+		t.listenerError = text(error);
+	};
 	const wake = (t: Task) => { for (const listener of [...t.waiters]) listener(); };
 	const notify = (t: Task) => {
 		if (t.flush) clearTimeout(t.flush); t.flush = undefined;
@@ -101,14 +107,18 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 		if (!disposed && t.activityRecord !== t.record) {
 			t.activityRecord = t.record;
 			const { id, definitionId, status, createdAt, updatedAt, activity, model, usage } = t.record;
-			try { deps.onChange?.(clone({ id, definitionId, status, createdAt, updatedAt, activity, model, usage })); } catch { /* Observe only. */ }
+			try { void Promise.resolve(deps.onChange?.(clone({ id, definitionId, status, createdAt, updatedAt, activity, model, usage }))).catch(error => reportListenerError(t, error)); }
+			catch (error) { reportListenerError(t, error); }
 		}
 		if (disposed || t.notifying) return;
 		t.notifying = true;
 		queueMicrotask(() => {
 			t.notifying = false;
 			if (disposed) return;
-			for (const listener of [...t.listeners]) { try { listener(snapshot(t)); } catch { /* Views do not own execution. */ } }
+			for (const listener of [...t.listeners]) {
+				try { void Promise.resolve(listener(snapshot(t))).catch(error => reportListenerError(t, error)); }
+				catch (error) { reportListenerError(t, error); }
+			}
 		});
 	};
 	const commit = (t: Task, record: PluginTaskRecord) => {
@@ -298,7 +308,19 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 		},
 		list() { return [...tasks.values()].map(snapshot); },
 		get(key) { return snapshot(task(key)); },
-		subscribe(key, listener) { const t = task(key); if (disposed) throw new Error("Plugin workers disposed"); t.listeners.add(listener); try { listener(snapshot(t)); } catch (error) { t.listeners.delete(listener); throw error; } return () => { t.listeners.delete(listener); }; },
+		subscribe(key, listener) {
+			const t = task(key);
+			if (disposed) throw new Error("Plugin workers disposed");
+			t.listeners.add(listener);
+			const failed = (error: unknown) => {
+				t.listeners.delete(listener);
+				reportListenerError(t, error);
+				notify(t);
+			};
+			try { void Promise.resolve(listener(snapshot(t))).catch(failed); }
+			catch (error) { failed(error); throw error; }
+			return () => { t.listeners.delete(listener); };
+		},
 		wait(key, signal) {
 			const t = task(key);
 			return new Promise((resolve, reject) => {

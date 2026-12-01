@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
-import { PluginTree, validatePluginTree } from "../components/plugin-tree.tsx";
+import { PluginTree } from "../components/plugin-tree.tsx";
 import type { PluginTreeProps, PluginTreeRow } from "../src/core/plugin-tree.ts";
 import type { PluginUiContent } from "../src/core/plugin-ui.ts";
 import { InteractionLayersProvider, useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
@@ -51,7 +51,7 @@ async function fixture(initial: PluginTreeProps, options: { peers?: readonly Plu
 	const lifetime = new AbortController(); const errors: unknown[] = [];
 	let tree = initial;
 	const render = async (next = tree) => {
-		validatePluginTree(next); tree = next;
+		tree = next;
 		const view = (tree: PluginTreeProps, key: string) => <PluginTree key={key} {...tree} signal={lifetime.signal} onError={error => errors.push(error)} renderContent={content => options.renderContent ? options.renderContent(content, lifetime.signal) : <TestContent content={content} signal={lifetime.signal} />} />;
 		const children = <>{view(tree, "main")}{options.peers?.map((peer, index) => view(peer, `peer-${index}`))}</>;
 		await act(async () => { root.render(options.wrap ? options.wrap(children) : children); });
@@ -85,17 +85,12 @@ function content(name: string, lifecycle: { mounted: string[]; cleaned: string[]
 }
 const lifecycle = () => ({ mounted: [] as string[], cleaned: [] as string[], signals: new Map<string, AbortSignal>() });
 
-// Private widget validation accepts occurrence keys, not domain identities.
-test("validation covers hidden duplicate row keys, duplicate columns and malformed widths without changing accepted keys", () => {
-	const accepted = props([{ key: "", content: "empty key" }, { key: "  ", content: "space key", children: [{ key: "same item elsewhere", content: "Repeated entity" }] }], {
-		columns: [{ key: "", header: "Zero width", width: 0 }, { key: "  ", header: "CSS width", width: "  calc(2rem + 1px)  " }],
-	});
-	const before = structuredClone(accepted); validatePluginTree(accepted); assert.deepEqual(accepted, before);
-	assert.throws(() => validatePluginTree(props([{ key: "parent", content: "Parent", disclosure: { label: "Parent children", expanded: false, onChange: noChange }, children: [{ key: "duplicate", content: "Hidden" }] }, { key: "duplicate", content: "Visible" }])), /globally unique/);
-	assert.throws(() => validatePluginTree(props([{ key: "", content: "First" }, { key: "", content: "Second" }])), /globally unique/);
-	assert.throws(() => validatePluginTree(props([{ key: 1, content: "Not string" } as unknown as PluginTreeRow])), /unique strings/);
-	assert.throws(() => validatePluginTree(props([], { columns: [{ key: "x", header: "One", width: 10 }, { key: "x", header: "Two", width: 20 }] })), /column keys/);
-	for (const width of [-1, NaN, Infinity, "", " \t ", undefined, null]) assert.throws(() => validatePluginTree(props([], { columns: [{ key: "x", header: "Column", width: width as number }] })), /column width/);
+test("tree renders supplied keys and CSS column widths", () => {
+	const tree = ssr(props([{ key: "", content: "empty key" }, { key: "space key", content: "text" }], {
+		columns: [{ key: "width", header: "CSS width", width: "calc(2rem + 1px)" }],
+	}));
+	assert.ok(tree.querySelector('[data-plugin-tree-row=""]'));
+	assert.ok(tree.querySelector('[style*="calc(2rem + 1px)"]'));
 });
 
 test("flat text-only trees are safe named groups with no selection, disclosure or action scaffolding", () => {

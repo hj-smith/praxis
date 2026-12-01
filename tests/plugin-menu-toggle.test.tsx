@@ -98,6 +98,24 @@ it("the anchor is registered before synchronous store subscribers can reenter op
 	finally { unsubscribe(); }
 }));
 
+it("a repeated menu item key uses the last label and callback", () => fixture(async f => {
+	const root = createRoot(document.querySelector("#root")!);
+	const selected: string[] = [];
+	try {
+		await act(async () => {
+			root.render(<InteractionLayersProvider><PluginUiHost store={f.store} /></InteractionLayersProvider>);
+			f.ui.openMenu(f.anchor, { items: [
+				{ key: "same", label: "Old item", onSelect() { selected.push("old"); } },
+				{ key: "same", label: "New item", onSelect() { selected.push("new"); } },
+			] }, { signal: f.caller.signal });
+		});
+		const items = [...document.querySelectorAll('[role="menuitem"]')];
+		assert.deepEqual(items.map(item => item.textContent), ["New item"]);
+		await act(async () => { f.event(items[0]!, "click"); });
+		assert.deepEqual(selected, ["new"]);
+	} finally { await act(async () => { root.unmount(); }); }
+}));
+
 it("late action completion cannot close a successor; failed actions still report and keep the menu", () => fixture(async f => {
 	const root = createRoot(document.querySelector("#root")!);
 	let release!: () => void;

@@ -63,7 +63,7 @@ export function activate(ctx) {
 			for (const call of snapshot.pending) {
 				const answerForm = element("form", undefined, pending);
 				element("p", call.input?.question ?? call.toolName, answerForm);
-				const answer = element("input", undefined, answerForm); answer.required = true; answer.setAttribute("aria-label", "Answer");
+				const answer = element("input", undefined, answerForm); answer.setAttribute("aria-label", "Answer");
 				const submit = element("button", "Answer", answerForm); submit.type = "submit";
 				answerForm.onsubmit = (event) => {
 					event.preventDefault();

@@ -224,14 +224,17 @@ describe("plugin frontend lifecycle", () => {
 		f.manager.dispose();
 	});
 
-	it("unregistration is idempotent and duplicate ids fail visibly", async () => {
+	it("later views replace earlier ones and stale unregisters retain the new owner", async () => {
 		let ctx!: PluginFrontendContext;
 		const f = fixture({ activate(context) { ctx = context; } });
 		f.manager.reconcile([info()]); await tick();
 		const view = { id: "one", name: "One", mount() {} };
 		const unregister = ctx.registerView(view);
-		assert.throws(() => ctx.registerView({ id: "one", name: "Duplicate", mount() {} }), /Duplicate/);
+		const replacement = { ...view, name: "Replacement", futureStyle: "highlight" };
+		const offReplacement = ctx.registerView(replacement);
 		unregister(); unregister();
+		assert.deepEqual(f.manager.getSnapshot().plugins[0]!.views, [replacement]);
+		offReplacement();
 		assert.deepEqual(f.manager.getSnapshot().plugins[0]!.views, []);
 		ctx.registerView(view); unregister();
 		assert.equal(f.manager.getSnapshot().plugins[0]!.views.length, 1, "old unregister cannot remove a reused registration");
@@ -242,31 +245,14 @@ describe("plugin frontend lifecycle", () => {
 		f.manager.dispose();
 	});
 
-	it("malformed JavaScript view/action registrations fail activation instead of escaping routes or crashing React", async () => {
-		for (const kind of ["view", "action"] as const) {
-			const valid = { id: "safe", name: "Safe", mount() {}, run() {} };
-			const cases: Array<{ value: unknown; error: RegExp }> = [
-				{ value: null, error: /registration id/ },
-				...["", ".", "..", "/", "../escape", "%2F", "has space", "a".repeat(129), 42, {}].map(id => ({ value: { ...valid, id }, error: /registration id/ })),
-				...["", " \n\t", 42, {}, null].map(name => ({ value: { ...valid, name }, error: /registration name/ })),
-				...[undefined, "not-a-function", {}].map(callback => ({ value: { ...valid, [kind === "view" ? "mount" : "run"]: callback }, error: /must be a function/ })),
-			];
-			for (const { value, error } of cases) {
-				const f = fixture({ activate(ctx) {
-					if (ctx.manifest.id === "healthy") { ctx.registerView({ id: "healthy", name: "Healthy", mount() {} }); return; }
-					ctx.registerView({ id: "partial", name: "Partial", mount() {} });
-					if (kind === "view") ctx.registerView(value as Parameters<PluginFrontendContext["registerView"]>[0]);
-					else ctx.registerAction(value as Parameters<PluginFrontendContext["registerAction"]>[0]);
-				} });
-				f.manager.reconcile([info(), info("healthy")]); await tick();
-				const [broken, healthy] = f.manager.getSnapshot().plugins;
-				assert.equal(broken!.phase, "error", `${kind}: ${JSON.stringify(value)}`);
-				assert.match(broken!.error!, error);
-				assert.deepEqual(broken!.views, []); assert.deepEqual(broken!.actions, []);
-				assert.equal(healthy!.phase, "active"); assert.equal(healthy!.views.length, 1);
-				await f.manager.dispose();
-			}
-		}
+	it("reports an invalid action's original error when invoking it", async () => {
+		const f = fixture({ activate(ctx) { ctx.registerAction({ id: "with space", name: "Action", run: 42 } as never); } });
+		f.manager.reconcile([info()]); await tick();
+		const plugin = f.manager.getSnapshot().plugins[0]!;
+		assert.equal(plugin.phase, "active");
+		await f.manager.runAction("fixture", plugin.actions[0]!, { placement: "sidebar", surface: "sidebar" });
+		assert.match(f.manager.getSnapshot().plugins[0]!.error!, /action.run is not a function/);
+		await f.manager.dispose();
 	});
 
 	it("registration accepts route-safe boundary IDs and names without coercion", async () => {
@@ -286,15 +272,14 @@ describe("plugin frontend lifecycle", () => {
 		await f.manager.dispose();
 	});
 
-	it("settings registration requires a runtime function and isolates invalid mounts", async () => {
-		for (const invalid of [undefined, null, 42, "mount", {}]) {
-			const f = fixture({ activate(ctx) { ctx.registerSettings(invalid as Parameters<PluginFrontendContext["registerSettings"]>[0]); } });
-			f.manager.reconcile([info()]); await tick();
-			const plugin = f.manager.getSnapshot().plugins[0]!;
-			assert.equal(plugin.phase, "error"); assert.match(plugin.error!, /settings mount must be a function/);
-			assert.equal(plugin.settings, undefined);
-			await f.manager.dispose();
-		}
+	it("publishes the settings schema for the widget to consume", async () => {
+		const settings = { rows: [], futureStyle: "dense" };
+		const f = fixture({ activate(ctx) { ctx.registerSettings(settings); } });
+		f.manager.reconcile([info()]); await tick();
+		const plugin = f.manager.getSnapshot().plugins[0]!;
+		assert.equal(plugin.phase, "active");
+		assert.equal(plugin.settings, settings);
+		await f.manager.dispose();
 	});
 
 	it("dispose invalidates immediately and exposes an awaitable cooperative teardown", async () => {
@@ -346,7 +331,7 @@ describe("plugin renderer registration ownership", () => {
 		await f.manager.dispose();
 	});
 
-	it("host-reserved and globally colliding renderer names fail visibly without shadowing an owner", async () => {
+	it("later plugins replace matching renderer names while the built-in slots stay reserved", async () => {
 		for (const kind of ["code", "tool"] as const) {
 			const reserved = kind === "code" ? "mermaid" : "read";
 			const collision = kind === "code" ? "lesson" : "custom_tool";
@@ -358,28 +343,25 @@ describe("plugin renderer registration ownership", () => {
 			f.manager.reconcile([info("owner"), info("collision"), info("reserved")]); await tick();
 			const [owner, duplicate, builtin] = f.manager.getSnapshot().plugins;
 			assert.equal(owner!.phase, "active");
-			assert.equal(duplicate!.phase, "error"); assert.match(duplicate!.error!, /Duplicate plugin renderer/);
+			assert.equal(duplicate!.phase, "active");
 			assert.equal(builtin!.phase, "error"); assert.match(builtin!.error!, /reserved by the host/);
 			const registrations = kind === "code" ? f.manager.getSnapshot().codeBlocks : f.manager.getSnapshot().toolRenderers;
-			assert.equal(registrations.length, 1); assert.equal(registrations[0]!.pluginId, "owner");
+			assert.equal(registrations.length, 1); assert.equal(registrations[0]!.pluginId, "collision");
 			await f.manager.dispose();
 		}
 	});
 
-	it("runtime renderer validation catches invalid keys and mount functions as isolated activation errors", async () => {
-		for (const kind of ["code", "tool"] as const) {
-			for (const value of [null, { key: 42, mount() {} }, { key: " \t", mount() {} }, { key: "valid", mount: 42 }]) {
-				const f = fixture({ activate(ctx) {
-					if (kind === "code") ctx.registerCodeBlock((value && { language: value.key, mount: value.mount }) as Parameters<PluginFrontendContext["registerCodeBlock"]>[0]);
-					else ctx.registerToolRenderer((value && { toolName: value.key, mount: value.mount }) as Parameters<PluginFrontendContext["registerToolRenderer"]>[0]);
-				} });
-				f.manager.reconcile([info()]); await tick();
-				assert.equal(f.manager.getSnapshot().plugins[0]!.phase, "error");
-				assert.match(f.manager.getSnapshot().plugins[0]!.error!, /Plugin renderer/);
-				assert.deepEqual(f.manager.getSnapshot().codeBlocks, []); assert.deepEqual(f.manager.getSnapshot().toolRenderers, []);
-				await f.manager.dispose();
-			}
-		}
+	it("defers renderer callbacks until a registered renderer is mounted", async () => {
+		const f = fixture({ activate(ctx) { ctx.registerCodeBlock({ language: "lesson", mount: 42 } as never); } });
+		f.manager.reconcile([info()]); await tick();
+		assert.equal(f.manager.getSnapshot().plugins[0]!.phase, "active");
+		const dom = parseHTML("<html><body></body></html>");
+		const registration = f.manager.getCodeBlock("lesson")!;
+		let message = "";
+		f.manager.mountRenderer(registration, () => registration.renderer.mount({} as HTMLElement, {} as never), dom.document.body as unknown as HTMLElement, error => { message = error; });
+		await tick();
+		assert.match(message, /mount is not a function/);
+		await f.manager.dispose();
 	});
 });
 
