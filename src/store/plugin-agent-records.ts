@@ -28,7 +28,7 @@ function safeId(id: string): void {
 }
 function validate(value: unknown, id: string): PluginAgentRecord {
 	const r = value as PluginAgentRecord | null;
-	if (!r || r.version !== 1 || r.id !== id || typeof r.definitionId !== "string"
+	if (!r || !Number.isInteger(r.version) || r.version < 1 || r.id !== id || typeof r.definitionId !== "string"
 		|| !Array.isArray(r.messages) || !Array.isArray(r.pending) || !Array.isArray(r.acceptedInputs)
 		|| typeof r.createdAt !== "string" || typeof r.updatedAt !== "string"
 		|| !["idle", "running", "waiting", "error", "interrupted"].includes(r.status)

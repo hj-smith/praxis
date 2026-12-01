@@ -60,9 +60,21 @@ test("serializes task data once and reports values JSON would lose", t => {
 	assert.deepEqual(store.get("task_one")?.result, { value: 1 });
 });
 
-test("corrupt JSON, unsupported versions and malformed known fields never disappear from get/list", t => {
+test("newer task records open, list and retain their stamp and extra fields on update", t => {
+	const directory = fixture(t);
+	const file = join(directory, "task_one.json");
+	const stored = { ...record(), version: 2, future: { flags: [false, 0] } };
+	writeFileSync(file, JSON.stringify(stored));
+	const store = createPluginTaskRecordStore(directory);
+	assert.deepEqual(store.list(), [stored]);
+	const loaded = store.get(stored.id)!;
+	store.save({ ...loaded, status: "running", turns: 1 });
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { ...stored, status: "running", turns: 1 });
+});
+
+test("corrupt JSON, invalid versions and malformed known fields never disappear from get/list", t => {
 	const directory = fixture(t); const store = createPluginTaskRecordStore(directory); const file = join(directory, "task_one.json");
-	for (const value of ["{", JSON.stringify(record({ version: 2 } as never)), JSON.stringify(record({ id: "different" })), JSON.stringify(record({ purpose: "other" } as never)), ...[0, -1, 1.5, null, "3", Number.MAX_SAFE_INTEGER + 1].map(maxTurns => JSON.stringify({ ...record(), maxTurns })), JSON.stringify(record({ messages: [] })), JSON.stringify(record({ status: "succeeded" })), JSON.stringify(record({ status: "failed", error: { code: "bogus", message: "x" } } as never))]) {
+	for (const value of ["{", JSON.stringify({ ...record(), version: "2" }), JSON.stringify(record({ id: "different" })), JSON.stringify(record({ purpose: "other" } as never)), ...[0, -1, 1.5, null, "3", Number.MAX_SAFE_INTEGER + 1].map(maxTurns => JSON.stringify({ ...record(), maxTurns })), JSON.stringify(record({ messages: [] })), JSON.stringify(record({ status: "succeeded" })), JSON.stringify(record({ status: "failed", error: { code: "bogus", message: "x" } } as never))]) {
 		writeFileSync(file, value); assert.throws(() => store.get("task_one"), /Corrupt|unsupported/); assert.throws(() => store.list(), /Corrupt|unsupported/);
 	}
 	for (const id of ["../escape", "with.dot", "", "a".repeat(129)]) {
