@@ -18,18 +18,6 @@
  *     future settings UI reassigns them (configurable per the owner).
  */
 
-/* The no-ring law (owner, UI round 2026-10-01): the browser's default
-   focus/focus-visible outline appears NOWHERE in the app. Pointer focus
-   never showed it; any keypress while a clicked element still held focus
-   DID (:focus-visible re-evaluates on key input — a clicked sidebar
-   session lit up when the quiz's ←/→ were pressed). Surfaces carry their
-   own hover/active/selected affordances; the dock's keyboard walk uses
-   its own ring utilities, unaffected by an outline reset. */
-*:focus,
-*:focus-visible {
-	outline: none;
-}
-
 /* Palette (owner's hexes): main #141414, raised #1C1C1C, edges #434343.
    Mono chrome = JetBrains Mono; prose = Source Sans 3; titles = CMU Serif.
    Dark is the default variant (:root) and the `.dark` class on <html>.
@@ -755,13 +743,8 @@ body {
 	top: max(2.75rem, calc(44px / var(--lh-zoom)));
 }
 
-/* Plugin action lists scroll without adding visible chrome to the graph rail. */
 .lh-plugin-scroll {
-	scrollbar-width: none;
 	overscroll-behavior: contain;
-}
-.lh-plugin-scroll::-webkit-scrollbar {
-	display: none;
 }
 
 /* Overlay scroller (components/overlay-scroll.tsx): the native bar is hidden
@@ -1203,9 +1186,6 @@ body {
 /* Mobile layouts inherit the desktop palette and spacing primitives. */
 @media (max-width: 639px) {
   .h-dvh { height: var(--lh-mobile-height, 100dvh); }
-  [data-radix-popper-content-wrapper]:has([data-mobile-sheet="true"]) { position: fixed !important; inset: 0 !important; width: 100vw !important; transform: none !important; pointer-events: none; }
-  [data-mobile-sheet="true"] { position: fixed !important; left: 12px !important; right: 12px !important; bottom: max(12px, env(safe-area-inset-bottom)) !important; top: auto !important; width: calc(100vw - 24px) !important; max-height: 70dvh; overflow-y: auto; transform: none !important; translate: none !important; pointer-events: auto; }
-  [data-mobile-sheet="true"] button { min-height: 44px; }
   [data-lh-menu] { max-width: calc(100vw - 24px); }
   [data-lh-menu] button { min-height: 44px; }
   input, textarea, select { font-size: max(16px, 1em); }

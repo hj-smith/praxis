@@ -141,9 +141,8 @@ export function StatsBar({
 					<div
 						ref={panelRef}
 						data-testid="stats-detail"
-						data-mobile-sheet="true"
 						style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
-						className="absolute bottom-full left-1/2 mb-1.5 w-72 sm:-translate-x-1/2 rounded-xl border bg-card p-3 text-xs shadow-xl"
+						className="mb-1.5 rounded-xl border bg-card p-3 text-xs shadow-xl sm:absolute sm:bottom-full sm:left-1/2 sm:w-72 sm:-translate-x-1/2 max-sm:pointer-events-auto max-sm:fixed max-sm:inset-x-3 max-sm:bottom-[max(12px,env(safe-area-inset-bottom))] max-sm:max-h-[70dvh] max-sm:overflow-y-auto max-sm:[&_button]:min-h-11"
 					>
 						<div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 							{t("main.sessionStats")}

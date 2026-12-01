@@ -186,23 +186,25 @@ export function ReviewButton() {
 			</button></Popover.Trigger>
 		</Hint>
 		<Popover.Portal>
-			<Popover.Content side={mobile ? "bottom" : "right"} align="start" sideOffset={8} collisionPadding={12}
-				data-mobile-sheet={mobile || undefined}
-				aria-label={t("lang.review.choose")}
-				className="z-50 w-[min(18rem,calc(100vw-1.5rem))] rounded-lg border bg-background p-2 text-foreground shadow-md">
-				{available.length > 0 && <ReviewGroups groups={groups} busy={busy} onSelect={(group) => void start(group)} />}
-				{available.length === 0 && teaching.length === 0 && (
-					<p className="px-2 py-1 text-sm">{error ?? (snapshot ? reviewHint(snapshot, t, locale) : t("review.loading"))}</p>
-				)}
-				{teaching.length > 0 && <div className="space-y-1 p-1" data-testid="review-teaching">
-					<p className="px-1 py-2 text-sm font-medium">{t("review.needsTeachingCount", { n: teaching.length })}</p>
-					{teaching.map((item) => <button key={item.id} type="button" disabled={busy}
-						onClick={() => void teach(item)} className="w-full rounded-md p-2 text-left text-sm hover:bg-accent">
-						<span className="block break-words">{item.name}</span>
-						<span className="text-xs text-primary">{t("review.openTeaching")}</span>
-					</button>)}
-				</div>}
-			</Popover.Content>
+			{/* The mobile sheet is viewport-fixed, so it needs no positioning box from Popper. */}
+			<div className="contents max-sm:[&>[data-radix-popper-content-wrapper]]:contents">
+				<Popover.Content side={mobile ? "bottom" : "right"} align="start" sideOffset={8} collisionPadding={12}
+					aria-label={t("lang.review.choose")}
+					className="z-50 rounded-lg border bg-background p-2 text-foreground shadow-md sm:w-[min(18rem,calc(100vw-1.5rem))] max-sm:fixed max-sm:inset-x-3 max-sm:bottom-[max(12px,env(safe-area-inset-bottom))] max-sm:max-h-[70dvh] max-sm:overflow-y-auto max-sm:[&_button]:min-h-11">
+					{available.length > 0 && <ReviewGroups groups={groups} busy={busy} onSelect={(group) => void start(group)} />}
+					{available.length === 0 && teaching.length === 0 && (
+						<p className="px-2 py-1 text-sm">{error ?? (snapshot ? reviewHint(snapshot, t, locale) : t("review.loading"))}</p>
+					)}
+					{teaching.length > 0 && <div className="space-y-1 p-1" data-testid="review-teaching">
+						<p className="px-1 py-2 text-sm font-medium">{t("review.needsTeachingCount", { n: teaching.length })}</p>
+						{teaching.map((item) => <button key={item.id} type="button" disabled={busy}
+							onClick={() => void teach(item)} className="w-full rounded-md p-2 text-left text-sm hover:bg-accent">
+							<span className="block break-words">{item.name}</span>
+							<span className="text-xs text-primary">{t("review.openTeaching")}</span>
+						</button>)}
+					</div>}
+				</Popover.Content>
+			</div>
 		</Popover.Portal>
 		</Popover.Root>
 		{error && <p role="alert" className="px-2 pb-2 text-xs leading-relaxed text-destructive">{error}</p>}
