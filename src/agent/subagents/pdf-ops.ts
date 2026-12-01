@@ -1,6 +1,5 @@
-import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { documentToMarkdown, type PdfPage } from "./pdf-markdown.ts";
 
 /**
@@ -55,8 +54,17 @@ export function standardFontsDir(): string {
 	return path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "node_modules", "pdfjs-dist", "standard_fonts") + "/";
 }
 
-async function openDocument(filePath: string) {
-	return openPdfBytes(new Uint8Array(await fs.readFile(filePath)));
+/** Read local PDF ranges on demand instead of allocating a whole-file buffer.
+ * Callers resolve and authorize the path before opening it. */
+export async function openPdfFile(filePath: string, signal?: AbortSignal) {
+	signal?.throwIfAborted();
+	const pdfjs = await loadPdfjs();
+	signal?.throwIfAborted();
+	const task = pdfjs.getDocument({
+		url: pathToFileURL(filePath), standardFontDataUrl: standardFontsDir(), verbosity: 0,
+		disableStream: true, disableAutoFetch: true,
+	});
+	return openPdfTask(task, signal);
 }
 
 type PdfLoadingTask = Pick<import("pdfjs-dist/legacy/build/pdf.mjs").PDFDocumentLoadingTask, "promise" | "destroy">;
@@ -76,7 +84,10 @@ async function loadBytes(data: Uint8Array, signal?: AbortSignal): Promise<PdfLoa
 /** Open caller-owned bytes (pdfjs may transfer them). The caller owns task destruction. */
 export async function openPdfBytes(data: Uint8Array, signal?: AbortSignal, loadTask: PdfTaskLoader = loadBytes) {
 	signal?.throwIfAborted();
-	const loadingTask = await loadTask(data, signal);
+	return openPdfTask(await loadTask(data, signal), signal);
+}
+
+async function openPdfTask(loadingTask: PdfLoadingTask, signal?: AbortSignal) {
 	let destruction: Promise<void> | undefined;
 	const destroy = () => destruction ??= Promise.resolve().then(() => loadingTask.destroy()).finally(() => {
 		signal?.removeEventListener("abort", onAbort);
@@ -138,40 +149,38 @@ function mathDensity(text: string): number {
  *  no page walk, no text extraction (unlike pdfInfo). The reader's upfront
  *  unreadable-source gate; garbage files throw pdfjs's precise error. */
 export async function pdfProbe(filePath: string): Promise<void> {
-	const { task } = await openDocument(filePath);
+	const { task } = await openPdfFile(filePath);
 	await task.destroy();
 }
 
 /** pdf_info: page count + per-page triage signals. ALWAYS run first. */
 export async function pdfInfo(filePath: string): Promise<PdfInfo> {
 	const pdfjs = await loadPdfjs(); // OPS constant for the operator-list scan
-	const { doc } = await openDocument(filePath);
-	const pages: PdfPageInfo[] = [];
-	let totalText = 0;
-	for (let i = 1; i <= doc.numPages; i++) {
-		const page = await doc.getPage(i);
-		const content = await page.getTextContent();
-		const text = itemsToText(content.items as unknown[]);
-		// count page images: paintImageXObject ops in the operator list
-		const ops = await page.getOperatorList();
-		let imageCount = 0;
-		for (const fn of ops.fnArray) {
-			if (fn === pdfjs.OPS.paintImageXObject) imageCount++;
+	const { doc, task } = await openPdfFile(filePath);
+	try {
+		const pages: PdfPageInfo[] = [];
+		let totalText = 0;
+		for (let i = 1; i <= doc.numPages; i++) {
+			const page = await doc.getPage(i);
+			const content = await page.getTextContent();
+			const text = itemsToText(content.items as unknown[]);
+			const ops = await page.getOperatorList();
+			let imageCount = 0;
+			for (const fn of ops.fnArray) {
+				if (fn === pdfjs.OPS.paintImageXObject) imageCount++;
+			}
+			totalText += text.length;
+			pages.push({
+				page: i,
+				text_length: text.length,
+				image_count: imageCount,
+				math_density: Math.round(mathDensity(text) * 10000) / 10000,
+			});
 		}
-		totalText += text.length;
-		pages.push({
-			page: i,
-			text_length: text.length,
-			image_count: imageCount,
-			math_density: Math.round(mathDensity(text) * 10000) / 10000,
-		});
+		return { path: filePath, page_count: doc.numPages, mean_text_length: Math.round(totalText / Math.max(doc.numPages, 1)), pages };
+	} finally {
+		await task.destroy();
 	}
-	return {
-		path: filePath,
-		page_count: doc.numPages,
-		mean_text_length: Math.round(totalText / Math.max(doc.numPages, 1)),
-		pages,
-	};
 }
 
 /** Parse 'all' | '1-5' | '1,3,7' | '3' into a sorted 1-indexed page list. */
@@ -253,11 +262,15 @@ function pageMarkdown(page: PdfPage): string {
 
 /** pdf_extract: Markdown of the requested pages, `--- Page N ---` headed. */
 export async function pdfExtract(filePath: string, pageSpec: string): Promise<string> {
-	const { doc } = await openDocument(filePath);
-	const pages = parsePageSpec(pageSpec, doc.numPages);
-	if (pages.length === 0) return "No pages selected — page spec matched nothing.";
-	const converted = await documentToMarkdown(doc, pages);
-	return converted.map((page) => `--- Page ${page.number} ---\n${pageMarkdown(page)}`).join("\n");
+	const { doc, task } = await openPdfFile(filePath);
+	try {
+		const pages = parsePageSpec(pageSpec, doc.numPages);
+		if (pages.length === 0) return "No pages selected — page spec matched nothing.";
+		const converted = await documentToMarkdown(doc, pages);
+		return converted.map((page) => `--- Page ${page.number} ---\n${pageMarkdown(page)}`).join("\n");
+	} finally {
+		await task.destroy();
+	}
 }
 
 export interface PdfSearchHit {
@@ -276,7 +289,6 @@ export async function pdfSearch(
 	opts?: { contextLines?: number; literal?: boolean },
 ): Promise<{ hits: PdfSearchHit[]; pageTexts: Map<number, string> }> {
 	const contextLines = opts?.contextLines ?? 3;
-	const { doc } = await openDocument(filePath);
 	let pattern: RegExp;
 	if (opts?.literal) {
 		pattern = new RegExp(escapeRegex(query), "i");
@@ -287,9 +299,16 @@ export async function pdfSearch(
 			throw new Error(`Invalid regex: ${(err as Error).message}`);
 		}
 	}
+	const { doc, task } = await openPdfFile(filePath);
+	let converted: PdfPage[];
+	try {
+		converted = await documentToMarkdown(doc);
+	} finally {
+		await task.destroy();
+	}
 	const hits: PdfSearchHit[] = [];
 	const pageTexts = new Map<number, string>();
-	for (const page of await documentToMarkdown(doc)) {
+	for (const page of converted) {
 		const i = page.number;
 		const text = pageMarkdown(page);
 		pageTexts.set(i, text);

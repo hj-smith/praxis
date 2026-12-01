@@ -329,52 +329,79 @@ describe("visual with a PDF page: dispatch", () => {
 		assert.equal(spawned.length, 0);
 	});
 
-	it("refuses a file over 64 MiB before creating a job or attempting PDF parsing", async () => {
-		const { tools, created, spawned } = fakeJobs();
-		const p = file("oversized.pdf", "not a PDF");
-		fs.truncateSync(p, 64 * 1024 * 1024 + 1);
-		await assert.rejects(tools.visual!.execute("large", { brief: "b", pdf: { path: p, page: 1 } }), /PDF exceeds 64 MiB/);
-		assert.equal(created.length, 0);
-		assert.equal(spawned.length, 0);
-	});
-
-	it("refuses growth past the cap during the read, then closes the file handle", async (t) => {
-		const p = deck("growing.pdf");
-		const probe = await fs.promises.open(p, "r");
-		const proto = Object.getPrototypeOf(probe) as typeof probe;
-		await probe.close();
-		const read = proto.read;
-		let actual: typeof probe | undefined;
-		t.mock.method(proto, "read", function (this: typeof probe, ...args: Parameters<typeof read>) {
-			if (!actual) {
-				actual = this;
-				fs.truncateSync(p, 64 * 1024 * 1024 + 1);
+	it("renders page 37 of a 120 MiB PDF using local byte ranges", async (t) => {
+		const bytes = Buffer.from(tinyPdf([...Array.from({ length: 36 }, () => ({})), { ...QUARTER_PAGE, image: true }])).toString("latin1");
+		const headerEnd = bytes.indexOf("\n") + 1;
+		const xref = bytes.indexOf("\nxref\n") + 1;
+		const offset = 120 * 1024 * 1024;
+		const paddingHeader = "1000 0 obj\n<< /Length 120000000 >>\nstream\n";
+		const paddingTail = "\nendstream\nendobj\n";
+		const shift = offset + paddingTail.length - headerEnd;
+		const tail = bytes.slice(xref)
+			.replace(/^(\d{10}) (\d{5}) n /gm, (_, position: string, generation: string) => `${String(Number(position) + shift).padStart(10, "0")} ${generation} n `)
+			.replace(/startxref\n\d+/, `startxref\n${xref + shift}`);
+		const p = file("large-scanned.pdf", Buffer.from(bytes.slice(0, headerEnd) + paddingHeader, "latin1"));
+		const fd = fs.openSync(p, "r+");
+		try {
+			const pages = Buffer.from(paddingTail + bytes.slice(headerEnd, xref) + tail, "latin1");
+			fs.writeSync(fd, pages, 0, pages.length, offset);
+		} finally { fs.closeSync(fd); }
+		const builtinFs = process.getBuiltinModule("fs") as typeof fs;
+		const createReadStream = builtinFs.createReadStream;
+		const streams: fs.ReadStream[] = [];
+		let ranged = 0;
+		t.mock.method(builtinFs, "createReadStream", (...args: Parameters<typeof createReadStream>) => {
+			const stream = createReadStream(...args);
+			if (args[0] instanceof URL && decodeURIComponent(args[0].pathname).endsWith("/large-scanned.pdf")) {
+				const options = args[1];
+				if (options && typeof options === "object" && typeof options.start === "number") ranged++;
+				streams.push(stream);
 			}
-			return Reflect.apply(read, this, args);
+			return stream;
 		});
-		await assert.rejects(checkPdfPage(p, 1), /PDF exceeds 64 MiB/);
-		assert.equal(actual?.fd, -1);
+		const source = await loadPdfFigureSource(p, 37);
+		try {
+			assert.equal(source.pageImage.page, 37);
+			assert.equal(Math.max(source.pageImage.width, source.pageImage.height), 1600);
+			assert.ok(ranged > 0, "PDF.js went through its local range reader");
+			const bytesRead = streams.reduce((sum, stream) => sum + stream.bytesRead, 0);
+			assert.ok(bytesRead > 0 && bytesRead < fs.statSync(p).size, `read ${bytesRead} bytes`);
+		} finally { await source.close(); }
 	});
 
-	it("cancels a dispatch read without creating a job and closes the open handle", async (t) => {
+	it("opens a readable PDF when unrelated bytes are appended during the read", async (t) => {
+		const p = deck("growing.pdf");
+		const builtinFs = process.getBuiltinModule("fs") as typeof fs;
+		const createReadStream = builtinFs.createReadStream;
+		let appended = false;
+		t.mock.method(builtinFs, "createReadStream", (...args: Parameters<typeof createReadStream>) => {
+			if (!appended && args[0] instanceof URL && args[0].pathname.endsWith("/growing.pdf")) {
+				appended = true;
+				fs.appendFileSync(p, "\n% synced after open\n");
+			}
+			return createReadStream(...args);
+		});
+		assert.equal(await checkPdfPage(p, 2), p);
+		assert.equal(appended, true);
+	});
+
+	it("cancels a dispatch read without creating a job", async (t) => {
 		const { tools, created, spawned } = fakeJobs();
 		const p = deck("cancel-dispatch.pdf");
-		const probe = await fs.promises.open(p, "r");
-		const proto = Object.getPrototypeOf(probe) as typeof probe;
-		await probe.close();
-		const read = proto.read;
 		const controller = new AbortController();
-		let actual: typeof probe | undefined;
-		let reads = 0;
-		t.mock.method(proto, "read", function (this: typeof probe, ...args: Parameters<typeof read>) {
-			actual = this;
-			reads++;
-			controller.abort();
-			return Reflect.apply(read, this, args);
+		const builtinFs = process.getBuiltinModule("fs") as typeof fs;
+		const createReadStream = builtinFs.createReadStream;
+		let readStarted = false;
+		t.mock.method(builtinFs, "createReadStream", (...args: Parameters<typeof createReadStream>) => {
+			const stream = createReadStream(...args);
+			if (args[0] instanceof URL && args[0].pathname.endsWith("/cancel-dispatch.pdf")) {
+				readStarted = true;
+				controller.abort();
+			}
+			return stream;
 		});
 		await assert.rejects(tools.visual!.execute("cancel", { brief: "b", pdf: { path: p, page: 1 } }, controller.signal), { name: "AbortError" });
-		assert.equal(reads, 1, "do not start another read after cancellation");
-		assert.equal(actual?.fd, -1);
+		assert.equal(readStarted, true);
 		assert.equal(created.length, 0);
 		assert.equal(spawned.length, 0);
 	});

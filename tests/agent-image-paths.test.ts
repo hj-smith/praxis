@@ -161,7 +161,7 @@ test("shared read omits corrupt recognized images without exposing a raw image f
 	await createTeacherAgent(undefined, { engine, tools: { read: readTool } }).prompt("Inspect the file.");
 	assert.equal(requests.length, 2);
 	assert.deepEqual(images(requests[1]!), []);
-	assert.match(text(requests[1]!), /Image omitted: could not be resized below the inline image size limit/);
+	assert.match(text(requests[1]!), /图片处理失败：.+/);
 	assert.ok(!JSON.stringify(requests[1]).includes(bytes.toString("base64")));
 });
 
@@ -283,7 +283,7 @@ for (const [label, resize, expected] of [
 		assert.equal(requests.length, 2);
 		assert.deepEqual(pdfCalls, [[1, 2]]);
 		assertProcessedImage(requests[1]!, expected, bytes);
-		assert.match(text(requests[1]!), /Page 2: \[Image omitted:/);
+		assert.match(text(requests[1]!), /Page 2: 图片处理失败：.+/);
 		assert.deepEqual(result.pagesRead, [1]);
 		assert.deepEqual(result.pagesConsulted, [1]);
 		assert.match(result.brief, /visible figure/);
@@ -343,9 +343,9 @@ for (const forced of [false, true]) {
 		assert.ok(requests.every((request) => images(request).length === 0));
 		assert.equal(result.svg, "");
 		assert.match(result.notes!, /^FAILED: inspecting the final SVG failed/);
-		assert.match(result.notes!, /Image omitted:/);
+		assert.match(result.notes!, /图片处理失败：.+/);
 		assert.ok(!activity.some((line) => line.includes("inspecting")), "a failed image is never marked inspected");
 		assert.equal(svgCalls.length, forced ? 1 : 2, "an explicit processing failure leaves the final-SVG gate unsatisfied");
-		if (!forced) assert.match(text(requests[1]!), /RENDER ERROR.*Image omitted:/);
+		if (!forced) assert.match(text(requests[1]!), /RENDER ERROR.*图片处理失败：.+/);
 	});
 }
