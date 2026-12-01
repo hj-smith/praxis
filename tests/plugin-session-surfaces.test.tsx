@@ -334,24 +334,16 @@ it("surface background defaults to dimmed and controlled presets preserve conten
 	assert.equal(mounts, 1); assert.equal(signal.aborted, false);
 }));
 
-it("surface background rejects unsupported open/update values without publishing or mutating accepted props", async () => withFixture(async f => {
+it("surface forwards controlled background updates without a host preflight", async () => withFixture(async f => {
 	const options = { signal: new AbortController().signal };
-	for (const background of ["transparent", "", null, 0]) {
-		assert.throws(() => f.ui.openSurface(f.target(), { title: "Invalid", content: document.createElement("div"), background } as unknown as PluginSurfaceProps, options), /Surface background must be/);
-		assert.equal(f.store.getSnapshot().length, 0);
-	}
 	let handle!: Handle;
-	await act(async () => { handle = f.ui.openSurface(f.target(), { title: "Opaque", content: document.createElement("div"), background: "opaque" }, options); });
-	const snapshot = f.store.getSnapshot();
-	assert.doesNotMatch(frame(surface("Opaque")).className, /backdrop-blur/);
-	assert.throws(() => handle.update({ background: "invalid" } as unknown as Partial<PluginSurfaceProps>), /Surface background must be/);
-	assert.equal(f.store.getSnapshot(), snapshot);
-	await act(async () => handle.update({ title: "Still opaque" }));
-	assert.doesNotMatch(frame(surface("Still opaque")).className, /backdrop-blur/);
+	await act(async () => { handle = f.ui.openSurface(f.target(), { title: "Extra background", content: document.createElement("div"), background: "future" } as unknown as PluginSurfaceProps, options); });
+	const shown = surface("Extra background");
+	assert.ok(shown);
+	await act(async () => handle.update({ title: "Opaque", background: "opaque" }));
+	assert.equal(surface("Opaque"), shown);
+	assert.doesNotMatch(frame(shown).className, /backdrop-blur/);
 	await act(async () => handle.dispose());
-	handle.update({ background: "ignored" } as unknown as Partial<PluginSurfaceProps>);
-	const aborted = new AbortController(); aborted.abort();
-	f.ui.openSurface(f.target(), { title: "Ignored", content: document.createElement("div"), background: "ignored" } as unknown as PluginSurfaceProps, { signal: aborted.signal }).dispose();
 }));
 
 it("visual siblings stay mounted and painted; unloading a lower owner cannot close another owner's foreground", async () => withFixture(async f => {

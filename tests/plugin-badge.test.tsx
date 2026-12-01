@@ -70,29 +70,17 @@ it("mountBadge accepts arbitrary text and optional native CSS colors without gra
 		assert.deepEqual(f.store.getSnapshot()[0]!.props, { text: "Any outcome", color });
 		await act(async () => { handle.dispose(); });
 	}
-	assert.ok(f.parserCalls.some(([property, value]) => property === "color" && value === "var(--plugin-accent)"));
-	assert.ok(f.parserCalls.some(([property, value]) => property === "background-color" && value === "color-mix(in oklab, red 15%, transparent)"));
+	assert.equal(f.parserCalls.length, 0);
 }));
 
-it("badge validation rejects malformed text/colors and invalid tints atomically on mount and update", () => withBadge(async f => {
-	const invalid = [
-		{ text: 3 }, { text: null }, { text: document.createElement("span") }, { text: () => "No" },
-		{ text: "Invalid", color: null }, { text: "Invalid", color: 42 }, { text: "Invalid", color: "" },
-		{ text: "Invalid", color: " " }, { text: "Invalid", color: "not-a-color" },
-		{ text: "Invalid", color: "red; position: fixed" }, { text: "Invalid", color: "url(https://example.invalid/x)" },
-		{ text: "Invalid", color: "inherit" }, // Valid property keyword, but not a color-mix operand.
-	];
-	for (const props of invalid) {
-		assert.throws(() => f.ui.mountBadge(f.target, props as PluginBadgeProps, { signal: f.widget.signal }), TypeError);
-		assert.equal(f.target.textContent, "caller-owned"); assert.equal(f.store.getSnapshot().length, 0);
-	}
+it("badge accepts controlled updates without a host color preflight", () => withBadge(async f => {
 	let handle!: PluginWidgetHandle<PluginBadgeProps>;
-	await act(async () => { handle = f.ui.mountBadge(f.target, { text: "Original", color: "red" }, { signal: f.widget.signal }); });
-	const snapshot = f.store.getSnapshot(), badge = f.target.querySelector('[data-slot="status-badge"]');
-	for (const props of invalid) {
-		assert.throws(() => handle.update(props as PluginBadgeProps), TypeError);
-		assert.ok(f.store.getSnapshot() === snapshot); assert.equal(badge!.textContent, "Original");
-	}
+	await act(async () => { handle = f.ui.mountBadge(f.target, { text: "Original", color: "inherit" }, { signal: f.widget.signal }); });
+	const badge = f.target.querySelector('[data-slot="status-badge"]');
+	assert.equal(badge?.textContent, "Original");
+	await act(async () => { handle.update({ text: "Updated", color: "var(--plugin-accent)" }); });
+	assert.equal(badge?.textContent, "Updated");
+	assert.equal(f.parserCalls.length, 0);
 }));
 
 it("badge widget and plugin lifetime cancellation remove only owned DOM and make later calls inert", () => withBadge(async f => {

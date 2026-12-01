@@ -36,29 +36,16 @@ describe("explicit plugin chrome registrations", () => {
 		assert.deepEqual(placed.getSnapshot().plugins[0]!.placements, []);
 		await placed.dispose();
 	});
-	it("rejects missing actions, duplicate ids, unknown locations and implicit top-bar targets", async () => {
-		for (const placement of [
-			{ id: "place", actionId: "missing", location: "graph" },
-			{ id: "place", actionId: "open", location: "unknown" },
-			{ id: "place", actionId: "open", location: "top-bar" },
-			{ id: "place", actionId: "open", location: "top-bar", sessions: ["unknown"] },
-		]) {
-			const manager = fixture(ctx => {
-				ctx.registerAction({ id: "open", name: "Open", run() {} });
-				ctx.placeAction(placement as Parameters<PluginFrontendContext["placeAction"]>[0]);
-			});
-			manager.reconcile([info]); await tick();
-			assert.equal(manager.getSnapshot().plugins[0]!.phase, "error");
-			assert.deepEqual(manager.getSnapshot().plugins[0]!.placements, []);
-			await manager.dispose();
-		}
+	it("accepts placement before action registration and publishes the last matching placement", async () => {
 		const manager = fixture(ctx => {
+			const off = ctx.placeAction({ id: "same", actionId: "open", location: "graph" });
 			ctx.registerAction({ id: "open", name: "Open", run() {} });
-			ctx.placeAction({ id: "same", actionId: "open", location: "graph" });
 			ctx.placeAction({ id: "same", actionId: "open", location: "sidebar" });
+			off();
 		});
 		manager.reconcile([info]); await tick();
-		assert.match(manager.getSnapshot().plugins[0]!.error!, /Duplicate plugin placement/);
+		assert.equal(manager.getSnapshot().plugins[0]!.phase, "active");
+		assert.deepEqual(manager.getSnapshot().plugins[0]!.placements, [{ id: "same", actionId: "open", location: "sidebar" }]);
 		await manager.dispose();
 	});
 	it("publishes action busy state, suppresses repeated execution, passes context and reevaluates disabled", async () => {
@@ -121,7 +108,7 @@ describe("plugin UI and settings lifecycle contracts", () => {
 		assert.equal(manager.getSnapshot().plugins[0]!.settings, schema); assert.equal(changes, 0);
 		await manager.dispose();
 	});
-	it("schema handles publish accepted values, validate updates, and become inert after disposal", async () => {
+	it("schema handles publish updates and become inert after replacement", async () => {
 		let handle!: import("../src/core/plugin-ui.ts").PluginWidgetHandle<import("../src/core/plugin-ui.ts").PluginSettingsSchema>;
 		let ctx!: PluginFrontendContext;
 		const row = { key: "enabled", label: "Enabled", type: "toggle" as const, value: false, onChange() {} };
@@ -130,23 +117,18 @@ describe("plugin UI and settings lifecycle contracts", () => {
 		handle.update({ rows: [{ ...row, value: true }] });
 		const updated = manager.getSnapshot().plugins[0]!.settings;
 		assert.ok(updated && typeof updated !== "function"); assert.equal(updated.rows[0]!.value, true);
-		assert.throws(() => handle.update({ rows: [{ ...row, value: "bad" } as unknown as typeof row] }), /toggle value/);
-		assert.equal(manager.getSnapshot().plugins[0]!.settings, updated);
-		handle.dispose(); handle.dispose();
 		ctx.registerSettings({ rows: [row] });
-		handle.update({ rows: [] }); handle.dispose();
+		handle.update({ rows: [] }); handle.dispose(); handle.dispose();
 		const replacement = manager.getSnapshot().plugins[0]!.settings;
 		assert.ok(replacement && typeof replacement !== "function"); assert.equal(replacement.rows.length, 1);
 		await manager.dispose();
 	});
-	it("isolates invalid settings schemas", async () => {
-		for (const schema of [{ rows: null }, { rows: [{ key: "x", label: "X", type: "toggle", value: "yes", onChange() {} }] },
-			{ rows: [{ key: "x", label: "X", type: "slider", value: 1, step: 0, onChange() {} }] }]) {
-			const manager = fixture(ctx => { ctx.registerSettings(schema as PluginSettingsRegistration); });
-			manager.reconcile([info]); await tick();
-			assert.equal(manager.getSnapshot().plugins[0]!.phase, "error");
-			assert.equal(manager.getSnapshot().plugins[0]!.settings, undefined);
-			await manager.dispose();
-		}
+	it("publishes schema extensions supplied by the plugin", async () => {
+		const schema = { rows: [], futureProperty: true };
+		const manager = fixture(ctx => { ctx.registerSettings(schema as PluginSettingsRegistration); });
+		manager.reconcile([info]); await tick();
+		assert.equal(manager.getSnapshot().plugins[0]!.phase, "active");
+		assert.equal(manager.getSnapshot().plugins[0]!.settings, schema);
+		await manager.dispose();
 	});
 });

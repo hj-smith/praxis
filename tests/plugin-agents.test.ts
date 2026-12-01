@@ -237,20 +237,26 @@ test("restart interrupts RUNNING records without rerunning tools; waiting inputs
 	assert.equal(next.contexts.length, 1);
 });
 
-test("persistence failure rejects acceptance and prevents inference and false accepted identities", async (t) => {
-	const f = fixture(t, []);
+test("persistence failure reports ENOSPC and the same input can be retried", async (t) => {
+	const f = fixture(t, [output()]);
+	const failure = Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
 	let fail = false;
-	const service = createPluginAgentService({ ...f.deps, store: { ...f.store, save(record) { if (fail) throw new Error("fixture disk full"); f.store.save(record); } } });
+	const service = createPluginAgentService({ ...f.deps, store: { ...f.store, save(record) { if (fail) throw failure; f.store.save(record); } } });
 	t.after(() => service.dispose().catch(() => {}));
 	service.register(f.definition);
 	const { id } = service.create("helper");
 	fail = true;
-	await assert.rejects(service.send(id, "Go", { requestId: "rejected" }), /persistence failed/);
+	await assert.rejects(service.send(id, "Go", { requestId: "rejected" }), error => error === failure);
 	assert.equal(f.contexts.length, 0);
 	assert.deepEqual(f.store.get(id)?.acceptedInputs, []);
 	assert.deepEqual(service.get(id).acceptedInputs, []);
 	assert.equal(service.get(id).status, "error");
-	await assert.rejects(service.send(id, "Retry", { requestId: "another" }), /persistence failed/);
+	assert.equal(service.get(id).error, failure.message);
+	fail = false;
+	await service.send(id, "Go", { requestId: "rejected" });
+	assert.equal((await settled(service, id)).status, "idle");
+	assert.equal(f.contexts.length, 1);
+	assert.deepEqual(f.store.get(id)?.acceptedInputs, ["rejected"]);
 });
 
 test("assistant persistence barrier fails closed before side effects", async (t) => {
@@ -266,7 +272,7 @@ test("assistant persistence barrier fails closed before side effects", async (t)
 	await service.send(id, "Go", { requestId: "start" });
 	const final = await settled(service, id);
 	assert.equal(final.status, "error");
-	assert.match(final.error!, /persistence failed/);
+	assert.equal(final.error, "fixture checkpoint failure");
 	assert.equal(sideEffects, 0);
 	assert.equal(f.store.get(id)?.messages.length, 1);
 });

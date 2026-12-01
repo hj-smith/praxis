@@ -171,7 +171,12 @@ test("settings provide five typed rows, validators and local controlled acknowle
     assert.deepEqual([...new Set(rows().map(row => row.type))], ["toggle", "text", "dropdown", "number", "slider"]);
     assert.equal(rows().find(row => row.key === "disabled")!.disabled, true);
     const text = rows().find(row => row.key === "text")!;
-    assert.ok(text.validate("  ")); assert.ok(text.validate("ab")); assert.equal(text.validate(" valid "), undefined);
+    assert.equal(text.validate, undefined);
+    for (const value of ["", "字"]) {
+      await text.onChange(value);
+      assert.equal(f.state("settings").text, value);
+      assert.equal(rows().find(row => row.key === "text")!.value, value);
+    }
     for (const key of ["number", "slider"]) {
       const row = rows().find(row => row.key === key)!;
       assert.ok(row.validate(1.5)); assert.equal(row.validate(3), undefined); assert.equal(row.step, 1); assert.ok(row.min < row.max);

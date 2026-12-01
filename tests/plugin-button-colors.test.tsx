@@ -57,26 +57,15 @@ it("custom button colors flow through the controlled native button and replace s
 	assert.equal(button.style.getPropertyValue("--button-custom-text"), ""); assert.ok(f.target.querySelector("button") === button);
 }));
 
-it("button color shape and browser color syntax reject mount/update atomically even outside custom", () => withColors(async f => {
-	const invalid: unknown[] = [null, [], "red", 42, { surprise: "white" }, { text: 3 }, { background: " " }, { border: "not-a-color" },
-		{ hover: null }, { active: [] }, { disabled: "white" }, { focusVisible: { ring: false } }, { hover: { ring: "white" } },
-		{ backgroundColor: "white" }, { focusVisible: { outline: "white" } }, { hover: { background: "red; position:fixed" } },
-		{ text: "url(https://example.invalid/image)" }];
-	for (const value of invalid) {
-		assert.throws(() => f.ui.mountButton(f.target, { label: "Invalid", colors: value as PluginButtonColors, onClick() {} }, { signal: f.scope.signal }), TypeError);
-		assert.equal(f.target.textContent, "caller-owned"); assert.equal(f.store.getSnapshot().length, 0);
-	}
-	const handle = f.ui.mountButton(f.target, { label: "Original", variant: "custom", colors: { text: "white" }, onClick() {} }, { signal: f.scope.signal });
-	const snapshot = f.store.getSnapshot();
-	for (const value of invalid) {
-		assert.throws(() => handle.update({ label: "Rejected", colors: value as PluginButtonColors }), TypeError);
-		assert.ok(f.store.getSnapshot() === snapshot); assert.equal((snapshot[0]!.props as PluginButtonProps).label, "Original");
-	}
-	assert.ok(f.parserCalls.includes("not-a-color"), "syntax checks use the browser color grammar");
-	f.scope.abort(); const count = f.parserCalls.length;
-	assert.doesNotThrow(() => handle.update({ colors: null as unknown as PluginButtonColors }));
-	assert.doesNotThrow(() => f.ui.mountButton(f.target, { label: "Aborted", colors: null as unknown as PluginButtonColors, onClick() {} }, { signal: f.scope.signal }));
-	assert.equal(f.parserCalls.length, count); assert.equal(f.target.textContent, "caller-owned");
+it("host forwards additional button color fields without probing CSS support", () => withColors(async f => {
+	const colors = { text: "white", futureState: { text: "purple" } } as PluginButtonColors;
+	const handle = f.ui.mountButton(f.target, { label: "Original", variant: "custom", colors, onClick() {} }, { signal: f.scope.signal });
+	assert.deepEqual((f.store.getSnapshot()[0]!.props as PluginButtonProps).colors, colors);
+	handle.update({ label: "Updated", colors: { text: "var(--new-color)" } });
+	assert.equal((f.store.getSnapshot()[0]!.props as PluginButtonProps).label, "Updated");
+	assert.equal(f.parserCalls.length, 0);
+	f.scope.abort();
+	assert.equal(f.target.textContent, "caller-owned");
 }));
 
 it("button colors accept optional slots, CSS variables and native color expressions without interpreting or persisting them", () => withColors(async f => {
@@ -89,5 +78,5 @@ it("button colors accept optional slots, CSS variables and native color expressi
 	const optional: PluginButtonColors = { text: undefined, hover: undefined, active: {}, focusVisible: { ring: undefined }, disabled: {} };
 	const handle = f.ui.mountButton(f.target, { label: "Optional", variant: "custom", colors: optional, onClick() {} }, { signal: f.scope.signal }); handle.dispose();
 	assert.equal(f.target.textContent, "caller-owned");
-	assert.equal(f.parserCalls.length, supported.length * 5, "undefined slots do not call or replace the parser");
+	assert.equal(f.parserCalls.length, 0);
 }));

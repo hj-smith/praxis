@@ -154,13 +154,13 @@ export function mountGallery(container: HTMLElement, ctx: PluginFrontendContext,
   });
 
   family(ui, root, scope, "settings", "Settings rows", (body, life) => {
-    note(body, "All values stay local. Text must contain at least three non-space characters. Number and slider values must be whole numbers in their displayed range. Invalid edits are rejected by the host before onChange.");
+    note(body, "All values stay local. Number and slider values must be whole numbers in their displayed range. Invalid edits are rejected by the host before onChange.");
     let enabled = true; let text = "Example"; let choice = "first"; let count = 3; let amount = 50; let lastCallback = "none";
     const show = readout(body, "settings");
     const update = (key: string, apply: () => void) => { if (!life.signal.aborted) { apply(); lastCallback = `${key}.onChange`; render(); } };
     const schema = (): PluginSettingsSchema => ({ rows: [
       { key: "toggle", type: "toggle", label: "Toggle example", description: "A local boolean value.", value: enabled, onChange: value => update("toggle", () => { enabled = value; }) },
-      { key: "text", type: "text", label: "Text example", description: "At least three non-space characters.", value: text, validate: value => value.trim().length < 3 ? "Enter at least three non-space characters." : undefined, onChange: value => update("text", () => { text = value; }) },
+      { key: "text", type: "text", label: "Text example", value: text, onChange: value => update("text", () => { text = value; }) },
       { key: "dropdown", type: "dropdown", label: "Dropdown example", description: "Choose one of two local options.", value: choice, options: [{ value: "first", label: "First option" }, { value: "second", label: "Second option" }], onChange: value => update("dropdown", () => { choice = value; }) },
       { key: "number", type: "number", label: "Number example", description: "Whole number from 1 to 10.", value: count, min: 1, max: 10, step: 1, validate: value => Number.isInteger(value) ? undefined : "Enter a whole number.", onChange: value => update("number", () => { count = value; }) },
       { key: "slider", type: "slider", label: "Slider example", description: "Whole number from 0 to 100.", value: amount, min: 0, max: 100, step: 1, validate: value => Number.isInteger(value) ? undefined : "Choose a whole number.", onChange: value => update("slider", () => { amount = value; }) },

@@ -63,7 +63,6 @@ interface Session {
 	run?: Run;
 	partial?: AssistantMessage;
 	timer?: ReturnType<typeof setTimeout>;
-	poisoned?: Error;
 	notifyQueued?: boolean;
 }
 
@@ -87,24 +86,27 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 			s.notifyQueued = false;
 			if (disposed) return;
 			for (const listener of [...s.listeners]) {
-				try { listener(snapshot(s)); } catch { /* Views cannot fail a managed run. */ }
+				try { void Promise.resolve(listener(snapshot(s))).catch(error => console.error("Plugin agent listener failed", error)); }
+				catch (error) { console.error("Plugin agent listener failed", error); }
 			}
-			try { deps.onChange?.(); } catch { /* Notification is not persistence. */ }
+			try { void Promise.resolve(deps.onChange?.()).catch(error => console.error("Plugin agent change listener failed", error)); }
+			catch (error) { console.error("Plugin agent change listener failed", error); }
 		});
 	};
 	const commit = (s: Session, next: PluginAgentRecord) => {
 		if (disposed) throw new Error("Plugin agent service disposed");
-		if (s.poisoned) throw s.poisoned;
 		const record = clone({ ...next, updatedAt: new Date().toISOString() });
 		try { deps.store.save(record); }
 		catch (error) {
-			s.poisoned = new Error(`Plugin agent persistence failed: ${errorText(error)}`);
-			s.run?.controller.abort();
-			s.run?.agent?.abort();
-			// Never install uncommitted accepted IDs, inputs, or successful results.
-			s.record = { ...s.record, status: "error", error: s.poisoned.message };
+			if (s.run) {
+				s.run.cancelled = true;
+				s.run.controller.abort();
+				s.run.agent?.abort();
+			}
+			// Keep the last committed inputs and messages available for retry.
+			s.record = { ...s.record, status: "error", error: errorText(error) };
 			notify(s);
-			throw s.poisoned;
+			throw error;
 		}
 		s.record = record;
 		notify(s);
@@ -141,7 +143,7 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 		const run: Run = { controller: new AbortController(), cancelled: false };
 		s.run = run; // Reserve the writer before engine resolution or any other await.
 		const active = () => {
-			if (disposed || run.cancelled || run.controller.signal.aborted || s.poisoned || definitions.get(d.id) !== d) {
+			if (disposed || run.cancelled || run.controller.signal.aborted || definitions.get(d.id) !== d) {
 				throw new Error("Plugin agent run cancelled or unavailable");
 			}
 		};
@@ -249,7 +251,7 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 					: last?.role === "assistant" && last.stopReason === "aborted" ? "interrupted"
 					: s.record.pending.length ? "waiting" : "idle" });
 			} catch (error) {
-				if (!disposed && !run.cancelled && !s.poisoned) {
+				if (!disposed && !run.cancelled) {
 					try { commit(s, { ...s.record, status: "error", error: errorText(error) }); } catch { /* commit already failed closed */ }
 				}
 			} finally {
@@ -262,7 +264,6 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 		open();
 		identifier(options?.requestId, "request id");
 		if (options.purpose !== undefined && options.purpose !== "user" && options.purpose !== "background") throw new Error("Invalid call purpose");
-		if (s.poisoned) throw s.poisoned;
 		definition(s);
 		if (s.record.acceptedInputs.includes(options.requestId)) return false;
 		if (s.run) throw new Error("Plugin agent session is busy");
@@ -361,7 +362,8 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 		subscribe(id, listener) {
 			open(); const s = session(id);
 			s.listeners.add(listener);
-			try { listener(snapshot(s)); } catch (error) { s.listeners.delete(listener); throw error; }
+			try { void Promise.resolve(listener(snapshot(s))).catch(error => { s.listeners.delete(listener); console.error("Plugin agent listener failed", error); }); }
+			catch (error) { s.listeners.delete(listener); console.error("Plugin agent listener failed", error); throw error; }
 			return () => { s.listeners.delete(listener); };
 		},
 		async dispose() {
