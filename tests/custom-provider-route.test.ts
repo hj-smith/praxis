@@ -12,6 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { CustomProviderSettings } from "../src/core/settings.ts";
+import { customModelSettings, readModelServices } from "../src/core/model-services.ts";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-custom-route-"));
 process.env.LH_DATA_DIR = dir;
@@ -49,8 +50,18 @@ function seed(record: unknown): void {
 	fs.writeFileSync(SETTINGS_FILE, JSON.stringify(record, null, "\t"), "utf-8");
 }
 
-function stored(): { customProvider?: CustomProviderSettings } {
+function stored(): { customProvider?: CustomProviderSettings; modelServices?: unknown } {
 	return JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf-8"));
+}
+
+function storedModels() {
+	const record = stored();
+	assert.equal(record.customProvider?.models, undefined);
+	assert.equal(record.customProvider?.manualModels, undefined);
+	assert.equal(record.customProvider?.overrides, undefined);
+	const service = readModelServices(record).providers.find((provider) => provider.id === "custom");
+	assert.ok(service);
+	return customModelSettings(service.models);
 }
 
 function answerWith(status: number, statusText: string, body?: unknown): void {
@@ -75,11 +86,11 @@ describe("POST /api/custom-provider — typed ids and a failed probe", () => {
 		const res = await post({ baseUrl: BASE, manualModels: "m1" });
 		assert.equal(res.status, 200);
 
-		const cp = stored().customProvider;
-		assert.deepEqual(cp?.models?.map((m) => m.id), ["disc-1", "disc-2", "m1"]);
-		assert.deepEqual(cp?.models?.[0], { id: "disc-1", context: 131072 }, "detected metadata survives");
-		assert.deepEqual(cp?.overrides, CONNECTED.customProvider.overrides, "the prune must not fire on a failed probe");
-		assert.deepEqual(cp?.manualModels, ["m1"]);
+		const cp = storedModels();
+		assert.deepEqual(cp.models.map((model) => model.id), ["disc-1", "disc-2", "m1"]);
+		assert.deepEqual(cp.models[0], { id: "disc-1", context: 131072 }, "detected metadata survives");
+		assert.deepEqual(cp.overrides, CONNECTED.customProvider.overrides, "the prune must not fire on a failed probe");
+		assert.deepEqual(cp.manualModels, ["m1"]);
 	});
 
 	it("a rejected key fails the connect even when ids are typed", async () => {
@@ -99,10 +110,10 @@ describe("POST /api/custom-provider — typed ids and a failed probe", () => {
 		const res = await post({ baseUrl: "https://other.example.com/v1", manualModels: "y, x" });
 		assert.equal(res.status, 200);
 
-		const cp = stored().customProvider;
-		assert.deepEqual(cp?.models?.map((m) => m.id), ["x", "y"], "the previous endpoint's models do not follow the URL");
-		assert.equal(cp?.overrides, undefined, "no pin survives a list the old pins do not belong to");
-		assert.deepEqual(cp?.manualModels, ["y", "x"], "the typed order is kept as typed");
+		const cp = storedModels();
+		assert.deepEqual(cp.models.map((model) => model.id), ["x", "y"], "the previous endpoint's models do not follow the URL");
+		assert.deepEqual(cp.overrides, {}, "no pin survives a list the old pins do not belong to");
+		assert.deepEqual(cp.manualModels, ["y", "x"], "the typed order is kept as typed");
 	});
 
 	it("a new endpoint saves without typed IDs when discovery returns HTTP 500", async () => {
@@ -112,7 +123,7 @@ describe("POST /api/custom-provider — typed ids and a failed probe", () => {
 		assert.equal(res.status, 200);
 		assert.deepEqual(await res.json(), { ok: true, models: [], discoveryWarning: "Endpoint returned HTTP 500" });
 		assert.equal(stored().customProvider?.baseUrl, baseUrl);
-		assert.deepEqual(stored().customProvider?.models, []);
+		assert.deepEqual(storedModels().models, []);
 	});
 
 	it("reconnecting refreshes nested limits in storage and GET without replacing user pins", async () => {
@@ -129,7 +140,7 @@ describe("POST /api/custom-provider — typed ids and a failed probe", () => {
 			{ id: "m1" },
 		];
 		assert.deepEqual((await res.json()).models, models);
-		const cp = stored().customProvider!;
+		const cp = storedModels();
 		assert.deepEqual(cp.models, models);
 		assert.deepEqual(cp.overrides, CONNECTED.customProvider.overrides);
 		const get = await route.GET(new Request("http://localhost/api/custom-provider")).json();
@@ -138,7 +149,7 @@ describe("POST /api/custom-provider — typed ids and a failed probe", () => {
 		// Build from the persisted snapshot: pins win per field, while the
 		// unpinned fields use rediscovered values and manual-only ids stay at defaults.
 		const { buildOpenAiCompatibleProvider } = await import("../src/server/custom-provider.ts");
-		const registered = buildOpenAiCompatibleProvider({ baseUrl: BASE, models: cp.models!, overrides: cp.overrides }).getModels();
+		const registered = buildOpenAiCompatibleProvider({ baseUrl: BASE, models: cp.models, overrides: cp.overrides }).getModels();
 		assert.deepEqual(registered.map((model) => [model.id, model.contextWindow, model.maxTokens]), [
 			["disc-1", 200000, 128000], ["disc-2", 65536, 8192], ["m1", 8192, 4096],
 		]);
@@ -151,10 +162,10 @@ describe("POST /api/custom-provider — typed ids and a failed probe", () => {
 		const res = await post({ baseUrl: BASE, manualModels: "disc-1, m2" });
 		assert.equal(res.status, 200);
 
-		const cp = stored().customProvider;
-		assert.deepEqual(cp?.models?.map((m) => m.id), ["disc-1", "m2"]);
-		assert.deepEqual(cp?.models?.[0], { id: "disc-1", context: 65536 }, "discovery is not replaced by a bare typed id");
-		assert.deepEqual(cp?.overrides, { "disc-1": { context: 200000 } }, "pins follow the ids this connect offers");
-		assert.deepEqual(cp?.manualModels, ["disc-1", "m2"]);
+		const cp = storedModels();
+		assert.deepEqual(cp.models.map((model) => model.id), ["disc-1", "m2"]);
+		assert.deepEqual(cp.models[0], { id: "disc-1", context: 65536 }, "discovery is not replaced by a bare typed id");
+		assert.deepEqual(cp.overrides, { "disc-1": { context: 200000 } }, "pins follow the ids this connect offers");
+		assert.deepEqual(cp.manualModels, ["disc-1", "m2"]);
 	});
 });

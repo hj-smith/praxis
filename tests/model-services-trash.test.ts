@@ -126,7 +126,7 @@ test("model services saves and purges the legacy custom provider without constru
 	const baseUrl = "http://127.0.0.1:9/v1";
 	const fixture = authorizeFixture({ baseUrl, authMode: "apiKey", models: [{ id: "original" }] }, "initial-fixture-key");
 	writeSettings({ version: 1, customProvider: fixture });
-	const provider = { id: "custom", name: "Custom fixture", baseUrl, authMode: "apiKey", type: "openai", models: [{ id: "manual-model", enabled: true }] };
+	const provider = { id: "custom", name: "Custom fixture", baseUrl, authMode: "apiKey", type: "openai", models: [{ id: "manual-model", enabled: true, manual: true }] };
 	const key = "replacement-route-key";
 	const save = new Request(url, { method: "POST", headers: { origin: "http://local.test", "x-service-fixture": "browser-only" }, body: JSON.stringify({ action: "save", provider, key }) });
 	const trash = new Request(url, { method: "POST", body: JSON.stringify({ action: "delete", id: "custom" }) });
@@ -139,7 +139,8 @@ test("model services saves and purges the legacy custom provider without constru
 	assert.equal(result.status, 200, JSON.stringify(saved));
 	assert.equal(saved.discoveryWarning, "connect ECONNREFUSED 127.0.0.1:9");
 	assert.equal(stored().customProvider.baseUrl, baseUrl);
-	assert.deepEqual(stored().customProvider.manualModels, ["manual-model"]);
+	assert.equal(stored().customProvider.manualModels, undefined);
+	assert.equal(stored().modelServices.providers.find((p: { id: string }) => p.id === "custom").models.find((m: { id: string }) => m.id === "manual-model").manual, true);
 	assert.equal(auth()[CUSTOM_PROVIDER.envVar], key);
 	assert.equal(upstream.mock.calls[0]?.arguments[0], `${baseUrl}/models`);
 	const headers = new Headers(upstream.mock.calls[0]?.arguments[1]?.headers);

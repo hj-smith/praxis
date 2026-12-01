@@ -1,5 +1,5 @@
 import type { CustomModel } from "../core/settings.ts";
-import { customProviderUsable } from "../core/settings.ts";
+import { customProviderUsable, normalizeBaseUrl } from "../core/settings.ts";
 import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import { readModelServices } from "../core/model-services.ts";
 import { readSettings } from "../store/settings.ts";
@@ -11,14 +11,14 @@ import { serviceKeyName } from "./model-service-runtime.ts";
 /**
  * Live gateway catalogs (owner, 2026-11-18): an OpenAI-compatible gateway's
  * model list follows what the gateway serves now, instead of a hand-saved
- * snapshot. Saved per-model settings stay as overlays; saved models the
- * gateway no longer lists are offline. Without a successful read the saved
- * snapshot keeps working unchanged.
+ * snapshot. Hand-added IDs stay selectable when the gateway omits them.
+ * Without a successful read the saved snapshot still works and there is
+ * no known omission to report.
  */
 
 const FRESH_MS = 5 * 60_000;
 
-interface Entry { baseUrl: string; models?: CustomModel[]; at: number; inflight?: Promise<void> }
+interface Entry { baseUrl: string; models?: CustomModel[]; modelIds?: Set<string>; at: number; inflight?: Promise<void> }
 const entries = new Map<string, Entry>();
 let revision = 0;
 
@@ -38,9 +38,18 @@ function gateways(): Gateway[] {
 	return out;
 }
 
-/** The gateway's current list, or undefined when it has not been read. */
-export function liveGatewayModels(id: string): CustomModel[] | undefined {
-	return entries.get(id)?.models;
+function gatewayEntry(id: string, baseUrl: string): Entry | undefined {
+	const entry = entries.get(id);
+	return entry?.baseUrl === normalizeBaseUrl(baseUrl) ? entry : undefined;
+}
+
+/** The current list for this address, or undefined when it has not been read. */
+export function liveGatewayModels(id: string, baseUrl: string): CustomModel[] | undefined {
+	return gatewayEntry(id, baseUrl)?.models;
+}
+
+export function gatewayModelUnlisted(id: string, baseUrl: string, modelId: string): boolean {
+	return gatewayEntry(id, baseUrl)?.modelIds?.has(modelId) === false;
 }
 
 /** Changes whenever a live list changes (part of the provider fingerprint). */
@@ -50,14 +59,18 @@ export function gatewayRevision(): number {
 
 /** Store a list read elsewhere (the services page's explicit fetch). */
 export function setGatewayModels(id: string, baseUrl: string, models: CustomModel[]): void {
-	entries.set(id, { baseUrl, models, at: Date.now() });
+	entries.set(id, { baseUrl: normalizeBaseUrl(baseUrl), models, modelIds: new Set(models.map(model => model.id)), at: Date.now() });
 	revision++;
 }
 
 function read(gateway: Gateway, entry: Entry | undefined): Promise<void> {
-	const next: Entry = { baseUrl: gateway.baseUrl, models: entry?.baseUrl === gateway.baseUrl ? entry.models : undefined, at: Date.now() };
+	const next: Entry = { ...entry, baseUrl: gateway.baseUrl, at: Date.now() };
 	next.inflight = discoverModels(gateway.baseUrl, gateway.key).then((result) => {
-		if (result.ok) { next.models = result.models; revision++; }
+		if (result.ok) {
+			next.models = result.models;
+			next.modelIds = new Set(result.models.map(model => model.id));
+			revision++;
+		}
 	}).finally(() => { next.inflight = undefined; });
 	entries.set(gateway.id, next);
 	return next.inflight;
@@ -68,11 +81,11 @@ function read(gateway: Gateway, entry: Entry | undefined): Promise<void> {
 export async function refreshGatewayModels(): Promise<void> {
 	const waits: Promise<void>[] = [];
 	for (const gateway of gateways()) {
-		const entry = entries.get(gateway.id);
+		const entry = gatewayEntry(gateway.id, gateway.baseUrl);
 		if (entry?.inflight) { if (!entry.models) waits.push(entry.inflight); continue; }
-		if (entry && entry.baseUrl === gateway.baseUrl && Date.now() - entry.at < FRESH_MS) continue;
-		const pending = read(gateway, entry);
-		if (!entry?.models || entry.baseUrl !== gateway.baseUrl) waits.push(pending);
+		if (entry && Date.now() - entry.at < FRESH_MS) continue;
+		const pending = read({ ...gateway, baseUrl: normalizeBaseUrl(gateway.baseUrl) }, entry);
+		if (!entry?.models) waits.push(pending);
 	}
 	await Promise.all(waits);
 }

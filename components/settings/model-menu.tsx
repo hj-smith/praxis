@@ -88,7 +88,7 @@ export function ModelMenuList({
 				empty={t("settings.noModelMatch")}
 				renderItem={(m) => <>
 					<span className="flex items-center justify-between gap-2">
-						<span className="break-all text-card-foreground">{m.name}</span>
+						<span className="break-all text-card-foreground">{m.name}{m.offline && <span className="ml-2 text-muted-foreground">{t("services.offline")}</span>}</span>
 						<span className="shrink-0 tabular-nums text-muted-foreground" title={m.provider === CLAUDE_CODE_PROVIDER ? t("settings.cliBillingHint") : subscriptionLabel(`${m.provider}:${m.id}`) ? t("settings.subscriptionConnection") : m.cost ? t("settings.priceUnit") : t("settings.noPrice")}>
 							{m.provider === CLAUDE_CODE_PROVIDER ? t("settings.cliBilling") : subscriptionLabel(`${m.provider}:${m.id}`) ?? priceLabel(m.cost, t)}
 						</span>
