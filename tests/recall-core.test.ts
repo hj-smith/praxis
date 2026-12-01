@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	chunkSource, searchRecall, tokenize,
+	chunkSource, cosine, searchRecall, tokenize,
 	type Embedder, type RecallDocument, type RecallFeedback, type RecallIndex,
 } from "../src/core/recall.ts";
 
@@ -12,6 +12,26 @@ function document(id: string, text: string, extra: Partial<RecallDocument> = {})
 function index(...documents: RecallDocument[]): RecallIndex {
 	return { documents, chains: [] };
 }
+
+it("preserves the original cosine scores bit for bit for Recall and Inbox Organizer", () => {
+	const vectors = [
+		[[0.25, -0.4, 0.02], [-0.2, 0.32, 0.03]],
+		[[1, 0], [0, 1]],
+		[[0, 0], [0.1, 0.8]],
+		[[0], [1e200]],
+		[[1e-100], [1e-100]],
+		[Array.from({ length: 1024 }, (_, i) => Math.sin(i)), Array.from({ length: 1024 }, (_, i) => Math.cos(i))],
+	] as const;
+	for (const [a, b] of vectors) {
+		const dot = a.reduce<number>((sum, value, i) => sum + value * b[i]!, 0);
+		const magnitude = Math.sqrt(a.reduce<number>((sum, value) => sum + value * value, 0)
+			* b.reduce<number>((sum, value) => sum + value * value, 0));
+		const aa = a.reduce<number>((sum, value) => sum + value ** 2, 0);
+		const bb = b.reduce<number>((sum, value) => sum + value ** 2, 0);
+		assert.equal(cosine(a, b), magnitude === 0 ? 0 : dot / magnitude);
+		assert.equal(cosine(a, b, "component"), aa && bb ? dot / Math.sqrt(aa * bb) : 0);
+	}
+});
 
 describe("recall tokenization", () => {
 	it("handles mixed CJK, Latin, abbreviations, numbers and quantities", () => {

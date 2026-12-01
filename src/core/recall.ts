@@ -124,11 +124,14 @@ function boost(candidate: Candidate, code: RecallReason["code"], score: number, 
 	else if (score > existing.score) Object.assign(existing, { score, detail });
 }
 
-function cosine(left: readonly number[], right: readonly number[]): number {
+export function cosine(left: readonly number[], right: readonly number[], zeroNorm: "product" | "component" = "product"): number {
 	const dot = left.reduce((sum, value, i) => sum + value * right[i]!, 0);
-	const magnitude = Math.sqrt(left.reduce((sum, value) => sum + value * value, 0) *
-		right.reduce((sum, value) => sum + value * value, 0));
-	return magnitude === 0 ? 0 : dot / magnitude;
+	const leftSquared = left.reduce((sum, value) => sum + value * value, 0);
+	const rightSquared = right.reduce((sum, value) => sum + value * value, 0);
+	const magnitude = Math.sqrt(leftSquared * rightSquared);
+	// Keep the callers' zero handling when two nonzero squared norms multiply to zero.
+	const zero = zeroNorm === "product" ? magnitude === 0 : leftSquared === 0 || rightSquared === 0;
+	return zero ? 0 : dot / magnitude;
 }
 
 /** Coverage of a proposition in a source, optionally supported by existing document vectors. */

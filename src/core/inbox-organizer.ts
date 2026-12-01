@@ -1,5 +1,5 @@
 import type { InboxItem, InboxOrganization, InboxOrganizationErrors, InboxCluster } from "./capture.ts";
-import type { RecallResult } from "./recall.ts";
+import { cosine, type RecallResult } from "./recall.ts";
 import { clusterVersion } from "./learning-card.ts";
 
 export function normalizedShareUrl(value: string) {
@@ -9,10 +9,9 @@ export function normalizedShareUrl(value: string) {
 	} catch { return value.trim(); }
 }
 export const normalizedInboxText = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-function cosine(a: number[], b: number[]) {
+function inboxSimilarity(a: number[], b: number[]) {
 	if (!a.length || a.length !== b.length || [...a, ...b].some(x => !Number.isFinite(x))) return 0;
-	let dot = 0, aa = 0, bb = 0; for (let i = 0; i < a.length; i++) { dot += a[i]! * b[i]!; aa += a[i]! ** 2; bb += b[i]! ** 2; }
-	return aa && bb ? dot / Math.sqrt(aa * bb) : 0;
+	return cosine(a, b, "component");
 }
 export interface OrganizeDependencies {
 	embed?: (texts: string[]) => Promise<number[][]>;
@@ -67,7 +66,7 @@ export async function organizeCapturedItems(items: InboxItem[], previous: InboxO
 	const nodeOwner = new Map<string, string>();
 	for (const item of canonical) for (const node of links[item.inbox_id] ?? []) { const other = nodeOwner.get(node); if (other) join(other, item.inbox_id); else nodeOwner.set(node, item.inbox_id); }
 	const candidates = canonical.filter(item => vectors[item.inbox_id]).slice(-500);
-	for (const item of selected) if (vectors[item.inbox_id]) for (const other of candidates) if (cosine(vectors[item.inbox_id]!, vectors[other.inbox_id]!) >= 0.86) join(other.inbox_id, item.inbox_id);
+	for (const item of selected) if (vectors[item.inbox_id]) for (const other of candidates) if (inboxSimilarity(vectors[item.inbox_id]!, vectors[other.inbox_id]!) >= 0.86) join(other.inbox_id, item.inbox_id);
 	const groups = new Map<string, InboxItem[]>();
 	for (const item of sorted) { const root = find(item.inbox_id); const group = groups.get(root) ?? []; group.push(item); groups.set(root, group); }
 	const clusters: InboxCluster[] = [];
