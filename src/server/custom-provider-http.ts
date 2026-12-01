@@ -6,11 +6,8 @@ import { readSettings, writeSettings } from "../store/settings.ts";
 import { readCustomAuth } from "../store/auth.ts";
 import { customAuthState, customKeyAuthorized, persistCustomAuth } from "./custom-provider-auth.ts";
 import { CUSTOM_ADDRESS_CHANGED, type CustomAuthBinding } from "../core/custom-provider-auth.ts";
-import { desktopAPIAuthorized } from "./desktop-access.ts";
-import { subscriptionRequestOrigin } from "./web-subscription-http.ts";
 import { discoverModels, mergeManualModels, syncCustomProvider } from "./custom-provider.ts";
 import { parseCustomModelOverridesBody } from "./settings-body.ts";
-import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 
 const failure = (error: string, status = 400) => Response.json({ error }, { status });
 
@@ -28,22 +25,6 @@ export function customProviderGet(request: Request): Response {
 		keyPresent: Boolean(auth.key), keySource: auth.source,
 		keyReuseRequired: Boolean(auth.key) && !customKeyAuthorized(cp, auth),
 	});
-}
-
-export const CUSTOM_MUTATION_AUTH_ERROR = "Custom configuration requires a trusted same-origin request.";
-
-export function customProviderMutationAuthorized(request: Request): boolean {
-	const desktop = process.env.LH_DESKTOP_SERVER === "1" || Boolean(process.env.LH_DESKTOP_API_SECRET);
-	if (desktop) return desktopAPIAuthorized(request.headers);
-	const origin = request.headers.get("origin");
-	if (!origin || origin === "null") return false;
-	try {
-		// Next's standalone Request URL can use its internal hostname. Match
-		// the actual addressed Host through the app's existing origin seam;
-		// never trust forwarded-origin headers.
-		return origin === subscriptionRequestOrigin(request)
-			&& (!request.headers.has("sec-fetch-site") || request.headers.get("sec-fetch-site") === "same-origin");
-	} catch { return false; }
 }
 
 /** Auth pair FIRST, matching config nonce SECOND. Any interrupted/failed
@@ -67,18 +48,22 @@ function commit(cp: CustomProviderSettings | undefined, binding?: CustomAuthBind
 }
 
 export async function customProviderMutation(request: Request): Promise<Response> {
-	if (!customProviderMutationAuthorized(request)) return failure(CUSTOM_MUTATION_AUTH_ERROR, 403);
 	if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return failure("JSON content-type is required.", 415);
+	let body: unknown;
 	try {
-		// Next may represent an empty DELETE as a zero-byte stream.
-		const body = await readBoundedJson(request, 64 * 1024, request.method === "DELETE");
-		if (!body || typeof body !== "object" || Array.isArray(body)) return failure("Invalid JSON body");
-		const action = request.method === "POST" ? "save" : request.method === "DELETE" ? "purge" : request.method === "PATCH" ? "overrides" : undefined;
-		if (!action) return failure("Unsupported method", 405);
+		// An empty DELETE is an existing client operation.
+		body = request.method === "DELETE" ? JSON.parse((await request.text()) || "{}") : await request.json();
+	} catch (error) {
+		return failure(error instanceof Error ? error.message : String(error));
+	}
+	if (!body || typeof body !== "object" || Array.isArray(body)) return failure("Invalid JSON body");
+	const action = request.method === "POST" ? "save" : request.method === "DELETE" ? "purge" : request.method === "PATCH" ? "overrides" : undefined;
+	if (!action) return failure("Unsupported method", 405);
+	try {
 		const result = await applyCustomProviderMutation(action, body as Record<string, unknown>);
 		return result.ok ? response(result) : failure(result.error, result.status);
-	} catch (error) {
-		return failure(error instanceof CustomBodyLimitError ? "Configuration body exceeds 64 KiB." : error instanceof SyntaxError ? "Invalid JSON body." : "Unable to save custom configuration. Reload configuration and retry.", error instanceof CustomBodyLimitError ? 413 : error instanceof SyntaxError ? 400 : 500);
+	} catch {
+		return failure("Unable to save custom configuration. Reload configuration and retry.", 500);
 	}
 }
 

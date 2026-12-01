@@ -67,6 +67,17 @@ test("title-only and long captures save through the request handler and survive 
 	assert.equal(Object.hasOwn(captureSchema.parse(rawAttachment).attachment!, "extra"), false);
 });
 
+test("inbox JSON stores a 30 MiB attachment byte for byte", async t => {
+	const { dir, store } = fixture(t);
+	const bytes = Buffer.alloc(30 * 1024 * 1024, 0x61);
+	const body = JSON.stringify({ kind: "resource", attachment: { filename: "lesson.txt", mime: "text/plain", base64: bytes.toString("base64") } });
+	const response = await captureRequest(new Request("http://localhost/api/inbox", { method: "POST", body }), "capture", () => {}, store);
+	assert.equal(response.status, 200);
+	const { data } = await response.json();
+	assert.equal(data.attachment.size, bytes.length);
+	assert.deepEqual(readFileSync(path.join(dir, "capture", "blobs", data.attachment.sha256)), bytes);
+});
+
 test("shared URLs are stored pending without fetching; title defaults empty", t => {
 	const { store } = fixture(t);
 	const item = store.capture({ kind: "resource", url: "https://invalid.example/resource" } as never);
