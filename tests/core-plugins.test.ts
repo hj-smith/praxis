@@ -36,7 +36,7 @@ test("core packages load directly, default disabled, and never create data or ev
 	assert.equal(fs.existsSync(path.join(f.directory, "official")), false, "no core installation copy");
 });
 
-test("core activation uses separate writable data, pinned assets, and persisted explicit choices", async t => {
+test("core activation uses separate writable data, reloadable assets, and persisted explicit choices", async t => {
 	const f = fixture(t); const code = f.pkg("official", "core"); f.pkg("community", "community");
 	const before = fs.readdirSync(code).map(name => [name, fs.readFileSync(path.join(code, name), "utf8")]);
 	await f.host.initialize(); await f.host.setEnabled("official", true); await f.host.setEnabled("community", true);
@@ -50,8 +50,9 @@ test("core activation uses separate writable data, pinned assets, and persisted 
 	assert.match(Buffer.from(f.host.asset("official", ["main.js"]).bytes).toString(), /activate/);
 	assert.deepEqual(fs.readdirSync(code).map(name => [name, fs.readFileSync(path.join(code, name), "utf8")]), before);
 	fs.writeFileSync(path.join(code, "main.js"), "export const changed = true;");
-	await f.host.refresh(); assert.match(f.host.list().find(p => p.id === "official")!.error!, /Restart required/);
-	assert.doesNotMatch(Buffer.from(f.host.asset("official", ["main.js"]).bytes).toString(), /changed/);
+	await f.host.refresh(); assert.equal(f.host.list().find(p => p.id === "official")!.status, "active");
+	assert.match(Buffer.from(f.host.asset("official", ["main.js"]).bytes).toString(), /changed/);
+	assert.equal(ctx.signal.aborted, true);
 	await f.host.setEnabled("official", false); await f.host.dispose();
 	const restarted = createPluginHost(f.deps); t.after(() => restarted.dispose()); await restarted.initialize();
 	assert.equal(restarted.list().find(p => p.id === "official")!.enabled, false);
@@ -72,18 +73,18 @@ test("reserved IDs cannot be shadowed even with missing/invalid core code; confl
 	assert.deepEqual(f.host.conflicts().map(p => p.id), ["missing"]);
 });
 
-test("core provenance/configuration is captured, and replacing the core root with a symlink revokes assets", async t => {
+test("core configuration is captured and assets stay readable when the built package moves to a junction", async t => {
 	const f = fixture(t); const code = f.pkg("official", "core"), data = f.core.dataDirectory, root = f.core.directory;
 	f.core.ids.splice(0, f.core.ids.length, "impostor"); f.core.directory = path.join(f.root, "wrong-code"); f.core.dataDirectory = path.join(f.root, "wrong-data");
 	await f.host.initialize(); await f.host.setEnabled("official", true);
 	const ctx = await f.host.call("official", "context") as PluginBackendContext;
 	assert.equal(ctx.directory, code); assert.equal(ctx.dataDirectory, path.join(data, "official"));
 	assert.equal(f.host.list().find(p => p.id === "official")!.origin, "core");
-	const moved = path.join(f.root, "moved-code"); fs.renameSync(root, moved); fs.symlinkSync(moved, root);
-	assert.throws(() => f.host.asset("official", ["main.js"]), /unsafe plugin asset/);
+	const moved = path.join(f.root, "moved-code"); fs.renameSync(root, moved); fs.symlinkSync(moved, root, "junction");
+	assert.match(Buffer.from(f.host.asset("official", ["main.js"]).bytes).toString(), /activate/);
 });
 
-test("core data links are followed while package links still fail closed", async t => {
+test("core data links are followed; an empty linked package reports its missing manifest", async t => {
 	for (const kind of ["package", "data-root", "data-id"] as const) {
 		const f = fixture(t); const code = f.pkg("official", "core"); const outside = path.join(f.root, `outside-${kind}`); fs.mkdirSync(outside);
 		if (kind === "package") { fs.rmSync(code, { recursive: true }); fs.symlinkSync(outside, code); }

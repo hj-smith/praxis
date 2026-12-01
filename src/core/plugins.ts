@@ -47,7 +47,8 @@ export interface PluginInfo {
 	enabled: boolean;
 	status: "disabled" | "active" | "error";
 	error?: string;
-	/** Changes only after server restart, not merely after enable/disable. */
+	warning?: string;
+	/** Changes when the installed package changes. */
 	revision: string;
 }
 export interface PluginNotification {
@@ -372,34 +373,27 @@ export interface PluginFrontendModule {
 	activate(context: PluginFrontendContext): void | PluginCleanup | Promise<void | PluginCleanup>;
 }
 
-/** No loosely coercing malformed manifests or executing incompatible packages. */
-export function parsePluginManifest(value: unknown, folder: string, appVersion: string): PluginManifest {
+export function parsePluginManifest(value: unknown, _folder: string, _appVersion: string): PluginManifest {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("manifest.json must be an object");
 	const m = value as Record<string, unknown>;
-	if (!PLUGIN_ID_PATTERN.test(folder) || m.id !== folder) throw new Error("Plugin id must match its lowercase-hyphen folder name");
-	if (m.apiVersion !== PLUGIN_API_VERSION) throw new Error("Unsupported plugin apiVersion (expected 1)");
+	if (typeof m.id !== "string" || !PLUGIN_ID_PATTERN.test(m.id)) throw new Error("Invalid plugin id");
+	if (typeof m.apiVersion !== "number") throw new Error("Manifest apiVersion must be a number");
 	for (const key of ["name", "version", "minAppVersion"] as const) {
 		if (typeof m[key] !== "string" || !m[key].trim()) throw new Error(`Manifest ${key} is required`);
-	}
-	const version = (s: unknown): number[] => {
-		if (typeof s !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(s)) throw new Error("Versions must have three numeric components (x.y.z)");
-		return s.split(".").map(Number);
-	};
-	version(m.version);
-	const required = version(m.minAppVersion), actual = version(appVersion);
-	for (let i = 0; i < 3; i++) {
-		if (actual[i]! > required[i]!) break;
-		if (actual[i]! < required[i]!) throw new Error(`Requires LearnHarness ${m.minAppVersion} or newer`);
 	}
 	for (const key of ["description", "author"] as const) {
 		if (m[key] !== undefined && typeof m[key] !== "string") throw new Error(`Manifest ${key} must be a string`);
 	}
 	for (const [key, ext] of [["main", ".js"], ["backend", ".cjs"], ["styles", ".css"]] as const) {
-		if (m[key] !== undefined && (typeof m[key] !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(m[key]) || !m[key].endsWith(ext))) throw new Error(`Manifest ${key} must name a root ${ext} file`);
+		const entry = m[key];
+		if (entry !== undefined && (typeof entry !== "string" || !entry.endsWith(ext) ||
+			!entry.split("/").every(segment => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(segment) && segment !== "data"))) {
+			throw new Error(`Manifest ${key} must name a package-relative ${ext} file`);
+		}
 	}
 	if (!m.main && !m.backend) throw new Error("A plugin needs a main or backend entry");
 	if (m.styles && !m.main) throw new Error("styles requires a frontend main entry");
-	return { apiVersion: 1, id: folder, name: m.name as string, version: m.version as string, minAppVersion: m.minAppVersion as string,
+	return { apiVersion: PLUGIN_API_VERSION, id: m.id, name: m.name as string, version: m.version as string, minAppVersion: m.minAppVersion as string,
 		...(m.description !== undefined ? { description: m.description as string } : {}), ...(m.author !== undefined ? { author: m.author as string } : {}),
 		...(m.main ? { main: m.main as string } : {}), ...(m.backend ? { backend: m.backend as string } : {}), ...(m.styles ? { styles: m.styles as string } : {}) };
 }

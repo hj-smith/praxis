@@ -69,6 +69,7 @@ function PluginRow({ plugin, onSettings }: { plugin: FrontendPlugin; onSettings:
 			</div>
 		</SettingsRow>
 		{description && <p className="mt-1 font-prose text-sm text-muted-foreground">{description}</p>}
+		{info.warning && <p role="status" className="mt-2 break-words text-xs text-muted-foreground">{info.warning}</p>}
 		{plugin.error && <p role="alert" className="mt-2 break-words text-xs text-destructive">{plugin.error}</p>}
 	</div>;
 }

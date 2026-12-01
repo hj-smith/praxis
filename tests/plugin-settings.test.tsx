@@ -43,7 +43,7 @@ it("dedicated plugin settings pages cover schema/custom/empty/loading/error, dee
 		broken: { activate() { throw new Error("Fixture activation failed"); } },
 	};
 	const owner = createPluginWindowOwner({
-		fetch: async () => Response.json({ plugins: [info("schema"), info("custom"), info("backend"), info("loading"), info("broken"), info("disabled", false)], directory: "/fixtures/plugins", conflicts: [{ id: "schema", error: "Community schema skipped: reserved Core plugin ID" }] }),
+		fetch: async () => Response.json({ plugins: [info("schema"), { ...info("custom"), warning: "插件要求 App ≥ 1.0，当前 0.3.7" }, info("backend"), info("loading"), info("broken"), info("disabled", false)], directory: "/fixtures/plugins", conflicts: [{ id: "schema", error: "Community schema skipped: reserved Core plugin ID" }] }),
 		importModule: async url => modules[decodeURIComponent(url.split("/")[3]!)]!,
 		pathname: () => "/", navigate() {},
 	});
@@ -78,6 +78,7 @@ it("dedicated plugin settings pages cover schema/custom/empty/loading/error, dee
 		await click('[data-testid="settings-nav-plugins"]');
 		assert.ok(page()!.textContent!.includes("Plugin custom")); assert.ok(!page()!.querySelector('[data-testid="plugin-schema"]'));
 		assert.ok(page()!.textContent!.includes("reserved Core plugin ID")); assert.ok(page()!.textContent!.includes("1.0.0"));
+		assert.equal(page()?.querySelector('[data-testid="plugin-custom"] [role="status"]')?.textContent, "插件要求 App ≥ 1.0，当前 0.3.7");
 		await click('[data-testid="settings-nav-plugin:schema"]');
 		await click('[data-testid="section-plugin-schema"] [role="switch"]');
 		assert.deepEqual(changes, [true]);

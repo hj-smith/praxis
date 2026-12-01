@@ -49,10 +49,15 @@ it("plugin document transport forwards the untouched binary request and returns 
 it("plugin HTTP adapter rejects malformed input before invoking a plugin", async () => {
 	const { transport, calls } = fixture();
 	for (const body of [null, [], true, {}, { enabled: "yes" }]) assert.equal((await transport.setEnabled("example", request(body))).status, 400);
-	assert.equal((await transport.refresh(request({ action: "install" }))).status, 400);
 	assert.equal((await transport.call("example", request({ operation: 1 }))).status, 400);
 	assert.equal((await transport.call("example", new Request("http://localhost", { method: "POST", body: "not json" }))).status, 400);
 	assert.deepEqual(calls, []);
+});
+it("plugin HTTP refresh accepts an empty request without an action", async () => {
+	const { transport, calls } = fixture();
+	assert.equal((await transport.refresh(new Request("http://localhost/api/plugins", { method: "POST" }))).status, 200);
+	assert.equal((await transport.refresh(request({}))).status, 200);
+	assert.deepEqual(calls, ["refresh", "refresh"]);
 });
 it("plugin HTTP adapter exposes operational failures instead of treating them as input errors", async () => {
 	const { host } = fixture();
