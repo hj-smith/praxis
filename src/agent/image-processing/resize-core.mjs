@@ -27,8 +27,8 @@ function encodeCandidate(buffer, mimeType) {
  * Resize an image to fit within the specified max dimensions and encoded file size.
  * Returns null if the image cannot be resized below maxBytes.
  *
- * Uses Photon (Rust/WASM) for image processing. If Photon is not available,
- * returns null.
+ * Uses Photon (Rust/WASM) for image processing. Decoder and encoder errors
+ * propagate to the caller.
  *
  * Strategy for staying under maxBytes:
  * 1. First resize to maxWidth/maxHeight
@@ -36,24 +36,22 @@ function encodeCandidate(buffer, mimeType) {
  * 3. If still too large, try the remaining JPEG qualities
  * 4. If still too large, progressively reduce dimensions until 1x1
  */
-export async function resizeImageInProcess(inputBytes, mimeType, options) {
+export async function resizeImageInProcess(inputBytes, mimeType, options, reencode = false) {
     const opts = { ...DEFAULT_OPTIONS, ...options };
     const inputBase64Size = Math.ceil(inputBytes.byteLength / 3) * 4;
     const photon = await loadPhoton();
-    if (!photon) {
-        return null;
-    }
-    let image;
+    let image = photon.PhotonImage.new_from_byteslice(inputBytes);
     try {
-        const rawImage = photon.PhotonImage.new_from_byteslice(inputBytes);
-        image = applyExifOrientation(photon, rawImage, inputBytes);
-        if (image !== rawImage)
-            rawImage.free();
+        const oriented = applyExifOrientation(photon, image, inputBytes);
+        if (oriented !== image) {
+            image.free();
+            image = oriented;
+        }
         const originalWidth = image.get_width();
         const originalHeight = image.get_height();
         const format = mimeType.split("/")[1] ?? "png";
         // Check if already within all limits (dimensions AND encoded size)
-        if (originalWidth <= opts.maxWidth && originalHeight <= opts.maxHeight && inputBase64Size < opts.maxBytes) {
+        if (!reencode && originalWidth <= opts.maxWidth && originalHeight <= opts.maxHeight && inputBase64Size < opts.maxBytes) {
             return {
                 data: Buffer.from(inputBytes).toString("base64"),
                 mimeType: mimeType || `image/${format}`,
@@ -68,11 +66,11 @@ export async function resizeImageInProcess(inputBytes, mimeType, options) {
         let targetWidth = originalWidth;
         let targetHeight = originalHeight;
         if (targetWidth > opts.maxWidth) {
-            targetHeight = Math.round((targetHeight * opts.maxWidth) / targetWidth);
+            targetHeight = Math.max(1, Math.round((targetHeight * opts.maxWidth) / targetWidth));
             targetWidth = opts.maxWidth;
         }
         if (targetHeight > opts.maxHeight) {
-            targetWidth = Math.round((targetWidth * opts.maxHeight) / targetHeight);
+            targetWidth = Math.max(1, Math.round((targetWidth * opts.maxHeight) / targetHeight));
             targetHeight = opts.maxHeight;
         }
         function tryEncodings(width, height, jpegQualities) {
@@ -119,12 +117,7 @@ export async function resizeImageInProcess(inputBytes, mimeType, options) {
         }
         return null;
     }
-    catch {
-        return null;
-    }
     finally {
-        if (image) {
-            image.free();
-        }
+        image.free();
     }
 }
