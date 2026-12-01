@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import { CACHE_BYTES, CACHE_ENTRIES, DEFAULT_SETTINGS, INSTRUCTIONS, SOURCE_LIMITS, SVG_LIMIT, checkSource, checkSvgSize, parseChange, parseSettings } from "../src/contract.ts";
 import { RenderCache } from "../src/render.ts";
 
-test("strict versioned settings/change contracts retain false and reject unknown or malformed fields", () => {
+test("reads settings independently and validates specific family changes", () => {
   assert.deepEqual(parseSettings(DEFAULT_SETTINGS), DEFAULT_SETTINGS);
-  for (const invalid of [null, [], {}, { ...DEFAULT_SETTINGS, version: 2 }, { ...DEFAULT_SETTINGS, revision: -1 }, { ...DEFAULT_SETTINGS, revision: 0.5 }, { ...DEFAULT_SETTINGS, musicalNotation: "false" }, { ...DEFAULT_SETTINGS, extra: true }]) assert.throws(() => parseSettings(invalid));
+  assert.deepEqual(parseSettings({}), DEFAULT_SETTINGS);
+  assert.deepEqual(parseSettings({ version: 2, revision: -1, chemicalStructures: true, musicalNotation: "false", futureOption: true }),
+    { ...DEFAULT_SETTINGS, version: 2, chemicalStructures: true, futureOption: true });
+  for (const invalid of [null, []]) assert.throws(() => parseSettings(invalid));
   assert.deepEqual(parseChange({ family: "technicalDiagrams", enabled: false }), { family: "technicalDiagrams", enabled: false });
   for (const invalid of [null, {}, { family: "tikz", enabled: true }, { family: "musicalNotation", enabled: 0 }, { family: "musicalNotation", enabled: true, extra: false }]) assert.throws(() => parseChange(invalid));
 });
@@ -17,7 +20,7 @@ test("v1 settings tolerate and discard obsolete inkColor without changing revisi
     assert.deepEqual(parseSettings({ ...settings, inkColor }), settings);
   }
   assert.equal("inkColor" in DEFAULT_SETTINGS, false);
-  assert.throws(() => parseSettings({ ...settings, inkColour: "black" }), /Unknown/);
+  assert.deepEqual(parseSettings({ ...settings, inkColour: "black" }), { ...settings, inkColour: "black" });
 });
 
 test("technical-diagram instructions cover the observed TeX authoring failures", () => {
