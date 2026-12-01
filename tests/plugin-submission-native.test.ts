@@ -107,6 +107,17 @@ test("strict admission verifies declared bytes and decodes images, rather than a
 	assert.equal(await prepareSubmissionImages(undefined, { model: textModel }), undefined, "historical images are not re-admitted");
 });
 
+test("chat shows the decoder error for a damaged submitted JPEG", async () => {
+	const chat = stores.chatStore.createChat("Synthetic broken JPEG");
+	const data = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64");
+	const response = await handleChatInput(chat.id, { type: "text", text: "Read this image", images: [{ type: "image", mimeType: "image/jpeg", data }] }, () => {
+		throw new Error("Failed image should not start the turn");
+	});
+	assert.equal(response.status, 400);
+	assert.match((await response.json()).error, /^图片处理失败：.+/);
+	assert.deepEqual(stores.chatStore.getChat(chat.id)?.messages, []);
+});
+
 test("image preparation reuses the processor defaults when the actual engine has no resize override", async () => {
 	const noOverride = { ...model, inputLimits: undefined };
 	const [prepared] = (await prepareSubmissionImages([image(2101, 2)], { model: noOverride }))!;

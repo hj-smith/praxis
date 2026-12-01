@@ -281,10 +281,12 @@ test("EXIF mirrors and rotations preserve exact pixel placement for JPEG and bot
 	}
 });
 
-test("corrupt supported input is omitted, unsupported conversion fails, and explicit autoResizeImages=false retains native bypass", async () => {
-	const bytes = Buffer.from("not an image");
-	assert.deepEqual(await processImage(bytes, "image/png"), { ok: false, message: "[Image omitted: could not be resized below the inline image size limit.]" });
-	assert.deepEqual(await processImage(bytes, "image/bmp"), { ok: false, message: "[Image omitted: could not be converted to a supported inline image format.]" });
+test("decoder failures reach the result and explicit autoResizeImages=false retains native bypass", async () => {
+	const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+	let reason = "";
+	await assert.rejects(resizeImageInProcess(bytes, "image/jpeg"), (error: Error) => { reason = error.message; return !!reason; });
+	assert.deepEqual(await processImage(bytes, "image/jpeg"), { ok: false, message: `图片处理失败：${reason}` });
+	assert.deepEqual(await processImage(bytes, "image/bmp"), { ok: false, message: `图片处理失败：${reason}` });
 	assert.deepEqual(await processImage(bytes, "image/png", { autoResizeImages: false }), { ok: true, data: bytes.toString("base64"), mimeType: "image/png", hints: [] });
 	const wide = png(12000, 24);
 	const bypass = await processImage(wide, "image/png", { autoResizeImages: false });
@@ -326,7 +328,7 @@ test("MIME sniffing matches native supported signatures and rejects APNG/JPEG-LS
 	} finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("unbundled Node worker responds with tagged output and matches the in-process fallback", async () => {
+test("unbundled Node worker responds with tagged output matching the resize core", async () => {
 	const bytes = png(96, 96, true);
 	const options = { maxWidth: 64, maxHeight: 64, maxBytes: 4000 };
 	const worker = new Worker(path.join(process.cwd(), "src/agent/image-processing/resize-worker.mjs"));
@@ -341,15 +343,18 @@ test("unbundled Node worker responds with tagged output and matches the in-proce
 	} finally { await worker.terminate(); }
 });
 
-test("missing cwd-relative worker falls back in-process without altering the caller bytes", async () => {
+test("missing cwd-relative worker reports its startup error without altering caller bytes", async () => {
 	const cwd = process.cwd();
-	const dir = await mkdtemp(path.join(os.tmpdir(), "lh-image-worker-fallback-"));
+	const dir = await mkdtemp(path.join(os.tmpdir(), "lh-image-worker-missing-"));
 	const bytes = png();
-	const options = { maxWidth: 64, maxHeight: 64 };
-	const expected = await resizeImageInProcess(bytes, "image/png", options);
+	const before = Buffer.from(bytes);
 	try {
 		process.chdir(dir);
-		assert.deepEqual(await resizeImage(bytes, "image/png", options), expected);
+		await assert.rejects(resizeImage(bytes, "image/png"), /Cannot find module.*resize-worker\.mjs/);
+		const result = await processImage(bytes, "image/png");
+		assert.equal(result.ok, false);
+		if (!result.ok) assert.match(result.message, /图片处理失败：Cannot find module.*resize-worker\.mjs/);
+		assert.deepEqual(bytes, before);
 	} finally {
 		process.chdir(cwd);
 		await rm(dir, { recursive: true, force: true });
