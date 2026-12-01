@@ -9,7 +9,6 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createHash } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
@@ -167,7 +166,7 @@ function saveMessages(id: string, messages: LhMessage[]): void {
 
 /** A synchronous read/merge/write keeps concurrent worker and turn writes from losing snapshots. */
 function saveImageSnapshot(id: string, snapshotId: string, image: ImageSnapshot): void {
-	if (!/^[a-f0-9]{64}$/.test(snapshotId) || createHash("sha256").update(Buffer.from(image.data, "base64")).digest("hex") !== snapshotId) {
+	if (!/^[a-f0-9]{64}$/.test(snapshotId)) {
 		throw new Error("Invalid image snapshot identity");
 	}
 	const record = getChat(id);

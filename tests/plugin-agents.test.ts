@@ -371,6 +371,28 @@ test("registration rejects executable input tools and input endRun rather than s
 	assert.equal(f.service.create("helper").status, "idle", "failed registration does not reserve the definition ID");
 });
 
+test("a preexisting agent record can resume, and a failed serialization leaves it intact", async t => {
+	const f = fixture(t, [output()]);
+	const id = "old_agent";
+	const file = join(f.directory, "agents", `${id}.json`);
+	const old: PluginAgentRecord = { version: 1, id, definitionId: "helper", status: "idle", createdAt: "2026-10-31T00:00:00.000Z", updatedAt: "2026-10-31T00:00:00.000Z", messages: [{ role: "user", content: "Old message", timestamp: 1 }], pending: [], acceptedInputs: ["old"] };
+	const original = JSON.stringify(old);
+	writeFileSync(file, original);
+	assert.deepEqual(f.store.get(id), old);
+	for (const input of [undefined, () => "not JSON"]) {
+		assert.throws(() => f.store.save({ ...old, pending: [{ toolCallId: "call", toolName: "tool", input }] }), /Cannot store (undefined|function).*input/);
+		assert.equal(readFileSync(file, "utf8"), original);
+	}
+	const reopened = createPluginAgentService(f.deps);
+	t.after(() => reopened.dispose());
+	reopened.register(f.definition);
+	await reopened.send(id, "Resume", { requestId: "next" });
+	await settled(reopened, id);
+	assert.deepEqual(f.store.get(id)?.acceptedInputs, ["old", "next"]);
+	assert.deepEqual(f.store.get(id)?.messages[0], old.messages[0]);
+	assert.equal(f.store.get(id)?.messages.at(-1)?.role, "assistant");
+});
+
 test("identifier guards cover operations and store paths; corrupt records fail visibly", async (t) => {
 	const f = fixture(t, []);
 	f.service.register(f.definition);
