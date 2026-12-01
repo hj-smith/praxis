@@ -37,8 +37,15 @@ function recallNumCtx(): number {
 /** Conservative truncation: one token per code point is the worst case for CJK. */
 function truncateForEmbedding(text: string, numCtx: number): string {
 	const limit = Math.max(1, numCtx - EMBED_CONTEXT_MARGIN);
-	const characters = Array.from(text);
-	return characters.length <= limit ? text : characters.slice(0, limit).join("");
+	if (text.length <= limit) return text;
+	const iterator = text[Symbol.iterator]();
+	let end = 0;
+	for (let i = 0; i < limit; i++) {
+		const point = iterator.next();
+		if (point.done) return text;
+		end += point.value.length;
+	}
+	return text.slice(0, end);
 }
 
 export interface RecallOptions { limit?: number; deep?: boolean }
@@ -175,11 +182,45 @@ async function sourceDocuments(source: { id: string; filePath: string }, pages: 
 	return documents;
 }
 
-function sameEmbeddings(left: RecallCache["embeddings"], right: RecallCache["embeddings"]): boolean {
+async function graphFingerprint(graph: ReturnType<typeof getGraph>): Promise<string> {
+	const hash = createHash("sha256");
+	hash.update('{"nodes":[');
+	for (const [i, node] of graph.nodes.entries()) {
+		if (i) hash.update(",");
+		hash.update(JSON.stringify(node));
+		if (i % 128 === 127) await yieldTurn();
+	}
+	hash.update('],"chains":[');
+	for (const [i, chain] of graph.chains.entries()) {
+		if (i) hash.update(",");
+		hash.update(JSON.stringify(chain));
+		if (i % 128 === 127) await yieldTurn();
+	}
+	return hash.update("]}").digest("hex");
+}
+
+async function cachedEmbeddings(documents: readonly RecallDocument[], previous: RecallCache["embeddings"], pending?: Map<string, RecallDocument>) {
+	const vectors: Record<string, number[]> = {};
+	for (const [i, document] of documents.entries()) {
+		const key = embeddingKey(document);
+		const saved = previous?.vectors[key];
+		if (saved !== undefined) vectors[key] = saved;
+		else pending?.set(key, document);
+		if (i % 256 === 255) await yieldTurn();
+	}
+	return vectors;
+}
+
+async function sameEmbeddings(left: RecallCache["embeddings"], right: RecallCache["embeddings"]): Promise<boolean> {
 	if (left === right) return true;
 	if (!left || !right || left.identity !== right.identity) return false;
 	const keys = Object.keys(left.vectors);
-	return keys.length === Object.keys(right.vectors).length && keys.every(key => left.vectors[key] === right.vectors[key]);
+	if (keys.length !== Object.keys(right.vectors).length) return false;
+	for (const [i, key] of keys.entries()) {
+		if (left.vectors[key] !== right.vectors[key]) return false;
+		if (i % 256 === 255) await yieldTurn();
+	}
+	return true;
 }
 
 export function createRecallService(deps: RecallDependencies) {
@@ -201,16 +242,10 @@ export function createRecallService(deps: RecallDependencies) {
 	async function addEmbeddings(current: RecallCache, previous: RecallCache | null): Promise<void> {
 		if (!deps.embedding) return;
 		const identity = `${deps.embedding.url}:${deps.embedding.model}`;
-		const saved = previous?.embeddings?.identity === identity ? previous.embeddings.vectors : {};
-		const vectors: Record<string, number[]> = {};
+		const saved = previous?.embeddings?.identity === identity ? previous.embeddings : undefined;
 		const pending = new Map<string, RecallDocument>();
 		const available = vectorAvailable ?? await probeEmbedding();
-		for (const [i, document] of current.documents.entries()) {
-			const key = embeddingKey(document);
-			if (saved[key] !== undefined) vectors[key] = saved[key];
-			else if (available) pending.set(key, document);
-			if (i % 256 === 255) await yieldTurn();
-		}
+		const vectors = await cachedEmbeddings(current.documents, saved, available ? pending : undefined);
 		current.embeddings = { identity, vectors };
 		try {
 			let keys: string[] = [];
@@ -241,7 +276,7 @@ export function createRecallService(deps: RecallDependencies) {
 		const shards: Record<string, RecallShard> = {};
 		const skipped: RecallCache["skipped"] = [];
 		const graph = getGraph(deps.graphStore);
-		const graphFp = fingerprint(JSON.stringify(graph));
+		const graphFp = await graphFingerprint(graph);
 		const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
 		shards.graph = previous?.shards.graph?.fingerprint === graphFp ? previous.shards.graph : {
 			fingerprint: graphFp,
@@ -344,13 +379,15 @@ export function createRecallService(deps: RecallDependencies) {
 		};
 		if (!vectors) {
 			const identity = deps.embedding ? `${deps.embedding.url}:${deps.embedding.model}` : undefined;
-			if (saved?.embeddings && saved.embeddings.identity === identity) result.embeddings = saved.embeddings;
+			if (saved?.embeddings && saved.embeddings.identity === identity) {
+				result.embeddings = unchanged ? saved.embeddings : { identity, vectors: await cachedEmbeddings(result.documents, saved.embeddings) };
+			}
 		} else {
 			// Persist the lexical index before waiting for the embedding service.
 			if (!unchanged) await deps.cache.writeIndex({ ...result });
 			await addEmbeddings(result, saved);
 		}
-		if (unchanged && sameEmbeddings(result.embeddings, previous.embeddings)) return previous;
+		if (unchanged && await sameEmbeddings(result.embeddings, previous.embeddings)) return previous;
 		for (const _ of skipped) console.warn("[recall] source indexing skipped");
 		await deps.cache.writeIndex(result);
 		return result;
@@ -363,26 +400,32 @@ export function createRecallService(deps: RecallDependencies) {
 		return result;
 	}
 
-	function readableIndex(): RecallCache | Promise<RecallCache> {
+	async function readableIndex(): Promise<RecallCache> {
 		if (!building) return index();
 		const snapshot = deps.cache.committedIndex();
 		if (!snapshot) return { builtAt: "", documents: [], chains: [], shards: {}, skipped: [] };
 		const policy = resolvePolicy(deps.policy());
 		const excluded = new Set(deps.libraryExclusions?.());
 		const allowed = new Map<string, boolean>();
-		const documents = snapshot.documents.filter(document => {
-			if (document.kind !== "source" || !document.location || !("filePath" in document.location)) return true;
-			const filePath = document.location.filePath;
-			const cached = allowed.get(filePath);
-			if (cached !== undefined) return cached;
-			let readable = false;
-			if (!excluded.has(filePath)) {
-				try { resolveSourcePath(filePath, policy); readable = true; }
-				catch { /* Access changes also apply while the committed snapshot is in use. */ }
+		const documents: RecallDocument[] = [];
+		for (const [i, document] of snapshot.documents.entries()) {
+			if (i % 256 === 255) await yieldTurn();
+			if (document.kind !== "source" || !document.location || !("filePath" in document.location)) {
+				documents.push(document);
+				continue;
 			}
-			allowed.set(filePath, readable);
-			return readable;
-		});
+			const filePath = document.location.filePath;
+			let readable = allowed.get(filePath);
+			if (readable === undefined) {
+				readable = false;
+				if (!excluded.has(filePath)) {
+					try { resolveSourcePath(filePath, policy); readable = true; }
+					catch { /* Access changes also apply while the committed snapshot is in use. */ }
+				}
+				allowed.set(filePath, readable);
+			}
+			if (readable) documents.push(document);
+		}
 		return { ...snapshot, documents };
 	}
 
@@ -415,11 +458,13 @@ export function createRecallService(deps: RecallDependencies) {
 		if (!deps.embedding || !vectorAvailable || !current.embeddings || !query.trim()) return undefined;
 		try {
 			const [vector] = await deps.embedding.embedder.embed([embeddingQuery(query, deps.embedding.model)]);
-			return {
-				queryVector: vector!,
-				documentVectors: Object.fromEntries(current.documents.map((document) =>
-					[document.id, current.embeddings!.vectors[embeddingKey(document)]!])),
-			};
+			const documentVectors: Record<string, number[]> = {};
+			for (const [i, document] of current.documents.entries()) {
+				const saved = current.embeddings.vectors[embeddingKey(document)];
+				if (saved !== undefined) documentVectors[document.id] = saved;
+				if (i % 256 === 255) await yieldTurn();
+			}
+			return { queryVector: vector!, documentVectors };
 		} catch (error) {
 			vectorAvailable = false;
 			lastError = (error as Error).message;
