@@ -1,20 +1,9 @@
-import type { PluginFrontendContext, PluginSurfaceTarget, PluginUi } from "learnharness-plugin-api";
+import type { PluginFrontendContext, PluginSurfaceTarget } from "learnharness-plugin-api";
 import { Scope } from "./dom.ts";
 import { mountGallery } from "./gallery.ts";
 import { openSurfaceDemo } from "./surfaces.ts";
 
-export const REQUIRED_UI_METHODS = [
-  "mountModelPicker", "mountThinkingPicker", "mountKnowledgePicker", "mountComposer",
-  "mountDictation", "mountStandardComposer", "mountButton", "mountBadge", "mountSettingsRows",
-  "mountMarkdown", "mountTree", "mountWorkerResult", "openMenu", "openDialog", "openSurface",
-] as const satisfies readonly (keyof PluginUi)[];
-
 export function activate(ctx: PluginFrontendContext): () => void {
-  const missing = REQUIRED_UI_METHODS.filter(method => typeof ctx.ui?.[method] !== "function");
-  for (const method of ["registerView", "registerAction", "placeAction"] as const) {
-    if (typeof ctx[method] !== "function") missingCapabilities(method);
-  }
-  if (missing.length) missingCapabilities(missing.map(method => `ui.${method}`).join(", "));
   const scope = new Scope(ctx.signal);
   if (scope.signal.aborted) return scope.dispose;
   // Targets identify mounted page lifetimes. Retired pages must not be retained.
@@ -45,8 +34,4 @@ export function activate(ctx: PluginFrontendContext): () => void {
   }));
   scope.own(ctx.placeAction({ id: "surface-topbar", actionId: "open-surface", location: "top-bar", sessions: ["teaching", "practice"] }));
   return scope.dispose;
-}
-
-function missingCapabilities(names: string): never {
-  throw new Error(`UI Showcase requires the current feature/plugin-architecture public UI API. Missing capabilities: ${names}. No fallback UI is provided.`);
 }

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { PLUGIN_ID_PATTERN, parsePluginManifest } from "../core/plugins.ts";
+import { PLUGIN_API_VERSION, PLUGIN_ID_PATTERN, parsePluginManifest } from "../core/plugins.ts";
 import { Compile } from "typebox/compile";
 import { createPluginQuestionParameters, preparePluginQuestionType } from "../core/plugin-questions.ts";
 import type { PluginQuestionVariant } from "../core/plugin-questions.ts";
@@ -85,9 +85,9 @@ interface Package {
 	rootDirectory: string;
 	directory: string;
 	files: Map<string, Buffer>;
+	filePaths: Map<string, string>;
 	activation?: Activation;
 	backend?: PluginBackendModule;
-	restart?: string;
 	blocked?: boolean;
 	contributionWarning?: string;
 }
@@ -125,24 +125,23 @@ function writeState(filename: string, state: State): void {
 		fs.renameSync(temp, filename);
 	} finally { if (exists(temp)) fs.unlinkSync(temp); }
 }
-function regularFile(root: string, relative: string): string {
-	const segments = relative.split("/");
-	if (!segments.every(safeSegment)) throw new Error("Invalid plugin file path");
-	let current = root;
-	if (!fs.lstatSync(root).isDirectory() || fs.lstatSync(root).isSymbolicLink()) throw new Error("Unsafe plugin directory");
-	const realRoot = fs.realpathSync(/* turbopackIgnore: true */ root);
-	for (let i = 0; i < segments.length; i++) {
-		current = path.join(current, segments[i]!);
-		const stat = fs.lstatSync(current);
-		if (stat.isSymbolicLink() || (i === segments.length - 1 ? !stat.isFile() : !stat.isDirectory())) throw new Error("Symlinks and non-files are not plugin assets");
-		const real = fs.realpathSync(/* turbopackIgnore: true */ current);
-		if (!real.startsWith(realRoot + path.sep)) throw new Error("Plugin file escapes its package");
-	}
-	return current;
-}
 function pluginRoot(directory: string): void {
-	const stat = fs.lstatSync(directory);
-	if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe plugin directory");
+	if (!fs.statSync(directory).isDirectory()) throw new Error("Unsafe plugin directory");
+}
+function manifestWarning(manifest: PluginManifest, declaredApiVersion: number, folder: string, appVersion: string): string | undefined {
+	const warnings: string[] = [];
+	if (manifest.id !== folder) warnings.push(`插件目录 ${folder} 与清单 ID 不同，按 ${manifest.id} 加载`);
+	if (declaredApiVersion !== PLUGIN_API_VERSION) warnings.push(`插件声明接口版本 ${declaredApiVersion}，当前接口版本 ${PLUGIN_API_VERSION}`);
+	const numbers = (version: string) => version.match(/^\d+(?:\.\d+)*/)?.[0].split(".").map(Number) ?? [];
+	const minimum = numbers(manifest.minAppVersion), current = numbers(appVersion);
+	if (minimum.length && current.length) {
+		for (let index = 0; index < Math.max(minimum.length, current.length); index++) {
+			const difference = (current[index] ?? 0) - (minimum[index] ?? 0);
+			if (difference < 0) warnings.push(`插件要求 App ≥ ${manifest.minAppVersion}，当前 ${appVersion}`);
+			if (difference !== 0) break;
+		}
+	}
+	return warnings.length ? warnings.join("。") : undefined;
 }
 function snapshot(rootDirectory: string, id: string, appVersion: string, origin: "core" | "community"): Package {
 	pluginRoot(rootDirectory);
@@ -150,25 +149,36 @@ function snapshot(rootDirectory: string, id: string, appVersion: string, origin:
 	if (!exists(directory)) throw new Error("Missing plugin build: expected dist/manifest.json. Build the plugin into dist/ or install a built package there.");
 	pluginRoot(directory);
 	const files = new Map<string, Buffer>();
-	const manifestBytes = fs.readFileSync(/* turbopackIgnore: true */ regularFile(directory, "manifest.json"));
-	const manifest = Object.freeze(parsePluginManifest(JSON.parse(manifestBytes.toString("utf8")), id, appVersion));
+	const filePaths = new Map<string, string>();
+	const tree = new Set<string>();
 	function collect(relative: string): void {
-		for (const name of fs.readdirSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ directory, relative)).sort()) {
-			if (!safeSegment(name) || (!relative && name === "data")) continue;
+		const folder = fs.realpathSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ directory, relative));
+		if (tree.has(folder)) return;
+		tree.add(folder);
+		for (const name of fs.readdirSync(/* turbopackIgnore: true */ folder).sort()) {
+			if (!safeSegment(name) || name === "data") continue;
 			const file = relative ? `${relative}/${name}` : name;
-			const stat = fs.lstatSync(path.join(directory, file));
-			if (stat.isSymbolicLink()) throw new Error(`Symlinks are not allowed in plugin package files: ${file}`);
-			if (stat.isDirectory()) {
-				if (file === "assets" || file.startsWith("assets/")) collect(file);
-			} else if (stat.isFile()) files.set(file, fs.readFileSync(/* turbopackIgnore: true */ regularFile(directory, file)));
-			else throw new Error(`Invalid plugin file: ${file}`);
+			const absolute = path.join(/* turbopackIgnore: true */ folder, name);
+			const stat = fs.statSync(absolute);
+			if (stat.isDirectory()) collect(file);
+			else if (stat.isFile()) {
+				const target = fs.realpathSync(/* turbopackIgnore: true */ absolute);
+				filePaths.set(file, target);
+				files.set(file, fs.readFileSync(/* turbopackIgnore: true */ target));
+			}
 		}
+		tree.delete(folder);
 	}
 	collect("");
+	const manifestBytes = files.get("manifest.json");
+	if (!manifestBytes) throw new Error("Missing manifest.json");
+	const raw = JSON.parse(manifestBytes.toString("utf8"));
+	const manifest = Object.freeze(parsePluginManifest(raw, id, appVersion));
 	for (const entry of [manifest.main, manifest.backend, manifest.styles]) if (entry && !files.has(entry)) throw new Error(`Missing plugin entry: ${entry}`);
 	const hash = createHash("sha256");
 	for (const [file, bytes] of files) { hash.update(`${file.length}:${file}:${bytes.length}:`); hash.update(bytes); }
-	return { rootDirectory, directory, files, info: { id, origin, manifest, enabled: false, status: "disabled", revision: hash.digest("hex") } };
+	const warning = manifestWarning(manifest, raw.apiVersion, id, appVersion);
+	return { rootDirectory, directory, files, filePaths, info: { id: manifest.id, origin, manifest, enabled: false, status: "disabled", revision: hash.digest("hex"), ...(warning ? { warning } : {}) } };
 }
 const mimeTypes: Record<string, string> = {
 	".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
@@ -182,6 +192,8 @@ export function createPluginHost(deps: PluginHostDependencies) {
 	const directory = path.resolve(/* turbopackIgnore: true */ deps.directory);
 	const stateFile = path.resolve(/* turbopackIgnore: true */ directory, "..", "plugins-state.json");
 	const core = deps.core ? { ...deps.core, ids: Object.freeze([...deps.core.ids]) } : undefined;
+	const sidecar = path.join(process.cwd(), "scripts", "plugin-loader.cjs");
+	const nativeRequire = createRequire(sidecar);
 	const coreIds = new Set(core?.ids ?? []);
 	if (core && (coreIds.size !== core.ids.length || core.ids.some(id => typeof id !== "string" || !PLUGIN_ID_PATTERN.test(id)))) throw new Error("Invalid core plugin catalog");
 	if (core) {
@@ -225,7 +237,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 	}
 	async function activate(pkg: Package): Promise<void> {
 		assertOpen();
-		if (!pkg.info.manifest || pkg.blocked || pkg.restart) {
+		if (!pkg.info.manifest || pkg.blocked) {
 			pkg.info.status = "error";
 			return;
 		}
@@ -323,13 +335,9 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					},
 				};
 				if (!pkg.backend) {
-					const entry = regularFile(pkg.directory, manifest.backend);
-					// This absolute runtime path is deliberately NOT an import/require in
-					// Next's module graph. Ship scripts/plugin-loader.cjs alongside app.
-					const sidecar = path.join(process.cwd(), "scripts", "plugin-loader.cjs");
-					const nativeRequire = createRequire(sidecar);
+					// Keep the runtime entry outside Next's traced module graph.
 					const loader = nativeRequire(sidecar) as { load(filename: string): PluginBackendModule };
-					pkg.backend = loader.load(entry);
+					pkg.backend = loader.load(pkg.filePaths.get(manifest.backend)!);
 					if (!pkg.backend || typeof pkg.backend.activate !== "function") throw new Error("Plugin backend must export activate(context)");
 				}
 				const returned = await pkg.backend.activate(ctx);
@@ -349,44 +357,76 @@ export function createPluginHost(deps: PluginHostDependencies) {
 
 	async function discover(state: State): Promise<void> {
 		const installationErrors = deps.installationErrors ?? {};
-		const failed = (id: string) => Object.hasOwn(installationErrors, id);
-		const communityIds = fs.readdirSync(/* turbopackIgnore: true */ directory).filter(id => {
-			const stat = fs.lstatSync(path.join(/* turbopackIgnore: true */ directory, id));
+		const candidates = new Map<string, Package>();
+		const previousIds = new Map([...packages.values()].map(pkg => [pkg.rootDirectory, pkg.info.id]));
+		const startupError = (id: string) => Object.hasOwn(installationErrors, id) ? installationErrors[id] : undefined;
+		const communityFolders = fs.readdirSync(/* turbopackIgnore: true */ directory).filter(folder => {
+			const stat = fs.lstatSync(path.join(/* turbopackIgnore: true */ directory, folder));
 			return stat.isDirectory() || stat.isSymbolicLink();
 		});
-		conflicts = communityIds.filter(id => coreIds.has(id)).sort().map(id => ({ id, error: `Community package ${id} was skipped: this ID is reserved for a Core plugin. Its files were not changed.` }));
-		const ids = new Set([...communityIds.filter(id => !coreIds.has(id)), ...coreIds, ...Object.keys(installationErrors)]);
-		for (const id of [...ids].sort()) {
-			const origin = coreIds.has(id) ? "core" : "community";
-			const root = path.join(/* turbopackIgnore: true */ origin === "core" ? core!.directory : directory, id);
+		conflicts = [];
+		const sources = [
+			...[...coreIds].sort().map(folder => ({ folder, origin: "core" as const })),
+			...[...new Set([...communityFolders, ...Object.keys(installationErrors).filter(id => !coreIds.has(id))])].sort().map(folder => ({ folder, origin: "community" as const })),
+		];
+		for (const { folder, origin } of sources) {
+			const root = path.join(/* turbopackIgnore: true */ origin === "core" ? core!.directory : directory, folder);
 			let candidate: Package;
 			try {
-				if (failed(id)) throw new Error(`Plugin startup failed: ${installationErrors[id]}`);
-				if (origin === "core") pluginRoot(core!.directory);
-				candidate = snapshot(root, id, deps.appVersion, origin);
-			} catch (e) {
-				candidate = { rootDirectory: root, directory: origin === "core" ? root : path.join(/* turbopackIgnore: true */ root, "dist"), files: new Map(), info: { id, origin, enabled: false, status: "error", error: errorText(e), revision: "" }, blocked: true };
-			}
-			const current = packages.get(id);
-			// An unbuilt/invalid package has never admitted executable code. Its
-			// first valid build is ordinary discovery, not a code reload.
-			if (current && !(current.blocked && !current.info.manifest)) {
-				if (failed(id)) {
-					await deactivate(current); current.blocked = true; current.info.status = "error";
-					current.info.error = candidate.info.error;
-				} else if (candidate.info.revision !== current.info.revision || candidate.info.error !== undefined) {
-					current.restart = `Restart required: plugin package changed${candidate.info.error ? ` (${candidate.info.error})` : ""}`;
-					current.info.error = [current.restart, current.contributionWarning].filter(Boolean).join("; ");
+				const folderError = startupError(folder);
+				if (folderError) throw new Error(`Plugin startup failed: ${folderError}`);
+				candidate = snapshot(root, folder, deps.appVersion, origin);
+				const error = startupError(candidate.info.id);
+				if (error) throw new Error(`Plugin startup failed: ${error}`);
+				if (origin === "core" && !coreIds.has(candidate.info.id)) throw new Error(`Unknown Core plugin ID: ${candidate.info.id}`);
+			} catch (error) {
+				if (origin === "community" && coreIds.has(folder)) {
+					conflicts.push({ id: folder, error: `Community package ${folder} was skipped: this ID is reserved for a Core plugin. Its files were not changed.` });
+					continue;
 				}
+				const id = previousIds.get(root) ?? folder;
+				candidate = { rootDirectory: root, directory: root, files: new Map(), filePaths: new Map(), info: { id, origin, enabled: false, status: "error", error: errorText(error), revision: "" }, blocked: true };
+			}
+			const { id } = candidate.info;
+			if (origin === "community" && coreIds.has(id)) {
+				conflicts.push({ id, error: `Community package ${folder} was skipped: this ID is reserved for a Core plugin. Its files were not changed.` });
 				continue;
 			}
-			candidate.info.enabled = state.enabled[id] === true;
-			packages.set(id, candidate);
-			if (candidate.info.enabled && !candidate.blocked) await activate(candidate);
+			const prior = candidates.get(id);
+			if (prior && !prior.blocked) {
+				if (!candidate.blocked) conflicts.push({ id, error: `Plugin directory ${folder} was skipped because plugin ID ${id} is already installed` });
+				continue;
+			}
+			candidates.set(id, candidate);
 		}
-		for (const [id, pkg] of packages) if (!ids.has(id)) {
-			pkg.restart = "Restart required: plugin package removed";
-			pkg.info.error = [pkg.restart, pkg.contributionWarning].filter(Boolean).join("; ");
+		for (const [id, current] of packages) {
+			const candidate = candidates.get(id);
+			if (candidate && !candidate.blocked && !current.blocked && candidate.info.revision === current.info.revision && candidate.directory === current.directory &&
+				[...candidate.filePaths].every(([file, target]) => current.filePaths.get(file) === target)) {
+				candidates.set(id, current);
+				continue;
+			}
+			const failures = await deactivate(current);
+			for (const file of current.filePaths.values()) delete nativeRequire.cache[file];
+			if (candidate && failures.length) candidate.info.error = [candidate.info.error, `Cleanup: ${failures.join("; ")}`].filter(Boolean).join("; ");
+		}
+		packages.clear();
+		for (const [id, candidate] of candidates) packages.set(id, candidate);
+		for (const [id, pkg] of packages) {
+			pkg.info.enabled = state.enabled[id] === true;
+			if (pkg.blocked) continue;
+			if (pkg.info.enabled) {
+				if (!pkg.activation?.ready) {
+					const cleanupError = pkg.info.error?.startsWith("Cleanup: ") ? pkg.info.error : undefined;
+					await activate(pkg);
+					if (cleanupError) pkg.info.error = [pkg.info.error, cleanupError].filter(Boolean).join("; ");
+				}
+			} else if (pkg.activation || pkg.info.status !== "disabled") {
+				delete pkg.contributionWarning;
+				const failures = await deactivate(pkg);
+				pkg.info.status = failures.length ? "error" : "disabled";
+				pkg.info.error = failures.length ? `Cleanup: ${failures.join("; ")}` : undefined;
+			}
 		}
 	}
 	async function initializeInternal(): Promise<void> {
@@ -394,7 +434,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 		if (initialized) return;
 		const state = readState(stateFile); // Never hide corrupt/future state or execute code first.
 		fs.mkdirSync(directory, { recursive: true });
-		if (!fs.lstatSync(directory).isDirectory() || fs.lstatSync(directory).isSymbolicLink()) throw new Error("Unsafe plugins directory");
+		pluginRoot(directory);
 		await discover(state);
 		initialized = true; change();
 	}
@@ -490,8 +530,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 				if (problemTypes.length) (result.problemTypes ??= []).push(...problemTypes);
 				if (pkg.contributionWarning !== undefined) {
 					delete pkg.contributionWarning;
-					if (pkg.restart) pkg.info.error = pkg.restart;
-					else delete pkg.info.error;
+					delete pkg.info.error;
 					change(); // The current loadout recovered; independent package diagnostics remain.
 				}
 			} catch (e) {
@@ -499,7 +538,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 				const warning = `Agent contributions (${turn.agent}): ${errorText(e)}`;
 				if (pkg.contributionWarning !== warning) {
 					pkg.contributionWarning = warning;
-					pkg.info.error = [pkg.restart, warning].filter(Boolean).join("; ");
+					pkg.info.error = warning;
 					change(); // Activation stays active: views, assets and operations remain usable.
 				}
 			}
@@ -555,17 +594,13 @@ export function createPluginHost(deps: PluginHostDependencies) {
 				const pkg = get(id);
 				const state = readState(stateFile); // Recheck before overwriting externally changed state.
 				state.enabled[id] = enabled; writeState(stateFile, state);
-				if (enabled && pkg.activation?.ready) return;
-				pkg.info.enabled = enabled;
-				if (!enabled) {
+				if (enabled) await discover(state);
+				else {
+					pkg.info.enabled = false;
 					delete pkg.contributionWarning;
 					const failures = await deactivate(pkg);
 					pkg.info.status = failures.length || pkg.blocked ? "error" : "disabled";
-					pkg.info.error = failures.length ? `Cleanup: ${failures.join("; ")}` : pkg.restart ?? (pkg.blocked ? pkg.info.error : undefined);
-				} else {
-					// Discover edits BEFORE first native evaluation or reactivation.
-					await discover(state);
-					await activate(pkg);
+					pkg.info.error = failures.length ? `Cleanup: ${failures.join("; ")}` : pkg.blocked ? pkg.info.error : undefined;
 				}
 				change();
 			});
@@ -604,12 +639,8 @@ export function createPluginHost(deps: PluginHostDependencies) {
 			if (!pkg.info.enabled || pkg.info.status !== "active" || !manifest || pkg.blocked) throw new PluginHostError(409, "Plugin assets are disabled or unavailable");
 			if (!segments.length || !segments.every(safeSegment)) throw new PluginHostError(400, "Invalid plugin asset path");
 			const file = segments.join("/");
-			if (!(segments.length === 1 && (file === manifest.main || file === manifest.styles)) && !(segments.length > 1 && segments[0] === "assets")) throw new PluginHostError(404, "Plugin asset is not allowlisted");
+			if (file !== manifest.main && file !== manifest.styles && !(segments.length > 1 && segments[0] === "assets")) throw new PluginHostError(404, "Plugin asset is not allowlisted");
 			if (segments.some(s => s === "data") || file === manifest.backend) throw new PluginHostError(404, "Private plugin file");
-			try {
-				if (pkg.info.origin === "core") pluginRoot(core!.directory);
-				pluginRoot(pkg.rootDirectory); regularFile(pkg.directory, file);
-			} catch { throw new PluginHostError(404, "Unknown or unsafe plugin asset"); }
 			const bytes = pkg.files.get(file);
 			if (!bytes) throw new PluginHostError(404, "Unknown plugin asset");
 			return { bytes: Uint8Array.from(bytes), contentType: mimeTypes[path.extname(file).toLowerCase()] ?? "application/octet-stream" };

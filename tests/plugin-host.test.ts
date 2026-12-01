@@ -69,7 +69,14 @@ test("factory has no IO; disabled discovery never evaluates backend; broken pack
 	await Promise.all([f.host.initialize(), f.host.initialize()]);
 	assert.equal(f.servicesCreated(), 0);
 	assert.equal(f.host.list().find(p => p.id === "example")?.status, "disabled");
-	assert.equal(f.host.list().filter(p => p.status === "error").length, 3);
+	assert.deepEqual(f.host.list().filter(p => p.status === "error").map(p => p.id), ["broken"]);
+	await f.host.setEnabled("future", true);
+	await f.host.setEnabled("newer", true);
+	const list = f.host.list();
+	assert.equal(list.find(p => p.id === "future")?.status, "active");
+	assert.match(list.find(p => p.id === "future")!.warning!, /接口版本 2.*接口版本 1/);
+	assert.equal(list.find(p => p.id === "newer")?.status, "active");
+	assert.match(list.find(p => p.id === "newer")!.warning!, /插件要求 App ≥ 1\.0\.0，当前 0\.3\.7/);
 	await f.host.setEnabled("example", true);
 	assert.match(f.host.list().find(p => p.id === "example")!.error!, /evaluated disabled code/);
 	assert.equal(f.history.at(-1), "agents");
@@ -180,7 +187,7 @@ test("background-tool factory delegates to the activation service and rejects st
 	assert.equal(factoryCalls, 1);
 });
 
-test("frontend-only assets are explicitly allowlisted, immutable by revision, and fail closed on symlinks", async t => {
+test("frontend assets are allowlisted, serve the in-memory revision and refresh linked files", async t => {
 	const f = fixture(t);
 	const dir = f.plugin("example", { backend: undefined, main: "main.js", styles: "style.css" });
 	fs.writeFileSync(path.join(dir, "main.js"), "export const version = 1");
@@ -199,18 +206,16 @@ test("frontend-only assets are explicitly allowlisted, immutable by revision, an
 	for (const parts of [["backend.cjs"], [".env"], ["data", "private.json"], ["manifest.json"], ["assets", "..", "main.js"], ["assets/image.svg"], ["%2e%2e"], ["assets", ".env"]]) assert.throws(() => f.host.asset("example", parts));
 	const revision = f.host.list()[0]!.revision;
 	fs.writeFileSync(path.join(dir, "main.js"), "export const version = 2");
-	await f.host.refresh();
-	assert.match(f.host.list()[0]!.error!, /Restart required/);
-	assert.equal(f.host.list()[0]!.revision, revision);
-	assert.equal(Buffer.from(f.host.asset("example", ["main.js"]).bytes).toString(), "export const version = 1");
 	fs.unlinkSync(path.join(dir, "assets", "image.svg"));
-	fs.symlinkSync(path.join(dir, "data", "private.json"), path.join(dir, "assets", "image.svg"));
-	assert.throws(() => f.host.asset("example", ["assets", "image.svg"]), status(404));
-	fs.rmSync(path.join(dir, "assets"), { recursive: true });
-	fs.symlinkSync(path.join(dir, "data"), path.join(dir, "assets"));
-	assert.throws(() => f.host.asset("example", ["assets", "private.json"]), status(404));
-	await f.host.setEnabled("example", false); await f.host.setEnabled("example", true);
-	assert.equal(f.host.list()[0]!.status, "error");
+	const target = path.join(dir, "replacement.svg");
+	fs.writeFileSync(target, "<svg id='linked'/>");
+	fs.symlinkSync(target, path.join(dir, "assets", "image.svg"), "file");
+	assert.equal(Buffer.from(f.host.asset("example", ["assets", "image.svg"]).bytes).toString(), "<svg/>");
+	await f.host.refresh();
+	assert.equal(f.host.list()[0]!.status, "active");
+	assert.notEqual(f.host.list()[0]!.revision, revision);
+	assert.equal(Buffer.from(f.host.asset("example", ["main.js"]).bytes).toString(), "export const version = 2");
+	assert.equal(Buffer.from(f.host.asset("example", ["assets", "image.svg"]).bytes).toString(), "<svg id='linked'/>");
 });
 
 test("state persistence, corrupt/future state refusal, atomic writes, and refresh discovery", async t => {
@@ -233,18 +238,31 @@ test("state persistence, corrupt/future state refusal, atomic writes, and refres
 	}
 });
 
-test("backend edits are restart-only; stale module is not replaced by refresh or toggles", async t => {
-	const f = fixture(t); const dir = f.plugin();
+test("refresh unloads and reloads a changed backend dependency, preserving stored data", async t => {
+	const f = fixture(t);
+	const dir = f.plugin("example", {}, `const getValue = require('./helper.cjs');
+		exports.activate = ctx => { ctx.handle('value', getValue); ctx.handle('context', () => ctx); return () => ctx.learning.history.push('cleanup'); };`);
+	const helper = path.join(dir, "helper.cjs");
+	fs.writeFileSync(helper, "module.exports = () => 1;");
 	await f.host.initialize(); await f.host.setEnabled("example", true);
 	const revision = f.host.list()[0]!.revision;
-	fs.writeFileSync(path.join(dir, "backend.cjs"), "throw Error('new code must not execute')");
+	const old = await f.host.call("example", "context") as PluginBackendContext;
+	fs.writeFileSync(path.join(old.dataDirectory, "progress.json"), '{"reviewed":3}');
+	assert.equal(await f.host.call("example", "value"), 1);
+	fs.writeFileSync(helper, "module.exports = () => 2;");
 	await f.host.refresh();
-	assert.equal(f.host.list()[0]!.revision, revision);
-	assert.match(f.host.list()[0]!.error!, /Restart required/);
-	assert.ok(await f.host.call("example", "context"));
-	await f.host.setEnabled("example", false); await f.host.setEnabled("example", true);
-	assert.equal(f.host.list()[0]!.status, "error");
-	assert.match(f.host.list()[0]!.error!, /Restart required/);
+	assert.equal(old.signal.aborted, true);
+	assert.deepEqual(f.history, ["cleanup", "workers", "agents"]);
+	assert.notEqual(f.host.list()[0]!.revision, revision);
+	assert.equal(f.host.list()[0]!.status, "active");
+	assert.equal(await f.host.call("example", "value"), 2);
+	const current = await f.host.call("example", "context") as PluginBackendContext;
+	assert.equal(current.dataDirectory, old.dataDirectory);
+	assert.equal(fs.readFileSync(path.join(current.dataDirectory, "progress.json"), "utf8"), '{"reviewed":3}');
+	fs.rmSync(path.dirname(dir), { recursive: true });
+	await f.host.refresh();
+	assert.equal(current.signal.aborted, true);
+	assert.deepEqual(f.host.list(), []);
 });
 
 test("dispose/disable abort cooperative pending activation and disposed host rejects all work", async t => {
@@ -338,25 +356,35 @@ test("an unbuilt project is discovered on its first build without a restart or r
 	assert.equal(fs.existsSync(path.join(root, "dist", "data")), false);
 });
 
-test("symlinked plugin roots and build directories cannot be activated", async t => {
+test("linked plugin roots and build directories are activated", async t => {
 	for (const target of ["root", "dist"]) {
 		const f = fixture(t), code = f.plugin(), root = path.dirname(code);
 		const from = target === "root" ? root : code, outside = path.join(f.root, "outside");
-		fs.renameSync(from, outside); fs.symlinkSync(outside, from);
+		fs.renameSync(from, outside); fs.symlinkSync(outside, from, "junction");
 		await f.host.initialize(); await f.host.setEnabled("example", true);
-		assert.equal(f.host.list()[0]!.status, "error", target);
-		assert.match(f.host.list()[0]!.error!, /Unsafe/, target);
-		assert.equal(f.servicesCreated(), 0, target);
-		assert.equal(fs.existsSync(path.join(outside, "data")), false, target);
+		assert.equal(f.host.list()[0]!.status, "active", target);
+		assert.ok(await f.host.call("example", "context"), target);
+		assert.equal(fs.existsSync(path.join(root, "data")), true, target);
 	}
 });
 
-test("asset access rejects a plugin-root symlink introduced after discovery", async t => {
-	const f = fixture(t), code = f.plugin("example", { backend: undefined, main: "main.js" }), root = path.dirname(code);
-	fs.writeFileSync(path.join(code, "main.js"), "export const safe = true");
-	await f.host.initialize(); await f.host.setEnabled("example", true);
-	const outside = path.join(f.root, "outside"); fs.renameSync(root, outside); fs.symlinkSync(outside, root);
-	assert.throws(() => f.host.asset("example", ["main.js"]), status(404));
+test("load uses the manifest ID for a differently named folder and supports nested entries", async t => {
+	const f = fixture(t);
+	const code = f.plugin("my-cards", { id: "flashcards-plus", version: "1.2", main: "ui/main.js", styles: "ui/style.css", backend: "server/backend.cjs" });
+	fs.mkdirSync(path.join(code, "ui")); fs.mkdirSync(path.join(code, "server"));
+	fs.renameSync(path.join(code, "backend.cjs"), path.join(code, "server", "backend.cjs"));
+	fs.writeFileSync(path.join(code, "ui", "main.js"), "export const safe = true");
+	fs.writeFileSync(path.join(code, "ui", "style.css"), "body{}");
+	await f.host.initialize(); await f.host.setEnabled("flashcards-plus", true);
+	const ctx = await f.host.call("flashcards-plus", "context") as PluginBackendContext;
+	assert.equal(ctx.manifest.version, "1.2");
+	assert.equal(ctx.dataDirectory, path.join(f.directory, "flashcards-plus", "data"));
+	assert.match(f.host.list()[0]!.warning!, /my-cards.*按 flashcards-plus 加载/);
+	assert.match(f.host.asset("flashcards-plus", ["ui", "main.js"]).contentType, /javascript/);
+	assert.match(f.host.asset("flashcards-plus", ["ui", "style.css"]).contentType, /css/);
+	await f.host.refresh();
+	assert.deepEqual(f.host.list().map(plugin => plugin.id), ["flashcards-plus"]);
+	assert.equal(await f.host.call("flashcards-plus", "context"), ctx);
 });
 
 test("expected transport errors are typed; arbitrary handler failures remain server exceptions", async t => {
