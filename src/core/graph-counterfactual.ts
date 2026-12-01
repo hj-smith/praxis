@@ -14,6 +14,7 @@
  */
 
 import type { GraphChain, GraphNode } from "./contracts.ts";
+import { canonicalChainKey } from "./graph-mutations.ts";
 
 export type PerturbationNodeStatus =
 	| "inverted"
@@ -75,10 +76,6 @@ function containsChinese(text: string): boolean {
 
 function uniqueSorted(ids: Iterable<string>): string[] {
 	return [...new Set(ids)].sort();
-}
-
-function canonicalChainKey(premises: readonly string[], conclusion: string): string {
-	return `${[...premises].sort().join("+")}>${conclusion}`;
 }
 
 /**

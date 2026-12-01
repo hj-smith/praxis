@@ -1,10 +1,10 @@
 import "./keys.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { Agent } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { APP_IDENTITY, piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { promptModelJson } from "./model-json.ts";
 import {
 	buildDeterministicWalkEpisode,
 	evaluateCheckpointDeterministically,
@@ -115,49 +115,6 @@ const modelEvalPayloadSchema = Type.Object({
 	hostSpeaker: Type.Union([Type.Literal("hostA"), Type.Literal("hostB")]),
 	hostReply: Type.String({ minLength: 1 }),
 });
-
-function extractJsonObject(raw: string): unknown {
-	const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
-	try {
-		return JSON.parse(trimmed);
-	} catch (error) {
-		const start = trimmed.indexOf("{");
-		const end = trimmed.lastIndexOf("}");
-		if (start >= 0 && end > start) {
-			return JSON.parse(trimmed.slice(start, end + 1));
-		}
-		throw error;
-	}
-}
-
-async function promptSingleJsonTurn(engine: PiEngine, systemPrompt: string, userPrompt: string): Promise<unknown> {
-	const agent = new Agent({
-		identity: APP_IDENTITY,
-		initialState: {
-			systemPrompt,
-			model: engine.model,
-			thinkingLevel: engine.level,
-			tools: [],
-			messages: [],
-		},
-		streamFn: engine.streamFn,
-		finishTurn: () => ({ action: "end" }),
-	});
-	await agent.prompt({
-		role: "user",
-		timestamp: Date.now(),
-		content: userPrompt,
-	});
-	const last = agent.state.messages.findLast((m) => m.role === "assistant");
-	if (!last || last.role !== "assistant") throw new Error("Model returned no assistant message");
-	if (last.stopReason !== "stop") {
-		const message = last.errorMessage || `Model generation stopped: ${last.stopReason}`;
-		const status = /(?:^|\bHTTP\s+)([45]\d{2})\b|\(([45]\d{2})\):/i.exec(message);
-		throw Object.assign(new Error(message), { status: Number(status?.[1] ?? status?.[2] ?? 502) });
-	}
-	const text = last.content.filter((part) => part.type === "text").map((part) => part.text).join("");
-	return extractJsonObject(text);
-}
 
 async function defaultReadLibraryDocs(graphStore: Pick<GraphStore, "readSources">): Promise<RecallDocument[]> {
 	const docs: RecallDocument[] = [];
@@ -314,8 +271,9 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 			'Return ONLY valid JSON matching: {"title":"...","stops":[{"stopId":"...","dialogue":[{"speaker":"hostA"|"hostB","text":"..."}],"question":"...","scaffoldHint":"..."}],"outro":"..."}',
 		].join("\n\n");
 
-		const raw = await promptSingleJsonTurn(
+		const raw = await promptModelJson(
 			engine,
+			{ requireStop: true },
 			systemPrompt,
 			JSON.stringify({
 				locale,
@@ -395,8 +353,9 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 			'Return ONLY valid JSON: {"verdict":"solid"|"scaffold"|"advance_with_reveal","hostSpeaker":"hostA"|"hostB","hostReply":"..."}',
 		].join("\n\n");
 
-		const raw = await promptSingleJsonTurn(
+		const raw = await promptModelJson(
 			engine,
+			{ requireStop: true },
 			systemPrompt,
 			JSON.stringify({
 				question: checkpoint.question,

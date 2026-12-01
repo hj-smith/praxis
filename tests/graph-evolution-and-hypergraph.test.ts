@@ -4,6 +4,7 @@ import { after, beforeEach, describe, it, type TestContext } from "node:test";
 import { LEDGER_FILES, PATHS, POSITIONS_FILE, SOURCES_FILE } from "../config.ts";
 import type { GraphChain, GraphNode } from "../src/core/contracts.ts";
 import {
+	canonicalChainKey,
 	deriveEpistemicMap,
 	detectPotentialContradictions,
 	diffGraphBetween,
@@ -41,6 +42,13 @@ import {
 	GET as getCounterfactualRoute,
 	POST as postCounterfactualRoute,
 } from "../app/api/graph/counterfactual/route.ts";
+
+it("shares the canonical chain key without mutating the premises or collapsing multiplicity", () => {
+	const premises = ["n_2", "n_10", "n_2"];
+	assert.equal(canonicalChainKey(premises, "n_target"), "n_10+n_2+n_2>n_target");
+	assert.equal(canonicalChainKey(["n_2", "n_2", "n_10"], "n_target"), canonicalChainKey(premises, "n_target"));
+	assert.deepEqual(premises, ["n_2", "n_10", "n_2"]);
+});
 
 // ─── Ledger Isolation ───────────────────────────────────────────────────────
 

@@ -2,7 +2,6 @@ import "./keys.ts";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Agent } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { LEDGER_FILES } from "../../config.ts";
@@ -26,7 +25,8 @@ import {
 	type EpistemicVerdictKind,
 	type ScopedEpistemicVerdict,
 } from "../core/arena.ts";
-import { APP_IDENTITY, piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { promptModelJson } from "./model-json.ts";
 import { ensureGraphFormat } from "../store/graph-format.ts";
 import { recall } from "./recall.ts";
 import { stores } from "./stores.ts";
@@ -136,50 +136,10 @@ const refereeTensionSchema = Type.Object({
 	exposedTension: Type.String({ minLength: 1 }),
 });
 
-function parseAgentJson(raw: string): unknown {
-	const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-	try {
-		return JSON.parse(cleaned);
-	} catch (error) {
-		const start = cleaned.indexOf("{");
-		const end = cleaned.lastIndexOf("}");
-		if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
-		throw error;
-	}
-}
-
-async function runPromptJson(engine: PiEngine, systemPrompt: string, userPrompt: string): Promise<unknown> {
-	const agent = new Agent({
-		identity: APP_IDENTITY,
-		initialState: {
-			systemPrompt,
-			model: engine.model,
-			thinkingLevel: engine.level,
-			tools: [],
-			messages: [],
-		},
-		streamFn: engine.streamFn,
-		finishTurn: () => ({ action: "end" }),
-	});
-	await agent.prompt({
-		role: "user",
-		timestamp: Date.now(),
-		content: userPrompt,
-	});
-	const message = agent.state.messages.findLast((m) => m.role === "assistant");
-	if (!message || message.role !== "assistant") {
-		throw new Error("Arena agent returned no assistant reply");
-	}
-	if (message.stopReason === "error" || message.stopReason === "aborted") {
-		const reason = message.errorMessage || "Arena model generation failed";
-		throw Object.assign(new Error(reason), { status: Number(/^(?:HTTP\s+)?([45]\d{2})\b/i.exec(reason)?.[1] ?? 502) });
-	}
-	const text = message.content
-		.filter((part) => part.type === "text")
-		.map((part) => part.text)
-		.join("");
-	return parseAgentJson(text);
-}
+const arenaJsonTurn = {
+	noAssistant: "Arena agent returned no assistant reply",
+	generationFailed: "Arena model generation failed",
+};
 
 function createSlotArenaLlm(settingsStore: Pick<SettingsStore, "readSettings">): ArenaLlmPort {
 	const resolveCheap = (): PiEngine | null => {
@@ -201,8 +161,9 @@ function createSlotArenaLlm(settingsStore: Pick<SettingsStore, "readSettings">):
 			const cheap = resolveCheap();
 			if (!cheap) throw new ArenaServiceError(503, "Arena requires a configured cheap model");
 			const langRule = session.locale === "zh-CN" ? "Write strictly in Simplified Chinese (zh-CN)." : "Write strictly in English.";
-			const parsed = await runPromptJson(
+			const parsed = await promptModelJson(
 				cheap,
+				arenaJsonTurn,
 				[
 					"You generate opening statements for a two-counsel Socratic epistemic arena.",
 					"Advocate defends the primary mechanism of the contested claim using available evidence.",
@@ -232,8 +193,9 @@ function createSlotArenaLlm(settingsStore: Pick<SettingsStore, "readSettings">):
 			let criticReply: string | undefined;
 
 			if (input.target === "advocate" || input.target === "both") {
-				const advRaw = await runPromptJson(
+				const advRaw = await promptModelJson(
 					cheap,
+					arenaJsonTurn,
 					[
 						`You are ${session.advocateName}, defending the core causal claim under cross-examination.`,
 						"Answer the Presiding Learner's question directly in 2–3 crisp sentences. Concede realistic parameter bounds where forced, while defending the core mechanism.",
@@ -252,8 +214,9 @@ function createSlotArenaLlm(settingsStore: Pick<SettingsStore, "readSettings">):
 			}
 
 			if (input.target === "critic" || input.target === "both") {
-				const crtRaw = await runPromptJson(
+				const crtRaw = await promptModelJson(
 					cheap,
+					arenaJsonTurn,
 					[
 						`You are ${session.criticName}, a rigorous peer-review critic exposing hidden assumptions, confounders, and [unverified source] risks.`,
 						"Answer the Presiding Learner's question in 2–3 sharp sentences, pinpointing the exact scope condition or fallacy that must be bounded.",
@@ -276,8 +239,9 @@ function createSlotArenaLlm(settingsStore: Pick<SettingsStore, "readSettings">):
 			let exposedTension: string | undefined;
 			const strong = resolveStrong();
 			if (strong && (advocateReply || criticReply)) {
-				const refRaw = await runPromptJson(
+				const refRaw = await promptModelJson(
 					strong,
+					arenaJsonTurn,
 					[
 						"Extract the single sharpest scope condition (适用边界条件) surfaced in this cross-examination exchange, in <= 20 words.",
 						langRule,

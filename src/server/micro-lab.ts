@@ -1,5 +1,4 @@
 import "./keys.ts";
-import { Agent } from "@earendil-works/pi-agent-core";
 import { getGraph } from "../core/graph.ts";
 import type { GraphStore } from "../core/ports.ts";
 import {
@@ -14,7 +13,8 @@ import {
 	type MicroLabSpec,
 } from "../core/micro-lab.ts";
 import { resolveSlot } from "../core/settings-resolution.ts";
-import { APP_IDENTITY, piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { promptModelJson } from "./model-json.ts";
 import { stores } from "./stores.ts";
 
 export interface MicroLabRequest {
@@ -48,17 +48,6 @@ function normalizeLocale(language?: string): MicroLabLocale {
 		return "en";
 	}
 	return "zh-CN";
-}
-
-function extractJsonObject(raw: string): unknown {
-	const trimmed = raw.trim();
-	const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-	const candidate = fenced ? fenced[1]!.trim() : trimmed;
-	const firstBrace = candidate.indexOf("{");
-	const lastBrace = candidate.lastIndexOf("}");
-	const slice =
-		firstBrace >= 0 && lastBrace > firstBrace ? candidate.slice(firstBrace, lastBrace + 1) : candidate;
-	return JSON.parse(slice);
 }
 
 function normalizeCandidateSpec(raw: unknown, fallbackId: string, anchorNodeId?: string): unknown {
@@ -104,37 +93,12 @@ async function runMicroLabAuthorAgent(
 		"Output ONLY one valid JSON object matching MicroLabSpec: { id, title, phenomenon, predictionPrompt, explanation, anchorNodeIds, axes: { xLabel, xUnit?, xMin, xMax, yLabel, yUnit?, yMin, yMax }, parameters: [{ id, label, unit?, min, max, step, defaultValue }], model: { label?, expression, secondarySeries?: { label, expression } } }. No markdown prose outside JSON.",
 	].join("\n");
 
-	const agent = new Agent({
-		identity: APP_IDENTITY,
-		initialState: {
-			systemPrompt,
-			model: engine.model,
-			thinkingLevel: engine.level,
-			tools: [],
-			messages: [],
-		},
-		streamFn: engine.streamFn,
-		finishTurn: () => ({ action: "end" }),
-	});
-
-	await agent.prompt({
-		role: "user",
-		timestamp: Date.now(),
-		content: `Target concept id: ${input.id}\nConcept title: ${input.name}\nProposition statement: ${input.statement}\n\nReturn the MicroLabSpec JSON object now.`,
-	});
-
-	const reply = agent.state.messages.findLast((m) => m.role === "assistant");
-	if (!reply || reply.role !== "assistant") throw new Error("No assistant reply");
-	if (reply.stopReason !== "stop") {
-		const message = reply.errorMessage || `Model generation stopped: ${reply.stopReason}`;
-		const status = /(?:^|\bHTTP\s+)([45]\d{2})\b|\(([45]\d{2})\):/i.exec(message);
-		throw Object.assign(new Error(message), { status: Number(status?.[1] ?? status?.[2] ?? 502) });
-	}
-	const text = reply.content
-		.filter((part) => part.type === "text")
-		.map((part) => part.text)
-		.join("");
-	return extractJsonObject(text);
+	return promptModelJson(
+		engine,
+		{ requireStop: true, noAssistant: "No assistant reply" },
+		systemPrompt,
+		`Target concept id: ${input.id}\nConcept title: ${input.name}\nProposition statement: ${input.statement}\n\nReturn the MicroLabSpec JSON object now.`,
+	);
 }
 
 export function listBuiltinMicroLabs(locale?: MicroLabLocale): MicroLabSpec[] {
