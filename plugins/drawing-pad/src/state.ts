@@ -53,13 +53,6 @@ export class Sheets {
     if (state.kind !== kind) throw new Error("Drawing session kind changed.");
     return state;
   }
-  setColor(color: string): void {
-    if (this.color === color && [...this.sessions.values()].every(state => !state.draft || state.draft.color === color)) return;
-    this.color = color;
-    for (const state of this.sessions.values()) if (state.draft && state.draft.color !== color)
-      state.draft = { ...state.draft, color, revision: state.draft.revision + 1 };
-    this.publish("sheet");
-  }
   /** Accepted preferences can recolor already-current sheets without waiting
    * for unrelated reference work. Older rasters retain their own paired ink. */
   setInkForPalette(color: string, palette: string): void {

@@ -87,14 +87,35 @@ for (const inkColor of [undefined, "white", "black"]) test(`legacy ${inkColor ??
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
-test("malformed/newer settings are refused without overwriting; failed atomic save publishes no accepted state", () => {
+test("newer settings preserve fields and keep advancing across the safe integer boundary", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lh-rich-newer-"));
+  try {
+    const file = path.join(directory, "settings.json");
+    const original = { version: 2, revision: Number.MAX_SAFE_INTEGER, chemicalStructures: true, musicalNotation: "invalid", futureOption: [1, 2] };
+    const saved = JSON.stringify(original); fs.writeFileSync(file, saved);
+    const host = fixture(directory); const dispose = host.activate();
+    assert.deepEqual(host.call("get-settings"), { ...DEFAULT_SETTINGS, ...original, musicalNotation: false });
+    assert.equal(fs.readFileSync(file, "utf8"), saved);
+    const first = parseSettings(host.call("set-family", { family: "musicalNotation", enabled: true }));
+    assert.equal(first.revision, Number.MAX_SAFE_INTEGER + 1);
+    const next = parseSettings(host.call("set-family", { family: "technicalDiagrams", enabled: true }));
+    assert.ok(next.revision > first.revision);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {
+      ...original, revision: next.revision, musicalNotation: true, technicalDiagrams: true,
+    });
+    assert.equal(host.events.length, 2); dispose();
+    const restarted = fixture(directory); const off = restarted.activate();
+    assert.deepEqual(restarted.call("get-settings"), next); off();
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("malformed JSON and failed atomic saves preserve data and publish no accepted state", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lh-rich-invalid-"));
   try {
     const file = path.join(directory, "settings.json");
-    for (const original of ['{"version":2}', '{broken', JSON.stringify({ ...DEFAULT_SETTINGS, chemicalStructures: 1 })]) {
-      fs.writeFileSync(file, original); assert.throws(() => fixture(directory).activate());
-      assert.equal(fs.readFileSync(file, "utf8"), original);
-    }
+    fs.writeFileSync(file, "{broken");
+    assert.throws(() => fixture(directory).activate());
+    assert.equal(fs.readFileSync(file, "utf8"), "{broken");
     fs.rmSync(file);
     const host = fixture(directory); const dispose = host.activate();
     fs.mkdirSync(file); // rename cannot replace a directory
