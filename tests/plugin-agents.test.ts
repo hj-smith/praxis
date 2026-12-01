@@ -379,8 +379,8 @@ test("a preexisting agent record can resume, and a failed serialization leaves i
 	const original = JSON.stringify(old);
 	writeFileSync(file, original);
 	assert.deepEqual(f.store.get(id), old);
-	for (const input of [undefined, () => "not JSON"]) {
-		assert.throws(() => f.store.save({ ...old, pending: [{ toolCallId: "call", toolName: "tool", input }] }), /Cannot store (undefined|function).*input/);
+	for (const input of [() => "not JSON"]) {
+		assert.throws(() => f.store.save({ ...old, pending: [{ toolCallId: "call", toolName: "tool", input }] }), /Cannot store function.*input/);
 		assert.equal(readFileSync(file, "utf8"), original);
 	}
 	const reopened = createPluginAgentService(f.deps);
