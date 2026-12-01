@@ -106,36 +106,32 @@ describe("visual-blocks core — parseChemFence & resolveCommonChemSmiles", () =
 });
 
 describe("visual-blocks core — sanitizeInlineSvg", () => {
-	it("strips scripts, event handlers, foreignObject, and external URLs while keeping internal defs", () => {
+	it("keeps visual markup and explicit sizes while removing active code", () => {
 		const dirty = `
 			<div>ignored wrapper</div>
-			<svg width="800" height="300" onload="alert(1)" style="width:9999px">
-				<script>window.pwned = true;</script>
-				<foreignObject><body><iframe src="https://evil.example"></iframe></body></foreignObject>
-				<defs>
-					<marker id="arrow-tip"><path d="M0,0 L6,3 L0,6 Z" fill="#2a7ab0"/></marker>
-				</defs>
-				<image href="https://evil.example/tracker.png" width="10" height="10"/>
-				<use href="https://evil.example/ext.svg#bad" />
-				<use href="#arrow-tip" onclick="evil()" />
-				<rect x="10" y="10" width="120" height="60" fill="url(javascript:alert(1))" onmouseover="bad()" />
-				<text x="40" y="45" fill="#1f2a1f">Clean vector label</text>
+			<svg width="300" height="180" style="color:teal" onload="example()">
+				<script>example()</script>
+				<style>text { fill:teal }</style>
+				<foreignObject><div xmlns="http://www.w3.org/1999/xhtml" onclick="example()">HTML label</div></foreignObject>
+				<defs><marker id="arrow-tip"><path d="M0,0 L6,3 L0,6 Z" /></marker></defs>
+				<use href="#arrow-tip" onclick="example()" />
+				<a href="jav&#97;script:example()"><text>Link</text></a>
+				<rect fill="url(javascript:example())" onmouseover="example()" />
+				<text font-family="Barlow">Clean vector label</text>
 			</svg>
 		`;
 		const clean = sanitizeInlineSvg(dirty);
-		assert.ok(clean !== null, "valid svg root survives");
-		assert.ok(!clean.includes("<script"), "script tag stripped");
-		assert.ok(!clean.includes("foreignObject"), "foreignObject stripped");
-		assert.ok(!clean.includes("iframe"), "iframe stripped");
-		assert.ok(!clean.includes("onload"), "root onload stripped");
-		assert.ok(!clean.includes("onclick"), "use onclick stripped");
-		assert.ok(!clean.includes("onmouseover"), "element onmouseover stripped");
-		assert.ok(!clean.includes("evil.example"), "external image and use URLs stripped");
-		assert.ok(!clean.includes("javascript:"), "javascript: url() stripped");
-		assert.ok(clean.includes('href="#arrow-tip"'), "internal #fragment <use> preserved");
-		assert.ok(clean.includes('xmlns="http://www.w3.org/2000/svg"'), "xmlns injected");
-		assert.ok(clean.includes('viewBox="0 0 800 300"'), "viewBox synthesized from width/height");
-		assert.ok(clean.includes("Clean vector label"), "vector labels preserved");
+		assert.ok(clean);
+		assert.doesNotMatch(clean, /<script|\son(?:load|click|mouseover)=|javascript:|max-width|viewBox/i);
+		assert.match(clean, /<foreignObject>.*HTML label.*<\/foreignObject>/);
+		assert.match(clean, /<style>text \{ fill:teal \}<\/style>/);
+		assert.match(clean, /font-family="Barlow"/);
+		assert.match(clean, /width="300"/);
+		assert.match(clean, /style="color:teal"/);
+		assert.match(clean, /href="#arrow-tip"/);
+		assert.match(clean, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+		assert.match(sanitizeInlineSvg('<svg viewBox="0 0 10 10" style="color:teal"><text>A</text></svg>')!, /max-width:100%/);
+		assert.doesNotMatch(sanitizeInlineSvg('<svg style="width:20em"><text>A</text></svg>')!, /max-width/);
 	});
 
 	it("returns null when no complete <svg>...</svg> root exists", () => {
@@ -343,7 +339,7 @@ describe("UI rendering — ChemBlock, SvgDiagramBlock, and MarkdownCode integrat
 		assert.ok(html.includes('data-testid="md-svg"'), "SvgDiagramBlock mounted");
 		assert.ok(!html.includes("<script"), "inline script stripped in rendered output");
 		assert.ok(!html.includes("onclick="), "event handler stripped in rendered output");
-		assert.ok(html.includes("交联网络"), "legitimate SVG text preserved");
+		assert.ok(html.includes('data-testid="isolated-svg"'), "graphic mounts in a shadow root in the browser");
 		assert.ok(html.includes('data-testid="md-svg-expand"'), "fullscreen expand button rendered when session overlay is mounted");
 		assert.ok(html.includes("katex"), "surrounding LaTeX math in ToolContentResponse still renders");
 	});

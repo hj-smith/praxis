@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TexRunner, type WorkerLike } from "../src/tex-runner.ts";
-import { SVG_LIMIT, TEX_QUEUE_LIMIT } from "../src/contract.ts";
 import { TEX_ERROR_BYTES } from "../src/tex-diagnostics.ts";
 
 class FakeWorker implements WorkerLike {
@@ -49,13 +48,14 @@ test("active cancellation terminates; queued cancellation removes only its waite
   host.runner.dispose(); await current; await pending;
 });
 
-test("deadline forcibly terminates an unresponsive worker; errors/output bounds replace the engine", async () => {
+test("deadline and worker errors replace the engine, and large output still completes", async () => {
   const host = fixture(15);
   await assert.rejects(host.render(), /exceeded/); assert.equal(host.workers[0]!.terminated, 1);
   const failed = assert.rejects(host.render(), /bad TeX/); host.workers[1]!.reply({ error: "bad TeX" }); await failed;
   assert.equal(host.workers[1]!.terminated, 1);
-  const huge = assert.rejects(host.render(), /2 MiB/); host.workers[2]!.reply({ svg: "x".repeat(SVG_LIMIT + 1) }); await huge;
-  const valid = host.render(); host.workers[3]!.reply({ svg: "recovered" }); assert.equal(await valid, "recovered");
+  const svg = "x".repeat(3 * 1024 * 1024);
+  const huge = host.render(); host.workers[2]!.reply({ svg }); assert.equal(await huge, svg);
+  const valid = host.render(); host.workers[2]!.reply({ svg: "recovered" }); assert.equal(await valid, "recovered");
   host.runner.dispose();
 });
 
@@ -76,10 +76,19 @@ test("worker errors are bounded and plain text while the next queued job gets a 
   host.runner.dispose();
 });
 
-test("waiting queue is bounded at 16 and source/aborted inputs don't create workers", async () => {
+test("all twenty TikZ jobs run in submission order, including a long source", async () => {
   const host = fixture(); const aborted = new AbortController(); aborted.abort();
-  await assert.rejects(host.render("TeX", aborted.signal)); await assert.rejects(host.render("x".repeat(32 * 1024 + 1)));
+  await assert.rejects(host.render("TeX", aborted.signal), { name: "AbortError" });
   assert.equal(host.workers.length, 0);
-  const accepted = Array.from({ length: TEX_QUEUE_LIMIT + 1 }, () => assert.rejects(host.render(), { name: "AbortError" }));
-  await assert.rejects(host.render(), /queue is full/); host.runner.dispose(); await Promise.all(accepted);
+  const sources = Array.from({ length: 20 }, (_, i) => `Job ${i}\n${i === 19 ? "x".repeat(40 * 1024) : ""}`);
+  const pending = sources.map(source => host.render(source));
+  const worker = host.workers[0]!;
+  for (const [index, job] of pending.entries()) {
+    assert.equal(worker.messages.length, index + 1);
+    assert.equal(worker.messages[index]!.source, sources[index]);
+    worker.reply({ svg: `svg ${index}` });
+    assert.equal(await job, `svg ${index}`);
+  }
+  assert.equal(host.workers.length, 1);
+  host.runner.dispose();
 });

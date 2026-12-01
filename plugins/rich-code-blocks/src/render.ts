@@ -1,24 +1,25 @@
 import { pluginText } from './i18n.ts';
 import type { PluginCodeBlockProps } from "learnharness-plugin-api";
-import { CACHE_BYTES, CACHE_ENTRIES, LABELS, checkSource, checkSvgSize, type Language } from "./contract.ts";
+import { CACHE_BYTES, CACHE_ENTRIES, LABELS, checkSource, type Language } from "./contract.ts";
 import { sanitizeSvg } from "./svg.ts";
 import { TexRunner } from "./tex-runner.ts";
 
 export class RenderCache {
-  private entries = new Map<string, { svg: string; bytes: number }>();
+  private entries = new Map<string, { svgs: string[]; bytes: number }>();
   private bytes = 0;
-  get(key: string): string | undefined {
+  get(key: string): string[] | undefined {
     const entry = this.entries.get(key);
     if (!entry) return;
     this.entries.delete(key); this.entries.set(key, entry);
-    return entry.svg;
+    return entry.svgs;
   }
-  set(key: string, svg: string): void {
-    const bytes = new TextEncoder().encode(key + svg).byteLength;
+  set(key: string, svgs: string[]): void {
+    const encoder = new TextEncoder();
+    const bytes = svgs.reduce((total, svg) => total + encoder.encode(svg).byteLength, encoder.encode(key).byteLength);
     const previous = this.entries.get(key);
     if (previous) { this.bytes -= previous.bytes; this.entries.delete(key); }
     if (bytes > CACHE_BYTES) return;
-    this.entries.set(key, { svg, bytes }); this.bytes += bytes;
+    this.entries.set(key, { svgs, bytes }); this.bytes += bytes;
     while (this.entries.size > CACHE_ENTRIES || this.bytes > CACHE_BYTES) {
       const oldest = this.entries.keys().next().value!;
       this.bytes -= this.entries.get(oldest)!.bytes; this.entries.delete(oldest);
@@ -30,10 +31,7 @@ export class RenderCache {
 async function smiles(source: string, signal: AbortSignal): Promise<string> {
   const { default: SmilesDrawer } = await import("rich-code-blocks-smiles");
   signal.throwIfAborted();
-  // One molecule, not a reaction, disconnected fragment list, or multiline prose.
-  const molecule = source.trim();
-  if (/[\s.>]/.test(molecule)) throw new Error(pluginText("Use one SMILES molecule per block, without prose or reaction notation."));
-  return new Promise((resolve, reject) => SmilesDrawer.parse(molecule, tree => {
+  return new Promise((resolve, reject) => SmilesDrawer.parse(source.trim(), tree => {
     try {
       const drawer = new SmilesDrawer.SvgDrawer({ scale: 1 });
       const svg = drawer.draw(tree, null, "light");
@@ -49,20 +47,18 @@ async function smiles(source: string, signal: AbortSignal): Promise<string> {
   }, reject));
 }
 
-async function abc(source: string, signal: AbortSignal): Promise<string> {
+async function abc(source: string, signal: AbortSignal): Promise<string[]> {
   // Import only the visual rendering entry, not synth/MIDI/editor APIs. The build
   // omits its unused viewport resize listeners (documented in THIRD-PARTY.md).
-  const { default: renderAbc } = await import("abcjs/src/api/abc_tunebook_svg.js");
+  const [{ default: renderAbc }, { default: { numberOfTunes } }] = await Promise.all([
+    import("abcjs/src/api/abc_tunebook_svg.js"),
+    import("abcjs/src/api/abc_tunebook.js"),
+  ]);
   signal.throwIfAborted();
-  for (const header of ["X", "M", "L", "K"]) if (!new RegExp(`^${header}:[\\t ]*\\S`, "m").test(source)) {
-    throw new Error(pluginText("ABC requires X:, M:, L: and K: headers."));
-  }
-  if ((source.match(/^X:/gm) ?? []).length !== 1) throw new Error(pluginText("Use one ABC tune per block."));
-  const target = document.createElement("div");
-  const tunes = renderAbc(target, source, { staffwidth: 700, add_classes: false, selectTypes: false, dragging: false });
-  const svg = target.querySelector("svg");
-  if (tunes.length !== 1 || !svg || !svg.querySelector("path")) throw new Error(pluginText("ABC did not produce a score."));
-  return new XMLSerializer().serializeToString(svg);
+  const targets = Array.from({ length: numberOfTunes(source) }, () => document.createElement("div"));
+  renderAbc(targets, source, { staffwidth: 700, add_classes: false, selectTypes: false, dragging: false });
+  const serializer = new XMLSerializer();
+  return targets.flatMap(target => Array.from(target.querySelectorAll("svg"), svg => serializer.serializeToString(svg)));
 }
 
 export class RenderService {
@@ -98,20 +94,27 @@ export class RenderService {
       const key = language + "\0" + block.source;
       let output = this.cache.get(key);
       if (!output) {
-        if (language === "smiles") output = await smiles(block.source, controller.signal);
+        if (language === "smiles") output = [await smiles(block.source, controller.signal)];
         else if (language === "abc") output = await abc(block.source, controller.signal);
         else if (language === "tikz") {
           this.tex ??= new TexRunner(new URL("./assets/tex-worker.js", import.meta.url), new URL("./assets/tex/", import.meta.url));
-          output = await this.tex.render(block.source, controller.signal);
+          output = [await this.tex.render(block.source, controller.signal)];
         } else throw new Error(pluginText("Unsupported code-block language."));
       }
       if (this.disposed || controller.signal.aborted) { dispose(); return dispose; }
-      checkSvgSize(output);
+      if (!output.length) return dispose;
       const label = pluginText(language === "smiles" ? LABELS.chemicalStructures : language === "abc" ? LABELS.musicalNotation : LABELS.technicalDiagrams);
-      const safe = sanitizeSvg(output, label, language);
+      const rendered = output.map(source => {
+        const svg = sanitizeSvg(source, label, language);
+        if (language !== "tikz" || !svg.querySelector("style, foreignObject, link")) return svg;
+        const host = document.createElement("div");
+        host.style.contain = "paint";
+        host.attachShadow({ mode: "open" }).append(svg);
+        return host;
+      });
       this.cache.set(key, output);
       root.classList.add("rich-code-blocks--rendered");
-      root.replaceChildren(safe);
+      root.replaceChildren(...rendered);
       return dispose;
     } catch (error) {
       const wasAborted = controller.signal.aborted;

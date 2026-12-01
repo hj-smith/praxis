@@ -1,4 +1,6 @@
 import { Type, type Static } from "typebox";
+import { DOMParser } from "linkedom/worker";
+import { cleanSvgMarkup, fitSvgWithoutWidth } from "../../plugins/rich-code-blocks/src/svg-markup.ts";
 
 /**
  * Multimodal Visual-First Blocks (`chem` / `smiles`, inline `svg`, and `illustrate` contracts).
@@ -176,51 +178,20 @@ export function parseChemFence(source: string): ParsedChemBlock {
 	};
 }
 
-/**
- * Pure browser-safe SVG sanitizer for ```svg inline schematic diagrams.
- * Strips active scripts, event handlers, foreignObject, and external network URLs
- * while keeping crisp vector geometry, markers, gradients, and labels intact.
- */
+/** Clean the first SVG document in a diagram block, including in Node exports. */
 export function sanitizeInlineSvg(raw: string): string | null {
-	const trimmed = raw.trim();
-	const svgStart = trimmed.search(/<svg[\s>]/i);
-	const svgEnd = trimmed.toLowerCase().lastIndexOf("</svg>");
-	if (svgStart === -1 || svgEnd === -1 || svgEnd <= svgStart) return null;
-
-	let svg = trimmed.slice(svgStart, svgEnd + 6);
-
-	// Remove dangerous elements completely
-	svg = svg.replace(/<(script|foreignObject|iframe|object|embed|audio|video|canvas)\b[\s\S]*?<\/\1>/gi, "");
-	svg = svg.replace(/<(script|foreignObject|iframe|object|embed|image|use)\b[^>]*\/?>/gi, (tag) => {
-		// Allow internal fragment <use href="#..."> only
-		if (/^<use\b/i.test(tag) && /\b(?:xlink:)?href\s*=\s*["']#[A-Za-z0-9_-]+["']/i.test(tag)) {
-			return tag.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
-		}
-		return "";
-	});
-
-	// Strip inline event handlers and javascript:/data:/http: URLs in attributes
-	svg = svg.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
-	svg = svg.replace(/\b(?:xlink:)?href\s*=\s*(?:"(?!#)[^"]*"|'(?!#)[^']*')/gi, "");
-	svg = svg.replace(/url\(\s*['"]?(?:https?:|javascript:|data:)[^)]*\)/gi, "none");
-
-	// Ensure xmlns and responsive sizing on root <svg>
-	svg = svg.replace(/^<svg\b([^>]*)>/i, (_full, attrs: string) => {
-		let nextAttrs = attrs;
-		if (!/\bxmlns\s*=/i.test(nextAttrs)) {
-			nextAttrs += ' xmlns="http://www.w3.org/2000/svg"';
-		}
-		if (!/\bviewBox\s*=/i.test(nextAttrs)) {
-			const w = /\bwidth\s*=\s*["']?(\d+(?:\.\d+)?)/.exec(nextAttrs)?.[1] ?? "640";
-			const h = /\bheight\s*=\s*["']?(\d+(?:\.\d+)?)/.exec(nextAttrs)?.[1] ?? "280";
-			nextAttrs += ` viewBox="0 0 ${w} ${h}"`;
-		}
-		// Strip fixed gigantic pixel width so SVG scales cleanly inside reading column
-		nextAttrs = nextAttrs.replace(/\bstyle\s*=\s*(?:"[^"]*"|'[^']*')/gi, "");
-		return `<svg${nextAttrs} style="max-width:100%;height:auto;display:block">`;
-	});
-
-	return svg;
+	const svgStart = raw.search(/<svg(?=[\s/>])/i);
+	if (svgStart < 0) return null;
+	const source = raw.slice(svgStart);
+	const close = Math.max(source.toLowerCase().lastIndexOf("</svg>"), -1);
+	const markup = close >= 0 ? source.slice(0, close + 6) : /^<svg\s[^<>]*\/>/i.exec(source)?.[0];
+	if (!markup) return null;
+	const doc = new DOMParser().parseFromString(markup, "image/svg+xml") as unknown as Document;
+	const svg = doc.documentElement;
+	if (svg?.localName !== "svg") return null;
+	cleanSvgMarkup(svg);
+	fitSvgWithoutWidth(svg);
+	return svg.outerHTML;
 }
 
 export const illustrateInputSchema = Type.Object({
