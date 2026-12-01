@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CACHE_BYTES, CACHE_ENTRIES, DEFAULT_SETTINGS, INSTRUCTIONS, SOURCE_LIMITS, SVG_LIMIT, checkSource, checkSvgSize, parseChange, parseSettings } from "../src/contract.ts";
+import { CACHE_BYTES, CACHE_ENTRIES, DEFAULT_SETTINGS, INSTRUCTIONS, checkSource, parseChange, parseSettings } from "../src/contract.ts";
 import { RenderCache } from "../src/render.ts";
 
 test("reads settings independently and validates specific family changes", () => {
@@ -41,22 +41,19 @@ test("technical-diagram instructions cover the observed TeX authoring failures",
   assert.match(instructions, /do not request 1\.18 or another newer version/);
 });
 
-test("UTF-8 source/output bounds are enforced without trimming valid payloads", () => {
-  checkSource("smiles", "C".repeat(SOURCE_LIMITS.smiles));
-  assert.throws(() => checkSource("smiles", "C".repeat(SOURCE_LIMITS.smiles + 1)));
-  assert.throws(() => checkSource("smiles", "é".repeat(SOURCE_LIMITS.smiles)));
-  assert.throws(() => checkSource("abc", " \n\t"));
-  checkSvgSize("x".repeat(SVG_LIMIT)); assert.throws(() => checkSvgSize("x".repeat(SVG_LIMIT + 1)));
+test("long nonempty sources reach the renderer", () => {
+  for (const language of ["smiles", "abc", "tikz"] as const) checkSource(language, "é".repeat(40 * 1024));
+  assert.throws(() => checkSource("abc", " \n\t"), /Empty abc source/);
 });
 
 test("volatile LRU bounds include keys, recency, replacement and clear", () => {
   const cache = new RenderCache();
-  for (let i = 0; i < CACHE_ENTRIES; i++) cache.set(String(i), "svg");
-  assert.equal(cache.get("0"), "svg"); cache.set("new", "value");
-  assert.equal(cache.get("1"), undefined); assert.equal(cache.get("0"), "svg");
-  cache.set("new", "replacement"); assert.equal(cache.get("new"), "replacement");
-  cache.set("big", "x".repeat(CACHE_BYTES - 3));
-  assert.equal(cache.get("0"), undefined); assert.equal(cache.get("big")?.length, CACHE_BYTES - 3);
-  cache.set("oversize", "x".repeat(CACHE_BYTES)); assert.equal(cache.get("oversize"), undefined);
+  for (let i = 0; i < CACHE_ENTRIES; i++) cache.set(String(i), ["svg"]);
+  assert.deepEqual(cache.get("0"), ["svg"]); cache.set("new", ["value"]);
+  assert.equal(cache.get("1"), undefined); assert.deepEqual(cache.get("0"), ["svg"]);
+  cache.set("new", ["replacement", "second"]); assert.deepEqual(cache.get("new"), ["replacement", "second"]);
+  cache.set("big", ["x".repeat(CACHE_BYTES - 3)]);
+  assert.equal(cache.get("0"), undefined); assert.equal(cache.get("big")?.[0]?.length, CACHE_BYTES - 3);
+  cache.set("oversize", ["x".repeat(CACHE_BYTES)]); assert.equal(cache.get("oversize"), undefined);
   cache.clear(); assert.equal(cache.get("big"), undefined);
 });

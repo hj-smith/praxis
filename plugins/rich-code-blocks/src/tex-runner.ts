@@ -1,4 +1,4 @@
-import { checkSource, checkSvgSize, TEX_QUEUE_LIMIT, TEX_TIMEOUT_MS } from "./contract.ts";
+import { checkSource, TEX_TIMEOUT_MS } from "./contract.ts";
 import { boundTexError } from "./tex-diagnostics.ts";
 
 interface Job {
@@ -30,7 +30,6 @@ export class TexRunner {
   render(source: string, signal: AbortSignal): Promise<string> {
     if (this.disposed || signal.aborted) return Promise.reject(cancelled());
     try { checkSource("tikz", source); } catch (error) { return Promise.reject(error); }
-    if (this.queue.length >= TEX_QUEUE_LIMIT) return Promise.reject(new Error("The TeX render queue is full (16 waiting jobs)."));
     return new Promise((resolve, reject) => {
       const job: Job = { id: ++this.nextId, source, signal, resolve, reject, abort: () => {
         if (this.current === job) this.finish(undefined, cancelled(), true);
@@ -57,10 +56,8 @@ export class TexRunner {
         this.worker = worker;
         worker.onmessage = event => {
           if (this.worker !== worker || !this.current || event.data?.id !== this.current.id) return;
-          if (typeof event.data.svg === "string") {
-            try { checkSvgSize(event.data.svg); this.finish(event.data.svg); }
-            catch (error) { this.finish(undefined, error as Error, true); }
-          } else this.finish(undefined, new Error(typeof event.data.error === "string" ? boundTexError(event.data.error) : "Invalid TeX worker result."), true);
+          if (typeof event.data.svg === "string") this.finish(event.data.svg);
+          else this.finish(undefined, new Error(typeof event.data.error === "string" ? boundTexError(event.data.error) : "Invalid TeX worker result."), true);
         };
         worker.onerror = event => { event.preventDefault(); if (this.worker === worker) this.finish(undefined, new Error("The TeX worker failed."), true); };
         worker.onmessageerror = () => { if (this.worker === worker) this.finish(undefined, new Error("The TeX worker returned an unreadable result."), true); };

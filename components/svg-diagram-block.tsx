@@ -5,7 +5,7 @@ import { useIsCodeFenceIncomplete } from "streamdown";
 import { sanitizeInlineSvg } from "@/src/core";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { CopyCorner } from "@/components/md-blocks";
-import { useSessionMermaid } from "@/components/session-overlay";
+import { IsolatedSvg, useSessionMermaid } from "@/components/session-overlay";
 import { Hint } from "@/components/ui/hint";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -104,7 +104,7 @@ export function SvgDiagramBlock({
 									document.documentElement.classList.contains("dark") &&
 									canvasMode === "light-canvas";
 								if (typeof overlay.openFigure === "function") {
-									overlay.openFigure(cleanSvg, isDark);
+									overlay.openFigure(cleanSvg, isDark, true);
 								} else {
 									overlay.openMermaid(cleanSvg);
 								}
@@ -124,8 +124,9 @@ export function SvgDiagramBlock({
 					canvasMode === "light-canvas" &&
 						"bg-white text-black mix-blend-multiply dark:mix-blend-screen dark:invert dark:hue-rotate-180 dark:contrast-105",
 				)}
-				dangerouslySetInnerHTML={{ __html: cleanSvg }}
-			/>
+			>
+				<IsolatedSvg source={cleanSvg} />
+			</div>
 		</figure>
 	);
 }
