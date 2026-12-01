@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SceneSessionProvider, useSceneSession } from "../components/language/scene-session";
-import { sceneFixture } from "../components/language/scene-fixtures";
+import { sceneFixture } from "./fixtures/scene-fixtures";
 import type { LhMessage } from "../src/core";
 
 (globalThis as Record<string, unknown>).React = React;

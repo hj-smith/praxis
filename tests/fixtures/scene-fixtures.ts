@@ -1,5 +1,5 @@
 import type { SceneState } from "@/src/core";
-import type { SceneConclusion } from "./scene-recap";
+import type { SceneConclusion } from "@/components/language/scene-recap";
 
 /** Synthetic data for render tests and isolated screenshot sessions. */
 export const sceneFixture: SceneState = {

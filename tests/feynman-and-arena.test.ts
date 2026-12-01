@@ -30,7 +30,7 @@ import { POST as feynmanRoutePost } from "../app/api/feynman/route.ts";
 import { POST as arenaRoutePost } from "../app/api/arena/route.ts";
 import { FeynmanStudio } from "../components/feynman-studio.tsx";
 import { EpistemicArena } from "../components/epistemic-arena.tsx";
-import { GraphIntelDock } from "../components/graph-intel-dock.tsx";
+import { NodeEpistemicQuickBar } from "../components/graph-intel-dock.tsx";
 
 const NOW = "2026-11-10T12:00:00.000Z";
 
@@ -813,20 +813,20 @@ describe("React Components — FeynmanStudio & EpistemicArena (en & zh-CN)", () 
 		assert.ok(committed[0]!.scopeConditions.length >= 1);
 	});
 
-	test("a failed model synthesis reports the original error without replacing the last graph result", async t => {
-		const { nodes, chains } = makeSampleGraph();
-		t.mock.method(globalThis, "fetch", async () => Response.json({ error: "429 rate limit" }, { status: 429 }));
-		const dom = await mountWithLocale(React.createElement(GraphIntelDock, {
-			openTab: "whatif", onTabChange: () => {}, propositions: nodes, chains,
-			selectedNodeId: "n_gel", onHighlightNodes: () => {}, onEpistemicUpdated: () => {},
-		}), "en");
-		await dom.click(dom.host.querySelector('[data-testid="whatif-run-btn"]'));
-		const result = dom.host.querySelector('[data-testid="whatif-results"]')!;
-		const previous = result.textContent;
-		const deep = [...dom.host.querySelectorAll("button")].find(button => button.textContent?.includes("Explore deeper effects"));
-		await dom.click(deep ?? null);
-		assert.equal(dom.host.querySelector('[role="alert"]')?.textContent, "429 rate limit");
-		assert.equal(result.textContent, previous);
+	test("the selected node quick bar confirms a source claim and refreshes the graph", async t => {
+		const { nodes } = makeSampleGraph();
+		const node: GraphNode = { ...nodes[0]!, provenance: [{ ...nodes[0]!.provenance[0]!, chatId: "src_fixture" }] };
+		let updates = 0;
+		const post = t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
+		const dom = await mountWithLocale(React.createElement(NodeEpistemicQuickBar, {
+			node, onUpdated: () => updates++,
+		}), "zh-CN");
+		const bar = dom.host.querySelector('[data-testid="node-epistemic-bar"]');
+		assert.match(bar?.textContent ?? "", /来自资料·待确认/);
+		await dom.click(bar?.querySelector('[data-testid="promote-verified-btn"]') ?? null);
+		assert.equal(updates, 1);
+		assert.equal(post.mock.calls[0]?.arguments[0], `/api/graph/nodes/${node.id}/epistemic`);
+		assert.deepEqual(JSON.parse(post.mock.calls[0]?.arguments[1]?.body as string), { status: "verified", verifiedBy: "user" });
 	});
 
 	test("Components drive HTTP /api/feynman and /api/arena routes end-to-end when fetch is wired", async () => {

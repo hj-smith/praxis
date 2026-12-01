@@ -8,7 +8,7 @@ import { QuestionDock } from "../components/question-dock";
 import { DictationBar, useDictation, joinDictation } from "../components/dictation";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { ScenePractice } from "../components/language/scene-practice";
-import { sceneFixture, sceneFinishedFixture, sceneConclusionFixture, sceneCoachFixture } from "../components/language/scene-fixtures";
+import { sceneFixture, sceneFinishedFixture, sceneConclusionFixture, sceneCoachFixture } from "./fixtures/scene-fixtures";
 import type { LanguageContext } from "../src/core/index";
 
 const params = new URLSearchParams(location.search);

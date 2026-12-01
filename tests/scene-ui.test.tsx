@@ -13,7 +13,7 @@ import { SceneComposer } from "../components/language/scene-composer.tsx";
 import { SceneSessionProvider, sceneCoachNotes, useSceneSession } from "../components/language/scene-session.tsx";
 import type { ScenePracticeProps } from "../components/language/scene-practice.tsx";
 import { assignSceneVoices, SceneVoicesProvider, useSceneVoice, useSceneVoices } from "../components/language/scene-voices.ts";
-import { sceneFixture, sceneFinishedFixture, sceneConclusionFixture, sceneCoachFixture } from "../components/language/scene-fixtures.ts";
+import { sceneFixture, sceneFinishedFixture, sceneConclusionFixture, sceneCoachFixture } from "./fixtures/scene-fixtures.ts";
 import { LanguageProvider, SessionLanguageProvider } from "../components/language/language-context.tsx";
 import { I18nProvider } from "../lib/i18n/provider.tsx";
 import { ProblemCard, ConcludeCard } from "../components/practice-cards.tsx";
