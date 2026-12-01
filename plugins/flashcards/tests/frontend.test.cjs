@@ -1238,13 +1238,12 @@ test('search keeps native hierarchy and disables ordering through menu items', a
   } finally { h.dispose(); }
 });
 
-test('activation reports missing public host capabilities clearly', async () => {
-  const { activate } = await import(moduleUrl);
-  const methods = ['mountMarkdown', 'mountKnowledgePicker', 'mountTree', 'openSurface', 'openMenu'];
-  for (const missing of methods) {
-    const ui = Object.fromEntries(methods.filter(method => method !== missing).map(method => [method, () => {}]));
-    assert.throws(() => activate({ ui }), error => error instanceof Error && !(error instanceof TypeError) && error.message.includes(missing) && error.message.includes('update LearnHarness'));
-  }
+test('activation and basic library use work with an unused host method missing', async () => {
+  const h = await setup(({ ctx }) => { delete ctx.ui.openMenu; });
+  try {
+    assert.ok(h.app.querySelector('input[type=search]'));
+    assert.ok(row(h, 'deck:d1'));
+  } finally { h.dispose(); }
 });
 
 if (process.env.FLASHCARDS_BROWSER_FIXTURE) {

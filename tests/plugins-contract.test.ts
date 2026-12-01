@@ -9,21 +9,21 @@ describe("plugin package contract", () => {
 		assert.equal(parsePluginManifest({ ...manifest, main: undefined, styles: undefined }, "example-plugin", "0.4.0").backend, "backend.cjs");
 		assert.equal(parsePluginManifest({ ...manifest, backend: undefined }, "example-plugin", "1.0.0").main, "main.js");
 	});
-	it("refuses incompatible API/app versions before code executes", () => {
-		assert.throws(() => parsePluginManifest({ ...manifest, apiVersion: 2 }, "example-plugin", "0.3.7"), /apiVersion/);
-		assert.throws(() => parsePluginManifest(manifest, "example-plugin", "0.3.6"), /Requires/);
-		assert.throws(() => parsePluginManifest({ ...manifest, minAppVersion: "0.4.0" }, "example-plugin", "0.3.99"), /Requires/);
-		assert.doesNotThrow(() => parsePluginManifest(manifest, "example-plugin", "0.4.0"));
-		assert.doesNotThrow(() => parsePluginManifest(manifest, "example-plugin", "1.0.0"));
+	it("accepts other declared API versions and resolves package-relative entries", () => {
+		const plugin = parsePluginManifest({ ...manifest, apiVersion: 2, version: "1.2", main: "ui/main.js", backend: "server/backend.cjs" }, "other-folder", "0.3.6");
+		assert.equal(plugin.id, manifest.id);
+		assert.equal(plugin.apiVersion, 1);
+		assert.equal(plugin.version, "1.2");
+		assert.equal(plugin.main, "ui/main.js");
+		assert.equal(plugin.backend, "server/backend.cjs");
 	});
-	it("rejects ambiguous identity, invalid types, and versions", () => {
-		for (const bad of [null, [], {}, { ...manifest, id: "different" }, { ...manifest, version: "01.0.0" }, { ...manifest, name: " " }, { ...manifest, description: 4 }, { ...manifest, main: undefined, backend: undefined, styles: undefined }]) {
+	it("rejects invalid IDs and manifest field types", () => {
+		for (const bad of [null, [], {}, { ...manifest, id: "../example-plugin" }, { ...manifest, name: " " }, { ...manifest, description: 4 }, { ...manifest, main: undefined, backend: undefined, styles: undefined }]) {
 			assert.throws(() => parsePluginManifest(bad, "example-plugin", "0.3.7"));
 		}
-		assert.throws(() => parsePluginManifest(manifest, "../example-plugin", "0.3.7"));
 	});
 	it("keeps package entry files out of data, traversal, and absolute paths", () => {
-		for (const main of ["../main.js", "data/main.js", "/main.js", "assets/main.js", "main.cjs", "main.js?x", ".env.js", "main\\x.js"]) {
+		for (const main of ["../main.js", "data/main.js", "/main.js", "main.cjs", "main.js?x", ".env.js", "main\\x.js"]) {
 			assert.throws(() => parsePluginManifest({ ...manifest, main }, "example-plugin", "0.3.7"));
 		}
 		assert.throws(() => parsePluginManifest({ ...manifest, backend: "backend.js" }, "example-plugin", "0.3.7"));

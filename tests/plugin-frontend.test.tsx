@@ -442,6 +442,7 @@ describe("plugin host APIs", () => {
 		assert.deepEqual(f.navigations, ["/chat/a%2Fb", "/plugins/fixture/a%2Fb", "/"]);
 		assert.equal(pluginViewPath("fixture", "overview"), "/plugins/fixture/overview");
 		assert.equal(pluginAssetUrl(info(), "main.js"), "/api/plugins/fixture/assets/main.js?revision=restart-1");
+		assert.equal(pluginAssetUrl(info(), "ui/main.js"), "/api/plugins/fixture/assets/ui/main.js?revision=restart-1");
 		f.manager.dispose();
 	});
 });
