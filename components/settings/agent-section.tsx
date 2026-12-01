@@ -541,7 +541,7 @@ export function AgentSection({
 		} catch {
 			// The same UI handles rejected requests and non-OK responses.
 		}
-		if (outcome !== "settings-busy") void readPrompts();
+		void readPrompts();
 		return outcome;
 	}
 

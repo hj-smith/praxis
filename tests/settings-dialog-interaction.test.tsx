@@ -19,7 +19,7 @@ const byTest = (id: string) => {
 
 function fixture() {
 	const dom = parseHTML("<html><head></head><body><div id='root'></div></body></html>");
-	const globals = { React, window: dom.window, document: dom.document, Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true };
+	const globals = { React, window: dom.window, document: dom.document, Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, ShadowRoot: dom.window.ShadowRoot, getSelection: () => null, IS_REACT_ACT_ENVIRONMENT: true };
 	const saved = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 	Object.assign(globalThis, globals);
 	const restoreModal = installModalDom(dom);
@@ -84,6 +84,24 @@ afterEach(async () => {
 	await act(async () => root?.unmount()); root = undefined;
 	await new Promise(resolve => setTimeout(resolve, 5));
 	restore?.(); restore = undefined; globalThis.fetch = originalFetch;
+});
+
+it("scrolling the Settings content closes its model menu", async () => {
+	const f = fixture(); await f.mount(); await f.open("agent");
+	const content = byTest("settings-content");
+	Object.defineProperties(content, { scrollTop: { value: 0, writable: true }, scrollHeight: { value: 900 }, clientHeight: { value: 400 } });
+	await act(async () => byTest("slot-model-strong").click());
+	assert.ok(byTest("slot-model-menu-strong"));
+	const wheel = Object.assign(new window.Event("wheel", { bubbles: true, cancelable: true }), { deltaX: 0, deltaY: 50 });
+	content.dispatchEvent(wheel);
+	assert.equal(wheel.defaultPrevented, false);
+	assert.ok(byTest("slot-model-menu-strong"));
+	await act(async () => {
+		content.scrollTop = 50;
+		content.dispatchEvent(new window.Event("scroll"));
+	});
+	assert.equal(content.scrollTop, 50);
+	assert.equal(document.querySelector('[data-testid="slot-model-menu-strong"]'), null);
 });
 
 it("Settings remains painted, mounted and stateful beneath a child; one Escape restores only Settings", async () => {

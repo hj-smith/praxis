@@ -10,7 +10,7 @@ import { PromptText } from "./prompt-text";
 import { SettingsSegmentedControl } from "./controls";
 
 export type PromptSaveOutcome = "saved" | "save-failed" | "activation-failed";
-export type PromptDeleteOutcome = "deleted" | "delete-failed" | "settings-busy";
+export type PromptDeleteOutcome = "deleted" | "delete-failed";
 
 export function PromptSegmentDialog({ name, source, override, mode, returnFocusFallback, onSave, onDelete, onClose }: {
 	name: string;
@@ -31,7 +31,7 @@ export function PromptSegmentDialog({ name, source, override, mode, returnFocusF
 	const pending = useRef(false);
 	const [activationFailed, setActivationFailed] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [confirmDiscard, setConfirmDiscard] = useState(false);
+	const [confirmDiscard, setConfirmDiscard] = useState<"close" | "delete" | null>(null);
 	const keepEditing = useRef<HTMLButtonElement>(null);
 	const returningToDraft = useRef(false);
 	const closeButton = useRef<HTMLButtonElement>(null);
@@ -50,7 +50,7 @@ export function PromptSegmentDialog({ name, source, override, mode, returnFocusF
 
 	function resumeEditing() {
 		returningToDraft.current = true;
-		setConfirmDiscard(false);
+		setConfirmDiscard(null);
 	}
 
 	function requestClose(): CloseOutcome {
@@ -60,7 +60,7 @@ export function PromptSegmentDialog({ name, source, override, mode, returnFocusF
 			return "handled-without-close";
 		}
 		if (dirty) {
-			setConfirmDiscard(true);
+			setConfirmDiscard("close");
 			return "handled-without-close";
 		}
 		onClose();
@@ -87,14 +87,18 @@ export function PromptSegmentDialog({ name, source, override, mode, returnFocusF
 	}
 
 	async function remove() {
-		if (pending.current || savedText === null || dirty) return;
+		if (pending.current || savedText === null) return;
+		if (dirty && confirmDiscard !== "delete") {
+			setConfirmDiscard("delete");
+			return;
+		}
+		setConfirmDiscard(null);
 		pending.current = true;
 		setBusy("delete");
 		setError(null);
 		try {
 			const result = await onDelete();
 			if (result === "deleted") onClose();
-			else if (result === "settings-busy") setError("Settings is still saving. Try deleting the override again after the save finishes.");
 			else setError("Couldn't delete the override.");
 		} finally {
 			pending.current = false;
@@ -110,11 +114,11 @@ export function PromptSegmentDialog({ name, source, override, mode, returnFocusF
 				<h2 id={titleId} className="text-sm font-semibold">{title}</h2>
 				<p id={nameId} className="mt-0.5 font-prose text-(length:--lh-prose-size) text-muted-foreground">{name}</p>
 			</div>
-			<SettingsSegmentedControl label="Prompt display" disabled={confirmDiscard}
+			<SettingsSegmentedControl label="Prompt display" disabled={!!confirmDiscard}
 				options={[{ value: "markdown", label: "Markdown" }, { value: "preview", label: "Preview" }]}
 				value={preview ? "preview" : "markdown"} onChange={next => setPreview(next === "preview")} />
 		</header>
-		<div className="flex min-h-0 flex-1 flex-col px-4 pt-4" inert={confirmDiscard}>
+		<div className="flex min-h-0 flex-1 flex-col px-4 pt-4" inert={!!confirmDiscard}>
 			<PromptText text={text} preview={preview} fieldRef={field} onChange={editing ? setText : undefined} busy={busy !== null} />
 		</div>
 		<footer className="flex shrink-0 flex-col gap-2 px-4 py-3">
@@ -123,10 +127,12 @@ export function PromptSegmentDialog({ name, source, override, mode, returnFocusF
 				<p role="status" className="text-xs">{t("upstream.promptDiscardTitle")}</p>
 				<div className="ml-auto flex gap-2">
 					<Button ref={keepEditing} type="button" variant="outline" size="sm" onClick={resumeEditing}>{t("upstream.promptKeepEditing")}</Button>
-					<Button type="button" variant="destructive" size="sm" onClick={onClose}>{t("upstream.promptDiscard")}</Button>
+					<Button type="button" variant="destructive" size="sm" onClick={confirmDiscard === "delete" ? () => void remove() : onClose}>
+						{confirmDiscard === "delete" ? "Delete override" : t("upstream.promptDiscard")}
+					</Button>
 				</div>
 			</div> : <div className="flex flex-wrap items-center justify-between gap-2">
-				{editing && savedText !== null && <button type="button" className="rounded-sm border border-destructive/50 bg-destructive/10 px-3 py-1.5 text-xs text-destructive transition-colors hover:bg-destructive/20 disabled:opacity-40" disabled={busy !== null || dirty} onClick={() => void remove()}>{busy === "delete" ? "Deleting…" : "Delete override"}</button>}
+				{editing && savedText !== null && <button type="button" className="rounded-sm border border-destructive/50 bg-destructive/10 px-3 py-1.5 text-xs text-destructive transition-colors hover:bg-destructive/20 disabled:opacity-40" disabled={busy !== null} onClick={() => void remove()}>{busy === "delete" ? "Deleting…" : "Delete override"}</button>}
 				<div className="ml-auto flex gap-2">
 					<Button ref={closeButton} type="button" variant="ghost" size="sm" disabled={busy !== null} onClick={requestClose}>{t("upstream.close")}</Button>
 					{editing && <Button type="button" size="sm" disabled={busy !== null || (!dirty && !activationFailed)} onClick={() => void save()}>
