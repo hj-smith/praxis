@@ -82,7 +82,7 @@ it("checks portable manifest structural rules against the host contract", () => 
 		installPluginLocal({ project, pluginsDirectory: directory });
 	}
 }));
-it("refuses non-distributable contents, file and directory symlinks, including manifest and root links", () => {
+it("refuses non-distributable contents and copies linked files and directories", () => {
 	for (const mode of ["data", "nested-data", "credentials", "manifest-link", "asset-link", "asset-parent-link", "dist-link", "project-link", "directory-link"]) fixture(({ root, project, directory, installed, write }) => {
 		if (mode === "data") write("source project/dist/data/private.json", "private");
 		if (mode === "nested-data") write("source project/dist/assets/data/private.json", "private");
@@ -95,19 +95,31 @@ it("refuses non-distributable contents, file and directory symlinks, including m
 		let source = project, target = directory;
 		if (mode === "project-link") { source = path.join(root, "project-link"); fs.symlinkSync(project, source, "dir"); }
 		if (mode === "directory-link") { target = path.join(root, "directory-link"); fs.symlinkSync(directory, target, "dir"); }
-		assert.throws(() => installPluginLocal({ project: source, pluginsDirectory: target }), /Refusing/);
-		unchanged(installed);
+		if (["data", "nested-data", "credentials"].includes(mode)) {
+			assert.throws(() => installPluginLocal({ project: source, pluginsDirectory: target }), /Refusing/);
+			unchanged(installed);
+		} else {
+			assert.equal(installPluginLocal({ project: source, pluginsDirectory: target }).copied, true);
+			assert.equal(fs.readFileSync(path.join(installed, "dist/assets/chunk.js"), "utf8"), "new asset");
+			assert.equal(fs.lstatSync(path.join(installed, "dist/assets/chunk.js")).isSymbolicLink(), false);
+		}
 	});
 });
-it("refuses linked target plugin/dist and misplaced target dist/data, even dangling links", () => {
+it("installs through a linked target and preserves misplaced target dist/data", () => {
 	for (const mode of ["plugin", "dist", "data", "dangling-data"]) fixture(({ root, project, directory, installed }) => {
 		const source = mode === "plugin" ? installed : mode === "dist" ? path.join(installed, "dist") : path.join(installed, "dist/data");
 		const external = path.join(root, "external");
 		if (mode === "plugin" || mode === "dist") { fs.renameSync(source, external); fs.symlinkSync(external, source, "dir"); }
 		else if (mode === "data") fs.mkdirSync(source);
 		else fs.symlinkSync(external, source, "dir");
-		assert.throws(() => installPluginLocal({ project, pluginsDirectory: directory }), /Refusing/);
-		assert.equal(fs.readFileSync(path.join(installed, "dist/main.js"), "utf8"), "old code");
+		if (mode === "plugin" || mode === "dist") {
+			assert.equal(installPluginLocal({ project, pluginsDirectory: directory }).copied, true);
+			assert.equal(fs.lstatSync(source).isSymbolicLink(), true);
+			assert.equal(fs.readFileSync(path.join(installed, "dist/main.js"), "utf8"), "export function activate() {};");
+		} else {
+			assert.throws(() => installPluginLocal({ project, pluginsDirectory: directory }), /Refusing misplaced dist\/data/);
+			assert.equal(fs.readFileSync(path.join(installed, "dist/main.js"), "utf8"), "old code");
+		}
 		assert.equal(fs.readFileSync(path.join(installed, "data/private.json"), "utf8"), "installed data");
 	});
 });

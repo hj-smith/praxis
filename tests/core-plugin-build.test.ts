@@ -47,15 +47,26 @@ test("failed builds/validation leave the previous staged tree intact", () => fix
 	assert.equal(fs.readFileSync(path.join(out, "previous"), "utf8"), "keep");
 }));
 
-test("staging rejects data, credentials, source/tooling and symlinks instead of copying them", () => {
-	for (const entry of ["data/private.json", "auth.json", ".env", "tests/test.js", "node_modules/x/index.js", "src/main.ts", "linked"]) fixture(root => {
+test("staging rejects data, credentials and source/tooling instead of copying them", () => {
+	for (const entry of ["data/private.json", "auth.json", ".env", "tests/test.js", "node_modules/x/index.js", "src/main.ts"]) fixture(root => {
 		const code = path.join(root, "plugins", "one", "dist"); const file = path.join(code, entry);
 		fs.mkdirSync(path.dirname(file), { recursive: true });
-		if (entry === "linked") fs.symlinkSync(path.join(code, "main.js"), file); else fs.writeFileSync(file, "private");
+		fs.writeFileSync(file, "private");
 		assert.throws(() => buildCorePlugins(root, { run() {} }), /Unsafe|Refusing/);
 		assert.equal(fs.existsSync(path.join(root, "core-plugins")), false);
 	});
 });
+
+test("stages bytes from linked Core plugin assets", () => fixture(root => {
+	const original = path.join(root, "plugins/one/dist/assets");
+	const target = path.join(root, "shared-assets");
+	fs.renameSync(original, target);
+	fs.symlinkSync(target, original, "junction");
+	buildCorePlugins(root, { run() {} });
+	const copied = path.join(root, "core-plugins/one/assets");
+	assert.equal(fs.lstatSync(copied).isSymbolicLink(), false);
+	assert.equal(fs.readFileSync(path.join(copied, "font.woff"), "utf8"), "font");
+}));
 
 test("payload validation requires the exact catalog and compatible manifests", () => fixture(root => {
 	buildCorePlugins(root, { run() {} }); const out = path.join(root, "core-plugins");
@@ -68,6 +79,6 @@ test("all supported development/build entry points stage core packages", () => {
 	const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 	assert.equal(pkg.scripts["plugins:build-core"], "node scripts/build-core-plugins.mjs");
 	assert.equal(pkg.scripts["plugins:build-authoring"], "node scripts/build-plugin-authoring.mjs");
-	for (const command of ["dev", "build"]) assert.match(pkg.scripts[command], /npm run plugins:build-core && npm run plugins:build-authoring && next /);
+	for (const command of ["dev", "build"]) assert.match(pkg.scripts[command], /npm run plugins:build-core && npm run plugins:build-authoring -- --if-changed && next /);
 	assert.match(pkg.scripts["desktop:dev"], /npm run dev/); assert.match(pkg.scripts["desktop:dist"], /npm run build/);
 });
