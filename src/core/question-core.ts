@@ -250,6 +250,7 @@ export const quizInputBase = Type.Object({
 		description: "Answer format. spoken requires referenceAnswer; expected is optional verbatim speech. Omit for legacy choice behavior.",
 	})),
 	expected: Type.Optional(Type.String({ description: "Target-language utterance to read aloud or shadow. Omit for open production." })),
+	lang: Type.Optional(Type.String({ description: "For spoken answers, set the requested speaking language as a BCP-47 tag (e.g. en or zh-CN) whenever the prompt asks the learner to speak a specific language, in any session." })),
 	numericAnswer: Type.Optional(Type.Number({ description: "Expected numeric value." })),
 	absoluteTolerance: Type.Optional(Type.Number({ minimum: 0, description: "Accepted absolute deviation." })),
 	relativeTolerance: Type.Optional(Type.Number({ minimum: 0, description: "Accepted fractional deviation: 0.02 means 2%." })),

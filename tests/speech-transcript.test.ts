@@ -91,3 +91,27 @@ test("passes question hints to the recognizer and retries cleanup on text withou
 	assert.deepEqual(await retry.json(), { text: text + "。", rawText: text, postprocessed: true });
 	assert.equal(recognized, 1);
 });
+
+test("returns recognized speech even if automatic cleanup throws or drops mixed-language words", async () => {
+	const transcript = "I study 材料 and photograph 夕阳.";
+	for (const failure of ["throw", "translate"]) {
+		let calls = 0;
+		const proxy = createSpeechProxy({
+			fetch: async () => {
+				calls++;
+				return Response.json({ transcript, lang: "en", analysisFailed: true });
+			},
+			improveTranscript: async () => {
+				if (failure === "throw") throw new Error("cleanup offline");
+				return { text: "I study materials and photograph sunsets.", rawText: transcript, postprocessed: true };
+			},
+		});
+		const form = new FormData();
+		form.set("audio", new Blob(["audio"], { type: "audio/mp4" }), "recording.mp4");
+		form.set("enhance", "true");
+		const response = await proxy(new Request("http://local.test/api/speech/analyze", { method: "POST", body: form }), "analyze");
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), { transcript, lang: "en", analysisFailed: true, rawText: transcript, postprocessed: false });
+		assert.equal(calls, 1);
+	}
+});

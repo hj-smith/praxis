@@ -7,7 +7,7 @@ function audioForm(audio: Blob, lang: string, context = ""): FormData {
 	form.set("audio", audio, `recording.${extension}`);
 	form.set("context", context);
 	form.set("enhance", "true");
-	if (lang !== "multi") form.set("lang", lang);
+	if (lang !== "multi" && lang !== "auto") form.set("lang", lang);
 	return form;
 }
 
@@ -70,11 +70,15 @@ export function assessmentSummary(assessment: SpeechAssessment): SpeechAssessmen
 }
 
 /** One pass: transcript plus pronunciation, clarity, fluency and intonation. */
-export async function analyzeAudio(audio: Blob, lang: string, expected?: string, context = ""): Promise<SpeechAnalysis> {
+export async function analyzeAudio(audio: Blob, lang: string, expected?: string, context = ""): Promise<(SpeechAnalysis & { analysisFailed?: boolean }) | undefined> {
 	const form = audioForm(audio, lang, context);
 	if (expected?.trim()) form.set("text", expected.trim());
 	const response = await fetch("/api/speech/analyze", { method: "POST", body: form });
-	if (!response.ok) throw new Error(`Analysis ${response.status}`);
+	if (!response.ok) {
+		const failure = await response.json().catch(() => null);
+		if (response.status === 503 && failure?.detail === "recognition_failed") return undefined;
+		throw new Error(`Analysis ${response.status}`);
+	}
 	return response.json();
 }
 
