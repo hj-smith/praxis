@@ -17,6 +17,7 @@ import { reconcileTeachingTickets } from "./capture.ts";
 import { collectReviewEvents } from "../core/review.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 import { notebookEntry } from "./language-notebook.ts";
+import { scheduleReviewPreparation } from "./review-preparation.ts";
 
 type Evidence = ReturnType<typeof reviewEvidence>;
 const facet = (item: ReviewItem): CompanionItem["facet"] => item.lastChannel === "heard" ? "listen"
@@ -343,6 +344,7 @@ export async function companionReviewResponse(request: Request, kind: "snapshot"
 		const result = typeof kind === "object" ? await correctReview(kind.eventId, input)
 			: kind === "snapshot" ? learnerSnapshot(input) : kind === "queue" ? getReviewQueue(input)
 			: kind === "pack" ? exportOfflinePack(input) : kind === "sync" ? await syncEvents(input) : await recordReview(input);
+		if (kind === "events" || kind === "sync" || typeof kind === "object") scheduleReviewPreparation();
 		return Response.json(result, { headers: { "Cache-Control": "no-store" } });
 	} catch (error) {
 		return reviewFailure(error, error instanceof z.ZodError);
