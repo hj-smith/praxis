@@ -46,6 +46,7 @@ import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { dockStateKey } from "@/components/dock-state-key";
 import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt } from "@/components/opening-prompt";
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
+import { MOBILE_VIEWPORT_QUERY } from "@/components/mobile-viewport";
 import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
 import { useAppearance } from "@/components/settings/appearance";
 import { dockContainerMax, layoutFontKey, questionCardGeometry, rootRem, type QuestionLayout } from "@/components/question-layout";
@@ -77,7 +78,7 @@ import { PlanMarginalia, PlanWindow, planExists, usePlanProgressLabel } from "@/
 
 const ROUTE_PANEL_KEY = "lh.routePanel";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
-import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, ChevronDownIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
@@ -355,6 +356,11 @@ export function Chat({
 }) {
 	const t = useT();
 	const { locale } = useI18n();
+	useIsoLayoutEffect(() => {
+		const root = document.documentElement;
+		root.setAttribute("data-session-viewport", "");
+		return () => root.removeAttribute("data-session-viewport");
+	}, []);
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
@@ -1798,14 +1804,22 @@ export function Chat({
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
+					<button
+						type="button"
+						className="lh-keyboard-dismiss hidden size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
+						aria-label={locale === "zh-CN" ? "收起键盘" : "Dismiss keyboard"}
+						onClick={() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); }}
+					>
+						<ChevronDownIcon className="size-4" />
+					</button>
 				</TopBar>
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
-				<Conversation className="h-full min-w-0 flex-1" initial="instant" contextRef={scrollContextRef}>
+				<Conversation className="lh-session-conversation h-full min-w-0 flex-1" initial="instant" contextRef={scrollContextRef}>
 					<SessionMessageNavigation />
 					<TranscriptElementReporter onElement={setTranscriptElement} />
-					<ConversationContent className="min-h-full gap-0 p-0">
+					<ConversationContent className="min-h-full gap-0 p-0" scrollClassName="lh-session-scroll">
 						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
@@ -2096,7 +2110,7 @@ export function Chat({
 						    the overlay — the flow-space replacement for the old
 						    sticky dock. Zero only pre-measurement (the first layout
 						    effect reports before paint). */}
-						<div aria-hidden data-testid="dock-spacer" style={{ height: dockReserve }} />
+						<div aria-hidden data-testid="dock-spacer" style={{ height: `var(--lh-dock-spacer, ${dockReserve}px)` }} />
 				</ConversationContent>
 				{/* The dock: an overlay sibling of the scroller (the
 				    use-stick-to-bottom pattern). The scroll-down button lives
@@ -2560,7 +2574,7 @@ export function DockOverlay({
 }) {
 	const t = useT();
 	const controller = useOptionalInteractionLayers();
-	const { isAtBottom, scrollToBottom, scrollRef } = useStickToBottomContext();
+	const { isAtBottom, scrollToBottom, scrollRef, state } = useStickToBottomContext();
 	// Render-fresh bottom state (flicker round): the arrival block below reads
 	// it DURING RENDER — the same value the after-paint effect used to read a
 	// frame too late. Assigned per render like the other refs below.
@@ -2841,6 +2855,9 @@ export function DockOverlay({
 	const expandIntentRef = useRef(false);
 	const intentTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const suppressFoldDuringReveal = () => {
+		// In flow, the mobile dock can open in place. Its resize observer
+		// follows the tail only for a reader already there.
+		if (window.matchMedia?.(MOBILE_VIEWPORT_QUERY).matches) return;
 		expandIntentRef.current = true;
 		clearTimeout(intentTimerRef.current);
 		intentTimerRef.current = setTimeout(() => {
@@ -2893,7 +2910,24 @@ export function DockOverlay({
 	useEffect(() => {
 		const el = scrollRef.current;
 		if (!el) return;
+		const mobile = window.matchMedia?.(MOBILE_VIEWPORT_QUERY);
+		let previousHeight = el.clientHeight;
+		let followingTail = el.scrollHeight - previousHeight - el.scrollTop <= 2;
+		const resize = mobile && new ResizeObserver(() => {
+			const height = el.clientHeight;
+			if (mobile.matches && height !== previousHeight) {
+				geometryAtRef.current = Date.now();
+				// The content observer does not see a change to the scrollport
+				// alone. Use the position before this resize and its scroll event.
+				if (followingTail) state.scrollTop = el.scrollHeight - height;
+			}
+			previousHeight = height;
+		});
+		resize?.observe(el);
 		const onScroll = () => {
+			if (mobile?.matches && el.clientHeight !== previousHeight) return;
+			const d = el.scrollHeight - el.clientHeight - el.scrollTop;
+			followingTail = d <= 2;
 			if (!pendingRef.current) return;
 			// Resize mute (owner, resize round): a geometry change re-clamps
 			// scrollTop and the browser emits the clamp as a scroll event —
@@ -2903,24 +2937,26 @@ export function DockOverlay({
 			// Growth mute (owner round, 2026-10-05): the transcript growing
 			// under a live turn is not the learner leaving.
 			if (Date.now() - growthAtRef.current < 400) return;
-			const d = el.scrollHeight - el.clientHeight - el.scrollTop;
 			if (expandedRef.current) {
 				// INTENT-GATED FOLD (owner ruling, 2026-10-05): distance alone
 				// folded on stick-to-bottom's catch-up transients; a real fold
 				// needs the distance AND stick-to-bottom agreeing the learner
 				// left the bottom.
 				if (d > COLLAPSE_DIST && !expandIntentRef.current && !atBottomRef.current) setExpanded(false);
-			} else if (d < EXPAND_DIST) {
+			} else if (mobile?.matches ? d <= 2 : d < EXPAND_DIST) {
 				// Teach checks stay collapsed until the learner opens them (W5): the
 				// at-bottom auto-expand would pop the form over the teaching.
 				if (requiresRevealRef.current && !revealedRef.current) return;
 				setExpanded(true);
-				void scrollToBottom();
+				if (!mobile?.matches) void scrollToBottom();
 			}
 		};
 		el.addEventListener("scroll", onScroll, { passive: true });
-		return () => el.removeEventListener("scroll", onScroll);
-	}, [scrollRef, scrollToBottom]);
+		return () => {
+			resize?.disconnect();
+			el.removeEventListener("scroll", onScroll);
+		};
+	}, [scrollRef, scrollToBottom, state]);
 
 	// The settled block height (gradient excluded), offered to the spacer.
 	// Only ever called with NATURAL heights — never the animated mid-morph
@@ -2969,13 +3005,13 @@ export function DockOverlay({
 	});
 
 	return (
-		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
-			<div className="h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />
-			<div ref={blockRef} className="relative bg-background pb-5">
+		<div className="lh-session-dock pointer-events-none absolute inset-x-0 bottom-0" style={{ right: `var(--lh-dock-right, ${sbInset}px)` }}>
+			<div className="lh-session-dock-gradient h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />
+			<div ref={blockRef} className="lh-session-dock-block relative bg-background pb-5">
 				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>
 					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
 					<div ref={bodyRef}>
-					{setupCta}
+					{setupCta && <div className="lh-session-dock-setup contents">{setupCta}</div>}
 					{reconciliation === "failed" && <div role="alert" className="mb-2 rounded-2xl border bg-card px-4 py-3 text-sm">{t("upstream.chatSyncError")} <Button type="button" variant="ghost" onClick={onRetrySync}>{t("upstream.chatRetrySync")}</Button></div>}
 					{/* The queued-steer indicator (owner spec 2026-10-03): quiet
 					    one-liners above the shell - right-aligned to where its corner

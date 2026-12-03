@@ -1,5 +1,5 @@
 import { MobileViewport } from "@/components/mobile-viewport";
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { Barlow, Barlow_Condensed, JetBrains_Mono, Noto_Sans_SC, Source_Sans_3 } from "next/font/google";
 import { connection } from "next/server";
@@ -26,6 +26,8 @@ export const metadata: Metadata = {
 	icons: { icon: "/icons/icon-192.png", apple: "/icons/apple-touch-icon.png" },
 	description: "A teacher agent with a memory — sessions, quizzes, and a knowledge graph of what you know.",
 };
+
+export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
 	// The theme is server-rendered — its class AND its color variables —
