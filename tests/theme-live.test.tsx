@@ -2,7 +2,8 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { parseHTML } from "linkedom";
-import { BUILTIN_THEMES, DEFAULT_THEME, type AppearanceSettings, type GraphNode, type TerrainGraphSnapshot } from "../src/core/index.ts";
+import { BUILTIN_THEMES, DEFAULT_THEME, propositionSessionHref, type AppearanceSettings, type GraphNode } from "../src/core/index.ts";
+import type { GraphOverview } from "../app/api/graph/contract.ts";
 import { AppearanceProvider, useAppearance } from "../components/settings/appearance.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { ServerEventsProvider } from "../components/server-events.tsx";
@@ -14,18 +15,21 @@ import { GraphCanvasRenderer, type CanvasData } from "../components/graph-canvas
 it("same-mode theme/override changes feed new paint to the mounted graph without refetching data or rebuilding its renderer", async t => {
 	const dom = parseHTML("<html><body><div id='root'></div><div id='folder-filter'></div></body></html>");
 	const filterSlot = dom.document.getElementById("folder-filter")!;
-	const node: GraphNode = { id: "n1", name: "Synthetic node", statement: "A fixture", createdAt: new Date(0).toISOString(), aliases: [], provenance: [] };
-	const snapshot: TerrainGraphSnapshot = {
-		nodes: [node], propositions: [node], chains: [], mutations: [],
-		terrain: { events: [], sessions: {} },
-		edges: [], logicalEdges: [], impLinks: [], clusters: [], nodeSessions: {},
-		sessions: {}, fileSources: {}, positions: { n1: { x: 10, y: 20 } },
+	const node: GraphNode = { id: "n1", name: "Synthetic node", statement: "Full fixture statement", createdAt: new Date(0).toISOString(),
+		aliases: [], provenance: [{ chatId: "chat-a", messageId: "msg-a" }] };
+	const snapshot: GraphOverview = {
+		nodes: [{ id: node.id, name: node.name, createdAt: node.createdAt, sourceIds: ["chat-a"] }], chains: [],
+		at: 10, terrainSessions: {}, memories: {}, hasHistory: true,
+		edges: [], logicalEdges: [], impLinks: [], clusters: [],
+		sessions: { "chat-a": "Fixture chat" }, fileSources: {}, positions: { n1: { x: 10, y: 20 } },
 	};
 	let graphReads = 0;
 	let directoryFailure = false;
+	let detailReads = 0;
+	let historyReads = 0;
 	let notifySourcesChanged!: (data: string) => void;
 	const globals = {
-		window: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
+		window: dom.window, self: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
 		Element: dom.window.Element, Node: dom.window.Node, SVGElement: dom.window.SVGElement,
 		navigator: { maxTouchPoints: 0, userAgent: "fixture" }, IS_REACT_ACT_ENVIRONMENT: true,
 		ResizeObserver: class { observe() {} disconnect() {} },
@@ -38,7 +42,9 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 		fetch: async (input: unknown) => {
 			switch (String(input)) {
 				case "/api/themes": return Response.json({ themes: BUILTIN_THEMES });
-				case "/api/graph": graphReads++; return Response.json(snapshot);
+				case "/api/graph?view=overview": graphReads++; return Response.json(snapshot);
+				case "/api/graph/nodes/n1/detail": detailReads++; return Response.json({ node, reviewEvents: [] });
+				case "/api/graph?view=history": historyReads++; return Response.json({ terrain: { events: [], sessions: {} }, timeline: { events: [], limitations: [] }, mutations: [] });
 				case "/api/graph/render-settings": return Response.json({});
 				case "/api/graph/status": return Response.json({ runs: [] });
 				case "/api/graph/costs": return Response.json(null);
@@ -90,6 +96,8 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 		assert.equal(feeds.at(-1)!.colors.label, "#654321");
 		assert.equal(new Set(renderers).size, 1, "palette changes preserve the renderer/camera instance");
 		assert.equal(graphReads, 1, "no snapshot event is needed to refresh the palette");
+		assert.equal(detailReads, 0, "first draw did not request the body or the message anchor");
+		assert.equal(historyReads, 0, "first draw did not request historical review events");
 		await t.test("the graph shows the original directory error and retains the source filter", async () => {
 			const filter = filterSlot.querySelector('[data-testid="graph-folder-filter"]');
 			assert.ok(filter);
@@ -99,6 +107,21 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 			assert.equal(filterSlot.querySelector('[data-testid="graph-folder-filter"]'), filter);
 			await act(async () => { directoryFailure = false; notifySourcesChanged("{}"); });
 			assert.equal(dom.document.querySelector('[data-testid="graph-source-directory-error"]'), null);
+		});
+		await t.test("selecting a node fetches the body, original session anchor and quick bar", async () => {
+			const renderer = renderers[0] as unknown as { callbacks: { onSelect: (id: string, point: { x: number; y: number }) => void } };
+			await act(async () => renderer.callbacks.onSelect(node.id, { x: 20, y: 20 }));
+			assert.equal(detailReads, 1);
+			assert.equal(graphReads, 1);
+			assert.ok(dom.document.body.textContent?.includes(node.statement));
+			assert.equal(dom.document.querySelector('a[href^="/chat/chat-a"]')?.getAttribute("href"), propositionSessionHref(node, "chat-a"));
+			assert.ok(dom.document.querySelector('[data-testid="node-epistemic-bar"]'));
+		});
+		await t.test("opening the timeline fetches its history once", async () => {
+			const toggle = dom.document.querySelector<HTMLElement>('[data-testid="terrain-timeline-toggle"]')!;
+			await act(async () => toggle.click());
+			assert.equal(historyReads, 1);
+			assert.ok(dom.document.querySelector('[data-testid="terrain-timeline-transport"]'));
 		});
 	} finally {
 		await act(async () => root.unmount());
