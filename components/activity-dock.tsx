@@ -93,6 +93,69 @@ export interface ActivityFeed {
 
 const EMPTY_FEED: ActivityFeed = { jobs: [], pluginWorkers: [], extractions: [] };
 
+export async function readBackgroundJson<T>(url: string, signal: AbortSignal): Promise<T> {
+	const response = await fetch(url, { signal });
+	if (!response.ok) {
+		const text = await response.text();
+		throw Object.assign(new Error(text || `HTTP ${response.status}`), { status: response.status });
+	}
+	return await response.json() as T;
+}
+
+export function syncErrorText(error: unknown): string {
+	const text = error instanceof Error ? error.message : String(error);
+	if (text.startsWith("{")) {
+		try {
+			const body = JSON.parse(text) as { error?: unknown };
+			if (typeof body.error === "string") return body.error;
+		} catch { return text; } // A plain response body can start with a brace.
+	}
+	return text;
+}
+
+function waitForRetry(signal: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		const finish = () => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", finish);
+			resolve();
+		};
+		const timer = setTimeout(finish, 1000);
+		signal.addEventListener("abort", finish, { once: true });
+	});
+}
+
+/** A transient failure counts only after the original request and its retry both fail. */
+export async function refreshBackgroundView<T>(
+	read: () => Promise<T>,
+	signal: AbortSignal,
+	failedRounds: { current: number },
+	setError: (error: string | undefined) => void,
+): Promise<T | undefined> {
+	for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
+		try {
+			const data = await read();
+			if (signal.aborted) return;
+			failedRounds.current = 0;
+			setError(undefined);
+			return data;
+		} catch (error) {
+			if (signal.aborted) return;
+			const status = error instanceof Error && "status" in error ? error.status : undefined;
+			const transient = typeof status === "number" ? status >= 500 && status < 600 : error instanceof TypeError;
+			if (!transient) {
+				setError(syncErrorText(error));
+				return;
+			}
+			if (attempt === 1) {
+				if (++failedRounds.current >= 3) setError(syncErrorText(error));
+				return;
+			}
+			await waitForRetry(signal);
+		}
+	}
+}
+
 // ─── The activity feed (composition root: the root layout) ───────────────────
 
 const ActivityContext = createContext<{ feed: ActivityFeed; refresh: () => void; feedError?: string }>({
@@ -121,28 +184,18 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
 	refreshRef.current = refresh;
 	const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
+	const failedRounds = useRef(0);
 	useEffect(() => {
-		let alive = true;
+		const request = new AbortController();
 		void (async () => {
-			try {
-				const res = await fetch("/api/activity");
-				if (!res.ok) {
-					const text = await res.text();
-					const body = res.headers.get("content-type")?.includes("application/json") ? JSON.parse(text) : null;
-					throw new Error(body?.error ?? (text || `HTTP ${res.status}`));
-				}
-				const data = (await res.json()) as Partial<ActivityFeed>;
-				if (alive) {
-					setFeed({ jobs: data.jobs ?? [], pluginWorkers: data.pluginWorkers ?? [], extractions: data.extractions ?? [] });
-					setFeedError(undefined);
-				}
-			} catch (error) {
-				if (alive) setFeedError(error instanceof Error ? error.message : String(error));
-			}
+			const data = await refreshBackgroundView(
+				() => readBackgroundJson<Partial<ActivityFeed>>("/api/activity", request.signal),
+				request.signal, failedRounds, setFeedError,
+			);
+			if (!data || request.signal.aborted) return;
+			setFeed({ jobs: data.jobs ?? [], pluginWorkers: data.pluginWorkers ?? [], extractions: data.extractions ?? [] });
 		})();
-		return () => {
-			alive = false;
-		};
+		return () => request.abort();
 	}, [nonce]);
 
 	// Announcements → one trailing fetch per burst (the S4 debounce law).
