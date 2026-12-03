@@ -79,7 +79,7 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 	const mocha = BUILTIN_THEMES.find(theme => theme.id === "catppuccin-mocha")!;
 	const gruvbox = BUILTIN_THEMES.find(theme => theme.id === "gruvbox-dark")!;
 	const router: AppRouterInstance = {
-		back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {},
+		bfcacheId: "theme-live-fixture", back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {},
 	};
 	try {
 		await act(async () => root.render(
