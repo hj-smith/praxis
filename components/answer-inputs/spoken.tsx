@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState, type ReactNode } from "react";
-import { useI18n, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { PitchChart } from "@/components/speech/pitch-chart";
 import type { SpeechAnalysis } from "@/components/speech/types";
@@ -10,6 +10,30 @@ import { Textarea } from "@/components/ui/textarea";
 import { MicrophoneInput } from "@/components/speech/microphone-input";
 import { useLanguageContext, useLanguageReady } from "@/components/language/language-context";
 import type { AnswerRequest, QuizToolInput, SpokenAnswer } from "@/src/core";
+
+const SPOKEN_LANGUAGES = [
+	["en", "英语|英文|英語", "English"],
+	["zh", "中文|汉语|漢語|普通话|普通話|华语|華語", "Chinese|Mandarin"],
+	["ja", "日语|日文|日語", "Japanese"],
+	["ko", "韩语|韩文|韓語|韓文", "Korean"],
+	["fr", "法语|法文|法語", "French"],
+	["de", "德语|德文|德語", "German"],
+	["es", "西班牙语|西班牙語", "Spanish"],
+	["it", "意大利语|義大利語", "Italian"],
+	["pt", "葡萄牙语|葡萄牙語", "Portuguese"],
+	["ru", "俄语|俄文|俄語", "Russian"],
+	["ar", "阿拉伯语|阿拉伯語", "Arabic"],
+] as const;
+
+function inferSpokenLanguage(question: string): string | undefined {
+	const instruction = /(?:说|說|讲|講|朗读|朗讀|口述|口头|口頭|回答|表达|表達|描述|介绍|介紹|复述|複述|解释|解釋|作答|讲述|講述)/u;
+	const requested = SPOKEN_LANGUAGES.flatMap(([tag, chinese, english]) => {
+		const zh = new RegExp(`用\\s*(?:${chinese})\\s*(?:${instruction.source}|\\d+\\s*[秒分]|[：:])`, "u").exec(question);
+		const en = new RegExp(`\\bin\\s+(?:${english})\\b`, "iu").exec(question);
+		return [zh, en].filter((match) => match !== null).map((match) => ({ tag, index: match.index }));
+	});
+	return requested.sort((a, b) => a.index - b.index)[0]?.tag;
+}
 
 function NoteRow({ label, children }: { label: string; children: ReactNode }) {
 	return (
@@ -107,14 +131,13 @@ export function SpokenAnswerInput({
 	onBusyChange?: (busy: boolean) => void;
 }) {
 	const t = useT();
-	const { locale } = useI18n();
 	const language = useLanguageContext();
 	const languageReady = useLanguageReady();
 	const [micBlocked, setMicBlocked] = useState(false);
 	const [typing, setTyping] = useState(value.spoken?.via === "typed");
 	const [recordingBusy, setRecordingBusy] = useState(false);
 	const answer = value.spoken;
-	const lang = language?.target ?? locale;
+	const lang = input.lang?.trim() || language?.target || inferSpokenLanguage(input.question) || "auto";
 	const [analysis, setAnalysis] = useState<SpeechAnalysis>();
 	const update = (spoken: SpokenAnswer, latest?: SpeechAnalysis) => {
 		setAnalysis(latest);
@@ -158,7 +181,7 @@ export function SpokenAnswerInput({
 					onChange={(event) => answer?.via === "speech" && answer.assessment
 						// Correcting a misheard word keeps the recording's analysis.
 						? update({ ...answer, transcript: event.target.value }, analysis)
-						: update({ transcript: event.target.value, via: "typed", lang })}
+						: update({ transcript: event.target.value, via: "typed", lang: lang === "auto" ? undefined : lang })}
 				/>
 				{answer?.via === "speech" && <p className="text-xs leading-relaxed text-muted-foreground">{t("lang.answer.editHint")}</p>}
 				{answer && <SpeechAnswerNotes answer={answer} analysis={answer.via === "speech" ? analysis : undefined} />}
