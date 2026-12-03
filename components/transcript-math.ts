@@ -15,6 +15,21 @@ function hasClass(node: Element, name: string): boolean {
 	return Array.isArray(classes) && classes.includes(name);
 }
 
+function proseQuantity(tex: string): string | undefined {
+	const source = tex.trim();
+	const number = /^[+\-−]?(?:\d+(?:\.\d*)?|\.\d+)/u.exec(source)?.[0];
+	if (!number) return;
+	const value = number.replace(/^-/, "−");
+	const suffix = source.slice(number.length).replace(/^(?:\s|\\[,;: ]|~)+/u, "");
+	if (!suffix) return value;
+	if (suffix === "\\%") return value + "%";
+
+	// Upright unit notation makes the intent explicit. Bare letters can be
+	// variables, and a degree sign is the only superscript we flatten.
+	const unit = /^(?:(\^(?:\\circ|\{\\circ\})|°)(?:\s|\\[,;: ]|~)*)?(?:\\(?:mathrm|text)\{\s*(°?[\p{L}]+)\s*\})?$/u.exec(suffix);
+	if (unit) return value + " " + (unit[1] ? "°" : "") + (unit[2] ?? "");
+}
+
 const htmlWithSource: Plugin<[], Root> = function () {
 	const render = renderKatex.call(this, { ...options, output: "html" });
 	return (tree, file) => {
@@ -40,10 +55,19 @@ const htmlWithSource: Plugin<[], Root> = function () {
 		for (const { parent, index, tex } of sources) {
 			const result = parent.children[index];
 			if (result?.type !== "element") continue;
-			const formula = hasClass(result, "katex-display")
+			const display = hasClass(result, "katex-display");
+			const formula = display
 				? result.children.find((child): child is Element => child.type === "element" && hasClass(child, "katex"))
 				: result;
-			if (formula && hasClass(formula, "katex")) formula.properties.dataTex = tex;
+			if (!formula || !hasClass(formula, "katex")) continue;
+			formula.properties.dataTex = tex;
+			const prose = display ? undefined : proseQuantity(tex);
+			if (prose === undefined) continue;
+			formula.properties.dataProseMath = "";
+			formula.children = [{
+				type: "element", tagName: "span", properties: { className: ["katex-html"] },
+				children: [{ type: "text", value: prose }],
+			}];
 		}
 	};
 };
