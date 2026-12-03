@@ -24,7 +24,7 @@ import { useT, englishT, type T } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ModelCatalogEntry } from "@/src/core";
-import { CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, fuzzyScore, subscriptionLabel } from "@/src/core";
+import { isExternalCliProvider, CUSTOM_PROVIDER, fuzzyScore, subscriptionLabel } from "@/src/core";
 import { formatTokens } from "@/components/usage-format";
 import { SearchMenuList } from "./search-menu-list";
 
@@ -89,8 +89,8 @@ export function ModelMenuList({
 				renderItem={(m) => <>
 					<span className="flex items-center justify-between gap-2">
 						<span className="break-all text-card-foreground">{m.name}{m.offline && <span className="ml-2 text-muted-foreground">{t("services.offline")}</span>}</span>
-						<span className="shrink-0 tabular-nums text-muted-foreground" title={m.provider === CLAUDE_CODE_PROVIDER ? t("settings.cliBillingHint") : subscriptionLabel(`${m.provider}:${m.id}`) ? t("settings.subscriptionConnection") : m.cost ? t("settings.priceUnit") : t("settings.noPrice")}>
-							{m.provider === CLAUDE_CODE_PROVIDER ? t("settings.cliBilling") : subscriptionLabel(`${m.provider}:${m.id}`) ?? priceLabel(m.cost, t)}
+						<span className="shrink-0 tabular-nums text-muted-foreground" title={isExternalCliProvider(m.provider) ? t("settings.cliBillingHint") : subscriptionLabel(`${m.provider}:${m.id}`) ? t("settings.subscriptionConnection") : m.cost ? t("settings.priceUnit") : t("settings.noPrice")}>
+							{isExternalCliProvider(m.provider) ? t("settings.cliBilling") : subscriptionLabel(`${m.provider}:${m.id}`) ?? priceLabel(m.cost, t)}
 						</span>
 					</span>
 					<span className="flex items-center justify-between gap-2 text-muted-foreground">

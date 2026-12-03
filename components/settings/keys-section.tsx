@@ -18,6 +18,7 @@ import {
 } from "@/src/core";
 import { SettingsGroup } from "./controls.tsx";
 import { SubscriptionConnections } from "./subscription-connections.tsx";
+import { AntigravityInstallationStatus } from "./antigravity-status.tsx";
 import { ClaudeCodeInstallationStatus } from "./claude-code-status.tsx";
 import { ProviderMenuList } from "./model-menu.tsx";
 import { useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
@@ -451,6 +452,7 @@ export function KeysSection({
 
 			<SettingsGroup label={t("settings.externalCLI")} testid="group-external-cli">
 				<ClaudeCodeInstallationStatus />
+				<AntigravityInstallationStatus />
 			</SettingsGroup>
 
 			{(["Dictation", "Search"] as const).map((label) => <SettingsGroup key={label} label={t(label === "Dictation" ? "settings.dictation" : "settings.search")} testid={label === "Dictation" ? "group-dictation" : "group-search"}>

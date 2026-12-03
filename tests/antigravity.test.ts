@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import type { Message, Tool } from "@earendil-works/pi-ai";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { parseAntigravityLine } from "../src/agent/antigravity/cli-events.ts";
+import {
+	inspectAntigravityInstallation, parseAntigravityStatus, resolveAntigravityBinary,
+} from "../src/agent/antigravity/installation.ts";
+import { ANTIGRAVITY_MODELS, antigravityModelArg } from "../src/agent/antigravity/provider.ts";
+import { createAntigravityStream } from "../src/agent/antigravity/stream.ts";
+
+const model = ANTIGRAVITY_MODELS.find((entry) => entry.id === "gemini-4-hydrogen")!;
+const user: Message = { role: "user", content: "Explain speed", timestamp: 0 };
+const fixture = fileURLToPath(new URL("./fixtures/antigravity/fake-agy.mjs", import.meta.url));
+
+test("locates the standalone installation or an explicit absolute override only", () => {
+	const official = "C:\\Local Data\\agy\\bin\\agy.exe";
+	const env = { LOCALAPPDATA: "C:\\Local Data", PATH: "C:\\Other" };
+	assert.equal(resolveAntigravityBinary(env, "win32", (file) => file === official), official);
+	assert.equal(resolveAntigravityBinary({ PATH: env.PATH }, "win32", () => true), null);
+	assert.equal(resolveAntigravityBinary(env, "linux", () => true), null);
+	assert.equal(resolveAntigravityBinary({ ...env, PRAXIS_ANTIGRAVITY_BIN: "agy.exe" }, "win32", () => true), null);
+	const override = "C:\\Alternate\\agy.exe";
+	assert.equal(resolveAntigravityBinary({ ...env, PRAXIS_ANTIGRAVITY_BIN: override }, "win32", (file) => file === override), override);
+});
+
+test("models probe returns typed states without echoing diagnostic output", async () => {
+	assert.deepEqual(await inspectAntigravityInstallation(() => null), { state: "not-found" });
+	assert.deepEqual(await inspectAntigravityInstallation(() => "/fake/agy", async () => { throw new Error("internal"); }), { state: "check-failed" });
+	assert.deepEqual(parseAntigravityStatus({ ok: false, stdout: "", stderr: "Authentication required" }), { state: "not-signed-in" });
+	assert.deepEqual(parseAntigravityStatus({ ok: false, stdout: "", stderr: "network timeout" }), { state: "check-failed" });
+	assert.deepEqual(parseAntigravityStatus({ ok: true, stdout: "Fetching…\r\nmodel-high\tModel (High)\r\nwarning\tC:\\local\\file", stderr: "" }),
+		{ state: "ready", models: [{ id: "model-high", label: "Model (High)" }] });
+});
+
+test("maps thinking levels to available model slugs", () => {
+	assert.equal(antigravityModelArg(model.id, "minimal"), "gemini-4-hydrogen-low");
+	assert.equal(antigravityModelArg(model.id, "xhigh"), "gemini-4-hydrogen-xhigh");
+	assert.equal(antigravityModelArg("gemini-4-carbon", "xhigh"), "gemini-4-carbon-high");
+	assert.equal(antigravityModelArg("gemini-pro-orchestrator-neon", "high"), "gemini-pro-orchestrator-neon");
+});
+
+test("parses streamed text, result usage, diagnostic lines and error records", () => {
+	assert.equal(parseAntigravityLine("diagnostic"), null);
+	assert.deepEqual(parseAntigravityLine('{"event":"init"}'), { type: "start" });
+	assert.equal(parseAntigravityLine('{"event":"step_update","step_update":{"step_type":"tool","text_delta":"skip"}}'), null);
+	assert.deepEqual(parseAntigravityLine('{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"流式"}}'), { type: "text", text: "流式" });
+	const error = parseAntigravityLine('{"event":"result","result":{"status":"ERROR","error":"Please log in"}}');
+	assert.ok(error?.type === "result" && !error.ok && error.error === "Please log in");
+});
+
+test("round-trips two MCP calls without Claude metadata, then finishes the original process", { timeout: 15_000 }, async (t) => {
+	let launched = 0;
+	let dir = "";
+	const stream = createAntigravityStream((args, cwd) => {
+		assert.equal(args[args.indexOf("--model") + 1], "gemini-4-hydrogen-low");
+		launched++;
+		dir = cwd;
+		const child = spawn(process.execPath, [fixture], { cwd, detached: process.platform !== "win32" });
+		t.after(() => { if (child.exitCode === null) child.kill(); });
+		return child;
+	});
+	const tools: Tool[] = [{ name: "lookup", description: "Look up a value", parameters: { type: "object", properties: { query: { type: "string" } } } }];
+	const history: Message[] = [user];
+	const ids = new Set<string>();
+	const start = () => stream(model, normalizeContext({ systemPrompt: "Use examples.", messages: history, tools }), { reasoning: "low", sessionId: "test" });
+	for (const query of ["one", "two"]) {
+		const message = await start().result();
+		assert.equal(message.stopReason, "toolUse", message.errorMessage);
+		const call = message.content.find((part) => part.type === "toolCall");
+		assert.ok(call && !ids.has(call.id));
+		assert.deepEqual(call.arguments, { query });
+		ids.add(call.id);
+		history.push(message, {
+			role: "toolResult", toolCallId: call.id, toolName: call.name, timestamp: 0, isError: false,
+			content: [{ type: "text", text: query.toUpperCase() }],
+		});
+	}
+	const final = start();
+	const deltas: string[] = [];
+	for await (const event of final) if (event.type === "text_delta") deltas.push(event.delta);
+	assert.deepEqual(deltas, ["Final ", "answer."]);
+	const answer = await final.result();
+	assert.equal(answer.stopReason, "stop");
+	assert.equal(answer.usage.totalTokens, 17);
+	assert.equal(launched, 1);
+	for (let attempt = 0; attempt < 50 && existsSync(dir); attempt++) await sleep(20);
+	assert.equal(existsSync(dir), false);
+});
+
+test("turn reports no installation and distinguishes a signed-out CLI", async () => {
+	const context = normalizeContext({ messages: [user] });
+	const missing = await createAntigravityStream(() => null)(model, context).result();
+	assert.match(missing.errorMessage ?? "", /not found/);
+	const signedOut = await createAntigravityStream((_args, cwd) => spawn(process.execPath, [
+		"-e", "console.error('Please log in');process.exitCode=1",
+	], { cwd }))(model, context).result();
+	assert.equal(signedOut.stopReason, "error");
+	assert.match(signedOut.errorMessage ?? "", /not signed in/);
+});
+
+test("aborting a running CLI closes it and removes its workspace", { timeout: 10_000 }, async () => {
+	let dir = "";
+	const controller = new AbortController();
+	const stream = createAntigravityStream((_args, cwd) => {
+		dir = cwd;
+		const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+			cwd, detached: process.platform !== "win32",
+		});
+		child.once("spawn", () => controller.abort());
+		return child;
+	})(model, normalizeContext({ messages: [user] }), { signal: controller.signal });
+	assert.equal((await stream.result()).stopReason, "aborted");
+	for (let attempt = 0; attempt < 50 && existsSync(dir); attempt++) await sleep(20);
+	assert.equal(existsSync(dir), false);
+});

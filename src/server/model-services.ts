@@ -11,7 +11,7 @@ import {
   modelServicesSchema,
   type ModelService,
 } from "../core/model-services.ts";
-import { normalizeBaseUrl, AUTH_PROVIDER_KEYS } from "../core/index.ts";
+import { normalizeBaseUrl, AUTH_PROVIDER_KEYS, isExternalCliProvider } from "../core/index.ts";
 import { customBindingMatches } from "../core/custom-provider-auth.ts";
 import { readSettings, writeSettings } from "../store/settings.ts";
 import { StoreFileError } from "../store/read-file.ts";
@@ -78,7 +78,7 @@ function servicesView() {
       name: saved?.name ?? (id === "custom" && /:3425(\/|$)/.test(cp?.baseUrl ?? "") ? "Magpie" : provider?.name ?? id),
       type:
         saved?.type ??
-        (id === "claude-code" ? "cli" : id === "custom" ? "openai" : "builtin"),
+        (isExternalCliProvider(id) ? "cli" : id === "custom" ? "openai" : "builtin"),
       managed: saved?.managed ?? false,
       enabled: saved?.enabled ?? true,
       baseUrl,
@@ -96,8 +96,8 @@ function servicesView() {
         id: model.id,
         name: model.name,
         enabled: true,
-        context: id === "claude-code" ? undefined : model.contextWindow ?? undefined,
-        maxTokens: id === "claude-code" ? undefined : model.maxTokens ?? undefined,
+        context: isExternalCliProvider(id) ? undefined : model.contextWindow ?? undefined,
+        maxTokens: isExternalCliProvider(id) ? undefined : model.maxTokens ?? undefined,
         image: model.input.includes("image"),
         reasoning: model.reasoning,
         levels:
@@ -173,8 +173,12 @@ export async function modelServicesRequest(request: Request) {
       settings = readModelServices(record, true);
     if (body.action === "defaults") {
       const defaults = modelServicesSchema.shape.defaults.parse(body.defaults);
-      for (const pin of Object.values(defaults)) {
+      for (const purpose of Object.keys(defaults) as (keyof typeof defaults)[]) {
+        const pin = defaults[purpose];
         if (!pin) continue;
+        const previous = settings.defaults[purpose];
+        // An existing offline assignment can ride along when another slot changes.
+        if (previous?.provider === pin.provider && previous.id === pin.id && previous.thinkingLevel === pin.thinkingLevel) continue;
         if (
           !currentServicePolicy(pin.provider, pin.id).available ||
           !piModels().getModel(pin.provider, pin.id)

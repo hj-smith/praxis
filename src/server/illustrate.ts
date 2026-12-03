@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import path from "node:path";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { PATHS } from "../../config.ts";
-import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
+import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
 import { resolveSlot } from "../core/settings-resolution.ts";
 import type { UserSettings } from "../core/settings.ts";
 import {
@@ -530,10 +530,10 @@ async function lightModelText(
 	// The owner's 图示 choice in Settings → model services; unset, the Magpie smart route.
 	const smart = piModels().getModel("custom", VISUAL_DEFAULT_MODEL) ? { provider: "custom", id: VISUAL_DEFAULT_MODEL, thinkingLevel: "medium" as const } : null;
 	const spec =
-		(chosen && chosen.provider !== CLAUDE_CODE_PROVIDER ? chosen : null) ??
+		(chosen && !isExternalCliProvider(chosen.provider) ? chosen : null) ??
 		smart ??
-		(cheap && cheap.provider !== CLAUDE_CODE_PROVIDER ? cheap : null) ??
-		(strong && strong.provider !== CLAUDE_CODE_PROVIDER ? strong : null);
+		(cheap && !isExternalCliProvider(cheap.provider) ? cheap : null) ??
+		(strong && !isExternalCliProvider(strong.provider) ? strong : null);
 	if (!spec) throw new Error("No API model is set for visual aids (Settings → model services → 图示).");
 	const engine = piEngineForSpec(spec, false);
 	const agent = new Agent({
