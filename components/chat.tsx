@@ -56,6 +56,7 @@ import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { JobsContext } from "@/components/jobs-context";
 import { StatsBar } from "@/components/stats-bar";
+import { readBackgroundJson, refreshBackgroundView, syncErrorText } from "@/components/activity-dock";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import {
 	isProviderKeyRefusal,
@@ -217,17 +218,6 @@ export const ChatActionsContext = createContext<{
 	openSetup: () => void;
 } | null>(null);
 
-function syncErrorText(error: unknown): string {
-	const text = error instanceof Error ? error.message : String(error);
-	if (text.startsWith("{")) {
-		try {
-			const body = JSON.parse(text) as { error?: unknown };
-			if (typeof body.error === "string") return body.error;
-		} catch { return text; } // A plain response body can start with a brace.
-	}
-	return text;
-}
-
 /** The BYOK refusal envelope from the transport's error text: the
  *  DefaultChatTransport throws the 503 body VERBATIM as the error message,
  *  so the machine-readable {code, missing} shape survives to here. Real
@@ -387,6 +377,7 @@ export function Chat({
 	const [, submissionChanged] = useState(0);
 	const [recordSyncError, setRecordSyncError] = useState<string>();
 	const [statsSyncError, setStatsSyncError] = useState<string>();
+	const statsFailures = useRef(0);
 	const [jobsSyncError, setJobsSyncError] = useState<string>();
 	const syncRecord = useCallback(async (options?: Parameters<typeof readRecord>[0]) => {
 		try {
@@ -1184,6 +1175,7 @@ export function Chat({
 		if (!record) return;
 		if (Array.isArray(record.turns)) setTurns(record.turns);
 		setPricing(record.pricing);
+		statsFailures.current = 0;
 		setStatsSyncError(undefined);
 		// The continuation seam (contracts.ts protocol §4): a job result
 		// landing in the record leaves the agent owing a continuation — the
@@ -1335,13 +1327,12 @@ export function Chat({
 		const request = new AbortController();
 		statsRequest.current = request;
 		try {
-			const stats = await readStats(request.signal);
+			const stats = await refreshBackgroundView(
+				() => readStats(request.signal), request.signal, statsFailures, setStatsSyncError,
+			);
 			if (!stats || request.signal.aborted) return;
 			if (Array.isArray(stats.turns)) setTurns(stats.turns);
 			setPricing(stats.pricing);
-			setStatsSyncError(undefined);
-		} catch (error) {
-			if (!request.signal.aborted) setStatsSyncError(syncErrorText(error));
 		} finally {
 			if (statsRequest.current === request) statsRequest.current = null;
 		}
@@ -1452,11 +1443,18 @@ export function Chat({
 	// old chatId).
 	const fetchDebounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const fetchJobsRef = useRef<() => void>(() => {});
+	const jobsRequest = useRef<AbortController | null>(null);
+	const jobsFailures = useRef(0);
 	const fetchJobs = useCallback(async () => {
+		jobsRequest.current?.abort();
+		const request = new AbortController();
+		jobsRequest.current = request;
 		try {
-			const res = await fetch(`/api/jobs?chatId=${encodeURIComponent(chatId)}`);
-			if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
-			const data = (await res.json()) as { jobs?: JobRecord[]; turnInFlight?: boolean };
+			const data = await refreshBackgroundView(
+				() => readBackgroundJson<{ jobs?: JobRecord[]; turnInFlight?: boolean }>(`/api/jobs?chatId=${encodeURIComponent(chatId)}`, request.signal),
+				request.signal, jobsFailures, setJobsSyncError,
+			);
+			if (!data || request.signal.aborted) return;
 			const list = data.jobs ?? [];
 			for (const j of list) {
 				const prev = jobStatusRef.current.get(j.id);
@@ -1488,13 +1486,12 @@ export function Chat({
 				void syncFromServer();
 			}
 			setJobs(list);
-			setJobsSyncError(undefined);
 			// (Wake-turn adoption that lived here — the turnInFlight attach
 			// line — died at S3: turn-started on the events channel owns
 			// discovery now. turnInFlight is STILL READ above: the settle
 			// logic's idle check needs it.)
-		} catch (error) {
-			setJobsSyncError(syncErrorText(error));
+		} finally {
+			if (jobsRequest.current === request) jobsRequest.current = null;
 		}
 	}, [chatId, syncFromServer, adoptAppendOnly]);
 	fetchJobsRef.current = () => void fetchJobs();
@@ -1504,7 +1501,10 @@ export function Chat({
 	// are unique per chat, and a newly-seen running job may still nudge).
 	useEffect(() => {
 		firstFetchRef.current = jobStatusRef.current.size === 0;
+		jobsFailures.current = 0;
+		setJobsSyncError(undefined);
 		void fetchJobs();
+		return () => jobsRequest.current?.abort();
 	}, [fetchJobs]); // identity changes exactly on chatId
 	useServerEvent("jobs-changed", (p) => {
 		if (p.chatId != null && p.chatId !== chatId) return; // ours or unattributed
