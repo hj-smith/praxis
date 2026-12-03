@@ -398,13 +398,24 @@ body {
 	overflow-y: hidden;
 }
 
+.katex[data-tex]:not(.katex-display .katex) {
+	font-size: inherit;
+	vertical-align: baseline;
+}
+
+.katex[data-prose-math] {
+	font: inherit;
+	font-style: normal;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
 /* Inline code and inline math never wrap on the session page (owner,
  * session-appearance-layout): a split box or formula reads badly. A span
  * moves to the next line whole; one wider than its column scrolls sideways
  * as the last resort (the adaptive question layout widens the card first).
- * inline-block + baseline-source:first keeps the text on the line's
- * baseline; a scroller's baseline would otherwise drop to its bottom edge.
- * (KaTeX's glyph room: below.) */
+ * Inline code retains its inline-block baseline rule. Math scrollers use
+ * inline flex below so their baseline survives overflow in WebKit. */
 [data-session-surface] [data-streamdown="inline-code"],
 [data-session-surface] :not(.katex-display) > .katex {
 	display: inline-block;
@@ -436,6 +447,14 @@ body {
 	vertical-align: baseline;
 	baseline-source: first;
 }
+/* Scrollable inline-blocks fall back to their bottom edge in WebKit.
+ * Inline flex boxes keep the baseline of the formula and touching text. */
+[data-session-surface] :not(.katex-display) > .katex,
+[data-session-surface] .lh-nobreak:has(.katex) {
+	display: inline-flex;
+	align-items: baseline;
+}
+
 [data-session-surface] .lh-nobreak [data-streamdown="inline-code"],
 [data-session-surface] .lh-nobreak .katex {
 	max-width: none;
@@ -470,6 +489,7 @@ body {
 	overflow: visible;
 }
 [data-session-surface] [data-streamdown="table"] :is(th, td) .lh-nobreak:has(.katex) {
+	display: inline-block;
 	padding: 0;
 	margin: 0;
 	max-width: none;
