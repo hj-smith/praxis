@@ -531,6 +531,83 @@ export interface IncrementalLayoutOptions {
 	logicalEdges?: ReadonlyArray<LayoutEdge>;
 	/** The imp chain linkage for the midpoint anchor (see SimOptions). */
 	impLinks?: ReadonlyArray<ImpLink>;
+	/** Opening a view fixes existing positions and only places new nodes. */
+	placeMissingOnly?: boolean;
+}
+
+function placeMissingPositions(
+	nodes: ReadonlyArray<Pick<GraphNode, "id">>, edges: ReadonlyArray<LayoutEdge>, previous: ReadonlyMap<string, Position>,
+): Map<string, Position> {
+	const positions = new Map<string, Position>();
+	const neighbors = new Map(nodes.map(({ id }) => [id, new Set<string>()]));
+	for (const { id } of nodes) {
+		const saved = previous.get(id);
+		if (saved) positions.set(id, saved);
+	}
+	if (positions.size === nodes.length) return positions;
+	for (const { from, to } of edges) {
+		if (from === to || !neighbors.has(from) || !neighbors.has(to)) continue;
+		neighbors.get(from)!.add(to);
+		neighbors.get(to)!.add(from);
+	}
+	const spacing = 48;
+	const columns = Math.ceil(Math.sqrt(nodes.length));
+	let minX = Infinity, maxX = -Infinity, maxY = -Infinity;
+	for (const point of positions.values()) {
+		minX = Math.min(minX, point.x);
+		maxX = Math.max(maxX, point.x);
+		maxY = Math.max(maxY, point.y);
+	}
+	const startX = positions.size ? (minX + maxX) / 2 - columns * spacing / 2 : 0;
+	const startY = positions.size ? maxY + spacing : 0;
+	const queue = [...positions.keys()];
+	let cursor = 0, roots = 0;
+	const spread = () => {
+		for (; cursor < queue.length; cursor++) {
+			const parent = queue[cursor]!;
+			let lane = 0;
+			for (const id of neighbors.get(parent)!) {
+				if (positions.has(id)) continue;
+				let x = 0, y = 0, count = 0;
+				for (const adjacent of neighbors.get(id)!) {
+					const point = positions.get(adjacent);
+					if (point) { x += point.x; y += point.y; count++; }
+				}
+				const angle = seededRandom(parent)() * Math.PI * 2 + lane * 2.39996323;
+				const radius = spacing * Math.sqrt(1 + lane++ / 5);
+				positions.set(id, { x: x / count + Math.cos(angle) * radius, y: y / count + Math.sin(angle) * radius });
+				queue.push(id);
+			}
+		}
+	};
+	spread();
+	for (const { id } of nodes) {
+		if (positions.has(id)) continue;
+		positions.set(id, { x: startX + (roots % columns) * spacing * 2, y: startY + Math.floor(roots++ / columns) * spacing * 2 });
+		queue.push(id);
+		spread();
+	}
+	// A few Jacobi steps move only the missing coordinates. Saved neighbors are fixed anchors.
+	for (let iteration = 0; iteration < 3; iteration++) {
+		const updates = new Map<string, Position>();
+		for (const { id } of nodes) {
+			if (previous.has(id)) continue;
+			const point = positions.get(id)!;
+			let dx = 0, dy = 0, count = 0;
+			for (const adjacent of neighbors.get(id)!) {
+				const other = positions.get(adjacent)!;
+				const distance = Math.hypot(other.x - point.x, other.y - point.y);
+				if (!distance) continue;
+				const strength = (distance - spacing) / distance;
+				dx += (other.x - point.x) * strength;
+				dy += (other.y - point.y) * strength;
+				count++;
+			}
+			if (count) updates.set(id, { x: point.x + 0.2 * dx / count, y: point.y + 0.2 * dy / count });
+		}
+		for (const [id, point] of updates) positions.set(id, point);
+	}
+	return positions;
 }
 
 /**
@@ -545,6 +622,7 @@ export function incrementalLayout(
 	previous: ReadonlyMap<string, Position>,
 	options: IncrementalLayoutOptions = {},
 ): Map<string, Position> {
+	if (options.placeMissingOnly) return placeMissingPositions(nodes, edges, previous);
 	const ticks = options.ticks ?? 300;
 	const retention = options.anchorRetention ?? ANCHOR_RETENTION;
 

@@ -15,12 +15,8 @@ import { useT, englishT, type T } from "@/lib/i18n";
  * per-camera-event full-canvas repaints (GPU spikes + coil whine) are
  * gone (at most one draw per frame, and NO frame at all while idle).
  *
- * Layout fallback (ledger absent): ONE synchronous incrementalLayout
- * pass (d3-force, core/layout.ts) inside a useEffect writes world-space
- * x/y, then the positions are handed to the renderer as data. No layout
- * animation ever starts; the only animation is the
- * short hover fade, strictly bounded in time — idle CPU is zero (the
- * loop schedules no rAF until something actually changes).
+ * The opening layout keeps saved positions and places missing points around neighbors.
+ * No opening simulation runs on the canvas.
  *
  * The component's job is everything AROUND drawing: fetch + refetch the
  * snapshot, run the layout, resolve theme colors to hex, filter via the
@@ -31,8 +27,8 @@ import { useT, englishT, type T } from "@/lib/i18n";
  * renderer that draws whatever data it is given, never questioning it.
  *
  * Visual semantics, all preserved verbatim from the sigma era:
- *   - Node labels (the short extractor-coined names) wrap under the
- *     node; one GLOBAL zoom gate fades them together (no per-node pop).
+ *   - Node titles wrap underneath their nodes. A screen-space label pass
+ *     gives selected, search and linked names priority within the zoom gate.
  *   - Hover: a soft glow halo in the node's own color at a constant
  *     radius, opacity cross-faded ~180ms with the name brightening on
  *     the same factor; the whole halo is hit-testable (picking pad).
@@ -184,49 +180,6 @@ export function graphVisibleIds(snapshot: Pick<GraphSnapshot, "nodes" | "impLink
  *  the server derives the same join on its next read. */
 export function renameSessionsPatch(snapshot: Pick<GraphSnapshot, "sessions">, id: string, title: string): void {
 	snapshot.sessions[id] = title;
-}
-
-/** Seed positions for nodes the ledger doesn't know yet (hygiene,
- *  2026-09-23 fix wave): they used to fall through to a ?? 0 and dump
- *  at the origin. Place them on a deterministic ring around the known
- *  positions' centroid — angle hashed from the id (FNV-1a), golden-angle
- *  spiral offset so even hash collisions spread. Stable across
- *  remounts, far enough off the mass to see, and they relax with the
- *  pack on the next drag. In-place on the provided map; pure otherwise. */
-export function seedMissingNodePositions(
-	nodes: readonly { id: string }[],
-	positions: Map<string, { x: number; y: number }>,
-): Map<string, { x: number; y: number }> {
-	if (positions.size === 0 || nodes.every((n) => positions.has(n.id))) return positions;
-	let minX = Infinity;
-	let minY = Infinity;
-	let maxX = -Infinity;
-	let maxY = -Infinity;
-	for (const p of positions.values()) {
-		if (p.x < minX) minX = p.x;
-		if (p.y < minY) minY = p.y;
-		if (p.x > maxX) maxX = p.x;
-		if (p.y > maxY) maxY = p.y;
-	}
-	const cx = (minX + maxX) / 2;
-	const cy = (minY + maxY) / 2;
-	const radius = Math.max(maxX - minX, maxY - minY, 40) * 0.7 + 20;
-	const missing = nodes.filter((n) => !positions.has(n.id));
-	missing.forEach((n, i) => {
-		// FNV-1a hash → [0,1) → angle; the golden-angle spiral offset
-		// both spreads collisions and staggers long paths deterministically.
-		let h = 0x811c9dc5;
-		for (let c = 0; c < n.id.length; c++) {
-			h ^= n.id.charCodeAt(c);
-			h = (h * 0x01000193) >>> 0;
-		}
-		const angle = ((h / 0xffffffff) * 2 * Math.PI + i * 2.39996323) % (2 * Math.PI);
-		positions.set(n.id, {
-			x: cx + Math.cos(angle) * radius,
-			y: cy + Math.sin(angle) * radius,
-		});
-	});
-	return positions;
 }
 
 // ---- Color helpers (canvas wants hex, not oklch) ---------------------------
@@ -1466,41 +1419,12 @@ export function GraphView({
 		return () => document.removeEventListener("pointerdown", onPointerDown);
 	}, [ctxNode, interactions]);
 
-	// Layout (Option A): the positions ledger (written by the server's
-	// incremental settle after every merge) IS the layout — the renderer
-	// receives it as frozen data. The local one-shot forceAtlas2 pass runs
-	// ONLY as a fallback when the ledger is absent (a graph never merged
-	// through the pipeline, e.g. tests or a fresh install).
+	// Reuse the ledger and place only points that do not have coordinates yet.
 	useEffect(() => {
 		if (!snapshot || snapshot.nodes.length === 0) return;
-		// The ledger path: every positioned node uses its resting position;
-		// nodes the ledger doesn't know yet (raced mid-settle) fall through
-		// to seeded scatter below.
-		const ledger = snapshot.positions;
-		if (ledger) {
-			const positions = new Map<string, { x: number; y: number }>();
-			for (const node of snapshot.nodes) {
-				const p = ledger[node.id];
-				if (p) positions.set(node.id, { x: p.x, y: p.y });
-			}
-			if (positions.size > 0) {
-				// Hygiene (2026-09-23 fix wave): nodes the ledger doesn't know
-				// yet (raced mid-settle) get seeded ring positions instead of
-				// the old ?? 0 origin dump.
-				posRef.current = seedMissingNodePositions(snapshot.nodes, positions);
-				return () => {
-					posRef.current = null;
-				};
-			}
-		}
-		// Bootstrap fallback: the ledger is absent (fresh graph) — run
-		// the SAME engine the server settle uses (d3-force via
-		// incrementalLayout, seeded deterministic) and freeze the result.
-		// Deterministic for a given node set across remounts.
-		posRef.current = incrementalLayout(snapshot.nodes, snapshot.edges, new Map());
-		return () => {
-			posRef.current = null;
-		};
+		const positions = new Map(Object.entries(snapshot.positions ?? {}));
+		posRef.current = incrementalLayout(snapshot.nodes, snapshot.edges, positions, { placeMissingOnly: true });
+		return () => { posRef.current = null; };
 	}, [snapshot]);
 
 	// Construct the renderer once the canvas exists; destroy when it goes
@@ -1678,9 +1602,24 @@ export function GraphView({
 		if (node && snapshot) setSelected({ node, sourceIds: snapshot.nodeSessions[node.id] ?? [], anchor: { x: (containerRef.current?.clientWidth ?? 390) / 2, y: 180 } });
 	}, [snapshot]);
 
+	const selectedNodeId = selected?.node.id ?? null;
+	const activeChainIds = useMemo(() => {
+		if (!selectedNodeId) return highlightedIds;
+		const ids = new Set(highlightedIds);
+		for (const chain of historyGraph.chains) {
+			if (chain.conclusion !== selectedNodeId && !chain.premises.includes(selectedNodeId)) continue;
+			if (!visibleIds.has(chain.conclusion) || !chain.premises.every((id) => visibleIds.has(id))) continue;
+			ids.add(chain.conclusion);
+			for (const id of chain.premises) ids.add(id);
+		}
+		return ids;
+	}, [selectedNodeId, highlightedIds, historyGraph, visibleIds]);
 	useEffect(() => {
 		rendererRef.current?.setHighlightedNodes(highlightedIds);
 	}, [highlightedIds, isEmpty]);
+	useEffect(() => {
+		rendererRef.current?.setLabelPriorities(selectedNodeId, query.trim() ? visibleIds : null, activeChainIds);
+	}, [selectedNodeId, query, visibleIds, activeChainIds, isEmpty]);
 
 	useEffect(() => {
 		const renderer = rendererRef.current;
@@ -1710,15 +1649,14 @@ export function GraphView({
 		rendererRef.current?.setRegionTuning(regionTuning);
 	}, [regionTuning, isEmpty]);
 
-	// Feed #5 — physics tuning: rebuilds the live sim in place (drag pins
-	// survive; a mid-settle change re-anneals, the honest response). Same
-	// isEmpty dep as Feed #4 — see there.
+	// Feed #5 — apply the initial knobs without moving the saved map.
+	// Deliberate changes after mounting still reshape it.
 	useEffect(() => {
 		rendererRef.current?.setPhysicsTuning(physicsTuning);
 	}, [physicsTuning, isEmpty]);
 
 	const spaceNodes = useMemo(() => {
-		if (!snapshot) return [];
+		if (!snapshot || !perspective) return [];
 		const chains = new Map(snapshot.chains.map((chain) => [chain.id, chain]));
 		return snapshot.nodes.map((node) => {
 			const chain = chains.get(node.id);
