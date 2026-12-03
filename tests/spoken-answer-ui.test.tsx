@@ -96,7 +96,7 @@ describe("recorded answers", () => {
 	let microphoneDenied = false;
 	let emptyTranscript = false;
 	let holdResponseFor: "stt" | "assess" | "analyze" | null = null;
-	let analysisFails: "recognition" | "analysis" | false = false;
+	let analysisFails: "recognition" | "analysis" | "network" | false = false;
 	let releaseResponse: (() => void) | undefined;
 
 	class Recorder {
@@ -137,7 +137,8 @@ describe("recorded answers", () => {
 				const response = url.endsWith("/assess")
 					? assessmentFails ? new Response("offline", { status: 503 }) : Response.json(assessment)
 					: url.endsWith("/analyze")
-						? analysisFails === "recognition" ? new Response("offline", { status: 503 }) : Response.json({
+						? analysisFails === "recognition" ? Response.json({ detail: "recognition_failed" }, { status: 503 })
+							: analysisFails === "network" ? new Response("404 page not found", { status: 404 }) : Response.json({
 							...analysis, transcript: emptyTranscript ? "" : analysis.transcript, analysisFailed: analysisFails === "analysis",
 						})
 						: Response.json({ text: emptyTranscript ? "" : "我们四位。", lang: "zh", words: [], durationMs: 1500 });
@@ -272,6 +273,15 @@ describe("recorded answers", () => {
 		assert.deepEqual(requests.map(({ url }) => url), ["/api/speech/analyze", "/api/speech/stt"]);
 		assert.equal(result!.transcript, "我们四位。");
 		assert.equal(host.querySelector('[role="alert"]'), null);
+	});
+
+	it("does not re-upload a recording when the gateway loses the analysis response", async () => {
+		await mount(<MicrophoneInput lang="en" analyse onTranscript={() => assert.fail("No transcript yet")} />);
+		analysisFails = "network";
+		await click("Speak your answer");
+		await click("Stop recording");
+		assert.deepEqual(requests.map(({ url }) => url), ["/api/speech/analyze"]);
+		assert.ok(host.querySelector('[role="alert"]'));
 	});
 
 	for (const { name, question, lang, target, sent } of [

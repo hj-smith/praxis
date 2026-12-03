@@ -105,7 +105,16 @@ export function MicrophoneInput({
 		}
 		if (analyse) {
 			setProcessing("analysing");
-			const analysis = await analyzeAudio(blob, lang, expected, context).catch(() => undefined);
+			let analysis: Awaited<ReturnType<typeof analyzeAudio>>;
+			try {
+				analysis = await analyzeAudio(blob, lang, expected, context);
+			} catch {
+				if (mounted.current) {
+					setProcessing(null);
+					setMessage(t("lang.answer.transcriptionFailed"));
+				}
+				return;
+			}
 			if (!mounted.current) return;
 			if (analysis) {
 				setProcessing(null);
