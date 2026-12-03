@@ -1,3 +1,4 @@
+import { date_diff, default_w, forgetting_curve } from "ts-fsrs";
 import type { ChatRecord, GraphChain, GraphNode, GraphSnapshot } from "./contracts.ts";
 import type { LanguageContext } from "./contracts/language.ts";
 import type { LhMessage } from "./native-messages.ts";
@@ -9,6 +10,7 @@ import {
 } from "./graph-mutations.ts";
 import {
 	checkReviewEventsOf,
+	isTaughtNode,
 	reviewEventsOf,
 	reviewSnapshotFromEvents,
 	REVIEW_DEFAULTS,
@@ -376,11 +378,80 @@ export function terrainViewEdges(chains: readonly Pick<GraphChain, "id" | "premi
 		: [...chain.premises.map((from) => ({ from, to: chain.id })), { from: chain.id, to: chain.conclusion }]);
 }
 
-export function memoryBand(item: ReviewItem | undefined, at: number): TerrainMemoryBand {
+export function memoryBand(item: Pick<ReviewItem, "reps" | "state" | "due" | "retrievability"> | undefined, at: number): TerrainMemoryBand {
 	if (item === undefined || item.reps === 0) return "unpracticed";
-	if (item.lapses > 0) return "forgotten";
-	if (Date.parse(item.due) <= at) return "due";
-	return item.retrievability! >= 0.9 ? "stable" : "fading";
+	const due = Date.parse(item.due) <= at;
+	const recall = item.retrievability ?? 0;
+	if (item.state === "relearning" || (due && recall < 0.5)) return "forgotten";
+	if (due) return "due";
+	return recall >= 0.9 ? "stable" : "fading";
+}
+
+export type NodeLearnStage = "fog" | "frontier" | "seen" | "lit";
+
+export interface NodeLearnState {
+	stage: NodeLearnStage;
+	brightness: number;
+	dueRing: boolean;
+	struggling: boolean;
+	masteredGold: boolean;
+}
+
+export type NodeLearnMemory = Pick<ReviewItem, "reps" | "due" | "retrievability" | "state" | "routing" | "stability" | "lastReview">;
+
+/** Advance a live overview between fetches using the same FSRS curve as memoryAtTime. */
+export function liveRetrievability(item: NodeLearnMemory, at: number): number | undefined {
+	if (!item.lastReview || item.state === "new") return item.retrievability;
+	const days = Math.max(date_diff(new Date(at), new Date(item.lastReview), "days"), 0);
+	return forgetting_curve(default_w, days, +item.stability.toFixed(8));
+}
+
+/** Resolve teaching provenance against actual source sessions at the cursor. */
+export function taughtNodeIds(
+	nodes: readonly Pick<GraphNode, "id" | "provenance">[],
+	sessions: TerrainHistory["sessions"],
+	at: number,
+): Set<string> {
+	const teachingSessions = new Set(Object.entries(sessions)
+		.filter(([, session]) => session.kind !== "practice" && Date.parse(session.createdAt) <= at)
+		.map(([id]) => id));
+	return new Set(nodes.filter((node) => isTaughtNode(node) &&
+		node.provenance.some(({ chatId }) => teachingSessions.has(chatId))).map(({ id }) => id));
+}
+
+/** Nodes, chains, memories and teaching evidence are snapshots at the selected instant. */
+export function computeNodeLearnStates(
+	nodes: readonly Pick<GraphNode, "id">[],
+	chains: readonly Pick<GraphChain, "premises" | "conclusion">[],
+	memories: ReadonlyMap<string, NodeLearnMemory>,
+	taughtSet: ReadonlySet<string>,
+	at: number,
+): Map<string, NodeLearnState> {
+	const lit = new Set(nodes.filter(({ id }) => (memories.get(id)?.reps ?? 0) > 0).map(({ id }) => id));
+	const conclusions = new Set<string>();
+	const ready = new Set<string>();
+	for (const { premises, conclusion } of chains) {
+		conclusions.add(conclusion);
+		if (premises.every((id) => lit.has(id))) ready.add(conclusion);
+	}
+
+	const states = new Map<string, NodeLearnState>();
+	for (const { id } of nodes) {
+		const item = memories.get(id);
+		if (item && item.reps > 0) {
+			const recall = item.retrievability ?? 0.5;
+			const brightness = Math.max(0.35, Math.min(1, 0.35 + 0.65 * recall));
+			const dueRing = Date.parse(item.due) <= at || recall < 0.85;
+			const struggling = item.state === "relearning" || item.routing === "teaching";
+			states.set(id, { stage: "lit", brightness, dueRing, struggling,
+				masteredGold: !dueRing && !struggling && item.stability >= 30 });
+		} else {
+			const stage = taughtSet.has(id) ? "seen" : !conclusions.has(id) || ready.has(id) ? "frontier" : "fog";
+			const brightness = stage === "seen" ? 0.55 : stage === "frontier" ? 0.35 : 0.18;
+			states.set(id, { stage, brightness, dueRing: false, struggling: false, masteredGold: false });
+		}
+	}
+	return states;
 }
 
 export function createTerrainHistory(chats: readonly TerrainHistoryChat[], nodes: readonly GraphNode[] = []): TerrainHistory {

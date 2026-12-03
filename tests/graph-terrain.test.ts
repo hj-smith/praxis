@@ -5,6 +5,9 @@ import type { GraphChain, GraphNode } from "../src/core/contracts.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import {
 	computeElevations,
+	computeNodeLearnStates,
+	liveRetrievability,
+	taughtNodeIds,
 	createTerrainSampler,
 	paintTerrainGrid,
 	sampleTerrainGrid,
@@ -307,14 +310,88 @@ describe("terrain memory bands", () => {
 		assert.equal(memoryBand({ ...item, reps: 0, due: iso(T0 - DAY) }, T0), "unpracticed");
 	});
 
-	it("marks any recorded lapse as forgotten, before due/stable", () => {
-		assert.equal(memoryBand({ ...item, lapses: 1 }, T0), "forgotten");
-		assert.equal(memoryBand({ ...item, lapses: 1 }, T0 + DAY), "forgotten");
+	it("recovers after a historical lapse and detects current forgetting", () => {
+		const recovered = { ...item, lapses: 1, reps: 3 };
+		assert.equal(memoryBand(recovered, T0), "stable");
+		assert.equal(memoryBand(recovered, T0 + DAY), "due");
+		assert.equal(memoryBand({ ...recovered, state: "relearning" }, T0), "forgotten");
+		assert.equal(memoryBand({ ...recovered, retrievability: 0.49 }, T0), "fading");
+		assert.equal(memoryBand({ ...recovered, retrievability: 0.49 }, T0 + DAY), "forgotten");
+		assert.equal(memoryBand({ ...recovered, retrievability: 0.5 }, T0 + DAY), "due");
 	});
 
 	it("includes the due-time and 0.9 retention boundaries", () => {
 		assert.equal(memoryBand(item, T0 + DAY), "due");
 		assert.equal(memoryBand({ ...item, retrievability: 0.9 }, T0), "stable");
 		assert.equal(memoryBand({ ...item, retrievability: 0.899 }, T0), "fading");
+	});
+});
+
+describe("node learning states", () => {
+	const item: ReviewItem = {
+		id: "lit", name: "lit", statement: "lit", state: "review", due: iso(T0 + 2 * DAY),
+		lastReview: iso(T0), reps: 3, lapses: 1, stability: 30, retrievability: 0.95,
+	};
+
+	it("distinguishes imported roots, complete alternative chains, and partially learned premises", () => {
+		const ids = ["root", "frontier", "fog", "seen", "lit", "fading", "due", "routing", "relearning"];
+		const nodes = ids.map((id) => node(id, T0, id === "seen" ? "teach" : "src_notes"));
+		const chains = [
+			chain("blocked", ["lit", "seen"], "fog"),
+			chain("alternate-blocked", ["root", "seen"], "frontier"),
+			chain("alternate-open", ["lit", "fading"], "frontier"),
+		];
+		const memories = new Map([
+			["lit", item],
+			["seen", { ...item, reps: 0 }],
+			["fading", { ...item, retrievability: 0.7 }],
+			["due", { ...item, due: iso(T0) }],
+			["routing", { ...item, routing: "teaching" as const }],
+			["relearning", { ...item, state: "relearning" as const }],
+		]);
+		const states = computeNodeLearnStates(nodes, chains, memories, new Set(["seen", "lit"]), T0);
+		assert.deepEqual([...states.values()].map(({ stage }) => stage),
+			["frontier", "frontier", "fog", "seen", "lit", "lit", "lit", "lit", "lit"]);
+		assert.deepEqual(states.get("lit"), { stage: "lit", brightness: 0.35 + 0.65 * 0.95, masteredGold: true,
+			dueRing: false, struggling: false });
+		assert.equal(states.get("fading")!.brightness, 0.35 + 0.65 * 0.7);
+		assert.equal(states.get("fading")!.dueRing, true);
+		assert.equal(states.get("due")!.dueRing, true);
+		for (const id of ["fading", "due", "routing", "relearning"]) assert.equal(states.get(id)!.masteredGold, false);
+		for (const id of ["routing", "relearning"]) assert.equal(states.get(id)!.struggling, true);
+	});
+
+	it("replays teaching, review, and decay at the selected time", () => {
+		const n = node("a", T0, "src_notes");
+		n.provenance.push({ chatId: "teach", messageId: "intro" }, { chatId: "practice", messageId: "question" });
+		const firstReview = T0 + 2 * DAY;
+		const history = createTerrainHistory([
+			{ id: "teach", createdAt: iso(T0 + DAY), messages: [] },
+			{ id: "practice", kind: "practice", createdAt: iso(T0), messages: round("t", [n.id], "solved", "R0", firstReview) },
+		], [n]);
+		const state = (at: number) => computeNodeLearnStates([n], [], memoryAtTime([n], history, at),
+			taughtNodeIds([n], history.sessions, at), at).get(n.id)!;
+		assert.equal(state(T0).stage, "frontier");
+		assert.equal(state(T0 + DAY).stage, "seen");
+		assert.equal(state(firstReview).stage, "lit");
+		assert.equal(state(firstReview).brightness, 1);
+		const later = firstReview + 40 * DAY;
+		assert.ok(state(later).brightness < state(firstReview).brightness);
+		assert.equal(state(later).dueRing, true);
+		const live = memoryAtTime([n], history, firstReview).get(n.id)!;
+		assert.equal(liveRetrievability(live, later), memoryAtTime([n], history, later).get(n.id)!.retrievability);
+	});
+
+	it("computes 5,000 node states within 50 ms", (t) => {
+		const nodes = Array.from({ length: 5000 }, (_, i) => ({ id: String(i) }));
+		const chains = nodes.slice(2).map(({ id }, i) => ({ conclusion: id, premises: [String(i), String(i + 1)] }));
+		const memories = new Map(nodes.slice(0, 2500).map(({ id }) => [id, item]));
+		const taught = new Set(["3000"]);
+		const start = performance.now();
+		const states = computeNodeLearnStates(nodes, chains, memories, taught, T0);
+		const elapsed = performance.now() - start;
+		t.diagnostic(`5,000 nodes / ${chains.length} chains: ${elapsed.toFixed(2)} ms`);
+		assert.equal(states.size, 5000);
+		assert.ok(elapsed < 50);
 	});
 });

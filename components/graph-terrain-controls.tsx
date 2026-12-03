@@ -4,7 +4,7 @@ import { useT } from "@/lib/i18n";
 import { useRef, useState } from "react";
 import { Layers3Icon, MountainIcon, SlidersHorizontalIcon } from "lucide-react";
 import { usePopoverDismiss } from "./popover-dismiss";
-import type { NodeTerrainState } from "./graph-canvas";
+import type { TerrainMemoryBand } from "@/src/core";
 import { SourceLearningAction } from "./graph-learning";
 
 export interface TerrainFilters {
@@ -36,7 +36,7 @@ export function GraphTerrainControls({
 		+ "text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-accent "
 		+ "aria-pressed:border-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground "
 		+ "focus-visible:outline-2 focus-visible:outline-ring";
-	const states: NodeTerrainState["memory"][] = ["unpracticed", "stable", "fading", "due", "forgotten"];
+	const states: TerrainMemoryBand[] = ["unpracticed", "stable", "fading", "due", "forgotten"];
 	return (
 		<div ref={rootRef} className="lh-no-drag relative flex shrink-0 gap-1 sm:gap-2" data-testid="terrain-controls">
 			<button type="button" aria-pressed={terrain} data-testid="terrain-mode" onClick={() => onTerrain(!terrain)}
@@ -100,16 +100,22 @@ export function GraphTerrainControls({
 				<summary className="w-fit cursor-pointer py-1">{t("terrain.legend")}</summary>
 				<p className="mt-1">{t("terrain.elevationHint")}</p>
 				<p className="mt-1">{t("terrain.memoryHint")}</p>
-				<div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
-					{states.map((state) => <span key={state} className="inline-flex items-center gap-1.5">
-						<span aria-hidden="true" className={
-							state === "forgotten" ? "size-2.5 rotate-45 border-2 border-[#a43c24] dark:border-[#f1a894]"
-								: state === "due" ? "size-3 rounded-full border-[3px] border-[#87610b] dark:border-[#ffd966]"
-									: state === "unpracticed" ? "size-3 rounded-full border border-dashed border-current"
-										: state === "stable" ? "size-2.5 rounded-full bg-[#42692b] dark:bg-[#b4d88e]"
-											: "size-2.5 rounded-full bg-[#246d9c] dark:bg-[#8dc7e9]"
-						} />{t(`terrain.${state}`)}
-					</span>)}
+				<div className="mt-2 grid grid-cols-2 gap-2" data-testid="terrain-learning-legend">
+					{([
+						["lit", "bg-primary"],
+						["due", "border border-warning bg-primary/45"],
+						["seen", "border border-primary/80 bg-primary/25"],
+						["frontier", "border border-primary/70"],
+						["fog", "scale-75 border border-muted-foreground/30 bg-muted-foreground/20"],
+						["struggling", "bg-primary/65 after:absolute after:-right-0.5 after:-top-0.5 after:size-1.5 after:rounded-full after:bg-error"],
+						["gold", "scale-75 bg-primary ring-1 ring-warning/65 ring-offset-1 ring-offset-card"],
+						["powered", "scale-y-15 bg-primary/75"],
+					] as const).map(([key, swatch]) => (
+						<span key={key} className="inline-flex items-center gap-1.5">
+							<span aria-hidden="true" className={`relative size-3 shrink-0 rounded-full ${swatch}`} />
+							{t(`terrain.learn.${key}`)}
+						</span>
+					))}
 				</div>
 			</details>
 			{perspective && <p className="mt-1 text-xs text-muted-foreground">{t("terrain.tiltHint")}</p>}
