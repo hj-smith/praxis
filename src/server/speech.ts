@@ -81,7 +81,6 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 					form.set("initial_prompt", terms);
 					form.set("hotwords", terms);
 					form.set("vad_filter", "true");
-					if (!form.has("engine")) form.set("engine", "whisper");
 				}
 				body = form;
 				headers.delete("Content-Type");

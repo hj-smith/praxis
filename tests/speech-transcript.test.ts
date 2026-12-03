@@ -56,7 +56,7 @@ test("allows spoken numbers to be formatted while rejecting changed values, prec
 	}
 });
 
-test("passes question hints to Whisper and retries cleanup on text without sending audio again", async () => {
+test("passes question hints to the recognizer and retries cleanup on text without sending audio again", async () => {
 	const question = "为什么玻璃的体积变小了？";
 	const text = "因为原子间距变小";
 	let recognized = 0;
@@ -65,7 +65,7 @@ test("passes question hints to Whisper and retries cleanup on text without sendi
 		fetch: async (url, init) => {
 			recognized++;
 			const form = await new Request(url, init).formData();
-			assert.equal(form.get("engine"), "whisper");
+			assert.equal(form.get("engine"), null);
 			assert.match(String(form.get("hotwords")), /玻璃/);
 			assert.equal(form.get("hotwords"), form.get("initial_prompt"));
 			return Response.json({ text, lang: "zh" });
