@@ -10,7 +10,7 @@ export function LibraryChoice({ paths, busy, onAdd, onCancel }: {
 	onCancel: () => void;
 }) {
 	const t = useT();
-	const [extract, setExtract] = useState(false);
+	const [extract, setExtract] = useState(true);
 	return (
 		<form data-testid="library-choice" onSubmit={(event) => { event.preventDefault(); onAdd(extract); }}>
 			<p className="text-sm text-muted-foreground">{t("recall.library.pathCount", { n: paths.length })}</p>
