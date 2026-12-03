@@ -11,6 +11,7 @@ import { placementOf, type SourceDirectory, type SourceFolder, type SourceOrgani
 export interface SidebarSession {
 	id: string;
 	title: string;
+	fileNames?: readonly string[];
 	updatedAt: string;
 }
 
@@ -34,7 +35,7 @@ const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: tr
  *   filter (owner, 2026-11-18); a folder whose sessions the type filter
  *   (`include`) hides is hidden, unless it still leads to a shown folder.
  * `sessions` is every session; `include` is the existing type filter;
- * `query` scores titles exactly like the flat list did.
+ * `query` takes the best fuzzy match across the title and file names.
  */
 export function buildSessionTree<T extends SidebarSession>(
 	sessions: readonly T[],
@@ -51,7 +52,7 @@ export function buildSessionTree<T extends SidebarSession>(
 		const parent = placed !== null && folderIds.has(placed) ? placed : null;
 		if (parent !== null) occupied.add(parent);
 		if (options.include && !options.include(session)) continue;
-		const score = query ? fuzzyScore(query, session.title) : 0;
+		const score = query ? fuzzyScore(query, session.title, ...(session.fileNames ?? [])) : 0;
 		if (score === null) continue;
 		const list = sessionsByFolder.get(parent) ?? [];
 		list.push({ type: "session", session, score });

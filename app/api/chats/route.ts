@@ -1,6 +1,6 @@
 import { isLanguageContext, type GraphContextPick } from "@/src/core";
 import {
-	backfillSessionTitles, compactionInFlight, createSeededSession, hiddenReviewId, isTurnRunning, listChatsWithUnreadable,
+	backfillSessionTitles, compactionInFlight, createSeededSession, hiddenReviewId, isTurnRunning, listChatsWithUnreadable, stores,
 } from "@/src/server";
 import type { ChatListItem } from "@/src/core";
 
@@ -30,7 +30,7 @@ export async function GET(req?: Request) {
 }
 
 export async function POST(req: Request) {
-	let body: { title?: unknown; kind?: unknown; graphContext?: unknown; language?: unknown };
+	let body: { title?: unknown; kind?: unknown; graphContext?: unknown; language?: unknown; lessonSourceId?: unknown };
 	try {
 		const text = await req.text();
 		body = text === "" ? {} : JSON.parse(text);
@@ -48,6 +48,12 @@ export async function POST(req: Request) {
 			typeof p === "object" && p !== null && typeof p.id === "string"
 			&& typeof p.name === "string" && typeof p.statement === "string")
 		: [];
-	const chat = createSeededSession(title, kind, body.language, picks);
+	const lessonSourceId = body.lessonSourceId;
+	if (lessonSourceId !== undefined && (picks.length === 0 || kind === "practice" ||
+		!stores.graphStore.readSources().some(({ id }) => id === lessonSourceId))) {
+		return Response.json({ error: "Invalid lesson source" }, { status: 400 });
+	}
+	const chat = createSeededSession(title, kind, body.language, picks,
+		typeof lessonSourceId === "string" ? lessonSourceId : undefined);
 	return Response.json({ id: chat.id, title: chat.title });
 }

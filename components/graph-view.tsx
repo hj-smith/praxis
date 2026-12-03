@@ -64,6 +64,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { createPortal } from "react-dom";
 import { GraphFolderFilterControl, useGraphFolderSelection } from "@/components/graph-folder-filter";
 import { useSourceDirectory } from "@/components/source-directory";
+import { NodeLearningActions, SourceLearningAction } from "@/components/graph-learning";
 import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport } from "@/components/notes-import.tsx";
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
@@ -79,7 +80,7 @@ import { GraphTimeline } from "./graph-timeline";
 import { GraphTerrainControls, type TerrainFilters } from "./graph-terrain-controls";
 import { NodeEpistemicQuickBar } from "./graph-intel-dock";
 import { displayTitle } from "./session-title";
-import { computeElevations, filterGraphAtTime, terrainViewEdges, memoryAtTime, memoryBand, type TerrainGraphSnapshot } from "@/src/core";
+import { computeElevations, filePathLabel, filterGraphAtTime, terrainViewEdges, memoryAtTime, memoryBand, type TerrainGraphSnapshot } from "@/src/core";
 import type { GraphHistoryView, GraphNodeDetail, GraphOverview } from "@/app/api/graph/contract";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
@@ -1019,6 +1020,7 @@ export function GraphView({
 	chainSelectOpen = false,
 	practiceSelection,
 	onPracticeSelectionChange,
+	onBeginSelection,
 	onChainSelectClose,
 	folderFilterSlot,
 }: {
@@ -1033,6 +1035,7 @@ export function GraphView({
 	chainSelectOpen?: boolean;
 	practiceSelection?: ReadonlySet<string>;
 	onPracticeSelectionChange?: (nodes: { id: string; name: string; statement: string }[]) => void;
+	onBeginSelection?: () => void;
 	onChainSelectClose?: () => void;
 }) {
 	const t = useT();
@@ -1047,6 +1050,11 @@ export function GraphView({
 	const [historyData, setHistoryData] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
 	const selectedId = selected?.node.id;
+	useEffect(() => {
+		if (selectedId && window.matchMedia("(max-width: 639px)").matches &&
+			document.activeElement instanceof HTMLElement &&
+			document.activeElement.matches("input, textarea, [contenteditable=true]")) document.activeElement.blur();
+	}, [selectedId]);
 	const [detail, setDetail] = useState<{ id: string; data?: GraphNodeDetail; error?: string } | null>(null);
 	const selectedDetail = detail?.id === selectedId ? detail?.data : undefined;
 	const [hovered, setHovered] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -1112,7 +1120,7 @@ export function GraphView({
 		: [], [snapshot]);
 	const sources = snapshot ? [
 		...Object.entries(snapshot.sessions).map(([id, label]) => ({ id, label })),
-		...Object.entries(snapshot.fileSources).map(([id, label]) => ({ id, label })),
+	...Object.entries(snapshot.fileSources).map(([id, filePath]) => ({ id, label: filePathLabel(filePath), file: true })),
 	] : [];
 	useEffect(() => {
 		const timer = setInterval(() => setPresent(Date.now()), 60_000);
@@ -1895,14 +1903,14 @@ export function GraphView({
 			    against the full-bleed parent) — the row NEVER wraps (owner
 			    rejected the two-row fold); in narrow windows the search is
 			    the flexible element and shrinks instead. */}
-			<div className="lh-no-drag lh-wco-floating absolute right-2 top-2 z-20 flex max-w-[calc(100%-4.5rem)]
+			<div className="lh-no-drag lh-wco-floating pointer-events-none absolute right-2 top-2 flex max-w-[calc(100%-4.5rem)]
 				flex-col items-end gap-2 sm:max-w-[calc(100%-5.5rem)]">
 			{/* z-20 (2026-09-20): the row paints above the cost number below
 			    it — without this, the later-in-DOM cost control layered over
 			    the settings/coverage dropdowns (owner report), still hoverable
 			    and clickable on top of them. The row is a stacking context, so
 			    its open dropdowns cover the number; clicks land on the panel. */}
-			<div className="relative z-20 flex w-full min-w-0 items-start gap-1 sm:gap-2">
+			<div className="pointer-events-auto relative z-20 flex w-full min-w-0 items-start gap-1 sm:gap-2">
 				{/* The actions row (empty-graph chrome wave, owner 2026-09-25):
 				    Import Notes always — the empty graph's entry point; search +
 				    settings only when nodes exist, fading in on their mount. */}
@@ -1944,7 +1952,7 @@ export function GraphView({
 			    row so narrow windows can never push it over the composer
 			    the way the old bottom-left stack did; the whole top-right
 			    cluster is one column, right-aligned. */}
-			{costs && costs.runs.length > 0 && <GraphCostControl costs={costs} />}
+			{costs && costs.runs.length > 0 && <div className="pointer-events-auto"><GraphCostControl costs={costs} /></div>}
 			{pipelineRuns.map((run) => (
 				<div
 					key={run.id}
@@ -1961,14 +1969,21 @@ export function GraphView({
 			{selected && visibleIds.has(selected.node.id) && !isEmpty && (
 				<div
 					ref={cardRef}
+					data-testid="graph-node-detail"
 					// Positioned imperatively in the layout effect above; hidden
 					// until placed so the flip never flashes in the wrong spot.
 					style={{ visibility: "hidden", left: 0, top: 0 }}
 					// lh-no-drag: the card is placed anywhere on the canvas —
 					// when it lands in the top strip it must stay interactive
 					// over home.tsx's drag surface (2026-09-17).
-					className="lh-no-drag absolute z-10 w-80 max-w-[calc(100%-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
+					className="lh-no-drag absolute z-30 max-h-[65dvh] w-96 max-w-[calc(100%-1rem)] overflow-y-auto overscroll-contain rounded-xl border bg-card p-4 text-left shadow-lg max-sm:inset-x-0! max-sm:top-auto! max-sm:bottom-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:pb-[max(1rem,env(safe-area-inset-bottom))]"
 				>
+					<div className="sticky -top-4 z-10 -mx-4 -mt-4 mb-2 flex items-start justify-between gap-2 border-b bg-card px-4 py-2">
+						{selectedDetail && !viewingHistory && liveSnapshot?.propositions.some(({ id }) => id === selectedId) &&
+							<NodeLearningActions key={selected.node.id} node={selectedDetail.node} />}
+						<button type="button" aria-label={t("graph.learn.close")} onClick={() => setSelected(null)}
+							className="ml-auto size-11 shrink-0 rounded-md text-xl text-muted-foreground hover:bg-accent">×</button>
+					</div>
 					<NodeCardText name={selected.node.name} statement={selectedDetail?.node.statement ?? ""} />
 					{detail?.id === selected.node.id && detail.error && <p role="alert" className="text-xs text-destructive">{t("main.loadFailed", { reason: detail.error })}</p>}
 					<div className="mt-1 text-xs text-muted-foreground">
@@ -1981,17 +1996,17 @@ export function GraphView({
 					</div>
 					{selectedDetail && (selected.sourceIds.length > 0 ? (
 						<div className="mt-3 flex flex-col gap-1">
-							<div className="text-xs text-muted-foreground">{t("graph.sessions")}</div>
+							<div className="text-xs text-muted-foreground">{t("terrain.source")}</div>
 							{selected.sourceIds.map((sourceId) => {
-								// An imported-notes file: a STATIC entry — the path,
-								// plain text, never a link (no session to open).
+								// Imported files open through the source action.
 								if (snapshot?.fileSources?.[sourceId] !== undefined) {
 									return (
-										<div key={sourceId} className="flex items-center gap-1.5">
+										<div key={sourceId} className="flex flex-wrap items-center gap-1.5">
 											<FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-											<span className="min-w-0 flex-1 truncate px-2 py-1.5 text-sm text-muted-foreground">
-												{snapshot.fileSources[sourceId]}
+											<span className="min-w-[6rem] flex-1 break-all px-1 py-1.5 text-sm text-muted-foreground">
+												{filePathLabel(snapshot.fileSources[sourceId]!)}
 											</span>
+											{!viewingHistory && <SourceLearningAction source={{ id: sourceId, name: filePathLabel(snapshot.fileSources[sourceId]!) }} />}
 										</div>
 									);
 								}
@@ -2001,7 +2016,7 @@ export function GraphView({
 										<Link
 											href={propositionSessionHref(selectedDetail.node, sourceId)}
 											scroll={false}
-											className="min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-accent"
+											className="min-h-11 min-w-0 flex-1 content-center break-words rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-accent"
 										>
 											{displayTitle(snapshot?.sessions[sourceId] ?? sourceId)}
 										</Link>
@@ -2041,6 +2056,9 @@ export function GraphView({
 					onChainSelectClose?.();
 				}}
 				selectMode={chainSelectOpen}
+				onBeginSelection={onBeginSelection}
+				learningActions
+				sourceLearning
 				controlledSelection={practiceSelection}
 				onSelectionChange={(ids) => {
 					// Resolve ids → nodes against the live snapshot; the

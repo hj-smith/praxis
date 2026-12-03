@@ -68,12 +68,13 @@ import {
 } from "lucide-react";
 import { chainsForSelection, chainSourceDirectory, folderEntryCheck, toggleSourceEntries, formatChainLine, fuzzyScore, sourceFileLabel } from "@/src/core";
 import type { GraphChain, GraphNode, SourceDirectory, SourceEntrySelection } from "@/src/core";
-import type { SourceTrashEntry } from "@/src/core/source-trash";
+import type { SourceTrashEntry } from "@/src/core";
 import { EditableSourceName, SourceDragRow, sourceNameMatches, SourceFolderTree, type OrganizationChange } from "./source-folder-tree";
 import { sourceResponseError } from "./source-directory";
 import { chainRow, useChainNavigation } from "./chain-navigation";
 import { useServerEvent, useServerResync } from "./server-events";
 import { TopBar } from "@/components/top-bar";
+import { NodeLearningActions, SourceLearningAction } from "./graph-learning";
 import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers";
 import { DeleteSourceActions } from "@/components/delete-source-dialog";
 import { LatexGlyph } from "@/components/latex-glyph";
@@ -126,6 +127,9 @@ export function ChainTableBody({
 	onClose,
 	selectMode,
 	onSelect,
+	onBeginSelection,
+	learningActions,
+	sourceLearning,
 	directory: fullDirectory,
 	onOrganizationChange,
 	selectedFolders = new Set<string>(),
@@ -174,6 +178,9 @@ export function ChainTableBody({
 	 *  selection becomes. */
 	selectMode?: boolean;
 	onSelect?: () => void;
+	onBeginSelection?: () => void;
+	learningActions?: boolean;
+	sourceLearning?: boolean;
 }) {
 	const t = useT();
 	const [creatingFolder, setCreatingFolder] = useState(false);
@@ -332,6 +339,8 @@ export function ChainTableBody({
 				<span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
 					{t("graph.count.chains", { n: chains.length })} · {t("graph.count.nodes", { n: nodes.length })}
 				</span>
+				{onBeginSelection && !selectMode && <button type="button" onClick={onBeginSelection}
+					className="lh-no-drag min-h-9 shrink-0 rounded-lg border px-2 text-xs hover:bg-accent">{t("graph.learn.pick")}</button>}
 				{onOrganizationChange && <button type="button" aria-label={t("graph.add.folder")} data-testid="add-source-folder"
 					onClick={() => setCreatingFolder(true)} className="lh-no-drag rounded-lg p-2 text-muted-foreground hover:bg-accent"><FolderPlusIcon className="size-4" /></button>}
 				<div className="relative shrink-0">
@@ -344,7 +353,7 @@ export function ChainTableBody({
 						placeholder={t("graph.search.nodes2")}
 						aria-label={t("graph.search.nodes")}
 						spellCheck={false}
-						className="lh-no-drag h-8 w-56 rounded-lg border bg-background pl-8 pr-3 text-xs outline-none placeholder:text-muted-foreground focus:border-ring"
+						className="lh-no-drag h-8 w-28 rounded-lg border bg-background pl-8 pr-3 text-xs outline-none placeholder:text-muted-foreground focus:border-ring sm:w-56"
 					/>
 				</div>
 			<button
@@ -465,6 +474,8 @@ export function ChainTableBody({
 									? <EditableSourceName name={group.label ?? ""} muted={empty} onSave={(name) => onOrganizationChange({ action: "rename-source", id: group.birth!, name })} />
 									: <span className={`min-w-0 flex-1 truncate text-sm font-medium${empty ? " text-muted-foreground/60" : ""}`}>{group.label ?? <span className="text-muted-foreground/60">{t("graph.unlabeled")}</span>}</span>}
 								{group.kind === "notes" && <span className="text-[11px] uppercase tracking-widest text-muted-foreground/60">{t("graph.notes")}</span>}
+								{sourceLearning && group.kind === "notes" && group.birth && !empty &&
+									<SourceLearningAction source={{ id: group.birth, name: group.label ?? group.birth }} />}
 								<TreeCell widthClassName="w-14" align="right" className="text-xs tabular-nums text-muted-foreground">
 									{group.nodeIds.length}
 								</TreeCell>
@@ -616,6 +627,9 @@ export function ChainTableBody({
 							{t("graph.clear")}
 						</button>
 						{selectMode ? (
+							<>
+							{learningActions && <NodeLearningActions selected={nodes.filter((node) => selection.has(node.id))
+								.map(({ id, name, statement }) => ({ id, name, statement }))} />}
 							<button
 								type="button"
 								data-testid="chain-practice-done"
@@ -625,6 +639,7 @@ export function ChainTableBody({
 							>
 								{t("graph.done")}
 							</button>
+							</>
 						) : (
 							<DeleteSourceActions onDelete={onDelete} busy={deleting} />
 						)}
@@ -683,6 +698,9 @@ export function ChainTableOverlay({
 	selectMode,
 	controlledSelection,
 	onSelectionChange,
+	onBeginSelection,
+	learningActions,
+	sourceLearning,
 	keyboardActive = true,
 	registerInteraction = true,
 	pickerChrome = false,
@@ -702,6 +720,9 @@ export function ChainTableOverlay({
 	selectMode?: boolean;
 	controlledSelection?: ReadonlySet<string>;
 	onSelectionChange?: (next: ReadonlySet<string>) => void;
+	onBeginSelection?: () => void;
+	learningActions?: boolean;
+	sourceLearning?: boolean;
 }) {
 	const t = useT();
 	const [query, setQuery] = useState("");
@@ -909,6 +930,9 @@ export function ChainTableOverlay({
 					deleting={deleting}
 					onClose={onClose}
 					selectMode={selectMode}
+					onBeginSelection={onBeginSelection}
+					learningActions={learningActions}
+					sourceLearning={sourceLearning}
 					onSelect={onClose}
 				/>
 			</div>
