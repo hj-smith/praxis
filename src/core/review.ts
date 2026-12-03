@@ -97,7 +97,7 @@ export interface ReviewEvent {
 	correct?: boolean;
 	confusionPair?: [string, string];
 	questionType?: string;
-	source?: "practice" | "check" | "probe" | "xueban";
+	source?: "practice" | "check" | "probe" | "xueban" | "graph-quiz";
 	client?: "web";
 	channel?: "spoken" | "heard" | "typed";
 	nodeId: string;

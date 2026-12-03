@@ -1,4 +1,6 @@
 import * as fs from "node:fs";
+import { graphLearningStore } from "../store/graph-learning.ts";
+import { readableGraphSources, previousGraphLesson } from "./graph-learning.ts";
 import { LEDGER_FILES, POSITIONS_FILE } from "../../config.ts";
 import type { GraphHistoryView, GraphNodeDetail, GraphNodeOutline, GraphOverview } from "../../app/api/graph/contract.ts";
 import { createTerrainHistory, memoryAtTime, memoryBand, type TerrainGraphSnapshot } from "../core/graph-terrain.ts";
@@ -68,6 +70,12 @@ function graphSources(nodes: readonly GraphNode[]) {
 	return { sessions, fileSources, records, listed, sources };
 }
 
+function graphTerrain(records: readonly NonNullable<ReturnType<typeof stores.chatStore.getChat>>[], nodes: readonly GraphNode[]) {
+	const terrain = createTerrainHistory(records, nodes);
+	terrain.events.push(...graphLearningStore.events());
+	return terrain;
+}
+
 /** The initial canvas needs only one set of nodes and present-day memory.
  *  Full review events, the timeline, and epistemic derivation are demand reads. */
 export function graphOverview(): GraphOverview {
@@ -82,20 +90,20 @@ export function graphOverview(): GraphOverview {
 			return { id, members, label: sessions[id] ?? (file === undefined ? null : names[id] ?? sourceFileLabel(file)) };
 		});
 	attachImpToCommunities(clusters, graph.nodes, graph.chains);
-	const terrain = createTerrainHistory([...records.values()], graph.nodes);
+	const terrain = graphTerrain([...records.values()], graph.nodes);
 	const at = Date.now();
 	const memories: GraphOverview["memories"] = {};
 	for (const [id, item] of memoryAtTime(graph.nodes, terrain, at)) {
 		if (item.reps > 0) {
-			const { reps, due, retrievability, state, routing, stability, lastReview } = item;
-			memories[id] = { reps, due, retrievability, state, routing, stability, lastReview, band: memoryBand(item, at) };
+			const { reps, due, retrievability, state, routing, stability, lastReview, verified } = item;
+			memories[id] = { reps, due, retrievability, state, routing, stability, lastReview, verified, band: memoryBand(item, at) };
 		}
 	}
 	const positions = stores.graphStore.readPositions();
 	return {
 		...geometry, nodes: nodes.map(graphNodeOutline),
 		chains: graph.chains.map((chain) => ({ ...chain, provenance: [] })),
-		sessions, fileSources, clusters, at, memories, terrainSessions: terrain.sessions,
+		sessions, fileSources, clusters, at, memories, terrainSessions: terrain.sessions, selfKnownIds: graphLearningStore.knownIds(),
 		hasHistory: nodes.length > 0 || listed.length > 0 || sources.length > 0 ||
 			(stores.graphStore.readMutations?.().length ?? 0) > 0 || (stores.graphStore.readEpistemic?.().length ?? 0) > 0,
 		...(Object.keys(positions).length > 0 ? { positions } : {}),
@@ -112,7 +120,7 @@ export function graphHistoryView(): GraphHistoryView {
 	const mutations = stores.graphStore.readMutations?.() ?? [];
 	const epistemicLines = stores.graphStore.readEpistemic?.() ?? [];
 	return {
-		terrain: createTerrainHistory([...records.values()], graph.nodes),
+		terrain: graphTerrain([...records.values()], graph.nodes),
 		timeline: createGraphHistory({ nodeLines, chainLines, nodes: graph.nodes, chats: [...chats.values()], sources, mutations, epistemicLines }),
 		mutations: mutations.map(({ id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds, deletedNodes, deletedChains }) => ({
 			id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds,
@@ -161,12 +169,15 @@ export function graphNodeDetail(id: string): GraphNodeDetail | null {
 				createdAt: chain.createdAt, provenance: chain.provenance };
 		}
 	}
-	const { records } = graphSources(view.nodes);
-	const reviewEvents = createTerrainHistory([...records.values()], graph.nodes).events.filter((event) => event.nodeId === id);
+	const { records, fileSources } = graphSources(view.nodes);
+	const reviewEvents = graphTerrain([...records.values()], graph.nodes).events.filter((event) => event.nodeId === id);
 	const epistemic = live && !id.startsWith("arg_")
 		? deriveEpistemicMap(graph.nodes, stores.graphStore.readEpistemic?.(), graph.chains)[id]
 		: undefined;
-	return { node, reviewEvents, epistemic };
+	return { node, reviewEvents, epistemic,
+		readableSourceIds: readableGraphSources(node, fileSources),
+		previousLessonId: live ? previousGraphLesson(id) : undefined,
+	};
 }
 
 /** The graph view's cost surface (GET /api/graph/costs — the 2026-09 cost

@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "@/lib/i18n";
 import { quoteFilePath, type GraphContextPick } from "@/src/core";
 import { SessionStarter } from "./start-session";
 import { openModelPicker, selectedModelUnavailable, useModelSetup } from "./setup-cta";
 import { SetupDialog } from "./setup-dialog";
+import { ToolContentResponse } from "./ai-elements/message";
+import type { ReviewEvent } from "@/src/core";
 import { useServerEvent } from "./server-events";
 
 type Mode = "teach" | "practice";
@@ -40,7 +42,7 @@ export function sourceSessionRequest(lesson: SourceLesson, title: string) {
 	return { ...nodeSessionRequest("teach", lesson.propositions, title), lessonSourceId: lesson.id };
 }
 
-function useLearningStart() {
+function useLearningStart(withJourney?: (href: string) => string) {
 	const t = useT();
 	const router = useRouter();
 	const { catalog, zeroKeys } = useModelSetup(true);
@@ -66,7 +68,8 @@ function useLearningStart() {
 			openModelPicker();
 			return;
 		}
-		router.push(await starter.current.start(body, fetch, JSON.stringify(catalog?.slots.strong), prompt));
+		const href = await starter.current.start(body, fetch, JSON.stringify(catalog?.slots.strong), prompt);
+		router.push(withJourney?.(href) ?? href);
 	};
 	return {
 		busy, run, start,
@@ -77,9 +80,17 @@ function useLearningStart() {
 	};
 }
 
-export function NodeLearningActions({ node, selected }: { node?: Pick<GraphContextPick, "id" | "name">; selected?: Picks }) {
+export function NodeLearningActions({ node, selected, due, previousLessonId, withJourney, tutorRef }: {
+	node?: Pick<GraphContextPick, "id" | "name">;
+	selected?: Picks;
+	due?: boolean;
+	previousLessonId?: string;
+	withJourney?: (href: string) => string;
+	tutorRef?: React.Ref<HTMLButtonElement>;
+}) {
 	const t = useT();
-	const { busy, run, start, feedback } = useLearningStart();
+	const { busy, run, start, feedback } = useLearningStart(withJourney);
+	const router = useRouter();
 	const count = selected?.length ?? 0;
 	const begin = (mode: Mode) => void run(async () => {
 		const picks = node
@@ -95,11 +106,15 @@ export function NodeLearningActions({ node, selected }: { node?: Pick<GraphConte
 		await start(nodeSessionRequest(mode, picks, title), prompt);
 	});
 	return <div className="flex flex-wrap items-center gap-2" data-testid="node-learning-actions">
-		<button type="button" className={buttonClass} disabled={busy} onClick={() => begin("teach")}>
-			{node ? t("graph.learn.teach") : t("graph.learn.teachSelected", { n: count })}
+		<button ref={tutorRef} type="button" className={buttonClass} disabled={busy} onClick={() => {
+			if (!previousLessonId) { begin("teach"); return; }
+			const href = `/chat/${encodeURIComponent(previousLessonId)}`;
+			router.push(withJourney?.(href) ?? href);
+		}}>
+			{node ? t(previousLessonId ? "graph.learn.resume" : "graph.learn.teach") : t("graph.learn.teachSelected", { n: count })}
 		</button>
 		<button type="button" className={buttonClass} disabled={busy} onClick={() => begin("practice")}>
-			{node ? t("graph.learn.practice") : t("graph.learn.practiceSelected", { n: count })}
+			{node ? t(due ? "graph.learn.review" : "graph.learn.practice") : t("graph.learn.practiceSelected", { n: count })}
 		</button>
 		{feedback}
 	</div>;
@@ -179,4 +194,178 @@ export function RecentImportedSources() {
 			</li>)}
 		</ul>
 	</section>;
+}
+
+type Quiz = { id: string; question: string; options: string[] };
+type QuizResult = { selectedIndex: number; correctIndex: number; explanation: string; event: ReviewEvent };
+type DrawerLevel = 0 | 1 | 2;
+type LightAction = "quiz" | "answer" | "ask" | "known";
+
+async function lightAction<T>(action: LightAction, nodeId: string, signal: AbortSignal, fields = {}): Promise<T> {
+	const response = await fetch("/api/graph/learn", {
+		method: "POST", headers: { "Content-Type": "application/json" },
+		signal, body: JSON.stringify({ action, nodeId, ...fields }),
+	});
+	if (!response.ok) throw new Error("Learning action failed");
+	return response.json();
+}
+
+export function GraphLearningDrawer({ node, canLearn, known, due, stage, previousLessonId, onClose, onUpdated, withJourney, premises, onNeighbor, children }: {
+	node: Pick<GraphContextPick, "id" | "name">;
+	canLearn: boolean;
+	known: boolean;
+	due: boolean;
+	stage?: string;
+	previousLessonId?: string;
+	onClose: () => void;
+	onUpdated: (correct: boolean) => void;
+	withJourney: (href: string) => string;
+	premises: readonly Pick<GraphContextPick, "id" | "name">[];
+	onNeighbor: (id: string) => void;
+	children: ReactNode;
+}) {
+	const t = useT();
+	const [level, setLevel] = useState<DrawerLevel>(0);
+	const [panel, setPanel] = useState<"quiz" | "ask">();
+	const [quiz, setQuiz] = useState<Quiz>();
+	const [result, setResult] = useState<QuizResult>();
+	const [question, setQuestion] = useState("");
+	const [answer, setAnswer] = useState("");
+	const [busy, setBusy] = useState<LightAction>();
+	const [error, setError] = useState<LightAction>();
+	const [keyboard, setKeyboard] = useState<{ inset: number; height: number }>();
+	const request = useRef<AbortController | null>(null);
+	const tutor = useRef<HTMLButtonElement>(null);
+	const drag = useRef<{ y: number; moved: boolean } | null>(null);
+	const scroller = useRef<HTMLDivElement>(null);
+	useEffect(() => () => request.current?.abort(), []);
+	useEffect(() => {
+		const viewport = window.visualViewport;
+		if (!viewport) return;
+		const update = () => {
+			const inset = Math.max(0, document.documentElement.clientHeight - viewport.height - viewport.offsetTop);
+			setKeyboard(inset > 80 && viewport.scale === 1 ? { inset, height: viewport.height } : undefined);
+		};
+		viewport.addEventListener("resize", update);
+		viewport.addEventListener("scroll", update);
+		return () => { viewport.removeEventListener("resize", update); viewport.removeEventListener("scroll", update); };
+	}, []);
+
+	const run = async <T,>(action: LightAction, fields: object, apply: (data: T) => void) => {
+		if (request.current) return;
+		const controller = new AbortController();
+		request.current = controller;
+		setBusy(action);
+		setError(undefined);
+		try {
+			const data = await lightAction<T>(action, node.id, controller.signal, fields);
+			if (!controller.signal.aborted) apply(data);
+		} catch {
+			if (!controller.signal.aborted) setError(action);
+		} finally {
+			request.current = null;
+			if (!controller.signal.aborted) setBusy(undefined);
+		}
+	};
+
+	const openPanel = (next: "quiz" | "ask") => {
+		setPanel(next);
+		setLevel(2);
+		setError(undefined);
+		if (scroller.current) scroller.current.scrollTop = 0;
+		if (next === "quiz" && !quiz) void run<Quiz>("quiz", {}, setQuiz);
+	};
+	const moveLevel = (step: number) => setLevel((current) => Math.min(2, Math.max(0, current + step)) as DrawerLevel);
+	const height = keyboard ? Math.max(160, keyboard.height - 58) : level === 1 ? "min(52dvh, calc(100% - 3.75rem))"
+		: level === 2 ? "min(75dvh, calc(100% - 3.75rem))" : undefined;
+	return <aside data-testid="graph-node-detail" data-node-id={node.id} data-learn-stage={stage} data-level={level}
+		aria-label={node.name}
+		style={{ "--drawer-height": height, "--drawer-bottom": keyboard ? `${keyboard.inset}px` : undefined } as React.CSSProperties}
+		className="lh-no-drag absolute inset-x-0 bottom-[var(--drawer-bottom,0px)] z-30 flex h-[var(--drawer-height,auto)] max-h-[calc(100%-3.75rem)] flex-col rounded-t-2xl border bg-card text-left shadow-lg sm:inset-x-auto sm:bottom-3 sm:right-3 sm:top-14 sm:h-auto sm:max-h-none sm:w-[min(23.5rem,42%)] sm:rounded-xl">
+		<header className="shrink-0 border-b px-3 pb-2">
+			<div className="flex items-center justify-between gap-2">
+				<h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={node.name}>{node.name}</h2>
+				<button type="button" aria-label={t("graph.learn.drawerSize")} aria-expanded={level > 0}
+					className="min-h-11 min-w-11 touch-none rounded-md text-lg text-muted-foreground hover:bg-accent sm:hidden"
+					onPointerDown={(e) => {
+						drag.current = { y: e.clientY, moved: false };
+						e.currentTarget.setPointerCapture(e.pointerId);
+					}}
+					onPointerUp={(e) => {
+						if (!drag.current) return;
+						const dy = e.clientY - drag.current.y;
+						if (Math.abs(dy) > 22) { drag.current.moved = true; moveLevel(dy < 0 ? 1 : -1); }
+					}}
+					onPointerCancel={() => { drag.current = null; }}
+					onClick={() => {
+						if (!drag.current?.moved) setLevel((current) => current === 2 ? 0 : (current + 1) as DrawerLevel);
+						drag.current = null;
+					}}>{level === 2 ? "⌄" : "⌃"}</button>
+				<button type="button" aria-label={t("graph.learn.close")} onClick={onClose}
+					className="size-11 shrink-0 rounded-md text-xl text-muted-foreground hover:bg-accent">×</button>
+			</div>
+			{canLearn && <div className="flex flex-wrap items-center gap-1.5">
+				<NodeLearningActions node={node} due={due} previousLessonId={previousLessonId} withJourney={withJourney} tutorRef={tutor} />
+				<button type="button" className={buttonClass} onClick={() => openPanel("quiz")}>{t(known ? "graph.learn.confirm" : "graph.learn.quiz")}</button>
+				<button type="button" className={buttonClass} onClick={() => openPanel("ask")}>{t("graph.learn.ask")}</button>
+				<button type="button" className={buttonClass} aria-pressed={known} disabled={!!busy}
+					onClick={() => void run("known", { known: !known }, () => onUpdated(false))}>{t(known ? "graph.learn.unmark" : "graph.learn.known")}</button>
+			</div>}
+			{error === "known" && <p role="alert" className="pt-1 text-xs text-destructive">{t("graph.learn.lightError")}</p>}
+		</header>
+		<div ref={scroller} className={`min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 ${level === 0 ? "hidden sm:block" : ""}`}>
+			{canLearn && panel === "quiz" && <section aria-label={t("graph.learn.quiz")} className="space-y-2 rounded-lg border bg-background p-3">
+				{busy === "quiz" && <p role="status" className="text-sm text-muted-foreground">{t("graph.learn.preparing")}</p>}
+				{quiz && <>
+					<p className="text-sm font-medium">{quiz.question}</p>
+					<div className="grid gap-1.5">
+						{quiz.options.map((option, index) => <button key={index} type="button"
+							className={`${buttonClass} justify-start whitespace-normal text-left ${result?.correctIndex === index ? "border-primary bg-accent" : ""}`}
+							disabled={!!busy || !!result} data-quiz-option={index}
+							onClick={() => void run<QuizResult>("answer", { quizId: quiz.id, selectedIndex: index }, (data) => {
+								setResult(data);
+								onUpdated(data.event.correct === true);
+							})}>{option}</button>)}
+					</div>
+				</>}
+				{result && <div role="status" data-testid="graph-quiz-result" className="space-y-1 text-sm">
+					<strong>{t(result.event.correct ? "graph.learn.correct" : "graph.learn.incorrect")}</strong>
+					<p>{result.explanation}</p>
+					{!result.event.correct && <>
+						{premises.length > 0 && <div className="flex flex-wrap items-center gap-1">
+							<span className="text-xs text-muted-foreground">{t("graph.learn.premises")}</span>
+							{premises.map((entry) => <button type="button" className={buttonClass} key={entry.id}
+								onClick={() => onNeighbor(entry.id)}>{entry.name}</button>)}
+						</div>}
+						<button type="button" className={buttonClass} onClick={() => tutor.current?.click()}>{t("graph.learn.explain")}</button>
+					</>}
+					<button type="button" className={`${buttonClass} ml-1`} disabled={!!busy} onClick={() => {
+						setQuiz(undefined);
+						setResult(undefined);
+						void run<Quiz>("quiz", {}, setQuiz);
+					}}>{t("graph.learn.quizAgain")}</button>
+				</div>}
+				{error === "quiz" && <button type="button" className={buttonClass} onClick={() => openPanel("quiz")}>
+					{t("graph.learn.quizRetry")}</button>}
+				{error === "answer" && <p role="alert" className="text-xs text-destructive">{t("graph.learn.lightError")}</p>}
+			</section>}
+			{canLearn && panel === "ask" && <section className="space-y-2 rounded-lg border bg-background p-3">
+				<form className="flex items-end gap-2" onSubmit={(e) => {
+					e.preventDefault();
+					if (!question.trim()) return;
+					void run<{ answer: string }>("ask", { question }, (data) => setAnswer(data.answer));
+				}}>
+					<textarea value={question} onChange={(e) => setQuestion(e.target.value)} rows={2} maxLength={2000}
+						aria-label={t("graph.learn.ask")} placeholder={t("graph.learn.askPlaceholder")}
+						className="min-h-11 min-w-0 flex-1 resize-y rounded-md border bg-card px-2 py-1.5 text-base" />
+					<button type="submit" className={buttonClass} disabled={!!busy || !question.trim()}>{t("graph.learn.send")}</button>
+				</form>
+				{busy === "ask" && <p role="status" className="text-sm text-muted-foreground">{t("graph.learn.answering")}</p>}
+				{error === "ask" && <p role="alert" className="text-xs text-destructive">{t("graph.learn.lightError")}</p>}
+				{answer && <div data-testid="graph-quick-answer"><ToolContentResponse mode="static">{answer}</ToolContentResponse></div>}
+			</section>}
+			{children}
+		</div>
+		<div aria-hidden="true" className="shrink-0 pb-[env(safe-area-inset-bottom)] sm:hidden" />
+	</aside>;
 }

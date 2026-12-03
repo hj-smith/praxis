@@ -9,7 +9,7 @@ export * from "./events-stream.ts";
 export * from "./chats.ts";
 export { listChatsWithUnreadable } from "../store/chats.ts";
 export * from "./graph.ts";
-export { graphSourceLesson, nodeLesson, recentGraphSources } from "./graph-learning.ts";
+export { graphLightAction, graphLightInput, graphSourceLesson, nodeLesson, recentGraphSources } from "./graph-learning.ts";
 export { storeFileErrorResponse } from "../store/read-file.ts";
 export * from "./review.ts";
 export { createSeededSession } from "./session-creation.ts";
