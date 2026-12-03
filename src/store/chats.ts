@@ -17,6 +17,7 @@ import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
 import { phaseAt3Lh } from "../core/phases.ts";
+import { sessionFileNames } from "../core/session-files.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 import { readJsonIfExists, StoreFileError } from "./read-file.ts";
 
@@ -92,6 +93,10 @@ function summarizeChats(loadedRecords: ChatRecord[] | undefined, includeUnreadab
 					pendingQuestion: danglingQuestionOf(messages) !== null,
 					pendingProblem: activeProblemOf(messages) !== null,
 				};
+				if (includeUnreadable) {
+					const fileNames = sessionFileNames(messages);
+					if (fileNames.length) result.fileNames = fileNames;
+				}
 				loadedRecords?.push(record);
 				return [result];
 			} catch (error) {

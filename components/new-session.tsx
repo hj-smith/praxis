@@ -18,6 +18,7 @@ import { readPickerJson } from "@/components/model-catalog";
 import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { SessionStarter } from "@/components/start-session";
+import { RecentImportedSources } from "@/components/graph-learning";
 import { LanguagePicker, readLanguagePreference } from "@/components/language/language-picker";
 import type { GraphSnapshot, LanguageContext } from "@/src/core";
 
@@ -89,6 +90,7 @@ export function DraftShell({
 	overlay,
 	language,
 	languageControl,
+	recentSources,
 }: {
 	busy: boolean;
 	text: string;
@@ -119,6 +121,7 @@ export function DraftShell({
 	overlay?: ReactNode;
 	language?: LanguageContext;
 	languageControl?: ReactNode;
+	recentSources?: ReactNode;
 }) {
 	const t = useT();
 	const controller = useOptionalInteractionLayers();
@@ -195,6 +198,7 @@ export function DraftShell({
 											: t("main.teachingIntro")
 									}
 								/>
+								{recentSources && <div className="mx-auto w-full max-w-sm px-4">{recentSources}</div>}
 							</ConversationContent>
 						</Conversation>
 						<div className="h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />
@@ -361,6 +365,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				onSend={send}
 				mode={mode}
 				language={language}
+				recentSources={<RecentImportedSources />}
 				languageControl={<LanguagePicker value={language} onChange={setLanguage} open={languageOpen}
 					onOpenChange={setLanguageOpen} disabled={busy} />}
 				picks={picks}

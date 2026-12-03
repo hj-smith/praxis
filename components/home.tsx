@@ -19,6 +19,7 @@ import { StatsBar } from "@/components/stats-bar";
 import { PathInput } from "@/components/path-input";
 import { AttachFilesButton } from "@/components/attach-files-button";
 import { SessionStarter } from "@/components/start-session";
+import { RecentImportedSources } from "@/components/graph-learning";
 import { TodayPanel } from "@/components/today-panel";
 import { LibraryHost } from "@/components/library-host"; // [recall]
 import type { TurnUsage } from "@/src/core";
@@ -194,6 +195,7 @@ export function Home({
 						chainSelectOpen={chainSelectOpen}
 						practiceSelection={pickedIds}
 						onPracticeSelectionChange={setPracticeProps}
+						onBeginSelection={() => setChainSelectOpen(true)}
 						onChainSelectClose={() => setChainSelectOpen(false)}
 					/>
 				) : (
@@ -201,6 +203,7 @@ export function Home({
 						chainSelectOpen={chainSelectOpen}
 						practiceSelection={pickedIds}
 						onPracticeSelectionChange={setPracticeProps}
+						onBeginSelection={() => setChainSelectOpen(true)}
 						onChainSelectClose={() => setChainSelectOpen(false)}
 					/>
 				)}
@@ -208,7 +211,8 @@ export function Home({
 
 
 			{/* Today: what is due, what is waiting, where to start. */}
-			<div className="pointer-events-none absolute left-3 top-12 z-10 max-sm:right-3">
+			<div className="pointer-events-none absolute left-3 top-12 z-10 flex flex-col items-start gap-2 max-sm:right-3 has-[[data-testid=recent-imported-sources]]:max-h-[65dvh] has-[[data-testid=recent-imported-sources]]:overflow-y-auto">
+				<RecentImportedSources />
 				<div className="pointer-events-auto">
 					<TodayPanel
 						onStartLesson={() => {

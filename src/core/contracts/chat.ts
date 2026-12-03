@@ -305,6 +305,8 @@ export interface PlanBlockData {
  * Live turn/compaction state is added separately in ChatListItem, not
  * inferred from the saved record. */
 export interface ChatSummary {
+	/** Basenames of files referenced by the learner, projected for the session list. */
+	fileNames?: string[];
 	unreadable?: string;
 	archivedAt?: string;
 	trashedAt?: string;

@@ -98,6 +98,7 @@ export function KnowledgeSummary({
 
 export function MinimalHome({
 	chainSelectOpen = false,
+	onBeginSelection,
 	practiceSelection,
 	onPracticeSelectionChange,
 	onChainSelectClose,
@@ -105,6 +106,7 @@ export function MinimalHome({
 	/** The lifted pick set drives the overlay's select mode (Done instead
 	 * of the delete fence); the chip in home's composer reflects it. */
 	chainSelectOpen?: boolean;
+	onBeginSelection?: () => void;
 	practiceSelection?: ReadonlySet<string>;
 	onPracticeSelectionChange?: (nodes: { id: string; name: string; statement: string }[]) => void;
 	onChainSelectClose?: () => void;
@@ -213,6 +215,9 @@ export function MinimalHome({
 					onChainSelectClose?.();
 				}}
 				selectMode={chainSelectOpen}
+				onBeginSelection={onBeginSelection}
+				learningActions
+				sourceLearning
 				controlledSelection={practiceSelection}
 				onSelectionChange={(ids) => {
 					// Resolve ids → nodes against the live snapshot; the
