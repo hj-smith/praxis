@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { graphReturnHref, type GraphJourney } from "@/lib/graph-journey";
+import { graphReturnHref, readGraphJourneyRoute, type GraphJourney, type GraphRouteJourney } from "@/lib/graph-journey";
 
 import { SessionLanguageProvider } from "@/components/language/language-context"; // [voice-ui]
 import { createWordActions, WordTools } from "@/components/language/word-tools";
@@ -280,6 +280,28 @@ export function retryFailedResponse(
 }
 
 /** useLayoutEffect that is silent during SSR (client components still render on the server in Next). */
+function GraphJourneyBar({ journey }: { journey: GraphJourney }) {
+	const t = useT();
+	const [route, setRoute] = useState<GraphRouteJourney>();
+	useEffect(() => {
+		try { setRoute(readGraphJourneyRoute(journey, sessionStorage)); }
+		catch { setRoute(undefined); }
+	}, [journey]);
+	return <nav data-testid="graph-journey"
+		className="lh-no-drag flex min-h-11 shrink-0 items-center gap-2 border-b px-3 text-sm text-muted-foreground sm:px-5">
+		<Link href={graphReturnHref(journey)} className="flex min-h-11 shrink-0 items-center font-medium text-foreground hover:bg-accent">
+			<span aria-hidden="true">‹&nbsp;</span>{t("graph.learn.return")}
+		</Link>
+		<span aria-hidden="true">·</span>
+		<span className="min-w-0 flex-1 truncate" title={journey.name}>
+			{route ? t("graph.route.journey", { n: route.position, total: route.total }) : journey.name}
+		</span>
+		{route?.next && <Link href={graphReturnHref(journey, route.next)} className="flex min-h-11 shrink-0 items-center px-2 font-medium text-primary hover:bg-accent">
+			{t("graph.route.nextStop")}
+		</Link>}
+	</nav>;
+}
+
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 /** A wake-pipeline steer message: user-role delivery whose metadata marks it
@@ -1894,12 +1916,7 @@ export function Chat({
 						<ChevronDownIcon className="size-4" />
 					</button>
 				</TopBar>
-				{graphJourney && <Link href={graphReturnHref(graphJourney)} data-testid="graph-journey"
-					className="lh-no-drag flex min-h-11 shrink-0 items-center gap-2 border-b px-3 text-sm text-muted-foreground hover:bg-accent sm:px-5">
-					<span className="shrink-0 font-medium text-foreground"><span aria-hidden="true">‹ </span>{t("graph.learn.return")}</span>
-					<span aria-hidden="true">·</span>
-					<span className="truncate" title={graphJourney.name}>{graphJourney.name}</span>
-				</Link>}
+				{graphJourney && <GraphJourneyBar journey={graphJourney} />}
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">

@@ -61,7 +61,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { createPortal } from "react-dom";
 import { GraphFolderFilterControl, useGraphFolderSelection } from "@/components/graph-folder-filter";
 import { useSourceDirectory } from "@/components/source-directory";
-import { GraphLearningDrawer, SourceLearningAction } from "@/components/graph-learning";
+import { GraphLearningDrawer, setGraphNodeKnown, SourceLearningAction } from "@/components/graph-learning";
 import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport } from "@/components/notes-import.tsx";
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
@@ -78,7 +78,7 @@ import { GraphTerrainControls, type TerrainFilters } from "./graph-terrain-contr
 import { NodeEpistemicQuickBar } from "./graph-intel-dock";
 import { displayTitle } from "./session-title";
 import {
-	computeElevations, computeNodeLearnStates, filePathLabel, filterGraphAtTime, graphNeighbors, terrainViewEdges,
+	computeConclusionMap, computeGraphNextSteps, computeGraphRoute, computeElevations, computeNodeLearnStates, filePathLabel, filterGraphAtTime, graphNeighbors, terrainViewEdges,
 	liveRetrievability, memoryAtTime, memoryBand, taughtNodeIds, type TerrainGraphSnapshot,
 } from "@/src/core";
 import type { GraphHistoryView, GraphNodeDetail, GraphOverview } from "@/app/api/graph/contract";
@@ -1013,11 +1013,10 @@ export function GraphView({
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const interactions = useInteractionLayers();
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
-	const drawerRef = useRef<HTMLDivElement>(null);
 	const returnContext = useRef<ReturnType<typeof readGraphReturn>>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [liveSnapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
-	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at" | "selfKnownIds"> | null>(null);
+	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at" | "selfKnownIds" | "latestFileSourceId"> | null>(null);
 	const [historyRequested, setHistoryRequested] = useState(false);
 	const [historyData, setHistoryData] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
@@ -1043,6 +1042,13 @@ export function GraphView({
 	}), [historyData, t]);
 	const snapshot = useMemo(() => historyData && viewingHistory
 		? graphWithHistoricalNodes(historyData) : liveSnapshot, [liveSnapshot, historyData, viewingHistory]);
+	const [routeView, setRouteView] = useState<{ target: string; source?: string; stop: string | null; list: boolean }>();
+	const [conclusionSource, setConclusionSource] = useState<string>();
+	const [showSkipped, setShowSkipped] = useState(false);
+	const [baseNotice, setBaseNotice] = useState<string>();
+	const [pendingKnown, setPendingKnown] = useState<ReadonlyMap<string, boolean>>(new Map());
+	const [knownError, setKnownError] = useState(false);
+	const [nextChoice, setNextChoice] = useState(0);
 	const [filters, setFilters] = useState<TerrainFilters>({ source: "", language: "", status: "" });
 	const at = historicalTime === null ? present : historicalTime;
 	const start = useMemo(() => {
@@ -1080,11 +1086,69 @@ export function GraphView({
 	const historicalMemories = useMemo(() => snapshot && viewingHistory
 		? memoryAtTime(snapshot.propositions, snapshot.terrain, at) : null, [snapshot, viewingHistory, at]);
 	const memories = historicalMemories ?? liveMemories;
+	const knownIds = useMemo(() => {
+		const ids = new Set(overview?.selfKnownIds);
+		for (const [id, known] of pendingKnown) {
+			if (known) ids.add(id);
+			else ids.delete(id);
+		}
+		return ids;
+	}, [overview?.selfKnownIds, pendingKnown]);
 	const learnStates = useMemo(() => computeNodeLearnStates(
 		historyGraph.nodes, historyGraph.chains, memories,
 		new Set([...taughtNodeIds(historyGraph.nodes, snapshot?.terrain.sessions ?? {}, at),
-			...(!viewingHistory ? overview?.selfKnownIds ?? [] : [])]), at,
-	), [historyGraph, memories, snapshot, at, overview, viewingHistory]);
+			...(!viewingHistory ? knownIds : [])]), at,
+	), [historyGraph, memories, snapshot, at, knownIds, viewingHistory]);
+	const routeNodesById = useMemo(() => new Map(historyGraph.nodes.map((node) => [node.id, node])), [historyGraph]);
+	const nodesBySource = useMemo(() => {
+		const groups = new Map<string, GraphNode[]>();
+		for (const node of historyGraph.nodes) {
+			for (const { chatId } of node.provenance) {
+				if (!groups.has(chatId)) groups.set(chatId, []);
+				groups.get(chatId)!.push(node);
+			}
+		}
+		return groups;
+	}, [historyGraph]);
+	const route = useMemo(() => !viewingHistory && routeView?.target ? computeGraphRoute(
+		routeView.target, routeView.source ? nodesBySource.get(routeView.source) ?? [] : historyGraph.nodes,
+		historyGraph.chains, learnStates, knownIds,
+	) : null, [viewingHistory, routeView?.target, routeView?.source, nodesBySource, historyGraph, learnStates, knownIds]);
+	const targetNode = route?.full.length && routeView ? routeNodesById.get(routeView.target) : undefined;
+	const fullStopIndex = route?.full.indexOf(routeView?.stop ?? "") ?? -1;
+	const stationIds = useMemo(() => new Set(route?.stations), [route]);
+	const stop = routeView?.stop && fullStopIndex >= 0 ? routeView.stop : route?.stations[0];
+	const nextStop = route && (route.full.slice(fullStopIndex + 1).find((id) => stationIds.has(id))
+		?? route.stations.find((id) => id !== stop));
+	const position = route?.stations.length ? Math.max(1, Math.min(route.stations.length,
+		route.full.slice(0, fullStopIndex + 1).filter((id) => stationIds.has(id)).length)) : 0;
+	const routeVisual = useMemo(() => {
+		if (!route?.full.length) return null;
+		const nodes = new Set(route.full);
+		const edges = new Map<string, Set<string>>();
+		for (const chain of route.chains) if (chain.premises.length > 1) nodes.add(chain.id);
+		for (const { from, to } of terrainViewEdges(route.chains)) {
+			if (!edges.has(from)) edges.set(from, new Set());
+			edges.get(from)!.add(to);
+		}
+		return { nodes, edges, target: route.full.at(-1)! };
+	}, [route]);
+	const routeVisualRef = useRef(routeVisual);
+	routeVisualRef.current = routeVisual;
+	const recommendedStop = stop && stationIds.has(stop) ? stop : nextStop ?? undefined;
+	const latestSourceId = overview?.latestFileSourceId;
+	const latestSourcePath = latestSourceId ? snapshot?.fileSources[latestSourceId] : undefined;
+	const nextSteps = useMemo(() => viewingHistory ? [] : computeGraphNextSteps({
+		nodes: historyGraph.nodes, chains: historyGraph.chains, states: learnStates, memories, known: knownIds,
+		nextStation: recommendedStop,
+		recentSource: latestSourceId && latestSourcePath ? {
+			name: filePathLabel(latestSourcePath), ids: new Set(nodesBySource.get(latestSourceId)?.map(({ id }) => id)),
+		} : undefined,
+	}), [viewingHistory, historyGraph, learnStates, memories, knownIds, recommendedStop, latestSourceId, latestSourcePath, nodesBySource]);
+	const recommendation = nextSteps[nextChoice % nextSteps.length];
+	const conclusionMap = useMemo(() => conclusionSource && !viewingHistory ? computeConclusionMap(
+		nodesBySource.get(conclusionSource) ?? [], historyGraph.chains, learnStates,
+	) : null, [conclusionSource, viewingHistory, nodesBySource, historyGraph, learnStates]);
 	const nodeMemoryBand = useCallback((id: string) => memoryBand(memories.get(id), at), [memories, at]);
 	const nodeLanguages = useMemo(() => new Map(historyGraph.nodes.map((node) => [node.id,
 		node.provenance.flatMap(({ chatId }) => {
@@ -1203,6 +1267,7 @@ export function GraphView({
 		setFolderSelection(new Set(view.folders));
 		setTerrain(view.terrain);
 		setPerspective(view.perspective);
+		setRouteView(view.route);
 	}, [setFolderSelection]);
 	const listedFolders = useMemo(() => {
 		if (!organization || !snapshot) return new Set<string>();
@@ -1266,7 +1331,7 @@ export function GraphView({
 			.then((data) => {
 				if (!request.signal.aborted) {
 					setPresent(data.at);
-					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds });
+					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds, latestFileSourceId: data.latestFileSourceId });
 					setSnapshot(unpackGraphOverview(data));
 				}
 			})
@@ -1563,6 +1628,10 @@ export function GraphView({
 						node,
 						sourceIds: snap.nodeSessions[node.id] ?? [],
 					});
+					if (routeVisualRef.current?.nodes.has(node.id) && !node.id.startsWith("arg_")) {
+						setRouteView((current) => current && { ...current, stop: node.id });
+						setNextChoice(0);
+					}
 				},
 				onStageClick: () => setCtxNode(null),
 				// Right-click → the node context menu (node interlude). Null
@@ -1662,9 +1731,12 @@ export function GraphView({
 	// hover, AND labels; edges drop when either endpoint is hidden.
 	useEffect(() => {
 		const pinned = selectedId && historyGraph.nodes.some(({ id }) => id === selectedId) && !visibleIds.has(selectedId);
-		rendererRef.current?.setVisible(pinned ? new Set([...visibleIds, selectedId]) : visibleIds);
+		const routeIds = routeVisual?.nodes;
+		rendererRef.current?.setVisible(routeIds || pinned
+			? new Set([...visibleIds, ...(routeIds ?? []), ...(pinned ? [selectedId] : [])])
+			: visibleIds);
 		setHovered((hover) => (hover && visibleIds.has(hover.id) ? hover : null));
-	}, [visibleIds, isEmpty, selectedId, historyGraph]);
+	}, [visibleIds, isEmpty, selectedId, historyGraph, routeVisual]);
 
 	useEffect(() => {
 		// The original Canvas renderer remains a flat map. The separate WebGL scene owns 3D.
@@ -1674,12 +1746,16 @@ export function GraphView({
 	}, [terrain, perspective, isEmpty]);
 	useEffect(() => {
 		if (!snapshot || !returnContext.current) return;
-		const { id, view } = returnContext.current;
+		const { id, view, focus } = returnContext.current;
 		returnContext.current = null;
 		const node = snapshot.nodes.find((node) => node.id === id);
 		if (!node) return;
 		setSelected({ node, sourceIds: snapshot.nodeSessions[id] ?? [] });
 		if (view) rendererRef.current?.pulseNode(id);
+		if (focus) requestAnimationFrame(() => {
+			const mobile = window.matchMedia("(max-width: 639px)").matches;
+			rendererRef.current?.focusNode(id, mobile ? 0 : Math.min(376, (containerRef.current?.clientWidth ?? 0) * 0.42) + 12, mobile ? 200 : 0);
+		});
 	}, [snapshot]);
 	useEffect(() => {
 		if (!selectedId) return;
@@ -1707,8 +1783,11 @@ export function GraphView({
 		rendererRef.current?.setHighlightedNodes(highlightedIds);
 	}, [highlightedIds, isEmpty]);
 	useEffect(() => {
-		rendererRef.current?.setLabelPriorities(selectedNodeId, query.trim() ? visibleIds : null, activeChainIds);
-	}, [selectedNodeId, query, visibleIds, activeChainIds, isEmpty]);
+		rendererRef.current?.setLabelPriorities(selectedNodeId, routeVisual ? null : query.trim() ? visibleIds : null, routeVisual?.nodes ?? activeChainIds);
+	}, [selectedNodeId, query, visibleIds, activeChainIds, isEmpty, routeVisual]);
+	useEffect(() => {
+		rendererRef.current?.setRoute(routeVisual ? { ...routeVisual, current: stop ?? null } : null);
+	}, [routeVisual, stop, isEmpty]);
 
 	useEffect(() => {
 		const renderer = rendererRef.current;
@@ -1765,14 +1844,87 @@ export function GraphView({
 
 	const neighbors = selectedId ? graphNeighbors(historyGraph.chains, selectedId) : null;
 	const jumpToNeighbor = (id: string) => {
-		const node = historyGraph.nodes.find((item) => item.id === id);
+		const node = routeNodesById.get(id);
 		if (!node || !snapshot) return;
 		setSelected({ node, sourceIds: snapshot.nodeSessions[id] ?? [] });
 		if (perspective) setPerspective(false);
-		const panel = drawerRef.current?.querySelector("aside");
+		if (routeVisual?.nodes.has(id)) {
+			setRouteView((current) => current && { ...current, stop: id, list: false });
+			setNextChoice(0);
+		} else if (routeView?.list) {
+			setRouteView({ ...routeView, list: false });
+		}
 		const mobile = window.matchMedia?.("(max-width: 639px)").matches;
-		rendererRef.current?.focusNode(id, mobile ? 0 : (panel?.clientWidth ?? 0) + 12, mobile ? 135 : 0);
+		rendererRef.current?.focusNode(id, mobile ? 0 : Math.min(376, (containerRef.current?.clientWidth ?? 0) * 0.42) + 12, mobile ? 200 : 0);
 	};
+
+	const changeKnown = async (id: string) => {
+		if (pendingKnown.has(id)) return;
+		const known = !knownIds.has(id);
+		setKnownError(false);
+		setPendingKnown((waiting) => new Map(waiting).set(id, known));
+		try {
+			await setGraphNodeKnown(id, known);
+			setOverview((current) => {
+				if (!current) return current;
+				const ids = new Set(current.selfKnownIds);
+				if (known) ids.add(id);
+				else ids.delete(id);
+				return { ...current, selfKnownIds: [...ids] };
+			});
+			setRefreshTick((tick) => tick + 1);
+		} catch {
+			setKnownError(true);
+		} finally {
+			setPendingKnown((waiting) => {
+				const update = new Map(waiting);
+				update.delete(id);
+				return update;
+			});
+		}
+	};
+	const planRoute = (id: string, source?: string) => {
+		const plan = computeGraphRoute(id, source ? nodesBySource.get(source) ?? [] : historyGraph.nodes, historyGraph.chains, learnStates, knownIds);
+		setConclusionSource(undefined);
+		setNextChoice(0);
+		if (plan.full.length <= 1) {
+			setRouteView(undefined);
+			setBaseNotice(id);
+			jumpToNeighbor(id);
+			return;
+		}
+		setBaseNotice(undefined);
+		setPerspective(false);
+		setSelected(null);
+		setShowSkipped(false);
+		setRouteView({ target: id, source, stop: null, list: false });
+		rendererRef.current?.fitRoute(new Set(plan.full));
+	};
+	const openConclusionMap = (id: string) => {
+		setConclusionSource(id);
+		setSelected(null);
+	};
+	const listOpen = !!targetNode && !!routeView?.list;
+	const drawerOpen = !listOpen && !!selected && routeNodesById.has(selected.node.id);
+	const routeButton = "min-h-11 shrink-0 rounded-md px-2.5 text-xs font-medium hover:bg-accent disabled:opacity-60";
+	const routePosition = route && route.stations.length > 0
+		? t("graph.route.position", { n: position, total: route.stations.length }) : t("graph.route.complete");
+	const nextReason = recommendation?.reason === "route" ? routePosition
+		: recommendation?.reason === "review" ? recommendation.covered
+			? t("graph.route.covered", { n: recommendation.covered }) : t("graph.route.review")
+		: recommendation?.reason === "source" ? t("graph.route.source", { name: recommendation.source ?? "" })
+		: t("graph.route.frontier");
+	const nextCapsule = recommendation ? <div data-testid="graph-next-step" className="lh-no-drag flex min-w-0 items-center rounded-xl border bg-card shadow-sm">
+		<button type="button" className="min-h-11 min-w-0 flex-1 rounded-l-xl px-3 py-1.5 text-left hover:bg-accent"
+			onClick={() => jumpToNeighbor(recommendation.id)}>
+			<span className="block truncate text-xs font-semibold text-primary" title={routeNodesById.get(recommendation.id)?.name}>
+				{t("graph.route.next", { name: routeNodesById.get(recommendation.id)?.name ?? "" })}
+			</span>
+			<span className="block truncate text-xs text-muted-foreground" title={nextReason}>{nextReason}</span>
+		</button>
+		{nextSteps.length > 1 && <button type="button" className={routeButton}
+			onClick={() => setNextChoice((choice) => (choice + 1) % nextSteps.length)}>{t("graph.route.another")}</button>}
+	</div> : !viewingHistory && <div className="rounded-xl border bg-card px-3 py-2 text-xs text-muted-foreground">{t("graph.route.noNext")}</div>;
 
 	return (
 		<div className="relative h-full w-full">
@@ -1936,8 +2088,9 @@ export function GraphView({
 					terrainControls={!isEmpty && (
 						<div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
 							<GraphTerrainControls terrain={terrain} perspective={perspective}
-								onTerrain={setTerrain} onPerspective={setPerspective} filters={filters} onFilters={setFilters}
-								sources={sources} languages={languages} count={visibleCount} />
+								onTerrain={setTerrain} onPerspective={(value) => { if (value) setRouteView(undefined); setPerspective(value); }}
+								filters={filters} onFilters={setFilters} sources={sources} languages={languages} count={visibleCount}
+								onConclusionMap={viewingHistory ? undefined : openConclusionMap} />
 						</div>
 					)}
 				/>
@@ -1969,11 +2122,103 @@ export function GraphView({
 			))}
 			</div>
 
-			{selected && historyGraph.nodes.some(({ id }) => id === selectedId) && !isEmpty && (
-				<div ref={drawerRef}>
+			{targetNode && route && routeView && <div data-testid="graph-route-bar"
+				className="lh-no-drag absolute inset-x-3 top-12 z-[15] rounded-xl border bg-card px-3 shadow-sm sm:left-auto sm:max-w-xl">
+				<div className="flex flex-wrap items-center gap-x-2 sm:flex-nowrap">
+					<div className="min-w-0 flex-1 basis-full pt-2 sm:basis-auto sm:py-1.5">
+						<h2 className="truncate text-xs font-semibold" title={targetNode.name}>{t("graph.route.routeTitle", { name: targetNode.name })}</h2>
+						<p className="text-xs text-muted-foreground">{routePosition}</p>
+					</div>
+					{!routeView.stop && route.stations.length > 0 && <button type="button" className={`${routeButton} text-primary`}
+						onClick={() => jumpToNeighbor(route.stations[0]!)}>{t("graph.route.start")}</button>}
+					<button type="button" className={routeButton} onClick={() => setRouteView({ ...routeView, list: !listOpen })}>
+						{t(listOpen ? "graph.route.map" : "graph.route.list")}
+					</button>
+					<button type="button" className={routeButton} onClick={() => { setRouteView(undefined); setNextChoice(0); }}>{t("graph.route.exit")}</button>
+				</div>
+			</div>}
+
+			{listOpen && route && <section data-testid="graph-route-list" aria-label={t("graph.route.list")}
+				className="lh-no-drag absolute inset-x-3 bottom-[15.5rem] top-36 z-[14] overflow-y-auto overscroll-contain rounded-xl border bg-card px-3 shadow-sm sm:bottom-[15.5rem] sm:left-auto sm:top-28 sm:w-[min(36rem,calc(100%-1.5rem))]">
+				{knownError && <p role="alert" className="p-2 text-xs text-destructive">{t("graph.learn.lightError")}</p>}
+				{route.skippedCount > 0 && <button type="button" className={`${routeButton} w-full text-left text-primary`} aria-expanded={showSkipped}
+					onClick={() => setShowSkipped(!showSkipped)}>
+					{t(showSkipped ? "graph.route.hideSkipped" : "graph.route.skipped", { n: route.skippedCount })}
+				</button>}
+				<ol className="divide-y">
+					{(showSkipped ? route.full : route.stations).map((id) => {
+						const stage = learnStates.get(id)?.stage;
+						const known = knownIds.has(id);
+						return <li key={id} data-station={id} aria-current={stop === id ? "step" : undefined}
+							className="flex min-w-0 items-center gap-2 py-1">
+							<span aria-hidden="true" className="w-3 shrink-0 text-xs text-primary">{stop === id ? "▶" : ""}</span>
+							<span aria-label={stage ? t(`terrain.learn.${stage}`) : undefined} role="img"
+								className={`size-2.5 shrink-0 rounded-full border border-primary ${stage === "lit" ? "bg-primary" : stage === "seen" ? "bg-primary/25" : "bg-card"}`} />
+							<span className="min-w-0 flex-1 break-words text-sm font-medium">
+								{id === targetNode?.id && <span className="text-primary">★ </span>}{routeNodesById.get(id)?.name}
+							</span>
+							<button type="button" className={`${routeButton} px-1.5 aria-pressed:bg-accent`} aria-pressed={known} disabled={pendingKnown.has(id)}
+								onClick={() => void changeKnown(id)} title={t(known ? "graph.learn.unmark" : "graph.learn.known")}>{t("graph.route.known")}</button>
+							<button type="button" className={`${routeButton} px-1.5 text-primary`} onClick={() => jumpToNeighbor(id)}>{t("graph.route.go")}</button>
+						</li>;
+					})}
+				</ol>
+			</section>}
+
+			{!isEmpty && !viewingHistory && <div className={`absolute bottom-48 z-[16] w-[min(22rem,calc(100%-1.5rem))] ${drawerOpen
+				? "right-[calc(min(23.5rem,42%)+1.5rem)] max-sm:hidden" : "right-3"}`}>{nextCapsule}</div>}
+
+			{conclusionMap && conclusionSource && <section data-testid="graph-conclusion-map"
+				className="lh-no-drag absolute inset-x-3 bottom-24 top-12 z-40 flex flex-col overflow-hidden rounded-xl border bg-card shadow-lg sm:bottom-8 sm:left-auto sm:w-[min(36rem,calc(100%-1.5rem))]">
+				<header className="flex items-start justify-between gap-3 border-b px-4 py-2">
+					<div className="min-w-0 pt-1">
+						<h2 className="text-sm font-semibold">{t("graph.route.conclusions")}</h2>
+						<p className="break-words text-xs text-muted-foreground">{sources.find(({ id }) => id === conclusionSource)?.label}</p>
+					</div>
+					<button type="button" className={routeButton} aria-label={t("graph.learn.close")} onClick={() => setConclusionSource(undefined)}>×</button>
+				</header>
+				<div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
+					{conclusionMap.isolated.length > 0 && <details className="rounded-lg border text-sm">
+						<summary className="min-h-11 cursor-pointer content-center px-3 text-muted-foreground">{t("graph.route.independent", { n: conclusionMap.isolated.length })}</summary>
+						<ul className="divide-y">{conclusionMap.isolated.map((id) => <li key={id}><button type="button" className="min-h-11 w-full px-3 text-left hover:bg-accent"
+							onClick={() => { setConclusionSource(undefined); jumpToNeighbor(id); }}>{routeNodesById.get(id)?.name}</button></li>)}</ul>
+					</details>}
+					{([["featured", conclusionMap.featured.flatMap((id) => conclusionMap.conclusions.find((entry) => entry.id === id) ?? [])],
+						["allConclusions", conclusionMap.conclusions]] as const).map(([key, entries]) => <section key={key}>
+						<h3 className="mb-1.5 text-xs font-semibold text-muted-foreground">{t(`graph.route.${key}`)} · {entries.length}</h3>
+						<ul className="divide-y rounded-lg border">
+							{entries.map(({ id, count, lit }) => <li key={id}>
+								<button type="button" className="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-2 px-3 py-2 text-left hover:bg-accent"
+									onClick={() => planRoute(id, conclusionSource)} data-conclusion={id}>
+									<span className="min-w-0 break-words text-sm font-medium">{routeNodesById.get(id)?.name}</span>
+									<span className="shrink-0 text-xs tabular-nums text-muted-foreground">{t("graph.route.conclusionCounts", { n: count, lit })}</span>
+								</button>
+							</li>)}
+						</ul>
+					</section>)}
+
+				</div>
+			</section>}
+
+			{selected && drawerOpen && !isEmpty && (
+				<div>
 					<GraphLearningDrawer key={selected.node.id} node={selected.node}
 						canLearn={!viewingHistory && !!liveSnapshot?.propositions.some(({ id }) => id === selectedId)}
-						known={overview?.selfKnownIds?.includes(selected.node.id) ?? false}
+						routeOpen={!!targetNode}
+						known={knownIds.has(selected.node.id)} knownBusy={pendingKnown.has(selected.node.id)}
+						onKnown={() => void changeKnown(selected.node.id)}
+						routeAction={!viewingHistory && !selected.node.id.startsWith("arg_") && <div className="flex items-center gap-1">
+							<button type="button" className={`${routeButton} text-primary`} onClick={() => planRoute(selected.node.id)}>{t("graph.route.plan")}</button>
+							{baseNotice === selected.node.id && <span role="status" className="text-xs text-muted-foreground">{t("graph.route.foundation")}</span>}
+							{knownError && <span role="alert" className="text-xs text-destructive">{t("graph.learn.lightError")}</span>}
+						</div>}
+						footer={!viewingHistory && <div className="shrink-0 space-y-1 px-2 pb-2">
+							{routeView?.stop === selected.node.id && nextStop && nextStop !== selected.node.id && <button type="button"
+								className={`${routeButton} block w-full truncate border text-left text-primary`} onClick={() => jumpToNeighbor(nextStop)}>
+								{t("graph.route.nextNamed", { name: routeNodesById.get(nextStop)?.name ?? "" })}
+							</button>}
+							<div className="sm:hidden">{nextCapsule}</div>
+						</div>}
 						due={learnStates.get(selected.node.id)?.dueRing ?? false} stage={learnStates.get(selected.node.id)?.stage}
 						previousLessonId={selectedDetail?.previousLessonId}
 						premises={(neighbors?.premises ?? []).flatMap((id) => {
@@ -1989,8 +2234,15 @@ export function GraphView({
 						withJourney={(href) => graphChatHref(href, selected.node, {
 							query, filters, folders: [...folderSelection], terrain, perspective,
 							camera: rendererRef.current?.getCamera() ?? null,
+							route: route && targetNode && routeView && routeVisual?.nodes.has(selected.node.id)
+								? { ...routeView, position, total: route.stations.length,
+									next: nextStop && nextStop !== selected.node.id ? nextStop : undefined } : undefined,
 						})}>
-					<NodeCardText name={selected.node.name} statement={selectedDetail?.node.statement ?? ""} />
+					{selectedDetail?.node.statement && selectedDetail.node.statement.trim() !== selected.node.name.trim() &&
+						<ToolContentResponse mode="static"
+							className={`${NODE_CARD_TYPE} text-muted-foreground [--lh-prose-size:var(--text-xs)] [--lh-prose-leading:1.625]`}>
+							{selectedDetail.node.statement}
+						</ToolContentResponse>}
 					{detail?.id === selected.node.id && detail.error && <p role="alert" className="text-xs text-destructive">{t("main.loadFailed", { reason: detail.error })}</p>}
 					<div className="mt-1 text-xs text-muted-foreground">
 						{elevations.get(selected.node.id)!.level === 0 ? t("terrain.foundation")
@@ -2047,7 +2299,10 @@ export function GraphView({
 											{selectedDetail.readableSourceIds?.includes(sourceId) && <Link
 												href={`/read?filePath=${encodeURIComponent(snapshot.fileSources[sourceId]!)}`}
 												className="inline-flex min-h-11 items-center rounded-md border px-2 text-xs hover:bg-accent">{t("graph.learn.original")}</Link>}
-											{!viewingHistory && <SourceLearningAction source={{ id: sourceId, name: filePathLabel(snapshot.fileSources[sourceId]!) }} />}
+											{!viewingHistory && <>
+												<SourceLearningAction source={{ id: sourceId, name: filePathLabel(snapshot.fileSources[sourceId]!) }} />
+												<button type="button" className={routeButton} onClick={() => openConclusionMap(sourceId)}>{t("graph.route.showConclusions")}</button>
+											</>}
 										</div>
 									);
 								}

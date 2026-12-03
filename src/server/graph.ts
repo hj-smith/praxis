@@ -104,6 +104,8 @@ export function graphOverview(): GraphOverview {
 		...geometry, nodes: nodes.map(graphNodeOutline),
 		chains: graph.chains.map((chain) => ({ ...chain, provenance: [] })),
 		sessions, fileSources, clusters, at, memories, terrainSessions: terrain.sessions, selfKnownIds: graphLearningStore.knownIds(),
+		latestFileSourceId: sources.filter(({ id }) => Object.hasOwn(fileSources, id))
+			.sort((a, b) => b.importedAt.localeCompare(a.importedAt))[0]?.id,
 		hasHistory: nodes.length > 0 || listed.length > 0 || sources.length > 0 ||
 			(stores.graphStore.readMutations?.().length ?? 0) > 0 || (stores.graphStore.readEpistemic?.().length ?? 0) > 0,
 		...(Object.keys(positions).length > 0 ? { positions } : {}),
