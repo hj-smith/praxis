@@ -1,4 +1,5 @@
-import { marchingSquares, sampleTerrainField } from "@/src/core";
+import { marchingSquares, sampleTerrainField, type TerrainBounds, type TerrainGrid } from "@/src/core";
+import type { TerrainReply, TerrainRequest } from "./graph-terrain.worker.ts";
 
 export interface TerrainPoint {
 	x: number;
@@ -40,6 +41,174 @@ export interface TerrainBitmap {
 	minY: number;
 	w: number;
 	h: number;
+}
+
+export interface TerrainViewport {
+	x: number;
+	y: number;
+	k: number;
+	width: number;
+	height: number;
+	dpr: number;
+}
+
+function visibleBounds({ x, y, k, width, height }: TerrainViewport): TerrainBounds {
+	return { minX: -x / k, minY: -y / k, maxX: (width - x) / k, maxY: (height - y) / k };
+}
+
+function terrainDetail({ k, dpr }: TerrainViewport) {
+	const step = 2 ** Math.round(Math.log2(18 / (k * dpr)));
+	return { step, pixelsPerCell: Math.max(1, Math.round(step * k * dpr)) };
+}
+
+export function terrainGridForView(view: TerrainViewport): TerrainGrid {
+	const { minX, minY, maxX, maxY } = visibleBounds(view);
+	const { step, pixelsPerCell } = terrainDetail(view);
+	const dx = Math.max(step, (maxX - minX) / 5), dy = Math.max(step, (maxY - minY) / 5);
+	return { step, pixelsPerCell,
+		minX: Math.floor((minX - dx) / step) * step, minY: Math.floor((minY - dy) / step) * step,
+		maxX: Math.ceil((maxX + dx) / step) * step, maxY: Math.ceil((maxY + dy) / step) * step };
+}
+
+function covers(grid: TerrainGrid, view: TerrainViewport): boolean {
+	const bounds = visibleBounds(view);
+	const { step, pixelsPerCell } = terrainDetail(view);
+	return grid.step === step && grid.pixelsPerCell === pixelsPerCell &&
+		grid.minX <= bounds.minX && grid.minY <= bounds.minY && grid.maxX >= bounds.maxX && grid.maxY >= bounds.maxY;
+}
+
+/** Smooth turns through edge intersections. The working viewport sits inside
+ *  the padded grid, so path endpoints remain beyond the visible area. */
+function terrainPath(coords: Float64Array): Path2D {
+	const path = new Path2D();
+	for (let start = 0; start < coords.length;) {
+		let end = start;
+		while (!Number.isNaN(coords[end]!)) end += 2;
+		const last = end - 2;
+		const isClosed = last > start && coords[start] === coords[last] && coords[start + 1] === coords[last + 1];
+		const firstSegment = isClosed ? last - 2 : start;
+		const midpoint = (a: number, b: number, axis: number) => (coords[a + axis]! + coords[b + axis]!) / 2;
+		path.moveTo(isClosed ? midpoint(firstSegment, start, 0) : coords[start]!, isClosed ? midpoint(firstSegment, start, 1) : coords[start + 1]!);
+		for (let pos = isClosed ? start : start + 2; pos < last; pos += 2) {
+			path.quadraticCurveTo(coords[pos]!, coords[pos + 1]!, midpoint(pos, pos + 2, 0), midpoint(pos, pos + 2, 1));
+		}
+		if (isClosed) path.closePath();
+		else path.lineTo(coords[last]!, coords[last + 1]!);
+		start = end + 2;
+	}
+	return path;
+}
+
+interface PaintedTerrain {
+	grid: TerrainGrid;
+	canvas: HTMLCanvasElement;
+	contours: Path2D;
+	indices: Path2D;
+}
+
+const TERRAIN_FADE_MS = 160;
+const TERRAIN_SETTLE_MS = 120;
+
+/** Owns asynchronous work for one canvas. An input revision clears the layer
+ *  and terminates its worker, so even a busy worker drops obsolete work. */
+export class TerrainLayer {
+	private worker?: Worker;
+	private source?: Float64Array<ArrayBuffer>;
+	private dark = false;
+	private version = 0;
+	private pending?: TerrainGrid;
+	private current?: PaintedTerrain;
+	private previous?: PaintedTerrain;
+	private view?: TerrainViewport;
+	private zoomAt = -Infinity;
+	private receivedAt = -Infinity;
+	private timer?: ReturnType<typeof setTimeout>;
+
+	constructor(private readonly invalidate: () => void, private readonly startWorker = () =>
+		new Worker(new URL("./graph-terrain.worker.ts", import.meta.url), { type: "module" })) {}
+
+	reset(points?: Float64Array<ArrayBuffer>, dark = false): void {
+		this.version++;
+		this.worker?.terminate();
+		this.worker = undefined;
+		this.source = points?.length ? points : undefined;
+		this.dark = dark;
+		this.pending = this.current = this.previous = undefined;
+		this.view = undefined;
+		this.zoomAt = -Infinity;
+		clearTimeout(this.timer);
+		this.timer = undefined;
+	}
+
+	get fading(): boolean {
+		return this.current !== undefined && performance.now() - this.receivedAt < TERRAIN_FADE_MS;
+	}
+
+	private request(): void {
+		const view = this.view;
+		if (!view || (!this.source && !this.worker) || this.pending || (this.current && covers(this.current.grid, view))) return;
+		const settle = this.current ? this.zoomAt + TERRAIN_SETTLE_MS - performance.now() : 0;
+		if (settle > 0) {
+			clearTimeout(this.timer);
+			this.timer = setTimeout(() => this.request(), settle);
+			return;
+		}
+		const grid = terrainGridForView(view);
+		if (!this.worker) {
+			const worker = this.startWorker();
+			this.worker = worker;
+			worker.onmessage = ({ data }: MessageEvent<TerrainReply>) => {
+				if (data.version !== this.version) return;
+				this.pending = undefined;
+				// Avoid uploading a superseded patch once another is already visible.
+				if (!this.current || covers(data.grid, this.view!)) {
+					const canvas = document.createElement("canvas");
+					canvas.width = data.width;
+					canvas.height = data.height;
+					canvas.getContext("2d")!.putImageData(new ImageData(data.pixels, data.width, data.height), 0, 0);
+					this.previous = this.current;
+					this.current = { canvas, grid: data.grid, contours: terrainPath(data.contourLines), indices: terrainPath(data.indexLines) };
+					this.receivedAt = performance.now();
+					this.invalidate();
+				}
+				this.request();
+			};
+		}
+		const request: TerrainRequest = { version: ++this.version, grid, dark: this.dark, points: this.source };
+		this.pending = grid;
+		this.worker.postMessage(request, this.source ? [this.source.buffer] : []);
+		this.source = undefined;
+	}
+
+	paint(ctx: CanvasRenderingContext2D, view: TerrainViewport): boolean {
+		if (view.width === 0 || view.height === 0) return false;
+		if (this.view && (this.view.k !== view.k || this.view.dpr !== view.dpr)) this.zoomAt = performance.now();
+		this.view = view;
+		this.request();
+		if (!this.current) return false;
+		const alpha = Math.min(1, (performance.now() - this.receivedAt) / TERRAIN_FADE_MS);
+		if (alpha >= 1) this.previous = undefined;
+		ctx.save();
+		ctx.imageSmoothingEnabled = true;
+		ctx.lineJoin = "round";
+		ctx.lineCap = "round";
+		const paint = ({ canvas, grid, contours, indices }: PaintedTerrain, opacity: number) => {
+			ctx.globalAlpha = opacity;
+			ctx.drawImage(canvas, grid.minX, grid.minY, grid.maxX - grid.minX, grid.maxY - grid.minY);
+			ctx.strokeStyle = this.dark ? "#c89056" : "#b5651d";
+			ctx.lineWidth = 0.7 / view.k;
+			ctx.globalAlpha = opacity * (this.dark ? 0.42 : 0.28);
+			ctx.stroke(contours);
+			ctx.strokeStyle = this.dark ? "#e0a86e" : "#9c5114";
+			ctx.lineWidth = 1.15 / view.k;
+			ctx.globalAlpha = opacity * (this.dark ? 0.68 : 0.48);
+			ctx.stroke(indices);
+		};
+		if (this.previous) paint(this.previous, 1 - alpha);
+		paint(this.current, alpha);
+		ctx.restore();
+		return true;
+	}
 }
 
 function clampChannel(v: number): number {

@@ -5,6 +5,10 @@ import type { GraphChain, GraphNode } from "../src/core/contracts.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import {
 	computeElevations,
+	createTerrainSampler,
+	paintTerrainGrid,
+	sampleTerrainGrid,
+	stitchTerrainContours,
 	createTerrainHistory,
 	filterGraphAtTime,
 	marchingSquares,
@@ -94,6 +98,14 @@ describe("terrain elevations", () => {
 		assert.ok([...result.values()].every(({ level, elevation }) => level === 0 && elevation === 0));
 	});
 
+	it("handles a fifty-thousand node chain with the exact terminal depth", () => {
+		const nodes = Array.from({ length: 50_000 }, (_, i) => ({ id: String(i) }));
+		const chains = nodes.slice(1).map(({ id }, i) => ({ premises: [String(i)], conclusion: id }));
+		const elevations = computeElevations(nodes, chains);
+		assert.deepEqual(elevations.get("49999"), { level: 49_999, elevation: 1 });
+		assert.deepEqual(elevations.get("25000"), { level: 25_000, elevation: 25_000 / 49_999 });
+	});
+
 	it("supports empty graphs and chains with no premises", () => {
 		assert.deepEqual(computeElevations([], []), new Map());
 		assert.deepEqual(computeElevations([node("a")], [chain("a", [], "a")]).get("a"), { level: 0, elevation: 0 });
@@ -101,6 +113,45 @@ describe("terrain elevations", () => {
 });
 
 describe("terrain scalar field and contours", () => {
+	it("approximates seeded clustered and isolated heights against exact IDW", () => {
+		let seed = 42;
+		const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+		const points = Array.from({ length: 10_000 }, (_, i) => ({
+			x: 2 * random() ** (i % 2 ? 2 : 1), y: 2 * random(), elevation: random(),
+		}));
+		points.push({ x: 10, y: 10, elevation: 1 });
+		const sampler = createTerrainSampler(Float64Array.from(points.flatMap((p) => [p.x, p.y, p.elevation])));
+		assert.equal(sampler.sample(10, 10), 1);
+		const extent = { minX: -0.5, minY: -0.5, maxX: 3, maxY: 3 };
+		const exact = sampleTerrainField(points, extent, 31, 31);
+		const errors = exact.values.map((height, i) => Math.abs(height - sampler.sample(
+			extent.minX + (extent.maxX - extent.minX) * (i % 31) / 30,
+			extent.minY + (extent.maxY - extent.minY) * Math.floor(i / 31) / 30,
+		))).sort((a, b) => a - b);
+		assert.ok(errors[Math.ceil(errors.length * 0.95) - 1]! < 0.03);
+	});
+
+	it("rasterizes a per-pixel gradient and shares samples and colors across overlapping patches", () => {
+		const sampler = createTerrainSampler(new Float64Array([0, 0, 0, 8, 0, 1, 0, 8, 0, 8, 8, 1]));
+		const a = { minX: 0, minY: 0, maxX: 6, maxY: 8, step: 2, pixelsPerCell: 12 };
+		const b = { ...a, minX: 4, maxX: 10 };
+		const field = sampleTerrainGrid(sampler, a);
+		const next = sampleTerrainGrid(sampler, b, field);
+		assert.deepEqual(next.values, sampleTerrainGrid(sampler, b).values);
+		const left = paintTerrainGrid(field, a, sampler.bounds, false);
+		const right = paintTerrainGrid(next, b, sampler.bounds, false);
+		const row = 4 * left.width * 36;
+		assert.ok(new Set(Array.from({ length: 12 }, (_, i) => left.pixels[row + i * 4])).size > 2);
+		assert.deepEqual(left.pixels.slice(row + 4 * 24, row + 4 * 36), right.pixels.slice(row, row + 4 * 12));
+	});
+
+	it("stitches contour segments into one line through adjacent cells", () => {
+		const field: TerrainField = { columns: 3, rows: 2, bounds, values: [0, 0, 0, 1, 1, 1] };
+		const { indexLines } = stitchTerrainContours(field);
+		const middle = Array.from(indexLines).findIndex((x, i) => i % 2 === 0 && x === 1 && indexLines[i + 1] === 1);
+		assert.ok(middle >= 2);
+		assert.deepEqual([indexLines[middle - 2], indexLines[middle + 2]].sort(), [0, 2]);
+	});
 	it("interpolates exact node heights and the symmetric midpoint on a row-major grid", () => {
 		const field = sampleTerrainField([
 			{ x: 0, y: 0, elevation: 0 }, { x: 2, y: 0, elevation: 1 },
