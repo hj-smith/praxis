@@ -120,6 +120,7 @@ export * from "./plugin-agents.ts";
 export type { ReviewItem, ReviewSnapshot, ReviewCardState } from "./review.ts";
 export { reviewOpeningPrompt, REVIEW_DEFAULTS, diagnoseBrokenPremiseChain } from "./review.ts";
 export * from "./graph-terrain.ts";
+export { computeConclusionMap, computeGraphNextSteps, computeGraphRoute } from "./graph-route.ts";
 export { graphNeighbors } from "./graph-learning.ts";
 export * from "./learner-profile.ts";
 export type { ReviewEvent, ReviewMissClass } from "./review.ts";

@@ -1,6 +1,17 @@
 import { nanoid } from "nanoid";
 
+export interface GraphRouteJourney {
+	target: string;
+	source?: string;
+	stop: string | null;
+	list: boolean;
+	position: number;
+	total: number;
+	next?: string;
+}
+
 export interface GraphJourneyView {
+	route?: GraphRouteJourney;
 	query: string;
 	filters: { source: string; language: string; status: string };
 	folders: string[];
@@ -33,8 +44,21 @@ export function graphChatHref(href: string, node: { id: string; name: string }, 
 	return url.pathname + url.search + url.hash;
 }
 
-export function graphReturnHref({ id, token }: GraphJourney) {
-	return "/?" + new URLSearchParams({ node: id, [tokenParam]: token });
+export function graphReturnHref({ id, token }: GraphJourney, next?: string) {
+	const params = new URLSearchParams({ node: next ?? id, [tokenParam]: token });
+	if (next) params.set("graphNext", "1");
+	return "/?" + params;
+}
+
+export function readGraphJourneyRoute(journey: GraphJourney, storage: Pick<Storage, "getItem">) {
+	return readGraphReturn(graphReturnHref(journey).slice(1), storage)?.view?.route;
+}
+
+function validRoute(value: GraphRouteJourney | undefined) {
+	return typeof value?.target === "string" && (value.stop === null || typeof value.stop === "string")
+		&& (value.source === undefined || typeof value.source === "string")
+		&& typeof value.list === "boolean" && Number.isSafeInteger(value.position) && Number.isSafeInteger(value.total)
+		&& (value.next === undefined || typeof value.next === "string");
 }
 
 export function readGraphReturn(search: string, storage: Pick<Storage, "getItem">) {
@@ -51,7 +75,14 @@ export function readGraphReturn(search: string, storage: Pick<Storage, "getItem"
 				value.folders.every((folder: unknown) => typeof folder === "string") &&
 				typeof value.terrain === "boolean" && typeof value.perspective === "boolean" &&
 				(value.camera === null || (Number.isFinite(value.camera?.x) && Number.isFinite(value.camera?.y) &&
-					Number.isFinite(value.camera?.k) && value.camera.k > 0))) view = value;
+					Number.isFinite(value.camera?.k) && value.camera.k > 0))) {
+				view = value;
+				if (view?.route && !validRoute(view.route)) delete view.route;
+				if (view?.route && params.get("graphNext") === "1" && id === view.route.next) {
+					view = { ...view, route: { ...view.route, list: false, stop: id }, camera: null };
+					return { id, view, focus: true as const };
+				}
+			}
 		} catch { /* Older links and unavailable storage still select the node. */ }
 	}
 	return { id, view };

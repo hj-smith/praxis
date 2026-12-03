@@ -14,7 +14,7 @@ export interface TerrainFilters {
 }
 
 export function GraphTerrainControls({
-	terrain, perspective, onTerrain, onPerspective, filters, onFilters, sources, languages, count,
+	terrain, perspective, onTerrain, onPerspective, filters, onFilters, sources, languages, count, onConclusionMap,
 }: {
 	terrain: boolean;
 	perspective: boolean;
@@ -25,6 +25,7 @@ export function GraphTerrainControls({
 	sources: { id: string; label: string; file?: boolean }[];
 	languages: string[];
 	count: number;
+	onConclusionMap?: (id: string) => void;
 }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
@@ -74,7 +75,11 @@ export function GraphTerrainControls({
 						{sources.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
 					</select>
 				</label>
-				{selectedFile && <SourceLearningAction key={selectedFile.id} source={{ id: selectedFile.id, name: selectedFile.label }} />}
+				{selectedFile && <div className="flex flex-wrap gap-2">
+					<SourceLearningAction key={selectedFile.id} source={{ id: selectedFile.id, name: selectedFile.label }} />
+					{onConclusionMap && <button type="button" className="min-h-11 rounded-md border px-2.5 text-xs font-medium hover:bg-accent"
+						onClick={() => { setOpen(false); onConclusionMap(selectedFile.id); }}>{t("graph.route.showConclusions")}</button>}
+				</div>}
 				<label className="min-w-0 text-xs text-muted-foreground">
 					{t("terrain.language")}
 					<select aria-label={t("terrain.language")} value={filters.language} data-testid="terrain-language"
