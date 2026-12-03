@@ -86,7 +86,10 @@ export function graphOverview(): GraphOverview {
 	const at = Date.now();
 	const memories: GraphOverview["memories"] = {};
 	for (const [id, item] of memoryAtTime(graph.nodes, terrain, at)) {
-		if (item.reps > 0) memories[id] = { reps: item.reps, due: item.due, retrievability: item.retrievability, band: memoryBand(item, at) };
+		if (item.reps > 0) {
+			const { reps, due, retrievability, state, routing, stability, lastReview } = item;
+			memories[id] = { reps, due, retrievability, state, routing, stability, lastReview, band: memoryBand(item, at) };
+		}
 	}
 	const positions = stores.graphStore.readPositions();
 	return {

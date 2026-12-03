@@ -80,7 +80,10 @@ import { GraphTimeline } from "./graph-timeline";
 import { GraphTerrainControls, type TerrainFilters } from "./graph-terrain-controls";
 import { NodeEpistemicQuickBar } from "./graph-intel-dock";
 import { displayTitle } from "./session-title";
-import { computeElevations, filePathLabel, filterGraphAtTime, terrainViewEdges, memoryAtTime, memoryBand, type TerrainGraphSnapshot } from "@/src/core";
+import {
+	computeElevations, computeNodeLearnStates, filePathLabel, filterGraphAtTime, terrainViewEdges,
+	liveRetrievability, memoryAtTime, memoryBand, taughtNodeIds, type TerrainGraphSnapshot,
+} from "@/src/core";
 import type { GraphHistoryView, GraphNodeDetail, GraphOverview } from "@/app/api/graph/contract";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
@@ -1045,7 +1048,7 @@ export function GraphView({
 	const cardRef = useRef<HTMLDivElement | null>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [liveSnapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
-	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory"> | null>(null);
+	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at"> | null>(null);
 	const [historyRequested, setHistoryRequested] = useState(false);
 	const [historyData, setHistoryData] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
@@ -1102,12 +1105,17 @@ export function GraphView({
 			.filter((event) => event.at <= at && event.at > at - passingWindow)
 			.flatMap((event) => event.nodeIds)),
 	]), [highlightedEvent, at, historicalTime, snapshot, passingWindow]);
-	const liveMemories = useMemo(() => new Map(Object.entries(overview?.memories ?? {})), [overview]);
+	const liveMemories = useMemo(() => new Map(Object.entries(overview?.memories ?? {}).map(([id, item]) => [
+		id, !overview || present <= overview.at ? item : { ...item, retrievability: liveRetrievability(item, present) },
+	])), [overview, present]);
 	const historicalMemories = useMemo(() => snapshot && viewingHistory
 		? memoryAtTime(snapshot.propositions, snapshot.terrain, at) : null, [snapshot, viewingHistory, at]);
 	const memories = historicalMemories ?? liveMemories;
-	const nodeMemoryBand = useCallback((id: string) => historicalMemories
-		? memoryBand(historicalMemories.get(id), at) : liveMemories.get(id)?.band ?? "unpracticed", [historicalMemories, at, liveMemories]);
+	const learnStates = useMemo(() => computeNodeLearnStates(
+		historyGraph.nodes, historyGraph.chains, memories,
+		taughtNodeIds(historyGraph.nodes, snapshot?.terrain.sessions ?? {}, at), at,
+	), [historyGraph, memories, snapshot, at]);
+	const nodeMemoryBand = useCallback((id: string) => memoryBand(memories.get(id), at), [memories, at]);
 	const nodeLanguages = useMemo(() => new Map(historyGraph.nodes.map((node) => [node.id,
 		node.provenance.flatMap(({ chatId }) => {
 			const session = snapshot!.terrain.sessions[chatId];
@@ -1275,7 +1283,7 @@ export function GraphView({
 			.then((data) => {
 				if (!request.signal.aborted) {
 					setPresent(data.at);
-					setOverview({ memories: data.memories, hasHistory: data.hasHistory });
+					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at });
 					setSnapshot(unpackGraphOverview(data));
 				}
 			})
@@ -1652,6 +1660,8 @@ export function GraphView({
 			clusters: snapshot.clusters.map((c) => ({ id: c.id, label: c.label, members: c.members })),
 			colors: {
 				node: tokenHex(NODE_COLOR_TOKEN),
+				warning: tokenHex("--lh-warning"),
+				error: tokenHex("--lh-error"),
 				edge: tokenHex("--muted-foreground"),
 				label: tokenHex("--muted-foreground"),
 				hoverText: tokenHex("--foreground"),
@@ -1717,19 +1727,22 @@ export function GraphView({
 		const states = new Map(snapshot.nodes.map((node) => [node.id, {
 			level: elevations.get(node.id)?.level ?? 0,
 			elevation: elevations.get(node.id)?.elevation ?? 0,
-			memory: nodeMemoryBand(node.id),
+			learn: learnStates.get(node.id),
+			powered: false,
 		}]));
 		for (const chain of historyGraph.chains) {
 			states.set(chain.id, {
 				level: elevations.get(chain.conclusion)!.level,
 				elevation: (Math.max(...chain.premises.map((id) => elevations.get(id)!.elevation))
 					+ elevations.get(chain.conclusion)!.elevation) / 2,
-				memory: nodeMemoryBand(chain.conclusion),
+				learn: undefined,
+				powered: learnStates.get(chain.conclusion)?.stage === "lit"
+					&& chain.premises.every((id) => learnStates.get(id)?.stage === "lit"),
 			});
 		}
 		renderer.setNodeTerrain(states);
 		renderer.setEdges(temporalEdges);
-	}, [snapshot, historyGraph, temporalEdges, elevations, nodeMemoryBand, isEmpty]);
+	}, [snapshot, historyGraph, temporalEdges, elevations, learnStates, isEmpty]);
 
 	// Feed #4 — region tuning. `isEmpty` in the deps (same as Feed #2):
 	// the settings fetch resolves BEFORE the snapshot creates the renderer,

@@ -71,6 +71,7 @@ import {
 	type DepthAnchorMode,
 	type GraphRenderSettings,
 	type LayoutNode,
+	type NodeLearnState,
 	type Position,
 } from "@/src/core";
 
@@ -81,7 +82,8 @@ import { buildTerrainBitmap, projectTerrainPoint, TerrainLayer, type TerrainBitm
 export interface NodeTerrainState {
 	level: number;
 	elevation: number;
-	memory: "unpracticed" | "forgotten" | "due" | "stable" | "fading";
+	learn?: NodeLearnState;
+	powered?: boolean;
 }
 
 // ─── Public data contract ──────────────────────────────────────────────────
@@ -143,6 +145,8 @@ export interface CanvasColors {
 	clusterLightness: ClusterLightness;
 	/** Palette contrast for the terrain and chronological overlays. */
 	dark?: boolean;
+	warning?: string;
+	error?: string;
 }
 
 export interface CanvasData {
@@ -578,7 +582,16 @@ interface WorldSizes {
 
 interface IndexedNode extends Pt { node: CanvasNode; order: number }
 interface IndexedEdge extends GraphBox { edge: CanvasEdge }
-interface NodeBatch { path: Path2D; memory?: NodeTerrainState["memory"]; highlighted: boolean }
+interface NodeBatch {
+	path: Path2D;
+	ring: Path2D;
+	mark: Path2D;
+	learn?: NodeLearnState;
+	highlighted: boolean;
+}
+
+interface EdgePaths { shafts: Path2D; heads: Path2D }
+const edgePaths = (): EdgePaths => ({ shafts: new Path2D(), heads: new Path2D() });
 interface LabelPlacement { node: CanvasNode; priority: number }
 
 export class GraphCanvasRenderer {
@@ -656,7 +669,7 @@ export class GraphCanvasRenderer {
 	private points = graphPointIndex<IndexedNode>([]);
 	private edges = graphBoxIndex<IndexedEdge>([]);
 	private viewportRaster: { canvas: HTMLCanvasElement; bounds: GraphBox; k: number; dpr: number; batch: GraphCanvasRenderer["visibleBatches"] } | null = null;
-	private visibleBatches: { bounds: GraphBox; nodes: Map<string, NodeBatch>; shafts: Path2D; heads: Path2D } | null = null;
+	private visibleBatches: { bounds: GraphBox; nodes: Map<string, NodeBatch>; quiet: EdgePaths; powered: EdgePaths } | null = null;
 	private regionCanvas: HTMLCanvasElement | null = null;
 	/** World rect the bitmap covers (drawImage target coords). */
 	private regionRect: { minX: number; minY: number; w: number; h: number } | null = null;
@@ -688,7 +701,6 @@ export class GraphCanvasRenderer {
 	private terrainBitmap: TerrainBitmap | null = null;
 	private terrainLayer = new TerrainLayer(() => this.markDirty());
 	private terrainDirty = true;
-	private styledNodes: { id: string; path: Path2D; color: string; memory: NodeTerrainState["memory"]; level: number; elevation: number }[] = [];
 	private projection: TerrainProjection = { centerX: 0, centerY: 0, lift: 140, angle: 0, yaw: 0 };
 
 	constructor(
@@ -972,15 +984,18 @@ export class GraphCanvasRenderer {
 		if (states.size === this.terrainStates.size && [...states].every(([id, state]) => {
 			const previous = this.terrainStates.get(id);
 			return previous !== undefined && state.level === previous.level && state.elevation === previous.elevation
-				&& state.memory === previous.memory;
+				&& state.powered === previous.powered && state.learn?.stage === previous.learn?.stage
+				&& state.learn?.brightness === previous.learn?.brightness && state.learn?.dueRing === previous.learn?.dueRing
+				&& state.learn?.struggling === previous.learn?.struggling && state.learn?.masteredGold === previous.learn?.masteredGold;
 		})) return;
 		if (states.size !== this.terrainStates.size || [...states].some(([id, state]) =>
 			state.elevation !== this.terrainStates.get(id)?.elevation)) {
 			this.terrainLayer.reset();
 			this.terrainDirty = true;
+			this.geoVersion++;
 		}
 		this.terrainStates = states;
-		this.geoVersion++;
+		this.visibleBatches = null;
 		this.markDirty();
 	}
 
@@ -1465,50 +1480,67 @@ export class GraphCanvasRenderer {
 	}
 
 	private appendNode(batches: Map<string, NodeBatch>, node: CanvasNode, p: Pt): void {
-		const memory = this.terrainStates.get(node.id)?.memory;
+		const learn = this.terrainStates.get(node.id)?.learn;
 		const highlighted = node.id === this.selectedId || this.highlightedIds?.has(node.id) === true;
-		const key = `${memory ?? "default"}:${highlighted}`;
+		const key = `${learn?.stage}:${learn?.brightness}:${learn?.dueRing}:${learn?.struggling}:${learn?.masteredGold}:${highlighted}`;
 		let batch = batches.get(key);
-		if (!batch) batches.set(key, batch = { path: new Path2D(), memory, highlighted });
-		const path = batch.path;
-		const radius = this.nodeRadius(node.id);
-		if (memory === "forgotten") {
-			path.moveTo(p.x, p.y - radius * 1.3);
-			path.lineTo(p.x + radius * 1.3, p.y);
-			path.lineTo(p.x, p.y + radius * 1.3);
-			path.lineTo(p.x - radius * 1.3, p.y);
-			path.closePath();
-		} else {
-			path.moveTo(p.x + radius, p.y);
-			path.arc(p.x, p.y, radius, 0, Math.PI * 2);
-		}
+		if (!batch) batches.set(key, batch = { path: new Path2D(), ring: new Path2D(), mark: new Path2D(), learn, highlighted });
+		const radius = this.nodeRadius(node.id) * (learn?.stage === "fog" ? 0.77 : 1);
+		const circle = (path: Path2D, x: number, y: number, r: number) => {
+			path.moveTo(x + r, y);
+			path.arc(x, y, r, 0, Math.PI * 2);
+		};
+		circle(batch.path, p.x, p.y, radius);
+		if (learn?.dueRing || learn?.masteredGold) circle(batch.ring, p.x, p.y, radius * (learn.dueRing ? 1.38 : 1.19));
+		if (learn?.struggling) circle(batch.mark, p.x + radius * 0.85, p.y - radius * 0.85, radius * 0.31);
 	}
 
 	private paintBatches(batches: Map<string, NodeBatch>, k: number, ctx = this.ctx): void {
 		const colors = this.data!.colors;
-		const memoryColors = colors.dark
-			? { unpracticed: "#b2beb0", forgotten: "#f1a894", due: "#ffd966", stable: "#b4d88e", fading: "#8dc7e9" }
-			: { unpracticed: "#53614f", forgotten: "#a43c24", due: "#87610b", stable: "#42692b", fading: "#246d9c" };
+		const stroke = (path: Path2D, color: string, width: number) => {
+			ctx.strokeStyle = color;
+			ctx.lineWidth = width / k;
+			ctx.stroke(path);
+		};
 		for (const highlighted of [false, true]) {
-			for (const batch of batches.values()) {
-				if (batch.highlighted !== highlighted) continue;
-				const color = batch.memory ? memoryColors[batch.memory] : colors.node;
+			for (const { path, ring, mark, learn, highlighted: active } of batches.values()) {
+				if (active !== highlighted) continue;
 				if (highlighted) {
-					ctx.strokeStyle = colors.dark ? "rgba(226, 140, 221, 0.22)" : "rgba(166, 38, 164, 0.16)";
-					ctx.lineWidth = 12 / k;
-					ctx.setLineDash([]);
-					ctx.stroke(batch.path);
+					stroke(path, colors.dark ? "rgba(226, 140, 221, 0.22)" : "rgba(166, 38, 164, 0.16)", 12);
 				}
-				ctx.fillStyle = batch.memory === "unpracticed" ? (colors.dark ? "#142019" : "#ffffff") : color;
-				ctx.fill(batch.path);
-				if (!batch.memory && !highlighted) continue;
-				ctx.strokeStyle = highlighted ? (colors.dark ? "#f0a9eb" : "#942392") : color;
-				ctx.lineWidth = (batch.memory === "due" || highlighted ? 3 : 1.75) / k;
-				ctx.setLineDash(batch.memory === "unpracticed" && !highlighted ? [3 / k, 2 / k] : []);
-				ctx.stroke(batch.path);
+				if (!learn || learn.stage !== "frontier") {
+					const ink = learn?.stage === "fog" ? colors.edge : colors.node;
+					const alpha = learn?.stage === "seen" ? learn.brightness * 0.52 : learn?.brightness ?? 1;
+					ctx.fillStyle = rgbaFromHex(ink, alpha);
+					ctx.fill(path);
+				}
+				if (learn?.stage === "frontier" || learn?.stage === "lit") {
+					const glow = learn.stage === "lit" ? learn.brightness : 0.4;
+					stroke(path, rgbaFromHex(colors.node, glow * 0.14), 1 + glow * 3);
+				}
+				if (learn?.stage === "frontier" || learn?.stage === "seen") {
+					stroke(path, rgbaFromHex(colors.node, 0.42 + learn.brightness * 0.62), learn.stage === "seen" ? 1.55 : 1.25);
+				} else if (learn?.stage === "fog") {
+					stroke(path, rgbaFromHex(colors.edge, 0.30), 0.8);
+				}
+				if (learn?.dueRing || learn?.masteredGold) {
+					stroke(ring, rgbaFromHex(colors.warning ?? colors.node, learn.dueRing ? 0.88 : 0.64), learn.dueRing ? 1.45 : 0.9);
+				}
+				if (learn?.struggling) {
+					ctx.fillStyle = colors.error ?? colors.node;
+					ctx.fill(mark);
+				}
+				if (highlighted) stroke(path, colors.dark ? "#f0a9eb" : "#942392", 2);
 			}
 		}
-		ctx.setLineDash([]);
+	}
+
+	private appendLearningEdge(quiet: EdgePaths, powered: EdgePaths, edge: CanvasEdge): void {
+		const from = this.terrainStates.get(edge.from);
+		const to = this.terrainStates.get(edge.to);
+		const lit = (from?.learn?.stage === "lit" || from?.powered) && (to?.learn?.stage === "lit" || to?.powered);
+		const paths = lit ? powered : quiet;
+		this.appendEdge(paths.shafts, paths.heads, edge);
 	}
 
 	private batchesForView() {
@@ -1519,28 +1551,33 @@ export class GraphCanvasRenderer {
 			&& (cached.bounds.maxX - cached.bounds.minX) <= 2 * (view.maxX - view.minX)) return cached;
 		const bounds = this.viewport(VIEWPORT_PAD + this.world.nodeR * 2 * this.transform.k);
 		const nodes = new Map<string, NodeBatch>();
-		const shafts = new Path2D(), heads = new Path2D();
+		const quiet = edgePaths(), powered = edgePaths();
 		this.points(bounds, (point) => this.appendNode(nodes, point.node, point));
-		if (this.settings!.edgeWidth > 0) this.edges(bounds, ({ edge }) => this.appendEdge(shafts, heads, edge));
-		return this.visibleBatches = { bounds, nodes, shafts, heads };
+		if (this.settings!.edgeWidth > 0) this.edges(bounds, ({ edge }) => this.appendLearningEdge(quiet, powered, edge));
+		return this.visibleBatches = { bounds, nodes, quiet, powered };
 	}
 
-	private paintEdges(ctx: CanvasRenderingContext2D, shafts: Path2D, heads: Path2D, k: number): void {
+	private paintEdges(ctx: CanvasRenderingContext2D, quiet: EdgePaths, powered: EdgePaths, k: number): void {
 		const settings = this.settings!;
 		if (!settings.edgeWidth) return;
-		ctx.strokeStyle = this.data!.colors.edge;
-		ctx.fillStyle = this.data!.colors.edge;
-		ctx.lineWidth = (this.perspective ? settings.edgeWidth * 1.15 : settings.edgeWidth) / k;
+		const colors = this.data!.colors;
+		const width = (this.perspective ? settings.edgeWidth * 1.15 : settings.edgeWidth) / k;
 		ctx.lineCap = "round";
-		ctx.stroke(shafts);
-		ctx.fill(heads);
+		ctx.lineWidth = width;
+		ctx.strokeStyle = ctx.fillStyle = rgbaFromHex(colors.edge, this.terrainStates.size ? 0.43 : 1);
+		ctx.stroke(quiet.shafts);
+		ctx.fill(quiet.heads);
+		ctx.lineWidth = width * 1.18;
+		ctx.strokeStyle = ctx.fillStyle = rgbaFromHex(colors.node, 0.76);
+		ctx.stroke(powered.shafts);
+		ctx.fill(powered.heads);
 	}
 
 	private paintStationary(k: number, dpr: number, moving: boolean): void {
 		const { ctx, data } = this;
 		const batch = this.batchesForView();
 		if (data!.nodes.length < 1200 || this.simActive || this.perspective) {
-			this.paintEdges(ctx, batch.shafts, batch.heads, k);
+			this.paintEdges(ctx, batch.quiet, batch.powered, k);
 			this.paintBatches(batch.nodes, k);
 			return;
 		}
@@ -1556,7 +1593,7 @@ export class GraphCanvasRenderer {
 			surface.height = Math.max(1, Math.ceil((bounds.maxY - bounds.minY) * scale));
 			const paint = surface.getContext("2d")!;
 			paint.setTransform(scale, 0, 0, scale, -bounds.minX * scale, -bounds.minY * scale);
-			this.paintEdges(paint, batch.shafts, batch.heads, k);
+			this.paintEdges(paint, batch.quiet, batch.powered, k);
 			this.paintBatches(batch.nodes, k, paint);
 			this.viewportRaster = { canvas: surface, bounds, k, dpr, batch };
 		}
@@ -2117,14 +2154,14 @@ export class GraphCanvasRenderer {
 		const view = this.viewport(VIEWPORT_PAD);
 		this.paintStationary(k, dpr, this.cameraMoving || this.zoomTarget !== null || !!draggedNode);
 		if (draggedNode && settings.edgeWidth) {
-			const shafts = new Path2D(), heads = new Path2D();
+			const quiet = edgePaths(), powered = edgePaths();
 			for (const edge of this.incident.get(draggedNode.id) ?? []) {
 				const endpoints = this.edgeEndpoints(edge);
 				if (endpoints && graphBoxesOverlap(graphSegmentBox(endpoints.a, endpoints.b, settings.arrowLength), view)) {
-					this.appendEdge(shafts, heads, edge);
+					this.appendLearningEdge(quiet, powered, edge);
 				}
 			}
-			this.paintEdges(ctx, shafts, heads, k);
+			this.paintEdges(ctx, quiet, powered, k);
 		}
 		if (draggedNode && this.isVisible(draggedNode.id)) {
 			const moving = new Map<string, NodeBatch>();
