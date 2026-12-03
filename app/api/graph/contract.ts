@@ -1,0 +1,31 @@
+import type {
+	EpistemicRecord, GraphHistoryPayload, GraphMutationRecord, GraphNode, GraphSnapshot,
+	ReviewEvent, ReviewItem, TerrainGraphSnapshot, TerrainMemoryBand,
+} from "@/src/core";
+
+export type GraphNodeOutline = Pick<GraphNode, "id" | "name" | "createdAt"> & { sourceIds: string[] };
+type GraphMemory = Pick<ReviewItem, "reps" | "due" | "retrievability"> & { band: TerrainMemoryBand };
+
+export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdges" | "impLinks" | "chains" | "sessions" | "fileSources" | "clusters" | "positions"> {
+	nodes: GraphNodeOutline[];
+	at: number;
+	memories: Record<string, GraphMemory>;
+	terrainSessions: TerrainGraphSnapshot["terrain"]["sessions"];
+	hasHistory: boolean;
+}
+
+type GraphHistoryMutation = Pick<GraphMutationRecord, "id" | "kind" | "at" | "addedNodeIds" | "addedChainIds" | "restoredNodeIds" | "restoredChainIds" | "deletedChains"> & {
+	deletedNodes?: GraphNodeOutline[];
+};
+
+export interface GraphHistoryView {
+	terrain: TerrainGraphSnapshot["terrain"];
+	timeline: GraphHistoryPayload;
+	mutations: GraphHistoryMutation[];
+}
+
+export interface GraphNodeDetail {
+	node: GraphNode;
+	reviewEvents: ReviewEvent[];
+	epistemic?: EpistemicRecord;
+}

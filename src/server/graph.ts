@@ -1,10 +1,17 @@
 import * as fs from "node:fs";
 import { LEDGER_FILES, POSITIONS_FILE } from "../../config.ts";
-import type { TerrainGraphSnapshot } from "../core/graph-terrain.ts";
+import type { GraphHistoryView, GraphNodeDetail, GraphNodeOutline, GraphOverview } from "../../app/api/graph/contract.ts";
+import { createTerrainHistory, memoryAtTime, memoryBand, type TerrainGraphSnapshot } from "../core/graph-terrain.ts";
 import type { GraphCostSummary } from "../core/cost-summary.ts";
 import { graphCostSummary } from "../core/cost-summary.ts";
-import { graphSnapshot } from "../core/graph.ts";
-import { birthSessionPartition } from "../core/session-clusters.ts";
+import { deriveView, getGraph, graphSnapshot } from "../core/graph.ts";
+import { attachImpToCommunities, birthSessionPartition } from "../core/session-clusters.ts";
+import { MIN_CLUSTER_SIZE } from "../core/clusters.ts";
+import type { GraphNode, GraphSnapshot } from "../core/contracts.ts";
+import { createGraphHistory, type GraphHistoryChat } from "../core/graph-history.ts";
+import { deriveEpistemicMap } from "../core/graph-mutations.ts";
+import { formatChainLine } from "../core/chains.ts";
+import { sourceFileLabel } from "../core/source-label.ts";
 import {
 	deleteNodeTraces,
 	type NodeDeletionStats,
@@ -21,9 +28,142 @@ import { callCost } from "./pricing.ts";
  * reflects whatever the pipeline has merged so far.
  */
 export function graphView(): TerrainGraphSnapshot {
+	return graphSnapshot(stores, sourceNames());
+}
+
+function sourceNames(): Record<string, string> {
 	const organization = stores.sourceOrganizationStore.read();
-	const names = Object.fromEntries(Object.entries(organization.placements).flatMap(([id, p]) => p.name === undefined ? [] : [[id, p.name]]));
-	return graphSnapshot(stores, names);
+	return Object.fromEntries(Object.entries(organization.placements).flatMap(([id, p]) => p.name === undefined ? [] : [[id, p.name]]));
+}
+
+function graphNodeOutline({ id, name, createdAt, provenance }: GraphNode): GraphNodeOutline {
+	return { id, name, createdAt, sourceIds: [...new Set(provenance.map(({ chatId }) => chatId))] };
+}
+
+/** The display and history views share the legacy source precedence and
+ *  include practice sessions even if they have no graph provenance. */
+function graphSources(nodes: readonly GraphNode[]) {
+	const sources = stores.graphStore.readSources();
+	const sourcesById = new Map(sources.map((source) => [source.id, source]));
+	const sourceIds = new Set(nodes.flatMap((node) => node.provenance.map(({ chatId }) => chatId)));
+	const sessions: Record<string, string> = {};
+	const fileSources: Record<string, string> = {};
+	const records = new Map<string, NonNullable<ReturnType<typeof stores.chatStore.getChat>>>();
+	for (const id of sourceIds) {
+		const chat = stores.chatStore.getChat(id);
+		if (chat) {
+			sessions[id] = chat.title;
+			records.set(id, chat);
+		} else {
+			const source = sourcesById.get(id);
+			if (source) fileSources[id] = source.filePath;
+		}
+	}
+	const listed = stores.chatStore.listChats();
+	for (const chat of listed) {
+		if (chat.kind !== "practice" || records.has(chat.id)) continue;
+		const record = stores.chatStore.getChat(chat.id);
+		if (record) records.set(chat.id, record);
+	}
+	return { sessions, fileSources, records, listed, sources };
+}
+
+/** The initial canvas needs only one set of nodes and present-day memory.
+ *  Full review events, the timeline, and epistemic derivation are demand reads. */
+export function graphOverview(): GraphOverview {
+	const names = sourceNames();
+	const graph = getGraph(stores.graphStore);
+	const { nodes, ...geometry } = deriveView(graph);
+	const { sessions, fileSources, records, listed, sources } = graphSources(nodes);
+	const clusters = birthSessionPartition(graph.nodes)
+		.filter(({ members }) => members.length >= MIN_CLUSTER_SIZE)
+		.map(({ id, members }) => {
+			const file = fileSources[id];
+			return { id, members, label: sessions[id] ?? (file === undefined ? null : names[id] ?? sourceFileLabel(file)) };
+		});
+	attachImpToCommunities(clusters, graph.nodes, graph.chains);
+	const terrain = createTerrainHistory([...records.values()], graph.nodes);
+	const at = Date.now();
+	const memories: GraphOverview["memories"] = {};
+	for (const [id, item] of memoryAtTime(graph.nodes, terrain, at)) {
+		if (item.reps > 0) memories[id] = { reps: item.reps, due: item.due, retrievability: item.retrievability, band: memoryBand(item, at) };
+	}
+	const positions = stores.graphStore.readPositions();
+	return {
+		...geometry, nodes: nodes.map(graphNodeOutline),
+		chains: graph.chains.map((chain) => ({ ...chain, provenance: [] })),
+		sessions, fileSources, clusters, at, memories, terrainSessions: terrain.sessions,
+		hasHistory: nodes.length > 0 || listed.length > 0 || sources.length > 0 ||
+			(stores.graphStore.readMutations?.().length ?? 0) > 0 || (stores.graphStore.readEpistemic?.().length ?? 0) > 0,
+		...(Object.keys(positions).length > 0 ? { positions } : {}),
+	};
+}
+
+export function graphHistoryView(): GraphHistoryView {
+	const nodeLines = stores.graphStore.readNodes();
+	const chainLines = stores.graphStore.readChains();
+	const graph = getGraph({ readNodes: () => nodeLines, readChains: () => chainLines });
+	const { records, listed, sources } = graphSources(deriveView(graph).nodes);
+	const chats = new Map<string, GraphHistoryChat>(listed.map((chat) => [chat.id, chat]));
+	for (const [id, record] of records) chats.set(id, record);
+	const mutations = stores.graphStore.readMutations?.() ?? [];
+	const epistemicLines = stores.graphStore.readEpistemic?.() ?? [];
+	return {
+		terrain: createTerrainHistory([...records.values()], graph.nodes),
+		timeline: createGraphHistory({ nodeLines, chainLines, nodes: graph.nodes, chats: [...chats.values()], sources, mutations, epistemicLines }),
+		mutations: mutations.map(({ id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds, deletedNodes, deletedChains }) => ({
+			id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds,
+			deletedNodes: deletedNodes?.map(graphNodeOutline),
+			deletedChains,
+		})),
+	};
+}
+
+export function graphSearch(query: string): string[] {
+	const q = query.trim().toLowerCase();
+	if (!q) return [];
+	const graph = getGraph(stores.graphStore);
+	const matches = (node: GraphNode) => node.name.toLowerCase().includes(q) || node.statement.toLowerCase().includes(q);
+	const ids = new Set(graph.nodes.filter(matches).map(({ id }) => id));
+	for (const mutation of stores.graphStore.readMutations?.() ?? []) {
+		for (const node of mutation.deletedNodes ?? []) if (matches(node)) ids.add(node.id);
+	}
+	return [...ids];
+}
+
+/** The chain table intentionally browses full statements and aliases. */
+export function graphChainTable(): Pick<GraphSnapshot, "propositions" | "chains"> {
+	const { nodes, chains } = getGraph(stores.graphStore);
+	return { propositions: nodes, chains };
+}
+
+export function graphNodeDetail(id: string): GraphNodeDetail | null {
+	const graph = getGraph(stores.graphStore);
+	const view = deriveView(graph);
+	const live = view.nodes.find((node) => node.id === id);
+	let node = live;
+	if (!node) {
+		const mutations = (stores.graphStore.readMutations?.() ?? []).toReversed();
+		const names = new Map(graph.nodes.map((entry) => [entry.id, entry]));
+		for (const mutation of mutations) {
+			for (const deleted of mutation.deletedNodes ?? []) {
+				if (!names.has(deleted.id)) names.set(deleted.id, deleted);
+			}
+		}
+		node = names.get(id);
+		if (!node) {
+			const chain = mutations.flatMap((mutation) => mutation.deletedChains ?? []).find((entry) => entry.id === id && entry.premises.length > 1);
+			if (!chain) return null;
+			node = { id, name: "⟹", statement: formatChainLine(chain, Object.fromEntries(names)), aliases: [],
+				createdAt: chain.createdAt, provenance: chain.provenance };
+		}
+	}
+	const { records } = graphSources(view.nodes);
+	const reviewEvents = createTerrainHistory([...records.values()], graph.nodes).events.filter((event) => event.nodeId === id);
+	const epistemic = live && !id.startsWith("arg_")
+		? deriveEpistemicMap(graph.nodes, stores.graphStore.readEpistemic?.(), graph.chains)[id]
+		: undefined;
+	return { node, reviewEvents, epistemic };
 }
 
 /** The graph view's cost surface (GET /api/graph/costs — the 2026-09 cost
