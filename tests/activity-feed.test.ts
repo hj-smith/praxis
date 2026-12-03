@@ -9,11 +9,50 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { createHash } from "node:crypto";
 
 import { chatStore } from "../src/store/chats.ts";
 import { jobStore } from "../src/store/jobs.ts";
 import { PATHS } from "../config.ts";
-import { activityFeed } from "../src/server/observability.ts";
+import { activityFeed, type RunningExtraction } from "../src/server/observability.ts";
+
+test("activityFeed: resolves chat and registered library links, but no unregistered note link", (t) => {
+	const chat = chatStore.createChat("extraction chat");
+	t.after(() => fs.unlinkSync(path.join(PATHS.chats, `${chat.id}.json`)));
+	const folder = fs.mkdtempSync(path.join(PATHS.data, "activity-library-"));
+	t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+	const report = path.join(folder, "报告 #1 & 结果.html");
+	fs.writeFileSync(report, "<h1>报告</h1>");
+	const filePath = fs.realpathSync(report);
+	const libraryId = `src_${createHash("sha256").update(filePath).digest("hex").slice(0, 12)}`;
+	const noteId = "src_0123456789ab";
+	const libraryFile = path.join(PATHS.data, "recall", "libraries.json");
+	fs.mkdirSync(path.dirname(libraryFile), { recursive: true });
+	fs.writeFileSync(libraryFile, JSON.stringify({ roots: [{
+		id: "lib_fixture", path: folder, sync: false, status: "idle",
+		files: [{ filePath, status: "ready", hash: "fixture" }],
+	}] }));
+	t.after(() => fs.unlinkSync(libraryFile));
+	const runs: RunningExtraction[] = [
+		{ chatId: chat.id, kind: "chat", phase: "extracting", startedAt: 1, usage: {}, controller: new AbortController() },
+		{ chatId: libraryId, kind: "notes", label: filePath, part: { i: 2, n: 3 }, phase: "extracting", startedAt: 2, usage: {}, controller: new AbortController() },
+		{ chatId: noteId, kind: "notes", label: "notes.md", phase: "extracting", startedAt: 3, usage: {}, controller: new AbortController() },
+	];
+	const previous = Object.getOwnPropertyDescriptor(globalThis, "__lhExtractionRuns");
+	Object.defineProperty(globalThis, "__lhExtractionRuns", { configurable: true, value: {
+		running: new Map(runs.map((run) => [run.chatId, run])), inFlight: new Set(), lastStartedAt: 3,
+	} });
+	t.after(() => {
+		if (previous) Object.defineProperty(globalThis, "__lhExtractionRuns", previous);
+		else Reflect.deleteProperty(globalThis, "__lhExtractionRuns");
+	});
+
+	assert.deepEqual(activityFeed().extractions.map(({ id, chatId, openHref }) => [id, chatId, openHref]), [
+		[chat.id, chat.id, `/chat/${chat.id}`],
+		[`${libraryId}#2`, libraryId, `/read?filePath=${encodeURIComponent(filePath)}`],
+		[noteId, noteId, null],
+	]);
+});
 
 test("activityFeed: running jobs across ALL chats, running-only, title-joined, oldest first", () => {
 	const chatA = chatStore.createChat("feed chat A");

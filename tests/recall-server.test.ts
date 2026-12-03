@@ -7,6 +7,7 @@ import { GET as recallGET } from "../app/api/recall/route.ts";
 import { GET as sourcesGET } from "../app/api/graph/sources/route.ts";
 import type { ChatRecord, ChatSummary, GraphNode, NotesSource } from "../src/core/contracts.ts";
 import { newUserMessage } from "../src/core/native-messages.ts";
+import { createLibraryPreviewService } from "../src/server/library-preview.ts";
 import { createOllamaEmbedder, createRecallService, embeddingQuery } from "../src/server/recall.ts";
 import { createRecallStore } from "../src/store/recall.ts";
 import { readJsonIfExists } from "../src/store/read-file.ts";
@@ -396,6 +397,44 @@ describe("recall index and local feedback", () => {
 		assert.match(results[0]!.snippet, /贯通网络 & 流动性/);
 		assert.ok(!results[0]!.snippet.includes("<h1>"));
 		assert.equal((await f.service.recall("hiddenScriptValue")).length, 0);
+	});
+
+	it("strips embedded report images before indexing and in library preview while keeping alt text and external images", async (t) => {
+		const f = await fixture();
+		t.after(() => fs.rm(f.directory, { recursive: true, force: true }));
+		const dataUrl = `data:image/png;base64,${"dGVz".repeat(25_000)}`;
+		const external = "https://example.test/report.png?a=1&b=2";
+		const file = await f.source("报告.html", `<!DOCTYPE html><html><head>
+			<style>.cover { background-image: url('${dataUrl}'); }</style>
+			<style>@font-face { src: url(data:font/woff2;base64,dGVz); }</style></head><body>
+			<h1>树脂固化报告</h1><figure><a href="${dataUrl}"><IMG SRC="${dataUrl}" ALT="固化曲线 &amp; 标注"></a></figure>
+			<p><img src="${dataUrl}"></p><div style="background: url(${dataUrl})">背景图说明</div>
+			<table><tr><th>外链</th></tr><tr><td><img alt="试样" src="${external.replace("&", "&amp;")}"></td></tr></table>
+			</body></html>`);
+		const filePath = await fs.realpath(file);
+		const id = "src_report";
+		const key = `source:${id}`;
+		f.libraries.push({ id, filePath: file, contentFp: "unchanged-hash" });
+		const oldDocument = { kind: "source" as const, id: `${id}:old`, title: "报告", text: `![](${dataUrl})`, location: { filePath: file } };
+		await f.cache.writeIndex({ builtAt: "2026-11-10T00:00:00Z", chains: [], skipped: [], documents: [oldDocument],
+			shards: { [key]: { fingerprint: `${filePath}:unchanged-hash`, documents: [oldDocument] } } });
+
+		const index = await f.service.index(false, false);
+		assert.deepEqual(f.reads, [filePath], "reconverts an already-cached HTML file without changing its source hash");
+		const indexedText = index.shards[key]!.documents.map((doc) => doc.text).join("\n");
+		const preview = createLibraryPreviewService({ librarySources: () => f.libraries, graphSources: () => [],
+			policy: () => ({ restricted: false, folders: [] }) });
+		const response = await preview.previewResponse(new Request(`http://test/api/library/preview?filePath=${encodeURIComponent(filePath)}`));
+		assert.equal(response.status, 200);
+		const { textMarkdown } = await response.json();
+		for (const text of [indexedText, textMarkdown]) {
+			assert.doesNotMatch(text, /base64,|dGVzdGVz/);
+			assert.match(text, /固化曲线 & 标注/);
+			assert.match(text, /〔图片〕\s*背景图说明/);
+			assert.equal(text.match(/〔图片〕/g)?.length, 3);
+			assert.ok(text.includes(`![试样](${external})`));
+		}
+		assert.match(textMarkdown, /\| 外链 \|\n\| --- \|/);
 	});
 
 	it("deep mode judges one batch of up to 15 and reorders by evidence score without affecting ordinary queries", async () => {

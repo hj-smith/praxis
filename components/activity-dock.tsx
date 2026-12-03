@@ -62,6 +62,7 @@ export interface FeedExtraction {
 	/** Unique row id (source id, or "src#i" for chunk jobs). */
 	id: string;
 	chatId: string;
+	openHref: string | null;
 	part?: { i: number; n: number };
 	title: string;
 	phase: "queued" | "extracting" | "waiting" | "auditing" | "merging";
@@ -254,6 +255,7 @@ export interface ActivityBlob {
 	phase?: FeedExtraction["phase"];
 	title: string;
 	chatId?: string;
+	openHref?: string | null;
 	/** ms epoch — blobs order oldest-first and elapsed counts from it. */
 	startedAt: number;
 	/** Inferred USD cost (jobCost) — null renders "—". */
@@ -299,6 +301,7 @@ export function toBlobs(feed: ActivityFeed, t: T = englishT): ActivityBlob[] {
 			jobKind: job.kind,
 			title: job.kind === "plugin" ? job.plugin?.label || job.plugin?.toolName || "Plugin worker" : job.title,
 			chatId: job.chatId,
+			openHref: `/chat/${encodeURIComponent(job.chatId)}`,
 			startedAt: Date.parse(job.createdAt) || 0,
 			cost: job.costUsd ?? null,
 			context,
@@ -338,6 +341,7 @@ export function toBlobs(feed: ActivityFeed, t: T = englishT): ActivityBlob[] {
 			phase: run.phase,
 			title: run.title,
 			chatId: run.chatId,
+			openHref: run.openHref,
 			startedAt: run.startedAt,
 			cost: null, // extraction runs don't ride the money channel (v1)
 			context: null,
@@ -585,9 +589,9 @@ function ActivityBlobRow({
 								<span className="tabular-nums text-card-foreground">{blob.steps}</span>
 							</div>
 						)}
-						{blob.chatId && (
-							<a href={`/chat/${blob.chatId}`} className="text-primary hover:underline">
-								{t("main.openSession")}
+						{blob.openHref && (
+							<a href={blob.openHref} className="text-primary hover:underline">
+								{blob.openHref.startsWith("/read?") ? `${t("read.title")} →` : t("main.openSession")}
 							</a>
 						)}
 					</div>

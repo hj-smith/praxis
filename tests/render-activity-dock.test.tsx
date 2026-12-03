@@ -129,7 +129,7 @@ describe("activity dock pure layer", () => {
 	it("merges jobs + extractions oldest-first (the stable blob order)", () => {
 		const feed: ActivityFeed = {
 			jobs: [job({ id: "new", createdAt: new Date(NOW - 10_000).toISOString() })],
-			extractions: [{ id: "cx", chatId: "cx", title: "Old lesson", phase: "auditing", startedAt: NOW - 100_000 }],
+			extractions: [{ id: "cx", chatId: "cx", openHref: "/chat/cx", title: "Old lesson", phase: "auditing", startedAt: NOW - 100_000 }],
 		};
 		const blobs = toBlobs(feed);
 		assert.equal(blobs.length, 2);
@@ -166,14 +166,14 @@ describe("activity dock pure layer", () => {
 	});
 
 	it("per-chunk jobs (owner, 2026-09-28): one source, N rows — unique ids (React keys), one chatId, part-suffixed titles", () => {
-		const rows = [
-			{ id: "src_a#1", chatId: "src_a", part: { i: 1, n: 2 }, title: "notes.md · 1/2", phase: "extracting", startedAt: NOW - 1000 },
-			{ id: "src_a#2", chatId: "src_a", part: { i: 2, n: 2 }, title: "notes.md · 2/2", phase: "queued", startedAt: NOW - 500 },
-		] as FeedExtraction[];
+		const rows: FeedExtraction[] = [
+			{ id: "src_a#1", chatId: "src_a", openHref: null, part: { i: 1, n: 2 }, title: "notes.md · 1/2", phase: "extracting", startedAt: NOW - 1000 },
+			{ id: "src_a#2", chatId: "src_a", openHref: null, part: { i: 2, n: 2 }, title: "notes.md · 2/2", phase: "queued", startedAt: NOW - 500 },
+		];
 		const blobs = toBlobs({ jobs: [], extractions: rows });
 		assert.equal(blobs.length, 2, "one blob per chunk job");
 		assert.deepEqual(blobs.map((b) => b.id), ["src_a#1", "src_a#2"], "unique row ids — no duplicate React keys");
-		assert.ok(blobs.every((b) => b.chatId === "src_a"), "abort/link identity stays source-scoped");
+		assert.ok(blobs.every((b) => b.chatId === "src_a"), "abort identity stays source-scoped");
 	});
 
 	it("uses the server's Pi price projection; absent pricing is null, never zero", () => {
@@ -280,7 +280,7 @@ describe("activity dock pure layer", () => {
 	it("extraction blobs carry no money/context (—, the doctrine)", () => {
 		const blob = toBlobs({
 			jobs: [],
-			extractions: [{ id: "cx", chatId: "cx", title: "T", phase: "extracting", startedAt: NOW }],
+			extractions: [{ id: "cx", chatId: "cx", openHref: "/chat/cx", title: "T", phase: "extracting", startedAt: NOW }],
 		})[0]!;
 		assert.equal(blob.cost, null);
 		assert.equal(blob.context, null);
@@ -318,7 +318,7 @@ describe("activity section render", () => {
 			<ActivitySection
 				feed={{
 					jobs: [job({ id: "j1", kind: "demo", activity: "building sandbox…", title: "Chain-rule demo" })],
-					extractions: [{ id: "cx", chatId: "cx", title: "Old lesson", phase: "merging", startedAt: NOW - 60_000 }],
+					extractions: [{ id: "cx", chatId: "cx", openHref: "/chat/cx", title: "Old lesson", phase: "merging", startedAt: NOW - 60_000 }],
 				}}
 			/>,
 		);
@@ -368,7 +368,7 @@ describe("activity section render", () => {
 		assert.match(html, /activity-total-cost[^>]*>\$0\.0040</);
 	});
 
-	it("expanded card: END stays on the face row, the title isn't repeated (#450)", async () => {
+	it("expanded cards retain their controls and show the correct link for each extraction source", async () => {
 		const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 		const globals = { window: dom.window, self: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
 			Element: dom.window.Element, Node: dom.window.Node, MutationObserver: dom.window.MutationObserver, IS_REACT_ACT_ENVIRONMENT: true };
@@ -393,6 +393,21 @@ describe("activity section render", () => {
 			assert.doesNotMatch(detail.textContent!, /STA301/);
 			assert.match(detail.textContent!, /pdf_render: 1-5 @150dpi/);
 			assert.equal(face.querySelector("[title='STA301']")?.textContent, "STA301");
+			assert.equal(detail.querySelector("a")?.getAttribute("href"), "/chat/c1");
+
+			const extractions: FeedExtraction[] = [
+				{ id: "lesson", chatId: "lesson", openHref: "/chat/lesson", title: "Lesson", phase: "extracting", startedAt: NOW },
+				{ id: "src_report#2", chatId: "src_report", openHref: "/read?filePath=D%3A%5C%E6%8A%A5%E5%91%8A%20%231.html", title: "Report · 2/3", phase: "extracting", startedAt: NOW },
+				{ id: "src_note", chatId: "src_note", openHref: null, title: "Plain note", phase: "extracting", startedAt: NOW },
+			];
+			await act(async () => { root.render(<ActivitySection feed={{ jobs: [], extractions }} />); });
+			for (const run of extractions) {
+				const row = dom.document.querySelector(`[data-activity-id="${run.id}"] button[aria-expanded]`)!;
+				await act(async () => { row.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
+				const expanded = dom.document.querySelector("[data-testid='activity-blob-detail']")!;
+				assert.ok(expanded);
+				assert.equal(expanded.querySelector("a")?.getAttribute("href") ?? null, run.openHref);
+			}
 		} finally {
 			await act(async () => root.unmount());
 			for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
@@ -407,7 +422,7 @@ describe("activity section render", () => {
 			model: { provider: "offline", id: "fixture" }, costUsd: null, contextLimit: null,
 		}] }, request: { kind: "plugin-worker", id: "fixture-plugin:task-1" } },
 		{ label: "extraction chunk", feed: { jobs: [], extractions: [{
-			id: "source-1#2", chatId: "source-1", part: { i: 2, n: 3 }, title: "Notes · 2/3", phase: "extracting", startedAt: NOW,
+			id: "source-1#2", chatId: "source-1", openHref: null, part: { i: 2, n: 3 }, title: "Notes · 2/3", phase: "extracting", startedAt: NOW,
 		}] }, request: { kind: "extraction", id: "source-1" } },
 	];
 	for (const { label, feed, request } of stopCases) it(`expanded ${label}: stop targets its process without toggling detail`, async (t) => {
