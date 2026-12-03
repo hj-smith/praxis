@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { Layers3Icon, MountainIcon, SlidersHorizontalIcon } from "lucide-react";
 import { usePopoverDismiss } from "./popover-dismiss";
 import type { NodeTerrainState } from "./graph-canvas";
+import { SourceLearningAction } from "./graph-learning";
 
 export interface TerrainFilters {
 	source: string;
@@ -21,7 +22,7 @@ export function GraphTerrainControls({
 	onPerspective: (value: boolean) => void;
 	filters: TerrainFilters;
 	onFilters: (filters: TerrainFilters) => void;
-	sources: { id: string; label: string }[];
+	sources: { id: string; label: string; file?: boolean }[];
 	languages: string[];
 	count: number;
 }) {
@@ -30,6 +31,7 @@ export function GraphTerrainControls({
 	const rootRef = useRef<HTMLDivElement>(null);
 	usePopoverDismiss(rootRef, open, () => setOpen(false));
 	const active = filters.source !== "" || filters.language !== "" || filters.status !== "";
+	const selectedFile = sources.find((source) => source.id === filters.source && source.file);
 	const buttonClass = "flex h-9 shrink-0 items-center gap-1.5 rounded-xl border bg-card/85 px-2 text-xs "
 		+ "text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-accent "
 		+ "aria-pressed:border-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground "
@@ -72,6 +74,7 @@ export function GraphTerrainControls({
 						{sources.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
 					</select>
 				</label>
+				{selectedFile && <SourceLearningAction key={selectedFile.id} source={{ id: selectedFile.id, name: selectedFile.label }} />}
 				<label className="min-w-0 text-xs text-muted-foreground">
 					{t("terrain.language")}
 					<select aria-label={t("terrain.language")} value={filters.language} data-testid="terrain-language"

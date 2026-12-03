@@ -53,6 +53,7 @@ export * from "./native-messages.ts";
 export * from "./compaction.ts";
 export * from "./input-events.ts";
 export { parseFilePaths, quoteFilePath, filePathLabel, isDirectoryReference, directoryReferencePath } from "./file-paths.ts";
+export type { SourceTrashEntry } from "./source-trash.ts";
 export type { FilePathPart } from "./file-paths.ts";
 export * from "./citations.ts";
 export { parseComposerTokens } from "./composer-tokens.ts";
