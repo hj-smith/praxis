@@ -134,6 +134,7 @@ describe("local library scanning", () => {
 		assert.equal(added[0]!.lastScan, null);
 		await f.service.settled();
 		const root = (await f.roots())[0]!;
+		assert.equal(root.extract, false);
 		assert.equal(root.status, "idle");
 		assert.equal(root.changed, 1);
 		assert.equal(root.processed, 1);
@@ -149,25 +150,30 @@ describe("local library scanning", () => {
 		assert.deepEqual(f.calls, [{ paths: [filePath], extract: false }]);
 	});
 
-	it("unchanged rescans read no content and changed=0; changing one file produces changed=1", async () => {
+	it("rescans one root and all roots using saved modes without re-extracting unchanged files", async () => {
 		const f = await fixture();
 		const a = await f.source("a.md", "First note");
 		const b = await f.source("b.txt", "Second note");
-		const id = f.service.add([f.library])[0]!.id;
+		const indexOnly = path.join(f.directory, "index-only.md");
+		await fs.writeFile(indexOnly, "Reference only");
+		const id = f.service.add([f.library], true)[0]!.id;
+		f.service.add([indexOnly], false);
 		await f.service.settled();
+		assert.deepEqual((await f.roots()).map((root) => root.extract), [true, false]);
 		const original = (await f.roots())[0]!.files;
-		f.service.scan(id);
-		await f.service.settled();
-		assert.equal(f.reads.length, 2);
-		assert.equal((await f.roots())[0]!.changed, 0);
-		assert.deepEqual((await f.roots())[0]!.files, original);
-		assert.deepEqual(f.calls[1], { paths: [], extract: false });
-		await fs.writeFile(a, "First note was changed and expanded.");
-		f.service.scan(id);
+		await f.service.scanResponse(request({ id }));
 		await f.service.settled();
 		assert.equal(f.reads.length, 3);
+		assert.equal((await f.roots())[0]!.changed, 0);
+		assert.deepEqual((await f.roots())[0]!.files, original);
+		assert.deepEqual(f.calls[2], { paths: [], extract: true });
+		await fs.writeFile(a, "First note was changed and expanded.");
+		await fs.writeFile(indexOnly, "Updated reference only");
+		await f.service.scanResponse(request({}));
+		await f.service.settled();
+		assert.equal(f.reads.length, 5);
 		assert.equal((await f.roots())[0]!.changed, 1);
-		assert.deepEqual(f.calls[2], { paths: [a], extract: false });
+		assert.deepEqual(f.calls.slice(3), [{ paths: [a], extract: true }, { paths: [indexOnly], extract: false }]);
 		assert.equal((await f.roots())[0]!.files.find((file) => file.filePath === b)!.hash, original[1]!.hash);
 	});
 
@@ -308,28 +314,58 @@ describe("local library scanning", () => {
 		assert.equal(restarted.list().find((root) => root.id === "disabled")!.lastScan, saved[0]!.lastScan);
 	});
 
-	it("restoring a chat through readLibrarySources starts synchronization once without visiting the library GET", async () => {
+	it("restarts interrupted scanning and embedding even when sync is disabled", async (t) => {
+		const f = await fixture();
+		t.after(() => fs.rm(f.directory, { recursive: true, force: true }));
+		const scanningPath = await f.source("scanning.md", "File scan interrupted");
+		const embeddingPath = await f.source("embedding.md", "Hash saved, extraction interrupted");
+		f.setIndexer(async () => { throw new Error("Indexing interrupted"); });
+		f.service.add([scanningPath, embeddingPath], true);
+		await f.service.settled();
+		const [scanning, embedding] = await f.roots();
+		assert.ok(embedding!.files[0]!.hash);
+		await fs.writeFile(f.file, JSON.stringify({ roots: [
+			{ ...scanning, sync: false, status: "scanning", files: [] },
+			{ ...embedding, sync: false, status: "embedding" },
+		] }));
+		const calls: typeof f.calls = [];
+		const restarted = createLibraryService({
+			file: f.file, policy: () => ({ restricted: false, folders: [] }),
+			indexer: async (paths, extract) => {
+				calls.push({ paths, extract });
+				return paths.map((filePath) => ({ filePath, chunks: 1 }));
+			},
+		});
+		assert.deepEqual(restarted.list().map((root) => root.status), ["scanning", "scanning"]);
+		await restarted.settled();
+		assert.deepEqual(restarted.list().map((root) => root.status), ["idle", "idle"]);
+		assert.deepEqual(calls, [{ paths: [scanningPath], extract: true }, { paths: [embeddingPath], extract: true }]);
+	});
+
+	it("restoring a chat uses saved extraction for new and edited files without visiting the library GET", async () => {
 		const f = await fixture();
 		const existing = await f.source("existing.md", "Previously indexed material");
-		f.service.add([f.library]);
+		const edited = await f.source("edited.md", "Original material");
+		f.service.add([f.library], true);
 		await f.service.settled();
 		const added = await f.source("added.txt", "Added while the application was closed");
+		await fs.writeFile(edited, "Edited while the application was closed");
 		const reads: string[] = [];
-		const calls: string[][] = [];
+		const calls: typeof f.calls = [];
 		const restarted = createLibraryService({
 			file: f.file, policy: () => ({ restricted: false, folders: [] }),
 			readSource: async (filePath) => { reads.push(filePath); return fs.readFile(filePath); },
-			indexer: async (paths) => {
-				calls.push(paths);
+			indexer: async (paths, extract) => {
+				calls.push({ paths, extract });
 				return restarted.readLibrarySources().map((source) => ({ filePath: source.filePath, chunks: 1, embedded: 0 }));
 			},
 		});
-		assert.deepEqual(restarted.readLibrarySources().map((source) => source.filePath), [existing]);
+		assert.deepEqual(restarted.readLibrarySources().map((source) => source.filePath), [edited, existing]);
 		assert.equal(calls.length, 0);
 		await restarted.settled();
-		assert.deepEqual(reads, [added]);
-		assert.deepEqual(calls, [[added]]);
-		assert.deepEqual(restarted.readLibrarySources().map((source) => source.filePath).sort(), [existing, added].sort());
+		assert.deepEqual(reads, [added, edited]);
+		assert.deepEqual(calls, [{ paths: [added, edited], extract: true }]);
+		assert.deepEqual(restarted.readLibrarySources().map((source) => source.filePath), [added, edited, existing]);
 		restarted.response();
 		restarted.readLibrarySources();
 		await restarted.settled();
@@ -358,19 +394,21 @@ describe("local library scanning", () => {
 		assert.ok(f.calls.every((call) => call.extract));
 	});
 
-	it("indexer errors are visible and a later rescan can finish", async () => {
+	it("retries extraction for an unchanged file after an indexer error", async () => {
 		const f = await fixture();
-		await f.source("notes.md", "Note");
+		const filePath = await f.source("notes.md", "Note");
 		f.setIndexer(async () => { throw new Error("Indexer unavailable"); });
-		const id = f.service.add([f.library])[0]!.id;
+		const id = f.service.add([f.library], true)[0]!.id;
 		await f.service.settled();
 		assert.equal((await f.roots())[0]!.status, "failed");
 		assert.equal((await f.roots())[0]!.error, "Indexer unavailable");
-		f.setIndexer(async () => []);
+		f.setIndexer(async () => [{ filePath, chunks: 1 }]);
 		f.service.scan(id);
 		await f.service.settled();
 		assert.equal((await f.roots())[0]!.status, "idle", (await f.roots())[0]!.error);
 		assert.equal((await f.roots())[0]!.error, undefined);
+		assert.deepEqual(f.calls, [{ paths: [filePath], extract: true }, { paths: [filePath], extract: true }]);
+		assert.equal(f.reads.length, 1);
 	});
 
 	it("removing a root refreshes the index and preserves all original files", async () => {
@@ -424,6 +462,21 @@ describe("local library scanning", () => {
 		await f.service.settled();
 		assert.deepEqual(f.service.readLibrarySources().map((source) => source.filePath), [filePath]);
 		assert.equal((await f.roots())[0]!.status, "idle");
+		assert.deepEqual(f.calls, [{ paths: [filePath], extract: false }]);
+
+		const enabled = await f.service.renameResponse(request({ id: root.id, extract: true }));
+		assert.equal(enabled.status, 200);
+		await f.service.settled();
+		assert.equal((await f.roots())[0]!.extract, true);
+		assert.deepEqual(f.calls.at(-1), { paths: [filePath], extract: true });
+		assert.equal(f.reads.length, 1);
+
+		await f.service.renameResponse(request({ id: root.id, extract: false }));
+		await fs.writeFile(filePath, "Edited with extraction turned off");
+		f.service.scan(root.id);
+		await f.service.settled();
+		assert.equal((await f.roots())[0]!.extract, false);
+		assert.deepEqual(f.calls.at(-1), { paths: [filePath], extract: false });
 	});
 
 	it("removes a root during vector indexing and leaves its files out of the committed index", async (t) => {
@@ -537,9 +590,10 @@ describe("library API and real lexical conversion", () => {
 		const enteredIndexer = new Promise<void>((resolve) => { entered = resolve; });
 		const pause = new Promise<void>((resolve) => { release = resolve; });
 		f.setIndexer(async () => { entered(); await pause; return [{ filePath, chunks: 1, embedded: 1 }]; });
-		const post = await f.service.addResponse(request({ paths: [f.library] }));
+		const post = await f.service.addResponse(request({ paths: [f.library], extract: true }));
 		assert.equal(post.status, 202);
 		const { roots } = await post.json() as { roots: LibraryRoot[] };
+		assert.equal(roots[0]!.extract, true);
 		await enteredIndexer;
 		const current = await f.service.response().json() as { roots: LibraryRoot[] };
 		assert.equal(current.roots[0]!.status, "embedding");
