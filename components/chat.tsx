@@ -5,7 +5,8 @@ import { createWordActions, WordTools } from "@/components/language/word-tools";
 import { SceneSessionProvider } from "@/components/language/scene-session"; // [voice-ui]
 
 import { useI18n, useT, type Locale } from "@/lib/i18n";
-import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
@@ -16,7 +17,7 @@ import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { findSurfaceBoundary } from "./plugin-surface-targets";
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
 import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
-import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
+import { isAnswerReady, validatePluginBuiltinSubmissionAnswer, type AnswerRequest } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
 import { Hint } from "@/components/ui/hint";
@@ -86,7 +87,7 @@ import { PluginQuestionPart } from "./plugin-question-part";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
 import { capturePluginQuestionDismissal, confirmPluginQuestionDismissal } from "./plugin-question-dismissal";
 import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "@/src/core";
-import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
+import { cleanToolCallIds, pluginQuestionOccurrenceKey, type LhViewPart, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
 import { SessionFind } from "@/components/session-find";
 import { SessionMessageNavigation } from "@/components/session-navigation";
@@ -105,7 +106,7 @@ import { PluginProblemDock, type PluginProblemDockProps } from "./plugin-problem
 import { practiceProblemForCall } from "@/src/core";
 import { PluginProblemSubmitted } from "./plugin-problem-submitted";
 import { readPluginProblemSubmission, pluginProblemById } from "@/src/core";
-import { ThinkingCard, ProblemCard, type PracticeThinkingData } from "@/components/practice-cards";
+import { ConcludeCard, ThinkingCard, ProblemCard, practiceRecordsByPose, type PracticeThinkingData } from "@/components/practice-cards";
 import { GraphContextCard, type GraphContextData } from "@/components/graph-context-card";
 import { RecallContextCard, type RecallContextData } from "@/components/recall-context-card"; // [recall]
 import { TopBar } from "@/components/top-bar";
@@ -153,6 +154,16 @@ import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/th
  */
 const COLUMN = "lh-transcript-column mx-auto w-full px-6";
 const DOCK = "mx-auto w-full max-w-[46rem] px-4";
+
+function subscribeToMobileWidth(callback: () => void) {
+	const media = window.matchMedia?.(MOBILE_VIEWPORT_QUERY);
+	media?.addEventListener("change", callback);
+	return () => media?.removeEventListener("change", callback);
+}
+
+function isMobileWidth() {
+	return window.matchMedia?.(MOBILE_VIEWPORT_QUERY).matches ?? false;
+}
 
 
 function localizeSystemUserPrompt(raw: string, locale: Locale): string {
@@ -621,6 +632,56 @@ export function Chat({
 	// the gate the tools themselves read), not the projected view.
 	const activeProblem = activeProblemOf(nativeMessages);
 	const activeProblemOccurrence = activeProblemOccurrenceOf(nativeMessages);
+	const mobileWidth = useSyncExternalStore(subscribeToMobileWidth, isMobileWidth, () => false);
+	const inlineOccurrence = pendingPlugin?.occurrence ?? (pending ? { ...pending, toolName: pending.tool } : activeProblemOccurrence);
+	const inlineAllowed = !unreadablePlugin && inlineOccurrence?.toolName !== "ask_user_question";
+	const inlineKey = mobileWidth && inlineAllowed && inlineOccurrence ? pluginQuestionOccurrenceKey(inlineOccurrence) : undefined;
+	const inlinePart = useMemo(() => {
+		if (!inlineKey || !inlineOccurrence) return;
+		for (const message of messages) {
+			let source = message.id;
+			for (const part of message.parts) {
+				if (part.type === "step-start") source = part.sourceMessageId ?? source;
+				if (part.toolCallId !== inlineOccurrence.toolCallId || part.type !== `tool-${inlineOccurrence.toolName}`) continue;
+				if ((part.sourceMessageId ?? source) !== inlineOccurrence.messageId) continue;
+				if (part.sourceContentIndex === undefined || part.sourceContentIndex === inlineOccurrence.contentIndex) return part;
+			}
+		}
+	}, [inlineKey, inlineOccurrence, messages]);
+	const [inlineSlot, setInlineSlot] = useState<HTMLDivElement | null>(null);
+	const inlineTarget = inlinePart && inlineSlot && inlineSlot.dataset.questionOccurrence === inlineKey ? inlineSlot : undefined;
+	const questionSlot = <div ref={setInlineSlot} data-question-occurrence={inlineKey} />;
+	const practiceHistory = useMemo(() => mobileWidth ? practiceRecordsByPose(messages, cleanToolCallIds(nativeMessages)) : undefined,
+		[mobileWidth, messages, nativeMessages]);
+
+	const renderSourcePassage = (part: LhViewPart, key: React.Key) => {
+		const sourceId = textPartMessageId(part.id);
+		const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
+		return (
+			<div key={key} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
+				<MessageResponse>{part.text}</MessageResponse>
+			</div>
+		);
+	};
+	const renderPracticeRecord = (part: LhViewPart, key: React.Key) => {
+		if (part.type === "text") return renderSourcePassage(part, key);
+		if (part.type === "data-practice-thinking") return <ThinkingCard key={key} data={part.data as PracticeThinkingData} />;
+		if (part.type === "tool-conclude") return <ConcludeCard key={key} part={{ ...part, toolCallId: part.toolCallId ?? "", state: part.state ?? "" }} />;
+		const submitted = readPluginProblemSubmission(part.data);
+		return <PluginProblemSubmitted key={key} data={part.data} snapshot={submitted ? pluginProblemById(nativeMessages, submitted.problemId) : null} chatId={chatId} />;
+	};
+	const renderPracticePose = (part: LhViewPart, key: React.Key) => {
+		const active = part === inlinePart;
+		const posed = { ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" };
+		const records = practiceHistory?.records.get(part);
+		if (active && part.scene) return <div key={key} data-inline-question="">{questionSlot}</div>;
+		return <div key={key} data-inline-question={active ? "" : undefined}>
+			<ProblemCard part={posed} inline={mobileWidth} active={active}>
+				{records?.map((record, index) => renderPracticeRecord(record, record.id ?? record.toolCallId ?? index))}
+				{active && questionSlot}
+			</ProblemCard>
+		</div>;
+	};
 	const activeProblemRef = useRef(activeProblem);
 	activeProblemRef.current = activeProblem;
 
@@ -751,8 +812,9 @@ export function Chat({
 	const prepareBuiltin: PrepareBuiltinSubmission = ({ question, capture, isCurrent }: BuiltinSubmissionCapture) => {
 		const target = builtinTarget(question), original = pending;
 		if (!target || !original || busyRef.current || compacting) return;
+		let nativeResponse: AnswerRequest;
 		void runSubmission(target, () => {
-			const raw = capture();
+			const raw = nativeResponse = capture();
 			saveQuestionDraft(original.key, { readingThinking: readingThinkingRef.current });
 			return { type: "answer", answer: {
 				...(raw.dontKnow !== undefined ? { dontKnow: raw.dontKnow } : {}), ...(raw.values !== undefined ? { values: raw.values } : {}),
@@ -764,7 +826,21 @@ export function Chat({
 			return isCurrent() && !busyRef.current && now?.messageId === original.messageId && now.contentIndex === original.contentIndex && now.toolCallId === original.toolCallId && now.tool === original.tool;
 		}, async (prepared, attempt) => {
 			if (prepared.type !== "answer") return false;
-			const raw = validatePluginBuiltinSubmissionAnswer(question, prepared.answer);
+			const spec = question.answerSpec;
+			let raw: AnswerRequest;
+			if (spec && question.answerType !== "single" && question.answerType !== "multi") {
+				// The plugin envelope carries text and images. Keep the native
+				// form fields captured at submission for structured grading.
+				raw = {
+					...nativeResponse, text: prepared.answer.text, dontKnow: prepared.answer.dontKnow, confidence: prepared.answer.confidence,
+					thinking: undefined, readingThinking: undefined,
+				};
+				if (!raw.dontKnow && !isAnswerReady(spec, raw) && !(question.answerType === "sketch" && prepared.answer.images.length)) {
+					throw new Error(t("upstream.chatNeedMessage"));
+				}
+			} else {
+				raw = validatePluginBuiltinSubmissionAnswer(question, prepared.answer);
+			}
 			const answer = buildAnswer(question, { ...raw, ...(prepared.thinking.text ? { thinking: prepared.thinking.text } : {}), ...(requiresReveal && prepared.readingThinking.text ? { readingThinking: prepared.readingThinking.text } : {}) }, original.tool);
 			const images = submissionImages(prepared, target.channels);
 			// Save newer native edits without changing the prepared payload.
@@ -1856,6 +1932,7 @@ export function Chat({
 								// EMPTY bubble (owner report, 2026-10-04).
 								<Fragment key={m.id || `m-${mi}`}>
 									{m.parts.map((part, pi) => {
+										if (practiceHistory?.moved.has(part)) return null;
 										switch (part.type) {
 											case "data-graph-context":
 												// [recall] Automatic retrieval shares the graph-context marker and projection.
@@ -1867,12 +1944,9 @@ export function Chat({
 												return <CompactionMomentDivider key={pi} data={part.data as CompactionDividerData} />;
 											case "data-compaction-cut":
 												return <CompactionCutDivider key={pi} data={part.data as CompactionDividerData} />;
-											case "data-plugin-problem-submission": {
-												const submitted = readPluginProblemSubmission(part.data);
-												return <PluginProblemSubmitted key={pi} data={part.data} snapshot={submitted ? pluginProblemById(nativeMessages, submitted.problemId) : null} chatId={chatId} />;
-											}
+											case "data-plugin-problem-submission":
 											case "data-practice-thinking":
-												return <ThinkingCard key={pi} data={part.data as PracticeThinkingData} />;
+												return renderPracticeRecord(part, pi);
 											case "data-practice-next":
 												// The learner's move-on signal (owner round 16): a compact
 												// centered mono-caps line — chrome, the dismissal register.
@@ -1953,7 +2027,11 @@ export function Chat({
 									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 									<MessageContent className="w-full">
 											{m.parts.map((part, pi) => {
-												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
+												if (practiceHistory?.moved.has(part)) return null;
+												if (part.pluginProblem || (part.type === "tool-problem" && (part === inlinePart || practiceHistory?.records.has(part)))) {
+													return renderPracticePose(part, pi);
+												}
+												if (part === inlinePart) return <div key={pi} data-inline-question="" className="my-2 rounded-xl border bg-card">{questionSlot}</div>;
 												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
 												if (part.pluginPoseError) return <SystemLine key={`retry-${pi}`} testId="tool-retry">{part.errorText}</SystemLine>;
 												const isLastPart = mi === messages.length - 1 && pi === m.parts.length - 1;
@@ -1986,13 +2064,7 @@ export function Chat({
 												}
 												switch (part.type) {
 													case "text": {
-														const sourceId = textPartMessageId(part.id);
-														const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
-														return (
-															<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
-																<MessageResponse>{part.text}</MessageResponse>
-															</div>
-														);
+														return renderSourcePassage(part, part.id || pi);
 													}
 													case "reasoning":
 														// Some models (Opus 5.5 via the Claude CLI) return thinking with
@@ -2037,7 +2109,7 @@ export function Chat({
 														// transcript; answered ones render as graded records.
 														if (part.state === "output-available") {
 															return (
-																<AnsweredCard key={pi} answer={part.output as QuestionAnswerData} input={part.input} toolCallId={part.toolCallId} />
+																<AnsweredCard key={pi} answer={part.output as QuestionAnswerData} input={part.input} toolCallId={part.toolCallId} inline={mobileWidth} />
 															);
 														}
 														return null;
@@ -2122,6 +2194,8 @@ export function Chat({
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
 					pending={pending}
+					inlineTarget={inlineTarget}
+					dictationActive={dictation.active}
 					onPrepareBuiltin={prepareBuiltin}
 					onBuiltinPendingInput={question => { const target = builtinTarget(question); return !!target && !!pluginManager?.hasPendingSubmissionInput(target); }}
 					onPrepareThinking={prepareThinking}
@@ -2159,7 +2233,7 @@ export function Chat({
 					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
 					onOpenPlan={() => setPlanOpen(true)}
 					requiresReveal={requiresReveal}
-					readingThinking={readingThinkingSeed.value}
+					readingThinking={readingThinkingRef.current}
 					readingThinkingRevision={readingThinkingSeed.revision}
 					onReadingThinking={(value) => { applyReadingThinking(value); if (pendingPlugin) pluginQuestionDraft(pendingPlugin).readingThinking = value; }}
 					phase={phases.at(-1) ?? "probe"}
@@ -2466,7 +2540,10 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 
 /** Host-only composition/test seam; never part of the plugin SDK. */
 export function DockOverlay({
-	viewReader, viewTargets, unavailableOccurrence,
+	viewReader,
+	inlineTarget,
+	dictationActive = false,
+	viewTargets, unavailableOccurrence,
 	pending,
 	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
 	pluginQuestion, pluginDraft, pluginAvailable, pluginReady, onPluginMicAvailable, onPluginSend, onPluginDismiss, unreadablePlugin, reconciliation, onRetrySync,
@@ -2501,6 +2578,8 @@ export function DockOverlay({
 	viewTargets?: SessionViewTargets;
 	unavailableOccurrence?: import("@/src/core").PluginSubmissionOccurrence;
 	pending: ReturnType<typeof pendingQuestionOf>;
+	inlineTarget?: HTMLElement;
+	dictationActive?: boolean;
 	onPrepareBuiltin: PrepareBuiltinSubmission;
 	onBuiltinPendingInput: (question: QuestionData) => boolean;
 	onPrepareThinking: PrepareThinkingSubmission;
@@ -2582,16 +2661,24 @@ export function DockOverlay({
 	atBottomRef.current = isAtBottom;
 	// Teach-phase mount (session reload with a pending check): the dock starts
 	// as the collapsed invitation too — the check must not pop open on reload.
-	const [expanded, setExpanded] = useState(!requiresReveal);
+	const [dockExpanded, setExpanded] = useState(!requiresReveal);
 	// Reveal state (W5): false until the learner clicks the invitation. While
 	// false, the scroll machine must NOT auto-expand at the bottom — the
 	// learner reads the teaching first and opens the check when ready. Once
 	// revealed, the normal collapse machine rules apply untouched.
 	const [revealed, setRevealed] = useState(false);
 	const revealPending = requiresReveal && !revealed;
+	const expanded = inlineTarget ? !revealPending : dockExpanded;
+	const [inlineComposer, setInlineComposer] = useState<HTMLDivElement | null>(null);
 
 	const pendingId = pluginQuestion ? pluginQuestionOccurrenceKey(pluginQuestion.occurrence) : unreadablePlugin ? "unreadable-plugin-question" : pending?.key ?? null;
+	const responsiveDraft = useRef<{ key: string; form: QuestionFormDraft } | undefined>(undefined);
+	if (responsiveDraft.current?.key !== pending?.key) responsiveDraft.current = undefined;
 	const readingInputRef = useRef<HTMLDivElement>(null);
+	const readingDraft = useRef({ revision: readingThinkingRevision, value: readingThinking });
+	if (readingDraft.current.revision !== readingThinkingRevision) {
+		readingDraft.current = { revision: readingThinkingRevision, value: readingThinking };
+	}
 	const ownsDock = !!pending || !!pluginQuestion || unreadablePlugin || !!practice;
 	const initialPendingRef = useRef(pendingId);
 	// Stable reader objects with `changed` from the start (React's development
@@ -2650,8 +2737,8 @@ export function DockOverlay({
 	// Dock ownership (the fold machine, the reserve immunity, the arrival
 	// states): a pending question OR an active practice problem — either
 	// replaces the composer and owns the band.
-	const pendingRef = useRef(ownsDock);
-	pendingRef.current = ownsDock;
+	const pendingRef = useRef(ownsDock && !inlineTarget);
+	pendingRef.current = ownsDock && !inlineTarget;
 	const requiresRevealRef = useRef(requiresReveal);
 	requiresRevealRef.current = requiresReveal;
 	const revealedRef = useRef(revealed);
@@ -2739,7 +2826,7 @@ export function DockOverlay({
 	// practice and the composer keep the default 46rem. The request carries
 	// only geometry/font inputs — never typing state (#674).
 	const { appearance } = useAppearance();
-	const adaptive = appearance.adaptiveQuestions && !!pending && !pluginQuestion && !unreadablePlugin;
+	const adaptive = appearance.adaptiveQuestions && !!pending && !pluginQuestion && !unreadablePlugin && !inlineTarget;
 	// Full: the card's shell may line up with the transcript's text column
 	// (dockContainerMax: block - 1rem); a set width caps it there.
 	const containerMax = dockContainerMax(blockW, rem, appearance.transcriptMaxWidth);
@@ -2857,7 +2944,7 @@ export function DockOverlay({
 	const suppressFoldDuringReveal = () => {
 		// In flow, the mobile dock can open in place. Its resize observer
 		// follows the tail only for a reader already there.
-		if (window.matchMedia?.(MOBILE_VIEWPORT_QUERY).matches) return;
+		if (isMobileWidth()) return;
 		expandIntentRef.current = true;
 		clearTimeout(intentTimerRef.current);
 		intentTimerRef.current = setTimeout(() => {
@@ -3004,6 +3091,17 @@ export function DockOverlay({
 		if (el) widthMorphRef.current?.layout(el, adaptedW ?? DOCK_W, measureBlock);
 	});
 
+	const { locale } = useI18n();
+	const placeQuestion = (question: React.ReactNode) => inlineTarget ? createPortal(question, inlineTarget) : question;
+	const placeQuestionReading = (field: React.ReactNode) => inlineTarget && !revealPending ? createPortal(field, inlineTarget) : field;
+	const jumpToQuestion = () => {
+		const scroll = scrollRef.current;
+		const question = inlineTarget?.closest("[data-inline-question]");
+		if (!scroll || !question) return;
+		const scale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--lh-ui-scale")) || 1;
+		state.scrollTop = scroll.scrollTop + (question.getBoundingClientRect().top - scroll.getBoundingClientRect().top) / scale - 8;
+	};
+
 	return (
 		<div className="lh-session-dock pointer-events-none absolute inset-x-0 bottom-0" style={{ right: `var(--lh-dock-right, ${sbInset}px)` }}>
 			<div className="lh-session-dock-gradient h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />
@@ -3022,12 +3120,12 @@ export function DockOverlay({
 					    teach-phase check waits — the same cue that collapses it. It
 					    claims dictated speech until the learner reveals the check
 					    (the dock reclaims then). Rides the check answer on submit. */}
-					{(pending || pluginQuestion) && requiresReveal && (
+					{(pending || pluginQuestion) && requiresReveal && placeQuestionReading(
 						<ReadingThinkingField
 							inputRef={readingInputRef}
-							value={readingThinking}
+							value={readingDraft.current.value}
 							revision={readingThinkingRevision}
-							onChange={onReadingThinking}
+							onChange={value => { readingDraft.current.value = value; onReadingThinking(value); }}
 							onEscape={dictationCancel}
 							onOpen={
 								!expanded
@@ -3043,6 +3141,12 @@ export function DockOverlay({
 					)}
 					<div ref={shellRef} data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
 						{preparationStatus}
+						{inlineTarget && <button type="button" data-testid="inline-question-reference" onMouseDown={event => event.preventDefault()}
+							onClick={jumpToQuestion} className="flex min-h-11 w-full items-center gap-2 border-b px-3 text-left text-sm text-muted-foreground hover:text-foreground">
+							<MessageCircleQuestionIcon className="size-4 shrink-0" aria-hidden />
+							<span className="flex-1">{locale === "zh-CN" ? "回答这道题" : "Answer this question"}</span>
+							<ChevronDownIcon className="size-4 rotate-180" aria-hidden />
+						</button>}
 						{/* Include descendant margins (notably practice thinking's
 						    bottom margin) in the natural content measurement. */}
 						<div
@@ -3050,15 +3154,15 @@ export function DockOverlay({
 							key={mode}
 							className={mode === initialModeRef.current ? "flow-root" : "flow-root dock-variant"}
 						>
-							{pluginQuestion && pluginDraft ? (
-								<PluginQuestionDock viewReader={customViewReader} snapshot={pluginQuestion} chatId={chatId} draft={pluginDraft} expanded={expanded} reveal={revealPending} onExpand={expandAndReveal} ready={pluginReady} available={pluginAvailable} reconciliation={reconciliation} readingRef={readingInputRef} onMicAvailable={onPluginMicAvailable} send={onPluginSend} dismiss={onPluginDismiss} prepareSubmission={onPreparePluginQuestion} />
+							{pluginQuestion && pluginDraft ? placeQuestion(
+								<PluginQuestionDock viewReader={customViewReader} snapshot={pluginQuestion} chatId={chatId} draft={pluginDraft} expanded={expanded} reveal={revealPending} onExpand={expandAndReveal} ready={pluginReady} available={pluginAvailable} reconciliation={reconciliation} readingRef={readingInputRef} onMicAvailable={onPluginMicAvailable} send={onPluginSend} dismiss={onPluginDismiss} prepareSubmission={onPreparePluginQuestion} inlineComposer={inlineTarget ? inlineComposer ?? undefined : undefined} />
 							) : unreadablePlugin ? (
 								<div className="px-4 py-3">
 									{reconciliation === "syncing" && <p role="status" className="text-sm text-muted-foreground">{t("upstream.pluginQuestionPreparing")}</p>}
 									{reconciliation === "ready" && <><p role="status" className="text-sm text-muted-foreground">{t("upstream.pluginQuestionUnavailable")}</p><Button type="button" variant="ghost" disabled={!pluginReady} onClick={() => { void finishDictation().then(onPluginDismiss); }}>{t("upstream.pluginQuestionDismiss")}</Button></>}
 								</div>
-							) : pending ? (
-								<QuestionDock
+							) : pending ? placeQuestion(
+								(!inlineTarget || inlineComposer) && <QuestionDock
 									viewReader={nativeViewReader}
 									toolName={pending.tool as "quiz" | "probe" | "ask_user_question" | "explain" | "recall"}
 									toolCallId={pending.toolCallId}
@@ -3066,25 +3170,29 @@ export function DockOverlay({
 									expanded={expanded}
 									reveal={revealPending}
 									phase={phase}
-									onExpand={expandAndReveal}
+									onExpand={revealPending ? () => { void finishDictation().then(expandAndReveal); } : expandAndReveal}
 									onSubmit={onSubmitAnswer}
 									onPrepareSubmission={onPrepareBuiltin}
 									hasPendingInput={onBuiltinPendingInput}
 									preparing={preparing}
-									initialDraft={initialQuestionDraft}
+									initialDraft={responsiveDraft.current?.form ?? initialQuestionDraft}
 									onSaveDraft={onSaveQuestionDraft}
+									onDraftChange={form => { responsiveDraft.current = { key: pending.key, form }; }}
 									workingRef={workingRef}
 									onEscape={dictationCancel}
 									dictationClaim={!revealPending}
 									compactionRunning={compactionRunning}
-									layoutRequest={layoutRequest}
+									inlineComposer={inlineTarget ? inlineComposer ?? undefined : undefined}
+									layoutRequest={inlineTarget ? null : layoutRequest}
 									onLayout={setQuestionLayout}
 								/>
 							) : pluginPractice ? (
-								<PluginProblemDock {...pluginPractice} viewReader={customViewReader} expanded={expanded} onExpand={() => { setExpanded(true); void suppressFoldDuringReveal(); }} />
+								<PluginProblemDock {...pluginPractice} inlineTarget={inlineTarget} viewReader={customViewReader} expanded={expanded} onExpand={() => { setExpanded(true); void suppressFoldDuringReveal(); }} />
 							) : practice ? (
 								<PracticeDock
 									viewReader={practiceViewReader}
+									inlineTarget={inlineTarget}
+									dictationActive={dictationActive}
 									problemCallId={practice.toolCallId}
 									input={practice.input as { statement: string }}
 									expanded={expanded}
@@ -3102,7 +3210,8 @@ export function DockOverlay({
 							) : (
 								composer
 							)}
-							{((pluginQuestion && pluginDraft) || unreadablePlugin) && composer}
+							{inlineTarget && (pending || pluginQuestion) && <div ref={setInlineComposer} />}
+							{((pluginQuestion && pluginDraft && !inlineTarget) || unreadablePlugin) && composer}
 						</div>
 					</div>
 					</div>

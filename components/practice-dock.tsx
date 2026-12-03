@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Composer } from "@/components/composer";
 import type { ViewReaderRef } from "./session-view-readers";
 import { ChevronRightIcon } from "lucide-react";
 import { ToolContentResponse } from "@/components/ai-elements/message";
@@ -59,6 +61,9 @@ export interface PracticeDockProps {
 	problemCallId: string;
 	/** The pose's statement and optional worked/completion scaffolding. */
 	input: PracticeProblemInput;
+	/** Mobile: question controls belong to the posed message. */
+	inlineTarget?: HTMLElement;
+	dictationActive?: boolean;
 	/** Collapse state, owned by the DockOverlay. */
 	expanded: boolean;
 	onExpand: () => void;
@@ -89,6 +94,7 @@ export function PracticeDock(props: PracticeDockProps) {
 	const session = useSceneSession(props.problemCallId);
 	const scene = props.scene ?? session;
 	if (scene) {
+		if (props.inlineTarget) return createPortal(<ScenePractice {...scene} disabled={props.compactionRunning || scene.disabled} />, props.inlineTarget);
 		return <>
 			<div hidden={!props.expanded}>
 				<ScenePractice {...scene} disabled={props.compactionRunning || scene.disabled} />
@@ -106,7 +112,7 @@ export function PracticeDock(props: PracticeDockProps) {
 	return <ThinkingPracticeDock {...props} />;
 }
 
-function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
+function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, inlineTarget, dictationActive = false }: PracticeDockProps) {
 	const labels = copy[useI18n().locale];
 	const controller = useOptionalInteractionLayers();
 	const rootRef = useRef<HTMLElement>(null);
@@ -149,11 +155,17 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 	);
 
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, thinking]);
+	const canSubmit = !compactionRunning && !preparing && (customInput ? customInput.ready : !!thinking.trim() || hasPendingInput || dictationActive);
+	const updateThinking = (value: string) => {
+		thinkingRef.current = value;
+		editRevision.current++;
+		setThinking(value);
+	};
 	const submit = () => {
 		if (compactionRunning || preparing) return;
 		const prepare = customInput?.prepare ?? onPrepareSubmission;
 		if (prepare) {
-			if (customInput ? !customInput.ready : (!thinkingRef.current.trim() && !hasPendingInput)) return;
+			if (customInput ? !customInput.ready : (!thinkingRef.current.trim() && !hasPendingInput && !dictationActive)) return;
 			let capturedRevision = editRevision.current;
 			prepare(() => { capturedRevision = editRevision.current; return customInput ? thinkingRef.current : thinkingRef.current.trim(); }, captured => {
 				if (editRevision.current === capturedRevision && (customInput ? thinkingRef.current : thinkingRef.current.trim()) === captured) { thinkingRef.current = ""; setThinking(""); }
@@ -172,6 +184,21 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 	 * (typing surfaces and buttons excluded) submits the trace. Mounted
 	 * while the dock is — collapsed bar included (the trace survives). */
 	useEnterSubmits(submit, rootRef);
+
+	if (inlineTarget) return (
+		<div ref={element => { rootRef.current = element; }} data-testid="practice-thinking-field">
+			{createPortal(<>
+				{customInput?.editor}
+				<div className="flex justify-end pt-2">
+					<Button type="button" data-testid="practice-inline-send" className="min-h-11" disabled={!canSubmit} onClick={submit}>
+						{labels.submit}
+					</Button>
+				</div>
+			</>, inlineTarget)}
+			<Composer busy={false} value={thinking} onChange={updateThinking} onSend={submit}
+				onStop={() => {}} canSend={canSubmit} onEscape={onEscape} placeholder={labels.placeholder} />
+		</div>
+	);
 
 	/* ── the collapsed bar ── */
 	const bar = (
@@ -223,10 +250,7 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 				</div>
 				<PathInput
 					value={thinking}
-					onValueChange={(value) => {
-						thinkingRef.current = value; editRevision.current++;
-						setThinking(value);
-					}}
+					onValueChange={updateThinking}
 					onKeyDown={(e) => {
 						if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
 						// Esc ends dictation — stopPropagation claims it (the

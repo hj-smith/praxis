@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { Composer } from "@/components/composer";
 import type { ViewReaderRef, NativeQuestionViewState } from "./session-view-readers";
 import { useI18n, useT } from "@/lib/i18n";
 import { ArrowDownIcon, ChevronRightIcon, PlayIcon } from "lucide-react";
@@ -226,6 +228,8 @@ export interface QuestionDockProps {
 	/** Restore only this call's unconfirmed submission after recovery. */
 	initialDraft?: QuestionFormDraft;
 	onSaveDraft?: (draft: QuestionFormDraft) => void;
+	/** In-memory form state for moving between the message and desktop dock. */
+	onDraftChange?: (draft: QuestionFormDraft) => void;
 	/** Escape in a question field stops dictation (STT wave) — threaded
 	 *  from the page that owns the dictation hook. */
 	onEscape?: () => void;
@@ -248,6 +252,8 @@ export interface QuestionDockProps {
 	 *  and say so in the hint row. The server registry is the real gate;
 	 *  this is the affordance. */
 	compactionRunning?: boolean;
+	/** The in-flow mobile composer hosts the free-text channel. */
+	inlineComposer?: HTMLElement;
 	/** Adaptive layout (Appearance → Adapt question layout); null/absent = off. */
 	layoutRequest?: QuestionLayoutRequest | null;
 	/** Reports the solved layout (null when off or unmounted). */
@@ -268,11 +274,13 @@ export function QuestionDock({
 	preparing,
 	initialDraft,
 	onSaveDraft,
+	onDraftChange,
 	onEscape,
 	phase = "probe",
 	dictationClaim = true,
 	compactionRunning = false,
 	workingRef,
+	inlineComposer,
 	layoutRequest,
 	onLayout,
 }: QuestionDockProps) {
@@ -306,6 +314,7 @@ export function QuestionDock({
 					question={parsed.question}
 					onExpand={onExpand}
 					variant={reveal ? "reveal" : "collapsed"}
+					showPreview={!inlineComposer}
 					toolLabel={toolLabel}
 					label={
 						(canonical === "quiz" || canonical === "explain") &&
@@ -329,10 +338,12 @@ export function QuestionDock({
 					preparing={preparing}
 					initialDraft={initialDraft}
 					onSaveDraft={onSaveDraft}
+					onDraftChange={onDraftChange}
 					onEscape={onEscape}
 					workingRef={workingRef}
 					dictationClaim={dictationClaim}
 					compactionRunning={compactionRunning}
+					inlineComposer={inlineComposer}
 					layoutRequest={layoutRequest}
 					onLayout={onLayout}
 				/>
@@ -352,6 +363,7 @@ export function QuestionDockBar({
 	variant = "collapsed",
 	label,
 	toolLabel,
+	showPreview = true,
 }: {
 	toolName: "quiz" | "ask_user_question" | "explain";
 	question: string;
@@ -364,6 +376,7 @@ export function QuestionDockBar({
 	/** The chip's TOOL display name (owner 2026-10-09): probe-phase calls
 	 *  label Probe/Recall — the phase boundary visible in the composer. */
 	toolLabel?: string;
+	showPreview?: boolean;
 }) {
 	const labels = copy[useI18n().locale];
 	if (variant === "reveal") {
@@ -379,9 +392,9 @@ export function QuestionDockBar({
 				</span>
 				<span className="min-w-0 flex-1">
 					<span className="block text-sm font-medium">{labels.reveal}</span>
-					<span className="block text-xs text-muted-foreground">
+					{showPreview && <span className="block text-xs text-muted-foreground">
 						<QuestionPreview>{question}</QuestionPreview>
-					</span>
+					</span>}
 				</span>
 				<span className="flex shrink-0 items-center gap-1 text-xs font-medium text-primary">
 					{labels.open} <ChevronRightIcon className="size-3.5" />
@@ -430,10 +443,12 @@ function QuestionDockForm({
 	preparing,
 	initialDraft,
 	onSaveDraft,
+	onDraftChange,
 	onEscape,
 	dictationClaim = true,
 	compactionRunning = false,
 	workingRef,
+	inlineComposer,
 	layoutRequest,
 	onLayout,
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
@@ -544,6 +559,11 @@ function QuestionDockForm({
 	}, [viewReader, qd, kind]);
 	const viewPresentationKey = JSON.stringify({ ...toClientQuestion(qd), questionType: qd.questionType });
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, sel, other, text, thinking, confIdx, viewPresentationKey]);
+	// A viewport change can move the form between the overlay and its message.
+	const draftSink = useRef(onDraftChange); draftSink.current = onDraftChange;
+	useLayoutEffect(() => {
+		draftSink.current?.({ selection: sel, other, text, thinking, confidenceIndex: confIdx, response: richInput ? response : undefined });
+	}, [sel, other, text, thinking, confIdx, response, richInput]);
 	const submit = () => {
 		if (!canSubmit || compactionRunning || preparing || answerBusy || thinkingBusy) return;
 		if (onPrepareSubmission) {
@@ -952,7 +972,7 @@ function QuestionDockForm({
 							data-kbdrow={i}
 							onClick={() => toggle(i)}
 							className={cn(
-								QC_OPTION_ROW,
+								QC_OPTION_ROW, inlineComposer && "min-h-11",
 								isSel ? "border-primary bg-accent" : "hover:bg-accent/50",
 								i === kbdIdx && !isSel && "ring-1 ring-border bg-accent/40",
 							)}
@@ -1004,7 +1024,7 @@ function QuestionDockForm({
 						className={cn(
 							// Option-row layout + radio circle (owner); the dashed
 							// outline stays — this is the deliberate non-answer.
-							QC_OPTION_ROW, "border-dashed",
+							QC_OPTION_ROW, "border-dashed", inlineComposer && "min-h-11",
 							sel.dontKnow ? "border-primary text-foreground" : "text-muted-foreground",
 							kbdIdx === optionCount && !sel.dontKnow && "ring-1 ring-border bg-accent/40",
 						)}
@@ -1106,10 +1126,22 @@ function QuestionDockForm({
 			<Button
 				type="submit"
 				disabled={!canSubmit || compactionRunning || preparing || answerBusy || thinkingBusy}
-				className="ml-auto h-9 rounded-[6px] px-3.5 text-sm font-medium"
+				className={cn("ml-auto h-9 rounded-[6px] px-3.5 text-sm font-medium", inlineComposer && "h-11")}
 			>
 				{labels.submit}
 			</Button>
+		</div>
+	);
+	const microphone = (qd.mode !== "text" || richInput) && (
+		<div className="space-y-1 px-2.5 pt-2">
+			<MicrophoneInput context={[qd.question, qd.context].filter(Boolean).join("\n")} lang={locale} label={t("lang.answer.thinkingMic")}
+				disabled={!active || answerBusy || !languageReady} onBusyChange={setThinkingBusy}
+				onTranscript={({ transcript }) => {
+					const next = joinDictation(thinkingTextRef.current, transcript);
+					thinkingTextRef.current = next;
+					setThinking(next);
+				}} />
+			<p className="text-xs normal-case leading-relaxed text-muted-foreground">{t("lang.answer.thinkingHint")}</p>
 		</div>
 	);
 	const responseField = (
@@ -1120,16 +1152,7 @@ function QuestionDockForm({
 			<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 				{qd.mode === "text" && !richInput ? labels.yourAnswer : labels.thinking}
 			</div>
-			{(qd.mode !== "text" || richInput) && <div className="space-y-1 px-2.5 pt-2">
-				<MicrophoneInput context={[qd.question,qd.context].filter(Boolean).join("\n")} lang={locale} label={t("lang.answer.thinkingMic")}
-					disabled={!active || answerBusy || !languageReady} onBusyChange={setThinkingBusy}
-					onTranscript={({ transcript }) => {
-						const next = joinDictation(thinkingTextRef.current, transcript);
-						thinkingTextRef.current = next;
-						setThinking(next);
-					}} />
-				<p className="text-xs normal-case leading-relaxed text-muted-foreground">{t("lang.answer.thinkingHint")}</p>
-			</div>}
+			{microphone}
 			{qd.mode === "text" && !richInput ? (
 				<PathInput
 					value={text}
@@ -1199,6 +1222,30 @@ function QuestionDockForm({
 			{!richInput && submitRow}
 		</div>
 	);
+
+	if (inlineComposer) {
+		const textAnswer = qd.mode === "text" && !richInput;
+		return (
+			<div ref={rootRef} data-testid="question-dock" className="p-3">
+				{active && !richInput && <QuestionEnterShortcut submit={submit} scope={rootRef} />}
+				{questionPart}
+				{richInput ? richOptions : optionList}
+				{confidenceRow}
+				{microphone}
+				<form className="mt-2" onSubmit={event => { event.preventDefault(); submit(); }}>
+					{submitRow}
+				</form>
+				{active && createPortal(
+					<Composer busy={false} value={textAnswer ? text : thinking} inputRef={thinkingRef} onChange={value => {
+						if (textAnswer) { answerTextRef.current = value; setText(value); }
+						else { thinkingTextRef.current = value; setThinking(value); }
+					}} onSend={submit} onStop={() => {}} canSend={canSubmit && !compactionRunning && !preparing && !answerBusy && !thinkingBusy}
+						onEscape={onEscape} placeholder={textAnswer ? labels.answerPlaceholder : labels.thinkingPlaceholder} />,
+					inlineComposer,
+				)}
+			</div>
+		);
+	}
 
 	return (
 		<div ref={rootRef} data-testid="question-dock" data-question-layout={columns ? "columns" : "stacked"} className="relative">

@@ -57,11 +57,12 @@ const copy = {
  * client — the card reveals his answer, the committed correct answer, and
  * the explanation, with NO verdict chips (owner ruling 2026-09-27).
  */
-export function AnsweredCard({ answer: savedAnswer, input, toolCallId }: { answer: QuestionAnswerData; input?: unknown; toolCallId?: string }) {
+export function AnsweredCard({ answer: savedAnswer, input, toolCallId, inline = false }: { answer: QuestionAnswerData; input?: unknown; toolCallId?: string; inline?: boolean }) {
 	const labels = copy[useI18n().locale];
 	const answer = answerForPresentation(savedAnswer, input);
 	const optionLetters = answeredOptionLetters(savedAnswer, input);
-	const [whyOpen, setWhyOpen] = useState(false); // the tucked explanation (predictions, owner 2026-10-03)
+	const [whyChoice, setWhyChoice] = useState<boolean>();
+	const whyOpen = whyChoice ?? inline;
 
 	// ADAPT QUESTION LAYOUT on the record (owner, session-appearance-layout):
 	// an answered question gets two columns exactly when its question card
@@ -321,6 +322,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId }: { answe
 					text={answer.thinking ?? answer.note ?? ""}
 					images={answer.images?.thinking}
 					inCard
+					defaultOpen={inline}
 				/>
 			)}
 
@@ -328,14 +330,12 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId }: { answe
 			    than the option box edges (owner, round 3). Sides flush with everything
 			    else; py-2 stays for vertical air. */}
 			{isQuiz && answer.explanation && (
-				/* The TUCKED explanation — ALL questions (owner, 2026-10-07): the
-				   verdict shows, the explanation sits collapsed behind the Why
-				   toggle — viewable, never center stage. Identical to the
-				   prediction pattern it generalizes (owner, 2026-10-03). */
+				/* Display feedback after an inline answer; the desktop dock keeps its compact review. */
 				<div className="mt-2" data-testid="tucked-explanation">
 					<button
 						type="button"
-						onClick={() => setWhyOpen((v) => !v)}
+						aria-expanded={whyOpen}
+						onClick={() => setWhyChoice(!whyOpen)}
 						className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
 					>
 						{whyOpen ? labels.hideWhy : labels.why}

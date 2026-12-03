@@ -108,6 +108,8 @@ try {
 				await pane.getByText(latest, { exact: false }).first().waitFor();
 				await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--lh-mobile-height").length > 0);
 				await page.evaluate(() => document.fonts.ready);
+				// The empty-auth fixture gains this toolbar row after the catalog loads.
+				await page.getByTestId("setup-cta-keys").waitFor();
 				const editor = page.locator(".lh-session-dock [contenteditable=true]:visible").first();
 				await editor.waitFor();
 				await waitForTail(page);
@@ -152,18 +154,9 @@ try {
 				if (name !== "short") {
 					await pane.evaluate(el => { el.scrollTop = 40; });
 					if (name === "practice") {
-						// Wait for fold logic to run past the viewport-resize mute.
-						await page.waitForTimeout(450);
-						await pane.evaluate(el => { el.scrollTop = 20; });
-						const folded = page.getByTestId("practice-dock-bar");
-						await folded.waitFor();
-						await page.waitForFunction(h => document.querySelector(".lh-session-dock").offsetHeight < h - 4, restored.dock.height);
-						const bar = await page.evaluate(geometry);
-						assert.equal(bar.spacer, 0);
-						assert.ok(bar.dock.height < restored.dock.height);
-						await folded.tap();
-						await editor.waitFor();
-						await page.waitForFunction(h => document.querySelector(".lh-session-dock").offsetHeight > h, bar.dock.height + 4);
+						assert.equal(await page.getByTestId("practice-dock-bar").count(), 0);
+						assert.equal(await page.getByTestId("inline-question-reference").count(), 1);
+						assert.equal(await editor.textContent(), "记录温度和试样长度");
 					}
 					const anchor = (await page.evaluate(geometry)).scrollTop;
 					await setViewport(page, visible, offset);
