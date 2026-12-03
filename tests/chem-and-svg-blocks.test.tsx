@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { PhotonImage } from "@silvia-odwyer/photon-node";
 
 import {
 	parseChemFence,
@@ -248,6 +249,102 @@ describe("server chem-render & /api/chem route", () => {
 		}
 	});
 
+	it("trims the PubChem matte, preserves colored ink and caches compact depictions separately", async () => {
+		const cacheDir = makeTempCacheDir();
+		const width = 40;
+		const height = 30;
+		const rgba = new Uint8Array(width * height * 4).fill(245);
+		for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
+		for (let x = 10; x < 30; x++) rgba.set([220, 0, 0, 255], (15 * width + x) * 4);
+		const original = new PhotonImage(rgba, width, height);
+		const png = new Uint8Array(original.get_bytes());
+		original.free();
+		let calls = 0;
+		try {
+			const handler = createChemRouteHandler({ cacheDir, fetchImpl: async () => {
+				calls++;
+				return new Response(png, { headers: { "Content-Type": "image/png" } });
+			} });
+			const url = "http://fixture/api/chem?smiles=C1CO1";
+			const raw = await handler(new Request(url));
+			assert.deepEqual(new Uint8Array(await raw.arrayBuffer()), png);
+			const compact = await handler(new Request(url + "&view=compact"));
+			assert.equal(compact.status, 200);
+			const crop = PhotonImage.new_from_byteslice(new Uint8Array(await compact.arrayBuffer()));
+			try {
+				assert.deepEqual([crop.get_width(), crop.get_height()], [28, 9]);
+				const pixels = crop.get_raw_pixels();
+				assert.equal(pixels[3], 0);
+				const ink = (4 * crop.get_width() + 4) * 4;
+				assert.deepEqual([...pixels.slice(ink, ink + 4)], [220, 0, 0, 255]);
+			} finally {
+				crop.free();
+			}
+			const cached = await handler(new Request(url + "&view=compact"));
+			assert.equal(cached.headers.get("X-Chem-Source"), "cache-compact");
+			assert.equal(calls, 1, "compact rendering reuses the original PNG cache");
+		} finally {
+			fs.rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
+
+	it("corrects the bond scale of fitted large depictions when the 2D record becomes available", async () => {
+		const cacheDir = makeTempCacheDir();
+		const rgba = new Uint8Array(300 * 40 * 4).fill(255);
+		for (let x = 20; x < 260; x++) rgba.set([0, 0, 0, 255], (20 * 300 + x) * 4);
+		const original = new PhotonImage(rgba, 300, 40);
+		const png = new Uint8Array(original.get_bytes());
+		original.free();
+		const sdf = [
+			"Linear model", "", "", " 13 12  0  0  0  0            999 V2000",
+			...Array.from({ length: 13 }, (_, i) => i.toFixed(4).padStart(10) + "    0.0000    0.0000 C  "),
+			...Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(3) + String(i + 2).padStart(3) + "  1  0"),
+			"M  END",
+		].join("\n");
+		let records = 0;
+		try {
+			const handler = createChemRouteHandler({ cacheDir, fetchImpl: async input => {
+				if (!String(input).includes("/SDF?")) return new Response(png);
+				return ++records === 1 ? new Response(null, { status: 503 }) : new Response(sdf);
+			} });
+			const url = "http://fixture/api/chem?smiles=CCCCCCCCCCCCC&view=compact";
+			const temporary = await handler(new Request(url));
+			assert.equal(temporary.headers.get("Cache-Control"), "public, max-age=300");
+			const corrected = await handler(new Request(url));
+			const crop = PhotonImage.new_from_byteslice(new Uint8Array(await corrected.arrayBuffer()));
+			try {
+				assert.equal(crop.get_width(), 422, "248 px crop scaled from 20 to 34 px per bond");
+			} finally {
+				crop.free();
+			}
+			assert.equal((await handler(new Request(url))).headers.get("X-Chem-Source"), "cache-compact");
+			assert.equal(records, 2);
+		} finally {
+			fs.rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
+
+	it("returns and caches the PubChem molecular formula for unlabeled structures", async () => {
+		const cacheDir = makeTempCacheDir();
+		let lookups = 0;
+		try {
+			const handler = createChemRouteHandler({ cacheDir, fetchImpl: async (input, init) => {
+				lookups++;
+				assert.equal(String(input), "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/property/MolecularFormula/JSON");
+				assert.equal(new URLSearchParams(String(init?.body)).get("smiles"), "CCN");
+				return Response.json({ PropertyTable: { Properties: [{ MolecularFormula: "C2H7N" }] } });
+			} });
+			const url = "http://fixture/api/chem?smiles=CCN&view=formula";
+			const response = await handler(new Request(url));
+			assert.equal(response.status, 200);
+			assert.deepEqual(await response.json(), { formula: "C2H7N" });
+			assert.deepEqual(await (await handler(new Request(url))).json(), { formula: "C2H7N" });
+			assert.equal(lookups, 1);
+		} finally {
+			fs.rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
+
 	it("app/api/chem/route.ts GET rejects empty smiles with 400", async () => {
 		const badRes = await chemRouteGet(new Request("http://127.0.0.1:3000/api/chem"));
 		assert.equal(badRes.status, 400);
@@ -273,8 +370,10 @@ describe("UI rendering — ChemBlock, SvgDiagramBlock, and MarkdownCode integrat
 		assert.ok(!html.includes('data-streamdown="code-block"'), "chem fence never falls through to CodeBlock");
 		assert.ok(html.includes("/api/chem?smiles=CC1CO1"), "reactant 1 image URL wired");
 		assert.ok(html.includes("/api/chem?smiles=R-NH2"), "reactant 2 image URL wired");
-		assert.ok(html.includes("/api/chem?smiles=CCNCC(C)O"), "product image URL wired");
+		assert.ok(html.includes("/api/chem?smiles=CCNCC%28C%29O"), "product image URL wired");
 		assert.ok(html.includes('data-testid="chem-reaction-arrow"'), "reaction arrow rendered");
+		assert.ok(html.includes('data-testid="chem-reaction-row"') && html.includes("grid-template-columns"));
+		assert.ok(!html.includes('data-testid="chem-species-smiles"'), "SMILES copy is outside the body");
 		assert.ok(html.includes("Δ (60–100 °C)"), "reaction conditions rendered above arrow");
 		assert.ok(html.includes("环氧基与伯胺加成反应"), "title rendered");
 		assert.ok(html.includes("伯胺亲核进攻空间位阻较小的亚甲基碳。"), "note footer rendered");
@@ -288,7 +387,7 @@ describe("UI rendering — ChemBlock, SvgDiagramBlock, and MarkdownCode integrat
 		assert.ok(smilesHtml.includes("/api/chem?smiles=c1ccccc1"), "benzene SMILES image rendered");
 	});
 
-	it("retries a failed chemical image once and shows the API reason below the formula", async () => {
+	it("shows the API reason and uses short notation when the formula is unavailable", async () => {
 		const requests: string[] = [];
 		const reason = "PubChem cannot resolve this chemical notation";
 		const fixture = await mountPluginChrome({ activate() {} }, <ChemBlock source="R-NH2" />, {
@@ -300,13 +399,33 @@ describe("UI rendering — ChemBlock, SvgDiagramBlock, and MarkdownCode integrat
 		try {
 			const species = fixture.document.querySelector('[data-testid="chem-species"]')!;
 			const image = species.querySelector("img")!;
-			assert.equal(image.getAttribute("src"), "/api/chem?smiles=R-NH2");
+			const imageUrl = "/api/chem?smiles=R-NH2&view=compact";
+			assert.equal(image.getAttribute("src"), imageUrl);
 			await React.act(async () => { image.dispatchEvent(new window.Event("error")); });
-			assert.deepEqual(requests, ["/api/chem?smiles=R-NH2"]);
-			assert.equal(species.querySelector('[data-testid="chem-species-smiles"]')?.textContent, "R-NH2");
-			assert.equal(species.lastElementChild?.textContent, reason);
-			assert.equal(species.lastElementChild?.getAttribute("role"), "alert");
+			assert.deepEqual(requests, ["/api/chem?smiles=R-NH2&view=formula", imageUrl]);
+			assert.equal(species.querySelector('[data-testid="chem-species-label"]')?.textContent, "R-NH2");
+			const error = species.querySelector('[data-testid="chem-species-error"]');
+			assert.equal(error?.textContent, reason);
+			assert.equal(error?.getAttribute("role"), "alert");
 			assert.equal(species.querySelector("polygon"), null);
+		} finally {
+			await fixture.close();
+		}
+	});
+
+	it("renders complete captions for branched SMILES and falls back to a molecular formula", async () => {
+		const label = "配方X：含碳碳双键的丙烯酸酯加成单体";
+		const fixture = await mountPluginChrome({ activate() {} },
+			<ChemBlock source={`C=CC(=O)OC（${label}） + CCN >> CCNCCC(=O)OC`} />, {
+				fetch: async () => Response.json({ formula: "C2H7N" }),
+			});
+		try {
+			const [labeled, unlabeled] = fixture.document.querySelectorAll('[data-testid="chem-species"]');
+			assert.equal(labeled?.querySelector('[data-testid="chem-species-label"]')?.textContent, label);
+			const depiction = labeled?.querySelector("img")?.getAttribute("src") ?? "";
+			assert.equal(new URL(depiction, "http://fixture").searchParams.get("smiles"), "C=CC(=O)OC");
+			assert.equal(unlabeled?.querySelector('[data-testid="chem-species-label"]')?.textContent, "C₂H₇N");
+			assert.equal(fixture.document.querySelector('[data-testid="chem-species-smiles"]'), null);
 		} finally {
 			await fixture.close();
 		}

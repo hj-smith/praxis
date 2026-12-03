@@ -258,7 +258,7 @@ export function MermaidOverlay({
 			aria-label={`${mediaName} focus`}
 		>
 			<div className="mb-2 flex items-center gap-2">
-				<span className="text-sm font-medium">{mediaName}</span>
+				<span className="text-sm font-medium">{t(image ? "graph.image" : "graph.diagram")}</span>
 				<span className="text-xs text-muted-foreground">{t("graph.from.this.lesson")}</span>
 				<Hint label={t("graph.close")} binding="escape" side="left">
 <button
