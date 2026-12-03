@@ -23,7 +23,10 @@ interface LibraryDependencies {
 }
 
 export type NamedLibraryRoot = LibraryRoot & { displayName?: string };
+type StoredLibraryFile = LibraryFile & { extracted?: boolean };
+type StoredLibraryRoot = Omit<NamedLibraryRoot, "files"> & { files: StoredLibraryFile[] };
 
+const scanInProgress = (root: LibraryRoot) => root.status === "scanning" || root.status === "embedding";
 const FORMATS = new Set([".md", ".txt", ".html", ".pdf", ".docx", ".pptx", ".epub", ".xlsx"]);
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const sourceId = (filePath: string) => `src_${hash(filePath).slice(0, 12)}`;
@@ -52,10 +55,10 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		}
 	}
 
-	function read(): NamedLibraryRoot[] {
+	function read(): StoredLibraryRoot[] {
 		try {
 			const { roots } = JSON.parse(fs.readFileSync(deps.file, "utf8")) as {
-				roots: Array<Omit<NamedLibraryRoot, "files"> & { files?: LibraryFile[] }>;
+				roots: Array<Omit<StoredLibraryRoot, "files"> & { files?: StoredLibraryFile[] }>;
 			};
 			return roots.map((root) => ({ ...root, files: root.files ?? [] }));
 		} catch (error) {
@@ -64,12 +67,12 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		}
 	}
 
-	function write(roots: NamedLibraryRoot[]): void {
+	function write(roots: StoredLibraryRoot[]): void {
 		fs.mkdirSync(path.dirname(deps.file), { recursive: true });
 		fs.writeFileSync(deps.file, JSON.stringify({ roots }) + "\n");
 	}
 
-	function update(id: string, change: (root: NamedLibraryRoot) => NamedLibraryRoot): void {
+	function update(id: string, change: (root: StoredLibraryRoot) => StoredLibraryRoot): void {
 		write(read().map((root) => root.id === id ? change(root) : root));
 	}
 
@@ -100,11 +103,12 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		return digest.digest("hex");
 	}
 
-	async function scanRoot(id: string, extract: boolean, restoreExclusions: boolean): Promise<void> {
+	async function scanRoot(id: string, restoreExclusions: boolean): Promise<void> {
 		const root = read().find((candidate) => candidate.id === id);
 		if (root === undefined) return; // Removal can precede a queued scan.
+		const extract = root.extract ?? false;
 		update(id, (current) => ({ ...current, status: "scanning", processed: 0, total: 0, changed: 0, error: undefined }));
-		const files: LibraryFile[] = [];
+		const files: StoredLibraryFile[] = [];
 		const changed: string[] = [];
 		const previous = new Map(root.files.map((file) => [file.filePath, file]));
 		try {
@@ -144,7 +148,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 					return;
 				}
 				const old = previous.get(filePath);
-				let file: LibraryFile = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, hash: "", status: "ready", chunks: 0, embedded: 0 };
+				let file: StoredLibraryFile = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, hash: "", status: "ready", chunks: 0, embedded: 0 };
 				if (!FORMATS.has(path.extname(filePath).toLowerCase())) {
 					file = { ...file, status: "skipped", reason: "Unsupported format" };
 				} else if (old !== undefined && old.mtimeMs === stat.mtimeMs && old.size === stat.size && old.hash !== "") {
@@ -175,7 +179,11 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 			update(id, (current) => ({
 				...current, status: "embedding", files, processed: files.length, total: files.length, changed: changed.length,
 			}));
-			const summaries = await deps.indexer(changed, extract);
+			// The file snapshot is saved before indexing. Track completed extraction separately so an
+			// unchanged file can still be extracted after interruption or when extraction is enabled later.
+			const pendingExtraction = new Set(extract ? files.filter((file) => file.hash && !file.extracted)
+				.map((file) => file.filePath) : []);
+			const summaries = await deps.indexer(extract ? [...pendingExtraction] : changed, extract);
 			const indexed = new Map(summaries.map((summary) => [summary.filePath, summary]));
 			update(id, (current) => ({
 				...current, status: "idle", lastScan: new Date().toISOString(),
@@ -184,7 +192,10 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 					if (summary === undefined) return file;
 					const status = summary.chunks > 0 || summary.reason === undefined ? "ready"
 						: summary.reason === "Scanned PDF: no text layer" ? "skipped" : "failed";
-					return { ...file, status, chunks: summary.chunks, embedded: summary.embedded ?? 0, reason: summary.reason };
+					return {
+						...file, status, chunks: summary.chunks, embedded: summary.embedded ?? 0, reason: summary.reason,
+						...(summary.chunks > 0 && pendingExtraction.has(file.filePath) ? { extracted: true } : {}),
+					};
 				}),
 			}));
 		} catch (error) {
@@ -194,29 +205,36 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		}
 	}
 
-	function scan(id?: string, extract = false, restoreExclusions = false): void {
+	function queueScan(id: string, restoreExclusions = false): void {
+		update(id, (current) => ({ ...current, status: "scanning" }));
+		void enqueue(() => scanRoot(id, restoreExclusions));
+	}
+
+	function open(): void {
+		if (opened) return;
+		const roots = read();
 		opened = true;
-		const selected = read().filter((root) => id === undefined || root.id === id);
-		for (const root of selected) {
-			if (root.status === "scanning" || root.status === "embedding") continue;
-			update(root.id, (current) => ({ ...current, status: "scanning" }));
-			void enqueue(() => scanRoot(root.id, extract, restoreExclusions));
+		for (const root of roots) {
+			if (root.sync || scanInProgress(root)) queueScan(root.id);
+		}
+	}
+
+	function scan(id?: string): void {
+		open();
+		for (const root of read()) {
+			if ((id === undefined || root.id === id) && !scanInProgress(root)) queueScan(root.id);
 		}
 	}
 
 	function list(): NamedLibraryRoot[] {
-		if (!opened) {
-			opened = true;
-			write(read().map((root) => root.sync ? { ...root, status: "idle" } : root));
-			for (const root of read().filter((candidate) => candidate.sync)) scan(root.id);
-		}
+		open();
 		return read();
 	}
 
 	function register(paths: string[], extract: boolean) {
 		const policy = resolvePolicy(deps.policy());
 		const selected = paths.map((namedPath) => resolveSourcePath(namedPath, policy));
-		list();
+		open();
 		const roots = read();
 		const added: string[] = [];
 		const duplicates = new Set<string>();
@@ -228,12 +246,12 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 			const id = `lib_${hash(filePath).slice(0, 12)}`;
 			added.push(id);
 			roots.push({
-				id, path: filePath, addedAt: new Date().toISOString(), sync: true,
+				id, path: filePath, addedAt: new Date().toISOString(), sync: true, extract,
 				lastScan: null, status: "idle", processed: 0, total: 0, changed: 0, files: [],
 			});
 		}
 		if (added.length > 0) write(roots);
-		for (const id of added) scan(id, extract, true);
+		for (const id of added) queueScan(id, true);
 		return { roots: read(), added, duplicates: [...duplicates] };
 	}
 
@@ -242,9 +260,19 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 	}
 
 	async function renameResponse(request: Request): Promise<Response> {
-		const { id, displayName } = await request.json() as { id: string; displayName: string };
-		if (!read().some((root) => root.id === id)) return Response.json({ error: "这条资料已移出资料库。" }, { status: 404 });
-		update(id, (root) => ({ ...root, displayName: displayName.trim() }));
+		const { id, displayName, extract } = await request.json() as { id: string; displayName?: string; extract?: boolean };
+		if (extract !== undefined) open();
+		const root = read().find((item) => item.id === id);
+		if (!root) return Response.json({ error: "这条资料已移出资料库。" }, { status: 404 });
+		update(id, (current) => ({
+			...current,
+			...(displayName === undefined ? {} : { displayName: displayName.trim() }),
+			...(extract === undefined ? {} : { extract }),
+		}));
+		if (extract && !root.extract) {
+			if (scanInProgress(root)) void enqueue(() => scanRoot(id, false));
+			else queueScan(id);
+		}
 		return Response.json({ roots: read() });
 	}
 
@@ -281,7 +309,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 	}
 
 	return {
-		list, add, scan, remove, readLibrarySources: readSources, exclusions, settled: () => queue,
+		list, add, scan, remove, readLibrarySources: readSources, exclusions, settled: () => { open(); return queue; },
 		response, addResponse, renameResponse, scanResponse, removeResponse,
 	};
 }

@@ -136,8 +136,8 @@ beforeEach(() => {
 		}
 		if (method === "POST" && url === "/api/library/scan") return Response.json({ ok: true }, { status: 202 });
 		if (method === "PATCH" && url === "/api/library") {
-			const { id, displayName } = JSON.parse(String(init?.body));
-			roots = roots.map((root) => root.id === id ? { ...root, displayName } : root);
+			const { id, ...changes } = JSON.parse(String(init?.body));
+			roots = roots.map((root) => root.id === id ? { ...root, ...changes } : root);
 			return Response.json({ roots });
 		}
 		throw new Error(`Unexpected request: ${method} ${url}`);
@@ -177,36 +177,54 @@ describe("material library UI", () => {
 		assert.match(html, /1 个文件已跳过或处理失败/);
 	});
 
-	it("keeps index-only selected by default and explicitly explains both model behaviors", () => {
+	it("selects knowledge extraction by default and explicitly explains both model behaviors", () => {
 		const html = renderToStaticMarkup(wrap(
 			<LibraryChoice paths={[library.path]} busy={false} onAdd={() => {}} onCancel={() => {}} />,
 		));
 		const { document: parsed } = parseHTML(html);
-		assert.ok(parsed.querySelector('input[value="false"]')!.hasAttribute("checked"));
-		assert.ok(!parsed.querySelector('input[value="true"]')!.hasAttribute("checked"));
+		assert.ok(!parsed.querySelector('input[value="false"]')!.hasAttribute("checked"));
+		assert.ok(parsed.querySelector('input[value="true"]')!.hasAttribute("checked"));
 		assert.match(html, /不调用对话模型/);
 		assert.match(html, /会调用对话模型，耗时更长/);
 	});
 
-	it("posts paths and extract=false only after the default choice is submitted", async () => {
+	it("posts paths and extract=true only after the default choice is submitted", async () => {
 		await mount(<LibraryHost />);
 		await act(async () => { offerLibraryPaths([library.path]); });
 		assert.equal(requests.filter((request) => request.method === "POST").length, 0);
 		await submitChoice();
 		assert.deepEqual(requests.find((request) => request.method === "POST"), {
-			url: "/api/library", method: "POST", body: { paths: [library.path], extract: false },
+			url: "/api/library", method: "POST", body: { paths: [library.path], extract: true },
 		});
 		assert.ok(document.querySelector('[data-testid="library-panel"]'));
 		assert.ok(requests.every((request) => !request.url.includes("/api/chat")));
 	});
 
-	it("submits extract=true when the learner selects knowledge extraction", async () => {
+	it("submits extract=false when the learner selects index-only", async () => {
 		await mount(<LibraryHost />);
 		await act(async () => { offerLibraryPaths([library.path]); });
-		const input = document.querySelector<HTMLInputElement>('input[value="true"]')!;
+		const input = document.querySelector<HTMLInputElement>('input[value="false"]')!;
 		await act(async () => { input.checked = true; input.click(); });
 		await submitChoice();
-		assert.deepEqual(requests.find((request) => request.method === "POST")!.body, { paths: [library.path], extract: true });
+		assert.deepEqual(requests.find((request) => request.method === "POST")!.body, { paths: [library.path], extract: false });
+	});
+
+	it("shows each saved mode and lets the learner enable extraction for a legacy root", async () => {
+		roots.push({ ...library, id: "extracting", path: "G:\\论文", extract: true });
+		await mount(<LibraryHost />);
+		await act(async () => { openLibrary(); });
+		const indexOnly = document.querySelector<HTMLSelectElement>(`[data-library-id="${library.id}"] select`)!;
+		const extracting = document.querySelector<HTMLSelectElement>('[data-library-id="extracting"] select')!;
+		assert.equal(indexOnly.value, "false");
+		assert.equal(extracting.value, "true");
+		await act(async () => {
+			Object.defineProperty(indexOnly, "value", { configurable: true, writable: true, value: "true" });
+			indexOnly.dispatchEvent(new window.Event("change", { bubbles: true }));
+		});
+		assert.deepEqual(requests.find((request) => request.method === "PATCH"), {
+			url: "/api/library", method: "PATCH", body: { id: library.id, extract: true },
+		});
+		assert.equal(roots[0]!.extract, true);
 	});
 
 	it("home desktop drops offer a choice without inserting attachment text or posting files", async () => {

@@ -73,6 +73,7 @@ export function LibraryPanel({ roots, loading, busy, onPaths, onScan, onRemove }
 							<p className="mt-1 text-xs text-muted-foreground">
 								{t(`recall.library.status.${root.status}`)} · {t(root.sync ? "recall.library.syncOn" : "recall.library.syncOff")}
 							</p>
+							<LibraryMode key={String(root.extract ?? false)} root={root} disabled={busy || running} />
 							{root.lastScan && <p className="mt-1 text-xs text-muted-foreground">
 								{t("recall.library.lastScan", { when: new Date(root.lastScan).toLocaleString(locale), n: root.changed })}
 							</p>}
@@ -116,4 +117,40 @@ export function LibraryPanel({ roots, loading, busy, onPaths, onScan, onRemove }
 			<p className="mt-4 text-xs leading-relaxed text-muted-foreground">{t("recall.library.removeHelp")}</p>
 		</div>
 	);
+}
+
+function LibraryMode({ root, disabled }: { root: LibraryRoot; disabled: boolean }) {
+	const t = useT();
+	const [extract, setExtract] = useState(root.extract ?? false);
+	const [saving, setSaving] = useState(false);
+	const [error, setError] = useState("");
+
+	async function changeMode(value: boolean) {
+		setSaving(true);
+		setError("");
+		try {
+			const response = await fetch("/api/library", {
+				method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: root.id, extract: value }),
+			});
+			if (!response.ok) {
+				const body = await response.json() as { error?: string };
+				throw new Error(body.error ?? `HTTP ${response.status}`);
+			}
+			setExtract(value);
+		} catch (error) {
+			setError((error as Error).message);
+		} finally {
+			setSaving(false);
+		}
+	}
+
+	return <div className="mt-2 text-xs">
+		<select aria-label={`${t("recall.library.choose")} ${root.path}`} value={String(extract)}
+			onChange={(event) => void changeMode(event.target.value === "true")} disabled={disabled || saving}
+			className="max-w-full rounded-md border border-border bg-background px-2 py-1 text-muted-foreground">
+			<option value="false">{t("recall.library.indexOnly")}</option>
+			<option value="true">{t("recall.library.extract")}</option>
+		</select>
+		{error && <p role="alert" className="mt-1 text-destructive">{t("recall.library.actionFailed")} {error}</p>}
+	</div>;
 }
