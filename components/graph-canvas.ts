@@ -600,6 +600,8 @@ export class GraphCanvasRenderer {
 	private callbacks: RendererCallbacks;
 	private zoomBehavior: ZoomBehavior<HTMLCanvasElement, unknown>;
 	private transform: ZoomTransform = zoomIdentity;
+	private focusFrame = 0;
+	private learningPulse?: { id: string; start: number };
 	/** Set once the first fit happens; the camera then survives setData. */
 	private hasFit = false;
 	/** Last-synced CSS size — the resize anchor computes the world point
@@ -1041,7 +1043,39 @@ export class GraphCanvasRenderer {
 		if (w >= 10 && h >= 10) this.kFit = fitTransform(this.worldBBox, w, h, 40).k;
 	}
 
+	pulseNode(id: string) {
+		if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+		this.learningPulse = { id, start: performance.now() };
+		this.markDirty();
+	}
+
+	getCamera() {
+		const { x, y, k } = this.transform;
+		return { x, y, k };
+	}
+
+	focusNode(id: string, reservedWidth: number, reservedHeight: number) {
+		const node = this.nodeById.get(id);
+		if (!node) return;
+		cancelAnimationFrame(this.focusFrame);
+		this.zoomTarget = null;
+		const from = this.getCamera();
+		const x = (this.viewW - reservedWidth) / 2 - node.x * from.k;
+		const y = (this.viewH - reservedHeight) / 2 - node.y * from.k;
+		const start = performance.now();
+		const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+		const step = (now: number) => {
+			const progress = reduce ? 1 : Math.min(1, Math.max(0, (now - start) / 240));
+			const t = 1 - (1 - progress) ** 3;
+			select(this.canvas).call(this.zoomBehavior.transform,
+				zoomIdentity.translate(from.x + (x - from.x) * t, from.y + (y - from.y) * t).scale(from.k));
+			this.focusFrame = progress < 1 ? requestAnimationFrame(step) : 0;
+		};
+		this.focusFrame = requestAnimationFrame(step);
+	}
+
 	destroy(): void {
+		cancelAnimationFrame(this.focusFrame);
 		this.terrainLayer.reset();
 		if (this.frameId !== null) cancelAnimationFrame(this.frameId);
 		if (this.commitTimer) clearTimeout(this.commitTimer);
@@ -1067,6 +1101,7 @@ export class GraphCanvasRenderer {
 	/** Wheel: accumulate the zoom target; the camera GLIDES toward it in the
 	 *  tick loop (cursor-anchored). Sensitivity formula is d3-zoom's own. */
 	private onWheel = (e: WheelEvent) => {
+		cancelAnimationFrame(this.focusFrame);
 		e.preventDefault();
 		const delta = -e.deltaY * (e.deltaMode === 1 ? 0.05 : e.deltaMode ? 1 : 0.002);
 		const { x, y } = this.eventPos(e);
@@ -1112,6 +1147,7 @@ export class GraphCanvasRenderer {
 	};
 
 	private onPointerDown = (e: PointerEvent) => {
+		cancelAnimationFrame(this.focusFrame);
 		// Primary button only (owner, polish round): a right-press must not
 		// pin the node — right-click belongs to the context menu alone, and
 		// the right-pointerup must never read as a click (the detail card
@@ -1263,11 +1299,12 @@ export class GraphCanvasRenderer {
 			const hoverAnim = this.advanceHover();
 			const zoomAnim = this.advanceZoom(dt);
 			const simAnim = this.advanceSim();
+			if (this.learningPulse && now - this.learningPulse.start >= 680) this.learningPulse = undefined;
 			this.draw();
 			// Keep frames coming ONLY while an animation is in motion (hover
 			// fade, zoom glide, or live physics); an idle graph schedules no
 			// rAF at all.
-			this.animating = hoverAnim || zoomAnim || simAnim || this.terrainLayer.fading;
+			this.animating = hoverAnim || zoomAnim || simAnim || this.terrainLayer.fading || this.learningPulse !== undefined;
 		} finally {
 			this.inTick = false;
 		}
@@ -2167,6 +2204,18 @@ export class GraphCanvasRenderer {
 			const moving = new Map<string, NodeBatch>();
 			this.appendNode(moving, draggedNode, this.projected(draggedNode));
 			this.paintBatches(moving, k);
+		}
+
+		const pulse = this.learningPulse;
+		const pulsingNode = pulse && this.nodeById.get(pulse.id);
+		if (pulsingNode && this.isVisible(pulsingNode.id)) {
+			const progress = Math.min(1, (performance.now() - pulse.start) / 680);
+			const point = this.projected(pulsingNode);
+			ctx.beginPath();
+			ctx.arc(point.x, point.y, this.nodeRadius(pulsingNode.id) + (2 + 15 * progress) / k, 0, Math.PI * 2);
+			ctx.strokeStyle = rgbaFromHex(data.colors.node, 0.48 * (1 - progress));
+			ctx.lineWidth = 1.6 / k;
+			ctx.stroke();
 		}
 
 		// 5. In 3D relief mode, draw compact elevation layer tags + peak names next to elevated nodes

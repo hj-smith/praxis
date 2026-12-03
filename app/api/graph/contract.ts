@@ -12,6 +12,7 @@ export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdg
 	memories: Record<string, GraphMemory>;
 	terrainSessions: TerrainGraphSnapshot["terrain"]["sessions"];
 	hasHistory: boolean;
+	selfKnownIds?: string[];
 }
 
 type GraphHistoryMutation = Pick<GraphMutationRecord, "id" | "kind" | "at" | "addedNodeIds" | "addedChainIds" | "restoredNodeIds" | "restoredChainIds" | "deletedChains"> & {
@@ -28,4 +29,6 @@ export interface GraphNodeDetail {
 	node: GraphNode;
 	reviewEvents: ReviewEvent[];
 	epistemic?: EpistemicRecord;
+	readableSourceIds?: string[];
+	previousLessonId?: string;
 }
