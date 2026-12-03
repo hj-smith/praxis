@@ -4,6 +4,8 @@ import { pluginItemLabel } from "@/lib/i18n/plugin-copy";
 
 
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { Composer } from "./composer";
 import type { ChatInput } from "@/src/core";
 import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
@@ -27,6 +29,7 @@ interface PluginQuestionDockProps {
 	viewReader?: import("./session-view-readers").ViewReaderRef<{ available: boolean }>;
 	snapshot: PluginQuestionSnapshot; chatId: string; draft: PluginQuestionDraft; expanded: boolean; reveal: boolean; onExpand(): void;
 	prepareSubmission?: PreparePluginQuestionSubmission;
+	inlineComposer?: HTMLElement;
 	ready: boolean; reconciliation: "ready" | "syncing" | "failed"; available: boolean; readingRef: RefObject<HTMLDivElement | null>;
 	onMicAvailable(available: boolean): void; send(input: ChatInput): Promise<boolean>; dismiss(): Promise<void>;
 }
@@ -37,7 +40,7 @@ export function PluginQuestionDock(props: PluginQuestionDockProps) {
 }
 
 /** Host-only component seam for deterministic DOM/capture fixtures, not SDK. */
-export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft, expanded, reveal, onExpand, ready, reconciliation, available, readingRef, onMicAvailable, send, dismiss, registration, prepareSubmission }: PluginQuestionDockProps & { registration?: QuestionRendererRegistration }) {
+export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft, expanded, reveal, onExpand, ready, reconciliation, available, readingRef, onMicAvailable, send, dismiss, registration, prepareSubmission, inlineComposer }: PluginQuestionDockProps & { registration?: QuestionRendererRegistration }) {
 	const t = useT();
 	const controller = useOptionalInteractionLayers();
 	const root = useRef<HTMLDivElement>(null);
@@ -149,7 +152,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 	const unavailable = canonicalReady && (!available || !registration || failed);
 	const canSubmit = canonicalReady && ready && available && !!registration && leaseRegistration.current === registration && leaseKey.current === key && !failed && !!lease.current?.ready && draft.answer.status === "ready" && !submitting;
 	return <div ref={root} data-testid="plugin-question-dock">
-		{!expanded && <QuestionDockBar toolName="explain" question={snapshot.input.question} toolLabel={pluginItemLabel(t, snapshot.pluginId, snapshot.label)} variant={reveal ? "reveal" : "collapsed"} onExpand={() => { void finishDictation().then(onExpand); }} />}
+		{!expanded && <QuestionDockBar toolName="explain" question={snapshot.input.question} toolLabel={pluginItemLabel(t, snapshot.pluginId, snapshot.label)} variant={reveal ? "reveal" : "collapsed"} showPreview={!inlineComposer} onExpand={() => { void finishDictation().then(onExpand); }} />}
 		<div className={expanded ? "dock-variant" : "invisible h-0 overflow-hidden"}>
 			<div className="space-y-3 px-4 py-3">
 				<div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{snapshot.input.type === "predict" ? t("upstream.pluginPrediction") : pluginItemLabel(t, snapshot.pluginId, snapshot.label)}</div>
@@ -162,7 +165,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 			<form onSubmit={event => { event.preventDefault(); void submit(); }} className="border-t border-border/60 p-1.5">
 				<div data-testid={snapshot.showThinking ? "thinking-field" : undefined}
 					className={snapshot.showThinking ? "rounded-[10px] border border-border/70 bg-background/60 transition-colors focus-within:border-primary/50" : undefined}>
-					{snapshot.showThinking && <>
+					{snapshot.showThinking && !inlineComposer && <>
 						<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">{t("upstream.pluginQuestionThinking")}</div>
 						<PathInput ref={thinking} value={draft.thinking} onValueChange={value => { draft.thinking = value; render(); }} onKeyDown={event => {
 							if (composingQuestionKey(event) || pluginQuestionKeySuppressed(event)) return;
@@ -177,6 +180,12 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 					</div>
 				</div>
 			</form>
+			{inlineComposer && expanded && snapshot.showThinking && createPortal(
+				<Composer busy={false} value={draft.thinking} inputRef={thinking}
+					onChange={value => { draft.thinking = value; render(); }} onSend={() => { void submit(); }} onStop={() => {}}
+					canSend={canSubmit} placeholder={t("upstream.pluginQuestionThinking")} />,
+				inlineComposer,
+			)}
 		</div>
 	</div>;
 }

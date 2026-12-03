@@ -4,7 +4,8 @@ import { ToolContentResponse } from "@/components/ai-elements/message";
 import { PracticeBridgeSteps, type PracticeProblemInput } from "@/components/practice-bridge-steps";
 import { cn } from "@/lib/utils";
 import { StatusBadge } from "@/components/ui/status-badge";
-import type { ArtifactPartProps } from "@/src/core";
+import { readPluginProblemSubmission, type ArtifactPartProps, type LhViewMessage, type LhViewPart } from "@/src/core";
+import { VisualAidControls, VisualAidPanel } from "@/components/visual-aid-panel";
 import { useI18n } from "@/lib/i18n";
 import { SceneHeader } from "@/components/language/scene-header";
 import { SceneReview } from "@/components/language/scene-review";
@@ -77,7 +78,43 @@ export interface PracticeThinkingData {
 	images?: readonly Readonly<import("@earendil-works/pi-ai").ImageContent>[];
 }
 
-export function ProblemCard({ part }: ArtifactPartProps) {
+/** Move only records that have a visible, matching pose. Keep other history in order. */
+export function practiceRecordsByPose(messages: readonly LhViewMessage[], cleanCalls: ReadonlySet<string>) {
+	const records = new Map<LhViewPart, LhViewPart[]>();
+	const moved = new Set<LhViewPart>();
+	let pose: LhViewPart | undefined;
+	let replyTo: LhViewPart | undefined;
+	for (const { role, parts } of messages) {
+		if (role === "user") replyTo = undefined;
+		for (const part of parts) {
+			if ((part.type === "tool-problem" || part.pluginProblem) && part.toolCallId && cleanCalls.has(part.toolCallId)) {
+				pose = part;
+				replyTo = undefined;
+				continue;
+			}
+			const concluded = part.type === "tool-conclude" && part.state === "output-available";
+			const submission = pose && (
+				(part.type === "data-practice-thinking" && (part.data as PracticeThinkingData | undefined)?.problemCallId === pose.toolCallId)
+				|| (part.type === "data-plugin-problem-submission" && pose.pluginProblem && readPluginProblemSubmission(part.data)?.problemId === pose.pluginProblem.problemId)
+			);
+			if (submission) replyTo = pose;
+			const target = submission || concluded ? pose : role === "assistant" && part.type === "text" ? replyTo : undefined;
+			if (target && !target.scene) {
+				const linked = records.get(target) ?? [];
+				linked.push(part);
+				records.set(target, linked);
+				moved.add(part);
+			}
+			if (concluded) {
+				pose = undefined;
+				replyTo = undefined;
+			}
+		}
+	}
+	return { records, moved };
+}
+
+export function ProblemCard({ part, inline = false, active = false, children }: ArtifactPartProps & { inline?: boolean; active?: boolean; children?: React.ReactNode }) {
 	const labels = copy[useI18n().locale];
 	const input = (part.input ?? {}) as Partial<PracticeProblemInput>;
 	const statement = typeof input.statement === "string" ? input.statement : "";
@@ -89,10 +126,13 @@ export function ProblemCard({ part }: ArtifactPartProps) {
 	return (
 		<div data-testid="problem-card" className="lh-card-enter my-1 rounded-xl border bg-card p-4">
 			<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{labels.problem}</div>
-			<div className="lh-prose text-[15px]">
+			{inline && <VisualAidControls subjectId={part.toolCallId} text={statement} isUnansweredQuestion={active} renderInlinePanel={false} />}
+			<div data-testid="practice-statement" className="lh-prose text-[15px]">
 				<ToolContentResponse>{statement}</ToolContentResponse>
 			</div>
+			{inline && <VisualAidPanel subjectId={part.toolCallId} className="mt-2" />}
 			<PracticeBridgeSteps input={input} />
+			{children}
 		</div>
 	);
 }
