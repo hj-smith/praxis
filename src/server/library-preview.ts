@@ -95,6 +95,15 @@ export function prepareHtmlForMarkdown(html: string, imagesAsMarkdown = false): 
 
 	const hasEmbeddedStylesheetImage = Array.from(document.querySelectorAll("style"))
 		.some((style) => embeddedCssImage.test(style.textContent ?? ""));
+	// Scripts, styles and templates are never reading text. Dropping them as elements keeps the
+	// regex-based XHTML converter from cutting a script at a "</style>" or "</svg>" inside a string.
+	for (const element of Array.from(document.querySelectorAll("script, style, noscript, template"))) element.remove();
+	// Inline SVG images carry the same base64 payloads as <img>.
+	for (const element of Array.from(document.querySelectorAll("image"))) {
+		for (const attr of Array.from(element.attributes)) {
+			if (/(?:^|:)href$/i.test(attr.name) && embeddedUrl.test(attr.value)) element.removeAttribute(attr.name);
+		}
+	}
 	if (hasEmbeddedStylesheetImage) {
 		const body = document.querySelector("body");
 		if (!body) return `<p>${IMAGE_PLACEHOLDER}</p>${document.toString()}`;
