@@ -14,7 +14,8 @@ export function sessionModelDefault(kind?: "practice", language?: LanguageContex
 }
 
 /** Shared by the session composer and server-started reviews. */
-export function createSeededSession(title: string, kind: "practice" | undefined, language: LanguageContext | undefined, picks: readonly GraphContextPick[]) {
+export function createSeededSession(title: string, kind: "practice" | undefined, language: LanguageContext | undefined,
+	picks: readonly GraphContextPick[], lessonSourceId?: string) {
 	const chat = stores.chatStore.createChat(titleFromPrompt(title || "Untitled session"), kind, language);
 	const strong = sessionModelDefault(kind, language);
 	if (strong?.model) {
@@ -32,7 +33,9 @@ export function createSeededSession(title: string, kind: "practice" | undefined,
 		const pickedNodes = picks.map((pick) => byId.get(pick.id)).filter((node) => node !== undefined);
 		const nodes = Object.fromEntries(byId);
 		const chainLines = chainsForSelection(pickedNodes, stores.graphStore.readChains()).map((chain) => formatChainLine(chain, nodes));
-		stores.chatStore.saveMessages(chat.id, [newGraphContextMessage(seededPicks, chainLines)]);
+		const context = newGraphContextMessage(seededPicks, chainLines);
+		if (lessonSourceId) context.details = { ...(context.details as object), lessonSourceId };
+		stores.chatStore.saveMessages(chat.id, [context]);
 	}
 	return chat;
 }

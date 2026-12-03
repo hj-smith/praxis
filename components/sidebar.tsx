@@ -372,6 +372,8 @@ export function SessionRow({
 			<SessionStatus busy={chat.busy || chat.compacting} />
 			<span className="min-w-0 flex-1">
 				<span className={cn("block truncate", sidebarNameFont(compact))}>{displayTitle(chat.title, chat.kind) || t("main.untitledSession")}</span>
+				{chat.fileNames?.length ? <span className="block truncate text-xs text-muted-foreground"
+					title={chat.fileNames.join(" · ")} data-testid="session-file-names">{chat.fileNames.join(" · ")}</span> : null}
 				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat, t)}</span>}
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —
@@ -494,7 +496,7 @@ function SessionsSidebar() {
 	 * fuzzyScore — prefix beats word-boundary beats scattered. FOLDERS
 	 * (approved plan): the list is the shared source organization's tree;
 	 * the type filter still narrows sessions first, search keeps matching
-	 * titles only, and each tree level ranks by match while searching.
+	 * titles and file names, and each tree level ranks by match while searching.
 	 * Outside search every level orders by recent activity. Any active
 	 * filter or search hides folders without matches. */
 	const { directory, failure: folderFailure, clearFailure: clearFolderFailure, reportFailure: reportFolderFailure, change: changeFolders } = useSourceDirectory(open);
