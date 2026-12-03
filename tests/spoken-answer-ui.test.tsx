@@ -96,7 +96,7 @@ describe("recorded answers", () => {
 	let microphoneDenied = false;
 	let emptyTranscript = false;
 	let holdResponseFor: "stt" | "assess" | "analyze" | null = null;
-	let analysisFails = false;
+	let analysisFails: "recognition" | "analysis" | false = false;
 	let releaseResponse: (() => void) | undefined;
 
 	class Recorder {
@@ -137,7 +137,9 @@ describe("recorded answers", () => {
 				const response = url.endsWith("/assess")
 					? assessmentFails ? new Response("offline", { status: 503 }) : Response.json(assessment)
 					: url.endsWith("/analyze")
-						? analysisFails ? new Response("offline", { status: 503 }) : Response.json({ ...analysis, transcript: emptyTranscript ? "" : analysis.transcript })
+						? analysisFails === "recognition" ? new Response("offline", { status: 503 }) : Response.json({
+							...analysis, transcript: emptyTranscript ? "" : analysis.transcript, analysisFailed: analysisFails === "analysis",
+						})
 						: Response.json({ text: emptyTranscript ? "" : "我们四位。", lang: "zh", words: [], durationMs: 1500 });
 				if (holdResponseFor && url.endsWith(`/${holdResponseFor}`)) {
 					return new Promise<Response>((resolve) => { releaseResponse = () => resolve(response); });
@@ -160,7 +162,7 @@ describe("recorded answers", () => {
 		host.remove();
 	});
 
-	async function mount(children: React.ReactNode) {
+	async function mount(children: React.ReactNode, wrap = context) {
 		requests = [];
 		stoppedTracks = 0;
 		assessmentFails = false;
@@ -172,7 +174,7 @@ describe("recorded answers", () => {
 		host = document.createElement("div");
 		document.body.append(host);
 		root = createRoot(host);
-		await act(async () => root.render(context(children)));
+		await act(async () => root.render(wrap(children)));
 	}
 	async function click(label: string) {
 		const button = [...host.querySelectorAll<HTMLButtonElement>("button")]
@@ -244,7 +246,7 @@ describe("recorded answers", () => {
 		assert.equal(response.text, "我们三位。");
 	});
 
-	it("an unavailable analysis still submits the recognised words", async () => {
+	it("an unavailable analysis keeps the recognised words without uploading the audio again", async () => {
 		let response: AnswerRequest = {};
 		function Harness() {
 			const [value, setValue] = useState<AnswerRequest>({});
@@ -252,14 +254,42 @@ describe("recorded answers", () => {
 				onChange={(next) => { response = next; setValue(next); }} idPrefix="fallback-spoken" />;
 		}
 		await mount(<Harness />);
-		analysisFails = true;
+		analysisFails = "analysis";
+		await click("Speak your answer");
+		await click("Stop recording");
+		assert.deepEqual(requests.map(({ url }) => url), ["/api/speech/analyze"]);
+		assert.equal(response.spoken!.transcript, "我们四位。");
+		assert.equal(response.spoken!.assessment, undefined);
+		assert.equal(host.querySelector('[role="alert"]'), null);
+	});
+
+	it("retries recognition once if analysis could not recognise any text", async () => {
+		let result: SpokenAnswer | undefined;
+		await mount(<MicrophoneInput lang="en" analyse onTranscript={(value) => { result = value; }} />);
+		analysisFails = "recognition";
 		await click("Speak your answer");
 		await click("Stop recording");
 		assert.deepEqual(requests.map(({ url }) => url), ["/api/speech/analyze", "/api/speech/stt"]);
-		assert.equal(response.spoken!.transcript, "我们四位。");
-		assert.equal(response.spoken!.assessment, undefined);
-		assert.match(host.textContent!, /Speech analysis is unavailable/);
+		assert.equal(result!.transcript, "我们四位。");
+		assert.equal(host.querySelector('[role="alert"]'), null);
 	});
+
+	for (const { name, question, lang, target, sent } of [
+		{ name: "explicit question tag wins over the session", question: "用中文回答。", lang: "en-GB", target: true, sent: "en-GB" },
+		{ name: "session language wins over inference", question: "用英语说几句。", lang: undefined, target: true, sent: "zh-CN" },
+		{ name: "ordinary session infers English from the Chinese prompt", question: "用英语说 30–60 秒：介绍一下你自己。想不起来的词先用中文说。", lang: undefined, target: false, sent: "en" },
+		{ name: "ordinary session infers English from an English prompt", question: "Introduce yourself in English.", lang: undefined, target: false, sent: "en" },
+		{ name: "ordinary session leaves recognition language unspecified", question: "请介绍一下你自己。", lang: undefined, target: false, sent: null },
+	]) {
+		it(name, async () => {
+			await mount(<SpokenAnswerInput input={{ ...input, question, lang }} value={{}} onChange={() => {}} idPrefix="language-check" />,
+				target ? context : (children) => <I18nProvider initialLocale="zh-CN">{children}</I18nProvider>);
+			await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="microphone-input"] button')!.click());
+			await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="microphone-input"] button')!.click());
+			assert.deepEqual(requests.map(({ url }) => url), ["/api/speech/analyze"]);
+			assert.equal(requests[0]!.form.get("lang"), sent);
+		});
+	}
 
 	it("can switch to typing during recording and discards the cancelled recording", async () => {
 		let response: AnswerRequest = {};
