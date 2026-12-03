@@ -397,7 +397,7 @@ export interface NodeLearnState {
 	masteredGold: boolean;
 }
 
-export type NodeLearnMemory = Pick<ReviewItem, "reps" | "due" | "retrievability" | "state" | "routing" | "stability" | "lastReview">;
+export type NodeLearnMemory = Pick<ReviewItem, "reps" | "due" | "retrievability" | "state" | "routing" | "stability" | "lastReview"> & { verified?: false };
 
 /** Advance a live overview between fetches using the same FSRS curve as memoryAtTime. */
 export function liveRetrievability(item: NodeLearnMemory, at: number): number | undefined {
@@ -427,7 +427,7 @@ export function computeNodeLearnStates(
 	taughtSet: ReadonlySet<string>,
 	at: number,
 ): Map<string, NodeLearnState> {
-	const lit = new Set(nodes.filter(({ id }) => (memories.get(id)?.reps ?? 0) > 0).map(({ id }) => id));
+	const lit = new Set(nodes.filter(({ id }) => (memories.get(id)?.reps ?? 0) > 0 && memories.get(id)?.verified !== false).map(({ id }) => id));
 	const conclusions = new Set<string>();
 	const ready = new Set<string>();
 	for (const { premises, conclusion } of chains) {
@@ -438,7 +438,7 @@ export function computeNodeLearnStates(
 	const states = new Map<string, NodeLearnState>();
 	for (const { id } of nodes) {
 		const item = memories.get(id);
-		if (item && item.reps > 0) {
+		if (item && lit.has(id)) {
 			const recall = item.retrievability ?? 0.5;
 			const brightness = Math.max(0.35, Math.min(1, 0.35 + 0.65 * recall));
 			const dueRing = Date.parse(item.due) <= at || recall < 0.85;
@@ -448,7 +448,8 @@ export function computeNodeLearnStates(
 		} else {
 			const stage = taughtSet.has(id) ? "seen" : !conclusions.has(id) || ready.has(id) ? "frontier" : "fog";
 			const brightness = stage === "seen" ? 0.55 : stage === "frontier" ? 0.35 : 0.18;
-			states.set(id, { stage, brightness, dueRing: false, struggling: false, masteredGold: false });
+			states.set(id, { stage, brightness, dueRing: !!item && item.reps > 0 && Date.parse(item.due) <= at,
+				struggling: item?.state === "relearning" || item?.routing === "teaching", masteredGold: false });
 		}
 	}
 	return states;
@@ -477,10 +478,10 @@ export function memoryAtTime(
 	nodes: readonly GraphNode[],
 	history: TerrainHistory,
 	at: number,
-): Map<string, ReviewItem> {
+): Map<string, ReviewItem & { verified?: false }> {
 	const sessions = Object.entries(history.sessions).filter(([, session]) => Date.parse(session.createdAt) <= at);
 	const sessionIds = new Set(sessions.map(([id]) => id));
-	const events = history.events.filter((event) => Number.isFinite(event.at) && event.at <= at && sessionIds.has(event.chatId));
+	const events = history.events.filter((event) => Number.isFinite(event.at) && event.at <= at && (event.source === "graph-quiz" || sessionIds.has(event.chatId)));
 	const chats = sessions.map(([id, session]) => ({ id, ...session }));
 	const teachStarts = new Map(sessions
 		.filter(([, session]) => session.kind !== "practice")
@@ -494,6 +495,7 @@ export function memoryAtTime(
 	}));
 	const lastChannels = new Map([...events].sort((a, b) => a.at - b.at).map((event) => [event.nodeId, event.channel]));
 	const snapshot = reviewSnapshotFromEvents(visible, chats, events, at, REVIEW_DEFAULTS, teachStarts);
+	const verified = new Set(events.filter((event) => event.source !== "graph-quiz" || event.correct).map(({ nodeId }) => nodeId));
 	return new Map(snapshot.scheduled.map((item) => [item.id, item.reps > 0
-		? { ...item, lastChannel: lastChannels.get(item.id) } : item]));
+		? { ...item, lastChannel: lastChannels.get(item.id), ...(verified.has(item.id) ? {} : { verified: false as const }) } : item]));
 }

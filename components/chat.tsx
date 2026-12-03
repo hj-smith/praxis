@@ -1,5 +1,8 @@
 "use client";
 
+import Link from "next/link";
+import { graphReturnHref, type GraphJourney } from "@/lib/graph-journey";
+
 import { SessionLanguageProvider } from "@/components/language/language-context"; // [voice-ui]
 import { createWordActions, WordTools } from "@/components/language/word-tools";
 import { SceneSessionProvider } from "@/components/language/scene-session"; // [voice-ui]
@@ -337,6 +340,7 @@ export function Chat({
 	initialMessages,
 	initialError,
 	initialPrompt,
+	graphJourney,
 	initiallyInFlight,
 	initiallyCompacting = false,
 	initialConfigured = false,
@@ -352,6 +356,7 @@ export function Chat({
 	 *  tag rides the header instead. */
 	kind?: "teach" | "practice";
 	initialPrompt?: string;
+	graphJourney?: GraphJourney | null;
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
 	initiallyInFlight?: boolean;
@@ -1889,6 +1894,12 @@ export function Chat({
 						<ChevronDownIcon className="size-4" />
 					</button>
 				</TopBar>
+				{graphJourney && <Link href={graphReturnHref(graphJourney)} data-testid="graph-journey"
+					className="lh-no-drag flex min-h-11 shrink-0 items-center gap-2 border-b px-3 text-sm text-muted-foreground hover:bg-accent sm:px-5">
+					<span className="shrink-0 font-medium text-foreground"><span aria-hidden="true">‹ </span>{t("graph.learn.return")}</span>
+					<span aria-hidden="true">·</span>
+					<span className="truncate" title={graphJourney.name}>{graphJourney.name}</span>
+				</Link>}
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
