@@ -1051,7 +1051,7 @@ export function GraphView({
 	const [selected, setSelected] = useState<Selection | null>(null);
 	const selectedId = selected?.node.id;
 	useEffect(() => {
-		if (selectedId && window.matchMedia("(max-width: 639px)").matches &&
+		if (selectedId && window.matchMedia?.("(max-width: 639px)").matches &&
 			document.activeElement instanceof HTMLElement &&
 			document.activeElement.matches("input, textarea, [contenteditable=true]")) document.activeElement.blur();
 	}, [selectedId]);

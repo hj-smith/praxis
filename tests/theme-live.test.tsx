@@ -2,6 +2,7 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { parseHTML } from "linkedom";
+import { AppRouterContext, type AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { BUILTIN_THEMES, DEFAULT_THEME, propositionSessionHref, type AppearanceSettings, type GraphNode } from "../src/core/index.ts";
 import type { GraphOverview } from "../app/api/graph/contract.ts";
 import { AppearanceProvider, useAppearance } from "../components/settings/appearance.tsx";
@@ -77,11 +78,14 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 	function Probe() { live = useAppearance(); return <GraphView folderFilterSlot={filterSlot} />; }
 	const mocha = BUILTIN_THEMES.find(theme => theme.id === "catppuccin-mocha")!;
 	const gruvbox = BUILTIN_THEMES.find(theme => theme.id === "gruvbox-dark")!;
+	const router: AppRouterInstance = {
+		back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {},
+	};
 	try {
 		await act(async () => root.render(
-			<InteractionLayersProvider><ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent(name, callback) { if (name === "sources-changed") notifySourcesChanged = callback; } })}>
+			<AppRouterContext.Provider value={router}><InteractionLayersProvider><ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent(name, callback) { if (name === "sources-changed") notifySourcesChanged = callback; } })}>
 				<AppearanceProvider initialAppearance={{ theme: mocha.id }} initialTheme={mocha}><Probe /></AppearanceProvider>
-			</ServerEventsProvider></InteractionLayersProvider>,
+			</ServerEventsProvider></InteractionLayersProvider></AppRouterContext.Provider>,
 		));
 		assert.ok(feeds.length > 0, "real GraphView reaches its canvas feed");
 		assert.equal(feeds.at(-1)!.colors.label, mocha.colors.textMuted);
