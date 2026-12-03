@@ -68,6 +68,8 @@ export const en = {
   "companion.copy024": "Start a round · 10 minutes",
   "companion.copy025": "This round is complete.",
   "companion.copy026": "No suitable reviews are due right now.",
+  "companion.activeLessonReviewSkipped": "The {n} question due for this round is from a lesson you’re working on. | All {n} questions due for this round are from lessons you’re working on.",
+  "companion.reviewAnyway": "Review anyway",
   "companion.copy027": "Question",
   "companion.copy028": "",
   "companion.copy029": "Hint",

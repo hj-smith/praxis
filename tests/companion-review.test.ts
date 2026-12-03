@@ -73,18 +73,48 @@ test("scope, language and domain filters use existing proposition provenance", (
 	assert.equal(queue({ domain: "missing" }).data.items.length, 0);
 });
 
-test("pending or running teaching lessons exclude their propositions unless explicitly overridden", () => {
+test("idle lessons with a pending question remain eligible while recent and running lessons are skipped", () => {
+	const lesson = fixture.chats[1]!;
+	const halfHour = 30 * 60_000;
+	lesson.updatedAt = new Date(now - halfHour + 1).toISOString();
+	const save = () => fs.writeFileSync(path.join(data, "chats", `${lesson.id}.json`), JSON.stringify(lesson));
+	save();
+	assert.equal(queue({ domain: lesson.id }).data.items.length, 0, "a recent lesson without a pending question is active");
+	lesson.updatedAt = new Date(now - halfHour - 1).toISOString();
+	lesson.messages = [{ role: "assistant", id: "pending", timestamp: now - halfHour - 1,
+		content: [{ type: "toolCall", id: "ask", name: "quiz", arguments: { question: "Why?", explanation: "Because", options: [{ label: "Yes", value: "yes" }, { label: "No", value: "no" }], correctAnswer: "yes" } }] }] as unknown as LhMessage[];
+	save();
+	assert.equal(queue({ domain: lesson.id }).data.items.length, 4, "an idle lesson can be reviewed even with a pending question");
 	beginTurn("topic-a");
 	try {
-		assert.equal(queue().data.items.length, 8);
-		assert.ok(queue().data.items.every((item) => !item.prop_ids.includes("n_review_0")));
-		assert.equal(queue({ exclude_active_lessons: false }).data.items.length, 10);
+		assert.equal(queue({ domain: "topic-a" }).data.items.length, 0, "a running turn is active even with a days-old last update");
+		const mixed = queue();
+		assert.equal(mixed.data.items.length, 8);
+		assert.equal(mixed.data.excluded_active_count, undefined);
 	} finally { endTurn("topic-a"); }
-	const lesson = fixture.chats[1]!;
-	lesson.messages = [{ role: "assistant", id: "pending", timestamp: now - 1000,
-		content: [{ type: "toolCall", id: "ask", name: "quiz", arguments: { question: "Why?", explanation: "Because", options: [{ label: "Yes", value: "yes" }, { label: "No", value: "no" }], correctAnswer: "yes" } }] }] as unknown as LhMessage[];
-	fs.writeFileSync(path.join(data, "chats", `${lesson.id}.json`), JSON.stringify(lesson));
-	assert.equal(queue().data.items.length, 8);
+});
+
+test("an empty round reports how many due items were skipped in data and spoken, and permits an override", async () => {
+	for (const lesson of fixture.chats) {
+		lesson.updatedAt = new Date(now).toISOString();
+		fs.writeFileSync(path.join(data, "chats", `${lesson.id}.json`), JSON.stringify(lesson));
+	}
+	const request = (exclude_active_lessons?: boolean) => companionReviewResponse(new Request("http://fixture/api/review/queue", {
+		method: "POST", body: JSON.stringify({ budget_minutes: 10, max_items: 10, modality: "voice", exclude_active_lessons }),
+	}), "queue");
+	const response = await request();
+	assert.equal(response.status, 200);
+	const blocked = await response.json();
+	assert.deepEqual(blocked.data.items, []);
+	assert.equal(blocked.data.excluded_active_count, 12);
+	assert.match(blocked.spoken, /12 道到期题都来自你正在上的课/);
+	assert.match(blocked.spoken, /照样复习/);
+	const retried = await (await request(false)).json();
+	assert.equal(retried.data.items.length, 10);
+	assert.equal(retried.data.excluded_active_count, undefined);
+	assert.equal(queue({ domain: "topic-a" }).data.excluded_active_count, 4);
+	assert.equal(queue({ domain: "missing" }).data.excluded_active_count, undefined);
+	assert.equal(queue({ budget_minutes: 0.5 }).data.excluded_active_count, undefined);
 });
 
 test("concurrent idempotent replay survives a store restart and returns the original result after later reviews", async () => {

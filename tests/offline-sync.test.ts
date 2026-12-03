@@ -12,11 +12,12 @@ const { companionReviewStore } = await import("../src/store/companion-review.ts"
 const { reviewView } = await import("../src/server/review.ts");
 beforeEach(() => fs.rmSync(path.join(root, "data"), { recursive: true, force: true }));
 after(() => { assert.ok(root.startsWith(path.join(os.tmpdir(), "lh-offline-"))); fs.rmSync(root, { recursive: true, force: true }); });
-test("offline packs include due cards from open lessons while online queues still exclude them", () => {
+test("offline packs include due cards from active lessons while online queues exclude them", () => {
  const now = Date.now();
  const fixture = seedCompanionReview(process.env.LH_DATA_DIR!, 12, now);
  const lesson = fixture.chats[0]!;
  fs.writeFileSync(path.join(process.env.LH_DATA_DIR!, "chats", `${lesson.id}.json`), JSON.stringify({ ...lesson,
+  updatedAt: new Date(now - 1000).toISOString(),
   messages: [{ role: "assistant", id: "pending", timestamp: now - 1000,
    content: [{ type: "toolCall", id: "ask", name: "quiz", arguments: { question: "Why?", explanation: "Because", options: [{ label: "Yes", value: "yes" }, { label: "No", value: "no" }], correctAnswer: "yes" } }] }],
  }));
