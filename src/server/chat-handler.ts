@@ -41,6 +41,7 @@ import { prepareSubmissionImages, prepareSubmissionImageChannels, prepareProblem
 import { preparePluginProblemSubmission, requirePluginProblemTarget, type ProblemTypeResolver } from "./plugin-problems.ts";
 import { providerKeyPresent } from "./keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
+import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
 import {
 	extractionEnabled,
 	graphToolsEnabled,
@@ -108,7 +109,7 @@ import { recall } from "./recall.ts"; // [recall]
 /** Fresh check only at new background-run admission; never cancel a run
  * already in progress when the opt-in is switched off. */
 function connectionBackgroundAllowed(provider: string): boolean {
-	return subscriptionBackgroundAllowed(provider) && (provider !== CLAUDE_CODE_PROVIDER || providerKeyPresent(provider));
+	return subscriptionBackgroundAllowed(provider) && (!isExternalCliProvider(provider) || providerKeyPresent(provider));
 }
 
 function settlementErrorText(error: unknown): string {
