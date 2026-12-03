@@ -1,4 +1,5 @@
 "use client";
+import { graphChatHref, readGraphReturn } from "@/lib/graph-journey";
 import { useT, englishT, type T } from "@/lib/i18n";
 
 /**
@@ -40,11 +41,7 @@ import { useT, englishT, type T } from "@/lib/i18n";
  *   - The persisted labelZoom setting keeps sigma's camera-ratio
  *     convention (1 = fit zoom, SMALLER = zoomed in): labels until
  *     zoom 0.5x means labels appear once zoomed in past 2x fit.
- *   - Click a node -> the detail card anchored just below it (flipping
- *     above near the bottom edge); any camera move dismisses it.
- *     Clicking the empty stage closes it. Search filtering hides nodes
- *     (and their edges) from rendering, picking, hover, AND labels;
- *     an open card closes if its node is filtered out.
+ *   - Click a node to open the learning drawer. Camera moves leave it open.
  *
  * Rendering settings (2026-09-13): the gear in the search panel reveals
  * five sliders (node size, edge width, arrowhead length, label size, the
@@ -64,7 +61,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { createPortal } from "react-dom";
 import { GraphFolderFilterControl, useGraphFolderSelection } from "@/components/graph-folder-filter";
 import { useSourceDirectory } from "@/components/source-directory";
-import { NodeLearningActions, SourceLearningAction } from "@/components/graph-learning";
+import { GraphLearningDrawer, SourceLearningAction } from "@/components/graph-learning";
 import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport } from "@/components/notes-import.tsx";
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
@@ -81,7 +78,7 @@ import { GraphTerrainControls, type TerrainFilters } from "./graph-terrain-contr
 import { NodeEpistemicQuickBar } from "./graph-intel-dock";
 import { displayTitle } from "./session-title";
 import {
-	computeElevations, computeNodeLearnStates, filePathLabel, filterGraphAtTime, terrainViewEdges,
+	computeElevations, computeNodeLearnStates, filePathLabel, filterGraphAtTime, graphNeighbors, terrainViewEdges,
 	liveRetrievability, memoryAtTime, memoryBand, taughtNodeIds, type TerrainGraphSnapshot,
 } from "@/src/core";
 import type { GraphHistoryView, GraphNodeDetail, GraphOverview } from "@/app/api/graph/contract";
@@ -216,9 +213,7 @@ interface Selection {
 	/** The sources that touched this node: chat ids (deep-linkable sessions)
 	 *  and notes-source ids ("src_…" — imported files, static entries). */
 	sourceIds: string[];
-	/** Node position in container pixels (at click time; camera moves
-	 *  dismiss the card, so it never needs re-anchoring). */
-	anchor: { x: number; y: number };
+
 }
 
 function unpackGraphNode({ id, name, createdAt, sourceIds }: GraphOverview["nodes"][number]): GraphNode {
@@ -963,33 +958,6 @@ export function NodeCardText({ name, statement }: Pick<GraphNode, "name" | "stat
 	);
 }
 
-/** Keep the existing placement policy as static Markdown finishes rendering:
- * diagrams, plugin blocks and font reflow can resize a card after selection. */
-export function observeNodeCardPosition(card: HTMLDivElement, container: HTMLDivElement, anchor: { x: number; y: number }): () => void {
-	const place = () => {
-		const width = card.offsetWidth;
-		const height = card.offsetHeight;
-		const margin = 8;
-		const gap = 12;
-		const left = Math.min(
-			Math.max(anchor.x - width / 2, margin),
-			Math.max(container.clientWidth - width - margin, margin),
-		);
-		let top = anchor.y + gap;
-		if (top + height > container.clientHeight - margin) {
-			top = Math.max(anchor.y - gap - height, margin);
-		}
-		card.style.left = `${left}px`;
-		card.style.top = `${top}px`;
-		card.style.visibility = "visible";
-	};
-	place();
-	const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
-	observer?.observe(card);
-	observer?.observe(container);
-	return () => observer?.disconnect();
-}
-
 /** Supply geometry for deleted objects while replay controls their visibility. */
 export function graphWithHistoricalNodes(snapshot: TerrainGraphSnapshot): TerrainGraphSnapshot {
 	const propositions = new Map(snapshot.propositions.map((node) => [node.id, node]));
@@ -1045,10 +1013,11 @@ export function GraphView({
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const interactions = useInteractionLayers();
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
-	const cardRef = useRef<HTMLDivElement | null>(null);
+	const drawerRef = useRef<HTMLDivElement>(null);
+	const returnContext = useRef<ReturnType<typeof readGraphReturn>>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [liveSnapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
-	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at"> | null>(null);
+	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at" | "selfKnownIds"> | null>(null);
 	const [historyRequested, setHistoryRequested] = useState(false);
 	const [historyData, setHistoryData] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
@@ -1113,8 +1082,9 @@ export function GraphView({
 	const memories = historicalMemories ?? liveMemories;
 	const learnStates = useMemo(() => computeNodeLearnStates(
 		historyGraph.nodes, historyGraph.chains, memories,
-		taughtNodeIds(historyGraph.nodes, snapshot?.terrain.sessions ?? {}, at), at,
-	), [historyGraph, memories, snapshot, at]);
+		new Set([...taughtNodeIds(historyGraph.nodes, snapshot?.terrain.sessions ?? {}, at),
+			...(!viewingHistory ? overview?.selfKnownIds ?? [] : [])]), at,
+	), [historyGraph, memories, snapshot, at, overview, viewingHistory]);
 	const nodeMemoryBand = useCallback((id: string) => memoryBand(memories.get(id), at), [memories, at]);
 	const nodeLanguages = useMemo(() => new Map(historyGraph.nodes.map((node) => [node.id,
 		node.provenance.flatMap(({ chatId }) => {
@@ -1221,6 +1191,19 @@ export function GraphView({
 	const { directory: sourceDirectoryState, readFailure: sourceDirectoryFailure } = useSourceDirectory(true);
 	const organization = sourceDirectoryState?.organization;
 	const { selected: folderSelection, setSelected: setFolderSelection } = useGraphFolderSelection(organization);
+	useEffect(() => {
+		let context: ReturnType<typeof readGraphReturn>;
+		try { context = readGraphReturn(window.location?.search ?? "", window.sessionStorage); }
+		catch { context = readGraphReturn(window.location?.search ?? "", { getItem: () => null }); }
+		returnContext.current = context;
+		const view = context?.view;
+		if (!view) return;
+		setQuery(view.query);
+		setFilters(view.filters);
+		setFolderSelection(new Set(view.folders));
+		setTerrain(view.terrain);
+		setPerspective(view.perspective);
+	}, [setFolderSelection]);
 	const listedFolders = useMemo(() => {
 		if (!organization || !snapshot) return new Set<string>();
 		const sources = new Set<string>();
@@ -1283,7 +1266,7 @@ export function GraphView({
 			.then((data) => {
 				if (!request.signal.aborted) {
 					setPresent(data.at);
-					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at });
+					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds });
 					setSnapshot(unpackGraphOverview(data));
 				}
 			})
@@ -1572,17 +1555,16 @@ export function GraphView({
 			canvas,
 			{
 				onHover: (id, pos) => setHovered(id === null ? null : { id, ...pos }),
-				onSelect: (nodeId, pos) => {
+				onSelect: (nodeId) => {
 					const snap = snapshotRef.current;
 					const node = snap?.nodes.find((n) => n.id === nodeId);
 					if (!snap || !node) return;
 					setSelected({
 						node,
 						sourceIds: snap.nodeSessions[node.id] ?? [],
-						anchor: pos,
 					});
 				},
-				onStageClick: () => setSelected(null),
+				onStageClick: () => setCtxNode(null),
 				// Right-click → the node context menu (node interlude). Null
 				// (empty stage) closes a stale menu; a pick opens one anchored
 				// at the pointer. The name comes from the snapshot — what the
@@ -1596,12 +1578,8 @@ export function GraphView({
 					if (!node) return;
 					setCtxNode({ id: node.id, name: node.name, x: pos.x, y: pos.y });
 				},
-				// Any camera move detaches the card from its node — close
-				// it, and (debounced) remember where the camera stands. The
-				// context menu closes with it: a menu floating over a moved
-				// graph is anchored to nothing.
+				// Context menu coordinates belong to the pointer.
 				onCameraMove: (t) => {
-					setSelected(null);
 					setHovered(null);
 					setCtxNode(null);
 					persistCamera(t);
@@ -1617,7 +1595,7 @@ export function GraphView({
 					}).catch((err) => console.error("[graph] positions commit failed", err));
 				},
 			},
-			initialCamera,
+			returnContext.current?.view?.camera ?? initialCamera,
 		);
 		rendererRef.current = renderer;
 		return () => {
@@ -1683,24 +1661,35 @@ export function GraphView({
 	// Feed #3 — visibility: hidden nodes drop out of rendering, picking,
 	// hover, AND labels; edges drop when either endpoint is hidden.
 	useEffect(() => {
-		rendererRef.current?.setVisible(visibleIds);
-		// The open detail card cannot outlive its node's visibility.
-		setSelected((sel) => (sel && visibleIds.has(sel.node.id) ? sel : null));
+		const pinned = selectedId && historyGraph.nodes.some(({ id }) => id === selectedId) && !visibleIds.has(selectedId);
+		rendererRef.current?.setVisible(pinned ? new Set([...visibleIds, selectedId]) : visibleIds);
 		setHovered((hover) => (hover && visibleIds.has(hover.id) ? hover : null));
-	}, [visibleIds, isEmpty]);
+	}, [visibleIds, isEmpty, selectedId, historyGraph]);
 
 	useEffect(() => {
 		// The original Canvas renderer remains a flat map. The separate WebGL scene owns 3D.
 		rendererRef.current?.setTerrain(terrain && !perspective, false);
 		setHovered(null);
-		setSelected(null);
 		setCtxNode(null);
 	}, [terrain, perspective, isEmpty]);
 	useEffect(() => {
-		const id = new URLSearchParams(window.location?.search).get("node");
-		const node = snapshot?.nodes.find(node => node.id === id);
-		if (node && snapshot) setSelected({ node, sourceIds: snapshot.nodeSessions[node.id] ?? [], anchor: { x: (containerRef.current?.clientWidth ?? 390) / 2, y: 180 } });
+		if (!snapshot || !returnContext.current) return;
+		const { id, view } = returnContext.current;
+		returnContext.current = null;
+		const node = snapshot.nodes.find((node) => node.id === id);
+		if (!node) return;
+		setSelected({ node, sourceIds: snapshot.nodeSessions[id] ?? [] });
+		if (view) rendererRef.current?.pulseNode(id);
 	}, [snapshot]);
+	useEffect(() => {
+		if (!selectedId) return;
+		const close = (event: KeyboardEvent) => {
+			if (event.key !== "Escape" || event.defaultPrevented || !isInteractionScopeEligible(containerRef.current, interactions)) return;
+			setSelected(null);
+		};
+		window.addEventListener("keydown", close);
+		return () => window.removeEventListener("keydown", close);
+	}, [selectedId, interactions]);
 
 	const selectedNodeId = selected?.node.id ?? null;
 	const activeChainIds = useMemo(() => {
@@ -1774,15 +1763,16 @@ export function GraphView({
 		});
 	}, [snapshot, elevations, nodeMemoryBand, perspective]);
 
-	// Position the detail card: below the clicked node, flipped above near
-	// the bottom edge, clamped horizontally. Measure before paint, then keep
-	// the same placement policy when rich content or the container resizes.
-	useLayoutEffect(() => {
-		const card = cardRef.current;
-		const container = containerRef.current;
-		if (!selected || !card || !container) return;
-		return observeNodeCardPosition(card, container, selected.anchor);
-	}, [selected, isEmpty]);
+	const neighbors = selectedId ? graphNeighbors(historyGraph.chains, selectedId) : null;
+	const jumpToNeighbor = (id: string) => {
+		const node = historyGraph.nodes.find((item) => item.id === id);
+		if (!node || !snapshot) return;
+		setSelected({ node, sourceIds: snapshot.nodeSessions[id] ?? [] });
+		if (perspective) setPerspective(false);
+		const panel = drawerRef.current?.querySelector("aside");
+		const mobile = window.matchMedia?.("(max-width: 639px)").matches;
+		rendererRef.current?.focusNode(id, mobile ? 0 : (panel?.clientWidth ?? 0) + 12, mobile ? 135 : 0);
+	};
 
 	return (
 		<div className="relative h-full w-full">
@@ -1809,15 +1799,15 @@ export function GraphView({
 						<GraphSpace3D nodes={spaceNodes} edges={temporalEdges} visibleIds={visibleIds}
 							dark={typeof document !== "undefined" && document.documentElement.classList.contains("dark")}
 							selectedId={selected?.node.id ?? null} highlightedIds={highlightedIds}
-							onSelect={(id, anchor) => {
+							onSelect={(id) => {
 								const node = snapshot!.nodes.find((candidate) => candidate.id === id);
-								if (node) setSelected({ node, sourceIds: snapshot!.nodeSessions[id] ?? [], anchor });
+								if (node) setSelected({ node, sourceIds: snapshot!.nodeSessions[id] ?? [] });
 							}}
 							onContext={(id, anchor) => {
 								const node = snapshot!.nodes.find((candidate) => candidate.id === id);
 								setCtxNode(node ? { id: node.id, name: node.name, ...anchor } : null);
 							}}
-							onStageClick={() => { setSelected(null); setCtxNode(null); }} />
+							onStageClick={() => setCtxNode(null)} />
 					</div>}
 					{visibleCount === 0 && <p className="pointer-events-none absolute inset-x-4 top-1/2 text-center text-sm text-muted-foreground">
 						{t("terrain.noMatches")}
@@ -1979,24 +1969,27 @@ export function GraphView({
 			))}
 			</div>
 
-			{selected && visibleIds.has(selected.node.id) && !isEmpty && (
-				<div
-					ref={cardRef}
-					data-testid="graph-node-detail"
-					// Positioned imperatively in the layout effect above; hidden
-					// until placed so the flip never flashes in the wrong spot.
-					style={{ visibility: "hidden", left: 0, top: 0 }}
-					// lh-no-drag: the card is placed anywhere on the canvas —
-					// when it lands in the top strip it must stay interactive
-					// over home.tsx's drag surface (2026-09-17).
-					className="lh-no-drag absolute z-30 max-h-[65dvh] w-96 max-w-[calc(100%-1rem)] overflow-y-auto overscroll-contain rounded-xl border bg-card p-4 text-left shadow-lg max-sm:inset-x-0! max-sm:top-auto! max-sm:bottom-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:pb-[max(1rem,env(safe-area-inset-bottom))]"
-				>
-					<div className="sticky -top-4 z-10 -mx-4 -mt-4 mb-2 flex items-start justify-between gap-2 border-b bg-card px-4 py-2">
-						{selectedDetail && !viewingHistory && liveSnapshot?.propositions.some(({ id }) => id === selectedId) &&
-							<NodeLearningActions key={selected.node.id} node={selectedDetail.node} />}
-						<button type="button" aria-label={t("graph.learn.close")} onClick={() => setSelected(null)}
-							className="ml-auto size-11 shrink-0 rounded-md text-xl text-muted-foreground hover:bg-accent">×</button>
-					</div>
+			{selected && historyGraph.nodes.some(({ id }) => id === selectedId) && !isEmpty && (
+				<div ref={drawerRef}>
+					<GraphLearningDrawer key={selected.node.id} node={selected.node}
+						canLearn={!viewingHistory && !!liveSnapshot?.propositions.some(({ id }) => id === selectedId)}
+						known={overview?.selfKnownIds?.includes(selected.node.id) ?? false}
+						due={learnStates.get(selected.node.id)?.dueRing ?? false} stage={learnStates.get(selected.node.id)?.stage}
+						previousLessonId={selectedDetail?.previousLessonId}
+						premises={(neighbors?.premises ?? []).flatMap((id) => {
+							const node = historyGraph.nodes.find((entry) => entry.id === id);
+							return node ? [node] : [];
+						})}
+						onNeighbor={jumpToNeighbor}
+						onClose={() => setSelected(null)}
+						onUpdated={(correct) => {
+							setRefreshTick((tick) => tick + 1);
+							if (correct) rendererRef.current?.pulseNode(selected.node.id);
+						}}
+						withJourney={(href) => graphChatHref(href, selected.node, {
+							query, filters, folders: [...folderSelection], terrain, perspective,
+							camera: rendererRef.current?.getCamera() ?? null,
+						})}>
 					<NodeCardText name={selected.node.name} statement={selectedDetail?.node.statement ?? ""} />
 					{detail?.id === selected.node.id && detail.error && <p role="alert" className="text-xs text-destructive">{t("main.loadFailed", { reason: detail.error })}</p>}
 					<div className="mt-1 text-xs text-muted-foreground">
@@ -2007,6 +2000,38 @@ export function GraphView({
 							{t("terrain.remembered", { n: Math.round(memories.get(selected.node.id)!.retrievability! * 100) })}
 						</span>}
 					</div>
+					{neighbors && ([
+						["graph.learn.premises", neighbors.premises],
+						["graph.learn.conclusions", neighbors.conclusions],
+					] as const).map(([label, ids]) => <section key={label} aria-label={t(label)}>
+						<h3 className="text-xs font-medium text-muted-foreground">{t(label)}</h3>
+						{ids.length === 0 && <p className="py-1 text-xs text-muted-foreground">{t("graph.learn.none")}</p>}
+						{ids.map((id) => {
+							const node = historyGraph.nodes.find((entry) => entry.id === id);
+							const state = learnStates.get(id);
+							if (!node) return null;
+							return <button type="button" key={id} onClick={() => jumpToNeighbor(id)}
+								data-neighbor-id={id} className="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-accent">
+								<span aria-hidden="true" className={`size-2 shrink-0 rounded-full border border-primary ${state?.stage === "lit" ? "bg-primary" : ""}`}
+									style={{ opacity: state?.brightness }} />
+								{node.name}
+							</button>;
+						})}
+					</section>)}
+					{selectedDetail && <section aria-label={t("graph.learn.events")}>
+						<h3 className="text-xs font-medium text-muted-foreground">{t("graph.learn.events")}</h3>
+						{!selectedDetail.reviewEvents.some((event) => event.at <= at) && <p className="py-1 text-xs text-muted-foreground">{t("graph.learn.none")}</p>}
+						<ul className="divide-y">
+							{selectedDetail.reviewEvents.filter((event) => event.at <= at).sort((a, b) => b.at - a.at).slice(0, 8).map((event) => {
+								const label = <>{new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "medium", timeZone: "Asia/Shanghai" }).format(event.at)}
+									{" · "}{t((event.correct ?? event.grade >= 3) ? "graph.learn.correct" : "graph.learn.incorrect")}</>;
+								return <li key={event.concludeCallId} className="text-sm">
+									{event.source === "graph-quiz" ? <div className="py-2">{label}{" · "}{t("graph.learn.quiz")}</div>
+										: <Link className="block min-h-11 content-center rounded-md px-2 hover:bg-accent" href={`/chat/${encodeURIComponent(event.chatId)}`}>{label}</Link>}
+								</li>;
+							})}
+						</ul>
+					</section>}
 					{selectedDetail && (selected.sourceIds.length > 0 ? (
 						<div className="mt-3 flex flex-col gap-1">
 							<div className="text-xs text-muted-foreground">{t("terrain.source")}</div>
@@ -2019,6 +2044,9 @@ export function GraphView({
 											<span className="min-w-[6rem] flex-1 break-all px-1 py-1.5 text-sm text-muted-foreground">
 												{filePathLabel(snapshot.fileSources[sourceId]!)}
 											</span>
+											{selectedDetail.readableSourceIds?.includes(sourceId) && <Link
+												href={`/read?filePath=${encodeURIComponent(snapshot.fileSources[sourceId]!)}`}
+												className="inline-flex min-h-11 items-center rounded-md border px-2 text-xs hover:bg-accent">{t("graph.learn.original")}</Link>}
 											{!viewingHistory && <SourceLearningAction source={{ id: sourceId, name: filePathLabel(snapshot.fileSources[sourceId]!) }} />}
 										</div>
 									);
@@ -2045,6 +2073,7 @@ export function GraphView({
 						epistemic={selectedDetail.epistemic}
 						onUpdated={() => setRefreshTick((tick) => tick + 1)}
 					/>}
+					</GraphLearningDrawer>
 				</div>
 			)}
 			{/* The chain table overlay (chains-overlay plan, 2026-09-29):

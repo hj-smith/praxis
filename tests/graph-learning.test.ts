@@ -127,3 +127,88 @@ it("orders a large source by prerequisite level and limits the first batch to 24
 	assert.equal(ids(lesson).includes(foundation.id), true);
 	assert.equal(ids(lesson).includes("n_target"), false);
 });
+
+it("grades a graph quiz once, persists self-assessment separately and verifies a previously missed node", async () => {
+	const { graphLightAction } = await import("../src/server/graph-learning.ts");
+	const { POST } = await import("../app/api/graph/learn/route.ts");
+	const { graphNodeDetail, graphOverview } = await import("../src/server/graph.ts");
+	const { graphLearningStore, createGraphLearningStore } = await import("../src/store/graph-learning.ts");
+	const { reviewView } = await import("../src/server/review.ts");
+	const { computeNodeLearnStates } = await import("../src/core/graph-terrain.ts");
+	const premise = addNode("n_quiz_premise", "src_quiz", "直接前提");
+	const node = addNode("n_quiz_target", "src_quiz", "待测知识点");
+	graphStore.upsertSource({ id: "src_quiz", importedAt: at, filePath: "资料.md" });
+	graphStore.appendChain({ id: "arg_quiz", premises: [premise.id], conclusion: node.id, createdAt: at, provenance: node.provenance });
+	const post = (data: object) => POST(new Request(endpoint + "/graph/learn", {
+		method: "POST", body: JSON.stringify({ nodeId: node.id, ...data }),
+	}));
+	const stage = () => {
+		const overview = graphOverview();
+		return computeNodeLearnStates([node, premise], overview.chains, new Map(Object.entries(overview.memories)),
+			new Set(overview.selfKnownIds), overview.at).get(node.id)?.stage;
+	};
+	assert.equal((await post({ action: "known", known: true })).status, 200);
+	assert.equal(stage(), "seen");
+	assert.deepEqual(createGraphLearningStore(join(fixture,"graph","learning.json")).knownIds(), [node.id]);
+	assert.deepEqual(graphLearningStore.events(), []);
+
+	let checked = 0;
+	const generate = async (_prompt: string, content: string) => {
+		const { premises, sources, node: context } = JSON.parse(content);
+		assert.equal(premises[0].name, premise.name);
+		assert.equal(context.statement, node.statement);
+		assert.deepEqual(sources, ["资料.md"]);
+		checked++;
+		return JSON.stringify({ question: "哪项是直接前提？", options: ["甲", "乙", "丙"], correctIndex: 1, explanation: "乙对应直接前提。" });
+	};
+	const quiz = async () => {
+		const item = await graphLightAction({ action: "quiz", nodeId: node.id }, new AbortController().signal, generate);
+		assert(item && "id" in item);
+		assert.equal("correctIndex" in item,false);
+		assert.equal("explanation" in item,false);
+		return item.id;
+	};
+	const missed = await quiz();
+	const wrong = await post({ action: "answer", quizId: missed, selectedIndex: 0 });
+	assert.equal(wrong.status, 200);
+	assert.equal((await wrong.json()).event.grade, 1);
+	assert.equal(stage(), "seen");
+	assert.equal((await post({ action: "known", known: false })).status, 200);
+	assert.equal(stage(), "fog");
+	const id = await quiz();
+	const input = { action: "answer", quizId: id, selectedIndex: 1 };
+	const response = await post(input);
+	assert.equal(response.status, 200);
+	const scored = await response.json();
+	assert.equal(scored.event.correct, true);
+	assert.equal(scored.event.grade, 3);
+	assert.deepEqual(await (await post({ ...input, selectedIndex: 2 })).json(), scored);
+	assert.equal((await post({ ...input, nodeId: premise.id })).status, 404);
+	assert.equal(graphNodeDetail(node.id)?.reviewEvents.length, 2);
+	assert.equal(reviewView().events.filter((event) => event.nodeId === node.id).length, 2);
+	assert.equal(stage(), "lit");
+	assert.equal(checked, 2);
+});
+
+it("deduplicates adjacent propositions and ignores self-edges", async () => {
+	const { graphNeighbors } = await import("../src/core/graph-learning.ts");
+	assert.deepEqual(graphNeighbors([
+		{ premises: ["a","b","b"], conclusion: "c" },
+		{ premises: ["b"], conclusion: "c" },
+		{ premises: ["c","d"], conclusion: "e" },
+		{ premises: ["c"], conclusion: "c" },
+	], "c"), { premises: ["a","b"], conclusions: ["e"] });
+});
+
+it("round-trips the graph journey with per-trip state and a node-only fallback", async () => {
+	const { graphReturnHref, parseGraphJourney, readGraphReturn } = await import("../lib/graph-journey.ts");
+	const journey = parseGraphJourney({ fromGraphNode: "n_x", fromGraphName: "目标 & 依据", graphTrip: "test_1" });
+	assert(journey);
+	assert.equal(parseGraphJourney({ fromGraphNode: ["n_a","n_b"], fromGraphName: "目标", graphTrip: "test_1" }), null);
+	assert.equal(parseGraphJourney({ fromGraphNode: "n_x", fromGraphName: "目标", graphTrip: "../test" }), null);
+	const view = { query: "依据", filters: { source: "src_1", language: "", status: "due" },
+		folders: ["folder1"], terrain: true, perspective: false, camera: { x: 20, y: -35, k: 1.2 } };
+	const url = new URL(graphReturnHref(journey), "https://test.local");
+	assert.deepEqual(readGraphReturn(url.search, { getItem: (key) => key.endsWith("test_1") ? JSON.stringify(view) : null }), { id: "n_x", view });
+	assert.deepEqual(readGraphReturn(url.search, { getItem: () => "{bad" }), { id: "n_x", view: null });
+});

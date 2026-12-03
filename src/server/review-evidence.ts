@@ -5,6 +5,7 @@ import { captureStore } from "../store/capture.ts";
 import { getGraph } from "../core/graph.ts";
 import { collectReviewEvents, reviewSnapshotFromEvents, REVIEW_DEFAULTS, type ReviewEvent } from "../core/review.ts";
 import type { LearnerProfile } from "../core/learner-profile.ts";
+import { graphLearningStore } from "../store/graph-learning.ts";
 import { graphStore } from "../store/graph.ts";
 import { listChatsWithRecords } from "../store/chats.ts";
 import { readLearnerProfile } from "../store/learner-profile.ts";
@@ -20,13 +21,14 @@ export function scheduledEvidence(
 	additionalEvents: readonly ReviewEvent[] = companionReviewStore.events(), profile: LearnerProfile = readLearnerProfile(),
 ) {
 	const weights = profile.fsrs.weights;
+	const quickEvents = graphLearningStore.events();
 	const snapshot = reviewSnapshotFromEvents(evidence.nodes, evidence.chats,
-		[...collectReviewEvents(evidence.nodes, evidence.chats), ...additionalEvents], nowMs, {
+		[...collectReviewEvents(evidence.nodes, evidence.chats), ...additionalEvents, ...quickEvents], nowMs, {
 			...REVIEW_DEFAULTS, requestRetention: profile.manual.requestRetention,
 			newPerDay: profile.manual.dailyNewLimit ?? profile.automatic.adaptiveDailyNewLimit,
 			...(weights === null ? {} : { weights }),
 		}, new Map(evidence.chats.filter((chat) => chat.kind !== "practice")
 			.map((chat) => [chat.id, Date.parse(chat.createdAt)] as const).filter(([, at]) => Number.isFinite(at))));
-	reconcileTeachingTickets(evidence.nodes, evidence.chats, [...collectReviewEvents(evidence.nodes, evidence.chats), ...companionReviewStore.events()], nowMs);
+	reconcileTeachingTickets(evidence.nodes, evidence.chats, [...collectReviewEvents(evidence.nodes, evidence.chats), ...companionReviewStore.events(), ...quickEvents], nowMs);
 	return applyTeachingTickets(snapshot, captureStore.readPriorities().needsTeaching, evidence.nodes);
 }
