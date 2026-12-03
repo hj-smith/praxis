@@ -4,19 +4,20 @@ import { createT, resolveLocale, type Locale } from "../../lib/i18n/translate.ts
 import { reviewGroupsForStart, reviewSessionBody, type PreparedReview, type ReviewGroup } from "../../components/review-session.ts";
 import { connectionBackgroundAllowed } from "../agent/subscription-connections.ts";
 import type { ChatRecord } from "../core/contracts/chat.ts";
+import { planDate } from "../core/daily-plan.ts";
 import { emit, subscribe } from "../core/events.ts";
-import { activeProblemOf, needsContinuation } from "../core/native-messages.ts";
-import type { ReviewSnapshot } from "../core/review.ts";
+import { activeProblemOf, needsContinuation, type GraphContextPick } from "../core/native-messages.ts";
+import { reviewEventsOf, type ReviewSnapshot } from "../core/review.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { readJsonIfExists } from "../store/read-file.ts";
 import { moveChat } from "../store/chats.ts";
 import { handleChatRequest } from "./chat-handler.ts";
 import { providerKeyPresent } from "./keys.ts";
-import { reviewView } from "./review.ts";
+import { reviewEvidence, scheduledEvidence } from "./review-evidence.ts";
 import { createSeededSession, sessionModelDefault } from "./session-creation.ts";
+import { isReview } from "./session-title.ts";
 import { stores } from "./stores.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
-import { abortTurn } from "./turn-runs.ts";
 
 interface ReviewSession {
 	id: string;
@@ -28,6 +29,8 @@ interface ReviewSession {
 }
 
 const file = resolve(/* turbopackIgnore: true */ PATHS.data, "review-preparation.json");
+const expiredFile = resolve(/* turbopackIgnore: true */ PATHS.data, "expired-review-sessions.json");
+const RECENT_MESSAGE_MS = 60 * 60_000;
 // The file preserves prepared questions across restart. Only the admission
 // promises are live, shared across this server's Next entry points.
 const globals = globalThis as typeof globalThis & { __lhReviewPreparation?: {
@@ -54,30 +57,79 @@ function dueIds(snapshot: ReviewSnapshot) {
 	return new Set([...snapshot.dueReviews, ...snapshot.dueNew].map((item) => item.id));
 }
 
-function reconcile(snapshot: ReviewSnapshot) {
+function sessionDate(chat: ChatRecord) {
+	const createdAt = Date.parse(chat.createdAt);
+	return Number.isFinite(createdAt) ? planDate(createdAt) : undefined;
+}
+
+function answeredIn(chat: ChatRecord) {
+	let openingSeen = false;
+	return chat.messages.some((message) => {
+		if (message.role === "user") {
+			if (openingSeen) return true;
+			openingSeen = true;
+		}
+		if (message.role === "toolResult") return typeof (message.details as { answeredAt?: unknown } | undefined)?.answeredAt === "string";
+		if (message.role !== "custom") return false;
+		return message.customType === "practice-thinking" || message.customType === "plugin-problem-submission"
+			|| (message.customType === "scene-line" && (message.details as { role?: string } | undefined)?.role === "learner");
+	});
+}
+
+function reconcile(snapshot: ReviewSnapshot, chats: ChatRecord[], now: number) {
 	const entries = sessions();
+	const byId = new Map(entries.map((entry) => [entry.id, entry]));
+	const today = planDate(now);
+	const current = new Set<string>();
+	const available = new Set<string>();
+	// Remember automatic moves so a learner can restore or unarchive a session.
+	const expired = new Set((readJsonIfExists(expiredFile) as string[] | undefined) ?? []);
+	const expiredCount = expired.size;
+	for (const chat of chats) {
+		if (chat.archivedAt || chat.trashedAt || expired.has(chat.id) || chat.kind !== "practice") continue;
+		available.add(chat.id);
+		const entry = byId.get(chat.id);
+		if (!entry && !isReview(chat)) continue;
+		const date = sessionDate(chat);
+		if (date === today) current.add(chat.id);
+		if (!date || date >= today || worker.starting.has(chat.id) || isTurnRunning(chat.id)
+			|| chat.messages.some((message) => message.timestamp > now - RECENT_MESSAGE_MS)) continue;
+		const marker = chat.messages.find((message) => message.role === "custom" && message.customType === "graph-context") as
+			{ details?: { propositions?: GraphContextPick[] } } | undefined;
+		const picks = entry?.pickIds ?? marker?.details?.propositions?.map(({ id }) => id) ?? [];
+		const reviewed = new Set(reviewEventsOf(chat.id, chat.messages).map(({ nodeId }) => nodeId));
+		if (picks.length > 0 && picks.every((id) => reviewed.has(id))) {
+			available.delete(chat.id);
+			continue;
+		}
+		moveChat(chat.id, reviewed.size > 0 || answeredIn(chat) ? "archive" : "trash");
+		expired.add(chat.id);
+		available.delete(chat.id);
+	}
 	const due = dueIds(snapshot);
 	const remaining = entries.filter((entry) => {
-		const chat = stores.chatStore.getChat(entry.id);
-		if (!chat || chat.trashedAt || chat.archivedAt) return false;
+		if (!available.has(entry.id)) return false;
+		if (!current.has(entry.id)) return true;
+		if (worker.starting.has(entry.id) || isTurnRunning(entry.id)) return true;
 		if (!entry.opened) {
 			if (entry.pickIds.some((id) => due.has(id))) return true;
-			const pending = worker.starting.get(entry.id);
-			if (pending) void pending.then(() => abortTurn(entry.id), () => abortTurn(entry.id));
-			else abortTurn(entry.id);
 			moveChat(entry.id, "trash");
+			expired.add(entry.id);
 			return false;
 		}
-		if (worker.starting.has(entry.id) || isTurnRunning(entry.id)) return true;
 		const reviewed = new Set(snapshot.events.filter((event) => event.chatId === entry.id).map((event) => event.nodeId));
 		const overlaps = entry.pickIds.some((id) => due.has(id) && !reviewed.has(id));
 		if (overlaps) return true;
 		// An early session can still be resumed before its first review, until a due batch replaces it.
 		const groupHasDue = snapshot.groups.some((group) => group.key === entry.groupKey && group.due > 0);
-		return !entry.wasDue && reviewed.size === 0 && !groupHasDue;
+		if (!entry.wasDue && reviewed.size === 0 && !groupHasDue) return true;
+		current.delete(entry.id);
+		// Keep enough information to expire a batch whose opening was never saved.
+		return reviewed.size === 0 && entry.pickIds.length > 0;
 	});
+	if (expired.size !== expiredCount) writeFileAtomicSync(expiredFile, JSON.stringify([...expired]));
 	if (remaining.length !== entries.length) saveSessions(remaining);
-	return remaining;
+	return { entries: remaining, currentEntries: remaining.filter((entry) => current.has(entry.id)) };
 }
 
 export function preparedReview(snapshot: ReviewSnapshot, locale?: Locale): PreparedReview | null {
@@ -90,7 +142,7 @@ export function preparedReview(snapshot: ReviewSnapshot, locale?: Locale): Prepa
 	}
 	const { id, groupKey } = entry;
 	const chat = stores.chatStore.getChat(id);
-	if (!chat || chat.trashedAt || chat.archivedAt) return null;
+	if (!chat || chat.trashedAt || chat.archivedAt || sessionDate(chat) !== planDate()) return null;
 	if (worker.starting.has(id) || isTurnRunning(id)) return { id, groupKey, status: "preparing" };
 	return activeProblemOf(chat.messages) ? { id, groupKey, status: "ready" } : null;
 }
@@ -128,16 +180,18 @@ function openingStillOwed(chatId: string) {
 
 export async function openReview(groupKey: string | undefined, locale: Locale, preparedId?: string) {
 	worker.locale = locale;
-	const snapshot = reviewView();
-	const entries = reconcile(snapshot);
+	const now = Date.now();
+	const evidence = reviewEvidence();
+	const snapshot = scheduledEvidence(evidence, now);
+	const { entries, currentEntries } = reconcile(snapshot, evidence.chats, now);
 	const groups = reviewGroupsForStart(snapshot);
-	let entry = entries.find((candidate) => candidate.id === preparedId);
+	let entry = currentEntries.find((candidate) => candidate.id === preparedId);
 	if (preparedId && !entry) groupKey = undefined; // The previous batch expired. Use the current due group.
-	if (groupKey === undefined) entry ??= entries.find((candidate) => !candidate.opened);
+	if (groupKey === undefined) entry ??= currentEntries.find((candidate) => !candidate.opened);
 	const group = groupKey === undefined
 		? groups.find((candidate) => candidate.due > 0 && candidate.picks.length > 0) ?? groups.find((candidate) => candidate.picks.length > 0)
 		: groups.find((candidate) => candidate.key === groupKey && candidate.picks.length > 0);
-	entry ??= entries.find((candidate) => candidate.groupKey === (groupKey ?? group?.key));
+	entry ??= currentEntries.find((candidate) => candidate.groupKey === (groupKey ?? group?.key));
 	if (!entry) {
 		if (!group) return null;
 		entry = createReview(entries, group, locale, true);
@@ -157,11 +211,15 @@ export async function openReview(groupKey: string | undefined, locale: Locale, p
 }
 
 export async function prepareReview(submit = handleChatRequest) {
-	const snapshot = reviewView();
-	const entries = reconcile(snapshot);
+	const now = Date.now();
+	const evidence = reviewEvidence();
+	const snapshot = scheduledEvidence(evidence, now);
+	const { entries, currentEntries } = reconcile(snapshot, evidence.chats, now);
 	const hidden = entries.find((entry) => !entry.opened);
+	// A protected overnight preparation still occupies the one hidden slot.
+	if (hidden && !currentEntries.includes(hidden)) return;
 	const group = snapshot.groups.find((candidate) => candidate.due > 0 && candidate.picks.length > 0
-		&& (hidden ? candidate.key === hidden.groupKey : !entries.some((entry) => entry.groupKey === candidate.key)));
+		&& (hidden ? candidate.key === hidden.groupKey : !currentEntries.some((entry) => entry.groupKey === candidate.key)));
 	if (!group || (hidden && (worker.starting.has(hidden.id) || isTurnRunning(hidden.id)))) return;
 	const chat = hidden && stores.chatStore.getChat(hidden.id);
 	const resume = resumeOpening(chat);

@@ -41,7 +41,7 @@ function firstUserText(messages: readonly LhMessage[]): string {
 	return Array.isArray(content) ? content.map((b) => (b as { text?: string }).text ?? "").join(" ") : "";
 }
 
-const isReview = (record: ChatRecord) => record.kind === "practice" && REVIEW_OPENING.test(firstUserText(record.messages));
+export const isReview = (record: ChatRecord) => record.kind === "practice" && REVIEW_OPENING.test(firstUserText(record.messages));
 
 /** The progress half of the title — derived from the record, never stored. */
 export function sessionProgress(record: ChatRecord): string {
