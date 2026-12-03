@@ -61,9 +61,13 @@ test("ordering restores the learner order and provides drag and accessible move 
 
 test("matching and fill blanks render restored responses with associated labels", () => {
 	const html = dock(matching, { matches: [{ left: "fr", right: "paris" }] });
-	assert.match(html, /Match for: France/);
-	assert.match(html, /value="paris" selected=""/);
-	assert.match(html, /value="paris" disabled=""/);
+	const matchingDoc = parseHTML(html).document;
+	const france = matchingDoc.getElementById("render-answer-match-0");
+	const italy = matchingDoc.getElementById("render-answer-match-1");
+	assert.equal(france?.getAttribute("aria-label"), "Match for: France");
+	assert.equal(italy?.getAttribute("aria-label"), "Match for: Italy");
+	assert.equal(france?.textContent, "Paris");
+	assert.doesNotMatch(italy?.textContent ?? "", /Paris/);
 	const blanks = dock(fill, { blanks: [{ id: "1", value: "Paris" }, { id: "2", value: "France" }] });
 	assert.match(blanks, /for="render-answer-blank-1"/);
 	assert.match(blanks, /value="Paris"/);
