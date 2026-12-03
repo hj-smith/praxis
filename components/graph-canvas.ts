@@ -28,17 +28,10 @@
  *   - Camera: d3-zoom supplies the verified pan / zoom-to-cursor / pinch
  *     math (screen = world·k + [x,y]). The camera lives in the renderer
  *     instance, so data refetches and settings changes never move it.
- *   - Picking: nearest-node distance check (µs at our scale), with a
- *     PICKING_PAD so the whole hover halo is hit-testable.
- *
- * Zoom-gated labels (the Obsidian text-fade feel): sigma's camera "ratio"
- * convention is kept for the settings' persisted semantics — ratio 1 =
- * fit zoom, SMALLER = zoomed in (ratio = kFit / k). Node labels are
- * fully visible at ratio ≤ labelZoom and fade out across a span
- * proportional to the gate (LABELS_FADE_RATIO)
- * of ratio; cluster labels fade in over the exact same span (sums to 1)
- * so the two never coexist. All labels gate together — no per-node
- * popping.
+ *   - Picking uses the local world-space quadtree and a CSS-pixel halo.
+ *   - Labels keep the persisted zoom gate. Screen-space rectangles prioritize
+ *     the selection, search results and active reasoning chain. A gesture
+ *     reuses the current placement until the camera settles.
  *
  * The hover glow is unchanged in look: a soft halo in the node's own
  * color at a constant radius, opacity cross-faded over ~180ms, with the
@@ -60,6 +53,13 @@ import {
 	CHARGE_STRENGTH,
 	CLUSTER_PULL_STRENGTH,
 	createGraphSimulation,
+	graphBoxIndex,
+	graphBoxesOverlap,
+	graphPointIndex,
+	graphSegmentBox,
+	GRAPH_LABEL_BUDGET,
+	placeGraphLabels,
+	type GraphBox,
 	DEFAULT_PHYSICS_TUNING,
 	DEFAULT_REGION_TUNING,
 	sanitizePhysicsTuning,
@@ -331,7 +331,8 @@ const PICKING_PAD = 10;
 const CLICK_SLOP = 4;
 /** Live-sim tuning — see the class doc comment. */
 const LIVE_ALPHA_DECAY = 0.05; // snappier anneal than the settle's 0.0228
-const DRAG_ALPHA_TARGET = 0.3; // d3-drag's own reheat constant
+const VIEWPORT_PAD = 80;
+const LABEL_SETTLE_MS = 140;
 const SIM_SETTLE_ALPHA = 0.005; // below this, the sim counts as settled
 const COMMIT_DEBOUNCE_MS = 250; // settle → ledger PUT delay (new drags cancel)
 
@@ -571,28 +572,14 @@ interface WorldSizes {
 	labelGap: number; // node edge → first label line, world units
 }
 
-/** The pre-wrapped node name, centered below the node in WORLD units —
- *  identical geometry at rest and on hover, so hover only changes the
- *  color, nothing jumps. Lines are wrapped once per geometry build, never
- *  per frame. */
-function drawNameLines(
-	context: CanvasRenderingContext2D,
-	x: number,
-	y: number,
-	lines: string[],
-	world: WorldSizes,
-	color: string,
-): void {
-	context.fillStyle = color;
-	context.textAlign = "center";
-	context.textBaseline = "top";
-	const firstTop = y + world.nodeR + world.labelGap;
-	for (let i = 0; i < lines.length; i++) {
-		context.fillText(lines[i]!, x, firstTop + i * world.labelSize * LABEL_LINE_HEIGHT);
-	}
-}
+/** One drawing surface and one camera for every graph layer. */
 
 // ─── The renderer ───────────────────────────────────────────────────────────
+
+interface IndexedNode extends Pt { node: CanvasNode; order: number }
+interface IndexedEdge extends GraphBox { edge: CanvasEdge }
+interface NodeBatch { path: Path2D; memory?: NodeTerrainState["memory"]; highlighted: boolean }
+interface LabelPlacement { node: CanvasNode; priority: number }
 
 export class GraphCanvasRenderer {
 	private canvas: HTMLCanvasElement;
@@ -619,23 +606,19 @@ export class GraphCanvasRenderer {
 	private settings: GraphRenderSettings | null = null;
 	private visible: ReadonlySet<string> | null = null;
 
-	// ── Live physics ──
-	// One d3-force sim shared with the server settle (createGraphSimulation
-	// in @/src/core): dragging pins fx/fy and reheats (alphaTarget), release
-	// un-pins and the sim anneals; once alpha drops below SIM_SETTLE_ALPHA
-	// the new rest state is debounced-committed via onCommit. The sim mutates
-	// data.nodes IN PLACE (they ARE the sim nodes — zero copying), so every
-	// tick just bumps geoVersion and the draw loop rebuilds geometry.
+	// Explicit tuning changes use the whole-graph simulation. Node drags move
+	// directly and settle only the adjacent nodes before committing.
 	private sim: Simulation<LayoutNode, SimulationLinkDatum<LayoutNode>> | null = null;
-	private simById = new Map<string, LayoutNode>();
 	private simActive = false;
+	private physicsInitialized = false;
 	private dragId: string | null = null;
 	private dragOrigin: Pt | null = null;
+	private dragged = false;
+	private incident = new Map<string, CanvasEdge[]>();
 	private simMoved = false; // any real movement since the last commit
 	private commitTimer: ReturnType<typeof setTimeout> | null = null;
 
 	private frameId: number | null = null;
-	private dirty = true;
 	/** True while tick() runs: markDirty inside the loop (d3's zoom event
 	 *  fires from advanceZoom) must NOT schedule — the loop schedules
 	 *  itself below. Un-guarded, each glide frame leaked an extra queued
@@ -670,9 +653,10 @@ export class GraphCanvasRenderer {
 	// changes (geoVersion). Camera moves just re-rasterize the same paths.
 	private geoVersion = 0; // bump = geometry inputs changed
 	private builtVersion = -1; // version the cache was built at
-	private nodesPath: Path2D | null = null;
-	private shaftsPath: Path2D = new Path2D();
-	private headsPath: Path2D = new Path2D();
+	private points = graphPointIndex<IndexedNode>([]);
+	private edges = graphBoxIndex<IndexedEdge>([]);
+	private viewportRaster: { canvas: HTMLCanvasElement; bounds: GraphBox; k: number; dpr: number; batch: GraphCanvasRenderer["visibleBatches"] } | null = null;
+	private visibleBatches: { bounds: GraphBox; nodes: Map<string, NodeBatch>; shafts: Path2D; heads: Path2D } | null = null;
 	private regionCanvas: HTMLCanvasElement | null = null;
 	/** World rect the bitmap covers (drawImage target coords). */
 	private regionRect: { minX: number; minY: number; w: number; h: number } | null = null;
@@ -684,8 +668,15 @@ export class GraphCanvasRenderer {
 	private simCenter: Pt = { x: 0, y: 0 };
 	private regionBuiltVersion = -1;
 	private frameCount = 0; // draw counter for the live-sim splat throttle
-	private labelLines = new Map<string, string[]>();
-	private worldLabelFont = "";
+	private labelMetrics = new Map<string, { lines: string[]; width: number }>();
+	private labels: LabelPlacement[] = [];
+	private labelFontSize = 0;
+	private labelsDirty = true;
+	private labelsTimer: ReturnType<typeof setTimeout> | undefined;
+	private cameraMoving = false;
+	private selectedId: string | null = null;
+	private searchIds: ReadonlySet<string> | null = null;
+	private chainIds: ReadonlySet<string> | null = null;
 	private world: WorldSizes = { nodeR: 0, glowOuter: 0, labelSize: 0, labelGap: 0 };
 	private terrainEnabled = false;
 	private perspective = false;
@@ -718,6 +709,8 @@ export class GraphCanvasRenderer {
 		// transform change just marks dirty (draws happen in OUR loop).
 		this.zoomBehavior = zoom<HTMLCanvasElement, unknown>()
 			.scaleExtent([0.02, 40])
+			.on("start", () => { this.cameraMoving = true; })
+			.on("end", () => { this.cameraMoving = false; this.deferLabels(); })
 			.on("zoom", ({ transform }) => {
 				this.transform = transform;
 				this.markDirty();
@@ -736,6 +729,7 @@ export class GraphCanvasRenderer {
 		canvas.addEventListener("pointermove", this.onPointerMove);
 		canvas.addEventListener("pointerdown", this.onPointerDown);
 		canvas.addEventListener("pointerup", this.onPointerUp);
+		canvas.addEventListener("pointercancel", this.onPointerCancel);
 		canvas.addEventListener("pointerleave", this.onPointerLeave);
 		// Right-click → the caller's context menu (node interlude). Always
 		// preventDefault: the native menu on a full-bleed custom canvas is
@@ -786,6 +780,7 @@ export class GraphCanvasRenderer {
 			// store (which clears the canvas), and during live window resizes
 			// rAF is starved by relayout — a deferred draw would leave the
 			// canvas blank for the whole drag (the resize-blanking bug).
+			this.labelsDirty = true;
 			this.draw();
 		});
 		this.resizeObserver.observe(canvas);
@@ -795,8 +790,10 @@ export class GraphCanvasRenderer {
 	// ── Public API ──
 
 	setData(data: CanvasData): void {
+		if (this.simMoved && this.data) this.commitPositions();
 		this.terrainDirty = true;
 		this.data = data;
+		this.rebuildIncident();
 		this.nodeById = new Map(data.nodes.map((n) => [n.id, n]));
 		let minX = Infinity;
 		let minY = Infinity;
@@ -823,8 +820,9 @@ export class GraphCanvasRenderer {
 		this.simActive = false;
 		this.dragId = null;
 		this.simMoved = false;
+		this.sim = null;
+		this.dragged = false;
 		this.simCenter = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
-		this.buildSim();
 		this.geoVersion++; // new data → rebuild world geometry
 		this.markDirty();
 	}
@@ -851,23 +849,21 @@ export class GraphCanvasRenderer {
 		this.markDirty();
 	}
 
-	/** Live-sim physics controls: rebuilds the sim from the CURRENT
-	 *  node positions (same node objects — x/y and any drag pin fx/fy
-	 *  survive; velocities restart clean, which reads as "re-relax with
-	 *  the new feel"). A mid-settle change re-anneals, which is the
-	 *  honest response to new physics. */
+	/** Applying starting settings keeps the saved view fixed. A user's later
+	 *  tuning change deliberately reshapes the map. */
 	setPhysicsTuning(input: Partial<PhysicsTuning>): void {
-		this.physicsTuning = sanitizePhysicsTuning(input);
-		this.buildSim();
-		// Reheat: a tuning change re-anneals the layout from its current
-		// state, so mode toggles (off/vertical/radial) visibly RE-FORM the
-		// graph instead of waiting for the next drag. Mid-drag is safe —
-		// buildSim preserved the pinned node's fx/fy.
-		if (this.sim) {
-			this.sim.alpha(1);
-			this.simActive = true;
+		const next = sanitizePhysicsTuning(input);
+		const changed = (Object.keys(next) as (keyof PhysicsTuning)[]).some((key) => next[key] !== this.physicsTuning[key]);
+		this.physicsTuning = next;
+		if (this.physicsInitialized && changed && !this.dragId) {
+			this.buildSim();
+			if (this.sim) {
+				this.sim.alpha(1);
+				this.simActive = true;
+				this.markDirty();
+			}
 		}
-		this.markDirty();
+		this.physicsInitialized = true;
 	}
 
 	/** Label-only channel (rename-shuffle fix, 2026-09-23): live
@@ -933,6 +929,16 @@ export class GraphCanvasRenderer {
 
 	setHighlightedNodes(ids: ReadonlySet<string> | null): void {
 		this.highlightedIds = ids && ids.size > 0 ? ids : null;
+		this.visibleBatches = null;
+		this.markDirty();
+	}
+
+	setLabelPriorities(selected: string | null, search: ReadonlySet<string> | null, chain: ReadonlySet<string> | null): void {
+		this.selectedId = selected;
+		this.searchIds = search;
+		this.chainIds = chain;
+		this.visibleBatches = null;
+		this.labelsDirty = true;
 		this.markDirty();
 	}
 
@@ -976,11 +982,13 @@ export class GraphCanvasRenderer {
 		if (edges.length === data.edges.length && edges.every((edge, i) =>
 			edge.from === data.edges[i]!.from && edge.to === data.edges[i]!.to)) return;
 		data.edges = edges;
+		this.rebuildIncident();
 		this.geoVersion++;
 		this.markDirty();
 	}
 
 	private projected(node: { id: string; x: number; y: number }): Pt {
+		if (!this.perspective) return node;
 		return projectTerrainPoint({ ...node, elevation: this.terrainStates.get(node.id)?.elevation ?? 0 }, this.projection);
 	}
 
@@ -1014,6 +1022,8 @@ export class GraphCanvasRenderer {
 	destroy(): void {
 		if (this.frameId !== null) cancelAnimationFrame(this.frameId);
 		if (this.commitTimer) clearTimeout(this.commitTimer);
+		if (this.labelsTimer) clearTimeout(this.labelsTimer);
+		this.commitPositions();
 		this.sim = null;
 		this.simActive = false;
 		this.dragId = null;
@@ -1023,6 +1033,7 @@ export class GraphCanvasRenderer {
 		this.canvas.removeEventListener("pointermove", this.onPointerMove);
 		this.canvas.removeEventListener("pointerdown", this.onPointerDown);
 		this.canvas.removeEventListener("pointerup", this.onPointerUp);
+		this.canvas.removeEventListener("pointercancel", this.onPointerCancel);
 		this.canvas.removeEventListener("pointerleave", this.onPointerLeave);
 		this.canvas.removeEventListener("contextmenu", this.onContextMenu);
 		this.canvas.style.cursor = "";
@@ -1056,25 +1067,17 @@ export class GraphCanvasRenderer {
 			return;
 		}
 		if (this.dragId) {
-			const n = this.simById.get(this.dragId);
-			if (n) {
-				const moved =
-					this.dragOrigin !== null &&
-					Math.hypot(pos.x - this.dragOrigin.x, pos.y - this.dragOrigin.y) > CLICK_SLOP;
-				if (moved) {
-					// First real movement: reheat and glue the node to the cursor.
-					if (this.commitTimer) {
-						clearTimeout(this.commitTimer);
-						this.commitTimer = null;
-					}
-					this.sim?.alphaTarget(DRAG_ALPHA_TARGET);
-					this.simActive = true;
-					this.markDirty();
-				}
-				const { x: tx, y: ty, k } = this.transform;
-				n.fx = (pos.x - tx) / k;
-				n.fy = (pos.y - ty) / k;
+			const node = this.nodeById.get(this.dragId)!;
+			if (!this.dragged && Math.hypot(pos.x - this.dragOrigin!.x, pos.y - this.dragOrigin!.y) <= CLICK_SLOP) return;
+			if (!this.dragged) {
+				this.dragged = true;
+				this.geoVersion++; // move the dragged node and its edges into the live overlay
 			}
+			const { x: tx, y: ty, k } = this.transform;
+			node.x = (pos.x - tx) / k;
+			node.y = (pos.y - ty) / k;
+			this.simMoved = true;
+			this.markDirty();
 			return;
 		}
 		const node = this.pickAt(pos.x, pos.y);
@@ -1100,27 +1103,16 @@ export class GraphCanvasRenderer {
 			this.canvas.setPointerCapture(e.pointerId);
 			return;
 		}
-		if (node && this.sim) {
-			// Node press: pin the node (at ITS OWN position — the cursor
-			// may be inside the pick pad, off-center). preventDefault kills
-			// the compatibility mousedown, so d3-zoom never starts a pan.
-			// Physics only reheats once the pointer exceeds CLICK_SLOP —
-			// a plain click stays perfectly still.
+		if (node) {
+			// Cancel the compatibility mousedown so the canvas stays put during a node drag.
 			e.preventDefault();
-			try {
-				this.canvas.setPointerCapture(e.pointerId);
-			} catch {
-				/* capture is best-effort */
-			}
+			this.canvas.setPointerCapture(e.pointerId);
 			this.dragId = node.id;
 			this.dragOrigin = pos;
-			const n = this.simById.get(node.id);
-			if (n) {
-				n.fx = n.x;
-				n.fy = n.y;
-			}
+			this.dragged = false;
+			this.simActive = false;
+			this.zoomTarget = null;
 			this.canvas.style.cursor = "grabbing";
-			this.markDirty();
 			return;
 		}
 		this.downPos = pos;
@@ -1136,28 +1128,10 @@ export class GraphCanvasRenderer {
 		// Node press ending: click (no slop) → select; drag → release-and-relax.
 		if (this.dragId) {
 			const id = this.dragId;
-			this.dragId = null;
-			this.dragOrigin = null;
-			try {
-				this.canvas.releasePointerCapture(e.pointerId);
-			} catch {
-				/* already released */
-			}
-			this.canvas.style.cursor = "";
-			const n = this.simById.get(id);
-			if (n) {
-				n.fx = null;
-				n.fy = null;
-			}
-			if (this.simActive) {
-				// Real drag: the sim anneals to the new rest state; advanceSim
-				// detects the settle and schedules the commit.
-				this.sim?.alphaTarget(0);
-				this.markDirty();
-			} else {
-				// Never heated: a plain click on the node.
-				this.callbacks.onSelect(id, this.eventPos(e));
-			}
+			const moved = this.dragged;
+			if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
+			this.endDrag();
+			if (!moved) this.callbacks.onSelect(id, this.eventPos(e));
 			return;
 		}
 		if (!this.downPos) return;
@@ -1169,6 +1143,26 @@ export class GraphCanvasRenderer {
 		if (node) this.callbacks.onSelect(node.id, pos);
 		else this.callbacks.onStageClick();
 	};
+
+	private onPointerCancel = () => {
+		this.downPos = null;
+		this.tiltDrag = null;
+		if (this.dragId) this.endDrag();
+	};
+
+	private endDrag(): void {
+		const id = this.dragId!;
+		this.dragId = null;
+		this.dragOrigin = null;
+		this.canvas.style.cursor = "";
+		if (!this.dragged) return;
+		this.dragged = false;
+		this.relaxNeighbors(id);
+		this.geoVersion++;
+		this.terrainDirty = true;
+		this.scheduleCommit();
+		this.markDirty();
+	}
 
 	/** Right-click: pick the node under the pointer, hand the position to
 	 *  the caller (empty stage = null — the caller closes any open menu). */
@@ -1196,24 +1190,20 @@ export class GraphCanvasRenderer {
 
 	private pickAt(px: number, py: number): CanvasNode | null {
 		if (!this.data || !this.settings) return null;
-		// Screen positions, filtered to visible nodes.
 		const { x: tx, y: ty, k } = this.transform;
-		// Discs scale with the camera now: their screen radius is
-		// nodeSize × k/kFit; the halo pad stays a constant screen pad.
-		// nodeSize is world units now (2026-09-15): the on-screen hit radius
-		// is the disc's world radius × the camera zoom, plus the constant
-		// screen pad — the whole halo stays hit-testable.
-		const maxDist = this.settings.nodeSize * k * (this.terrainStates.size > 0 ? 1.45 : 1) + PICKING_PAD;
-		const projected: { id: string; x: number; y: number }[] = [];
-		for (const n of this.data.nodes) {
-			if (this.visible && !this.visible.has(n.id)) continue;
-			if (isImpNodeId(n.id)) continue; // pure geometry — never picked
-			const p = this.projected(n);
-			projected.push({ id: n.id, x: p.x * k + tx, y: p.y * k + ty });
-		}
-		const hit = pickNearest(projected, px, py, maxDist);
-		if (!hit) return null;
-		return this.nodeById.get(hit.id) ?? null;
+		const x = (px - tx) / k, y = (py - ty) / k;
+		const radius = this.settings.nodeSize * (this.terrainStates.size > 0 ? 1.45 : 1) + PICKING_PAD / k;
+		let nearest: IndexedNode | undefined;
+		let distance = radius * radius;
+		this.ensureGeometry();
+		this.points({ minX: x - radius, maxX: x + radius, minY: y - radius, maxY: y + radius }, (point) => {
+			const d = (point.x - x) ** 2 + (point.y - y) ** 2;
+			if (d < distance || (d === distance && (!nearest || point.order > nearest.order))) {
+				nearest = point;
+				distance = d;
+			}
+		});
+		return nearest?.node ?? null;
 	}
 
 	private setHover(nodeId: string | null): void {
@@ -1232,7 +1222,6 @@ export class GraphCanvasRenderer {
 	}
 
 	private markDirty(): void {
-		this.dirty = true;
 		if (this.frameId === null && !this.inTick) {
 			this.frameId = requestAnimationFrame(() => {
 				this.frameId = null;
@@ -1296,12 +1285,56 @@ export class GraphCanvasRenderer {
 		if (this.commitTimer) clearTimeout(this.commitTimer);
 		this.commitTimer = setTimeout(() => {
 			this.commitTimer = null;
-			if (!this.data || !this.simMoved) return;
-			this.simMoved = false;
-			const positions: Record<string, Position> = {};
-			for (const n of this.data.nodes) positions[n.id] = { x: n.x, y: n.y };
-			this.callbacks.onCommit(positions);
+			this.commitPositions();
 		}, COMMIT_DEBOUNCE_MS);
+	}
+
+	private commitPositions(): void {
+		if (!this.data || !this.simMoved) return;
+		this.simMoved = false;
+		const positions: Record<string, Position> = {};
+		for (const node of this.data.nodes) positions[node.id] = { x: node.x, y: node.y };
+		this.callbacks.onCommit(positions);
+	}
+
+	private rebuildIncident(): void {
+		this.incident.clear();
+		for (const edge of this.data!.edges) {
+			for (const id of [edge.from, edge.to]) {
+				const edges = this.incident.get(id);
+				if (edges) edges.push(edge);
+				else this.incident.set(id, [edge]);
+			}
+		}
+	}
+
+	private relaxNeighbors(draggedId: string): void {
+		const anchor = this.nodeById.get(draggedId)!;
+		const nearby = new Map<string, CanvasNode>();
+		for (const edge of this.incident.get(draggedId) ?? []) {
+			const id = edge.from === draggedId ? edge.to : edge.from;
+			const node = this.nodeById.get(id);
+			if (node && id !== draggedId && this.isVisible(id)) nearby.set(id, node);
+		}
+		const spacing = this.physicsTuning.linkDistance;
+		const strength = Math.max(0, Math.min(0.25, this.physicsTuning.linkStrength));
+		for (const node of nearby.values()) {
+			const dx = anchor.x - node.x, dy = anchor.y - node.y;
+			const distance = Math.hypot(dx, dy);
+			if (!distance) continue;
+			const move = Math.max(-spacing, Math.min(spacing, distance - spacing)) * strength;
+			node.x += dx / distance * move;
+			node.y += dy / distance * move;
+		}
+	}
+
+	private deferLabels(): void {
+		if (this.labelsTimer) clearTimeout(this.labelsTimer);
+		this.labelsTimer = setTimeout(() => {
+			this.labelsTimer = undefined;
+			this.labelsDirty = true;
+			this.markDirty();
+		}, LABEL_SETTLE_MS);
 	}
 
 	/** Hover fade step; returns true while still moving. */
@@ -1358,132 +1391,262 @@ export class GraphCanvasRenderer {
 		this.viewH = h;
 	}
 
-	/** Derive ALL world geometry from data + visibility + settings.
-	 *  Runs only when geoVersion moves — never per frame, never per camera
-	 *  change. Zoom/pan pay zero geometry math, only rasterization. Sizes
-	 *  are WORLD UNITS straight from the settings (the 2026-09-15 pivot —
-	 *  no ÷kFit: the world scale is canonical, viewport-independent). */
-	private buildGeometry(): void {
-		this.builtVersion = this.geoVersion;
-		const data = this.data;
-		const settings = this.settings;
-		if (!data || !settings) return;
-
-		const nodeR = settings.nodeSize;
-		this.worldLabelFont = `${LABEL_WEIGHT} ${settings.labelSize}px ${data.fontFamily}`;
-		this.world = {
-			nodeR,
-			glowOuter: nodeR * GLOW_SCALE,
-			labelSize: settings.labelSize,
-			labelGap: LABEL_GAP,
-		};
-		const visible = this.visible;
-		const isVisible = (id: string) => !visible || visible.has(id);
-
-		// Node discs: one Path2D, one fill() per frame. Implication nodes
-		// are pure geometry — never a disc, never a label, never picked.
-		const nodesPath = new Path2D();
-		this.styledNodes = [];
-		for (const n of data.nodes) {
-			if (!isVisible(n.id) || isImpNodeId(n.id)) continue;
-			const p = this.projected(n);
-			const state = this.terrainStates.get(n.id);
-			const radius = nodeR * (1 + (state?.elevation ?? 0) * 0.45);
-			if (state) {
-				const path = new Path2D();
-				if (state.memory === "forgotten") {
-					path.moveTo(p.x, p.y - radius * 1.3);
-					path.lineTo(p.x + radius * 1.3, p.y);
-					path.lineTo(p.x, p.y + radius * 1.3);
-					path.lineTo(p.x - radius * 1.3, p.y);
-					path.closePath();
-				} else {
-					path.arc(p.x, p.y, radius, 0, Math.PI * 2);
-				}
-				const colors = data.colors.dark
-					? { unpracticed: "#b2beb0", forgotten: "#f1a894", due: "#ffd966", stable: "#b4d88e", fading: "#8dc7e9" }
-					: { unpracticed: "#53614f", forgotten: "#a43c24", due: "#87610b", stable: "#42692b", fading: "#246d9c" };
-				this.styledNodes.push({
-					id: n.id,
-					path,
-					color: colors[state.memory],
-					memory: state.memory,
-					level: state.level,
-					elevation: state.elevation,
-				});
-			} else {
-				nodesPath.moveTo(p.x + radius, p.y);
-				nodesPath.arc(p.x, p.y, radius, 0, Math.PI * 2);
-			}
-		}
-		this.nodesPath = nodesPath;
-
-		// Edge shafts + arrowheads (rendering arc, owner 2026-09-30): all
-		// arrows are PLAIN single shafts — the old double-shaft glyph is
-		// gone entirely. An argument's geometry: lines INTO an implication
-		// node are HEADLESS and run all the way to the imp node's CENTER
-		// (co-premise lines converge to a point); the line OUT of it starts
-		// at the center and its arrowhead lands on the conclusion's disc
-		// edge. Single-premise arguments arrive here as ordinary
-		// proposition→proposition edges and draw exactly like any arrow.
-		const arrowLen = settings.arrowLength;
-		const shafts = new Path2D();
-		const heads = new Path2D();
-		for (const e of data.edges) {
-			if (!isVisible(e.from) || !isVisible(e.to)) continue;
-			const a = this.nodeById.get(e.from);
-			const b = this.nodeById.get(e.to);
-			if (!a || !b) continue;
-			const intoImp = isImpNodeId(e.to);
-			const outOfImp = isImpNodeId(e.from);
-			const g = arrowGeometry(
-				this.projected(a), this.projected(b),
-				outOfImp ? 0 : nodeR * (1 + (this.terrainStates.get(a.id)?.elevation ?? 0) * 0.45),
-				intoImp ? 0 : nodeR * (1 + (this.terrainStates.get(b.id)?.elevation ?? 0) * 0.45), arrowLen,
-			);
-			if (!g) continue;
-			shafts.moveTo(g.shaftFrom.x, g.shaftFrom.y);
-			if (intoImp) {
-				// toRadius 0 put the tip AT the imp node's center: the
-				// headless shaft terminates there (no head triangle).
-				shafts.lineTo(g.tip.x, g.tip.y);
-			} else {
-				shafts.lineTo(g.shaftTo.x, g.shaftTo.y);
-				heads.moveTo(g.tip.x, g.tip.y);
-				heads.lineTo(g.left.x, g.left.y);
-				heads.lineTo(g.right.x, g.right.y);
-				heads.closePath();
-			}
-		}
-		this.shaftsPath = shafts;
-		this.headsPath = heads;
-
-		// Cluster regions are NOT built here: they rasterize into their own
-		// low-res bitmap (see buildRegions), on their own rebuild schedule
-		// (live-sim frames skip 2 of 3 rebuilds and blit the last bitmap).
-
-		// Label wrapping: measureText once per node per geometry build,
-		// never per frame. Wrap width keeps the bigger-label/bigger-wrap
-		// behavior from the sigma era.
-		this.labelLines = new Map();
-		const ctx = this.ctx;
-		const prevFont = ctx.font;
-		ctx.font = this.worldLabelFont;
-		const maxW = LABEL_MAX_WIDTH * (settings.labelSize / LABEL_SIZE);
-		for (const n of data.nodes) {
-			if (isVisible(n.id) && !isImpNodeId(n.id)) this.labelLines.set(n.id, wrapLabel(ctx, n.label, maxW));
-		}
-		ctx.font = prevFont;
+	private isVisible(id: string): boolean {
+		return !this.visible || this.visible.has(id);
 	}
 
-	/** (Re)create the live sim from data.nodes at their current
-	 *  positions + the current physics tuning. Called by setData and
-	 *  setPhysicsTuning. */
+	private viewport(pad: number): GraphBox {
+		const { x, y, k } = this.transform;
+		return { minX: (-pad - x) / k, minY: (-pad - y) / k,
+			maxX: (this.viewW + pad - x) / k, maxY: (this.viewH + pad - y) / k };
+	}
+
+	private ensureGeometry(): void {
+		if (this.builtVersion !== this.geoVersion) this.buildGeometry();
+	}
+
+	private buildGeometry(): void {
+		this.builtVersion = this.geoVersion;
+		const data = this.data, settings = this.settings;
+		if (!data || !settings) return;
+		const nodeR = settings.nodeSize;
+		this.world = { nodeR, glowOuter: nodeR * GLOW_SCALE, labelSize: settings.labelSize, labelGap: LABEL_GAP };
+		const live = this.dragged ? this.dragId : null;
+		const points: IndexedNode[] = [];
+		for (const [order, node] of data.nodes.entries()) {
+			if (node.id !== live && this.isVisible(node.id) && !isImpNodeId(node.id)) points.push({ ...this.projected(node), node, order });
+		}
+		const edges: IndexedEdge[] = [];
+		for (const edge of data.edges) {
+			if (edge.from === live || edge.to === live) continue;
+			const endpoints = this.edgeEndpoints(edge);
+			if (endpoints) edges.push({ ...graphSegmentBox(endpoints.a, endpoints.b, settings.arrowLength), edge });
+		}
+		this.points = graphPointIndex(points);
+		this.edges = graphBoxIndex(edges);
+		this.visibleBatches = null;
+		this.labelsDirty = true;
+	}
+
+	private edgeEndpoints(edge: CanvasEdge) {
+		if (!this.isVisible(edge.from) || !this.isVisible(edge.to)) return;
+		const a = this.nodeById.get(edge.from), b = this.nodeById.get(edge.to);
+		if (a && b) return { a: this.projected(a), b: this.projected(b) };
+	}
+
+	private appendEdge(shafts: Path2D, heads: Path2D, edge: CanvasEdge): void {
+		const endpoints = this.edgeEndpoints(edge);
+		if (!endpoints) return;
+		const intoImp = isImpNodeId(edge.to);
+		const g = arrowGeometry(endpoints.a, endpoints.b, isImpNodeId(edge.from) ? 0 : this.nodeRadius(edge.from),
+			intoImp ? 0 : this.nodeRadius(edge.to), this.settings!.arrowLength);
+		if (!g) return;
+		shafts.moveTo(g.shaftFrom.x, g.shaftFrom.y);
+		const end = intoImp ? g.tip : g.shaftTo;
+		shafts.lineTo(end.x, end.y);
+		if (!intoImp) {
+			heads.moveTo(g.tip.x, g.tip.y);
+			heads.lineTo(g.left.x, g.left.y);
+			heads.lineTo(g.right.x, g.right.y);
+			heads.closePath();
+		}
+	}
+
+	private nodeRadius(id: string): number {
+		return this.world.nodeR * (1 + (this.terrainStates.get(id)?.elevation ?? 0) * 0.45);
+	}
+
+	private appendNode(batches: Map<string, NodeBatch>, node: CanvasNode, p: Pt): void {
+		const memory = this.terrainStates.get(node.id)?.memory;
+		const highlighted = node.id === this.selectedId || this.highlightedIds?.has(node.id) === true;
+		const key = `${memory ?? "default"}:${highlighted}`;
+		let batch = batches.get(key);
+		if (!batch) batches.set(key, batch = { path: new Path2D(), memory, highlighted });
+		const path = batch.path;
+		const radius = this.nodeRadius(node.id);
+		if (memory === "forgotten") {
+			path.moveTo(p.x, p.y - radius * 1.3);
+			path.lineTo(p.x + radius * 1.3, p.y);
+			path.lineTo(p.x, p.y + radius * 1.3);
+			path.lineTo(p.x - radius * 1.3, p.y);
+			path.closePath();
+		} else {
+			path.moveTo(p.x + radius, p.y);
+			path.arc(p.x, p.y, radius, 0, Math.PI * 2);
+		}
+	}
+
+	private paintBatches(batches: Map<string, NodeBatch>, k: number, ctx = this.ctx): void {
+		const colors = this.data!.colors;
+		const memoryColors = colors.dark
+			? { unpracticed: "#b2beb0", forgotten: "#f1a894", due: "#ffd966", stable: "#b4d88e", fading: "#8dc7e9" }
+			: { unpracticed: "#53614f", forgotten: "#a43c24", due: "#87610b", stable: "#42692b", fading: "#246d9c" };
+		for (const highlighted of [false, true]) {
+			for (const batch of batches.values()) {
+				if (batch.highlighted !== highlighted) continue;
+				const color = batch.memory ? memoryColors[batch.memory] : colors.node;
+				if (highlighted) {
+					ctx.strokeStyle = colors.dark ? "rgba(226, 140, 221, 0.22)" : "rgba(166, 38, 164, 0.16)";
+					ctx.lineWidth = 12 / k;
+					ctx.setLineDash([]);
+					ctx.stroke(batch.path);
+				}
+				ctx.fillStyle = batch.memory === "unpracticed" ? (colors.dark ? "#142019" : "#ffffff") : color;
+				ctx.fill(batch.path);
+				if (!batch.memory && !highlighted) continue;
+				ctx.strokeStyle = highlighted ? (colors.dark ? "#f0a9eb" : "#942392") : color;
+				ctx.lineWidth = (batch.memory === "due" || highlighted ? 3 : 1.75) / k;
+				ctx.setLineDash(batch.memory === "unpracticed" && !highlighted ? [3 / k, 2 / k] : []);
+				ctx.stroke(batch.path);
+			}
+		}
+		ctx.setLineDash([]);
+	}
+
+	private batchesForView() {
+		const view = this.viewport(20 + this.world.nodeR * 2 * this.transform.k);
+		const cached = this.visibleBatches;
+		if (cached && cached.bounds.minX <= view.minX && cached.bounds.maxX >= view.maxX
+			&& cached.bounds.minY <= view.minY && cached.bounds.maxY >= view.maxY
+			&& (cached.bounds.maxX - cached.bounds.minX) <= 2 * (view.maxX - view.minX)) return cached;
+		const bounds = this.viewport(VIEWPORT_PAD + this.world.nodeR * 2 * this.transform.k);
+		const nodes = new Map<string, NodeBatch>();
+		const shafts = new Path2D(), heads = new Path2D();
+		this.points(bounds, (point) => this.appendNode(nodes, point.node, point));
+		if (this.settings!.edgeWidth > 0) this.edges(bounds, ({ edge }) => this.appendEdge(shafts, heads, edge));
+		return this.visibleBatches = { bounds, nodes, shafts, heads };
+	}
+
+	private paintEdges(ctx: CanvasRenderingContext2D, shafts: Path2D, heads: Path2D, k: number): void {
+		const settings = this.settings!;
+		if (!settings.edgeWidth) return;
+		ctx.strokeStyle = this.data!.colors.edge;
+		ctx.fillStyle = this.data!.colors.edge;
+		ctx.lineWidth = (this.perspective ? settings.edgeWidth * 1.15 : settings.edgeWidth) / k;
+		ctx.lineCap = "round";
+		ctx.stroke(shafts);
+		ctx.fill(heads);
+	}
+
+	private paintStationary(k: number, dpr: number, moving: boolean): void {
+		const { ctx, data } = this;
+		const batch = this.batchesForView();
+		if (data!.nodes.length < 1200 || this.simActive || this.perspective) {
+			this.paintEdges(ctx, batch.shafts, batch.heads, k);
+			this.paintBatches(batch.nodes, k);
+			return;
+		}
+		// Rasterize only the visible stationary geometry. A small overscan lets panning and
+		// dragging reuse the pixels. A zoom repaints at its final scale for sharp edges.
+		const raster = this.viewportRaster;
+		if (!raster || raster.batch !== batch || raster.dpr !== dpr ||
+			(moving ? Math.abs(Math.log(raster.k / k)) > 0.22 : raster.k !== k)) {
+			const bounds = batch.bounds;
+			const surface = raster?.canvas ?? document.createElement("canvas");
+			const scale = k * dpr;
+			surface.width = Math.max(1, Math.ceil((bounds.maxX - bounds.minX) * scale));
+			surface.height = Math.max(1, Math.ceil((bounds.maxY - bounds.minY) * scale));
+			const paint = surface.getContext("2d")!;
+			paint.setTransform(scale, 0, 0, scale, -bounds.minX * scale, -bounds.minY * scale);
+			this.paintEdges(paint, batch.shafts, batch.heads, k);
+			this.paintBatches(batch.nodes, k, paint);
+			this.viewportRaster = { canvas: surface, bounds, k, dpr, batch };
+		}
+		const { canvas, bounds, k: scale } = this.viewportRaster!;
+		ctx.drawImage(canvas, bounds.minX, bounds.minY, canvas.width / (scale * dpr), canvas.height / (scale * dpr));
+	}
+
+	private measureLabel(text: string, font: string, maxWidth: number) {
+		const key = `${font}\n${maxWidth}\n${text}`;
+		const cached = this.labelMetrics.get(key);
+		if (cached) return cached;
+		this.ctx.font = font;
+		const lines = wrapLabel(this.ctx, text, maxWidth);
+		const result = { lines, width: Math.max(0, ...lines.map((line) => this.ctx.measureText(line).width)) };
+		if (this.labelMetrics.size >= 8192) this.labelMetrics.delete(this.labelMetrics.keys().next().value!);
+		this.labelMetrics.set(key, result);
+		return result;
+	}
+
+	private paintLabels(dpr: number, alpha: number): void {
+		const { ctx, viewW: width, viewH: height } = this;
+		const { k, x, y } = this.transform;
+		const moving = this.cameraMoving || this.zoomTarget !== null || this.dragged || this.tiltDrag !== null || this.simActive;
+		const mobile = window.innerWidth < 640;
+		const naturalSize = Math.min(24, Math.max(mobile ? 14 : 11, Math.round(this.world.labelSize * k)));
+		const size = (moving && this.labelFontSize) || naturalSize;
+		const maxWidth = Math.min(width - 16, LABEL_MAX_WIDTH * (size / LABEL_SIZE));
+		if (maxWidth <= 0) return;
+		const pitch = size * LABEL_LINE_HEIGHT;
+		const font = `${LABEL_WEIGHT} ${size}px ${this.data!.fontFamily}`;
+		const screen = { minX: 0, minY: 0, maxX: width, maxY: height };
+		const position = (node: CanvasNode, priority: number) => {
+			const p = this.projected(node);
+			let left = p.x * k + x;
+			let top = p.y * k + y + this.nodeRadius(node.id) * k + Math.max(3, this.world.labelGap * k);
+			const label = this.measureLabel(node.label, font, maxWidth);
+			const half = label.width / 2, labelHeight = label.lines.length * pitch;
+			if (priority === 3) {
+				left = Math.max(half + 8, Math.min(left, width - half - 8));
+				top = Math.max(4, Math.min(top, height - labelHeight - 4));
+			}
+			const box = { minX: left - half - 4, minY: top - 3, maxX: left + half + 4, maxY: top + labelHeight + 3 };
+			return { left, top, label, box };
+		};
+		ctx.save();
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		ctx.textAlign = "center";
+		ctx.textBaseline = "top";
+		const selected = this.selectedId ? this.nodeById.get(this.selectedId) : undefined;
+		const selectedLabel = selected && this.isVisible(selected.id) ? position(selected, 3) : undefined;
+		if (this.labelsDirty && (!moving || !this.labelFontSize)) {
+			this.labelFontSize = size;
+			const groups: CanvasNode[][] = [[], [], []];
+			this.points(this.viewport(0), ({ node }) => {
+				if (node.id === this.selectedId) return;
+				const priority = this.searchIds?.has(node.id) ? 2 : this.chainIds?.has(node.id) ? 1 : 0;
+				if (priority || alpha > 0.01) groups[priority]!.push(node);
+			});
+			const candidates = function* () {
+				if (selected && selectedLabel) yield { value: { node: selected, priority: 3 }, priority: 3, box: selectedLabel.box };
+				for (let priority = 2; priority >= 0; priority--) {
+					for (const node of groups[priority]!) {
+						const { box } = position(node, priority);
+						if (graphBoxesOverlap(box, screen)) yield { value: { node, priority }, priority, box };
+					}
+				}
+			};
+			this.labels = placeGraphLabels(candidates(), mobile ? GRAPH_LABEL_BUDGET.mobile : GRAPH_LABEL_BUDGET.desktop);
+			this.labelsDirty = false;
+		}
+		const painted: GraphBox[] = [];
+		const paint = (node: CanvasNode, priority: number, placement: ReturnType<typeof position>, opacity: number, checkOverlap = moving) => {
+			const { box, label, left, top } = placement;
+			if (!graphBoxesOverlap(box, screen) || (priority < 3 && selectedLabel && graphBoxesOverlap(box, selectedLabel.box))) return;
+			if (checkOverlap && painted.some((other) => graphBoxesOverlap(box, other))) return;
+			painted.push(box);
+			ctx.font = font;
+			ctx.globalAlpha = opacity;
+			ctx.fillStyle = priority > 0 || node.id === this.hoverId ? this.data!.colors.hoverText : this.data!.colors.label;
+			for (const [i, line] of label.lines.entries()) ctx.fillText(line, left, top + i * pitch);
+		};
+		for (const { node, priority } of this.labels) {
+			if (node.id === this.selectedId || !this.isVisible(node.id) || this.nodeById.get(node.id) !== node) continue;
+			if (priority || alpha > 0.01 || moving) paint(node, priority, position(node, priority), priority || moving ? 1 : alpha);
+		}
+		if (selected && selectedLabel) paint(selected, 3, selectedLabel, 1, false);
+		else if (!moving && this.hoverNode && this.hoverFade > 0.02 && this.isVisible(this.hoverNode.id)
+			&& !this.labels.some(({ node }) => node.id === this.hoverNode!.id)) {
+			paint(this.hoverNode, 0, position(this.hoverNode, 0), this.hoverFade, true);
+		}
+		ctx.restore();
+	}
+
+	/** An explicit change to physics controls can still reshape the full graph. */
 	private buildSim(): void {
 		const data = this.data;
 		if (!data || data.nodes.length === 0) {
 			this.sim = null;
-			this.simById = new Map();
 			return;
 		}
 		const t = this.physicsTuning;
@@ -1509,14 +1672,6 @@ export class GraphCanvasRenderer {
 							center: this.simCenter,
 						},
 		});
-		this.simById = new Map(data.nodes.map((n) => [n.id, n as LayoutNode]));
-		// Hygiene (2026-09-23 fix wave): a fresh sim starts at alpha 1 and
-		// never decays while stopped — so the first post-rebuild drag would
-		// re-anneal the whole graph at full strength (alphaTarget(0.3)
-		// glides DOWN from 1 instead of gently up from rest). Initialize at
-		// the settle floor so first-drag behavior matches steady-state
-		// drags. setPhysicsTuning still rehearses its explicit alpha(1)
-		// when a full re-anneal IS the point.
 		this.sim.alpha(SIM_SETTLE_ALPHA);
 	}
 
@@ -1616,7 +1771,7 @@ export class GraphCanvasRenderer {
 		// THE off switch (user 2026-09-15): compute is skipped, not just
 		// paint hidden — no splat, no blur, no readback, no bitmap, no
 		// blit. Everything below this return is the bitmap path.
-		if (!tuning.enabled) {
+		if (!tuning.enabled || this.terrainEnabled) {
 			this.regionCanvas = null;
 			this.regionRect = null;
 			return;
@@ -1672,6 +1827,14 @@ export class GraphCanvasRenderer {
 		// round-cap strokes (Minkowski dilation). NO blanket per-node discs
 		// — they double-counted where nodes sit on edges (user-identified
 		// hot spots, when clusters were edge-based).
+		const clusterEdges = new Map<number, CanvasEdge[]>();
+		for (const edge of data.edges) {
+			const cluster = clusterOf.get(edge.from);
+			if (cluster === undefined || cluster !== clusterOf.get(edge.to)) continue;
+			const entries = clusterEdges.get(cluster);
+			if (entries) entries.push(edge);
+			else clusterEdges.set(cluster, [edge]);
+		}
 		data.clusters.forEach((cluster, ci) => {
 			const hue = clusterHue(cluster.id);
 			// Full-opacity strokes: alpha is applied ONCE at the very end
@@ -1685,9 +1848,7 @@ export class GraphCanvasRenderer {
 			rctx.beginPath();
 			// Endpoints actually covered by a stroke's round caps.
 			const touched = new Set<string>();
-			for (const e of data.edges) {
-				if (clusterOf.get(e.from) !== ci) continue;
-				if (clusterOf.get(e.to) !== ci) continue;
+			for (const e of clusterEdges.get(ci) ?? []) {
 				// Search filter: stroke only fully-visible edges. Invisible-node
 				// segments still stroked into the (visible-only) bitmap cut
 				// diagonal hue streaks across other clusters' regions (user-
@@ -1778,7 +1939,6 @@ export class GraphCanvasRenderer {
 	 *  happens in WORLD coordinates under the camera transform; nothing is
 	 *  recomputed per frame except layer styling. */
 	private draw(): void {
-		this.dirty = false;
 		const data = this.data;
 		const settings = this.settings;
 		if (!data || !settings) return;
@@ -1821,8 +1981,7 @@ export class GraphCanvasRenderer {
 			this.buildRegions();
 			this.regionBuiltVersion = this.geoVersion;
 		}
-		if (this.builtVersion !== this.geoVersion) this.buildGeometry();
-		if (!this.nodesPath) return;
+		this.ensureGeometry();
 
 		const { x: tx, y: ty, k } = this.transform;
 		// THE camera: one transform, then everything is world coordinates.
@@ -1933,62 +2092,36 @@ export class GraphCanvasRenderer {
 			ctx.restore();
 		}
 
-		// 3c. Edges: shafts + arrowheads from cached paths; width constant on
-		// screen (÷ k), geometry in world units (scales with the graph).
-		if (settings.edgeWidth > 0) {
-			ctx.strokeStyle = data.colors.edge;
-			ctx.fillStyle = data.colors.edge;
-			ctx.lineWidth = (this.perspective ? settings.edgeWidth * 1.15 : settings.edgeWidth) / k;
-			ctx.lineCap = "round";
-			ctx.stroke(this.shaftsPath);
-			ctx.fill(this.headsPath);
-		}
-
-		// 4. Nodes: one cached Path2D, one fill.
-		ctx.fillStyle = data.colors.node;
-		ctx.fill(this.nodesPath);
-		for (const node of this.styledNodes) {
-			const isHighlighted = this.highlightedIds?.has(node.id) ?? false;
-			if (isHighlighted) {
-				const n = this.nodeById.get(node.id);
-				if (n) {
-					const p = this.projected(n);
-					const ringR = nodeR * (1 + node.elevation * 0.45) + 5 / k;
-					ctx.save();
-					ctx.beginPath();
-					ctx.arc(p.x, p.y, ringR, 0, Math.PI * 2);
-					ctx.fillStyle = data.colors.dark ? "rgba(226, 140, 221, 0.22)" : "rgba(166, 38, 164, 0.16)";
-					ctx.fill();
-					ctx.strokeStyle = data.colors.dark ? "#e28cdd" : "#942392";
-					ctx.lineWidth = 2.4 / k;
-					ctx.stroke();
-					ctx.restore();
+		const draggedNode = this.dragged && this.dragId ? this.nodeById.get(this.dragId) : undefined;
+		const view = this.viewport(VIEWPORT_PAD);
+		this.paintStationary(k, dpr, this.cameraMoving || this.zoomTarget !== null || !!draggedNode);
+		if (draggedNode && settings.edgeWidth) {
+			const shafts = new Path2D(), heads = new Path2D();
+			for (const edge of this.incident.get(draggedNode.id) ?? []) {
+				const endpoints = this.edgeEndpoints(edge);
+				if (endpoints && graphBoxesOverlap(graphSegmentBox(endpoints.a, endpoints.b, settings.arrowLength), view)) {
+					this.appendEdge(shafts, heads, edge);
 				}
 			}
-			ctx.fillStyle = node.memory === "unpracticed"
-				? (data.colors.dark ? "#142019" : "#ffffff") : node.color;
-			ctx.strokeStyle = isHighlighted ? (data.colors.dark ? "#f0a9eb" : "#942392") : node.color;
-			ctx.lineWidth = (node.memory === "due" || isHighlighted ? 3 : 1.75) / k;
-			ctx.setLineDash(node.memory === "unpracticed" && !isHighlighted ? [3 / k, 2 / k] : []);
-			ctx.fill(node.path);
-			ctx.stroke(node.path);
+			this.paintEdges(ctx, shafts, heads, k);
 		}
-		ctx.setLineDash([]);
+		if (draggedNode && this.isVisible(draggedNode.id)) {
+			const moving = new Map<string, NodeBatch>();
+			this.appendNode(moving, draggedNode, this.projected(draggedNode));
+			this.paintBatches(moving, k);
+		}
 
 		// 5. In 3D relief mode, draw compact elevation layer tags + peak names next to elevated nodes
 		if (this.perspective) {
-			const visible = this.visible;
-			const isVisible = (id: string) => !visible || visible.has(id);
 			ctx.save();
 			const badgeFontPx = 11 / k;
 			ctx.textAlign = "left";
 			ctx.textBaseline = "middle";
-			for (const node of this.styledNodes) {
-				if (node.level <= 0 || !isVisible(node.id)) continue;
-				const n = this.nodeById.get(node.id);
-				if (!n) continue;
-				const p = this.projected(n);
-				const r = nodeR * (1 + node.elevation * 0.45);
+			this.points(view, ({ node: n, x, y }) => {
+				const node = this.terrainStates.get(n.id);
+				if (!node || node.level <= 0) return;
+				const p = { x, y };
+				const r = this.nodeRadius(n.id);
 				const tag = `L${node.level}`;
 				const bx = p.x + r + 4 / k;
 				const by = p.y - r * 0.35;
@@ -2002,22 +2135,7 @@ export class GraphCanvasRenderer {
 					const shortName = n.label.length > 10 ? `${n.label.slice(0, 10)}…` : n.label;
 					ctx.fillText(shortName, bx + tagW + 4 / k, by);
 				}
-			}
-			ctx.restore();
-		}
-
-		// 6. Node labels — one global gate, faded together. World-scaled
-		// with the graph (they grow as you zoom in, Obsidian-style).
-		if (nodeAlpha > 0.01) {
-			ctx.save();
-			ctx.globalAlpha = nodeAlpha;
-			ctx.font = this.worldLabelFont;
-			for (const [id, lines] of this.labelLines) {
-				const n = this.nodeById.get(id);
-				if (!n) continue;
-				const p = this.projected(n);
-				drawNameLines(ctx, p.x, p.y, lines, this.world, data.colors.label);
-			}
+			});
 			ctx.restore();
 		}
 
@@ -2039,11 +2157,6 @@ export class GraphCanvasRenderer {
 				ctx.arc(p.x, p.y, glowOuter, 0, Math.PI * 2);
 				ctx.arc(p.x, p.y, nodeR, 0, Math.PI * 2, true);
 				ctx.fill("evenodd");
-				ctx.save();
-				ctx.globalAlpha = this.hoverFade;
-				ctx.font = this.worldLabelFont;
-				drawNameLines(ctx, p.x, p.y, this.labelLines.get(n.id) ?? [], this.world, data.colors.hoverText);
-				ctx.restore();
 			}
 		}
 
@@ -2067,11 +2180,11 @@ export class GraphCanvasRenderer {
 			// at a constant on-screen pitch at any zoom.
 			const lineH = (settings.clusterLabelSize * REGION_LABEL_LINE_HEIGHT) / k;
 			for (const rm of this.regionMeta) {
-				if (!rm.lines) continue;
+				const p = projectTerrainPoint({ x: rm.cx, y: rm.cy, elevation: 0 }, this.projection);
+				if (!rm.lines || p.x < view.minX || p.x > view.maxX || p.y < view.minY || p.y > view.maxY) continue;
 				ctx.fillStyle = `hsla(${rm.hue}, 55%, ${data.colors.clusterLightness.label}%, 0.85)`;
 				const firstOffset = (-(rm.lines.length - 1) / 2) * lineH;
 				for (let i = 0; i < rm.lines.length; i++) {
-					const p = projectTerrainPoint({ x: rm.cx, y: rm.cy, elevation: 0 }, this.projection);
 					const half = ctx.measureText(rm.lines[i]!).width / 2;
 					const narrow = this.canvas.clientWidth < 640;
 					const x = narrow ? Math.max((8 - tx) / k + half, Math.min(p.x, (this.canvas.clientWidth - 8 - tx) / k - half)) : p.x;
@@ -2080,6 +2193,7 @@ export class GraphCanvasRenderer {
 			}
 			ctx.restore();
 		}
+		this.paintLabels(dpr, nodeAlpha);
 		performance.measure("terrain:frame", "terrain:frame-start");
 		performance.clearMarks("terrain:frame-start");
 	}
