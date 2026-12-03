@@ -102,9 +102,11 @@ for (const thinking of [false, true]) for (const overflow of [false, true]) test
   }
 });
 
-test("chat sync failures keep the transcript and last known session cost and show the response reasons", async () => {
+test("background chat refreshes retry independently and preserve the transcript and last session cost", async (t) => {
   const messages = [newUserMessage("Keep this conversation")];
   const stats = Promise.withResolvers<Response>();
+  let statsFetches = 0;
+  let jobsFetches = 0;
   const usage = { turns: [{ id: "turn", messageId: "output", at: new Date(0).toISOString(), model: "fixture:test", steps: [] }], pricing: { cost: 0.42, unpriced: 0, subscription: 0 } };
   let hub!: ReturnType<typeof createNotifyHub>;
   let failRecord = false;
@@ -115,6 +117,7 @@ test("chat sync failures keep the transcript and last known session cost and sho
   const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
   Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
   let fixture: Awaited<ReturnType<typeof mountPluginChrome>> | undefined;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   try {
     fixture = await mountPluginChrome({ activate() {} }, <Session />, {
       pathname: "/chat/one",
@@ -126,13 +129,18 @@ test("chat sync failures keep the transcript and last known session cost and sho
       },
       fetch: async (input) => {
         const url = String(input);
-        if (url === "/api/chats/one?view=stats") return stats.promise;
+        if (url === "/api/chats/one?view=stats") return ++statsFetches === 1 ? stats.promise
+          : Response.json({ error: "stats file read denied" }, { status: 403 });
         if (url === "/api/chats/one") return failRecord
           ? Response.json({ error: "could not read the saved conversation" }, { status: 500 })
           : Response.json({ messages, ...usage });
         if (url === "/api/models") return Response.json({ providers: [], models: [], slots: {} });
         if (url === "/api/chats/one/side-chats") return Response.json({ threads: [] });
-        if (url === "/api/jobs?chatId=one") return Response.json({ jobs: [], turnInFlight: false });
+        if (url === "/api/jobs?chatId=one") {
+          if (++jobsFetches === 1) throw new TypeError("Failed to fetch");
+          if (jobsFetches <= 6) return new Response("500 Internal Server Error", { status: 500 });
+          return Response.json({ jobs: [], turnInFlight: false });
+        }
         return Response.json({});
       },
     });
@@ -141,17 +149,45 @@ test("chat sync failures keep the transcript and last known session cost and sho
     const cost = () => fixture!.document.querySelector('[data-testid="stats-cost"]')?.textContent;
     assert.match(cost() ?? "", /\$0\.42/);
     const before = cost();
-    await act(async () => stats.resolve(Response.json({ error: "stats file read denied" }, { status: 500 })));
+    const alerts = () => Array.from(fixture!.document.querySelectorAll('[role="alert"]'), alert => alert.textContent);
+    const advance = (ms: number) => act(async () => { t.mock.timers.tick(ms); });
+    await act(async () => stats.resolve(new Response("500 Internal Server Error", { status: 500 })));
+    assert.deepEqual(alerts(), []);
+    await advance(999);
+    assert.equal(jobsFetches, 1);
+    assert.equal(statsFetches, 1);
+    await advance(1);
+    assert.equal(jobsFetches, 2);
+    assert.equal(statsFetches, 2);
+    assert.deepEqual(alerts(), ["Could not refresh session stats: stats file read denied"]);
+    const refreshJobs = async () => {
+      await act(async () => { hub.dispatch("jobs-changed", '{"chatId":"one"}'); });
+      await advance(250);
+    };
+    await refreshJobs();
+    await advance(1000);
+    assert.equal(jobsFetches, 4);
+    assert.deepEqual(alerts(), ["Could not refresh session stats: stats file read denied"]);
+    await refreshJobs();
+    assert.equal(jobsFetches, 5);
+    assert.deepEqual(alerts(), ["Could not refresh session stats: stats file read denied"]);
+    await advance(1000);
+    assert.equal(jobsFetches, 6);
+    assert.ok(alerts().includes("Could not refresh session jobs: 500 Internal Server Error"));
+    await refreshJobs();
+    assert.equal(jobsFetches, 7);
+    assert.equal(statsFetches, 2, "a 403 must not schedule another request");
+    assert.deepEqual(alerts(), ["Could not refresh session stats: stats file read denied"]);
     failRecord = true;
     await sync();
     assert.equal(cost(), before);
     assert.match(fixture.document.body.textContent!, /Keep this conversation/);
-    assert.match(fixture.document.body.textContent!, /Could not refresh session stats: stats file read denied/);
     assert.match(fixture.document.body.textContent!, /Could not sync the conversation: could not read the saved conversation/);
     failRecord = false;
     await sync();
-    assert.equal(fixture.document.querySelector('[role="alert"]'), null);
+    assert.deepEqual(alerts(), []);
   } finally {
+    t.mock.timers.reset();
     await fixture?.close();
     if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver); else Reflect.deleteProperty(globalThis, "ResizeObserver");
   }

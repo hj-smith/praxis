@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { ActivityProvider, ActivitySection, formatElapsed, toBlobs, type ActivityFeed, type FeedExtraction } from "../components/activity-dock.tsx";
 import { ServerEventsProvider } from "../components/server-events.tsx";
@@ -37,36 +37,92 @@ function job(over: Partial<ActivityFeed["jobs"][number]> = {}): ActivityFeed["jo
 	};
 }
 
-it("a failed activity refresh preserves the previous job and displays the response reason", async (t) => {
+async function mountActivityRefresh(t: TestContext, responses: Response[]) {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	const globals = { window: dom.window, document: dom.document, IS_REACT_ACT_ENVIRONMENT: true };
 	const saved = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 	Object.assign(globalThis, globals);
 	Object.defineProperty(dom.document, "visibilityState", { value: "visible" });
 	const root = createRoot(dom.document.querySelector("#root")!);
-	let fetches = 0;
-	t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL) => {
-		assert.equal(url, "/api/activity");
-		return ++fetches === 2 ? Response.json({ error: "job store read denied" }, { status: 500 })
-			: Response.json({ jobs: [job({ title: "Keep this job" })] });
-	});
-	const refresh = () => act(async () => { dom.document.dispatchEvent(new dom.window.Event("visibilitychange")); });
-	try {
-		await act(async () => root.render(
-			<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
-				<ActivityProvider><ActivitySection /></ActivityProvider>
-			</ServerEventsProvider>,
-		));
-		assert.match(dom.document.body.textContent!, /Keep this job/);
-		await refresh();
-		assert.match(dom.document.body.textContent!, /Keep this job/);
-		assert.equal(dom.document.querySelector('[role="alert"]')?.textContent, "Could not refresh activity: job store read denied");
-		await refresh();
-		assert.equal(dom.document.querySelector('[role="alert"]'), null);
-	} finally {
+	t.after(async () => {
 		await act(async () => root.unmount());
 		for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
+	});
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const fetch = t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL) => {
+		assert.equal(url, "/api/activity");
+		return responses.shift() ?? activitySuccess();
+	});
+	await act(async () => root.render(
+		<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
+			<ActivityProvider><ActivitySection /></ActivityProvider>
+		</ServerEventsProvider>,
+	));
+	return {
+		fetches: () => fetch.mock.callCount(),
+		alert: () => dom.document.querySelector('[role="alert"]')?.textContent,
+		text: () => dom.document.body.textContent!,
+		refresh: () => act(async () => { dom.document.dispatchEvent(new dom.window.Event("visibilitychange")); }),
+		advance: (ms: number) => act(async () => { t.mock.timers.tick(ms); }),
+	};
+}
+
+const activityFailure = (status: number, reason = "job store read denied") => Response.json({ error: reason }, { status });
+const activitySuccess = () => Response.json({ jobs: [job({ title: "Keep this job" })] });
+
+it("retries a single activity 500 after one second without displaying it", async (t) => {
+	const activity = await mountActivityRefresh(t, [activityFailure(500)]);
+	assert.equal(activity.alert(), undefined);
+	await activity.advance(999);
+	assert.equal(activity.fetches(), 1);
+	await activity.advance(1);
+	assert.equal(activity.fetches(), 2);
+	assert.equal(activity.alert(), undefined);
+	assert.match(activity.text(), /Keep this job/);
+});
+
+it("displays the third failed activity refresh round and preserves the last feed", async (t) => {
+	const failures = Array.from({ length: 5 }, () => activityFailure(500));
+	const activity = await mountActivityRefresh(t, [activitySuccess(), ...failures, activityFailure(500, "third round retry failed")]);
+	for (let round = 1; round <= 2; round++) {
+		await activity.refresh();
+		await activity.advance(1000);
+		assert.equal(activity.fetches(), 1 + 2 * round);
+		assert.equal(activity.alert(), undefined);
 	}
+	await activity.advance(1000);
+	assert.equal(activity.fetches(), 5, "only one automatic retry per refresh");
+	await activity.refresh();
+	assert.equal(activity.fetches(), 6);
+	assert.equal(activity.alert(), undefined, "the third round is still waiting for its retry");
+	await activity.advance(1000);
+	assert.equal(activity.fetches(), 7);
+	assert.equal(activity.alert(), "Could not refresh activity: third round retry failed");
+	assert.match(activity.text(), /Keep this job/);
+});
+
+it("clears the activity alert and failure streak after a successful automatic retry", async (t) => {
+	const failures = Array.from({ length: 7 }, () => activityFailure(500));
+	const activity = await mountActivityRefresh(t, [...failures, activitySuccess(), activityFailure(500), activityFailure(500)]);
+	await activity.advance(1000);
+	for (let round = 2; round <= 3; round++) {
+		await activity.refresh();
+		await activity.advance(1000);
+	}
+	assert.equal(activity.alert(), "Could not refresh activity: job store read denied");
+	await activity.refresh();
+	await activity.advance(1000);
+	assert.equal(activity.alert(), undefined);
+	await activity.refresh();
+	await activity.advance(1000);
+	assert.equal(activity.alert(), undefined, "a new transient failure starts a fresh streak");
+});
+
+it("displays an activity 403 immediately without retrying", async (t) => {
+	const activity = await mountActivityRefresh(t, [activityFailure(403, "blocked by access policy")]);
+	assert.equal(activity.alert(), "Could not refresh activity: blocked by access policy");
+	await activity.advance(1000);
+	assert.equal(activity.fetches(), 1);
 });
 
 describe("activity dock pure layer", () => {
