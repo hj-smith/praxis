@@ -582,7 +582,17 @@ interface WorldSizes {
 
 interface IndexedNode extends Pt { node: CanvasNode; order: number }
 interface IndexedEdge extends GraphBox { edge: CanvasEdge }
+export interface CanvasRoute {
+	nodes: ReadonlySet<string>;
+	edges: ReadonlyMap<string, ReadonlySet<string>>;
+	current: string | null;
+	target: string;
+}
+
+const ROUTE_BACKGROUND_ALPHA = 0.18;
+
 interface NodeBatch {
+	dimmed: boolean;
 	path: Path2D;
 	ring: Path2D;
 	mark: Path2D;
@@ -671,7 +681,8 @@ export class GraphCanvasRenderer {
 	private points = graphPointIndex<IndexedNode>([]);
 	private edges = graphBoxIndex<IndexedEdge>([]);
 	private viewportRaster: { canvas: HTMLCanvasElement; bounds: GraphBox; k: number; dpr: number; batch: GraphCanvasRenderer["visibleBatches"] } | null = null;
-	private visibleBatches: { bounds: GraphBox; nodes: Map<string, NodeBatch>; quiet: EdgePaths; powered: EdgePaths } | null = null;
+	private route: CanvasRoute | null = null;
+	private visibleBatches: { bounds: GraphBox; nodes: Map<string, NodeBatch>; quiet: EdgePaths; powered: EdgePaths; route: EdgePaths } | null = null;
 	private regionCanvas: HTMLCanvasElement | null = null;
 	/** World rect the bitmap covers (drawImage target coords). */
 	private regionRect: { minX: number; minY: number; w: number; h: number } | null = null;
@@ -945,6 +956,13 @@ export class GraphCanvasRenderer {
 		this.markDirty();
 	}
 
+	setRoute(route: CanvasRoute | null): void {
+		this.route = route;
+		this.visibleBatches = null;
+		this.labelsDirty = true;
+		this.markDirty();
+	}
+
 	setHighlightedNodes(ids: ReadonlySet<string> | null): void {
 		this.highlightedIds = ids && ids.size > 0 ? ids : null;
 		this.visibleBatches = null;
@@ -1057,18 +1075,34 @@ export class GraphCanvasRenderer {
 	focusNode(id: string, reservedWidth: number, reservedHeight: number) {
 		const node = this.nodeById.get(id);
 		if (!node) return;
+		const { k } = this.transform;
+		this.focusCamera((this.viewW - reservedWidth) / 2 - node.x * k,
+			(this.viewH - reservedHeight) / 2 - node.y * k, k);
+	}
+
+	fitRoute(ids: ReadonlySet<string>) {
+		const points = [...ids].flatMap((id) => {
+			const node = this.nodeById.get(id);
+			return node ? [node] : [];
+		});
+		if (points.length < 2 || this.viewW < 100 || this.viewH < 300) return;
+		const xs = points.map(({ x }) => x), ys = points.map(({ y }) => y);
+		const bounds = { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+		const { x, y, k } = fitTransform(bounds, this.viewW, this.viewH - 230, 42);
+		this.focusCamera(x, y + 75, k);
+	}
+
+	private focusCamera(x: number, y: number, k: number) {
 		cancelAnimationFrame(this.focusFrame);
 		this.zoomTarget = null;
 		const from = this.getCamera();
-		const x = (this.viewW - reservedWidth) / 2 - node.x * from.k;
-		const y = (this.viewH - reservedHeight) / 2 - node.y * from.k;
 		const start = performance.now();
 		const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 		const step = (now: number) => {
 			const progress = reduce ? 1 : Math.min(1, Math.max(0, (now - start) / 240));
 			const t = 1 - (1 - progress) ** 3;
 			select(this.canvas).call(this.zoomBehavior.transform,
-				zoomIdentity.translate(from.x + (x - from.x) * t, from.y + (y - from.y) * t).scale(from.k));
+				zoomIdentity.translate(from.x + (x - from.x) * t, from.y + (y - from.y) * t).scale(from.k + (k - from.k) * t));
 			this.focusFrame = progress < 1 ? requestAnimationFrame(step) : 0;
 		};
 		this.focusFrame = requestAnimationFrame(step);
@@ -1519,9 +1553,10 @@ export class GraphCanvasRenderer {
 	private appendNode(batches: Map<string, NodeBatch>, node: CanvasNode, p: Pt): void {
 		const learn = this.terrainStates.get(node.id)?.learn;
 		const highlighted = node.id === this.selectedId || this.highlightedIds?.has(node.id) === true;
-		const key = `${learn?.stage}:${learn?.brightness}:${learn?.dueRing}:${learn?.struggling}:${learn?.masteredGold}:${highlighted}`;
+		const dimmed = !!this.route && !this.route.nodes.has(node.id);
+		const key = `${learn?.stage}:${learn?.brightness}:${learn?.dueRing}:${learn?.struggling}:${learn?.masteredGold}:${highlighted}:${dimmed}`;
 		let batch = batches.get(key);
-		if (!batch) batches.set(key, batch = { path: new Path2D(), ring: new Path2D(), mark: new Path2D(), learn, highlighted });
+		if (!batch) batches.set(key, batch = { path: new Path2D(), ring: new Path2D(), mark: new Path2D(), learn, highlighted, dimmed });
 		const radius = this.nodeRadius(node.id) * (learn?.stage === "fog" ? 0.77 : 1);
 		const circle = (path: Path2D, x: number, y: number, r: number) => {
 			path.moveTo(x + r, y);
@@ -1540,8 +1575,9 @@ export class GraphCanvasRenderer {
 			ctx.stroke(path);
 		};
 		for (const highlighted of [false, true]) {
-			for (const { path, ring, mark, learn, highlighted: active } of batches.values()) {
+			for (const { path, ring, mark, learn, highlighted: active, dimmed } of batches.values()) {
 				if (active !== highlighted) continue;
+				ctx.globalAlpha = dimmed ? ROUTE_BACKGROUND_ALPHA : 1;
 				if (highlighted) {
 					stroke(path, colors.dark ? "rgba(226, 140, 221, 0.22)" : "rgba(166, 38, 164, 0.16)", 12);
 				}
@@ -1570,9 +1606,14 @@ export class GraphCanvasRenderer {
 				if (highlighted) stroke(path, colors.dark ? "#f0a9eb" : "#942392", 2);
 			}
 		}
+		ctx.globalAlpha = 1;
 	}
 
-	private appendLearningEdge(quiet: EdgePaths, powered: EdgePaths, edge: CanvasEdge): void {
+	private appendLearningEdge(quiet: EdgePaths, powered: EdgePaths, route: EdgePaths, edge: CanvasEdge): void {
+		if (this.route?.edges.get(edge.from)?.has(edge.to)) {
+			this.appendEdge(route.shafts, route.heads, edge);
+			return;
+		}
 		const from = this.terrainStates.get(edge.from);
 		const to = this.terrainStates.get(edge.to);
 		const lit = (from?.learn?.stage === "lit" || from?.powered) && (to?.learn?.stage === "lit" || to?.powered);
@@ -1588,18 +1629,19 @@ export class GraphCanvasRenderer {
 			&& (cached.bounds.maxX - cached.bounds.minX) <= 2 * (view.maxX - view.minX)) return cached;
 		const bounds = this.viewport(VIEWPORT_PAD + this.world.nodeR * 2 * this.transform.k);
 		const nodes = new Map<string, NodeBatch>();
-		const quiet = edgePaths(), powered = edgePaths();
+		const quiet = edgePaths(), powered = edgePaths(), route = edgePaths();
 		this.points(bounds, (point) => this.appendNode(nodes, point.node, point));
-		if (this.settings!.edgeWidth > 0) this.edges(bounds, ({ edge }) => this.appendLearningEdge(quiet, powered, edge));
-		return this.visibleBatches = { bounds, nodes, quiet, powered };
+		if (this.settings!.edgeWidth > 0) this.edges(bounds, ({ edge }) => this.appendLearningEdge(quiet, powered, route, edge));
+		return this.visibleBatches = { bounds, nodes, quiet, powered, route };
 	}
 
-	private paintEdges(ctx: CanvasRenderingContext2D, quiet: EdgePaths, powered: EdgePaths, k: number): void {
+	private paintEdges(ctx: CanvasRenderingContext2D, quiet: EdgePaths, powered: EdgePaths, route: EdgePaths, k: number): void {
 		const settings = this.settings!;
 		if (!settings.edgeWidth) return;
 		const colors = this.data!.colors;
 		const width = (this.perspective ? settings.edgeWidth * 1.15 : settings.edgeWidth) / k;
 		ctx.lineCap = "round";
+		ctx.globalAlpha = this.route ? ROUTE_BACKGROUND_ALPHA : 1;
 		ctx.lineWidth = width;
 		ctx.strokeStyle = ctx.fillStyle = rgbaFromHex(colors.edge, this.terrainStates.size ? 0.43 : 1);
 		ctx.stroke(quiet.shafts);
@@ -1608,13 +1650,20 @@ export class GraphCanvasRenderer {
 		ctx.strokeStyle = ctx.fillStyle = rgbaFromHex(colors.node, 0.76);
 		ctx.stroke(powered.shafts);
 		ctx.fill(powered.heads);
+		ctx.globalAlpha = 1;
+		if (this.route) {
+			ctx.strokeStyle = ctx.fillStyle = rgbaFromHex(colors.node, 0.88);
+			ctx.lineWidth = Math.max(1.7 / k, width * 1.35);
+			ctx.stroke(route.shafts);
+			ctx.fill(route.heads);
+		}
 	}
 
 	private paintStationary(k: number, dpr: number, moving: boolean): void {
 		const { ctx, data } = this;
 		const batch = this.batchesForView();
 		if (data!.nodes.length < 1200 || this.simActive || this.perspective) {
-			this.paintEdges(ctx, batch.quiet, batch.powered, k);
+			this.paintEdges(ctx, batch.quiet, batch.powered, batch.route, k);
 			this.paintBatches(batch.nodes, k);
 			return;
 		}
@@ -1630,7 +1679,7 @@ export class GraphCanvasRenderer {
 			surface.height = Math.max(1, Math.ceil((bounds.maxY - bounds.minY) * scale));
 			const paint = surface.getContext("2d")!;
 			paint.setTransform(scale, 0, 0, scale, -bounds.minX * scale, -bounds.minY * scale);
-			this.paintEdges(paint, batch.quiet, batch.powered, k);
+			this.paintEdges(paint, batch.quiet, batch.powered, batch.route, k);
 			this.paintBatches(batch.nodes, k, paint);
 			this.viewportRaster = { canvas: surface, bounds, k, dpr, batch };
 		}
@@ -1708,7 +1757,7 @@ export class GraphCanvasRenderer {
 			if (checkOverlap && painted.some((other) => graphBoxesOverlap(box, other))) return;
 			painted.push(box);
 			ctx.font = font;
-			ctx.globalAlpha = opacity;
+			ctx.globalAlpha = opacity * (this.route && !this.route.nodes.has(node.id) ? ROUTE_BACKGROUND_ALPHA : 1);
 			ctx.fillStyle = priority > 0 || node.id === this.hoverId ? this.data!.colors.hoverText : this.data!.colors.label;
 			for (const [i, line] of label.lines.entries()) ctx.fillText(line, left, top + i * pitch);
 		};
@@ -2191,19 +2240,42 @@ export class GraphCanvasRenderer {
 		const view = this.viewport(VIEWPORT_PAD);
 		this.paintStationary(k, dpr, this.cameraMoving || this.zoomTarget !== null || !!draggedNode);
 		if (draggedNode && settings.edgeWidth) {
-			const quiet = edgePaths(), powered = edgePaths();
+			const quiet = edgePaths(), powered = edgePaths(), route = edgePaths();
 			for (const edge of this.incident.get(draggedNode.id) ?? []) {
 				const endpoints = this.edgeEndpoints(edge);
 				if (endpoints && graphBoxesOverlap(graphSegmentBox(endpoints.a, endpoints.b, settings.arrowLength), view)) {
-					this.appendLearningEdge(quiet, powered, edge);
+					this.appendLearningEdge(quiet, powered, route, edge);
 				}
 			}
-			this.paintEdges(ctx, quiet, powered, k);
+			this.paintEdges(ctx, quiet, powered, route, k);
 		}
 		if (draggedNode && this.isVisible(draggedNode.id)) {
 			const moving = new Map<string, NodeBatch>();
 			this.appendNode(moving, draggedNode, this.projected(draggedNode));
 			this.paintBatches(moving, k);
+		}
+
+		if (this.route) {
+			const { current, target } = this.route;
+			const currentNode = current && this.nodeById.get(current);
+			if (currentNode) {
+				const point = this.projected(currentNode);
+				ctx.beginPath();
+				ctx.arc(point.x, point.y, this.nodeRadius(currentNode.id) + 5 / k, 0, Math.PI * 2);
+				ctx.strokeStyle = data.colors.node;
+				ctx.lineWidth = 2.5 / k;
+				ctx.stroke();
+			}
+			const targetNode = this.nodeById.get(target);
+			if (targetNode) {
+				const point = this.projected(targetNode);
+				ctx.save();
+				ctx.font = `bold ${16 / k}px system-ui`;
+				ctx.textAlign = "center";
+				ctx.fillStyle = data.colors.node;
+				ctx.fillText("★", point.x, point.y - this.nodeRadius(target) - 6 / k);
+				ctx.restore();
+			}
 		}
 
 		const pulse = this.learningPulse;

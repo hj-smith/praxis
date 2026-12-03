@@ -210,10 +210,19 @@ async function lightAction<T>(action: LightAction, nodeId: string, signal: Abort
 	return response.json();
 }
 
-export function GraphLearningDrawer({ node, canLearn, known, due, stage, previousLessonId, onClose, onUpdated, withJourney, premises, onNeighbor, children }: {
+export function setGraphNodeKnown(nodeId: string, known: boolean) {
+	return lightAction<{ known: boolean }>("known", nodeId, AbortSignal.timeout(15_000), { known });
+}
+
+export function GraphLearningDrawer({ node, canLearn, known, knownBusy, routeOpen, due, stage, previousLessonId, onClose, onUpdated, onKnown, withJourney, premises, onNeighbor, routeAction, footer, children }: {
 	node: Pick<GraphContextPick, "id" | "name">;
 	canLearn: boolean;
 	known: boolean;
+	knownBusy: boolean;
+	routeOpen?: boolean;
+	onKnown: () => void;
+	routeAction?: React.ReactNode;
+	footer?: React.ReactNode;
 	due: boolean;
 	stage?: string;
 	previousLessonId?: string;
@@ -281,7 +290,7 @@ export function GraphLearningDrawer({ node, canLearn, known, due, stage, previou
 	return <aside data-testid="graph-node-detail" data-node-id={node.id} data-learn-stage={stage} data-level={level}
 		aria-label={node.name}
 		style={{ "--drawer-height": height, "--drawer-bottom": keyboard ? `${keyboard.inset}px` : undefined } as React.CSSProperties}
-		className="lh-no-drag absolute inset-x-0 bottom-[var(--drawer-bottom,0px)] z-30 flex h-[var(--drawer-height,auto)] max-h-[calc(100%-3.75rem)] flex-col rounded-t-2xl border bg-card text-left shadow-lg sm:inset-x-auto sm:bottom-3 sm:right-3 sm:top-14 sm:h-auto sm:max-h-none sm:w-[min(23.5rem,42%)] sm:rounded-xl">
+		className={`lh-no-drag absolute inset-x-0 bottom-[var(--drawer-bottom,0px)] z-30 flex h-[var(--drawer-height,auto)] max-h-[calc(100%-3.75rem)] flex-col rounded-t-2xl border bg-card text-left shadow-lg sm:inset-x-auto sm:right-3 sm:bottom-auto sm:h-fit sm:w-[min(23.5rem,42%)] sm:rounded-xl ${routeOpen ? "sm:top-[6.5rem] sm:max-h-[calc(100%-7.25rem)]" : "sm:top-14 sm:max-h-[calc(100%-4.25rem)]"}`}>
 		<header className="shrink-0 border-b px-3 pb-2">
 			<div className="flex items-center justify-between gap-2">
 				<h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={node.name}>{node.name}</h2>
@@ -308,10 +317,10 @@ export function GraphLearningDrawer({ node, canLearn, known, due, stage, previou
 				<NodeLearningActions node={node} due={due} previousLessonId={previousLessonId} withJourney={withJourney} tutorRef={tutor} />
 				<button type="button" className={buttonClass} onClick={() => openPanel("quiz")}>{t(known ? "graph.learn.confirm" : "graph.learn.quiz")}</button>
 				<button type="button" className={buttonClass} onClick={() => openPanel("ask")}>{t("graph.learn.ask")}</button>
-				<button type="button" className={buttonClass} aria-pressed={known} disabled={!!busy}
-					onClick={() => void run("known", { known: !known }, () => onUpdated(false))}>{t(known ? "graph.learn.unmark" : "graph.learn.known")}</button>
+				<button type="button" className={buttonClass} aria-pressed={known} disabled={!!busy || knownBusy}
+					onClick={onKnown}>{t(known ? "graph.learn.unmark" : "graph.learn.known")}</button>
 			</div>}
-			{error === "known" && <p role="alert" className="pt-1 text-xs text-destructive">{t("graph.learn.lightError")}</p>}
+			{routeAction}
 		</header>
 		<div ref={scroller} className={`min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 ${level === 0 ? "hidden sm:block" : ""}`}>
 			{canLearn && panel === "quiz" && <section aria-label={t("graph.learn.quiz")} className="space-y-2 rounded-lg border bg-background p-3">
@@ -366,6 +375,7 @@ export function GraphLearningDrawer({ node, canLearn, known, due, stage, previou
 			</section>}
 			{children}
 		</div>
+		{footer}
 		<div aria-hidden="true" className="shrink-0 pb-[env(safe-area-inset-bottom)] sm:hidden" />
 	</aside>;
 }

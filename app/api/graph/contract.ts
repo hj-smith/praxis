@@ -13,6 +13,7 @@ export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdg
 	terrainSessions: TerrainGraphSnapshot["terrain"]["sessions"];
 	hasHistory: boolean;
 	selfKnownIds?: string[];
+	latestFileSourceId?: string;
 }
 
 type GraphHistoryMutation = Pick<GraphMutationRecord, "id" | "kind" | "at" | "addedNodeIds" | "addedChainIds" | "restoredNodeIds" | "restoredChainIds" | "deletedChains"> & {
