@@ -32,6 +32,7 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
   const [queue, setQueue] = useState<{
     queue_token: string;
     items: CompanionItem[];
+    excluded_active_count?: number;
   }>();
   const [index, setIndex] = useState(0),
     [answer, setAnswer] = useState(""),
@@ -48,6 +49,7 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
   const [voice, setVoice] = useState(false),
     [micBusy, setMicBusy] = useState(false);
   const item = queue?.items[index];
+  const excludedActiveCount = queue?.excluded_active_count ?? 0;
   const reset = () => {
     setVoice(false);
     setMicBusy(false);
@@ -62,7 +64,7 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
     setEventId(crypto.randomUUID());
     setStarted(Date.now());
   };
-  async function start() {
+  async function start(excludeActiveLessons = true) {
     setBusy(true);
     setError("");
     try {
@@ -72,6 +74,7 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
         budget_minutes: 10,
         modality: "any",
         max_items: 10,
+        exclude_active_lessons: excludeActiveLessons,
       });
       setQueue(result.data);
       setIndex(0);
@@ -150,16 +153,25 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
         <button
           className="lh-button lh-button-primary"
           disabled={busy}
-          onClick={start}
+          onClick={() => void start()}
         >
           {t("companion.copy024")}
         </button>
         <ReviewButton />
       </div>
       {queue && !item && (
-        <p role="status">
-          {queue.items.length ? t("companion.copy025") : t("companion.copy026")}
-        </p>
+        <div className="space-y-2">
+          <p role="status">
+            {excludedActiveCount > 0
+              ? t("companion.activeLessonReviewSkipped", { n: excludedActiveCount })
+              : queue.items.length ? t("companion.copy025") : t("companion.copy026")}
+          </p>
+          {excludedActiveCount > 0 && (
+            <button type="button" className="lh-button" disabled={busy} onClick={() => void start(false)}>
+              {t("companion.reviewAnyway")}
+            </button>
+          )}
+        </div>
       )}
       {item && (
         <div className="space-y-4">

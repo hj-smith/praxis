@@ -157,8 +157,34 @@ it("opens an early practice session from the sidebar with zero due items", async
 	} finally { await fixture.close(); }
 });
 
+const question: CompanionItem = { item_id: "item", prop_ids: ["n1"], facet: "recall", prompt_spoken: "Recall?", prompt_text: "Recall?", expected: "Answer", rubric: [], hints: { R1: "one", R2: "two", R3: "three" }, confusion_with: [], due: item.due, retrievability: null };
+
+it("shows why active lessons were skipped and fetches their questions when asked to review anyway", async () => {
+	const requests: boolean[] = [];
+	const fixture = await mountPluginChrome({ activate() {} }, <I18nProvider initialLocale="zh-CN"><ReviewRound /></I18nProvider>, {
+		prepareDom: reviewMedia,
+		fetch: async (url, init) => {
+			if (url === "/api/review") return Response.json(snapshot());
+			assert.equal(url, "/api/review/queue");
+			const { exclude_active_lessons } = JSON.parse(String(init!.body));
+			requests.push(exclude_active_lessons);
+			return Response.json(requests.length === 1
+				? { data: { queue_token: "empty", items: [], excluded_active_count: 16 } }
+				: { data: { queue_token: "override", items: [question] } });
+		},
+	});
+	try {
+		const button = (label: string) => [...fixture.document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.trim() === label);
+		await fixture.click(button("开始一轮 · 10 分钟")!);
+		assert.match(fixture.document.querySelector('[role="status"]')?.textContent ?? "", /16 道到期题都来自你正在上的课/);
+		await fixture.click(button("照样复习")!);
+		assert.deepEqual(requests, [true, false]);
+		assert.match(fixture.document.body.textContent!, /Recall\?/);
+		assert.equal(button("照样复习"), undefined);
+	} finally { await fixture.close(); }
+});
+
 it("starts another round with an unsaved question and PATCHes a saved grade and miss reason", async () => {
-	const question: CompanionItem = { item_id: "item", prop_ids: ["n1"], facet: "recall", prompt_spoken: "Recall?", prompt_text: "Recall?", expected: "Answer", rubric: [], hints: { R1: "one", R2: "two", R3: "three" }, confusion_with: [], due: item.due, retrievability: null };
 	let rounds = 0, recorded = 0, eventId = "";
 	const fixture = await mountPluginChrome({ activate() {} }, <ReviewRound onRecorded={() => { recorded++; }} />, {
 		prepareDom: reviewMedia,
