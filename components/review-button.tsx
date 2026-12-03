@@ -11,30 +11,30 @@
 import { useT, useI18n, englishT, type T, type Locale } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { RepeatIcon } from "lucide-react";
+import { ChevronDownIcon, RepeatIcon } from "lucide-react";
 import { Popover } from "radix-ui";
-import { REVIEW_DEFAULTS, type ReviewItem, type ReviewSnapshot } from "@/src/core";
+import type { ReviewItem, ReviewSnapshot } from "@/src/core";
 import { SessionStarter } from "@/components/start-session";
+import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { Hint } from "@/components/ui/hint";
 import { DOOR } from "@/components/door-style";
 import { languageName } from "@/components/language/language-picker";
 
-import { reviewLessonBody, reviewSessionBody, type ReviewGroup } from "./review-session";
+import { reviewGroupsForStart, reviewLessonBody, type PreparedReview, type ReviewGroup } from "./review-session";
 export { reviewLessonBody, reviewSessionBody } from "./review-session";
 
-export async function startReviewGroup(group: ReviewGroup, fetchLike: typeof fetch, t: T = englishT, locale: Locale = "en") {
-	return new SessionStarter().start(reviewSessionBody(group, t, locale), fetchLike);
-}
+type ReviewView = ReviewSnapshot & { prepared?: PreparedReview | null };
 
-function reviewGroupsForStart(snapshot: ReviewSnapshot): ReviewGroup[] {
-	return snapshot.groups.map((group) => {
-		if (group.picks.length > 0) return group;
-		const picks = snapshot.scheduled.filter((item) => item.routing !== "teaching"
-			&& (item.language ? `lang:${item.language.target}` : "knowledge") === group.key)
-			.slice(0, REVIEW_DEFAULTS.perSession);
-		return { ...group, picks };
+export async function startReviewGroup(group: { key: string }, fetchLike: typeof fetch, t: T = englishT, locale: Locale = "en", preparedId?: string) {
+	const response = await fetchLike("/api/review", {
+		method: "POST", headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ groupKey: group.key, locale, preparedId }),
 	});
+	if (!response.ok) throw new Error(t("lang.review.startFailed"));
+	const { id, openingPrompt } = await response.json() as { id: string; openingPrompt?: string };
+	if (openingPrompt !== undefined && !stashOpeningPrompt(id, openingPrompt)) throw new Error(t("lang.review.startFailed"));
+	return `/chat/${id}`;
 }
 
 export function ReviewGroups({ groups, busy, onSelect }: {
@@ -77,8 +77,9 @@ export function ReviewButton() {
 	const t = useT();
 	const { locale } = useI18n();
 	const router = useRouter();
-	const [snapshot, setSnapshot] = useState<ReviewSnapshot | null>(null);
+	const [snapshot, setSnapshot] = useState<ReviewView | null>(null);
 	const [busy, setBusy] = useState(false);
+	const opening = useRef<Promise<string> | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [open, setOpen] = useState(false);
 	const [mobile, setMobile] = useState(false);
@@ -90,9 +91,9 @@ export function ReviewButton() {
 	const refresh = useCallback(async () => {
 		const ticket = ++latest.current;
 		try {
-			const res = await fetch("/api/review", { cache: "no-store" });
+			const res = await fetch("/api/review", { cache: "no-store", headers: { "Accept-Language": locale } });
 			if (!res.ok) throw new Error(t("lang.review.failed"));
-			const next = (await res.json()) as ReviewSnapshot;
+			const next = (await res.json()) as ReviewView;
 			if (ticket === latest.current) {
 				setSnapshot(next);
 				setError(null);
@@ -100,7 +101,7 @@ export function ReviewButton() {
 		} catch {
 			if (ticket === latest.current) setError(t("lang.review.failed"));
 		}
-	}, [t]);
+	}, [t, locale]);
 
 	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const schedule = useCallback(() => {
@@ -126,17 +127,21 @@ export function ReviewButton() {
 	const groups = snapshot ? reviewGroupsForStart(snapshot) : [];
 	const available = groups.filter((group) => group.picks.length > 0);
 	const teaching = snapshot?.needsTeaching ?? [];
+	const prepared = snapshot?.prepared;
 
-	const start = async (group: ReviewGroup) => {
+	const start = async (group: { key: string }, preparedId?: string) => {
+		if (opening.current) return;
 		setBusy(true);
 		setError(null);
+		opening.current = startReviewGroup(group, fetch, t, locale, preparedId);
 		try {
-			const target = await startReviewGroup(group, fetch, t, locale);
+			const target = await opening.current;
 			setOpen(false);
 			router.push(target);
 		} catch {
 			setError(t("lang.review.startFailed"));
 		} finally {
+			opening.current = null;
 			setBusy(false);
 		}
 	};
@@ -154,37 +159,52 @@ export function ReviewButton() {
 		}
 	};
 
+	const trigger = <button
+		type="button"
+		data-testid="start-review"
+		disabled={busy}
+		aria-busy={busy}
+		onClick={(event) => {
+			if (prepared) {
+				event.preventDefault();
+				void start({ key: prepared.groupKey }, prepared.id);
+			} else if (!snapshot) void refresh();
+			else if (available.length === 1 && teaching.length === 0) {
+				event.preventDefault();
+				void start(available[0]!);
+			}
+		}}
+		className={DOOR}
+	>
+		<RepeatIcon className="size-4" />
+		<span role={busy ? "status" : undefined}>{busy ? t("lang.review.preparing") : t("main.review")}</span>
+		{due > 0 && (
+			<span
+				data-testid="review-due-count"
+				className="ml-auto rounded-full bg-primary px-1.5 py-px text-xs font-semibold tabular-nums text-primary-foreground"
+			>
+				{due}
+			</span>
+		)}
+		<span className="sr-only">{t("main.startReview")}</span>
+	</button>;
+
 	return (
 		<div>
 		<Popover.Root open={open} onOpenChange={setOpen}>
-		<Hint label={error ?? reviewHint(snapshot, t, locale)} side="right">
-			<Popover.Trigger asChild><button
-				type="button"
-				data-testid="start-review"
-				disabled={busy}
-				aria-busy={busy}
-				onClick={(event) => {
-					if (!snapshot) void refresh();
-					else if (available.length === 1 && teaching.length === 0) {
-						event.preventDefault();
-						void start(available[0]!);
-					}
-				}}
-				className={DOOR}
-			>
-				<RepeatIcon className="size-4" />
-				<span role={busy ? "status" : undefined}>{busy ? t("lang.review.preparing") : t("main.review")}</span>
-				{due > 0 && (
-					<span
-						data-testid="review-due-count"
-						className="ml-auto rounded-full bg-primary px-1.5 py-px text-xs font-semibold tabular-nums text-primary-foreground"
-					>
-						{due}
-					</span>
-				)}
-				<span className="sr-only">{t("main.startReview")}</span>
-			</button></Popover.Trigger>
-		</Hint>
+		<div className="flex items-center">
+			<Hint label={error ?? reviewHint(snapshot, t, locale)} side="right">
+				{prepared ? trigger : <Popover.Trigger asChild>{trigger}</Popover.Trigger>}
+			</Hint>
+			{prepared && (available.some((group) => group.key !== prepared.groupKey) || teaching.length > 0) && (
+				<Popover.Trigger asChild>
+					<button type="button" disabled={busy} aria-label={t("lang.review.choose")}
+						className="shrink-0 rounded-md p-2 text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+						<ChevronDownIcon className="size-4" />
+					</button>
+				</Popover.Trigger>
+			)}
+		</div>
 		<Popover.Portal>
 			{/* The mobile sheet is viewport-fixed, so it needs no positioning box from Popper. */}
 			<div className="contents max-sm:[&>[data-radix-popper-content-wrapper]]:contents">

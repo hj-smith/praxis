@@ -68,19 +68,17 @@ it("localizes review group labels and keeps language self-names", () => {
 	assert.match(html, /Español/);
 });
 
-it("posts only the chosen language group, preserving its explanation language", async () => {
+it("asks the server to open only the selected language group", async () => {
 	let request: unknown;
-	const fetchLike = (async (_url, init) => {
+	const fetchLike = (async (url, init) => {
+		assert.equal(url, "/api/review");
+		assert.equal(init!.method, "POST");
 		request = JSON.parse(String(init!.body));
 		return Response.json({ id: "c_review_language" });
 	}) as typeof fetch;
 	assert.equal(await startReviewGroup(groups[1]!, fetchLike), "/chat/c_review_language");
-	assert.deepEqual(request, {
-		title: reviewSessionBody(groups[1]!).title,
-		kind: "practice",
-		language: { target: "zh-CN", native: "en" },
-		graphContext: { propositions: [{ id: "n1", name: item.name, statement: item.statement }] },
-	});
+	assert.deepEqual(request, { groupKey: "lang:zh-CN", locale: "en" });
+	assert.deepEqual(reviewSessionBody(groups[1]!).language, { target: "zh-CN", native: "en" });
 });
 
 it("knowledge review omits language and uses the interface locale for its opening prompt", () => {
@@ -142,9 +140,9 @@ it("opens an early practice session from the sidebar with zero due items", async
 	const fixture = await mountPluginChrome({ activate() {} }, <ReviewButton />, {
 		prepareDom: reviewMedia,
 		fetch: async (url, init) => {
-			if (url === "/api/review") return Response.json(view);
-			assert.equal(url, "/api/chats");
-			request = JSON.parse(String(init!.body));
+			assert.equal(url, "/api/review");
+			if (init?.method !== "POST") return Response.json(view);
+			request = JSON.parse(String(init.body));
 			return Response.json({ id: "c_early_review" });
 		},
 	});
@@ -153,7 +151,7 @@ it("opens an early practice session from the sidebar with zero due items", async
 		assert.equal(trigger.disabled, false);
 		assert.equal(fixture.document.querySelector('[data-testid="review-due-count"]'), null);
 		await fixture.click(trigger);
-		assert.deepEqual(request, reviewSessionBody({ key: "knowledge", due: 0, picks: [next] }));
+		assert.deepEqual(request, { groupKey: "knowledge", locale: "en" });
 	} finally { await fixture.close(); }
 });
 
@@ -183,6 +181,34 @@ it("shows why active lessons were skipped and fetches their questions when asked
 		assert.equal(button("照样复习"), undefined);
 	} finally { await fixture.close(); }
 });
+
+for (const status of ["preparing", "ready"] as const) {
+	it(`opens the ${status} review directly and sends only one request for three clicks`, async () => {
+		let requests = 0;
+		const { promise, resolve } = Promise.withResolvers<Response>();
+		const view = snapshot({ groups, prepared: { id: "c_prepared", groupKey: "lang:es", status } } as Partial<ReviewSnapshot>);
+		const fixture = await mountPluginChrome({ activate() {} }, <ReviewButton />, {
+			prepareDom: reviewMedia,
+			fetch: async (url, init) => {
+				assert.equal(url, "/api/review");
+				if (init?.method !== "POST") return Response.json(view);
+				requests++;
+				assert.deepEqual(JSON.parse(String(init.body)), { groupKey: "lang:es", locale: "en", preparedId: "c_prepared" });
+				return promise;
+			},
+		});
+		try {
+			const trigger = fixture.document.querySelector<HTMLButtonElement>('[data-testid="start-review"]')!;
+			await React.act(async () => {
+				for (let i = 0; i < 3; i++) trigger.dispatchEvent(new window.Event("click", { bubbles: true }));
+			});
+			assert.equal(requests, 1);
+			assert.equal(trigger.disabled, true);
+			await React.act(async () => resolve(Response.json({ id: "c_prepared" })));
+			assert.equal(trigger.disabled, false);
+		} finally { await fixture.close(); }
+	});
+}
 
 it("starts another round with an unsaved question and PATCHes a saved grade and miss reason", async () => {
 	let rounds = 0, recorded = 0, eventId = "";

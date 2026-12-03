@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { DAILY_NEW_LIMIT_MIN } from "@/src/core";
-import { learnerProfileView, updateLearnerProfile } from "@/src/server";
+import { learnerProfileView, scheduleReviewPreparation, updateLearnerProfile } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -19,5 +19,7 @@ export async function GET() {
 export async function PATCH(request: Request) {
 	const patch = patchSchema.safeParse(await request.json());
 	if (!patch.success) return Response.json({ error: "invalid_learner_profile_patch" }, { status: 400 });
-	return Response.json(updateLearnerProfile(patch.data));
+	const profile = updateLearnerProfile(patch.data);
+	scheduleReviewPreparation();
+	return Response.json(profile);
 }

@@ -12,6 +12,8 @@ export async function register() {
 			startInboxOrganizer();
 			const { startDailyPlanner } = await import("./src/server/daily-plan.ts");
 			startDailyPlanner();
+			const { startReviewPreparation } = await import("./src/server/review-preparation.ts");
+			startReviewPreparation();
 		}
 	}
 }

@@ -1,5 +1,7 @@
-import { refitLearnerProfile } from "@/src/server";
+import { refitLearnerProfile, scheduleReviewPreparation } from "@/src/server";
 
 export async function POST() {
-	return Response.json(refitLearnerProfile());
+	const profile = refitLearnerProfile();
+	scheduleReviewPreparation();
+	return Response.json(profile);
 }
