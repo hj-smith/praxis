@@ -1,10 +1,10 @@
 import type {
 	EpistemicRecord, GraphHistoryPayload, GraphMutationRecord, GraphNode, GraphSnapshot,
-	ReviewEvent, ReviewItem, TerrainGraphSnapshot, TerrainMemoryBand,
+	NodeLearnMemory, ReviewEvent, TerrainGraphSnapshot, TerrainMemoryBand,
 } from "@/src/core";
 
 export type GraphNodeOutline = Pick<GraphNode, "id" | "name" | "createdAt"> & { sourceIds: string[] };
-type GraphMemory = Pick<ReviewItem, "reps" | "due" | "retrievability"> & { band: TerrainMemoryBand };
+type GraphMemory = NodeLearnMemory & { band: TerrainMemoryBand };
 
 export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdges" | "impLinks" | "chains" | "sessions" | "fileSources" | "clusters" | "positions"> {
 	nodes: GraphNodeOutline[];
