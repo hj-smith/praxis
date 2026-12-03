@@ -9,6 +9,7 @@ import { PracticeBridgeSteps, type PracticeProblemInput } from "@/components/pra
 import { plainMarkdownSummary } from "@/components/practice-window";
 import { Button } from "@/components/ui/button";
 import { joinDictation, useDictationTarget } from "@/components/dictation";
+import { replaceDictationTail } from "@/components/speech/recognize";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -135,6 +136,16 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 			[],
 		),
 		true,
+		{
+			context: input.statement,
+			replace: useCallback((previous: string, revised: string) => {
+				const next = replaceDictationTail(thinkingRef.current, previous, revised);
+				if (next === undefined) return false;
+				thinkingRef.current = next; editRevision.current++;
+				setThinking(next);
+				return true;
+			}, []),
+		},
 	);
 
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, thinking]);

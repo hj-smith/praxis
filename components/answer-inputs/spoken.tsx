@@ -131,7 +131,7 @@ export function SpokenAnswerInput({
 			{!typing && <MicrophoneInput
 				onUnavailable={() => { setMicBlocked(true); setTyping(true); }}
 				lang={lang}
-				context={input.question}
+				context={[input.question, input.details].filter(Boolean).join("\n")}
 				expected={input.expected}
 				analyse
 				large
@@ -139,6 +139,11 @@ export function SpokenAnswerInput({
 				disabled={disabled || !languageReady}
 				onBusyChange={handleBusy}
 				onTranscript={update}
+				onRetryTranscript={(previous, spoken, latest) => {
+					if (value.spoken?.via !== "speech" || value.spoken.transcript !== previous) return false;
+					update(spoken, latest);
+					return true;
+				}}
 			/>}
 			{(typing || answer) && <div className="space-y-2">
 				<label htmlFor={`${idPrefix}-spoken`} className="block text-sm font-medium">

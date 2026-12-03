@@ -17,6 +17,40 @@ export async function transcribeAudio(audio: Blob, lang: string, context = ""): 
 	return response.json();
 }
 
+export async function retryTranscript(text: string, lang: string, context: string, signal: AbortSignal) {
+	const response = await fetch("/api/speech/stt", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ text, lang, context }),
+		signal,
+	});
+	if (!response.ok) throw new Error("Speech cleanup failed");
+	return response.json() as Promise<Pick<SpeechTranscript, "text" | "postprocessed">>;
+}
+
+/** Replace just the dictated suffix while it still matches what we inserted. */
+export function replaceDictationTail(current: string, previous: string, revised: string): string | undefined {
+	if (current === previous) return revised;
+	if (current.endsWith(" " + previous)) return current.slice(0, -previous.length) + revised;
+}
+
+/** Snapshot the prompt displayed by the chat or quiz without changing the dock. */
+export function visibleDictationContext(document: Document, questionClaimed: boolean): string {
+	const session = document.querySelector("[data-session-surface]");
+	if (!session) return "";
+	if (questionClaimed) {
+		const question = session.querySelector('[data-testid="question-dock"] [data-question-part]');
+		if (question?.textContent?.trim()) return question.textContent.trim().slice(0, 2000);
+	}
+	const passages = [...session.querySelectorAll(".is-assistant .lh-source-passage")];
+	const latest = passages.findLast((passage) => passage.textContent?.trim());
+	if (!latest) return "";
+	const source = latest.getAttribute("data-source-message-id");
+	const text = source ? passages.filter((passage) => passage.getAttribute("data-source-message-id") === source)
+		.map((passage) => passage.textContent?.trim()).filter(Boolean).join("\n") : latest.textContent?.trim() ?? "";
+	return text.slice(-2000);
+}
+
 export async function assessAudio(audio: Blob, expected: string, lang: string): Promise<SpeechAssessment> {
 	const form = audioForm(audio, lang);
 	form.set("text", expected);
