@@ -69,6 +69,8 @@ export const zhCN: Dictionary = {
   "companion.copy024": "开始一轮 · 10 分钟",
   "companion.copy025": "这轮复习完成了。",
   "companion.copy026": "目前没有适合的到期题。",
+  "companion.activeLessonReviewSkipped": "本轮的 {n} 道到期题都来自你正在上的课。",
+  "companion.reviewAnyway": "照样复习",
   "companion.copy027": "第",
   "companion.copy028": "题",
   "companion.copy029": "提示",

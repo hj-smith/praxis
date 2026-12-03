@@ -124,16 +124,20 @@ export function eligibleItems(raw: unknown, now = Date.now(), evidence = reviewE
 	const review = scheduledEvidence(evidence, now);
 	const nodes = new Map(evidence.nodes.map((node) => [node.id, node]));
 	const problems = recordedProblems(evidence);
-	const active = new Set(evidence.summaries.filter((chat) => chat.kind !== "practice" && (chat.pendingQuestion || isTurnRunning(chat.id))).map((chat) => chat.id));
+	const recentSince = now - 30 * 60_000;
+	const active = new Set(input.exclude_active_lessons ? evidence.summaries
+		.filter((chat) => chat.kind !== "practice" && (Date.parse(chat.updatedAt) > recentSince || isTurnRunning(chat.id)))
+		.map((chat) => chat.id) : []);
 	const eligible = (item: ReviewItem) => {
 		const node = nodes.get(item.id);
 		return !!node && item.routing !== "teaching" && (!input.lang || item.language?.target === input.lang)
-			&& (!input.domain || node.provenance.some((p) => p.chatId === input.domain))
-			&& (!input.exclude_active_lessons || !node.provenance.some((p) => active.has(p.chatId)));
+			&& (!input.domain || node.provenance.some((p) => p.chatId === input.domain));
 	};
-	const remaining = [...review.dueReviews, ...review.dueNew].filter(eligible);
-	const available = review.scheduled.filter(eligible);
-	return { input, evidence, review, nodes, problems, remaining, available };
+	const outsideActiveLessons = (item: ReviewItem) => !nodes.get(item.id)!.provenance.some((p) => active.has(p.chatId));
+	const due = [...review.dueReviews, ...review.dueNew].filter(eligible);
+	const remaining = due.filter(outsideActiveLessons);
+	const available = review.scheduled.filter((item) => eligible(item) && outsideActiveLessons(item));
+	return { input, evidence, review, nodes, problems, remaining, available, excludedActiveCount: due.length - remaining.length };
 }
 
 function pickItems(remaining: ReviewItem[], available: ReviewItem[], limit: number, seen: Set<string>, input: QueueInput, nodes: Map<string, GraphNode>, problems: ReturnType<typeof recordedProblems>) {
@@ -154,12 +158,18 @@ function pickItems(remaining: ReviewItem[], available: ReviewItem[], limit: numb
 }
 
 export function getReviewQueue(raw: unknown, now = Date.now()) {
-	const { input, nodes, problems, remaining, available } = eligibleItems(raw, now);
+	const { input, nodes, problems, remaining, available, excludedActiveCount } = eligibleItems(raw, now);
 	// P1 estimate: one minute per item; a sub-minute budget produces an empty round.
 	const limit = Math.min(input.max_items, Math.floor(input.budget_minutes));
 	const items = pickItems(remaining, available, limit, new Set(), input, nodes, problems);
 	const queue_token = `rq_${now}_${randomUUID()}`;
 	companionReviewStore.saveQueue(queue_token, items, now);
+	if (limit > 0 && items.length === 0 && excludedActiveCount > 0) {
+		return {
+			spoken: `本轮的 ${excludedActiveCount} 道到期题都来自你正在上的课。你可以选择照样复习。`,
+			data: { queue_token, items, excluded_active_count: excludedActiveCount },
+		};
+	}
 	return { spoken: items.length ? `准备好了，共${items.length}道题。我们一次做一道。` : "这次没有合适的到期复习题。", data: { queue_token, items } };
 }
 
