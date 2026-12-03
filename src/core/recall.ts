@@ -51,6 +51,7 @@ export interface LibraryRoot {
 	path: string;
 	addedAt: string;
 	sync: boolean;
+	extract?: boolean;
 	lastScan: string | null;
 	status: "idle" | "scanning" | "embedding" | "failed";
 	processed: number;
