@@ -1,4 +1,4 @@
-import { graphView } from "@/src/server";
+import { graphChainTable, graphHistoryView, graphOverview, graphSearch, graphView } from "@/src/server";
 
 /**
  * The home graph view's data endpoint (W4; vision §1 "Home page") — thin
@@ -10,6 +10,13 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
 	try {
+		const params = new URL(request.url).searchParams;
+		switch (params.get("view")) {
+			case "overview": return Response.json(graphOverview());
+			case "history": return Response.json(graphHistoryView());
+			case "search": return Response.json({ ids: graphSearch(params.get("q") ?? "") });
+			case "chains": return Response.json(graphChainTable());
+		}
 		return Response.json(graphView());
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);

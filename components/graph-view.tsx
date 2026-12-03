@@ -83,7 +83,8 @@ import { GraphTimeline } from "./graph-timeline";
 import { GraphTerrainControls, type TerrainFilters } from "./graph-terrain-controls";
 import { NodeEpistemicQuickBar } from "./graph-intel-dock";
 import { displayTitle } from "./session-title";
-import { computeElevations, filterGraphAtTime, terrainViewEdges, memoryAtTime, memoryBand, type TerrainGraphSnapshot, type ReviewItem } from "@/src/core";
+import { computeElevations, filterGraphAtTime, terrainViewEdges, memoryAtTime, memoryBand, type TerrainGraphSnapshot } from "@/src/core";
+import type { GraphHistoryView, GraphNodeDetail, GraphOverview } from "@/app/api/graph/contract";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 import { useActivity } from "@/components/activity-dock";
@@ -261,6 +262,29 @@ interface Selection {
 	/** Node position in container pixels (at click time; camera moves
 	 *  dismiss the card, so it never needs re-anchoring). */
 	anchor: { x: number; y: number };
+}
+
+function unpackGraphNode({ id, name, createdAt, sourceIds }: GraphOverview["nodes"][number]): GraphNode {
+	return { id, name, createdAt, statement: "", aliases: [], provenance: sourceIds.map((chatId) => ({ chatId, messageId: "" })) };
+}
+
+function unpackGraphOverview({ nodes: outlines, terrainSessions, chains, edges, logicalEdges, impLinks, clusters, sessions, fileSources, positions }: GraphOverview): TerrainGraphSnapshot {
+	const nodes = outlines.map(unpackGraphNode);
+	const junctionIds = new Set(impLinks.map(({ id }) => id));
+	const nodeSessions: GraphSnapshot["nodeSessions"] = {};
+	for (const { id, sourceIds } of outlines) {
+		const available = sourceIds.filter((source) => Object.hasOwn(sessions, source) || Object.hasOwn(fileSources, source));
+		if (available.length > 0) nodeSessions[id] = available;
+	}
+	return { nodes, propositions: nodes.filter(({ id }) => !junctionIds.has(id)), chains, edges, logicalEdges, impLinks, clusters, sessions, fileSources, positions, nodeSessions,
+		terrain: { events: [], sessions: terrainSessions } };
+}
+
+async function requestGraphData<T>(url: string, signal: AbortSignal): Promise<T> {
+	const response = await fetch(url, { signal, cache: "no-store", headers: { Accept: "application/json" } });
+	const data = await response.json();
+	if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+	return data as T;
 }
 
 /** One labeled range row for the rendering-settings panel. */
@@ -1065,7 +1089,13 @@ export function GraphView({
 	const cardRef = useRef<HTMLDivElement | null>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [liveSnapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
+	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory"> | null>(null);
+	const [historyRequested, setHistoryRequested] = useState(false);
+	const [historyData, setHistoryData] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
+	const selectedId = selected?.node.id;
+	const [detail, setDetail] = useState<{ id: string; data?: GraphNodeDetail; error?: string } | null>(null);
+	const selectedDetail = detail?.id === selectedId ? detail?.data : undefined;
 	const [hovered, setHovered] = useState<{ id: string; x: number; y: number } | null>(null);
 	const [terrain, setTerrain] = useState(true);
 	const [perspective, setPerspective] = useState(false);
@@ -1073,27 +1103,32 @@ export function GraphView({
 	const [present, setPresent] = useState(() => Date.now());
 	const [historicalTime, setHistoricalTime] = useState<number | null>(null);
 	const viewingHistory = historicalTime !== null;
-	const timeline = useMemo(() => liveSnapshot?.timeline && ({
-		...liveSnapshot.timeline,
-		events: liveSnapshot.timeline.events.map((event) => event.subkind === "restoration"
+	const timeline = useMemo(() => historyData?.timeline && ({
+		...historyData.timeline,
+		events: historyData.timeline.events.map((event) => event.subkind === "restoration"
 			? { ...event, title: t("graph.trashRestoration") } : event),
-	}), [liveSnapshot, t]);
-	const snapshot = useMemo(() => liveSnapshot && viewingHistory
-		? graphWithHistoricalNodes(liveSnapshot) : liveSnapshot, [liveSnapshot, viewingHistory]);
+	}), [historyData, t]);
+	const snapshot = useMemo(() => historyData && viewingHistory
+		? graphWithHistoricalNodes(historyData) : liveSnapshot, [liveSnapshot, historyData, viewingHistory]);
 	const [filters, setFilters] = useState<TerrainFilters>({ source: "", language: "", status: "" });
 	const at = historicalTime === null ? present : historicalTime;
-	const recordedTimes = snapshot ? [
-		...snapshot.propositions.map((node) => Date.parse(node.createdAt)),
-		...(snapshot.mutations ?? []).flatMap((mutation) => (mutation.deletedNodes ?? []).map((node) => Date.parse(node.createdAt))),
-		...(snapshot.timeline?.events ?? []).map((event) => event.at),
-	].filter((time) => Number.isFinite(time) && time <= present) : [];
-	const start = recordedTimes.length > 0 ? Math.min(...recordedTimes) : present;
+	const start = useMemo(() => {
+		let first = present;
+		const include = (time: number) => { if (Number.isFinite(time)) first = Math.min(first, time); };
+		for (const node of liveSnapshot?.propositions ?? []) include(Date.parse(node.createdAt));
+		for (const mutation of historyData?.mutations ?? []) {
+			for (const node of mutation.deletedNodes ?? []) include(Date.parse(node.createdAt));
+		}
+		for (const event of timeline?.events ?? []) include(event.at);
+		return first;
+	}, [liveSnapshot, historyData, timeline, present]);
 	// Structural height stays fixed as the time cursor moves; time never changes inference depth.
 	const elevations = useMemo(() => snapshot
 		? computeElevations(snapshot.propositions, snapshot.chains)
 		: new Map<string, { level: number; elevation: number }>(), [snapshot]);
-	const historyGraph = useMemo(() => liveSnapshot
-		? filterGraphAtTime(liveSnapshot.propositions, liveSnapshot.chains, at, liveSnapshot.mutations) : { nodes: [], chains: [] }, [liveSnapshot, at]);
+	const timeSource = viewingHistory ? historyData ?? liveSnapshot : liveSnapshot;
+	const historyGraph = useMemo(() => timeSource
+		? filterGraphAtTime(timeSource.propositions, timeSource.chains, at, timeSource.mutations) : { nodes: [], chains: [] }, [timeSource, at]);
 	const temporalEdges = useMemo(() => terrainViewEdges(historyGraph.chains), [historyGraph]);
 	// A theme-only data refresh must not restore full present-day edges at a historical cursor.
 	const temporalEdgesRef = useRef(temporalEdges);
@@ -1106,8 +1141,12 @@ export function GraphView({
 			.filter((event) => event.at <= at && event.at > at - passingWindow)
 			.flatMap((event) => event.nodeIds)),
 	]), [highlightedEvent, at, historicalTime, snapshot, passingWindow]);
-	const memories = useMemo(() => snapshot
-		? memoryAtTime(snapshot.propositions, snapshot.terrain, at) : new Map<string, ReviewItem>(), [snapshot, at]);
+	const liveMemories = useMemo(() => new Map(Object.entries(overview?.memories ?? {})), [overview]);
+	const historicalMemories = useMemo(() => snapshot && viewingHistory
+		? memoryAtTime(snapshot.propositions, snapshot.terrain, at) : null, [snapshot, viewingHistory, at]);
+	const memories = historicalMemories ?? liveMemories;
+	const nodeMemoryBand = useCallback((id: string) => historicalMemories
+		? memoryBand(historicalMemories.get(id), at) : liveMemories.get(id)?.band ?? "unpracticed", [historicalMemories, at, liveMemories]);
 	const nodeLanguages = useMemo(() => new Map(historyGraph.nodes.map((node) => [node.id,
 		node.provenance.flatMap(({ chatId }) => {
 			const session = snapshot!.terrain.sessions[chatId];
@@ -1135,6 +1174,9 @@ export function GraphView({
 
 	// Search panel state: the query text + the settings section toggle.
 	const [query, setQuery] = useState("");
+	const normalizedQuery = query.trim().toLowerCase();
+	const [searchResult, setSearchResult] = useState<{ query: string; ids: ReadonlySet<string> } | null>(null);
+	const matchingIds = searchResult?.query === normalizedQuery ? searchResult?.ids : undefined;
 	// Surface-scoped Find: the chains overlay owns it while open.
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	// Render settings: SERVER-persisted (data/render-settings.json via
@@ -1232,18 +1274,19 @@ export function GraphView({
 			const language = nodeLanguages.get(node.id)!;
 			const languageMatches = filters.language === "" || (filters.language === "language" ? language.length > 0
 				: filters.language === "knowledge" ? language.length === 0 : language.includes(filters.language));
-			if ((folderVisibleIds === null || folderVisibleIds.has(node.id)) && isNodeVisible(node, query) && languageMatches
+			const matches = !normalizedQuery || node.name.toLowerCase().includes(normalizedQuery) || matchingIds?.has(node.id);
+			if ((folderVisibleIds === null || folderVisibleIds.has(node.id)) && matches && languageMatches
 				&& (filters.source === "" || node.provenance.some((p) => p.chatId === filters.source))
 				&& (filters.status === "" || (filters.status === "due"
 					? memories.get(node.id) !== undefined && memories.get(node.id)!.reps > 0
 						&& Date.parse(memories.get(node.id)!.due) <= at
-					: memoryBand(memories.get(node.id), at) === filters.status))) set.add(node.id);
+					: nodeMemoryBand(node.id) === filters.status))) set.add(node.id);
 		}
 		for (const chain of historyGraph.chains) {
 			if (chain.premises.every((id) => set.has(id)) && set.has(chain.conclusion)) set.add(chain.id);
 		}
 		return set;
-	}, [historyGraph, query, filters, nodeLanguages, memories, at, folderVisibleIds]);
+	}, [historyGraph, normalizedQuery, matchingIds, filters, nodeLanguages, memories, nodeMemoryBand, at, folderVisibleIds]);
 	const visibleCount = historyGraph.nodes.filter((node) => visibleIds.has(node.id)).length;
 
 	// Fetch the derived graph. Re-runs when a background pipeline run
@@ -1252,6 +1295,7 @@ export function GraphView({
 	// The chain table overlay (chains-overlay plan, 2026-09-29) —
 	// component-local: a browsing surface, not graph state.
 	const [chainsOpen, setChainsOpen] = useState(false);
+	const [chainTable, setChainTable] = useState<Pick<GraphSnapshot, "propositions" | "chains"> | null>(null);
 	useEffect(() => {
 		if (chainsOpen) return;
 		const onFind = () => { if (isInteractionScopeEligible(searchInputRef.current, interactions)) searchInputRef.current?.focus(); };
@@ -1265,20 +1309,58 @@ export function GraphView({
 		if (chainSelectOpen) setChainsOpen(true);
 	}, [chainSelectOpen]);
 	useEffect(() => {
-		let cancelled = false;
-		fetch("/api/graph")
-			.then((res) => res.json() as Promise<TerrainGraphSnapshot>)
+		const request = new AbortController();
+		void requestGraphData<GraphOverview>("/api/graph?view=overview", request.signal)
 			.then((data) => {
-				if (!cancelled) {
-					setPresent(Date.now());
-					setSnapshot(data);
+				if (!request.signal.aborted) {
+					setPresent(data.at);
+					setOverview({ memories: data.memories, hasHistory: data.hasHistory });
+					setSnapshot(unpackGraphOverview(data));
 				}
 			})
-			.catch((err) => console.error("[graph] fetch failed:", err));
-		return () => {
-			cancelled = true;
-		};
+			.catch((err) => { if (!request.signal.aborted) console.error("[graph] fetch failed:", err); });
+		return () => request.abort();
 	}, [refreshTick]);
+	useEffect(() => {
+		if (!liveSnapshot || !historyRequested) return;
+		const request = new AbortController();
+		void requestGraphData<GraphHistoryView>("/api/graph?view=history", request.signal)
+			.then(({ terrain, timeline, mutations }) => {
+				if (!request.signal.aborted) setHistoryData({ ...liveSnapshot, terrain, timeline,
+					mutations: mutations.map((mutation) => ({ ...mutation, deletedNodes: mutation.deletedNodes?.map(unpackGraphNode) })),
+				});
+			})
+			.catch((error) => { if (!request.signal.aborted) console.error("[graph] history fetch failed:", error); });
+		return () => request.abort();
+	}, [liveSnapshot, historyRequested]);
+	useEffect(() => {
+		if (!liveSnapshot || !normalizedQuery) return;
+		const request = new AbortController();
+		const timer = setTimeout(() => {
+			void requestGraphData<{ ids: string[] }>(`/api/graph?view=search&q=${encodeURIComponent(normalizedQuery)}`, request.signal)
+				.then(({ ids }) => {
+					if (!request.signal.aborted) setSearchResult({ query: normalizedQuery, ids: new Set(ids) });
+				})
+				.catch((error) => { if (!request.signal.aborted) console.error("[graph] search failed:", error); });
+		}, 120);
+		return () => { clearTimeout(timer); request.abort(); };
+	}, [liveSnapshot, normalizedQuery]);
+	useEffect(() => {
+		if (!selectedId) return;
+		const request = new AbortController();
+		void requestGraphData<GraphNodeDetail>(`/api/graph/nodes/${encodeURIComponent(selectedId)}/detail`, request.signal)
+			.then((data) => { if (!request.signal.aborted) setDetail({ id: selectedId, data }); })
+			.catch((error: Error) => { if (!request.signal.aborted) setDetail({ id: selectedId, error: error.message }); });
+		return () => request.abort();
+	}, [selectedId, liveSnapshot]);
+	useEffect(() => {
+		if (!chainsOpen) return;
+		const request = new AbortController();
+		void requestGraphData<Pick<GraphSnapshot, "propositions" | "chains">>("/api/graph?view=chains", request.signal)
+			.then((data) => { if (!request.signal.aborted) setChainTable(data); })
+			.catch((error) => { if (!request.signal.aborted) console.error("[graph] chain table fetch failed:", error); });
+		return () => request.abort();
+	}, [chainsOpen, liveSnapshot]);
 	useServerEvent("turn-settled", () => setRefreshTick((tick) => tick + 1));
 	useServerEvent("record-changed", () => setRefreshTick((tick) => tick + 1));
 
@@ -1688,19 +1770,19 @@ export function GraphView({
 		const states = new Map(snapshot.nodes.map((node) => [node.id, {
 			level: elevations.get(node.id)?.level ?? 0,
 			elevation: elevations.get(node.id)?.elevation ?? 0,
-			memory: memoryBand(memories.get(node.id), at),
+			memory: nodeMemoryBand(node.id),
 		}]));
 		for (const chain of historyGraph.chains) {
 			states.set(chain.id, {
 				level: elevations.get(chain.conclusion)!.level,
 				elevation: (Math.max(...chain.premises.map((id) => elevations.get(id)!.elevation))
 					+ elevations.get(chain.conclusion)!.elevation) / 2,
-				memory: memoryBand(memories.get(chain.conclusion), at),
+				memory: nodeMemoryBand(chain.conclusion),
 			});
 		}
 		renderer.setNodeTerrain(states);
 		renderer.setEdges(temporalEdges);
-	}, [snapshot, historyGraph, temporalEdges, elevations, memories, at, isEmpty]);
+	}, [snapshot, historyGraph, temporalEdges, elevations, nodeMemoryBand, isEmpty]);
 
 	// Feed #4 — region tuning. `isEmpty` in the deps (same as Feed #2):
 	// the settings fetch resolves BEFORE the snapshot creates the renderer,
@@ -1729,9 +1811,9 @@ export function GraphView({
 			} : elevations.get(node.id) ?? { level: 0, elevation: 0 };
 			const point = snapshot.positions?.[node.id] ?? posRef.current?.get(node.id) ?? { x: 0, y: 0 };
 			return { id: node.id, label: node.name, x: point.x, y: point.y, ...structural,
-				memory: memoryBand(memories.get(chain?.conclusion ?? node.id), at) };
+				memory: nodeMemoryBand(chain?.conclusion ?? node.id) };
 		});
-	}, [snapshot, elevations, memories, at, perspective]);
+	}, [snapshot, elevations, nodeMemoryBand, perspective]);
 
 	// Position the detail card: below the clicked node, flipped above near
 	// the bottom edge, clamped horizontally. Measure before paint, then keep
@@ -1789,7 +1871,7 @@ export function GraphView({
 						<div className="mt-1 text-muted-foreground">
 							{elevations.get(hovered.id)!.level === 0 ? t("terrain.foundation")
 								: t("terrain.layer", { n: elevations.get(hovered.id)!.level })}
-							{" · "}{t(`terrain.${memoryBand(memories.get(hovered.id), at)}`)}
+							{" · "}{t(`terrain.${nodeMemoryBand(hovered.id)}`)}
 						</div>
 					</div>}
 					{/* The context menu's anchor: a zero-size point at the
@@ -1803,8 +1885,10 @@ export function GraphView({
 					)}
 				</div>
 			)}
-			{(!isEmpty || (liveSnapshot?.timeline?.events.length ?? 0) > 0) && (
-				<div className="lh-no-drag pointer-events-none absolute inset-x-3 bottom-36 z-30 flex justify-end">
+			{(!isEmpty || overview?.hasHistory) && (
+				<div className="lh-no-drag pointer-events-none absolute inset-x-3 bottom-36 z-30 flex justify-end"
+					onPointerEnter={() => setHistoryRequested(true)} onFocusCapture={() => setHistoryRequested(true)}
+					onClickCapture={() => setHistoryRequested(true)}>
 					<div className="pointer-events-none flex w-full max-w-[38rem] justify-end [&>*]:pointer-events-auto">
 						<GraphTimeline start={start} end={present} value={at} history={timeline}
 							onChange={(value) => {
@@ -1893,7 +1977,7 @@ export function GraphView({
 					isEmpty={isEmpty}
 					query={query}
 					onQuery={setQuery}
-					noMatch={snapshot !== null && visibleIds.size === 0 && query.trim() !== ""}
+					noMatch={snapshot !== null && visibleIds.size === 0 && matchingIds !== undefined}
 					importing={importing}
 					searchInputRef={searchInputRef}
 					onImportFiles={onImportFiles}
@@ -1947,16 +2031,17 @@ export function GraphView({
 					// over home.tsx's drag surface (2026-09-17).
 					className="lh-no-drag absolute z-10 w-80 max-w-[calc(100%-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
 				>
-					<NodeCardText name={selected.node.name} statement={selected.node.statement} />
+					<NodeCardText name={selected.node.name} statement={selectedDetail?.node.statement ?? ""} />
+					{detail?.id === selected.node.id && detail.error && <p role="alert" className="text-xs text-destructive">{t("main.loadFailed", { reason: detail.error })}</p>}
 					<div className="mt-1 text-xs text-muted-foreground">
 						{elevations.get(selected.node.id)!.level === 0 ? t("terrain.foundation")
 							: t("terrain.layer", { n: elevations.get(selected.node.id)!.level })}
-						{" · "}{t(`terrain.${memoryBand(memories.get(selected.node.id), at)}`)}
+						{" · "}{t(`terrain.${nodeMemoryBand(selected.node.id)}`)}
 						{memories.get(selected.node.id)?.retrievability !== undefined && <span className="ml-2">
 							{t("terrain.remembered", { n: Math.round(memories.get(selected.node.id)!.retrievability! * 100) })}
 						</span>}
 					</div>
-					{selected.sourceIds.length > 0 ? (
+					{selectedDetail && (selected.sourceIds.length > 0 ? (
 						<div className="mt-3 flex flex-col gap-1">
 							<div className="text-xs text-muted-foreground">{t("graph.sessions")}</div>
 							{selected.sourceIds.map((sourceId) => {
@@ -1976,7 +2061,7 @@ export function GraphView({
 								return (
 									<div key={sourceId} className="flex items-center gap-1.5">
 										<Link
-											href={propositionSessionHref(selected.node, sourceId)}
+											href={propositionSessionHref(selectedDetail.node, sourceId)}
 											scroll={false}
 											className="min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-accent"
 										>
@@ -1988,12 +2073,12 @@ export function GraphView({
 						</div>
 					) : (
 						<div className="mt-3 text-xs text-muted-foreground">{t("graph.no.sessions.recorded")}</div>
-					)}
-					<NodeEpistemicQuickBar
-						node={selected.node}
-						epistemic={snapshot?.epistemic?.[selected.node.id]}
+					))}
+					{selectedDetail && <NodeEpistemicQuickBar
+						node={selectedDetail.node}
+						epistemic={selectedDetail.epistemic}
 						onUpdated={() => setRefreshTick((tick) => tick + 1)}
-					/>
+					/>}
 				</div>
 			)}
 			{/* The chain table overlay (chains-overlay plan, 2026-09-29):
@@ -2009,8 +2094,8 @@ export function GraphView({
 			    surface covering a drag band must paint AFTER everything it covers. */}
 			<ChainTableOverlay
 				open={chainsOpen}
-				nodes={liveSnapshot?.propositions ?? []}
-				chains={liveSnapshot?.chains ?? []}
+				nodes={chainTable?.propositions ?? []}
+				chains={chainTable?.chains ?? []}
 				sessions={snapshot?.sessions ?? {}}
 				fileSources={snapshot?.fileSources ?? {}}
 				onClose={() => {
@@ -2022,7 +2107,7 @@ export function GraphView({
 				onSelectionChange={(ids) => {
 					// Resolve ids → nodes against the live snapshot; the
 					// caller holds the pick set (count + seed).
-					const props = snapshot?.propositions ?? [];
+					const props = chainTable?.propositions ?? [];
 					const picked: { id: string; name: string; statement: string }[] = [];
 					for (const id of ids) {
 						const n = props.find((node) => node.id === id);
