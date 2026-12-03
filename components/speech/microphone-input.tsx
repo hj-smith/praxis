@@ -9,6 +9,7 @@ import type { SpokenAnswer } from "@/src/core";
 import { analysisSummary, analyzeAudio, assessAudio, assessmentSummary, transcribeAudio } from "./recognize";
 import type { SpeechAnalysis } from "./types";
 import { isMicrophoneUnavailable, isSpeechCancelled, useSpeech } from "./use-speech";
+import { TranscriptRetryButton, useTranscriptRetry } from "./transcript-retry";
 
 export interface MicrophoneInputProps {
 	lang: string;
@@ -18,6 +19,7 @@ export interface MicrophoneInputProps {
 	/** Spoken answers: one full analysis (pronunciation, clarity, fluency, intonation). */
 	analyse?: boolean;
 	onTranscript: (answer: SpokenAnswer, analysis?: SpeechAnalysis) => void;
+	onRetryTranscript?: (previous: string, answer: SpokenAnswer, analysis?: SpeechAnalysis) => boolean;
 	disabled?: boolean;
 	large?: boolean;
 	label?: string;
@@ -28,7 +30,7 @@ export interface MicrophoneInputProps {
 }
 
 export function MicrophoneInput({
-	lang, expected, context = "", analyse = false, onTranscript, disabled = false, large = false, label, className, onBusyChange, onUnavailable,
+	lang, expected, context = "", analyse = false, onTranscript, onRetryTranscript, disabled = false, large = false, label, className, onBusyChange, onUnavailable,
 }: MicrophoneInputProps) {
 	const t = useT();
 	const { record, stopRecording, isRecording, isStartingRecording } = useSpeech();
@@ -39,6 +41,9 @@ export function MicrophoneInput({
 	const statusId = useId();
 	const hintId = useId();
 	const mounted = useRef(true);
+	const revision = useTranscriptRetry();
+	const retryDestination = useRef({ disabled, onRetryTranscript });
+	retryDestination.current = { disabled, onRetryTranscript };
 	const busy = isRecording || isStartingRecording || processing !== null;
 
 	useEffect(() => {
@@ -61,6 +66,22 @@ export function MicrophoneInput({
 			: processing === "transcribing" ? t("lang.answer.processing")
 				: isRecording ? t("lang.answer.stop") : label ?? t("lang.answer.record");
 
+	const deliver = (answer: SpokenAnswer, metadata: { postprocessed?: boolean; rawText?: string }, analysis?: SpeechAnalysis) => {
+		if (!mounted.current) return;
+		onTranscript(answer, analysis);
+		if (metadata.postprocessed !== false) return;
+		revision.setPending({
+			raw: metadata.rawText ?? answer.transcript,
+			lang: answer.lang || lang,
+			context,
+			apply: (transcript) => {
+				if (retryDestination.current.disabled) return false;
+				const revisedAnalysis = analysis && { ...analysis, transcript, postprocessed: true };
+				return retryDestination.current.onRetryTranscript?.(answer.transcript, { ...answer, transcript }, revisedAnalysis) ?? false;
+			},
+		});
+	};
+
 	const toggleRecording = async () => {
 		if (isRecording) {
 			stopRecording();
@@ -68,6 +89,7 @@ export function MicrophoneInput({
 		}
 		setMessage(null);
 		setRaw("");
+		revision.clear();
 		setSeconds(0);
 		let blob: Blob;
 		try {
@@ -90,9 +112,7 @@ export function MicrophoneInput({
 					setMessage(t("lang.answer.emptyTranscript"));
 					return;
 				}
-				if (mounted.current) {
-					onTranscript({ transcript: analysis.transcript, via: "speech", lang: analysis.lang, assessment: analysisSummary(analysis) }, analysis);
-				}
+				deliver({ transcript: analysis.transcript, via: "speech", lang: analysis.lang, assessment: analysisSummary(analysis) }, analysis, analysis);
 				return;
 			} catch {
 				// The answer still goes in on its transcript; only the analysis is missing.
@@ -118,7 +138,7 @@ export function MicrophoneInput({
 					setMessage(t("lang.answer.assessmentFailed"));
 				}
 			}
-			if (mounted.current) onTranscript(answer);
+			deliver(answer, recognised);
 		} catch {
 			setMessage(t("lang.answer.transcriptionFailed"));
 		} finally {
@@ -152,6 +172,7 @@ export function MicrophoneInput({
 						: <MicIcon aria-hidden className={large ? "size-6" : "size-4"} />}
 				{buttonLabel}
 			</Button>
+			<TranscriptRetryButton revision={revision} disabled={disabled || busy} />
 			<p id={statusId} role="status" className={cn("text-sm tabular-nums", isRecording ? "text-destructive" : "sr-only")}>
 				{isRecording ? t("lang.answer.recording", { time }) : busy ? buttonLabel : ""}
 			</p>

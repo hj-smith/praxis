@@ -1,4 +1,5 @@
 import { edgeVoices, synthesizeEdge } from "./edge-tts.ts";
+import type { improveTranscript } from "./speech-transcript.ts";
 
 /** Upstream path below the speech service root: "tts", "voices/design", "engines/voxcpm2/load", … */
 export type SpeechEndpoint = string;
@@ -6,6 +7,7 @@ export type SpeechEndpoint = string;
 export interface SpeechProxyOptions {
 	url?: string;
 	fetch?: typeof globalThis.fetch;
+	improveTranscript?: typeof improveTranscript;
 	/** Override the complete upstream request/body deadline, primarily for tests. */
 	timeoutMs?: number;
 }
@@ -44,6 +46,20 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 			let tts: (Parameters<typeof synthesizeEdge>[0] & { engine?: string }) | undefined;
 			let transcriptContext = "", transcriptLang = "", enhance = false;
 			const recognition = endpoint === "stt" || endpoint === "analyze";
+			const signal = AbortSignal.any([request.signal, controller.signal]);
+			const tidy = async (text: string, context: string, lang: string) => {
+				const improve = options.improveTranscript ?? (await import("./speech-transcript.ts")).improveTranscript;
+				return improve(text, context, lang, { signal });
+			};
+			if (method === "POST" && endpoint === "stt" && contentType?.includes("application/json")) {
+				const input = await request.json().catch(() => null);
+				if (typeof input?.text !== "string" || !input.text.trim()) {
+					return Response.json({ error: "transcript_required" }, { status: 400 });
+				}
+				return Response.json(await tidy(input.text, typeof input.context === "string" ? input.context.slice(0, 2000) : "",
+					typeof input.lang === "string" ? input.lang : ""),
+				{ headers: { "Cache-Control": "no-store" } });
+			}
 			if (method === "POST" && endpoint === "tts") {
 				const json = await request.text();
 				try {
@@ -65,6 +81,7 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 					form.set("initial_prompt", terms);
 					form.set("hotwords", terms);
 					form.set("vad_filter", "true");
+					if (!form.has("engine")) form.set("engine", "whisper");
 				}
 				body = form;
 				headers.delete("Content-Type");
@@ -72,7 +89,6 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 			const base = options.url ?? process.env.LH_SPEECH_URL ?? "http://127.0.0.1:8765";
 			const url = new URL(`${base.replace(/\/$/, "")}/${endpoint}`);
 			url.search = new URL(request.url).search;
-			const signal = AbortSignal.any([request.signal, controller.signal]);
 			let upstream: Response;
 			try {
 				upstream = await (options.fetch ?? globalThis.fetch)(url, { method, headers, body, cache: "no-store", signal });
@@ -103,8 +119,7 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 				const key = endpoint === "stt" ? "text" : "transcript";
 				const spoken = data[key];
 				if (typeof spoken === "string") {
-					const { improveTranscript } = await import("./speech-transcript.ts");
-					const improved = await improveTranscript(spoken, transcriptContext, transcriptLang);
+					const improved = await tidy(spoken, transcriptContext, transcriptLang || (typeof data.lang === "string" ? data.lang : ""));
 					return Response.json(
 						{ ...data, [key]: improved.text, rawText: improved.rawText, postprocessed: improved.postprocessed },
 						{ headers: { "Cache-Control": "no-store" } },
