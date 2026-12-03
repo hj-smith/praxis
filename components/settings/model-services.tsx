@@ -1,15 +1,17 @@
 "use client";
+
 import { useCallback, useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import {
   modelPurposes,
+  isExternalCliProvider,
   serviceLevels,
   type ModelService,
   type ModelServices,
   type ServiceModel,
   type ModelCatalogEntry,
 } from "@/src/core";
-import { notifySettingsSaved } from "@/components/settings-signal";
+import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 type Provider = Omit<ModelService, "models"> & { models: (ServiceModel & { offline?: boolean })[]; keyPresent?: boolean; keySource?: string; keyNeedsReentry?: boolean };
 type View = {
   providers: Provider[];
@@ -91,6 +93,9 @@ export function ModelServicesPanel() {
   useEffect(() => {
     void load();
   }, [load]);
+  useSettingsSaved((section) => {
+    if (section === "antigravity") void load();
+  });
   const choose = (provider: Provider | undefined) => {
     setSelected(structuredClone(provider));
     setKey("");
@@ -699,7 +704,7 @@ export function ModelServicesPanel() {
                     </option>
                   )}
                 {view?.available
-                  .filter((model) => purpose !== "visual" || model.provider !== "claude-code")
+                  .filter((model) => purpose !== "visual" || !isExternalCliProvider(model.provider))
                   .map((model) => (
                     <option
                       key={JSON.stringify([model.provider, model.id])}

@@ -340,7 +340,7 @@ describe("pi thinking truth (pinned against pi-ai upgrades)", () => {
 	});
 
 	it("UNSET levels resolve from the baked DEFAULT_THINKING_ORDER (owner, 2026-09-22)", () => {
-		assert.deepEqual([...DEFAULT_THINKING_ORDER], ["medium", "low", "high", "minimal", "xhigh", "max"]);
+		assert.deepEqual([...DEFAULT_THINKING_ORDER], ["medium", "low", "high", "minimal", "xhigh", "max", "ultra"]);
 		// glm supports low|high|max → first supported in the order is "low"
 		const glm = piEngineForSpec({ provider: "openrouter", id: "z-ai/glm-5.3-flash" });
 		assert.equal(glm.level, "low");
