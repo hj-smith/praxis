@@ -35,7 +35,7 @@ export function MicrophoneInput({
 	const t = useT();
 	const { record, stopRecording, isRecording, isStartingRecording } = useSpeech();
 	const [processing, setProcessing] = useState<"transcribing" | "assessing" | "analysing" | null>(null);
-	const [raw, setRaw] = useState("");
+	const [raw, setRaw] = useState<Pick<SpokenAnswer, "transcript" | "lang">>();
 	const [message, setMessage] = useState<string | null>(null);
 	const [seconds, setSeconds] = useState(0);
 	const statusId = useId();
@@ -88,7 +88,7 @@ export function MicrophoneInput({
 			return;
 		}
 		setMessage(null);
-		setRaw("");
+		setRaw(undefined);
 		revision.clear();
 		setSeconds(0);
 		let blob: Blob;
@@ -105,26 +105,33 @@ export function MicrophoneInput({
 		}
 		if (analyse) {
 			setProcessing("analysing");
+			let analysis: Awaited<ReturnType<typeof analyzeAudio>>;
 			try {
-				const analysis = await analyzeAudio(blob, lang, expected, context);
-				if (analysis.rawText && analysis.rawText !== analysis.transcript) setRaw(analysis.rawText);
+				analysis = await analyzeAudio(blob, lang, expected, context);
+			} catch {
+				if (mounted.current) {
+					setProcessing(null);
+					setMessage(t("lang.answer.transcriptionFailed"));
+				}
+				return;
+			}
+			if (!mounted.current) return;
+			if (analysis) {
+				setProcessing(null);
+				if (analysis.rawText && analysis.rawText !== analysis.transcript) setRaw({ transcript: analysis.rawText, lang: analysis.lang });
 				if (!analysis.transcript.trim()) {
 					setMessage(t("lang.answer.emptyTranscript"));
 					return;
 				}
-				deliver({ transcript: analysis.transcript, via: "speech", lang: analysis.lang, assessment: analysisSummary(analysis) }, analysis, analysis);
+				const notes = analysis.analysisFailed ? undefined : analysis;
+				deliver({ transcript: analysis.transcript, via: "speech", lang: analysis.lang, assessment: notes && analysisSummary(notes) }, analysis, notes);
 				return;
-			} catch {
-				// The answer still goes in on its transcript; only the analysis is missing.
-				if (mounted.current) setMessage(t("lang.answer.analysisFailed"));
-			} finally {
-				setProcessing(null);
 			}
 		}
 		setProcessing("transcribing");
 		try {
 			const recognised = await transcribeAudio(blob, lang, context);
-			if (recognised.rawText && recognised.rawText !== recognised.text) setRaw(recognised.rawText);
+			if (recognised.rawText && recognised.rawText !== recognised.text) setRaw({ transcript: recognised.rawText, lang: recognised.lang });
 			const answer: SpokenAnswer = { transcript: recognised.text, via: "speech", lang: recognised.lang };
 			if (!answer.transcript.trim()) {
 				setMessage(t("lang.answer.emptyTranscript"));
@@ -148,7 +155,7 @@ export function MicrophoneInput({
 
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-2", className)} data-testid="microphone-input">
-			{raw && <details className="text-sm text-muted-foreground"><summary className="cursor-pointer py-2">{t("speech.rawTranscript")}</summary><p className="whitespace-pre-wrap break-words">{raw}</p><button type="button" className="lh-button mt-2" disabled={disabled || busy} onClick={() => onTranscript({ transcript: raw, via: "speech", lang })}>{t("speech.restoreRaw")}</button></details>}
+			{raw && <details className="text-sm text-muted-foreground"><summary className="cursor-pointer py-2">{t("speech.rawTranscript")}</summary><p className="whitespace-pre-wrap break-words">{raw.transcript}</p><button type="button" className="lh-button mt-2" disabled={disabled || busy} onClick={() => onTranscript({ ...raw, via: "speech" })}>{t("speech.restoreRaw")}</button></details>}
 			<Button
 				type="button"
 				variant={isRecording ? "secondary" : large ? "default" : "outline"}

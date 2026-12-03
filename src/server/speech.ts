@@ -1,6 +1,19 @@
 import { edgeVoices, synthesizeEdge } from "./edge-tts.ts";
 import type { improveTranscript } from "./speech-transcript.ts";
 
+const SPOKEN_TIDY_TIMEOUT_MS = 2_000;
+
+function logSpeechFailure(endpoint: string, stage: string, error: unknown) {
+	const reason = error instanceof Error ? error.message : String(error);
+	console.warn(`[speech] ${endpoint} ${stage}: ${reason.replace(/[\r\n]+/g, " ").slice(0, 300)}`);
+}
+
+function keepsEnglishCodeSwitch(source: string, revised: string, lang: string): boolean {
+	if (!/^en(?:[-_]|$)/i.test(lang)) return true;
+	const han = (text: string) => (text.match(/\p{Script=Han}/gu) ?? []).join("");
+	return han(source) === han(revised);
+}
+
 /** Upstream path below the speech service root: "tts", "voices/design", "engines/voxcpm2/load", … */
 export type SpeechEndpoint = string;
 
@@ -28,6 +41,7 @@ async function edgePlayback(input: Parameters<typeof synthesizeEdge>[0]): Promis
 export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 	return async function speechProxy(request: Request, endpoint: SpeechEndpoint): Promise<Response> {
 		const controller = new AbortController();
+		let recognisedResponse: Response | undefined;
 		const timeoutMs = options.timeoutMs ?? (endpoint === "health" || endpoint === "voices" ? 5_000 : 300_000);
 		let timer: ReturnType<typeof setTimeout>;
 		const deadline = new Promise<never>((_, reject) => {
@@ -47,18 +61,20 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 			let transcriptContext = "", transcriptLang = "", enhance = false;
 			const recognition = endpoint === "stt" || endpoint === "analyze";
 			const signal = AbortSignal.any([request.signal, controller.signal]);
-			const tidy = async (text: string, context: string, lang: string) => {
+			const tidy = async (text: string, context: string, lang: string, tidySignal = signal) => {
 				const improve = options.improveTranscript ?? (await import("./speech-transcript.ts")).improveTranscript;
-				return improve(text, context, lang, { signal });
+				return improve(text, context, lang, { signal: tidySignal });
 			};
 			if (method === "POST" && endpoint === "stt" && contentType?.includes("application/json")) {
 				const input = await request.json().catch(() => null);
 				if (typeof input?.text !== "string" || !input.text.trim()) {
 					return Response.json({ error: "transcript_required" }, { status: 400 });
 				}
-				return Response.json(await tidy(input.text, typeof input.context === "string" ? input.context.slice(0, 2000) : "",
-					typeof input.lang === "string" ? input.lang : ""),
-				{ headers: { "Cache-Control": "no-store" } });
+				const lang = typeof input.lang === "string" ? input.lang : "";
+				const revised = await tidy(input.text, typeof input.context === "string" ? input.context.slice(0, 2000) : "", lang);
+				const result = keepsEnglishCodeSwitch(input.text, revised.text, lang)
+					? revised : { text: input.text, rawText: input.text, postprocessed: false };
+				return Response.json(result, { headers: { "Cache-Control": "no-store" } });
 			}
 			if (method === "POST" && endpoint === "tts") {
 				const json = await request.text();
@@ -113,16 +129,43 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 				return Response.json([...voices, ...edgeVoices()], { status: upstream.status, headers: responseHeaders });
 			}
 			const bytes = await upstream.arrayBuffer();
+			if (endpoint === "analyze" && !upstream.ok) {
+				logSpeechFailure(endpoint, "upstream", `HTTP ${upstream.status} ${new TextDecoder().decode(bytes)}`);
+			}
 			if (upstream.ok && enhance && recognition) {
 				const data = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
 				const key = endpoint === "stt" ? "text" : "transcript";
 				const spoken = data[key];
 				if (typeof spoken === "string") {
-					const improved = await tidy(spoken, transcriptContext, transcriptLang || (typeof data.lang === "string" ? data.lang : ""));
-					return Response.json(
-						{ ...data, [key]: improved.text, rawText: improved.rawText, postprocessed: improved.postprocessed },
-						{ headers: { "Cache-Control": "no-store" } },
+					const reply = (text: string, rawText: string, postprocessed: boolean) => Response.json(
+						{ ...data, [key]: text, rawText, postprocessed }, { headers: responseHeaders },
 					);
+					recognisedResponse = reply(spoken, spoken, false);
+					if (!spoken.trim()) return recognisedResponse;
+					const lang = typeof data.lang === "string" ? data.lang : transcriptLang;
+					const started = performance.now();
+					const tidyController = new AbortController();
+					let tidyTimer: ReturnType<typeof setTimeout> | undefined;
+					try {
+						const task = tidy(spoken, transcriptContext, lang, AbortSignal.any([signal, tidyController.signal]));
+						const improved = endpoint === "analyze" ? await Promise.race([task, new Promise<never>((_, reject) => {
+							tidyTimer = setTimeout(() => {
+								reject(new Error(`cleanup timed out after ${SPOKEN_TIDY_TIMEOUT_MS} ms`));
+								tidyController.abort();
+							}, SPOKEN_TIDY_TIMEOUT_MS);
+						})]) : await task;
+						// Keep code-switched words if cleanup translates or drops them.
+						if (!keepsEnglishCodeSwitch(spoken, improved.text, lang)) {
+							return recognisedResponse;
+						}
+						return reply(improved.text, improved.rawText, improved.postprocessed);
+					} catch (error) {
+						logSpeechFailure(endpoint, "cleanup", error);
+						return recognisedResponse;
+					} finally {
+						clearTimeout(tidyTimer);
+						if (endpoint === "analyze") console.info(`[speech] analyze cleanupMs=${Math.round(performance.now() - started)}`);
+					}
 				}
 			}
 			return new Response([204, 205, 304].includes(upstream.status) ? null : bytes, {
@@ -133,7 +176,8 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 		try {
 			return await Promise.race([forward(), deadline]);
 		} catch (error) {
-			return speechFailure(error);
+			if (endpoint === "analyze") logSpeechFailure(endpoint, "request", error);
+			return recognisedResponse ?? speechFailure(error);
 		} finally {
 			clearTimeout(timer!);
 		}
