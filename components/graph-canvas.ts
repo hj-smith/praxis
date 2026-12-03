@@ -76,7 +76,7 @@ import {
 
 export type { GraphRenderSettings };
 
-import { buildTerrainBitmap, projectTerrainPoint, type TerrainBitmap, type TerrainProjection } from "./graph-terrain-layer";
+import { buildTerrainBitmap, projectTerrainPoint, TerrainLayer, type TerrainBitmap, type TerrainProjection } from "./graph-terrain-layer";
 
 export interface NodeTerrainState {
 	level: number;
@@ -695,6 +695,7 @@ export class GraphCanvasRenderer {
 	private terrainStates = new Map<string, NodeTerrainState>();
 	private highlightedIds: ReadonlySet<string> | null = null;
 	private terrainBitmap: TerrainBitmap | null = null;
+	private terrainLayer = new TerrainLayer(() => this.markDirty());
 	private terrainDirty = true;
 	private styledNodes: { id: string; path: Path2D; color: string; memory: NodeTerrainState["memory"]; level: number; elevation: number }[] = [];
 	private projection: TerrainProjection = { centerX: 0, centerY: 0, lift: 140, angle: 0, yaw: 0 };
@@ -795,6 +796,7 @@ export class GraphCanvasRenderer {
 	// ── Public API ──
 
 	setData(data: CanvasData): void {
+		this.terrainLayer.reset();
 		this.terrainDirty = true;
 		this.data = data;
 		this.nodeById = new Map(data.nodes.map((n) => [n.id, n]));
@@ -910,6 +912,7 @@ export class GraphCanvasRenderer {
 		if (visible === this.visible || (visible && this.visible && visible.size === this.visible.size
 			&& [...visible].every((id) => this.visible!.has(id)))) return;
 		this.visible = visible;
+		this.terrainLayer.reset();
 		this.terrainDirty = true;
 		this.geoVersion++; // member visibility changes hulls + paths
 		this.markDirty();
@@ -919,6 +922,7 @@ export class GraphCanvasRenderer {
 		const toggled3D = this.perspective !== perspective;
 		this.terrainEnabled = enabled;
 		this.perspective = perspective;
+		this.terrainLayer.reset();
 		this.terrainDirty = true;
 		this.geoVersion++;
 		if (toggled3D && this.hasFit) {
@@ -964,8 +968,11 @@ export class GraphCanvasRenderer {
 			return previous !== undefined && state.level === previous.level && state.elevation === previous.elevation
 				&& state.memory === previous.memory;
 		})) return;
-		this.terrainDirty ||= states.size !== this.terrainStates.size || [...states].some(([id, state]) =>
-			state.elevation !== this.terrainStates.get(id)?.elevation);
+		if (states.size !== this.terrainStates.size || [...states].some(([id, state]) =>
+			state.elevation !== this.terrainStates.get(id)?.elevation)) {
+			this.terrainLayer.reset();
+			this.terrainDirty = true;
+		}
 		this.terrainStates = states;
 		this.geoVersion++;
 		this.markDirty();
@@ -1012,6 +1019,7 @@ export class GraphCanvasRenderer {
 	}
 
 	destroy(): void {
+		this.terrainLayer.reset();
 		if (this.frameId !== null) cancelAnimationFrame(this.frameId);
 		if (this.commitTimer) clearTimeout(this.commitTimer);
 		this.sim = null;
@@ -1255,7 +1263,7 @@ export class GraphCanvasRenderer {
 			// Keep frames coming ONLY while an animation is in motion (hover
 			// fade, zoom glide, or live physics); an idle graph schedules no
 			// rAF at all.
-			this.animating = hoverAnim || zoomAnim || simAnim;
+			this.animating = hoverAnim || zoomAnim || simAnim || this.terrainLayer.fading;
 		} finally {
 			this.inTick = false;
 		}
@@ -1801,7 +1809,18 @@ export class GraphCanvasRenderer {
 				yaw: this.perspective ? this.yaw : 0,
 			};
 			performance.mark("terrain:field-start");
-			this.terrainBitmap = (this.terrainEnabled || this.perspective) ? buildTerrainBitmap(
+			if (this.terrainEnabled && !this.perspective) {
+				const points = new Float64Array(data.nodes.length * 3);
+				let i = 0;
+				for (const node of data.nodes) {
+					if (isImpNodeId(node.id) || (this.visible && !this.visible.has(node.id))) continue;
+					points[i++] = node.x;
+					points[i++] = node.y;
+					points[i++] = this.terrainStates.get(node.id)?.elevation ?? 0;
+				}
+				this.terrainLayer.reset(points.subarray(0, i), data.colors.dark === true);
+			} else this.terrainLayer.reset();
+			this.terrainBitmap = this.perspective ? buildTerrainBitmap(
 				data.nodes.filter((n) => !isImpNodeId(n.id) && (!this.visible || this.visible.has(n.id)))
 					.map((n) => ({ ...n, elevation: this.terrainStates.get(n.id)?.elevation ?? 0 })),
 				data.colors.dark === true, this.projection,
@@ -1840,7 +1859,9 @@ export class GraphCanvasRenderer {
 		if (this.terrainBitmap) {
 			const { canvas, minX, minY, w, h } = this.terrainBitmap;
 			ctx.drawImage(canvas, minX, minY, w, h);
-		} else if (!this.perspective && this.regionCanvas && this.regionRect) {
+		} else if (!this.perspective &&
+			!(this.terrainEnabled && this.terrainLayer.paint(ctx, { x: tx, y: ty, k, width: w, height: h, dpr })) &&
+			this.regionCanvas && this.regionRect) {
 			const { minX, minY, w, h } = this.regionRect;
 			ctx.imageSmoothingEnabled = true;
 			ctx.drawImage(this.regionCanvas, minX, minY, w, h);
