@@ -17,7 +17,7 @@ const GAP = 12;
 const ARROW_WIDTH = 128;
 const PLUS_WIDTH = 22;
 const MIN_SPECIES_WIDTH = 108;
-const LABEL_WIDTH = 144;
+const LABEL_WIDTH = 104;
 
 type Entry = { species: ChemSpecies } | { operator: "+" | "→" };
 type ReportWidth = (url: string, width: number) => void;
@@ -279,8 +279,7 @@ function ChemReaction({ parsed, zh, onExpand }: { parsed: ParsedChemBlock; zh: b
 	const widths = entries.map(entry => "species" in entry
 		? Math.max(MIN_SPECIES_WIDTH, (imageWidths[chemSpeciesImageUrl(entry.species)] ?? 0) + 8)
 		: entry.operator === "→" ? ARROW_WIDTH : PLUS_WIDTH);
-	// A named species keeps a readable label column (about 10 CJK characters per
-	// line) instead of squeezing its name into the width of a small drawing.
+	// Keep long names readable when a drawing is much narrower than its label.
 	const floors = entries.map(entry => "species" in entry && entry.species.label
 		? Math.min(LABEL_WIDTH, entry.species.label.length * 13 + 8, available > 0 ? available * 0.4 : LABEL_WIDTH)
 		: 0);
