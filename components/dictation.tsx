@@ -5,7 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2Icon, MicIcon } from "lucide-react";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { isSpeechCancelled, useSpeech } from "@/components/speech/use-speech";
-import { transcribeAudio } from "@/components/speech/recognize";
+import { transcribeAudio, visibleDictationContext } from "@/components/speech/recognize";
+import { TranscriptRetryButton, useTranscriptRetry } from "@/components/speech/transcript-retry";
 import { Hint } from "@/components/ui/hint";
 import { deepgramListenUrl, type DictationLanguage } from "@/src/core";
 import { useDictationLanguage } from "@/components/dictation-preference";
@@ -238,6 +239,7 @@ export function rmsToMeter(rms: number): number {
  * window, one pending question, one target at a time.
  */
 let questionTarget: ((text: string) => void | Promise<void>) | null = null;
+let questionSpeech: Pick<DictationDestination, "append" | "context" | "replace"> | null = null;
 let composerTarget: ((text: string) => void) | null = null;
 
 /** File references use the very same default destination as dictation,
@@ -284,19 +286,29 @@ export function usePluginQuestionDictationTarget(append: (text: string) => void 
 	}, [append, claimed]);
 }
 
-export function useDictationTarget(append: (text: string) => void, claimed: boolean) {
+export function useDictationTarget(append: (text: string) => void, claimed: boolean, {
+	context, replace,
+}: Pick<DictationDestination, "context" | "replace"> = {}) {
 	useEffect(() => {
 		if (!claimed) return;
 		questionTarget = append;
+		const speech = { append, context, replace };
+		questionSpeech = speech;
 		return () => {
 			if (questionTarget === append) questionTarget = null;
+			if (questionSpeech === speech) questionSpeech = null;
 		};
-	}, [append, claimed]);
+	}, [append, claimed, context, replace]);
 }
 
 export type DictationPhase = "idle" | "connecting" | "recording" | "stopping";
 
-export interface DictationDestination { id: string; append: (text: string) => void | Promise<void> }
+export interface DictationDestination {
+	id: string;
+	append: (text: string) => void | Promise<void>;
+	context?: string;
+	replace?: (previous: string, revised: string) => boolean;
+}
 
 export type Dictation = {
 	phase: DictationPhase;
@@ -308,6 +320,7 @@ export type Dictation = {
 	finishFor: (destinationId: string) => Promise<void>;
 	/** Terminal-state explanation, shown inside the wide button (cleared on the next start). */
 	error: string | null;
+	revision?: ReturnType<typeof useTranscriptRetry>;
 	/** Latest observed RMS, 0..1 — sampled by the meter's own tick, never reset. */
 	levelRef: { current: number };
 	/** Not idle — from the click until the stop completes (the optimistic window). */
@@ -367,6 +380,8 @@ export function useDictation({ append, destination = "primary", disabled = false
 	const disabledRef = useRef(disabled);
 	disabledRef.current = disabled;
 	const [error, setError] = useState<string | null>(null);
+	const revision = useTranscriptRetry();
+	const { clear: clearRevision, setPending: setRevision } = revision;
 	/** Latest RMS from the worklet — the meter samples this (dictate pattern). */
 	const levelRef = useRef(0);
 	/** Fresh fallback for the next start; a live run retains its own target. */
@@ -546,7 +561,15 @@ export function useDictation({ append, destination = "primary", disabled = false
 			setError(DICTATION_ACTIVE_ELSEWHERE);
 			return;
 		}
-		const target = destination ?? { id: "main", append: primary ? questionTarget ?? appendRef.current : (text: string) => appendRef.current(text) };
+		const claimed = primary ? questionTarget : null;
+		const speech = questionSpeech?.append === claimed ? questionSpeech : null;
+		const target = destination ?? {
+			id: "main",
+			append: claimed ?? ((text: string) => appendRef.current(text)),
+			context: primary ? speech?.context ?? visibleDictationContext(document, !!claimed) : undefined,
+			replace: speech?.replace,
+		};
+		clearRevision();
 		destinationRef.current = target;
 		setDestinationId(target.id);
 		engineRef.current = "deepgram";
@@ -592,9 +615,21 @@ export function useDictation({ append, destination = "primary", disabled = false
 				const audio = await capture;
 				if (gen !== genRef.current) return;
 				setPhase("stopping");
-				const transcript = await transcribeAudio(audio, language);
+				const context = target.context ?? "";
+				const transcript = await transcribeAudio(audio, language, context);
 				if (gen !== genRef.current) return;
-				bufferRef.current.push(transcript.text);
+				if (transcript.text.trim()) {
+					bufferRef.current.push(transcript.text);
+					if (transcript.postprocessed === false) setRevision({
+						raw: transcript.rawText ?? transcript.text,
+						lang: transcript.lang || language,
+						context,
+						apply: (revised) => {
+							if (claimed && (questionTarget !== claimed || questionSpeech !== speech)) return false;
+							return target.replace?.(transcript.text, revised) ?? false;
+						},
+					});
+				}
 			} catch (cause) {
 				if (gen === genRef.current && !isSpeechCancelled(cause)) setError(t("lang.dictationUnavailable"));
 			} finally {
@@ -661,7 +696,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		// Mitigation B: the handshake fires the moment the graph is live,
 		// overlapping any remaining token wait — mic-gated, never before it.
 		openSocket(gen, token, language);
-	}, [openSocket, cleanup, getLanguage, owner, primary, setPhase, record, t]);
+	}, [openSocket, cleanup, getLanguage, owner, primary, setPhase, record, t, clearRevision, setRevision]);
 
 	const stop = useCallback(() => {
 		const gen = genRef.current;
@@ -773,6 +808,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		toggleFor,
 		finishFor,
 		error,
+		revision: destinationId === "main" ? revision : undefined,
 		levelRef,
 		active: phase !== "idle",
 		toggle,
@@ -848,7 +884,7 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 	}, [active]);
 
 	if (!active) {
-		return (
+		const micButton = (
 			<Hint
 				// The error line truncates in the button; its tooltip reveals it.
 				label={errorLabel ?? engineLabel}
@@ -868,12 +904,18 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 					disabled={disabled || blocked}
 					aria-label={errorLabel ? t("graph.dictation.failed", { error: errorLabel }) : engineLabel}
 					data-testid="dictation-toggle"
-					className="flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-border/50 bg-card/50 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground"
+					className="flex h-7 w-full min-w-0 items-center justify-center gap-1.5 rounded-md border border-border/50 bg-card/50 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground"
 				>
 					<MicIcon className="size-3.5" />
 					<span className="max-w-full truncate">{errorLabel ?? engineLabel}</span>
 				</button>
 			</Hint>
+		);
+		return (
+			<div className="flex w-full min-w-0 items-center gap-1">
+				{micButton}
+				{dictation.revision && <TranscriptRetryButton revision={dictation.revision} disabled={disabled || blocked} />}
+			</div>
 		);
 	}
 

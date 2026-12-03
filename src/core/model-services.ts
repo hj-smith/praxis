@@ -53,6 +53,7 @@ export const modelPurposes = [
   "review",
   "visual",
   "translation",
+  "speechTidy",
 ] as const;
 export const purposeModelSchema = z.object({
   provider: z.string().min(1),
@@ -69,6 +70,7 @@ export const modelServicesSchema = z.object({
       review: purposeModelSchema.optional(),
       visual: purposeModelSchema.optional(),
       translation: purposeModelSchema.optional(),
+      speechTidy: purposeModelSchema.optional(),
     })
     .default({}),
 });

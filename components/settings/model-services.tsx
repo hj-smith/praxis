@@ -686,7 +686,9 @@ export function ModelServicesPanel() {
                   });
                 }}
               >
-                <option value="">{purpose === "visual" ? t("services.visualDefault") : purpose === "translation" ? t("services.translationDefault") : t("services.legacy")}</option>
+                <option value="">{purpose === "visual" ? t("services.visualDefault")
+                  : purpose === "translation" ? t("services.translationDefault")
+                  : purpose === "speechTidy" ? t("services.speechTidyDefault") : t("services.legacy")}</option>
                 {pin &&
                   !view?.available.some(
                     (model) =>
