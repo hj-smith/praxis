@@ -17,7 +17,7 @@ const GAP = 12;
 const ARROW_WIDTH = 128;
 const PLUS_WIDTH = 22;
 const MIN_SPECIES_WIDTH = 108;
-const LABEL_WIDTH = 104;
+const LABEL_WIDTH = 144;
 
 type Entry = { species: ChemSpecies } | { operator: "+" | "→" };
 type ReportWidth = (url: string, width: number) => void;
@@ -279,20 +279,19 @@ function ChemReaction({ parsed, zh, onExpand }: { parsed: ParsedChemBlock; zh: b
 	const widths = entries.map(entry => "species" in entry
 		? Math.max(MIN_SPECIES_WIDTH, (imageWidths[chemSpeciesImageUrl(entry.species)] ?? 0) + 8)
 		: entry.operator === "→" ? ARROW_WIDTH : PLUS_WIDTH);
-	// Keep long names readable when a drawing is much narrower than its label.
-	const floors = entries.map(entry => "species" in entry && entry.species.label
-		? Math.min(LABEL_WIDTH, entry.species.label.length * 13 + 8, available > 0 ? available * 0.4 : LABEL_WIDTH)
-		: 0);
 	const naturalWidth = widths.reduce((sum, width) => sum + width, 0) + (entries.length - 1) * GAP;
-	const clampScale = (value: number) => Math.max(MIN_SCALE, Math.min(MAX_SCALE, value));
-	let scale = clampScale(available > 0 ? available / naturalWidth : MIN_SCALE);
-	for (let pass = 0; pass < 3 && available > 0; pass++) {
-		const fixed = widths.reduce((sum, width, i) => sum + (floors[i]! > width * scale ? floors[i]! : 0), 0);
-		const scalable = widths.reduce((sum, width, i) => sum + (floors[i]! > width * scale ? 0 : width), 0) + (entries.length - 1) * GAP;
-		scale = clampScale((available - fixed) / scalable);
-	}
-	const columns = widths.map((width, i) => Math.max(width * scale, floors[i]!));
-	const scrollable = available > 0 && widths.reduce((sum, width, i) => sum + Math.max(width * MIN_SCALE, floors[i]!), 0) + (entries.length - 1) * GAP * MIN_SCALE > available;
+	const scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, available > 0 ? available / naturalWidth : MIN_SCALE));
+	const scrollable = available > 0 && naturalWidth * MIN_SCALE > available;
+	// Drawings get the space first. Room left over (wide screens) widens the
+	// columns of named species so a long name wraps at ~10 characters, not ~4.
+	const columns = widths.map(width => width * scale);
+	let spare = available - (naturalWidth * scale);
+	entries.forEach((entry, i) => {
+		if (spare <= 0 || !("species" in entry) || !entry.species.label) return;
+		const extra = Math.min(spare, Math.max(0, Math.min(LABEL_WIDTH, entry.species.label.length * 13 + 8) - columns[i]!));
+		columns[i] = columns[i]! + extra;
+		spare -= extra;
+	});
 
 	return (
 		<div ref={viewport} data-testid="chem-reaction-scroll" className="min-w-0 snap-x snap-proximity overflow-x-auto pb-1"
