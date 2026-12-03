@@ -1,11 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, type RefObject } from "react";
+import { MOBILE_VIEWPORT_QUERY } from "./mobile-viewport";
 
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 export interface DockHeightMeasurements {
 	columnHeight: number;
+	/** Height left for the transcript, in layout pixels. */
+	transcriptReserve?: number;
 	/** Stats/toolbar and block padding, outside the scrolling viewport. */
 	outsideHeight: number;
 	/** Everything in the viewport except the animated shell. */
@@ -31,7 +34,7 @@ export interface DockHeightMeasurements {
 export const MIN_VISIBLE_LINES = 3;
 
 export function dockHeightBudget(m: DockHeightMeasurements) {
-	const available = Math.max(m.columnHeight - 32, 0);
+	const available = Math.max(m.columnHeight - (m.transcriptReserve ?? 32), 0);
 	const viewportMaxHeight = Math.max(available - m.outsideHeight, 0);
 	const shellMaxHeight = Math.max(viewportMaxHeight - m.beforeShellHeight, 0);
 	const naturalHeight = m.beforeShellHeight + m.shellBorderHeight + m.contentHeight;
@@ -91,7 +94,7 @@ export function naturalRegionHeight(region: HTMLElement, height: number): number
  * the costliest column's: its scroller's padding plus everything around the
  * scroller inside the column (wrapper padding, rows pinned beside it). A cap
  * at or below this leaves some scroller no content viewport at all. */
-export function regionChrome(region: HTMLElement): number {
+export function regionChrome(region: HTMLElement, scale = 1): number {
 	if (region.matches(SCROLL_AREA)) return edges(region);
 	let chrome = 0;
 	for (const scroller of region.querySelectorAll<HTMLElement>(SCROLL_AREA)) {
@@ -99,7 +102,7 @@ export function regionChrome(region: HTMLElement): number {
 		for (let el: HTMLElement = scroller; el.parentElement && el.parentElement !== region; el = el.parentElement) {
 			const parent = el.parentElement;
 			fixed += edges(parent);
-			for (const sibling of parent.children) if (sibling !== el) fixed += sibling.getBoundingClientRect().height;
+			for (const sibling of parent.children) if (sibling !== el) fixed += sibling.getBoundingClientRect().height / scale;
 		}
 		chrome = Math.max(chrome, fixed);
 	}
@@ -115,22 +118,26 @@ export const DOCK_HEIGHT_REGION = "[data-dock-height-region], [data-dock-scroll-
  * animated height out of both ancestor measurements, then substitute its
  * natural content and borders. This stays valid during a WAAPI height morph
  * and when the outer viewport is already capped. */
-export function syncDockHeight(elements: DockHeightElements, expanded: boolean) {
+export function syncDockHeight(elements: DockHeightElements, expanded: boolean, mobile = false) {
 	const { column, block, viewport, body, shell, content } = elements;
 	// QuestionDock keeps a laid-out form in an invisible h-0 wrapper;
 	// PracticeDock removes its form. Neither hidden form is a height input.
 	const question = expanded ? content.querySelector<HTMLElement>(DOCK_HEIGHT_REGION) : null;
-	const height = (el: HTMLElement) => el.getBoundingClientRect().height;
+	const scale = mobile ? pixels(getComputedStyle(document.documentElement).getPropertyValue("--lh-ui-scale")) || 1 : 1;
+	const height = (el: HTMLElement) => el.getBoundingClientRect().height / scale;
+	const columnHeight = column.clientHeight;
 	const shellStyle = getComputedStyle(shell);
 	const budget = dockHeightBudget({
-		columnHeight: column.clientHeight,
+		columnHeight,
+		// On a phone, keep room for the last message above the in-flow dock.
+		...(mobile ? { transcriptReserve: Math.min(80, columnHeight / 4) } : {}),
 		outsideHeight: Math.max(height(block) - height(viewport), 0),
 		beforeShellHeight: Math.max(height(body) - height(shell), 0),
 		shellBorderHeight: pixels(shellStyle.borderTopWidth) + pixels(shellStyle.borderBottomWidth),
 		contentHeight: height(content),
 		questionHeight: question ? height(question) : null,
-		questionPaddingHeight: question ? regionChrome(question) : 0,
-		questionMinContentHeight: question ? minContentHeight(question) : 0,
+		questionPaddingHeight: question ? regionChrome(question, scale) : 0,
+		questionMinContentHeight: question && !mobile ? minContentHeight(question) : 0,
 		...(question ? { questionNaturalHeight: naturalRegionHeight(question, height(question)) } : {}),
 	});
 	if (budget.questionMaxHeight === null) block.style.removeProperty("--dock-max-h");
@@ -169,15 +176,19 @@ export function useDockHeight({
 	onLayout?: () => void;
 }) {
 	const measure = useCallback(() => {
-		const column = scrollRef.current;
+		const transcript = scrollRef.current;
+		const mobile = window.matchMedia?.(MOBILE_VIEWPORT_QUERY).matches ?? false;
+		// The dock shares the column with the transcript on mobile. Measuring
+		// only the transcript there would subtract the dock on every resize.
+		const column = mobile ? transcript?.parentElement : transcript;
 		const block = blockRef.current;
 		const viewport = viewportRef.current;
 		const body = bodyRef.current;
 		const shell = shellRef.current;
 		const content = contentRef.current;
 		if (!column || !block || !viewport || !body || !shell || !content) return;
-		onScrollbarInset(Math.round((column.offsetWidth - column.clientWidth) / 2));
-		if (enabled) syncDockHeight({ column, block, viewport, body, shell, content }, expanded);
+		onScrollbarInset(mobile ? 0 : Math.round((column.offsetWidth - column.clientWidth) / 2));
+		if (enabled || mobile) syncDockHeight({ column, block, viewport, body, shell, content }, expanded, mobile);
 		else {
 			block.style.removeProperty("--dock-max-h");
 			viewport.style.removeProperty("max-height");
@@ -188,7 +199,7 @@ export function useDockHeight({
 		// ResizeObserver runs even when only a child field changed and React
 		// did not rerender DockOverlay. Keep its transcript reserve current,
 		// but never report a mid-morph height.
-		if (shell.getAnimations().length === 0) onHeight(block.getBoundingClientRect().height);
+		if (!mobile && shell.getAnimations().length === 0) onHeight(block.getBoundingClientRect().height);
 	}, [scrollRef, blockRef, viewportRef, bodyRef, shellRef, contentRef, expanded, enabled, onScrollbarInset, onHeight, onLayout]);
 
 	// Imperative constraints land before the overlay's later layout effect
@@ -200,7 +211,7 @@ export function useDockHeight({
 		let active = true;
 		const observedMeasure = () => { if (active) measure(); };
 		const observer = new ResizeObserver(observedMeasure);
-		for (const el of [scrollRef.current, blockRef.current, viewportRef.current, bodyRef.current, contentRef.current]) {
+		for (const el of [scrollRef.current, scrollRef.current?.parentElement, blockRef.current, viewportRef.current, bodyRef.current, contentRef.current]) {
 			if (el) observer.observe(el);
 		}
 		const question = expanded ? contentRef.current?.querySelector(DOCK_HEIGHT_REGION) : null;

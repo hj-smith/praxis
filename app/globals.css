@@ -1185,9 +1185,66 @@ body {
 
 /* Mobile layouts inherit the desktop palette and spacing primitives. */
 @media (max-width: 639px) {
+  :root {
+    --lh-system-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --font-ui: var(--lh-system-font);
+    --font-prose: var(--lh-system-font) !important;
+    --font-title: var(--lh-system-font) !important;
+    --font-label: var(--lh-system-font);
+  }
   .h-dvh { height: var(--lh-mobile-height, 100dvh); }
   [data-lh-menu] { max-width: calc(100vw - 24px); }
   [data-lh-menu] button { min-height: 44px; }
-  input, textarea, select { font-size: max(16px, 1em); }
+  :is(input, textarea, select, [contenteditable]:not([contenteditable="false"])) {
+    font-size: max(16px, calc(16px / var(--lh-ui-scale, 1)), 1em);
+  }
+  :is(textarea, [contenteditable]:not([contenteditable="false"])).lh-input {
+    font-size: max(var(--lh-prose-size), 16px, calc(16px / var(--lh-ui-scale, 1)));
+  }
   .lh-session-layout { max-width: 100vw; }
+
+  html[data-session-viewport] {
+    overflow: hidden;
+    overscroll-behavior: none;
+    --lh-session-height: calc(var(--lh-mobile-height, 100dvh) / var(--lh-ui-scale, 1));
+  }
+  html[data-session-viewport] body {
+    /* Keep the document out of the scroll chain. Fixed coordinates are
+       relative to the layout viewport, so compensate the visual offset once. */
+    position: fixed;
+    inset-inline: 0;
+    top: calc(var(--lh-mobile-top, 0px) / var(--lh-ui-scale, 1));
+    height: var(--lh-session-height);
+    min-height: 0;
+    overflow: clip;
+  }
+  html[data-session-viewport] .h-dvh { height: var(--lh-session-height); }
+  .lh-session-conversation {
+    display: flex;
+    flex-direction: column;
+    --lh-dock-spacer: 0px;
+  }
+  .lh-session-scroll {
+    flex: 1 1 0;
+    min-height: 0;
+    overscroll-behavior-y: contain;
+  }
+  .lh-session-dock {
+    position: relative;
+    inset: auto;
+    --lh-dock-right: auto;
+    flex: none;
+  }
+  .lh-session-dock-gradient { display: none; }
+  .lh-session-dock-block { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+  html[data-mobile-keyboard] .lh-session-dock-block { padding-bottom: 8px; }
+  html[data-mobile-keyboard] .lh-session-dock [data-testid="stats-summary"] { display: none; }
+  html[data-mobile-keyboard] .lh-session-dock-setup { display: none; }
+  html[data-mobile-keyboard] .lh-session-layout .lh-top-bar { height: 3rem; }
+  html[data-mobile-keyboard] .lh-session-layout .lh-keyboard-dismiss { display: inline-flex; }
+  html[data-mobile-keyboard] .lh-session-dock [data-testid="practice-dock"] [data-dock-scroll-area] { padding-block: 0.25rem; }
+  html[data-mobile-keyboard] .lh-session-dock [data-testid="practice-thinking-field"] .lh-input { min-height: 2.75rem; }
+  .lh-session-dock .lh-input {
+    max-height: min(12rem, max(4rem, calc(var(--lh-session-height) * 0.23)));
+  }
 }
