@@ -15,6 +15,7 @@ import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
 import { resolvePolicy, type FileAccessPolicy } from "../agent/tools/file-access.ts";
 import { convertPdf } from "../agent/subagents/pdf-ops.ts";
 import { extractOfficePages, ocrPdfImagePages } from "./office-ocr.ts";
+import { prepareHtmlForMarkdown } from "./library-preview.ts";
 import { createRecallStore, recallStore, type RecallCache, type RecallShard } from "../store/recall.ts";
 import { storeFileErrorResponse } from "../store/read-file.ts";
 import { fileAccessPolicy } from "./file-access.ts";
@@ -314,7 +315,10 @@ export function createRecallService(deps: RecallDependencies) {
 				// Re-check access even for unchanged cached sources: permissions can change between queries.
 				const absolute = resolveSourcePath(source.filePath, policy);
 				const stat = await fs.stat(absolute);
-				const stamp = `${absolute}:${libraryHashes.get(source.filePath) ?? `${stat.mtimeMs}:${stat.size}`}`;
+				const ext = path.extname(absolute).toLowerCase();
+				const isHtml = ext === ".html" || ext === ".htm";
+				// Reconvert existing HTML shards once so their old image payloads leave the index too.
+				const stamp = `${absolute}:${libraryHashes.get(source.filePath) ?? `${stat.mtimeMs}:${stat.size}`}${isHtml ? ":html-text-v2" : ""}`;
 				if (previous?.shards[key]?.fingerprint === stamp) {
 					shards[key] = previous.shards[key];
 					skipped.push(...previous.shards[key].skipped ?? []);
@@ -323,7 +327,6 @@ export function createRecallService(deps: RecallDependencies) {
 				const data = await deps.readSource(absolute);
 				const sourceSkipped: RecallCache["skipped"] = [];
 				let pages: Array<{ text: string; page?: number }>;
-				const ext = path.extname(absolute).toLowerCase();
 				if (ext === ".pdf") {
 					const converted = await convertPdf(new Uint8Array(data), Infinity);
 					if (converted.kind !== "converted") throw new Error(`PDF conversion: ${converted.kind}`);
@@ -354,7 +357,7 @@ export function createRecallService(deps: RecallDependencies) {
 					pages = extractOfficePages(ext, data);
 				} else {
 					const text = data.toString("utf8");
-					pages = [{ text: /\.html?$/i.test(absolute) ? htmlMarkdown.turndown(text) : text }];
+					pages = [{ text: isHtml ? htmlMarkdown.turndown(prepareHtmlForMarkdown(text)) : text }];
 				}
 				shards[key] = {
 					fingerprint: stamp,

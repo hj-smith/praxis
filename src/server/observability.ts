@@ -24,6 +24,7 @@ import { chatStore } from "../store/chats.ts";
 import { graphRevision } from "./graph.ts";
 import { catalogContextLimits } from "./model-catalog.ts";
 import { listJobs } from "./jobs.ts";
+import { readLibrarySources } from "./library.ts";
 import { jobCost } from "./pricing.ts";
 import { pluginWorkerActivities, type PluginWorkerActivity } from "./plugin-worker-activity.ts";
 import type { JobRecord } from "../core/contracts.ts";
@@ -52,11 +53,11 @@ export interface ActivityPluginWorker extends PluginWorkerActivity {
 /** One extraction-pipeline JOB (title joined), oldest first. Per-chunk
  *  jobs (owner, 2026-09-28): a multi-chunk source owns SEVERAL rows — id
  *  is the unique job key (source id, or "src#i"), chatId stays the SOURCE
- *  id (abort + chat links are source-scoped), and the title carries the
- *  "· i/N" part suffix. */
+ *  id for aborts, and the title carries the "· i/N" part suffix. */
 export interface ActivityExtraction {
 	id: string;
 	chatId: string;
+	openHref: string | null;
 	part?: { i: number; n: number };
 	title: string;
 	phase: ExtractionPhase;
@@ -94,19 +95,27 @@ export function activityFeed(): {
 			}
 		}
 	}
-	const extractions: ActivityExtraction[] = extractionStatuses().map((run) => ({
-		id: run.part ? `${run.chatId}#${run.part.i}` : run.chatId,
-		chatId: run.chatId,
-		part: run.part,
-		// The run's own label never reaches this feed (unlike the graph
-		// status route) — the chat store's title, or the bare id for notes
-		// sources, plus the chunk suffix when the source fanned out.
-		title:
-			(run.label ?? chatStore.getChat(run.chatId)?.title ?? run.chatId) +
-			(run.part ? ` · ${run.part.i}/${run.part.n}` : ""),
-		phase: run.phase,
-		startedAt: run.startedAt,
-	}));
+	const runs = extractionStatuses();
+	const chatById = new Map(chats.map((chat) => [chat.id, chat]));
+	// Library extraction uses the notes pipeline. Its source id matches the
+	// registered library file's id, so plain note imports need no chat link.
+	const libraryPaths = new Map(runs.some((run) => run.kind === "notes")
+		? readLibrarySources().map((source) => [source.id, source.filePath] as const)
+		: []);
+	const extractions: ActivityExtraction[] = runs.map((run) => {
+		const chat = run.kind === "chat" ? chatById.get(run.chatId) : undefined;
+		const filePath = run.kind === "notes" ? libraryPaths.get(run.chatId) : undefined;
+		return {
+			id: run.part ? `${run.chatId}#${run.part.i}` : run.chatId,
+			chatId: run.chatId,
+			openHref: chat ? `/chat/${encodeURIComponent(chat.id)}`
+				: filePath ? `/read?filePath=${encodeURIComponent(filePath)}` : null,
+			part: run.part,
+			title: (run.label ?? chat?.title ?? run.chatId) + (run.part ? ` · ${run.part.i}/${run.part.n}` : ""),
+			phase: run.phase,
+			startedAt: run.startedAt,
+		};
+	});
 	// A native createBackgroundTool job already owns its worker row and durable END.
 	// Acceptance and job linkage are synchronous, so the queued→running bridge
 	// cannot briefly expose both representations.

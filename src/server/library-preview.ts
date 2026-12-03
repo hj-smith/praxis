@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { parseHTML } from "linkedom";
+import TurndownService from "turndown";
 import { comparisonPath, resolvePolicy, type FileAccessPolicy } from "../agent/tools/file-access.ts";
 import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
 import { fileAccessPolicy } from "./file-access.ts";
@@ -53,6 +55,55 @@ export interface LibraryPreviewDependencies {
 }
 
 const OFFICE_PREVIEW_EXTENSIONS = new Set([".docx", ".pptx", ".epub", ".xlsx"]);
+const IMAGE_PLACEHOLDER = "〔图片〕";
+const embeddedUrl = /^\s*data:/i;
+const embeddedCssImage = /\burl\(\s*['"]?\s*data:image\//i;
+const imageMarkdown = new TurndownService();
+
+function htmlAttribute(element: Element, name: string): string {
+	return element.getAttribute(name) ?? Array.from(element.attributes).find((attr) => attr.name.toLowerCase() === name)?.value ?? "";
+}
+
+export function prepareHtmlForMarkdown(html: string, imagesAsMarkdown = false): string {
+	const { document } = parseHTML(html);
+	for (const element of document.querySelectorAll("*")) {
+		if (embeddedCssImage.test(htmlAttribute(element, "style")) || embeddedUrl.test(htmlAttribute(element, "background"))) {
+			if (element.localName === "body") element.prepend(`${IMAGE_PLACEHOLDER} `);
+			else element.before(`${IMAGE_PLACEHOLDER} `);
+		}
+		if (element.localName === "img") {
+			const src = htmlAttribute(element, "src");
+			const alt = htmlAttribute(element, "alt");
+			if (embeddedUrl.test(src) || (!src && /(?:^|,)\s*data:/i.test(htmlAttribute(element, "srcset")))) {
+				element.replaceWith(` ${alt.trim() || IMAGE_PLACEHOLDER} `);
+			} else if (imagesAsMarkdown && src) {
+				// The preview's XHTML converter keeps tables, but does not render img tags.
+				const image = document.createElement("img");
+				image.setAttribute("src", src);
+				image.setAttribute("alt", alt);
+				image.setAttribute("title", htmlAttribute(element, "title"));
+				const wrapper = document.createElement("div");
+				wrapper.appendChild(image);
+				element.replaceWith(imageMarkdown.turndown(wrapper));
+			}
+		} else if (element.localName === "a" && /^\s*data:image\//i.test(htmlAttribute(element, "href"))) {
+			for (const attr of Array.from(element.attributes)) {
+				if (attr.name.toLowerCase() === "href") element.removeAttribute(attr.name);
+			}
+		}
+	}
+
+	const hasEmbeddedStylesheetImage = Array.from(document.querySelectorAll("style"))
+		.some((style) => embeddedCssImage.test(style.textContent ?? ""));
+	if (hasEmbeddedStylesheetImage) {
+		const body = document.querySelector("body");
+		if (!body) return `<p>${IMAGE_PLACEHOLDER}</p>${document.toString()}`;
+		const marker = document.createElement("p");
+		marker.textContent = IMAGE_PLACEHOLDER;
+		body.prepend(marker);
+	}
+	return document.toString();
+}
 
 function canonicalKey(filePath: string): string {
 	const comp = comparisonPath(filePath);
@@ -257,7 +308,7 @@ export function createLibraryPreviewService(options: Partial<LibraryPreviewDepen
 			}
 
 			const rawText = rawBytes.toString("utf8");
-			const converted = /^\.html?$/i.test(ext) ? xhtmlToMarkdown(rawText) : rawText;
+			const converted = /^\.html?$/i.test(ext) ? xhtmlToMarkdown(prepareHtmlForMarkdown(rawText, true)) : rawText;
 			const pages = splitTextPages(converted);
 			const totalPages = Math.max(1, pages.length);
 			const safePage = Math.min(Math.max(1, requestedPage), totalPages);
