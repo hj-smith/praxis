@@ -4,10 +4,11 @@ import path from "node:path";
 import { PATHS } from "../../config.ts";
 import { resolveCommonChemSmiles } from "../core/visual-blocks.ts";
 
+const PUBCHEM_COMPOUND_BASE = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound";
 const PUBCHEM_SMILES_PNG_URL =
-	"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/PNG?image_size=large";
+	PUBCHEM_COMPOUND_BASE + "/smiles/PNG?image_size=large";
 const PUBCHEM_NAME_PNG_BASE =
-	"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name";
+	PUBCHEM_COMPOUND_BASE + "/name";
 const DEFAULT_PUBCHEM_TIMEOUT_MS = 6_000;
 const CACHE_CONTROL_IMMUTABLE_DAY = "public, max-age=86400";
 const CACHE_CONTROL_TRANSIENT = "public, max-age=300";
@@ -23,7 +24,7 @@ export interface ChemRenderResult {
 	contentType: "image/png" | "image/svg+xml; charset=utf-8";
 	cacheHit: boolean;
 	cacheable: boolean;
-	source: "cache-png" | "cache-svg" | "pubchem-smiles" | "pubchem-name";
+	source: "cache-png" | "cache-svg" | "pubchem-smiles" | "pubchem-name" | "cache-compact";
 }
 
 class ChemRenderError extends Error {
@@ -189,6 +190,176 @@ export async function renderChemImage(
 	return { body: png, contentType: "image/png", cacheHit: false, cacheable: true, source };
 }
 
+function pubChemRecord(
+	rawInput: string,
+	record: string,
+	options: ChemRenderOptions,
+): Promise<Response> {
+	const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+	const signal = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_PUBCHEM_TIMEOUT_MS);
+	const smiles = resolveCommonChemSmiles(rawInput).smiles;
+	return fetchImpl(`${PUBCHEM_COMPOUND_BASE}/smiles/${record}`, {
+		method: "POST",
+		headers: { "Content-Type": "application/x-www-form-urlencoded" },
+		body: new URLSearchParams({ smiles }),
+		signal,
+	}).then(response => {
+		if ((response.status === 400 || response.status === 404) && looksLikeCompoundName(smiles)) {
+			return fetchImpl(`${PUBCHEM_NAME_PNG_BASE}/${encodeURIComponent(smiles)}/${record}`, { signal });
+		}
+		return response;
+	});
+}
+
+async function molecularFormula(rawInput: string, options: ChemRenderOptions): Promise<string | undefined> {
+	const cacheDir = options.cacheDir ?? PATHS.chemCache;
+	const smiles = resolveCommonChemSmiles(rawInput).smiles;
+	const file = path.join(cacheDir, chemCacheKey(smiles) + ".formula");
+	try {
+		const cached = fs.readFileSync(file, "utf-8").trim();
+		if (cached) return cached;
+	} catch { /* Look up the formula when there is no cached result. */ }
+
+	const response = await pubChemRecord(rawInput, "property/MolecularFormula/JSON", options);
+	if (!response.ok) return;
+	const data = await response.json() as { PropertyTable?: { Properties?: Array<{ MolecularFormula?: unknown }> } };
+	const formula = data.PropertyTable?.Properties?.[0]?.MolecularFormula;
+	if (typeof formula !== "string" || !formula.trim()) return;
+	try {
+		fs.mkdirSync(cacheDir, { recursive: true });
+		writeBytesAtomicSync(file, new TextEncoder().encode(formula));
+	} catch { /* The property is still available without a writable cache. */ }
+	return formula;
+}
+
+// PubChem's 300 px depictions normally draw a bond at about 34 px. Larger
+// structures are fitted to the canvas. Recover their scale from the heavy-atom
+// coordinates in the same PubChem 2D record when the drawing fills an axis.
+const PUBCHEM_BOND_PX = 34;
+
+async function fittedDepictionScale(
+	rawInput: string, width: number, height: number, options: ChemRenderOptions,
+): Promise<number | undefined> {
+	if (Math.max(width, height) < 238) return 1;
+	try {
+		const response = await pubChemRecord(rawInput, "SDF?record_type=2d", options);
+		if (!response.ok) return;
+		const lines = (await response.text()).split(/\r?\n/);
+		const counts = lines[3] ?? "";
+		if (!counts.includes("V2000")) return;
+		const atomCount = Number(counts.slice(0, 3).trim());
+		const bonds = Number(counts.slice(3, 6).trim());
+		const atoms = lines.slice(4, 4 + atomCount).map(line => ({
+			x: Number(line.slice(0, 10)), y: Number(line.slice(10, 20)), element: line.slice(31, 34).trim(),
+		}));
+		const heavy = atoms.filter(atom => atom.element && atom.element !== "H");
+		if (heavy.length < 2) return;
+		const xs = heavy.map(atom => atom.x);
+		const ys = heavy.map(atom => atom.y);
+		const lengths = lines.slice(4 + atomCount, 4 + atomCount + bonds).flatMap(line => {
+			const a = atoms[Number(line.slice(0, 3).trim()) - 1];
+			const b = atoms[Number(line.slice(3, 6).trim()) - 1];
+			if (!a || !b || a.element === "H" || b.element === "H") return [];
+			return [Math.hypot(a.x - b.x, a.y - b.y)];
+		}).filter(length => Number.isFinite(length) && length > 0).sort((a, b) => a - b);
+		const bond = lengths[Math.floor(lengths.length / 2)];
+		const xSpan = Math.max(...xs) - Math.min(...xs);
+		const ySpan = Math.max(...ys) - Math.min(...ys);
+		const drawnBond = (width >= height ? width / xSpan : height / ySpan) * (bond ?? 0);
+		if (!Number.isFinite(drawnBond) || drawnBond <= 0) return;
+		return Math.max(1, Math.min(8, PUBCHEM_BOND_PX / drawnBond));
+	} catch {
+		// Keep the original depiction readable when its optional 2D record is unavailable.
+		return;
+	}
+}
+
+async function compactPng(
+	bytes: Uint8Array, rawInput: string, options: ChemRenderOptions,
+): Promise<{ body: Uint8Array; cacheable: boolean }> {
+	const photon = await import("@silvia-odwyer/photon-node");
+	const image = photon.PhotonImage.new_from_byteslice(bytes);
+	const width = image.get_width();
+	const height = image.get_height();
+	const pixels = image.get_raw_pixels();
+	image.free();
+
+	// PubChem's indexed PNGs use an opaque neutral matte (often #f5f5f5).
+	const matte = pixels[3] === 255 && pixels[0] === pixels[1] && pixels[0] === pixels[2] && pixels[0]! >= 240
+		? pixels[0]
+		: undefined;
+	let left = width;
+	let right = -1;
+	let top = height;
+	let bottom = -1;
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			const i = (y * width + x) * 4;
+			if (matte !== undefined) {
+				const ink = matte - Math.min(matte, pixels[i]!, pixels[i + 1]!, pixels[i + 2]!);
+				pixels[i + 3] = Math.round(pixels[i + 3]! * ink / matte);
+				// Reverse the matte while retaining the colors of anti-aliased atoms.
+				for (let channel = 0; ink > 0 && channel < 3; channel++) {
+					const color = matte - (matte - pixels[i + channel]!) * matte / ink;
+					pixels[i + channel] = Math.round(Math.min(255, Math.max(0, color)));
+				}
+			}
+			if (pixels[i + 3]! < 4) continue;
+			left = Math.min(left, x);
+			right = Math.max(right, x);
+			top = Math.min(top, y);
+			bottom = Math.max(bottom, y);
+		}
+	}
+	if (right < left) return { body: bytes, cacheable: false };
+	const scale = await fittedDepictionScale(rawInput, right - left + 1, bottom - top + 1, options);
+	const padding = 4;
+	const cropWidth = right - left + 1 + padding * 2;
+	const cropHeight = bottom - top + 1 + padding * 2;
+	const rgba = new Uint8Array(cropWidth * cropHeight * 4);
+	for (let y = top; y <= bottom; y++) {
+		const rowStart = (y * width + left) * 4;
+		rgba.set(pixels.subarray(rowStart, rowStart + (right - left + 1) * 4), ((y - top + padding) * cropWidth + padding) * 4);
+	}
+	const cropped = new photon.PhotonImage(rgba, cropWidth, cropHeight);
+	try {
+		if (scale === undefined || scale === 1) return { body: cropped.get_bytes(), cacheable: scale !== undefined };
+		const scaled = photon.resize(cropped, Math.round(cropWidth * scale), Math.round(cropHeight * scale), photon.SamplingFilter.Lanczos3);
+		try {
+			return { body: scaled.get_bytes(), cacheable: true };
+		} finally {
+			scaled.free();
+		}
+	} finally {
+		cropped.free();
+	}
+}
+
+async function renderCompactChemImage(
+	rawInput: string, options: ChemRenderOptions & { label?: string },
+): Promise<ChemRenderResult> {
+	const cacheDir = options.cacheDir ?? PATHS.chemCache;
+	const key = chemCacheKey(resolveCommonChemSmiles(rawInput).smiles, "compact-34px");
+	const compactPath = path.join(cacheDir, `${key}.png`);
+	try {
+		const cached = fs.readFileSync(compactPath);
+		if (isValidPngBytes(cached)) return {
+			body: cached, contentType: "image/png", cacheHit: true, cacheable: true, source: "cache-compact",
+		};
+	} catch { /* Continue without a disk cache hit. */ }
+
+	const raw = await renderChemImage(rawInput, options);
+	if (typeof raw.body === "string") return raw;
+	const compact = await compactPng(raw.body, rawInput, options);
+	if (compact.cacheable) {
+		try {
+			fs.mkdirSync(cacheDir, { recursive: true });
+			writeBytesAtomicSync(compactPath, compact.body);
+		} catch { /* The response works without a writable cache. */ }
+	}
+	return { ...raw, ...compact };
+}
+
 export function createChemRouteHandler(defaults?: ChemRenderOptions) {
 	return async function GET(request: Request): Promise<Response> {
 		const url = new URL(request.url);
@@ -200,7 +371,15 @@ export function createChemRouteHandler(defaults?: ChemRenderOptions) {
 		}
 
 		try {
-			const rendered = await renderChemImage(rawSmiles, { ...defaults, label });
+			const options = { ...defaults, label };
+			const view = url.searchParams.get("view");
+			if (view === "formula") {
+				const formula = await molecularFormula(rawSmiles, options);
+				return Response.json({ formula: formula ?? null }, {
+					headers: { "Cache-Control": formula ? CACHE_CONTROL_IMMUTABLE_DAY : CACHE_CONTROL_TRANSIENT },
+				});
+			}
+			const rendered = await (view === "compact" ? renderCompactChemImage : renderChemImage)(rawSmiles, options);
 			const body: BodyInit = typeof rendered.body === "string" ? rendered.body : new Uint8Array(rendered.body);
 			return new Response(body, {
 				status: 200,
