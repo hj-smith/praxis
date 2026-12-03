@@ -459,6 +459,23 @@ body {
 	margin: 0;
 }
 
+/* Tables already have a horizontal scroller, so the inline formula can
+ * use the text baseline directly and inherit the cell's prose size. */
+[data-session-surface] [data-streamdown="table"] :is(th, td) .katex:not(.katex-display .katex) {
+	display: inline;
+	font-size: inherit;
+	vertical-align: baseline;
+	padding: 0;
+	margin: 0;
+	overflow: visible;
+}
+[data-session-surface] [data-streamdown="table"] :is(th, td) .lh-nobreak:has(.katex) {
+	padding: 0;
+	margin: 0;
+	max-width: none;
+	overflow: visible;
+}
+
 /* ============================================================
  * Chrome melt (owner wave, 2026-09-19) — tables and code blocks stop
  * being boxes: blocks read as part of the message. These rules override
