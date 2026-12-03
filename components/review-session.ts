@@ -1,9 +1,24 @@
 /** The review session bodies (pure — no React), shared by the review door
  * and the remote MCP server (mcp/learnharness-mcp.ts). */
 import { englishT, type Locale, type T } from "@/lib/i18n/translate";
-import { reviewOpeningPrompt, type ReviewItem, type ReviewSnapshot } from "@/src/core";
+import { REVIEW_DEFAULTS, reviewOpeningPrompt, type ReviewItem, type ReviewSnapshot } from "@/src/core";
 
 export type ReviewGroup = ReviewSnapshot["groups"][number];
+export interface PreparedReview {
+	id: string;
+	groupKey: string;
+	status: "preparing" | "ready";
+}
+
+export function reviewGroupsForStart(snapshot: ReviewSnapshot): ReviewGroup[] {
+	return snapshot.groups.map((group) => {
+		if (group.picks.length > 0) return group;
+		const picks = snapshot.scheduled.filter((item) => item.routing !== "teaching"
+			&& (item.language ? `lang:${item.language.target}` : "knowledge") === group.key)
+			.slice(0, REVIEW_DEFAULTS.perSession);
+		return { ...group, picks };
+	});
+}
 
 export function reviewSessionBody(group: ReviewGroup, t: T = englishT, locale: Locale = "en") {
 	const routing: string[] = [];

@@ -7,8 +7,11 @@
 export * from "./chat-handler.ts";
 export * from "./events-stream.ts";
 export * from "./chats.ts";
+export { listChatsWithUnreadable } from "../store/chats.ts";
 export * from "./graph.ts";
 export * from "./review.ts";
+export { createSeededSession } from "./session-creation.ts";
+export { preparedReview, hiddenReviewId, openReview, scheduleReviewPreparation } from "./review-preparation.ts";
 export * from "./source-organization.ts";
 export * from "./source-deletion.ts";
 export { NotesImportError } from "../agent/subagents/extraction.ts";
