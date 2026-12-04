@@ -1228,8 +1228,8 @@ body {
   :root {
     --lh-system-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
     --font-ui: var(--lh-system-font);
-    --font-prose: var(--lh-system-font) !important;
-    --font-title: var(--lh-system-font) !important;
+    --font-prose: var(--lh-system-font);
+    --font-title: var(--lh-system-font);
     --font-label: var(--lh-system-font);
   }
   .h-dvh { height: var(--lh-mobile-height, 100dvh); }

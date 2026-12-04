@@ -806,7 +806,7 @@ export function Chat({
 	// session's current phase.
 	const phases = useMemo(() => phaseTimeline(messages), [messages]);
 
-	const { composerDraftRevision, composerEditRevision, textRef, applyText, recordComposerText, clearSentComposerText } = useComposerDraft(chatId);
+	const { draftError, composerDraftRevision, composerEditRevision, textRef, applyText, recordComposerText, clearSentComposerText } = useComposerDraft(chatId);
 	// Read the saved main slot live for setup. The session's selected model
 	// comes from its own ordinary model control.
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
@@ -2291,7 +2291,8 @@ export function Chat({
 							)
 						)
 					}
-					composer={
+					composer={<>
+						{draftError && <p role="status" className="text-xs text-muted-foreground">{draftError === "read" ? "无法读取本地草稿" : "草稿未保存"}</p>}
 						<ChatSessionComposer
 							// Stop aborts ANY in-flight turn (stream-reattach wave): the
 							// square renders while a reattached/wake turn runs too — the
@@ -2315,7 +2316,7 @@ export function Chat({
 							onNext={sendNext}
 							placeholder={nextReady ? t("main.practicePlaceholder") : undefined}
 						/>
-					}
+					</>}
 					onSubmitAnswer={(output) => {
 						if (!pending) return;
 						// THE ANSWER IS THE QUESTION CALL'S TOOL RESULT (fork 1, owner

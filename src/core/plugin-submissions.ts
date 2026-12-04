@@ -77,19 +77,15 @@ function object(value: unknown): Record<string, unknown> {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Submission must contain objects");
 	return value as Record<string, unknown>;
 }
-function keys(value: Record<string, unknown>, allowed: readonly string[], required: readonly string[] = allowed): void {
-	if (Object.keys(value).some(key => !allowed.includes(key)) || required.some(key => !Object.hasOwn(value, key))) throw new Error("Unexpected or missing submission fields");
-}
 function content(value: unknown): PluginSubmissionContent {
-	const item = object(value);
-	keys(item, ["text", "images"]);
-	if (typeof item.text !== "string") throw new Error("Submission text must be a string");
-	return { text: item.text, images: imageList(item.images) };
+	const item = object(value ?? {});
+	if (item.text !== undefined && typeof item.text !== "string") throw new Error("Submission text must be a string");
+	return { text: (item.text as string | undefined) ?? "", images: imageList(item.images ?? []) };
 }
 /** Structural browser validation only. Byte sniffing/normalization belongs to server admission. */
 export function preparePluginSubmissionImage(value: unknown): Readonly<ImageContent> {
 	const item = object(clonePluginQuestionJson(value));
-	keys(item, ["type", "data", "mimeType"]);
+
 	if (item.type !== "image" || typeof item.mimeType !== "string" || !imageMimeTypes.has(item.mimeType) || typeof item.data !== "string" || !base64.test(item.data) || item.data.replace(/=+$/, "").length % 4 === 1) throw new Error("Submission images require PNG, JPEG, WebP or GIF native base64 image blocks");
 	return { type: "image", data: item.data, mimeType: item.mimeType };
 }
@@ -107,7 +103,7 @@ export function validatePluginSubmissionImages(value: unknown): PluginSubmission
 /** Validate optional transport channels and omit empty image arrays on write. */
 export function preparePluginSubmissionImages(value: unknown): PluginSubmissionImages {
 	const item = object(clonePluginQuestionJson(value));
-	keys(item, ["answer", "thinking", "readingThinking"], []);
+
 	const result: Record<string, readonly Readonly<ImageContent>[]> = {};
 	for (const key of ["answer", "thinking", "readingThinking"] as const) {
 		if (!Object.hasOwn(item, key)) continue;
@@ -118,7 +114,7 @@ export function preparePluginSubmissionImages(value: unknown): PluginSubmissionI
 }
 export function preparePluginProblemSubmissionImages(value: unknown): PluginProblemSubmissionImages {
 	const item = object(clonePluginQuestionJson(value));
-	keys(item, ["submission", "thinking"], []);
+
 	const result: Record<string, readonly Readonly<ImageContent>[]> = {};
 	for (const key of ["submission", "thinking"] as const) if (Object.hasOwn(item, key)) {
 		const images = imageList(item[key]);
@@ -128,12 +124,20 @@ export function preparePluginProblemSubmissionImages(value: unknown): PluginProb
 }
 function builtinAnswer(value: unknown): PluginBuiltinSubmissionAnswer {
 	const item = object(value);
-	keys(item, ["dontKnow", "values", "other", "text", "confidence", "images"], ["images"]);
+
 	if (Object.hasOwn(item, "dontKnow") && typeof item.dontKnow !== "boolean") throw new Error("dontKnow must be boolean");
 	if (Object.hasOwn(item, "values") && (!Array.isArray(item.values) || item.values.some(value => typeof value !== "string"))) throw new Error("Answer values must be strings");
 	for (const key of ["other", "text"] as const) if (Object.hasOwn(item, key) && typeof item[key] !== "string") throw new Error(`Answer ${key} must be a string`);
 	if (Object.hasOwn(item, "confidence") && (typeof item.confidence !== "number" || !Number.isFinite(item.confidence))) throw new Error("Answer confidence must be finite");
-	return { ...item, images: imageList(item.images) } as unknown as PluginBuiltinSubmissionAnswer;
+	const { dontKnow, values, other, text, confidence } = item;
+	return {
+		...(dontKnow === undefined ? {} : { dontKnow: dontKnow as boolean }),
+		...(values === undefined ? {} : { values: values as string[] }),
+		...(other === undefined ? {} : { other: other as string }),
+		...(text === undefined ? {} : { text: text as string }),
+		...(confidence === undefined ? {} : { confidence: confidence as number }),
+		images: imageList(item.images ?? []),
+	};
 }
 function nonempty(value: PluginSubmissionContent): boolean { return !!value.text.trim() || value.images.length > 0; }
 /** Detach each hook's output before passing it to the next hook or the transport. */
@@ -141,19 +145,17 @@ export function preparePluginSubmission(input: unknown, target: PluginSubmission
 	const item = object(clonePluginQuestionJson(input));
 	if (item.type !== target.type) throw new Error("Submission type cannot change");
 	if (item.type === "text" || item.type === "thinking") {
-		keys(item, ["type", "content"]);
 		return { type: item.type, content: content(item.content) };
 	}
 	if (item.type === "plugin-problem-submission") {
-		keys(item, ["type", "submission", "submissionImages", "thinking"]);
-		return { type: "plugin-problem-submission", submission: item.submission as ImmutableJson, submissionImages: imageList(item.submissionImages), thinking: content(item.thinking) };
+		return { type: "plugin-problem-submission", submission: (item.submission ?? null) as ImmutableJson, submissionImages: imageList(item.submissionImages ?? []), thinking: content(item.thinking) };
 	}
-	keys(item, item.type === "answer" ? ["type", "answer", "thinking", "readingThinking"] : ["type", "answer", "answerImages", "thinking", "readingThinking"]);
+
 	const thinking = content(item.thinking), readingThinking = content(item.readingThinking);
 	const channels: readonly PluginSubmissionChannel[] = target.channels;
 	if ((!channels.includes("thinking") && nonempty(thinking)) || (!channels.includes("readingThinking") && nonempty(readingThinking))) throw new Error("Submission channel is not applicable");
 	if (item.type === "answer") return { type: "answer", answer: builtinAnswer(item.answer), thinking, readingThinking };
-	return { type: "plugin-question-answer", answer: item.answer as ImmutableJson, answerImages: imageList(item.answerImages), thinking, readingThinking };
+	return { type: "plugin-question-answer", answer: (item.answer ?? null) as ImmutableJson, answerImages: imageList(item.answerImages ?? []), thinking, readingThinking };
 }
 
 /** Validate raw fields against the private rendered question; buildAnswer remains the only grader. */

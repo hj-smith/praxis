@@ -5,10 +5,10 @@
  * discipline, same as the per-chat and defaults routes); sections are
  * independent, so partial writes can never clobber each other.
  *
- *   section ∈ general | chat | agent | appearance | graph | compaction | models | dictation
+ *   section ∈ general | agent | appearance | graph | compaction | models | dictation
  *   Body: the complete desired section object. Parse + validate strictly
  *   (server/settings-body.ts): a bad shape/type is a 400 carrying the
- *   supported list where one exists. The chat and models sections check the
+ *   supported list where one exists. The models section checks the
  *   provider, while IDs can be saved ahead of local catalog metadata. Thinking
  *   levels never reject a write (owner, interlude 2026-09-22): a pinned
  *   level CLAMPS to the named model's nearest supported level and the
@@ -28,26 +28,22 @@
  * lands here.
  */
 
-import { isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ChatSettings, type ModelsSettings } from "@/src/core";
-import { CACHE_RETENTIONS, MODEL_SLOTS } from "@/src/core/settings";
+import { CACHE_RETENTIONS, MODEL_SLOTS, isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ModelsSettings } from "@/src/core";
 import {
 	SETTINGS_SECTIONS,
+	parseSettingsBody,
+	storeFileErrorResponse,
 	allSegmentPaths,
-	clampChatLevel,
 	clampModelsLevels,
-	effectiveSettings,
 	fileAccessConfigurationError,
 	promptOverrides,
 	readSettingsRecord,
 	themeStore,
-	validateChatSettings,
 	validateModelsSettings,
 	writeSettingsRecord,
 	type SettingsBodyResult,
 } from "@/src/server";
 
-import { parseSettingsBody } from "@/src/server/settings-body";
-import { storeFileErrorResponse } from "@/src/store/read-file";
 
 export const dynamic = "force-dynamic";
 
@@ -94,12 +90,6 @@ async function putSection(request: Request, ctx: { params: Promise<{ section: st
 
 	// Section-specific cross-validation (against the catalog / the prompt
 	// store) — the parsers only see shapes.
-	if (section === "chat") {
-		const verdict = validateChatSettings(parsed.settings as ChatSettings);
-		if (!verdict.ok) {
-			return Response.json({ error: verdict.error, supported: verdict.supported }, { status: 400 });
-		}
-	}
 	// Unchanged pins can still refer to unavailable providers while other slots
 	// are being edited.
 	if (section === "models") {
@@ -149,20 +139,10 @@ async function putSection(request: Request, ctx: { params: Promise<{ section: st
 	// with a pinned thinking level NEVER errors — the pin clamps to the
 	// new model's nearest supported level (pi's nearest-clamp, the same
 	// translation piEngineForSpec applies at runtime) and the clamped
-	// value is what lands in the record. The chat section's bare levels
-	// clamp against the record's resolved strong slot (the chain's
-	// fallback); the models section's slots each carry their own model.
-	// The agent section lands HEALED when orphaned prompt switches were
-	// found above (the healed copy) — after every write the record and
-	// file reality agree.
-	const sectionOut =
-		section === "chat"
-			? clampChatLevel(parsed.settings as ChatSettings, effectiveSettings().models.strong)
-			: section === "models"
-				? clampModelsLevels(parsed.settings as ModelsSettings)
-				: section === "agent" && agentHealed
-					? agentHealed
-					: parsed.settings;
+	// value is what lands in the record.
+	const sectionOut = section === "models"
+		? clampModelsLevels(parsed.settings as ModelsSettings)
+		: section === "agent" && agentHealed ? agentHealed : parsed.settings;
 
 	// Read-modify-write ONE section of the record; everything else rides
 	// along untouched (other sections, unknown keys — sanitize preserves).

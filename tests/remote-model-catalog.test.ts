@@ -118,7 +118,7 @@ test("manual catalog refresh extends picker and engine, keeps routes and survive
 		...[
 			{ provider: "chatgpt" }, { cost: { ...row.cost, input: -1 } }, { maxTokens: 0 },
 			{ input: ["audio"] }, { thinkingLevelMap: { high: {} } }, { compat: { supportsLongCacheRetention: "no" } },
-			{ inputLimits: { images: { resize: { maxWidth: 20_000 } } } }, { samplingParams: { arbitrary: "unsupported" } },
+			{ inputLimits: { images: { resize: { maxWidth: -20_000 } } } }, { samplingParams: { arbitrary: "unsupported" } },
 		].map((overrides) => () => Response.json([{ ...row, ...overrides, id: "bad-eligible" }])),
 	]) {
 		pending.push(fail);
@@ -128,9 +128,10 @@ test("manual catalog refresh extends picker and engine, keeps routes and survive
 	}
 	pending.push(() => new Response(null, { status: 404 }));
 	assert.equal(await refreshModelCatalog(), "unchanged");
-	pending.push(() => Response.json([{ ...row, id: "test-second-vision" }]));
+	pending.push(() => Response.json([{ ...row, id: "test-second-vision", inputLimits: { images: { resize: { maxWidth: 20_000 } } } }]));
 	assert.equal(await refreshModelCatalog(), "updated");
 	assert.ok(collection.getModel("openai", row.id), "omissions must not invalidate a pin");
+	assert.equal(collection.getModel("openai", "test-second-vision")?.inputLimits?.images?.resize?.maxWidth, 20_000);
 	assert.equal(startupModels(scratch)[0]?.name, row.name);
 });
 

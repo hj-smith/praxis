@@ -41,7 +41,7 @@ after(async () => {
 	for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
 	await fs.rm(root, { recursive: true, force: true });
 });
-const blocked = /File-access configuration.*blocked/;
+const blocked = /File-access configuration.*Repair File access/;
 
 const unreadable = async (response: Promise<Response>) => {
 	const res = await response;
@@ -77,11 +77,11 @@ describe("persisted file-access policy", () => {
 		await stored({ version: 1, agent: { fileAccess: { restricted: false, folders: [b] } } });
 		assert.equal(resolveSourcePath("Study/notes.md"), path.join(a, "notes.md"));
 	});
-	it("malformed records and policies fail CLOSED with a safe actionable diagnostic", async () => {
+	it("malformed policies leave learner files readable and report an actionable diagnostic", async () => {
 		for (const value of [{ agent: null }, { agent: [] }, { agent: { fileAccess: null } }, { agent: { fileAccess: { restricted: "yes", folders: [a] } } }, { agent: { fileAccess: { folders: [a, 7] } } }]) {
 			await stored(value);
 			assert.equal(readFileAccessSettings().ok, false);
-			assert.throws(() => resolveSourcePath(path.join(a, "notes.md")), blocked);
+			assert.equal(resolveSourcePath(path.join(a, "notes.md")), path.join(a, "notes.md"));
 		}
 	});
 	it("a settings file whose content is not a JSON object is copied aside and the app runs on factory settings", async () => {
@@ -170,16 +170,16 @@ describe("settings HTTP and safe repair", () => {
 		assert.equal(result.fileAccessError[0].index, 0);
 		assert.match(result.fileAccessError[0].reason, /expected an absolute path/);
 	});
-	it("unrelated writes leave malformed policy on disk and retain its diagnostic", async () => {
+	it("saving settings replaces the malformed policy", async () => {
 		const fileAccess = { restricted: true, folders: [a, 7] };
 		await stored({ version: 1, agent: { tools: { pdf: false }, fileAccess } });
 		const response = await put("appearance", { theme: "catppuccin-latte" });
 		assert.equal(response.status, 200);
-		assert.match((await response.json()).fileAccessError, blocked);
+		assert.equal((await response.json()).fileAccessError, undefined);
 		assert.equal(readSettings()?.agent?.fileAccess, undefined);
-		assert.deepEqual(JSON.parse(await fs.readFile(SETTINGS_FILE, "utf8")).agent.fileAccess, fileAccess);
+		assert.equal(JSON.parse(await fs.readFile(SETTINGS_FILE, "utf8")).agent.fileAccess, undefined);
 		assert.deepEqual(readSettings()?.agent?.tools, { pdf: false });
-		assert.throws(() => resolveSourcePath(path.join(a, "notes.md")), blocked);
+		assert.equal(resolveSourcePath(path.join(a, "notes.md")), path.join(a, "notes.md"));
 	});
 	it("saving over corrupt settings keeps a byte-for-byte copy of the original", async () => {
 		const original = Buffer.from('{"version":1,');

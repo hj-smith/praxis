@@ -27,6 +27,6 @@ export async function POST(request: Request) {
 		const storeError = storeFileErrorResponse(error);
 		if (storeError) return storeError;
 		console.error("[graph] light learning failed:", error instanceof Error ? error.message : error);
-		return Response.json({ error: "Learning action failed" }, { status: 502 });
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 502 });
 	}
 }

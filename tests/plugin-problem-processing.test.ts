@@ -115,7 +115,7 @@ test("intercepted practice submissions keep native images separate from JSON and
   const blocks = wire[0]!.content as { type: string; text?: string }[];
   assert.equal(blocks.filter(block => block.type === "image").length, 2);
   assert.equal(blocks.some(block => block.type === "text" && block.text?.includes(image.data)), false);
-  assert.throws(() => parseChatInput({ ...f.submission, images: { readingThinking: [image] } }), /Invalid/);
+  assert.deepEqual(parseChatInput({ ...f.submission, images: { readingThinking: [image] } }), { ...parseChatInput(f.submission), images: {} });
 });
 
 test("plugin practice 409 responses never automatically repost processing", async () => {

@@ -371,7 +371,7 @@ export function GraphLearningDrawer({ node, canLearn, known, knownBusy, routeOpe
 					if (!question.trim()) return;
 					void run<{ answer: string }>("ask", { question }, (data) => setAnswer(data.answer));
 				}}>
-					<textarea value={question} onChange={(e) => setQuestion(e.target.value)} rows={2} maxLength={2000}
+					<textarea value={question} onChange={(e) => setQuestion(e.target.value)} rows={2}
 						aria-label={t("graph.learn.ask")} placeholder={t("graph.learn.askPlaceholder")}
 						className="min-h-11 min-w-0 flex-1 resize-y rounded-md border bg-card px-2 py-1.5 text-base" />
 					<button type="submit" className={buttonClass} disabled={!!busy || !question.trim()}>{t("graph.learn.send")}</button>

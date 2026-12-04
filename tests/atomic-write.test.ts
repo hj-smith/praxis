@@ -1,8 +1,7 @@
 /**
  * Crash-safe store writes (#403): src/store/atomic-write.ts. Each save must
- * leave the old bytes or the complete new bytes on the rename path. The
- * opt-in Windows in-place fallback retains the old interruption risk and
- * keeps the temp if writing fails midway. The Windows cases fake the
+ * keep the old bytes or replace them with the complete new bytes. A Windows
+ * sharing violation through the retry deadline leaves both copies. Tests model the
  * rename errors that held files raise; scripts in the verify skill hold real
  * files open.
  */
@@ -108,49 +107,21 @@ describe("writeFileAtomicSync", () => {
 		assert.equal(warn.mock.callCount(), 0, "the rename landed; no in-place fallback");
 	});
 
-	it("modeled Windows: files held past the retry are saved in place instead of failing", (t) => {
+	it("modeled Windows: files held past retry keep both complete copies", (t) => {
 		modelWindows(t);
 		const file = target("record.json", "old");
-		t.mock.method(fs, "renameSync", () => { throw fail("EPERM"); });
-		const warn = t.mock.method(console, "warn", () => {});
-		const started = Date.now();
-		writeFileAtomicSync(file, "new", { allowInPlaceFallback: true });
-		assert.ok(Date.now() - started < 1000, "the retry is short");
-		assert.equal(fs.readFileSync(file, "utf-8"), "new");
-		assert.deepEqual(temps(file), []);
-		assert.match(String(warn.mock.calls[0]?.arguments[0]), /held open/);
-	});
-
-	it("modeled Windows: fallbacks that cannot open the file fail and keep the old file", (t) => {
-		modelWindows(t);
-		const file = target("record.json", "old");
-		t.mock.method(fs, "renameSync", () => { throw fail("EPERM"); });
+		const rename = t.mock.method(fs, "renameSync", () => { throw fail("EPERM"); });
 		const open = fs.openSync;
 		t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
-			if (args[0] === file) throw fail("EBUSY");
+			assert.notEqual(args[0], file, "never open the active file for writing");
 			return open(...args);
 		});
-		const warn = t.mock.method(console, "warn", () => {});
-		assert.throws(() => writeFileAtomicSync(file, "new", { allowInPlaceFallback: true }), { code: "EBUSY" });
+		assert.throws(() => writeFileAtomicSync(file, "new"), { code: "EPERM" });
+		assert.ok(rename.mock.callCount() > 1);
 		assert.equal(fs.readFileSync(file, "utf-8"), "old");
-		assert.deepEqual(temps(file), []);
-		assert.equal(warn.mock.callCount(), 0, "nothing was saved");
-	});
-
-	it("modeled Windows: fallbacks that fail midway keep the complete temp file", (t) => {
-		modelWindows(t);
-		const file = target("record.json", "old");
-		t.mock.method(fs, "renameSync", () => { throw fail("EPERM"); });
-		const write = fs.writeFileSync;
-		let writes = 0;
-		t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof write>) => {
-			if (++writes === 2) throw fail("ENOSPC"); // the in-place write, after the temp's
-			return write(...args);
-		});
-		assert.throws(() => writeFileAtomicSync(file, "new", { allowInPlaceFallback: true }), { code: "ENOSPC" });
-		const kept = temps(file);
-		assert.equal(kept.length, 1);
-		assert.equal(fs.readFileSync(path.join(path.dirname(file), kept[0]!), "utf-8"), "new");
+		const [copy] = temps(file);
+		assert.ok(copy);
+		assert.equal(fs.readFileSync(path.join(path.dirname(file), copy), "utf8"), "new");
 	});
 
 	it("Windows: writing a read-only file reports EPERM and preserves its contents", onWindows, () => {
@@ -203,29 +174,19 @@ describe("writeFileAtomicSync", () => {
 		assert.ok(fs.lstatSync(link).isSymbolicLink(), "the unsuccessful replacement leaves the link intact");
 		assert.equal(fs.readFileSync(real, "utf-8"), "old", "the referent was never truncated or written");
 		assert.equal(warn.mock.callCount(), 0, "no in-place save was performed");
-		assert.deepEqual(temps(link), []);
+		assert.equal(temps(link).length, 1);
 	});
 
-	for (const code of ["EPERM", "EACCES", "EBUSY"]) {
-		for (const allowInPlaceFallback of [false, true]) {
-			it(`modeled Windows ${code}: in-place fallback is ${allowInPlaceFallback ? "enabled" : "disabled by default"}`, (t) => {
-				modelWindows(t);
-				const file = target("record.json", "old");
-				const rename = t.mock.method(fs, "renameSync", () => { throw fail(code); });
-				const warn = t.mock.method(console, "warn", () => {});
-				if (allowInPlaceFallback) {
-					writeFileAtomicSync(file, "new", { allowInPlaceFallback: true });
-					assert.equal(fs.readFileSync(file, "utf-8"), "new");
-					assert.equal(warn.mock.callCount(), 1);
-				} else {
-					assert.throws(() => writeFileAtomicSync(file, "new"), { code });
-					assert.equal(fs.readFileSync(file, "utf-8"), "old");
-					assert.equal(warn.mock.callCount(), 0);
-				}
-				assert.ok(rename.mock.callCount() > 1, "sharing violations were retried");
-				assert.deepEqual(temps(file), []);
-			});
-		}
+	for (const code of ["EACCES", "EBUSY"]) {
+		it("preserves both copies after retrying " + code, (t) => {
+			modelWindows(t);
+			const file = target("record.json", "old");
+			const rename = t.mock.method(fs, "renameSync", () => { throw fail(code); });
+			assert.throws(() => writeFileAtomicSync(file, "new"), { code });
+			assert.ok(rename.mock.callCount() > 1);
+			assert.equal(fs.readFileSync(file, "utf8"), "old");
+			assert.equal(temps(file).length, 1);
+		});
 	}
 
 	it("mode applies to the new file", { skip: process.platform === "win32" && "Windows has no POSIX modes" }, () => {

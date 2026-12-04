@@ -29,7 +29,7 @@ export class SessionStarter {
 			if (typeof result.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(result.id)) throw new Error(OPENING_PROMPT_FAILURE);
 			this.created = { identity, id: result.id };
 		}
-		if (!stashOpeningPrompt(this.created.id, openingPrompt)) throw new Error(OPENING_PROMPT_FAILURE);
+		if (openingPrompt.trim() && !stashOpeningPrompt(this.created.id, openingPrompt)) throw new Error(OPENING_PROMPT_FAILURE);
 		return `/chat/${this.created.id}`;
 	}
 }

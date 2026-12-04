@@ -13,6 +13,7 @@ import { jobStore } from "../store/jobs.ts";
 import { settingsStore } from "../store/settings.ts";
 import { themeStore } from "../store/themes.ts";
 import { resolveSettings, type EffectiveSettings } from "../core/settings-resolution.ts";
+import { StoreFileError } from "../store/read-file.ts";
 import { syncCustomProvider } from "./custom-provider.ts";
 /** The wired adapters. Satisfies core/graph.ts's GraphDeps structurally. */
 export const stores = {
@@ -42,4 +43,8 @@ export function effectiveSettings(): EffectiveSettings {
 
 // Boot: register the custom endpoint (when configured) into piModels(); the
 // POST /api/custom-provider route re-syncs after every connect.
-syncCustomProvider();
+try { syncCustomProvider(); }
+catch (error) {
+	if (!(error instanceof StoreFileError)) throw error;
+	console.warn("[settings]", error.message);
+}

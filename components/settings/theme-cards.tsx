@@ -260,7 +260,7 @@ export function ThemeCards({
 										<span className="truncate">{themeName(theme)}</span>
 									</span>
 									<span className="shrink-0 rounded-sm border border-border px-1.5 font-ui text-xs uppercase tracking-wider text-muted-foreground">
-										{theme.builtin ? modeLabel(theme.mode) : t("upstream.themeCustom")}
+										{theme.readError ?? (theme.builtin ? modeLabel(theme.mode) : t("upstream.themeCustom"))}
 									</span>
 								</span>
 							</button>
@@ -323,11 +323,11 @@ export function ThemeCards({
 						<button type="button" className="lh-button" disabled={busy} onClick={() => void run(async () => { await mutate(theme.id, "/restore", { method: "POST" }); })}>
 							{t("main.restoreSession")}
 						</button>
-						{!theme.builtin && <button type="button" className="lh-button text-destructive" disabled={busy} onClick={() => {
+						<button type="button" className="lh-button text-destructive" disabled={busy} onClick={() => {
 							if (window.confirm(zh ? `彻底删除「${themeName(theme)}」？删了就找不回来了。` : `Permanently delete ${themeName(theme)}? You can’t recover it.`)) {
 								void run(async () => { await mutate(theme.id, "?purge=1", { method: "DELETE" }); });
 							}
-						}}>{zh ? "彻底删除" : "Delete permanently"}</button>}
+						}}>{zh ? "彻底删除" : "Delete permanently"}</button>
 					</li>)}
 				</ul> : <p className="text-sm text-muted-foreground">{zh ? "回收站是空的" : "The trash is empty."}</p>)}
 			</div>

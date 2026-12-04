@@ -128,7 +128,7 @@ describe("sanitizeUserSettings", () => {
 		const fraction = sanitizeUserSettings({ version: 1, graph: { extractionChunkTokens: 1024.9 } });
 		assert.equal(fraction?.graph?.extractionChunkTokens, 1024, "fractions floor to whole tokens");
 		const tiny = sanitizeUserSettings({ version: 1, graph: { extractionChunkTokens: 10 } });
-		assert.equal(tiny?.graph?.extractionChunkTokens, 500, "below the floor clamps UP — penny-batches are a cost bug, not a preference");
+		assert.equal(tiny?.graph?.extractionChunkTokens, 10, "small positive budgets are retained");
 		for (const junk of [0, -1000, NaN, Infinity, "4096", null, true]) {
 			const dropped = sanitizeUserSettings({ version: 1, graph: { extractionChunkTokens: junk } });
 			assert.equal(dropped?.graph?.extractionChunkTokens, undefined, `junk ${String(junk)} drops`);

@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomUUID } from "node:crypto";
+import { writeFileAtomicSync } from "./atomic-write.ts";
 import type { PluginTaskRecordStore } from "../core/ports.ts";
 import type { PluginTaskRecord } from "../core/plugin-workers.ts";
 import { safePluginDataDirectory, type CorePluginDataLocation } from "./plugin-data-paths.ts";
@@ -14,7 +14,11 @@ const nonnegative = (v: unknown) => typeof v === "number" && Number.isFinite(v) 
 function validate(value: unknown, expected: string): PluginTaskRecord {
 	const invalid = () => { throw new Error(`Corrupt or unsupported plugin task record: ${expected}`); };
 	if (!object(value)) return invalid();
-	const r = value;
+	const r: Record<string, unknown> = {
+		version: 1, id: expected, input: null, prompt: "", turns: 0, purpose: "user", messages: [],
+		createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
+		...value,
+	};
 	if (typeof r.version !== "number" || !Number.isInteger(r.version) || r.version < 1 || r.id !== expected || !safeId(r.id) || !safeId(r.definitionId) || typeof r.requestId !== "string" || !r.requestId.length) return invalid();
 	if (!timestamp(r.createdAt) || !timestamp(r.updatedAt) || typeof r.prompt !== "string" || !Object.hasOwn(r, "input")) return invalid();
 	if (r.maxTurns !== undefined && (!Number.isSafeInteger(r.maxTurns) || (r.maxTurns as number) < 1)) return invalid();
@@ -31,7 +35,7 @@ function validate(value: unknown, expected: string): PluginTaskRecord {
 		if (Object.hasOwn(r, "result") || !timestamp(r.completedAt) || !object(r.error) || typeof r.error.message !== "string" || !["no_result", "max_turns", "timeout", "run_error", "storage_error", "cancelled", "interrupted"].includes(r.error.code as string)) return invalid();
 		if ((r.status === "cancelled" && r.error.code !== "cancelled") || (r.status === "interrupted" && r.error.code !== "interrupted")) return invalid();
 	} else if (Object.hasOwn(r, "result") || r.error !== undefined || r.completedAt !== undefined) return invalid();
-	if (!Array.isArray(r.messages) || !r.messages.length || !r.messages.every(m => object(m) && typeof m.role === "string" && ["user", "assistant", "toolResult"].includes(m.role) && nonnegative(m.timestamp) && (typeof m.content === "string" || Array.isArray(m.content)))) return invalid();
+	if (!Array.isArray(r.messages) || !r.messages.every(m => object(m) && typeof m.role === "string" && ["user", "assistant", "toolResult"].includes(m.role) && nonnegative(m.timestamp) && (typeof m.content === "string" || Array.isArray(m.content)))) return invalid();
 	for (const m of r.messages) {
 		if (m.role === "assistant" && (typeof m.api !== "string" || typeof m.provider !== "string" || typeof m.model !== "string" || !Array.isArray(m.content) || !object(m.usage) || !["stop", "length", "toolUse", "error", "aborted", "deferred"].includes(m.stopReason))) return invalid();
 		if (m.role === "toolResult" && (typeof m.toolCallId !== "string" || typeof m.toolName !== "string" || !Array.isArray(m.content) || typeof m.isError !== "boolean")) return invalid();
@@ -47,7 +51,7 @@ function validate(value: unknown, expected: string): PluginTaskRecord {
 
 /** Atomic one-file-per-task plugin-local records. One writer per directory;
  * this is not an interprocess lock. Never falls back past corrupt JSON. */
-export function createPluginTaskRecordStore(directory: string): PluginTaskRecordStore {
+export function createPluginTaskRecordStore(directory: string): PluginTaskRecordStore & { list(strict?: boolean): PluginTaskRecord[] } {
 	// Plugin data directories are runtime inputs, never deployment assets.
 	const root = dataPath(directory);
 	const filename = (id: string) => {
@@ -75,14 +79,19 @@ export function createPluginTaskRecordStore(directory: string): PluginTaskRecord
 	};
 	return {
 		get,
-		list() {
+		list(strict = false) {
 			if (!directoryExists()) return [];
 			let files: string[];
 			try { files = fs.readdirSync(/* turbopackIgnore: true */ root); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
-			return files.filter(name => name.endsWith(".json")).sort().map(name => {
-				const record = get(name.slice(0, -5));
-				if (!record) throw new Error(`Plugin task disappeared during list: ${name}`);
-				return record;
+			return files.filter(name => name.endsWith(".json")).sort().flatMap(name => {
+				try {
+					const record = get(name.slice(0, -5));
+					return record ? [record] : [];
+				} catch (error) {
+					if (strict) throw error;
+					console.warn("[plugin task] Unable to read " + name, error);
+					return [];
+				}
 			});
 		},
 		save(record) {
@@ -93,18 +102,10 @@ export function createPluginTaskRecordStore(directory: string): PluginTaskRecord
 			directoryExists();
 			const target = dataWriteTarget(file);
 			const targetDirectory = path.dirname(target);
-			const temp = dataPath(targetDirectory, `.${record.id}.${randomUUID()}.tmp`);
-			let descriptor: number | undefined;
-			try {
-				descriptor = fs.openSync(temp, "wx", 0o600);
-				fs.writeFileSync(descriptor, data, "utf8"); fs.fsyncSync(descriptor); fs.closeSync(descriptor); descriptor = undefined;
-				fs.renameSync(temp, target);
-				if (process.platform !== "win32") {
-					const dir = fs.openSync(targetDirectory, "r"); try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
-				}
-			} finally {
-				if (descriptor !== undefined) fs.closeSync(descriptor);
-				try { fs.unlinkSync(temp); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+			writeFileAtomicSync(target, data, { mode: 0o600 });
+			if (process.platform !== "win32") {
+				const dir = fs.openSync(targetDirectory, "r");
+				try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
 			}
 		},
 	};
@@ -138,7 +139,7 @@ export function readPluginTaskRecord(rootPluginsDirectory: string, pluginId: str
 		if (record && requestId !== undefined && record.requestId !== requestId) throw new Error("Plugin task/request identity mismatch");
 		return record;
 	}
-	const matching = store.list().filter(record => record.requestId === requestId);
+	const matching = store.list(true).filter(record => record.requestId === requestId);
 	if (matching.length > 1) throw new Error("Duplicate plugin task request identity");
 	return matching[0] ?? null;
 }
@@ -162,7 +163,7 @@ export function recoverPluginTaskRecords(rootPluginsDirectory: string, core?: Co
 			const store = createPluginTaskRecordStore(directory);
 			// Read/validate the whole package first: corruption must not cause
 			// partially reinterpreted task histories within that package.
-			const records = store.list();
+			const records = store.list(true);
 			const requests = new Set<string>();
 			for (const record of records) { if (requests.has(record.requestId)) throw new Error("Duplicate plugin task request identity"); requests.add(record.requestId); }
 			for (const record of records) {

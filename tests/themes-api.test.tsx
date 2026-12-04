@@ -229,6 +229,15 @@ describe("importing a theme file makes it a selectable card; a bad file leaves n
 		assert.equal((await post({ name: "护眼绿", colors })).status, 201);
 	});
 
+	it("imports without a name or palette and repairs individual invalid colors", async () => {
+		const response = await post({ colors: { accent: "#123456", text: "invalid" } });
+		assert.equal(response.status, 201);
+		const { theme } = await response.json() as { theme: Theme };
+		assert.equal(theme.name, "未命名主题");
+		assert.deepEqual(theme.colors, { ...DEFAULT_THEME.colors, accent: "#123456" });
+		assert.equal((await post({})).status, 201);
+	});
+
 	it("a name taken by a preset or an earlier import gets a numbered id", async () => {
 		const first = (await (await post({ ...ayu, name: "Default" })).json()) as { theme: Theme };
 		assert.equal(first.theme.id, "default-2");
@@ -264,13 +273,19 @@ describe("theme recycle bin", () => {
 		assert.deepEqual((await catalog()).trashed, []);
 	});
 
-	it("built-ins hide and restore; only custom themes can be purged; unknown ids are a 404", async () => {
+	it("built-ins can be restored or permanently removed from the personal catalog", async () => {
 		assert.equal((await del(mocha.id)).status, 200);
 		assert.ok(!(await list()).some((theme) => theme.id === mocha.id));
 		assert.deepEqual((await catalog()).trashed.map((t) => t.id), [mocha.id]);
-		assert.equal((await del(mocha.id, true)).status, 400);
 		assert.equal((await restore(mocha.id)).status, 200);
 		assert.ok((await list()).some((theme) => theme.id === mocha.id));
+		assert.equal((await del(mocha.id, true)).status, 400);
+		assert.equal((await del(mocha.id)).status, 200);
+		assert.equal((await del(mocha.id, true)).status, 200);
+		assert.ok(!(await list()).some(theme => theme.id === mocha.id));
+		assert.ok(!(await catalog()).trashed.some(theme => theme.id === mocha.id));
+		assert.ok(readSettingsRecord()?.appearance?.purgedBuiltinThemes?.includes(mocha.id));
+		assert.equal((await restore(mocha.id)).status, 404);
 		assert.equal((await del("nope")).status, 404);
 	});
 

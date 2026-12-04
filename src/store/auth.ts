@@ -16,7 +16,7 @@ import type { AuthStore } from "../core/ports.ts";
 import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import { CUSTOM_AUTH_BINDING, parseCustomAuthBinding, type CustomAuthBinding } from "../core/custom-provider-auth.ts";
 import { writeFileAtomicSync } from "./atomic-write.ts";
-import { readJsonIfExists, StoreFileError } from "./read-file.ts";
+import { parseStoreJson, readJsonIfExists, readTextIfExists, StoreFileError } from "./read-file.ts";
 
 /** The raw JSON object, or {} when the file does not exist. */
 function readMap(): Record<string, unknown> {
@@ -45,15 +45,7 @@ export function readAuthVars(): Record<string, string> {
 }
 
 export const authStore: AuthStore = {
-	authVars() {
-		// Runtime consumers keep using the environment if auth.json cannot be read.
-		try {
-			return readAuthVars();
-		} catch (error) {
-			if (error instanceof StoreFileError) return {};
-			throw error;
-		}
-	},
+	authVars: readAuthVars,
 	setAuthVar(name, value) {
 		assertOrdinaryVar(name);
 		const map = readMap();
@@ -71,10 +63,7 @@ export const authStore: AuthStore = {
 
 /** Custom-only edits validate the private pair and preserve unrelated values. */
 function readCustomMap(): Record<string, unknown> {
-	const raw = readJsonIfExists(AUTH_FILE);
-	if (raw === undefined) return {};
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Custom authorization storage unavailable");
-	const map = raw as Record<string, unknown>;
+	const map = readMap();
 	if (Object.hasOwn(map, CUSTOM_AUTH_BINDING) && !parseCustomAuthBinding(map[CUSTOM_AUTH_BINDING])) throw new Error("Invalid custom authorization record");
 	if (Object.hasOwn(map, CUSTOM_PROVIDER.envVar) && typeof map[CUSTOM_PROVIDER.envVar] !== "string") throw new Error("Invalid custom credential record");
 	return map;
@@ -89,7 +78,13 @@ export function readCustomAuth() {
 }
 /** Replace just the custom pair in ONE existing atomic record write. */
 export function writeCustomAuth(binding: CustomAuthBinding | undefined, fileKey: string | undefined): void {
-	const map = readCustomMap();
+	const text = readTextIfExists(AUTH_FILE);
+	let raw: unknown;
+	if (text !== undefined) {
+		try { raw = parseStoreJson(AUTH_FILE, text); }
+		catch (error) { if (!(error instanceof StoreFileError)) throw error; }
+	}
+	const map = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
 	if (binding && !parseCustomAuthBinding(JSON.stringify(binding))) throw new Error("Invalid custom authorization record");
 	if (fileKey === undefined) delete map[CUSTOM_PROVIDER.envVar];
 	else Object.defineProperty(map, CUSTOM_PROVIDER.envVar, { value: fileKey, enumerable: true, configurable: true, writable: true });

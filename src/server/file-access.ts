@@ -17,7 +17,10 @@ export function expandFolder(folder: string, home: string = os.homedir()): strin
 
 export function fileAccessPolicy(): FileAccessPolicy {
 	const result = readFileAccessSettings();
-	if (!result.ok) throw new Error(result.error);
+	if (!result.ok) {
+		if (result.unreadable) throw new Error(result.error);
+		return { restricted: false, folders: [] };
+	}
 	const { restricted, folders } = result.settings;
 	return {
 		restricted,

@@ -45,7 +45,7 @@ export function buildPlanItems(input: PlanInputs, caps: PlanCaps, previous?: Dai
  const oldById = new Map(oldItems.map(item => [item.item_id, item]));
  const active = (id: string) => !oldById.get(id)?.trashedAt;
  const names = new Map(review.scheduled.map(x => [x.id, x.name]));
- const add = (item: Omit<PlanItem, "order" | "status">) => items.push({ ...item, title: item.title.slice(0, 120), order: items.length + 1, status: "open" });
+ const add = (item: Omit<PlanItem, "order" | "status">) => items.push({ ...item, order: items.length + 1, status: "open" });
  const sort = (a: ReviewItem, b: ReviewItem) => Date.parse(a.due) - Date.parse(b.due) || (a.retrievability ?? 1) - (b.retrievability ?? 1) || a.id.localeCompare(b.id);
  const reviews = [...[...review.dueReviews].sort(sort), ...[...review.dueNew].sort(sort)].filter(x => x.routing !== "teaching" && active(`review:${x.id}`)).slice(0, caps.reviews);
  for (const r of reviews) add({ item_id: `review:${r.id}`, kind: "review", title: r.name, reason: reviewReason(r, now, names), refs: { prop_ids: [r.id] }, due: r.due, retrievability: r.retrievability });

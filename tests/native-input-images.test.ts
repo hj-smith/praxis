@@ -21,8 +21,10 @@ test("native text and steer inputs accept image-only explicit data but never inf
 		const raw = { type, text: "", images: [image], ...(type === "steer" ? { id: "steer-1" } : {}) };
 		const parsed = type === "steer" ? parseUserSteerInput(raw) : parseChatInput(raw);
 		assert.deepEqual(parsed, raw);
+		const extension = { ...raw, images: [{ ...image, url: "blob:any" }] };
+		assert.deepEqual(type === "steer" ? parseUserSteerInput(extension) : parseChatInput(extension), raw);
 		assert.throws(() => type === "steer" ? parseUserSteerInput({ ...raw, images: [] }) : parseChatInput({ ...raw, images: [] }));
-		for (const invalid of ["diagram.png", { ...image, data: "data:image/png;base64,AAAA" }, { ...image, data: "%%%" }, { ...image, mimeType: "image/svg+xml" }, { ...image, url: "blob:any" }]) {
+		for (const invalid of ["diagram.png", { ...image, data: "data:image/png;base64,AAAA" }, { ...image, data: "%%%" }, { ...image, mimeType: "image/svg+xml" }]) {
 			assert.throws(() => type === "steer" ? parseUserSteerInput({ ...raw, images: [invalid] }) : parseChatInput({ ...raw, images: [invalid] }));
 		}
 	}
@@ -76,7 +78,7 @@ test("plugin input image channels stay outside JSON and empty channels are omitt
 	const base = { type: "plugin-question-answer", questionId: "question-1", occurrence, answer: false };
 	assert.deepEqual(parseChatInput({ ...base, images: { answer: [image], thinking: [] } }), { ...base, images: { answer: [image] } });
 	assert.deepEqual(parseChatInput({ ...base, images: { answer: [], readingThinking: [] } }), base);
-	assert.throws(() => parseChatInput({ ...base, images: { unexpected: [image] } }));
+	assert.deepEqual(parseChatInput({ ...base, images: { unexpected: [image] } }), base);
 	assert.throws(() => parseChatInput({ ...base, images: { answer: ["drawing.png"] } }));
 });
 

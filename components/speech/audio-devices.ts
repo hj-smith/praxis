@@ -102,8 +102,9 @@ export function useAudioDevices(): AudioDeviceList {
 		if (!navigator.mediaDevices?.enumerateDevices) return;
 		try {
 			setDevices(await navigator.mediaDevices.enumerateDevices());
-		} catch {
-			setDevices([]);
+			setError(null);
+		} catch (error) {
+			setError(error instanceof Error ? error.message : String(error));
 		}
 	}, []);
 

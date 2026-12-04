@@ -29,15 +29,14 @@ export function parseDirectAudioFeedback(response: string): DirectSpeechFeedback
 	try { data = JSON.parse(json); }
 	catch { throw invalid(); }
 	const nonempty = (value: unknown): value is string => typeof value === "string" && Boolean(value.trim());
-	if (!data || typeof data.verbatimTranscript !== "string" || typeof data.recast !== "string"
-		|| !Array.isArray(data.chineseTerms) || !Array.isArray(data.observations)) throw invalid();
-	if (!data.chineseTerms.every((term) => nonempty(term?.chinese) && nonempty(term?.english))
-		|| !data.observations.every((note) => categories.includes(note?.category)
-			&& typeof note?.excerpt === "string" && nonempty(note?.detail))) throw invalid();
+	if (!data || typeof data.verbatimTranscript !== "string" || typeof data.recast !== "string") throw invalid();
+	const terms = Array.isArray(data.chineseTerms) ? data.chineseTerms : [];
+	const observations = Array.isArray(data.observations) ? data.observations : [];
 	return {
 		verbatimTranscript: data.verbatimTranscript,
-		chineseTerms: data.chineseTerms.map(({ chinese, english }) => ({ chinese, english })),
-		observations: data.observations.slice(0, 3).map(({ category, excerpt, detail }) => ({ category, excerpt, detail })),
+		chineseTerms: terms.filter(term => nonempty(term?.chinese) && nonempty(term?.english)).map(({ chinese, english }) => ({ chinese, english })),
+		observations: observations.filter(note => categories.includes(note?.category)
+			&& typeof note?.excerpt === "string" && nonempty(note?.detail)).slice(0, 3).map(({ category, excerpt, detail }) => ({ category, excerpt, detail })),
 		recast: data.recast,
 	};
 }
@@ -162,7 +161,7 @@ export function createAntigravitySpeechWorker({
 					const event = parseAntigravityLine(line);
 					if (event?.type === "result") {
 						if (!event.ok) reject(cliFailure(event.error));
-						else if (reads !== 1) reject(failed("Antigravity did not read the recording exactly once"));
+						else if (reads < 1) reject(failed("Antigravity did not read the recording"));
 						else {
 							try { resolve(parseDirectAudioFeedback(event.response)); }
 							catch (cause) { reject(cause); }
