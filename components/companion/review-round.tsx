@@ -11,6 +11,7 @@ import { MicrophoneInput } from "@/components/speech/microphone-input";
 import { useSpeech } from "@/components/speech/use-speech";
 import { Volume2 } from "lucide-react";
 import { ReviewButton } from "@/components/review-button";
+import { ToolContentResponse } from "@/components/ai-elements/message";
 import { companionAPI } from "./api";
 type Assessment = {
   grade: RecordInput["grade"];
@@ -179,24 +180,31 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
             {t("companion.copy027")}
             {index + 1} / {queue!.items.length} {t("companion.copy028")}
           </p>
-          <p className="whitespace-pre-wrap break-words text-base">
-            {item.prompt_text}
+          <div className="flex items-start gap-2 text-base" data-testid="review-prompt">
+            <div className="min-w-0 flex-1 overflow-x-auto">
+              <ToolContentResponse>{item.prompt_text}</ToolContentResponse>
+            </div>
             {item.speak && (
               <button
                 type="button"
-                className="ml-2 inline-flex translate-y-0.5 rounded p-1 text-muted-foreground hover:bg-accent"
+                className="mt-0.5 inline-flex shrink-0 rounded p-1 text-muted-foreground hover:bg-accent"
                 aria-label={t("words.listen")}
                 onClick={() => void speech.speak(item.speak!.text, { lang: item.speak!.lang })}
               >
                 <Volume2 className="size-4" />
               </button>
             )}
-          </p>
+          </div>
           {Array.from({ length: hints }, (_, i) => (
-            <p key={i} className="text-sm">
-              {t("companion.copy029")}
-              {i + 1}：{item.hints[`R${i + 1}` as keyof CompanionItem["hints"]]}
-            </p>
+            <div key={i} className="space-y-1 text-sm" data-testid={`review-hint-${i + 1}`}>
+              <p className="font-medium text-muted-foreground">
+                {t("companion.copy029")}
+                {i + 1}：
+              </p>
+              <ToolContentResponse>
+                {item.hints[`R${i + 1}` as keyof CompanionItem["hints"]]}
+              </ToolContentResponse>
+            </div>
           ))}
           {!revealed && (
             <>
@@ -274,18 +282,26 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
           )}
           {revealed && (
             <>
-              <div className="space-y-2 whitespace-pre-wrap break-words">
+              <div className="space-y-2 break-words" data-testid="review-expected">
                 <h3 className="font-medium">{t("companion.copy039")}</h3>
-                <p>{item.expected}</p>
-                <ul className="list-disc pl-5">
-                  {item.rubric.map((point, i) => (
-                    <li key={i}>{point}</li>
-                  ))}
-                </ul>
+                <div className="overflow-x-auto">
+                  <ToolContentResponse>{item.expected}</ToolContentResponse>
+                </div>
+                {item.rubric.length > 0 && (
+                  <ul className="list-disc space-y-1 pl-5">
+                    {item.rubric.map((point, i) => (
+                      <li key={i}>
+                        <ToolContentResponse>{point}</ToolContentResponse>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
-              <p role="status">
-                {assessment?.reason ?? t("companion.copy040")}
-              </p>
+              <div role="status" data-testid="review-assessment-reason">
+                <ToolContentResponse>
+                  {assessment?.reason ?? t("companion.copy040")}
+                </ToolContentResponse>
+              </div>
               <div className="flex flex-wrap gap-2">
                 {Object.entries(grades).map(([grade, label]) => (
                   <button
