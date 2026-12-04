@@ -59,7 +59,9 @@ function withPayload(test: (fixture: {
 			write(`examples/plugins/${id}/dist/main.js`, "export function activate() {};");
 		}
 		for (const file of ["SKILL.md", "README.md"]) write(`skills/learnharness-plugins/${file}`, fs.readFileSync(new URL(`../skills/learnharness-plugins/${file}`, import.meta.url), "utf8"));
-		write(path.join(STANDALONE, "server.js"));
+		const config = { outputFileTracingRoot: root, repoRoot: root, turbopack: { root }, output: "standalone" };
+		write(path.join(STANDALONE, "server.js"), `const nextConfig = ${JSON.stringify(config)}\n`);
+		write(path.join(STANDALONE, ".next", "required-server-files.json"), JSON.stringify({ config, appDir: root, relativeAppDir: "" }));
 		write(path.join(".next", "static", "runtime.js"));
 		write(path.join("public", "asset.txt"));
 		write(path.join(STANDALONE, PROMPT));
@@ -106,11 +108,16 @@ describe("desktop standalone payload", () => {
 
 	it("removes traced authoring sources/installers/dev Electron, preserving runtime modules and native binaries", () => {
 		withPayload(({ root, write, run }) => {
-			for (const extra of [path.join("dist", "old.app", "nested.dmg"), path.join("node_modules", "electron", "dist", "electron.exe"), path.join("plugins", "rich-code-blocks", "tests", "browser.mjs")]) {
+			for (const extra of [
+				path.join("dist", "old.app", "nested.dmg"), path.join("node_modules", "electron", "dist", "electron.exe"),
+				path.join("plugins", "rich-code-blocks", "tests", "browser.mjs"),
+			]) {
 				// BOTH copies exist: curation must not touch the real repo's build/runtime.
 				write(extra);
 				write(path.join(STANDALONE, extra));
 			}
+			write(path.join(STANDALONE, ".git"), `gitdir: ${root}/git-metadata`);
+			write(path.join(STANDALONE, "tests", "remote-updater.test.ts"));
 			const runtime = [
 				"node_modules/@earendil-works/pi-ai/dist/index.js",
 				"node_modules/@earendil-works/pi-agent-core/dist/index.js",
@@ -119,8 +126,21 @@ describe("desktop standalone payload", () => {
 				"node_modules/electron-updater/out/main.js",
 			];
 			for (const file of runtime) write(path.join(STANDALONE, file));
+			const alias = path.join(root, STANDALONE, ".next", "node_modules", "canvas-test-alias");
+			if (process.platform === "win32") {
+				fs.mkdirSync(path.dirname(alias), { recursive: true });
+				fs.symlinkSync(path.join(root, STANDALONE, "node_modules", "@napi-rs", "canvas-darwin-arm64"), alias, "junction");
+			}
 			const result = run();
 			assert.equal(result.status, 0, String(result.stderr));
+			assert.equal(fs.existsSync(path.join(root, STANDALONE, ".git")), false);
+			assert.equal(fs.existsSync(path.join(root, STANDALONE, "tests")), false);
+			const manifest = JSON.parse(fs.readFileSync(path.join(root, STANDALONE, ".next", "required-server-files.json"), "utf8"));
+			assert.equal(manifest.appDir, ".");
+			assert.deepEqual(manifest.config, { turbopack: {}, output: "standalone" });
+			const entry = fs.readFileSync(path.join(root, STANDALONE, "server.js"), "utf8");
+			assert.ok(entry.endsWith('const nextConfig = {"turbopack":{},"output":"standalone"}\n'));
+			assert.ok(!entry.includes(JSON.stringify(root).slice(1, -1)));
 			assert.equal(fs.existsSync(path.join(root, STANDALONE, "dist")), false);
 			assert.equal(fs.existsSync(path.join(root, STANDALONE, "plugins")), false);
 			assert.ok(fs.existsSync(path.join(root, "plugins", "rich-code-blocks", "tests", "browser.mjs")));
@@ -130,6 +150,10 @@ describe("desktop standalone payload", () => {
 			assert.ok(fs.existsSync(path.join(root, "dist", "old.app", "nested.dmg")));
 			assert.ok(fs.existsSync(path.join(root, "node_modules", "electron", "dist", "electron.exe")));
 			for (const file of runtime) assert.ok(fs.existsSync(path.join(root, STANDALONE, file)), file);
+			if (process.platform === "win32") {
+				assert.equal(fs.existsSync(alias), false);
+				assert.match(entry, /"canvas-test-alias":\["@napi-rs\/canvas-darwin-arm64",""\]/);
+			}
 			assert.ok(fs.existsSync(path.join(root, STANDALONE, ".next", "static", "runtime.js")));
 			assert.ok(fs.existsSync(path.join(root, STANDALONE, "public", "asset.txt")));
 			for (const asset of ["scripts/plugin-loader.cjs", "public/plugin-loader.js", "plugin-authoring/docs/plugin-authoring.md", "plugin-authoring/docs/plugin-question-contract.md", "plugin-authoring/docs/plugin-session-extension-contract.md", "plugin-authoring/docs/plugin-tree-contract.md", "plugin-authoring/types/index.d.ts", "plugin-authoring/examples/plugins/hello-plugin/dist/manifest.json", "plugin-authoring/examples/plugins/hello-plugin/dist/main.js", "plugin-authoring/SKILL.md", "plugin-authoring/README.md", "plugin-authoring/bundle.json", "plugin-authoring/tools/install-plugin-local.mjs", "plugin-authoring/docs/plugin-api/README.md", "plugin-authoring/plugins/flashcards/src/backend.cjs", "plugin-authoring/plugins/ui-showcase/src/gallery.ts", "public/plugin-authoring/learnharness-plugins.zip"]) {

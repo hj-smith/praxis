@@ -64,7 +64,8 @@ let cached: { target: Target; at: number } | undefined;
 
 function desktopRuntimeFiles(): string[] {
 	const appData = process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming");
-	return [path.join(appData, "LearnHarness", "desktop-server.json"), path.join(appData, "LearnHarness-dev", "desktop-server.json")];
+	return ["Praxis", "Praxis-dev", "LearnHarness", "LearnHarness-dev"]
+		.map((profile) => path.join(appData, profile, "desktop-server.json"));
 }
 
 async function candidates(): Promise<Target[]> {

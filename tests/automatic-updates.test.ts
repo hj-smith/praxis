@@ -256,7 +256,7 @@ it("packaged Praxis boots and opens another window without starting the updater 
 		loadURL(target: string) { assert.equal(target, url); }
 	}
 	const app = Object.assign(new EventEmitter(), {
-		isPackaged: true, setName() {}, getPath: () => "/fixture/user-data",
+		isPackaged: true, setName: (name: string) => assert.equal(name, "Praxis"), getPath: () => "/fixture/user-data",
 		requestSingleInstanceLock: () => true, whenReady: async () => {},
 		quit: () => assert.fail("the original process must keep running"),
 		exit: (code: number) => exits.push(code),
@@ -287,7 +287,6 @@ it("packaged Praxis boots and opens another window without starting the updater 
 			if (id === "node:http") return { get: (_url: string, ready: (response: unknown) => void) => { ready({ statusCode: 200, resume() {} }); return { on() {} }; } };
 			if (id === "node:child_process") return { spawn: () => Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() }) };
 			if (id === "electron-updater") return { autoUpdater: { on() {}, checkForUpdates() { requests.push("updater"); return Promise.resolve(null); } } };
-			if (id === "./startup-messages.cjs") return { dismissalStore() {}, startMessages() { requests.push("https://learnharness.ai/startup-messages.json"); } };
 			return mainRequire(id);
 		},
 		__dirname: path.dirname(mainFile), process: processStub, URL, AbortSignal,
@@ -312,9 +311,8 @@ it("packaged Praxis boots and opens another window without starting the updater 
 			requestPermission(win.webContents, permission, result => assert.equal(result, true), { requestingUrl: url });
 		}
 	}
-	assert.deepEqual(requests, ["http://127.0.0.1:3000/api/health"]);
+	assert.deepEqual(requests, []);
 	assert.equal(modules.includes("electron-updater"), false);
-	assert.equal(modules.includes("./startup-messages.cjs"), false);
 	assert.deepEqual(intervals, []);
 	assert.equal(listeners.has("lh:update-install"), false);
 	assert.equal(handles.has("lh:update:check"), false);
