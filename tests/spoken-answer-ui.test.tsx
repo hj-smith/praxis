@@ -95,6 +95,7 @@ describe("recorded answers", () => {
 	let assessmentFails = false;
 	let microphoneDenied = false;
 	let emptyTranscript = false;
+	let direct = false;
 	let holdResponseFor: "stt" | "assess" | "analyze" | null = null;
 	let analysisFails: "recognition" | "analysis" | "network" | false = false;
 	let releaseResponse: (() => void) | undefined;
@@ -132,6 +133,7 @@ describe("recorded answers", () => {
 			} },
 			fetch: { configurable: true, value: async (url: string, init: RequestInit) => {
 				// The question card also prepares its visual aids in the background.
+				if (url === "/api/language/notebook") return Response.json({ ok: true });
 				if (url === "/api/illustrate") return Response.json({ ok: false }, { status: 502 });
 				requests.push({ url, form: init.body as FormData });
 				const response = url.endsWith("/assess")
@@ -140,6 +142,12 @@ describe("recorded answers", () => {
 						? analysisFails === "recognition" ? Response.json({ detail: "recognition_failed" }, { status: 503 })
 							: analysisFails === "network" ? new Response("404 page not found", { status: 404 }) : Response.json({
 							...analysis, transcript: emptyTranscript ? "" : analysis.transcript, analysisFailed: analysisFails === "analysis",
+							...(direct && {
+								transcript: (init.body as FormData).get("text") ? "I analyze semiconductor." : "Um, I analysis 半导体.",
+								lang: "en", scoringMode: "direct-audio", postprocessed: false, recast: "I analyze semiconductors.",
+								observations: [{ category: "grammar", excerpt: "I analysis", detail: "Use a verb here." }],
+								chineseTerms: [{ chinese: "半导体", english: "semiconductor" }],
+							}),
 						})
 						: Response.json({ text: emptyTranscript ? "" : "我们四位。", lang: "zh", words: [], durationMs: 1500 });
 				if (holdResponseFor && url.endsWith(`/${holdResponseFor}`)) {
@@ -170,6 +178,7 @@ describe("recorded answers", () => {
 		analysisFails = false;
 		microphoneDenied = false;
 		emptyTranscript = false;
+		direct = false;
 		holdResponseFor = null;
 		releaseResponse = undefined;
 		host = document.createElement("div");
@@ -234,6 +243,8 @@ describe("recorded answers", () => {
 		assert.match(notes, /\/s\/ often sounds like \/ʂ\//);
 		assert.match(notes, /Stopped mid-sentence: after “我们” 0\.8 s/);
 		assert.match(notes, /Fairly flat/);
+		assert.doesNotMatch(notes, /70%/);
+		assert.equal(host.querySelector("svg[role=img]"), null);
 		assert.ok(host.querySelector('[data-testid="speech-marked-transcript"]'));
 		const textarea = host.querySelector("textarea")!;
 		await act(async () => {
@@ -264,15 +275,53 @@ describe("recorded answers", () => {
 		assert.equal(host.querySelector('[role="alert"]'), null);
 	});
 
-	it("retries recognition once if analysis could not recognise any text", async () => {
+	it("retries the original audio on analyze without silently using STT", async () => {
 		let result: SpokenAnswer | undefined;
 		await mount(<MicrophoneInput lang="en" analyse onTranscript={(value) => { result = value; }} />);
 		analysisFails = "recognition";
 		await click("Speak your answer");
 		await click("Stop recording");
-		assert.deepEqual(requests.map(({ url }) => url), ["/api/speech/analyze", "/api/speech/stt"]);
+		assert.deepEqual(requests.map(({ url }) => url), ["/api/speech/analyze"]);
+		assert.ok(host.querySelector('[role="alert"]'));
+		analysisFails = false;
+		await click("Retry recognition");
+		assert.deepEqual(requests.map(({ url }) => url), ["/api/speech/analyze", "/api/speech/analyze"]);
+		assert.equal(await (requests[1]!.form.get("audio") as File).text(), await (requests[0]!.form.get("audio") as File).text());
 		assert.equal(result!.transcript, "我们四位。");
 		assert.equal(host.querySelector('[role="alert"]'), null);
+	});
+
+	it("shows playback before feedback and attaches the second take to the first answer", async () => {
+		let response: AnswerRequest = {};
+		function Harness() {
+			const [value, setValue] = useState<AnswerRequest>({});
+			return <SpokenAnswerInput input={{ ...input, lang: "en", expected: undefined }} value={value}
+				onChange={(next) => { response = next; setValue(next); }} idPrefix="direct-spoken" />;
+		}
+		await mount(<Harness />);
+		direct = true;
+		holdResponseFor = "analyze";
+		await click("Speak your answer");
+		await click("Stop recording");
+		assert.ok(host.querySelector('audio[aria-label="Original recording"]'));
+		assert.equal(host.querySelector('[data-testid="direct-speech-feedback"]'), null);
+		await act(async () => releaseResponse!());
+		assert.equal(host.querySelector("mark")!.textContent, "半导体");
+		assert.doesNotMatch(host.textContent!, /Rough reference|Retry cleanup/);
+		assert.equal(requests[0]!.form.get("enhance"), null);
+		await click("Save word");
+		assert.match(host.textContent!, /Saved/);
+		await click("Shadow this version");
+		holdResponseFor = null;
+		await click("Record your shadowing");
+		await click("Stop recording");
+		assert.equal(requests[1]!.form.get("text"), "I analyze semiconductors.");
+		assert.ok(host.querySelector('audio[aria-label="Shadowing recording"]'));
+		assert.equal(response.spoken!.transcript, "Um, I analysis 半导体.");
+		assert.deepEqual(response.spoken!.assessment!.shadowPractice, {
+			target: "I analyze semiconductors.", transcript: "I analyze semiconductor.",
+			observations: [{ category: "grammar", excerpt: "I analysis", detail: "Use a verb here." }],
+		});
 	});
 
 	it("does not re-upload a recording when the gateway loses the analysis response", async () => {

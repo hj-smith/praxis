@@ -5,8 +5,8 @@ import { LoaderCircleIcon, MicIcon, SquareIcon } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import type { SpokenAnswer } from "@/src/core";
-import { analysisSummary, analyzeAudio, assessAudio, assessmentSummary, transcribeAudio } from "./recognize";
+import { isForeignSpokenLang, type SpokenAnswer } from "@/src/core";
+import { analysisSummary, analyzeAudio, assessAudio, assessmentSummary, SpeechAnalysisError, transcribeAudio } from "./recognize";
 import type { SpeechAnalysis } from "./types";
 import { isMicrophoneUnavailable, isSpeechCancelled, useSpeech } from "./use-speech";
 import { TranscriptRetryButton, useTranscriptRetry } from "./transcript-retry";
@@ -14,6 +14,8 @@ import { TranscriptRetryButton, useTranscriptRetry } from "./transcript-retry";
 export interface MicrophoneInputProps {
 	lang: string;
 	expected?: string;
+	native?: string;
+	onAudioRecorded?: (audio: Blob) => void;
 	/** The question on screen: recognition hints and the clean-up context. */
 	context?: string;
 	/** Spoken answers: one full analysis (pronunciation, clarity, fluency, intonation). */
@@ -30,13 +32,15 @@ export interface MicrophoneInputProps {
 }
 
 export function MicrophoneInput({
-	lang, expected, context = "", analyse = false, onTranscript, onRetryTranscript, disabled = false, large = false, label, className, onBusyChange, onUnavailable,
+	lang, expected, native, onAudioRecorded, context = "", analyse = false, onTranscript, onRetryTranscript, disabled = false, large = false, label, className, onBusyChange, onUnavailable,
 }: MicrophoneInputProps) {
 	const t = useT();
 	const { record, stopRecording, isRecording, isStartingRecording } = useSpeech();
 	const [processing, setProcessing] = useState<"transcribing" | "assessing" | "analysing" | null>(null);
 	const [raw, setRaw] = useState<Pick<SpokenAnswer, "transcript" | "lang">>();
 	const [message, setMessage] = useState<string | null>(null);
+	const [retryAudio, setRetryAudio] = useState<Blob>();
+	const pendingAnalysis = useRef<AbortController | null>(null);
 	const [seconds, setSeconds] = useState(0);
 	const statusId = useId();
 	const hintId = useId();
@@ -48,7 +52,10 @@ export function MicrophoneInput({
 
 	useEffect(() => {
 		mounted.current = true;
-		return () => { mounted.current = false; };
+		return () => {
+			mounted.current = false;
+			pendingAnalysis.current?.abort();
+		};
 	}, []);
 	useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
 	useEffect(() => {
@@ -69,7 +76,8 @@ export function MicrophoneInput({
 	const deliver = (answer: SpokenAnswer, metadata: { postprocessed?: boolean; rawText?: string }, analysis?: SpeechAnalysis) => {
 		if (!mounted.current) return;
 		onTranscript(answer, analysis);
-		if (metadata.postprocessed !== false) return;
+		if (metadata.postprocessed !== false || analysis?.scoringMode === "direct-audio"
+			|| (analyse && isForeignSpokenLang(lang))) return;
 		revision.setPending({
 			raw: metadata.rawText ?? answer.transcript,
 			lang: answer.lang || lang,
@@ -82,6 +90,34 @@ export function MicrophoneInput({
 		});
 	};
 
+	const analyzeRecording = async (blob: Blob) => {
+		setProcessing("analysing");
+		setMessage(null);
+		setRetryAudio(undefined);
+		const controller = new AbortController();
+		pendingAnalysis.current = controller;
+		try {
+			const analysis = await analyzeAudio(blob, lang, expected, context, { native, signal: controller.signal });
+			if (!mounted.current || controller.signal.aborted) return;
+			if (!analysis.transcript.trim()) {
+				setMessage(t("lang.answer.emptyTranscript"));
+				setRetryAudio(blob);
+				return;
+			}
+			if (analysis.rawText && analysis.rawText !== analysis.transcript) setRaw({ transcript: analysis.rawText, lang: analysis.lang });
+			const notes = analysis.analysisFailed ? undefined : analysis;
+			deliver({ transcript: analysis.transcript, via: "speech", lang: analysis.lang, assessment: notes && analysisSummary(notes) }, analysis, notes);
+		} catch (cause) {
+			if (!mounted.current || controller.signal.aborted) return;
+			setRetryAudio(blob);
+			setMessage(cause instanceof SpeechAnalysisError && cause.code === "antigravity_not_signed_in"
+				? t("lang.direct.signIn") : t("lang.direct.recognitionFailed"));
+		} finally {
+			if (pendingAnalysis.current === controller) pendingAnalysis.current = null;
+			if (mounted.current && !controller.signal.aborted) setProcessing(null);
+		}
+	};
+
 	const toggleRecording = async () => {
 		if (isRecording) {
 			stopRecording();
@@ -89,6 +125,7 @@ export function MicrophoneInput({
 		}
 		setMessage(null);
 		setRaw(undefined);
+		setRetryAudio(undefined);
 		revision.clear();
 		setSeconds(0);
 		let blob: Blob;
@@ -103,30 +140,11 @@ export function MicrophoneInput({
 			setMessage(t("lang.answer.recordingFailed"));
 			return;
 		}
+		if (!mounted.current) return;
+		onAudioRecorded?.(blob);
 		if (analyse) {
-			setProcessing("analysing");
-			let analysis: Awaited<ReturnType<typeof analyzeAudio>>;
-			try {
-				analysis = await analyzeAudio(blob, lang, expected, context);
-			} catch {
-				if (mounted.current) {
-					setProcessing(null);
-					setMessage(t("lang.answer.transcriptionFailed"));
-				}
-				return;
-			}
-			if (!mounted.current) return;
-			if (analysis) {
-				setProcessing(null);
-				if (analysis.rawText && analysis.rawText !== analysis.transcript) setRaw({ transcript: analysis.rawText, lang: analysis.lang });
-				if (!analysis.transcript.trim()) {
-					setMessage(t("lang.answer.emptyTranscript"));
-					return;
-				}
-				const notes = analysis.analysisFailed ? undefined : analysis;
-				deliver({ transcript: analysis.transcript, via: "speech", lang: analysis.lang, assessment: notes && analysisSummary(notes) }, analysis, notes);
-				return;
-			}
+			await analyzeRecording(blob);
+			return;
 		}
 		setProcessing("transcribing");
 		try {
@@ -184,7 +202,11 @@ export function MicrophoneInput({
 				{isRecording ? t("lang.answer.recording", { time }) : busy ? buttonLabel : ""}
 			</p>
 			{large && <p id={hintId} className="text-xs leading-relaxed text-muted-foreground">{t("lang.answer.microphoneHint")}</p>}
-			{message && <p role="alert" className="text-sm text-destructive">{message}</p>}
+			{message && <div className="flex flex-wrap items-center gap-x-2">
+				<p role="alert" className="text-sm text-destructive">{message}</p>
+				{retryAudio && <Button type="button" size="sm" variant="outline" className="min-h-11"
+					disabled={disabled || busy} onClick={() => void analyzeRecording(retryAudio)}>{t("lang.direct.retry")}</Button>}
+			</div>}
 		</div>
 	);
 }

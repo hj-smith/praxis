@@ -105,7 +105,10 @@ export function useSpeech() {
 				}
 				session.stream = stream;
 				const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((type) => MediaRecorder.isTypeSupported(type));
-				const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+				const options = mimeType ? { mimeType } : undefined;
+				let recorder: MediaRecorder;
+				try { recorder = new MediaRecorder(stream, { ...options, audioBitsPerSecond: 32_000 }); }
+				catch { recorder = new MediaRecorder(stream, options); }
 				session.recorder = recorder;
 				const chunks: Blob[] = [];
 				const finish = (cause?: Error) => {
