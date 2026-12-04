@@ -1224,6 +1224,133 @@ body {
 .lh-app-frame { display: contents; }
 .lh-mobile-bottom-nav { display: none; }
 
+.lh-graph-tool-actions { display: contents; }
+
+@media (width < 48rem) {
+  .lh-home {
+    --lh-graph-top-inset: max(0.5rem, env(safe-area-inset-top, 0px));
+  }
+  .lh-home-header {
+    z-index: 47;
+    padding-top: var(--lh-graph-top-inset);
+  }
+  .lh-home-header .lh-closed-toggle,
+  .lh-home-header .lh-closed-toggle button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+  .lh-home-body {
+    display: flex;
+    flex-direction: column;
+    padding-top: calc(var(--lh-graph-top-inset) + 3.25rem);
+  }
+  .lh-home [data-graph-start-panels] {
+    position: relative;
+    inset: auto;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.25rem 1rem 0.75rem;
+    pointer-events: auto;
+  }
+  .lh-home [data-testid="recent-imported-sources"] { order: 1; }
+  .lh-home-composer {
+    position: relative;
+    flex: none;
+    padding-block: 0.5rem 0.75rem;
+  }
+  .lh-home:is([data-graph-page="true"], :has([data-mobile-graph-active="true"])) :is([data-graph-start-panels], .lh-home-composer) {
+    display: none;
+  }
+  .lh-home[data-graph-page="false"] :is(.lh-minimal-graph-summary, .lh-minimal-graph-chrome) { display: none; }
+
+  .lh-graph-layout[data-mobile-graph-active="false"] .lh-graph-stage-slot {
+    opacity: 0.18;
+    pointer-events: none;
+  }
+  .lh-graph-layout[data-mobile-graph-active="false"] :is(.lh-graph-top, .lh-graph-regions, .lh-graph-footer),
+  .lh-graph-layout[data-mobile-graph-active="false"] .lh-graph-stage-slot:not(:has(canvas)) {
+    display: none;
+  }
+  .lh-graph-layout[data-mobile-graph-active="true"] {
+    display: grid;
+    grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  }
+  .lh-graph-top {
+    position: relative;
+    z-index: 46;
+    grid-area: 1 / 1;
+    padding: var(--lh-graph-top-inset, 0.5rem) 0.75rem 0;
+  }
+  .lh-graph-stage-slot {
+    grid-area: 2 / 1;
+    min-height: 0;
+    isolation: isolate;
+  }
+  .lh-graph-footer {
+    z-index: 16;
+    grid-area: 3 / 1;
+    display: grid;
+    gap: 0.5rem;
+    max-height: 48dvh;
+    overflow-y: auto;
+    padding: 0 0.75rem 0.75rem;
+  }
+  .lh-graph-footer:empty { display: none; }
+  .lh-graph-tools {
+    position: absolute;
+    top: 100%;
+    inset-inline: 0.75rem;
+    max-height: min(65dvh, calc(100dvh - 10rem));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+    background: var(--card);
+    box-shadow: var(--shadow-lg);
+  }
+  .lh-graph-tool-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: start;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+  }
+  .lh-graph-tool-actions > * { max-width: 100%; }
+  .lh-graph-tools .lh-graph-tool-detail {
+    position: static;
+    width: min(18rem, calc(100vw - 4rem));
+    max-width: 100%;
+    margin-top: 0.5rem;
+  }
+}
+
+/* Home and the map switch to compact chrome at md. Give these two routes
+   the same bottom tabs in the interval before the shared phone layout. */
+@media (40rem <= width < 48rem) {
+  .lh-app-frame:has(.lh-home) {
+    --lh-nav-row: max(52px, calc(52px / var(--lh-ui-scale, 1)));
+    --lh-nav-inset: calc(env(safe-area-inset-bottom, 0px) / var(--lh-ui-scale, 1));
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-width: 0;
+    height: calc(100dvh / var(--lh-ui-scale, 1));
+  }
+  .lh-app-frame:has(.lh-home) .lh-app-content { min-height: 0; }
+  .lh-app-frame .lh-home { height: 100%; }
+  .lh-app-frame:has(.lh-home) .lh-mobile-bottom-nav {
+    display: grid;
+    flex: none;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-rows: var(--lh-nav-row);
+    padding-bottom: var(--lh-nav-inset);
+  }
+}
+
 @media (width < 640px) {
   :root {
     --lh-system-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;

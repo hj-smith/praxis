@@ -13,6 +13,7 @@ import { enUpstream } from "./upstream";
 
 export const en = {
   "graph.refactor.views": "Graph views",
+  "graph.mobileTools": "Tools",
   "graph.refactor.view.map": "Map",
   "graph.refactor.view.tree": "Path tree",
   "graph.refactor.view.sources": "Source conclusions",
