@@ -1332,7 +1332,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 	const navRestoreTimer = useRef(0);
 	useEffect(() => () => window.clearTimeout(navRestoreTimer.current), []);
 	const keepNavHiddenOnBlur = ({ target, currentTarget }: FocusEvent<HTMLDivElement>) => {
-		if (!window.matchMedia(MOBILE_VIEWPORT_QUERY).matches || !target.matches(".lh-app-content :read-write")) return;
+		if (!window.matchMedia?.(MOBILE_VIEWPORT_QUERY)?.matches || !target.matches(".lh-app-content :read-write")) return;
 		// WebKit can blur the editor before dispatching a tap on Send.
 		// Keep the button in place until that tap has reached it.
 		currentTarget.dataset.mobileEditorBlur = "";
