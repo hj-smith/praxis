@@ -157,7 +157,7 @@ export function MinimalHome({
 	return (
 		<div className="relative h-full">
 			{/* The quiet summary — centered, biased up off the composer. */}
-			<div className="pointer-events-none flex h-full items-center justify-center pb-40">
+			<div className="lh-minimal-graph-summary pointer-events-none flex h-full items-center justify-center pb-40">
 				<KnowledgeSummary
 					propositions={snapshot?.propositions.length}
 					chains={snapshot?.chains.length}
@@ -177,7 +177,7 @@ export function MinimalHome({
 			    window instead. Node search and the render-settings gear are
 			    canvas things and stay gone; Import ALWAYS renders (the
 			    entry law). */}
-			<div className="lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex max-w-[calc(100%-5.5rem)] flex-col items-end gap-2">
+			<div className="lh-minimal-graph-chrome lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex max-w-[calc(100%-5.5rem)] flex-col items-end gap-2">
 				<div className="flex min-w-0 items-start gap-2">
 					<div className="graph-chrome-fade-in shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
 						<Hint label={t("main.everyChain")} side="bottom">

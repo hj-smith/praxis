@@ -57,7 +57,7 @@ export function GraphTerrainControls({
 	const selectedFile = sources.find((source) => source.id === filters.source && source.file);
 	const states: TerrainMemoryBand[] = ["unpracticed", "stable", "fading", "due", "forgotten"];
 	return (
-		<div ref={rootRef} className="lh-no-drag relative flex shrink-0 gap-1 sm:gap-2" data-testid="terrain-controls">
+		<div ref={rootRef} className="lh-no-drag relative flex shrink-0 gap-2 max-md:flex-wrap" data-testid="terrain-controls">
 			<button type="button" aria-pressed={terrain} data-testid="terrain-mode" onClick={() => onTerrain(!terrain)}
 				title={t(terrain ? "terrain.terrain" : "terrain.flat")} aria-label={t(terrain ? "terrain.terrain" : "terrain.flat")}
 				className={buttonClass}>
@@ -70,22 +70,22 @@ export function GraphTerrainControls({
 				<Layers3Icon className="size-3.5" aria-hidden="true" />
 				<span className="hidden xl:inline">{t("terrain.perspective")}</span>
 			</button>
-			{!perspective && <GraphOverviewToggle regions={regions} onRegions={onRegions} className="max-sm:hidden" />}
+			{!perspective && <GraphOverviewToggle regions={regions} onRegions={onRegions} className="max-md:min-w-11 max-md:justify-center" />}
 			<button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
 				aria-label={t("terrain.filters")} title={t("terrain.filters")} data-testid="terrain-filter-toggle"
-				className={`relative ${buttonClass}`}>
+				className={`relative max-md:hidden ${buttonClass}`}>
 				<SlidersHorizontalIcon className="size-3.5" aria-hidden="true" />
 				<span className="hidden xl:inline">{t("terrain.filters")}</span>
 				{active && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary" data-testid="terrain-filter-active" />}
 			</button>
-			{open && <div role="region" aria-label={t("terrain.filters")} data-testid="terrain-filter-panel"
-				className="absolute right-0 top-11 max-h-[65vh] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border bg-card p-3 shadow-lg">
+			<div role="region" aria-label={t("terrain.filters")} data-testid="terrain-filter-panel"
+				className={`max-md:w-full max-md:border-y max-md:py-2 md:absolute md:right-0 md:top-11 md:max-h-[65vh] md:w-72 md:max-w-[calc(100vw-1rem)] md:overflow-y-auto md:rounded-xl md:border md:bg-card md:p-3 md:shadow-lg ${open ? "" : "md:hidden"}`}>
 			<div className="flex items-center justify-between text-xs">
 				<span className="font-medium">{t("terrain.filters")}</span>
 				<span className="text-muted-foreground tabular-nums">{t("terrain.visibleCount", { n: count })}</span>
 			</div>
 			<div className="mt-3 grid gap-3">
-				{!perspective && <label className="flex min-h-9 cursor-pointer items-center justify-between gap-3 text-xs">
+				{!perspective && <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 text-sm md:min-h-9 md:text-xs">
 					{t("terrain.memoryWeakness")}
 					<input type="checkbox" role="switch" checked={terrain && memoryWeakness} data-testid="terrain-memory-weakness"
 						onChange={(event) => onMemoryWeakness(event.target.checked)} className="size-4 accent-primary" />
@@ -148,7 +148,7 @@ export function GraphTerrainControls({
 				</div>
 			</details>
 			{perspective && <p className="mt-1 text-xs text-muted-foreground">{t("terrain.tiltHint")}</p>}
-			</div>}
+			</div>
 		</div>
 	);
 }

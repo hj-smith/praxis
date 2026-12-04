@@ -139,7 +139,7 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 			data-testid="today-panel"
 			aria-label={t("shell.today")}
 			// [recall] Keep longer recommendations scrollable above the home composer.
-			className="max-h-[calc(100dvh-13rem)] w-[20rem] max-sm:w-full max-sm:max-h-[55dvh] max-w-[calc(100vw-2rem)] overflow-y-auto
+			className="md:max-h-[calc(100dvh-13rem)] w-full md:w-[20rem] max-w-[calc(100vw-2rem)] md:overflow-y-auto
 				rounded-xl border border-border bg-card p-4 shadow-sm"
 		>
 			<div className="flex items-center justify-between">

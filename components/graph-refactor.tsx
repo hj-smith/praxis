@@ -11,18 +11,27 @@ const primary = button + " border-primary/30 bg-primary/10 text-primary";
 const field = "min-w-0 w-full rounded-md border bg-background px-2.5 py-2 text-sm";
 const panel = "lh-no-drag absolute inset-x-3 top-36 overflow-y-auto overscroll-contain rounded-xl border bg-card shadow-sm";
 
-export function GraphViewModes({ mode, footprint, onMode, onFootprint, onEdit, onAI }: {
+export function GraphViewSelect({ mode, onMode }: { mode: GraphMode; onMode: (mode: GraphMode) => void }) {
+	const { t } = useI18n();
+	return <select aria-label={t("graph.refactor.views")} value={mode}
+		className="min-h-11 min-w-0 max-w-[42%] rounded-lg border bg-card px-2 text-sm"
+		onChange={(event) => onMode(event.target.value as GraphMode)}>
+		{graphModes.map((view) => <option key={view} value={view}>{t(`graph.refactor.view.${view}`)}</option>)}
+	</select>;
+}
+
+export function GraphViewModes({ mode, footprint, onMode, onFootprint, onEdit, onAI, toolsOnly = false }: {
 	mode: GraphMode; footprint: Footprint; onMode: (mode: GraphMode) => void; onFootprint: (days: Footprint) => void;
-	onEdit?: () => void; onAI?: () => void;
+	onEdit?: () => void; onAI?: () => void; toolsOnly?: boolean;
 }) {
 	const { t } = useI18n();
-	return <div className="lh-no-drag absolute inset-x-3 top-12 z-[45] flex min-w-0 flex-wrap items-start gap-1.5">
-		<div role="group" aria-label={t("graph.refactor.views")} className="flex min-w-0 rounded-lg border bg-card p-0.5 shadow-sm">
+	return <div className={toolsOnly ? "flex min-w-0 flex-wrap items-center gap-2" : "lh-no-drag absolute inset-x-3 top-12 z-[45] hidden min-w-0 flex-wrap items-start gap-1.5 md:flex"}>
+		{!toolsOnly && <div role="group" aria-label={t("graph.refactor.views")} className="flex min-w-0 rounded-lg border bg-card p-0.5 shadow-sm">
 			{graphModes.map((view) => <button key={view} type="button" aria-pressed={view === mode} onClick={() => onMode(view)}
 				className="min-h-9 rounded-md px-1.5 text-xs font-medium hover:bg-accent aria-pressed:bg-primary/10 aria-pressed:text-primary sm:px-2.5">
 				{t(`graph.refactor.view.${view}`)}
 			</button>)}
-		</div>
+		</div>}
 		<select aria-label={t("graph.refactor.footprint")} title={t("graph.refactor.footprint")} value={footprint}
 			onChange={(event) => onFootprint(Number(event.target.value) as Footprint)}
 			className="h-10 rounded-lg border bg-card px-1.5 text-xs shadow-sm">
