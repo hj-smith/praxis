@@ -1,5 +1,5 @@
 "use client";
-import { GraphPathTree, GraphRefactor, GraphViewModes, GraphWalkButton } from "./graph-refactor";
+import { GraphPathTree, GraphRefactor, GraphViewModes, GraphViewSelect, GraphWalkButton } from "./graph-refactor";
 import { footprintIds, graphActivity, graphLevels, graphModeIds, type Footprint, type GraphMode } from "@/src/core";
 import { graphChatHref, readGraphReturn } from "@/lib/graph-journey";
 import { useT, englishT, type T } from "@/lib/i18n";
@@ -59,7 +59,7 @@ import { useT, englishT, type T } from "@/lib/i18n";
  * camera never moves.
  */
 
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { GraphFolderFilterControl, useGraphFolderSelection } from "@/components/graph-folder-filter";
 import { useSourceDirectory } from "@/components/source-directory";
@@ -69,7 +69,7 @@ import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImpo
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
-import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
+import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, SlidersHorizontalIcon, WaypointsIcon } from "lucide-react";
 import dynamic from "next/dynamic";
 import type { GraphHistoryEvent } from "@/src/core";
 import { formatChainLine, graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
@@ -78,7 +78,7 @@ import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, summarizeGraphRegions, type Gra
 import { useAppearance } from "@/components/settings/appearance";
 import { GraphTimeline } from "./graph-timeline";
 import type { GraphNextStepsReply, GraphNextStepsRequest } from "./graph-terrain.worker.ts";
-import { GraphOverviewToggle, GraphTerrainControls, type TerrainFilters } from "./graph-terrain-controls";
+import { GraphTerrainControls, type TerrainFilters } from "./graph-terrain-controls";
 import { NodeEpistemicQuickBar } from "./graph-intel-dock";
 import { displayTitle } from "./session-title";
 import {
@@ -470,7 +470,7 @@ function GraphSettingsControl({
 				// (pr-2.5) -> scrollbar -> 10px (p-2.5) -> panel edge. The
 				// scrollbar itself does NOT move: it stays pinned at the same
 				// distance from the panel's right border.
-				<div ref={panelRef} style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }} className="absolute right-0 top-full mt-2 flex max-h-[60vh] w-72 flex-col rounded-xl border bg-card/85 p-2.5 shadow-lg backdrop-blur">
+				<div ref={panelRef} style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }} className="lh-graph-tool-detail absolute right-0 top-full mt-2 flex max-h-[60vh] w-72 flex-col rounded-xl border bg-card/85 p-2.5 shadow-lg backdrop-blur">
 					<div className="flex flex-col gap-2 overflow-y-auto pr-2.5">
 							{/* Size/zoom/region sliders: LADDER-mapped 0-100, step 10 (11
 							    stops, every DEFAULT dead-center at 50, every value a nice
@@ -846,32 +846,10 @@ export function GraphChromeRow({
 	terrainControls?: React.ReactNode;
 }) {
 	const t = useT();
-	const [searchOpen, setSearchOpen] = useState(false);
-	const searchRootRef = useRef<HTMLDivElement>(null);
-	const searchButtonRef = useRef<HTMLButtonElement>(null);
-	usePopoverDismiss(searchRootRef, searchOpen, () => {
-		setSearchOpen(false);
-		if (window.matchMedia?.("(max-width: 639px)")?.matches) searchButtonRef.current!.focus();
-	});
 	return (
 		<>
 			{!isEmpty && (
-				<div ref={searchRootRef}
-					className="graph-chrome-fade-in relative h-9 w-8 min-w-8 shrink-0 rounded-xl border bg-card/85
-						shadow-lg backdrop-blur sm:h-auto sm:w-56 sm:shrink sm:px-1 sm:py-[3px]">
-					<button ref={searchButtonRef} type="button" data-testid="terrain-mobile-search"
-						className="flex h-full w-full items-center justify-center rounded-xl text-muted-foreground sm:hidden"
-						aria-label={t("graph.search.nodes")} title={t("graph.search.nodes")} aria-expanded={searchOpen}
-						onClick={() => {
-							setSearchOpen(!searchOpen);
-							if (!searchOpen) requestAnimationFrame(() => searchInputRef.current!.focus());
-						}}>
-						<SearchIcon className="size-3.5" aria-hidden="true" />
-					</button>
-					<div className={searchOpen
-						? "max-sm:absolute max-sm:left-0 max-sm:top-11 max-sm:z-30 max-sm:w-64 "
-							+ "max-sm:max-w-[calc(100vw-5rem)] max-sm:rounded-xl max-sm:border max-sm:bg-card max-sm:p-1 max-sm:shadow-lg"
-						: "max-sm:sr-only"}>
+				<div className="graph-chrome-fade-in relative hidden w-56 shrink rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur md:block">
 					<Hint
 						// ⌘F focuses node search (surface-scoped registry action).
 						label={t("graph.search.nodes")}
@@ -883,7 +861,6 @@ export function GraphChromeRow({
 						<input
 							ref={searchInputRef}
 							value={query}
-							onFocus={() => setSearchOpen(true)}
 							onChange={(e) => onQuery(e.target.value)}
 							placeholder={t("graph.search.nodes2")}
 							aria-label={t("graph.search.nodes")}
@@ -895,7 +872,6 @@ export function GraphChromeRow({
 					{noMatch && (
 						<div className="px-1.5 pt-1 text-[11px] text-muted-foreground">{t("graph.no.matching.nodes")}</div>
 					)}
-					</div>
 				</div>
 			)}
 			{/* The chain table (chains overlay, owner plan 2026-09-29). Own
@@ -998,7 +974,11 @@ export function GraphView({
 	onBeginSelection,
 	onChainSelectClose,
 	folderFilterSlot,
+	quietOnMobile = false,
+	indexStatusSlot,
 }: {
+	quietOnMobile?: boolean;
+	indexStatusSlot?: HTMLElement | null;
 	/** Where the folder filter control portals: the home header's top-left
 	 *  chrome, after the sidebar toggle. Absent → no folder filter control. */
 	folderFilterSlot?: HTMLElement | null;
@@ -1014,6 +994,14 @@ export function GraphView({
 	onChainSelectClose?: () => void;
 }) {
 	const t = useT();
+	const [toolsOpen, setToolsOpen] = useState(false);
+	const toolsRootRef = useRef<HTMLDivElement>(null);
+	const toolsButtonRef = useRef<HTMLButtonElement>(null);
+	const toolsId = useId();
+	usePopoverDismiss(toolsRootRef, toolsOpen, (reason) => {
+		setToolsOpen(false);
+		if (reason === "escape") toolsButtonRef.current?.focus();
+	});
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const interactions = useInteractionLayers();
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -2034,20 +2022,41 @@ export function GraphView({
 	const nextCapsule = recommendation ? <div data-testid="graph-next-step" className="lh-no-drag flex min-w-0 items-center rounded-xl border bg-card shadow-sm">
 		<button type="button" className="min-h-11 min-w-0 flex-1 rounded-l-xl px-3 py-1.5 text-left hover:bg-accent"
 			onClick={() => jumpToNeighbor(recommendation.id)}>
-			<span className="block truncate text-xs font-semibold text-primary" title={routeNodesById.get(recommendation.id)?.name}>
+			<span className="block wrap-anywhere text-xs font-semibold text-primary md:truncate" title={routeNodesById.get(recommendation.id)?.name}>
 				{t("graph.route.next", { name: routeNodesById.get(recommendation.id)?.name ?? "" })}
 			</span>
-			<span className="block truncate text-xs text-muted-foreground" title={nextReason}>{nextReason}</span>
+			<span className="block wrap-anywhere text-xs text-muted-foreground md:truncate" title={nextReason}>{nextReason}</span>
 		</button>
 		{nextSteps.length > 1 && <button type="button" className={routeButton}
 			onClick={() => setNextChoice((choice) => (choice + 1) % nextSteps.length)}>{t("graph.route.another")}</button>}
 	</div> : !viewingHistory && <div className="rounded-xl border bg-card px-3 py-2 text-xs text-muted-foreground">{t("graph.route.noNext")}</div>;
+	const focused = graphMode !== "map" || !!targetNode || !!conclusionSource;
+	const mobileGraphActive = !quietOnMobile || focused || !!selectedId;
+	const modeControls = {
+		mode: graphMode, footprint, onMode: changeView, onFootprint: setFootprint,
+		onEdit: viewingHistory ? undefined : () => { setToolsOpen(false); setRefactorPanel("edit"); },
+		onAI: viewingHistory ? undefined : () => { setToolsOpen(false); setRefactorPanel("ai"); },
+	};
+	const pipelineStatus = (run: typeof pipelineRuns[number]) => <div key={run.id} data-testid="graph-index-status"
+		className="flex min-w-0 max-w-full items-center gap-2 rounded-full border bg-card/85 px-3 py-1.5 text-xs text-muted-foreground shadow-sm md:shadow-lg md:backdrop-blur">
+		<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+		<span className="shrink-0 capitalize">{t(({ queued: "graph.phase.queued", extracting: "graph.phase.extracting", waiting: "graph.phase.waiting", auditing: "graph.phase.auditing", merging: "graph.phase.merging" } as const)[run.phase])}</span>
+		<span className="min-w-0 max-w-48 truncate text-foreground" title={run.title}>{run.title}</span>
+		<span className="shrink-0 tabular-nums">{t("graph.seconds", { n: Math.max(0, Math.round((Date.now() - run.startedAt) / 1000)) })}</span>
+	</div>;
+	const mobileStatus = pipelineRuns[0] && pipelineStatus(pipelineRuns[0]);
+	const showMobileRegions = !toolsOpen && !targetNode && !conclusionMap && !refactorPanel && graphMode !== "tree";
+	const graphNotices = <>
+		{sourceDirectoryFailure && <p role="alert" data-testid="graph-source-directory-error" className="max-w-full whitespace-pre-wrap break-words rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{sourceDirectoryFailure}</p>}
+		{deleteFailure && <p role="alert" className="rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{deleteFailure}</p>}
+		<NotesImportErrors errors={notesImport.errors} />
+		<NotesImportNotices notices={notesImport.notices} />
+	</>;
 
 	return (
-		<div className="relative h-full w-full" data-graph-focused={graphMode !== "map" || !!targetNode || !!conclusionSource}>
-			<GraphViewModes mode={graphMode} footprint={footprint} onMode={changeView} onFootprint={setFootprint}
-				onEdit={viewingHistory ? undefined : () => setRefactorPanel("edit")}
-				onAI={viewingHistory ? undefined : () => setRefactorPanel("ai")} />
+		<div className="lh-graph-layout relative h-full w-full" data-graph-focused={focused} data-mobile-graph-active={mobileGraphActive}>
+			<GraphViewModes {...modeControls} />
+			{indexStatusSlot && !mobileGraphActive && mobileStatus && createPortal(mobileStatus, indexStatusSlot)}
 			{graphMode === "tree" && <GraphPathTree nodes={historyGraph.nodes} levels={levels} visible={visibleIds}
 				chains={historyGraph.chains} root={modeRoot} onSelect={(id) => { setTreeRoot(modeRoot); jumpToNeighbor(id); }} />}
 			{graphMode === "local" && !selectedId && <p className="pointer-events-none absolute inset-x-4 top-40 z-20 text-center text-sm text-muted-foreground">{t("graph.refactor.pickNode")}</p>}
@@ -2055,7 +2064,7 @@ export function GraphView({
 				nodes={historyGraph.nodes} revision={liveSnapshot} onClose={() => setRefactorPanel(null)} onUpdated={refreshRefactor} />
 			{isEmpty ? (
 				// The empty graph keeps the first action clear without zero-valued statistics.
-				<div className="flex h-full w-full items-center justify-center px-4">
+				<div className="lh-graph-stage-slot flex h-full w-full items-center justify-center px-4">
 					<div className="flex flex-col items-center gap-3 text-center text-muted-foreground">
 						<WaypointsIcon className="size-10 opacity-40" strokeWidth={1.25} />
 						<div className="text-lg font-medium text-foreground">{t("graph.knowledge.graph")}</div>
@@ -2066,7 +2075,7 @@ export function GraphView({
 					</div>
 				</div>
 			) : (
-				<div ref={containerRef} className="relative h-full w-full">
+				<div ref={containerRef} className="lh-graph-stage-slot relative h-full w-full">
 					<div className="pointer-events-none absolute inset-0" hidden={perspective}>
 						<canvas ref={backdropRef} className="absolute inset-0 h-full w-full" aria-hidden="true" />
 						<canvas ref={gpuRef} className="absolute inset-0 h-full w-full transition-opacity duration-150 motion-reduce:transition-none" aria-hidden="true" data-testid="graph-gpu" />
@@ -2074,7 +2083,7 @@ export function GraphView({
 					<canvas ref={canvasRef} className="relative block h-full w-full touch-none transition-opacity duration-150 motion-reduce:transition-none" data-testid="graph-stage"
 						style={perspective ? { visibility: "hidden", pointerEvents: "none" } : undefined}
 						aria-hidden={perspective || undefined} aria-label={t("graph.knowledge.graph")} />
-					{!perspective && <div className={`lh-no-drag pointer-events-none absolute inset-x-4 top-60 bottom-60 z-[11] sm:top-16 sm:bottom-48 flex items-center transition-opacity duration-150 motion-reduce:transition-none ${showRegions ? "opacity-100" : "opacity-0"}`}
+					{!perspective && <div className={`lh-graph-regions lh-no-drag pointer-events-none absolute inset-x-4 top-2 bottom-2 flex items-center transition-opacity duration-150 motion-reduce:transition-none md:top-16 md:bottom-48 md:z-[9] ${showMobileRegions ? "" : "max-md:hidden"} ${showRegions ? "opacity-100" : "opacity-0"}`}
 						inert={!showRegions} aria-hidden={!showRegions}>
 						<div role="region" aria-label={t("terrain.regionOverview")} data-testid="graph-region-overview"
 							className="mx-auto grid max-h-full w-full max-w-4xl grid-cols-2 content-start gap-2 overflow-y-auto p-1 sm:grid-cols-3 lg:grid-cols-4">
@@ -2096,9 +2105,6 @@ export function GraphView({
 							</button>)}
 						</div>
 					</div>}
-					{!perspective && <GraphOverviewToggle regions={showRegions}
-						onRegions={() => setOverviewMode(showRegions ? "nodes" : "regions")}
-						className="lh-no-drag absolute bottom-36 left-3 z-30 min-w-11 justify-center sm:hidden" />}
 					{perspective && <div className="absolute inset-0" data-testid="graph-space-container">
 						<GraphSpace3D nodes={spaceNodes} edges={temporalEdges} visibleIds={visibleIds}
 							dark={typeof document !== "undefined" && document.documentElement.classList.contains("dark")}
@@ -2138,23 +2144,6 @@ export function GraphView({
 					)}
 				</div>
 			)}
-			{(!isEmpty || overview?.hasHistory) && (
-				<div className="lh-no-drag pointer-events-none absolute inset-x-3 bottom-36 z-30 flex justify-end"
-					onPointerEnter={() => setHistoryRequested(true)} onFocusCapture={() => setHistoryRequested(true)}
-					onClickCapture={() => setHistoryRequested(true)}>
-					<div className="pointer-events-none flex w-full max-w-[38rem] justify-end [&>*]:pointer-events-auto">
-						<GraphTimeline start={start} end={present} value={at} history={timeline}
-							onChange={(value) => {
-								setHistoricalTime(value >= present ? null : value);
-								setHighlightedEvent(null);
-							}}
-							onSelectEvent={(event) => {
-								setHistoricalTime(Math.min(event.at, present));
-								setHighlightedEvent(event);
-							}} />
-					</div>
-				</div>
-			)}
 
 			{/* The node context menu (node interlude): Delete is its one action
 			    (the same MenuShell discipline as the sidebar's session menu —
@@ -2182,100 +2171,86 @@ export function GraphView({
 				</MenuShell>
 			)}
 
-			<PluginGraphActions />
+			<div className="hidden md:contents"><PluginGraphActions /></div>
 
-			{/* Legend + filters: search box and per-state toggle rows. */}
-			{/* Top-right controls — separate floating containers (owner,
-			    graph-view round 2). Row order (2026-09-17): search,
-			    coverage, import, gear — coverage sits between search and
-			    import; the gear keeps the corner. items-start (not center)
-			    so the search container's no-match note can grow downward
-			    without shifting its siblings — every control is 36px tall
-			    (header band, 2026-09-20), top alignment pins the row.
-			    Coverage renders even when the graph is EMPTY — an empty
-			    graph with unextracted sessions is exactly when it matters
-			    (extract → the graph gains nodes).
-			    lh-no-drag (2026-09-17): home.tsx's floating drag strip
-			    underlays this row — Electron's drag mask ignores z-index,
-			    so without an explicit carve-out the controls were
-			    unclickable in the desktop app (owner report). The old
-			    flex-wrap (narrow-window wave, 2026-09-17) folded the row
-			    onto two lines below the sidebar threshold — owner rejected
-			    it (2026-09-20): one row always, the search shrinks (see
-			    the header-band comment on the column below). */}
-			{/* Header band (owner, 2026-09-20): the controls sit IN the
-			    header's visual row — top-2 aligns with the sidebar toggle's
-			    band (header py-2, toggle h-9), every control slimmed to 36px.
-			    The width cap lives HERE on the absolute element (100% resolves
-			    against the full-bleed parent) — the row NEVER wraps (owner
-			    rejected the two-row fold); in narrow windows the search is
-			    the flexible element and shrinks instead. */}
-			<div className="lh-no-drag lh-wco-floating pointer-events-none absolute right-2 top-2 flex max-w-[calc(100%-3.5rem)]
-				flex-col items-end gap-2 sm:max-w-[calc(100%-5.5rem)]">
-			{/* z-20 (2026-09-20): the row paints above the cost number below
-			    it — without this, the later-in-DOM cost control layered over
-			    the settings/coverage dropdowns (owner report), still hoverable
-			    and clickable on top of them. The row is a stacking context, so
-			    its open dropdowns cover the number; clicks land on the panel. */}
-			<div className="pointer-events-auto relative z-20 flex w-full min-w-0 items-start gap-0.5 sm:gap-2
-				max-sm:[&_button[data-testid=graph-trash-toggle]]:px-1
-				max-sm:[&_[data-testid=terrain-controls]>button]:px-1.5">
-				{/* The actions row (empty-graph chrome wave, owner 2026-09-25):
-				    Import Notes always — the empty graph's entry point; search +
-				    settings only when nodes exist, fading in on their mount. */}
-				{folderFilterSlot && !isEmpty && organization && createPortal(
-					<GraphFolderFilterControl organization={organization} listed={listedFolders}
-						selected={folderSelection} onChange={setFolderSelection} />,
-					folderFilterSlot,
-				)}
-				<GraphChromeRow
-					isEmpty={isEmpty}
-					query={query}
-					onQuery={setQuery}
-					noMatch={snapshot !== null && visibleIds.size === 0 && matchingIds !== undefined}
-					importing={importing}
-					searchInputRef={searchInputRef}
-					onImportFiles={onImportFiles}
-					settings={settings}
-					changeSettings={changeSettings}
-					onOpenChains={() => setChainsOpen(true)}
-					terrainControls={!isEmpty && (
-						<div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-							<GraphTerrainControls terrain={terrain} perspective={perspective}
-								memoryWeakness={memoryWeakness} onMemoryWeakness={(value) => { setMemoryWeakness(value); if (value) setTerrain(true); }}
-								regions={showRegions} onRegions={() => setOverviewMode(showRegions ? "nodes" : "regions")}
-								onTerrain={setTerrain} onPerspective={(value) => { if (value) setRouteView(undefined); setPerspective(value); }}
-								filters={filters} onFilters={setFilters} sources={sources} languages={languages} count={visibleCount}
-								onConclusionMap={viewingHistory ? undefined : openConclusionMap} />
-						</div>
-					)}
-				/>
-				{!viewingHistory && deleteItems.length > 0 && <GraphDeletePicker items={deleteItems} onDelete={(ids) => void deleteNodes(ids)} />}
-				<GraphTrashPanel refreshKey={refreshTick} onChanged={announceGraphChange} />
-			</div>
-
-			{sourceDirectoryFailure && <p role="alert" data-testid="graph-source-directory-error" className="max-w-full whitespace-pre-wrap break-words rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{sourceDirectoryFailure}</p>}
-			{deleteFailure && <p role="alert" className="rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{deleteFailure}</p>}
-			<NotesImportErrors errors={notesImport.errors} />
-			<NotesImportNotices notices={notesImport.notices} />
-			{/* Top-right tail (owner, 2026-09-20): the pipeline cost number —
-			    just a number, hover-highlighted, dropdown breakdown — then
-			    the running-pipeline pills under it. Lives BELOW the actions
-			    row so narrow windows can never push it over the composer
-			    the way the old bottom-left stack did; the whole top-right
-			    cluster is one column, right-aligned. */}
-			{costs && costs.runs.length > 0 && <div className="pointer-events-auto"><GraphCostControl costs={costs} /></div>}
-			{pipelineRuns.map((run) => (
-				<div
-					key={run.id}
-					className="flex items-center gap-2 rounded-full border bg-card/85 px-3 py-1.5 text-xs text-muted-foreground shadow-lg backdrop-blur"
-				>
-					<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
-					<span className="capitalize">{t(({ queued: "graph.phase.queued", extracting: "graph.phase.extracting", waiting: "graph.phase.waiting", auditing: "graph.phase.auditing", merging: "graph.phase.merging" } as const)[run.phase])}</span>
-					<span className="max-w-48 truncate text-foreground">{run.title}</span>
-					<span className="tabular-nums">{t("graph.seconds", { n: Math.max(0, Math.round((Date.now() - run.startedAt) / 1000)) })}</span>
+			{/* One compact row on mobile. Desktop keeps its floating action band. */}
+			<div ref={toolsRootRef} className="lh-graph-top md:contents">
+				<div data-testid="graph-mobile-toolbar" className="flex min-w-0 items-center gap-2 pb-2 pl-12 md:hidden">
+					{!isEmpty ? <label className="relative min-w-0 flex-1">
+						<SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+						<input type="search" aria-label={t("graph.search.nodes")} placeholder={t("graph.search.nodes2")}
+							value={query} onChange={(event) => setQuery(event.target.value)}
+							className="h-11 w-full min-w-0 rounded-lg border bg-card pr-2 pl-8 text-base outline-none focus:border-ring" />
+					</label> : <span className="flex-1" />}
+					<GraphViewSelect mode={graphMode} onMode={changeView} />
+					<button ref={toolsButtonRef} type="button" data-testid="graph-mobile-tools-toggle" aria-expanded={toolsOpen}
+						aria-controls={toolsId} onClick={() => setToolsOpen((open) => !open)}
+						className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border bg-card px-2 text-sm aria-expanded:bg-accent">
+						<SlidersHorizontalIcon className="size-4" aria-hidden="true" />{t("graph.mobileTools")}
+					</button>
 				</div>
-			))}
+				{mobileStatus && <div className="pb-2 md:hidden">{mobileStatus}</div>}
+				<div className="lh-no-drag lh-wco-floating md:pointer-events-none md:absolute md:right-2 md:top-2 md:flex md:max-w-[calc(100%-5.5rem)] md:flex-col md:items-end md:gap-2">
+				{/* z-20 (2026-09-20): the row paints above the cost number below
+				    it — without this, the later-in-DOM cost control layered over
+				    the settings/coverage dropdowns (owner report), still hoverable
+				    and clickable on top of them. The row is a stacking context, so
+				    its open dropdowns cover the number; clicks land on the panel. */}
+				<div id={toolsId} data-testid="graph-tools-panel" className={`lh-graph-tools pointer-events-auto min-w-0 md:relative md:z-20 md:flex md:w-full md:items-start md:gap-2 ${toolsOpen ? "" : "max-md:hidden"}`}>
+					<div className="md:hidden"><GraphViewModes {...modeControls} toolsOnly /></div>
+					{/* The actions row (empty-graph chrome wave, owner 2026-09-25):
+					    Import Notes always — the empty graph's entry point; search +
+					    settings only when nodes exist, fading in on their mount. */}
+					{folderFilterSlot && !isEmpty && organization && createPortal(
+						<GraphFolderFilterControl organization={organization} listed={listedFolders}
+							selected={folderSelection} onChange={setFolderSelection} />,
+						folderFilterSlot,
+					)}
+					<div className="lh-graph-tool-actions">
+						{!isEmpty && organization && <div className="md:hidden">
+							<GraphFolderFilterControl organization={organization} listed={listedFolders} selected={folderSelection} onChange={setFolderSelection} />
+						</div>}
+						<GraphChromeRow
+							isEmpty={isEmpty}
+							query={query}
+							onQuery={setQuery}
+							noMatch={snapshot !== null && visibleIds.size === 0 && matchingIds !== undefined}
+							importing={importing}
+							searchInputRef={searchInputRef}
+							onImportFiles={onImportFiles}
+							settings={settings}
+							changeSettings={changeSettings}
+							onOpenChains={() => { setToolsOpen(false); setChainsOpen(true); }}
+							terrainControls={!isEmpty && (
+								<div className="max-md:order-first max-md:w-full md:flex md:shrink-0 md:items-center md:gap-1.5">
+									<GraphTerrainControls terrain={terrain} perspective={perspective}
+										memoryWeakness={memoryWeakness} onMemoryWeakness={(value) => { setMemoryWeakness(value); if (value) setTerrain(true); }}
+										regions={showRegions} onRegions={() => setOverviewMode(showRegions ? "nodes" : "regions")}
+										onTerrain={setTerrain} onPerspective={(value) => { if (value) setRouteView(undefined); setPerspective(value); }}
+										filters={filters} onFilters={setFilters} sources={sources} languages={languages} count={visibleCount}
+										onConclusionMap={viewingHistory ? undefined : (id) => { setToolsOpen(false); openConclusionMap(id); }} />
+								</div>
+							)}
+						/>
+						{!viewingHistory && deleteItems.length > 0 && <GraphDeletePicker items={deleteItems} onDelete={(ids) => void deleteNodes(ids)} />}
+						<GraphTrashPanel refreshKey={refreshTick} onChanged={announceGraphChange} />
+					</div>
+					<div className="mt-2 empty:hidden md:hidden"><PluginGraphActions inTools /></div>
+					<div className="mt-2 empty:hidden md:hidden">{graphNotices}</div>
+				</div>
+
+				<div className="hidden md:contents">
+				{graphNotices}
+				{/* Top-right tail (owner, 2026-09-20): the pipeline cost number —
+				    just a number, hover-highlighted, dropdown breakdown — then
+				    the running-pipeline pills under it. Lives BELOW the actions
+				    row so narrow windows can never push it over the composer
+				    the way the old bottom-left stack did; the whole top-right
+				    cluster is one column, right-aligned. */}
+				{costs && costs.runs.length > 0 && <div className="pointer-events-auto"><GraphCostControl costs={costs} /></div>}
+				{pipelineRuns.map(pipelineStatus)}
+				</div>
+				</div>
 			</div>
 
 			{targetNode && route && routeView && <div data-testid="graph-route-bar"
@@ -2322,8 +2297,18 @@ export function GraphView({
 				</ol>
 			</section>}
 
-			{!isEmpty && !viewingHistory && <div className={`absolute bottom-48 z-[16] w-[min(22rem,calc(100%-1.5rem))] ${drawerOpen
-				? "right-[calc(min(23.5rem,42%)+1.5rem)] max-sm:hidden" : "right-3"}`}>{nextCapsule}</div>}
+			<div className="lh-graph-footer md:contents">
+				{(!isEmpty || overview?.hasHistory) && <div className="lh-no-drag pointer-events-none z-30 flex justify-end md:absolute md:inset-x-3 md:bottom-36"
+					onPointerEnter={() => setHistoryRequested(true)} onFocusCapture={() => setHistoryRequested(true)} onClickCapture={() => setHistoryRequested(true)}>
+					<div className="flex w-full max-w-[38rem] justify-end [&>*]:pointer-events-auto">
+						<GraphTimeline start={start} end={present} value={at} history={timeline}
+							onChange={(value) => { setHistoricalTime(value >= present ? null : value); setHighlightedEvent(null); }}
+							onSelectEvent={(event) => { setHistoricalTime(Math.min(event.at, present)); setHighlightedEvent(event); }} />
+					</div>
+				</div>}
+				{!isEmpty && !viewingHistory && <div className={`z-[16] md:absolute md:bottom-48 md:w-[min(22rem,calc(100%-1.5rem))] ${drawerOpen
+					? "md:right-[calc(min(23.5rem,42%)+1.5rem)] max-md:hidden" : "md:right-3"}`}>{nextCapsule}</div>}
+			</div>
 
 			{conclusionMap && conclusionSource && <section data-testid="graph-conclusion-map"
 				className="lh-no-drag absolute inset-x-3 bottom-24 top-36 z-40 sm:top-24 flex flex-col overflow-hidden rounded-xl border bg-card shadow-lg sm:bottom-8 sm:left-auto sm:w-[min(36rem,calc(100%-1.5rem))]">
@@ -2399,7 +2384,7 @@ export function GraphView({
 								className={`${routeButton} block w-full truncate border text-left text-primary`} onClick={() => jumpToNeighbor(nextStop)}>
 								{t("graph.route.nextNamed", { name: routeNodesById.get(nextStop)?.name ?? "" })}
 							</button>}
-							<div className="sm:hidden">{nextCapsule}</div>
+							<div className="md:hidden">{nextCapsule}</div>
 						</div>}
 						due={learnStates.get(selected.node.id)?.dueRing ?? false} stage={learnStates.get(selected.node.id)?.stage}
 						previousLessonId={selectedDetail?.previousLessonId}

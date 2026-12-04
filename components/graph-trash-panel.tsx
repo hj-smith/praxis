@@ -64,7 +64,7 @@ export function GraphTrashPanel({ refreshKey, onChanged }: {
 				<span aria-hidden="true" className="tabular-nums sm:hidden">{entries?.length ?? "…"}</span>
 			</button>
 			{open && <section aria-label={t("graph.trash")} data-testid="graph-trash-panel"
-				className="absolute right-0 top-11 z-30 w-[28rem] max-w-[calc(100vw-2rem)] space-y-2 rounded-xl border bg-card p-3 text-sm shadow-xl">
+				className="lh-graph-tool-detail absolute right-0 top-11 z-30 w-[28rem] max-w-[calc(100vw-2rem)] space-y-2 rounded-xl border bg-card p-3 text-sm shadow-xl">
 				{failure && <p role="alert" className="text-destructive">{failure}</p>}
 				{skipped > 0 && <p role="status" className="text-muted-foreground">{t("graph.trashSkippedChains", { n: skipped })}</p>}
 				{entries?.length === 0 && <p className="px-1 py-2 text-muted-foreground">{t("graph.trashEmpty")}</p>}
