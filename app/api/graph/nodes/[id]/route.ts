@@ -1,5 +1,21 @@
-import { deleteGraphNode, deleteWord, graphRevision } from "@/src/server";
-import { readNotebook } from "@/src/server/language-notebook.ts";
+import { deleteGraphNode, deleteWord, graphRevision, readNotebook, refactorGraph } from "@/src/server";
+import { graphEdit, GraphRefactorError } from "@/src/core";
+
+export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+	const { id } = await params;
+	const body: unknown = await req.json().catch(() => null);
+	if (!body || typeof body !== "object" || Array.isArray(body)) {
+		return Response.json({ error: "Invalid node edit" }, { status: 400 });
+	}
+	const edit = graphEdit.safeParse({ ...body, kind: "edit", id });
+	if (!edit.success) return Response.json({ error: edit.error.issues[0]?.message }, { status: 400 });
+	try {
+		return Response.json(refactorGraph([edit.data]));
+	} catch (error) {
+		if (error instanceof GraphRefactorError) return Response.json({ error: error.message }, { status: error.status });
+		throw error;
+	}
+}
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;

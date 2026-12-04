@@ -128,6 +128,9 @@ export type { ReviewEvent, ReviewMissClass } from "./review.ts";
 export * from "./recall.ts"; // [recall]
 export type { GraphHistoryEvent, GraphHistoryPayload } from "./graph-history.ts";
 export * from "./graph-mutations.ts";
+export { graphEdit, GraphRefactorError, type GraphEdit } from "./graph-refactor.ts";
+export { graphProposals, validateGraphProposals, type GraphProposal } from "./graph-reorganize.ts";
+export * from "./graph-views.ts";
 export * from "./graph-isomorphism.ts";
 export * from "./graph-counterfactual.ts";
 export * from "./micro-lab.ts";

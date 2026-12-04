@@ -3,6 +3,7 @@ import { applyTeachingTickets } from "../core/teaching-priorities.ts";
 import { captureStore } from "../store/capture.ts";
 /** Review reads depend only on learning records, never provider setup or teacher runs. */
 import { getGraph } from "../core/graph.ts";
+import { graphAliases } from "../core/graph-refactor.ts";
 import { collectReviewEvents, reviewSnapshotFromEvents, REVIEW_DEFAULTS, type ReviewEvent } from "../core/review.ts";
 import type { LearnerProfile } from "../core/learner-profile.ts";
 import { graphLearningStore } from "../store/graph-learning.ts";
@@ -22,13 +23,19 @@ export function scheduledEvidence(
 ) {
 	const weights = profile.fsrs.weights;
 	const quickEvents = graphLearningStore.events();
+	const aliases = graphAliases(evidence.nodes);
+	const resolveEvents = (events: readonly ReviewEvent[]) => events.map((event) => {
+		const id = aliases.get(event.nodeId);
+		return id ? { ...event, nodeId: id } : event;
+	});
+	const transcriptEvents = collectReviewEvents(evidence.nodes, evidence.chats);
 	const snapshot = reviewSnapshotFromEvents(evidence.nodes, evidence.chats,
-		[...collectReviewEvents(evidence.nodes, evidence.chats), ...additionalEvents, ...quickEvents], nowMs, {
+		[...transcriptEvents, ...resolveEvents([...additionalEvents, ...quickEvents])], nowMs, {
 			...REVIEW_DEFAULTS, requestRetention: profile.manual.requestRetention,
 			newPerDay: profile.manual.dailyNewLimit ?? profile.automatic.adaptiveDailyNewLimit,
 			...(weights === null ? {} : { weights }),
 		}, new Map(evidence.chats.filter((chat) => chat.kind !== "practice")
 			.map((chat) => [chat.id, Date.parse(chat.createdAt)] as const).filter(([, at]) => Number.isFinite(at))));
-	reconcileTeachingTickets(evidence.nodes, evidence.chats, [...collectReviewEvents(evidence.nodes, evidence.chats), ...companionReviewStore.events(), ...quickEvents], nowMs);
+	reconcileTeachingTickets(evidence.nodes, evidence.chats, [...transcriptEvents, ...resolveEvents([...companionReviewStore.events(), ...quickEvents])], nowMs);
 	return applyTeachingTickets(snapshot, captureStore.readPriorities().needsTeaching, evidence.nodes);
 }
