@@ -18,10 +18,16 @@ export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdg
 	selfKnownIds?: string[];
 	nodePins?: Record<string, GraphPin[]>;
 	latestFileSourceId?: string;
+	activity?: Record<string, number>;
+	aliases?: Record<string, string>;
 }
 
 type GraphHistoryMutation = Pick<GraphMutationRecord, "id" | "kind" | "at" | "addedNodeIds" | "addedChainIds" | "restoredNodeIds" | "restoredChainIds" | "deletedChains"> & {
 	deletedNodes?: GraphNodeOutline[];
+	changes?: {
+		nodes: { id: string; before: GraphNodeOutline[]; after: GraphNodeOutline[] }[];
+		chains: NonNullable<GraphMutationRecord["changes"]>["chains"];
+	};
 };
 
 export interface GraphHistoryView {

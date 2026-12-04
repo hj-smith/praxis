@@ -12,6 +12,7 @@ import type { GraphChain, GraphNode } from "./contracts/graph.ts";
 import type { RecallDocument } from "./recall.ts";
 import { tokenize } from "./recall.ts";
 import type { ReviewGrade, ReviewItem, ReviewMissClass, ReviewSnapshot } from "./review.ts";
+import { graphAliases } from "./graph-refactor.ts";
 
 export type WalkLocale = "zh-CN" | "en";
 export type WalkHostId = "hostA" | "hostB";
@@ -129,6 +130,24 @@ export interface WalkStopCandidate {
 	premises: Array<{ id: string; name: string; statement: string }>;
 	chainId?: string;
 	source?: WalkLibraryPassage;
+}
+
+export function graphRouteWalkCandidates(ids: readonly string[], nodes: readonly GraphNode[], chains: readonly GraphChain[]): WalkStopCandidate[] {
+	const byId = new Map(nodes.map((node) => [node.id, node]));
+	const aliases = graphAliases(nodes);
+	const incoming = Map.groupBy(chains, ({ conclusion }) => conclusion);
+	const pick = ({ id, name, statement }: GraphNode) => ({ id, name, statement });
+	return [...new Set(ids.map((id) => aliases.get(id) ?? id))].flatMap((id) => {
+		const node = byId.get(id);
+		if (!node) return [];
+		const chain = incoming.get(id)?.[0];
+		const premises = chain?.premises.flatMap((id) => {
+			const premise = byId.get(id);
+			return premise ? [pick(premise)] : [];
+		}) ?? [];
+		return [{ id: node.id, kind: "chain", reason: "graph", urgency: 0, conclusion: pick(node),
+			targetNodeIds: [node.id], premises, chainId: chain?.id }];
+	});
 }
 
 export interface WalkDialogueSegment {
@@ -644,8 +663,8 @@ export function buildDeterministicWalkEpisode(input: {
 					stopId: stop.id,
 					lang: useZh ? "zh" : "en",
 					text: useZh
-						? `第 ${stepNum} 站到了到期的核心命题「${c.name}」：${c.statement}`
-						: `Control ${stepNum} visits your due proposition "${c.name}": ${c.statement}`,
+						? `第 ${stepNum} 站，来看「${c.name}」：${c.statement}`
+						: `At stop ${stepNum}, we look at "${c.name}": ${c.statement}`,
 				});
 				rawSegments.push({
 					id: `${episodeId}_${stepNum}_d2`,
