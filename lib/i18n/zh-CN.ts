@@ -13,6 +13,11 @@ import { zh as zhRecall } from "./recall";
 import { zhUpstream } from "./upstream";
 
 export const zhCN: Dictionary = {
+  "mobileNav.label": "主导航",
+  "mobileNav.today": "今天",
+  "mobileNav.sessions": "会话",
+  "mobileNav.graph": "图谱",
+  "mobileNav.more": "更多",
  ...zhUpstream,
  ...zhWords,
  ...zhModelServices,

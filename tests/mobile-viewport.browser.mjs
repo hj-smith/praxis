@@ -36,7 +36,7 @@ if (process.argv[2] === "--seed") {
 }
 
 const { devices, webkit } = createRequire(import.meta.url)("playwright");
-const base = "http://127.0.0.1:35675";
+const base = process.env.LH_BROWSER_TEST_URL ?? "http://127.0.0.1:35675";
 const shots = process.argv[2];
 if (shots) mkdirSync(shots, { recursive: true });
 const browser = await webkit.launch();
@@ -144,9 +144,13 @@ try {
 				await page.getByRole("button", { name: "收起键盘" }).tap();
 				assert.equal(await editor.evaluate(el => document.activeElement === el), false);
 				await setViewport(page, height, 0);
+				const nav = page.getByTestId("mobile-bottom-nav");
+				await nav.waitFor({ state: "visible" });
 				await waitForTail(page);
 				const restored = await page.evaluate(geometry);
-				close(restored.dock.bottom, height, "dock restored");
+				const navBox = await nav.boundingBox();
+				close(restored.dock.bottom, navBox.y, "dock restored above navigation");
+				close(navBox.y + navBox.height, height, "navigation at viewport bottom");
 				close(restored.bodyTop, 0, "viewport restored");
 				close(restored.distance, 0, "tail restored");
 				assert.equal(restored.spacer, 0);

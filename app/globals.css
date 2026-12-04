@@ -1221,7 +1221,10 @@ body {
 }
 
 /* Mobile layouts inherit the desktop palette and spacing primitives. */
-@media (max-width: 639px) {
+.lh-app-frame { display: contents; }
+.lh-mobile-bottom-nav { display: none; }
+
+@media (width < 640px) {
   :root {
     --lh-system-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
     --font-ui: var(--lh-system-font);
@@ -1283,5 +1286,33 @@ body {
   html[data-mobile-keyboard] .lh-session-dock [data-testid="practice-thinking-field"] .lh-input { min-height: 2.75rem; }
   .lh-session-dock .lh-input {
     max-height: min(12rem, max(4rem, calc(var(--lh-session-height) * 0.23)));
+  }
+
+  .lh-app-frame {
+    --lh-nav-row: max(52px, calc(52px / var(--lh-ui-scale, 1)));
+    --lh-nav-inset: calc(env(safe-area-inset-bottom, 0px) / var(--lh-ui-scale, 1));
+    --lh-nav-height: calc(var(--lh-nav-row) + var(--lh-nav-inset) + 1px);
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-width: 0;
+    height: calc(var(--lh-mobile-height, 100dvh) / var(--lh-ui-scale, 1));
+  }
+  .lh-app-content { min-height: 0; }
+  /* Full-height pages and bottom-anchored controls share the main column. */
+  html .lh-app-content .h-dvh { height: calc(var(--lh-mobile-height, 100dvh) / var(--lh-ui-scale, 1) - var(--lh-nav-height)); }
+  .lh-mobile-bottom-nav {
+    display: grid;
+    flex: none;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-rows: var(--lh-nav-row);
+    padding-bottom: var(--lh-nav-inset);
+  }
+  /* Focus covers the interval before the keyboard resizes the viewport. */
+  html[data-mobile-keyboard] .lh-app-frame,
+  .lh-app-frame[data-mobile-editor-blur],
+  .lh-app-frame:has(.lh-app-content :read-write:focus) {
+    --lh-nav-height: 0px;
+    & .lh-mobile-bottom-nav { display: none; }
   }
 }

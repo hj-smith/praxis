@@ -187,14 +187,7 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 
 	if (inlineTarget) return (
 		<div ref={element => { rootRef.current = element; }} data-testid="practice-thinking-field">
-			{createPortal(<>
-				{customInput?.editor}
-				<div className="flex justify-end pt-2">
-					<Button type="button" data-testid="practice-inline-send" className="min-h-11" disabled={!canSubmit} onClick={submit}>
-						{labels.submit}
-					</Button>
-				</div>
-			</>, inlineTarget)}
+			{customInput && createPortal(customInput.editor, inlineTarget)}
 			<Composer busy={false} value={thinking} onChange={updateThinking} onSend={submit}
 				onStop={() => {}} canSend={canSubmit} onEscape={onEscape} placeholder={labels.placeholder} />
 		</div>

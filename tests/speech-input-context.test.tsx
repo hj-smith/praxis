@@ -22,7 +22,7 @@ class Recorder {
 }
 
 test("local chat, practice and spoken quiz send the displayed prompt and can retry their cleanup", async (t) => {
-	const { document, window } = parseHTML("<html><body><div id='root'></div></body></html>");
+	const { document, window } = parseHTML("<html><body><div id='root'></div><div id='inline-question'></div></body></html>");
 	const teacher = "上面的体积变化如何解释？";
 	const problem = "玻璃在加压前后的质量相同。请解释体积变化。";
 	const quiz = "为什么反应会加快？";
@@ -32,6 +32,7 @@ test("local chat, practice and spoken quiz send the displayed prompt and can ret
 	const sent: Array<{ path: string; context: string | null }> = [];
 	let chatText = "";
 	let practiceText = "";
+	const practiceSubmissions: string[] = [];
 	let quizAnswer = "";
 	let mode: "chat" | "practice" | "quiz" = "chat";
 	const mockFetch = async (url: string, init?: RequestInit) => {
@@ -83,8 +84,11 @@ test("local chat, practice and spoken quiz send the displayed prompt and can ret
 				<div className="lh-source-passage" data-source-message-id="latest">{teacher}</div>
 			</div>
 			{mode === "practice" && <PracticeDock problemCallId="practice" input={{ statement: problem }} expanded={false}
+				inlineTarget={document.getElementById("inline-question")!}
 				onExpand={() => {}} onSubmit={() => {}} customInput={{
-					editor: null, thinking: practiceText, onThinkingChange: (text) => { practiceText = text; }, ready: true, prepare: () => {},
+					editor: <div data-testid="custom-question-editor" />, thinking: practiceText,
+					onThinkingChange: (text) => { practiceText = text; }, ready: true,
+					prepare: (read) => { practiceSubmissions.push(read()); },
 				}} />}
 			{mode === "quiz"
 				? <SpokenAnswerInput idPrefix="quiz" input={{ question: quiz, details: quizDetail, nodeId: "test", type: "check", explanation: "", answerType: "spoken" }}
@@ -116,6 +120,13 @@ test("local chat, practice and spoken quiz send the displayed prompt and can ret
 	assert.equal(practiceText, raw);
 	await click(retry);
 	assert.equal(practiceText, corrected);
+	const inlineQuestion = document.getElementById("inline-question")!;
+	assert.ok(inlineQuestion.querySelector('[data-testid="custom-question-editor"]'));
+	assert.equal(inlineQuestion.querySelectorAll("button").length, 0);
+	const composer = document.querySelector('[data-testid="composer"]')!;
+	assert.equal(composer.querySelectorAll('button[type="submit"]').length, 1);
+	await act(async () => { composer.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
+	assert.deepEqual(practiceSubmissions, [corrected]);
 	mode = "quiz";
 	await render();
 	await click('[data-testid="microphone-input"] button');
