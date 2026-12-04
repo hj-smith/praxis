@@ -61,7 +61,8 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { createPortal } from "react-dom";
 import { GraphFolderFilterControl, useGraphFolderSelection } from "@/components/graph-folder-filter";
 import { useSourceDirectory } from "@/components/source-directory";
-import { GraphLearningDrawer, setGraphNodeKnown, SourceLearningAction } from "@/components/graph-learning";
+import { graphProbeCandidates, routeSatisfied } from "@/src/core";
+import { GraphDiagnostic, GraphLearningDrawer, setGraphNodeKnown, SourceLearningAction } from "@/components/graph-learning";
 import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport } from "@/components/notes-import.tsx";
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
@@ -853,7 +854,7 @@ export function GraphChromeRow({
 		<>
 			{!isEmpty && (
 				<div ref={searchRootRef}
-					className="graph-chrome-fade-in relative h-9 w-9 min-w-9 shrink-0 rounded-xl border bg-card/85
+					className="graph-chrome-fade-in relative h-9 w-8 min-w-8 shrink-0 rounded-xl border bg-card/85
 						shadow-lg backdrop-blur sm:h-auto sm:w-56 sm:shrink sm:px-1 sm:py-[3px]">
 					<button ref={searchButtonRef} type="button" data-testid="terrain-mobile-search"
 						className="flex h-full w-full items-center justify-center rounded-xl text-muted-foreground sm:hidden"
@@ -902,7 +903,7 @@ export function GraphChromeRow({
 							type="button"
 							onClick={onOpenChains}
 							data-testid="open-chain-table"
-							className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent"
+							className="flex h-7 items-center gap-1.5 rounded-lg px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent sm:px-2.5"
 						>
 							<ListTreeIcon className="size-3" />
 							<span className="hidden sm:inline">{t("graph.chains")}</span>
@@ -1016,7 +1017,7 @@ export function GraphView({
 	const returnContext = useRef<ReturnType<typeof readGraphReturn>>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [liveSnapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
-	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at" | "selfKnownIds" | "latestFileSourceId"> | null>(null);
+	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at" | "selfKnownIds" | "latestFileSourceId" | "nodePins"> | null>(null);
 	const [historyRequested, setHistoryRequested] = useState(false);
 	const [historyData, setHistoryData] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
@@ -1084,7 +1085,7 @@ export function GraphView({
 		id, !overview || present <= overview.at ? item : { ...item, retrievability: liveRetrievability(item, present) },
 	])), [overview, present]);
 	const historicalMemories = useMemo(() => snapshot && viewingHistory
-		? memoryAtTime(snapshot.propositions, snapshot.terrain, at) : null, [snapshot, viewingHistory, at]);
+		? memoryAtTime(snapshot.propositions, snapshot.terrain, at, true) : null, [snapshot, viewingHistory, at]);
 	const memories = historicalMemories ?? liveMemories;
 	const knownIds = useMemo(() => {
 		const ids = new Set(overview?.selfKnownIds);
@@ -1103,7 +1104,7 @@ export function GraphView({
 	const nodesBySource = useMemo(() => {
 		const groups = new Map<string, GraphNode[]>();
 		for (const node of historyGraph.nodes) {
-			for (const { chatId } of node.provenance) {
+			for (const chatId of new Set(node.provenance.map((point) => point.chatId))) {
 				if (!groups.has(chatId)) groups.set(chatId, []);
 				groups.get(chatId)!.push(node);
 			}
@@ -1149,6 +1150,14 @@ export function GraphView({
 	const conclusionMap = useMemo(() => conclusionSource && !viewingHistory ? computeConclusionMap(
 		nodesBySource.get(conclusionSource) ?? [], historyGraph.chains, learnStates,
 	) : null, [conclusionSource, viewingHistory, nodesBySource, historyGraph, learnStates]);
+	const diagnosticCandidates = useMemo(() => conclusionSource ? graphProbeCandidates(
+		(nodesBySource.get(conclusionSource) ?? []).filter(({ id }) => !id.startsWith("arg_")), historyGraph.chains,
+	) : [], [conclusionSource, nodesBySource, historyGraph.chains]);
+	const diagnosticLit = useMemo(() => new Set(diagnosticCandidates.filter(({ id }) => {
+		const state = learnStates.get(id);
+		return state?.stage === "lit" || routeSatisfied(state);
+	}).map(({ id }) => id)), [diagnosticCandidates, learnStates]);
+	const diagnosticRemaining = diagnosticCandidates.filter(({ id }) => !knownIds.has(id) && !routeSatisfied(learnStates.get(id))).length;
 	const nodeMemoryBand = useCallback((id: string) => memoryBand(memories.get(id), at), [memories, at]);
 	const nodeLanguages = useMemo(() => new Map(historyGraph.nodes.map((node) => [node.id,
 		node.provenance.flatMap(({ chatId }) => {
@@ -1331,7 +1340,7 @@ export function GraphView({
 			.then((data) => {
 				if (!request.signal.aborted) {
 					setPresent(data.at);
-					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds, latestFileSourceId: data.latestFileSourceId });
+					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds, nodePins: data.nodePins, latestFileSourceId: data.latestFileSourceId });
 					setSnapshot(unpackGraphOverview(data));
 				}
 			})
@@ -2058,14 +2067,16 @@ export function GraphView({
 			    against the full-bleed parent) — the row NEVER wraps (owner
 			    rejected the two-row fold); in narrow windows the search is
 			    the flexible element and shrinks instead. */}
-			<div className="lh-no-drag lh-wco-floating pointer-events-none absolute right-2 top-2 flex max-w-[calc(100%-4.5rem)]
+			<div className="lh-no-drag lh-wco-floating pointer-events-none absolute right-2 top-2 flex max-w-[calc(100%-3.5rem)]
 				flex-col items-end gap-2 sm:max-w-[calc(100%-5.5rem)]">
 			{/* z-20 (2026-09-20): the row paints above the cost number below
 			    it — without this, the later-in-DOM cost control layered over
 			    the settings/coverage dropdowns (owner report), still hoverable
 			    and clickable on top of them. The row is a stacking context, so
 			    its open dropdowns cover the number; clicks land on the panel. */}
-			<div className="pointer-events-auto relative z-20 flex w-full min-w-0 items-start gap-1 sm:gap-2">
+			<div className="pointer-events-auto relative z-20 flex w-full min-w-0 items-start gap-0.5 sm:gap-2
+				max-sm:[&_button[data-testid=graph-trash-toggle]]:px-1
+				max-sm:[&_[data-testid=terrain-controls]>button]:px-1.5">
 				{/* The actions row (empty-graph chrome wave, owner 2026-09-25):
 				    Import Notes always — the empty graph's entry point; search +
 				    settings only when nodes exist, fading in on their mount. */}
@@ -2178,6 +2189,12 @@ export function GraphView({
 					<button type="button" className={routeButton} aria-label={t("graph.learn.close")} onClick={() => setConclusionSource(undefined)}>×</button>
 				</header>
 				<div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
+					{snapshot?.fileSources[conclusionSource] !== undefined && <GraphDiagnostic key={conclusionSource}
+						candidates={diagnosticCandidates} litIds={diagnosticLit} remaining={diagnosticRemaining}
+						overviewAt={overview?.at ?? 0} onUpdated={(event) => {
+							setRefreshTick((tick) => tick + 1);
+							if (event.correct) rendererRef.current?.pulseNode(event.nodeId);
+						}} />}
 					{conclusionMap.isolated.length > 0 && <details className="rounded-lg border text-sm">
 						<summary className="min-h-11 cursor-pointer content-center px-3 text-muted-foreground">{t("graph.route.independent", { n: conclusionMap.isolated.length })}</summary>
 						<ul className="divide-y">{conclusionMap.isolated.map((id) => <li key={id}><button type="button" className="min-h-11 w-full px-3 text-left hover:bg-accent"
@@ -2202,7 +2219,17 @@ export function GraphView({
 
 			{selected && drawerOpen && !isEmpty && (
 				<div>
-					<GraphLearningDrawer key={selected.node.id} node={selected.node}
+					<GraphLearningDrawer key={selected.node.id} node={selectedDetail?.node ?? selected.node}
+						confusions={selectedDetail?.confusions} pins={overview?.nodePins?.[selected.node.id]}
+						source={selectedDetail?.sourceAnchors?.map((anchor) =>
+							<section className="min-w-0 space-y-1 rounded-lg border bg-background p-2" key={anchor.sourceId} data-testid="graph-source-anchor">
+								<h3 className="break-words text-xs font-medium">{anchor.heading ?? t("read.original")}</h3>
+								<blockquote className="line-clamp-4 break-words text-xs leading-relaxed text-muted-foreground">{anchor.excerpt}</blockquote>
+								<Link className={routeButton + " inline-flex items-center text-primary"}
+									href={"/read?" + new URLSearchParams({ sourceId: anchor.sourceId, page: String(anchor.page), highlight: String(anchor.paragraph), offset: String(anchor.offset), length: String(anchor.length), node: selected.node.id })}>
+									{t("graph.week2.openAnchor")}
+								</Link>
+							</section>)}
 						canLearn={!viewingHistory && !!liveSnapshot?.propositions.some(({ id }) => id === selectedId)}
 						routeOpen={!!targetNode}
 						known={knownIds.has(selected.node.id)} knownBusy={pendingKnown.has(selected.node.id)}

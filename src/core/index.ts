@@ -120,8 +120,9 @@ export * from "./plugin-agents.ts";
 export type { ReviewItem, ReviewSnapshot, ReviewCardState } from "./review.ts";
 export { reviewOpeningPrompt, REVIEW_DEFAULTS, diagnoseBrokenPremiseChain } from "./review.ts";
 export * from "./graph-terrain.ts";
-export { computeConclusionMap, computeGraphNextSteps, computeGraphRoute } from "./graph-route.ts";
-export { graphNeighbors } from "./graph-learning.ts";
+export { computeConclusionMap, computeGraphNextSteps, computeGraphRoute, graphProbeCandidates, nextGraphProbe, routeSatisfied } from "./graph-route.ts";
+export type { GraphSourceAnchor } from "./graph-source-anchor.ts";
+export { graphNeighbors, graphPins, type GraphNote, type GraphPin } from "./graph-learning.ts";
 export * from "./learner-profile.ts";
 export type { ReviewEvent, ReviewMissClass } from "./review.ts";
 export * from "./recall.ts"; // [recall]

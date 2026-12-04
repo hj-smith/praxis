@@ -3,6 +3,9 @@ import type {
 	NodeLearnMemory, ReviewEvent, TerrainGraphSnapshot, TerrainMemoryBand,
 } from "@/src/core";
 
+import type { GraphPin } from "@/src/core";
+import type { GraphSourceAnchor } from "@/src/core";
+
 export type GraphNodeOutline = Pick<GraphNode, "id" | "name" | "createdAt"> & { sourceIds: string[] };
 type GraphMemory = NodeLearnMemory & { band: TerrainMemoryBand };
 
@@ -13,6 +16,7 @@ export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdg
 	terrainSessions: TerrainGraphSnapshot["terrain"]["sessions"];
 	hasHistory: boolean;
 	selfKnownIds?: string[];
+	nodePins?: Record<string, GraphPin[]>;
 	latestFileSourceId?: string;
 }
 
@@ -32,4 +36,6 @@ export interface GraphNodeDetail {
 	epistemic?: EpistemicRecord;
 	readableSourceIds?: string[];
 	previousLessonId?: string;
+	confusions?: Pick<GraphNode, "id" | "name" | "statement">[];
+	sourceAnchors?: GraphSourceAnchor[];
 }
