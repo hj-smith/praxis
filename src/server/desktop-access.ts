@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
+import { verifyDeviceToken } from "./device-pairing.ts";
 
 /** Browser-only mode: `next dev` / `next start` without the desktop shell's
  * per-launch secret. */
@@ -58,7 +59,31 @@ export function browserHostAllowed(host: string | null, env: Record<string, stri
  * Proxy's truncated body clone. Check before any route-specific work. */
 export function apiRequestRefusal(request: Request, env: Record<string, string | undefined> = process.env): string | undefined {
 	if (browserOnlyMode(env)) return browserAPIRefusal(request, env);
-	if (!desktopAPIAuthorized(request.headers, env)) return "Desktop API access requires the trusted LearnHarness window.";
+	if (desktopAPIAuthorized(request.headers, env)) return;
+
+	if (devicePairingAvailable(env)) {
+		const pathname = new URL(request.url).pathname.replace(/\/$/, "");
+		// These two protocol handlers check the presented credentials themselves.
+		if (pathname === "/api/device-pair/exchange" && request.method === "POST") return;
+		if (pathname === "/api/device-pair/ping" && (request.method === "GET" || request.method === "HEAD")) return;
+		if (pathname === "/api/health" || DEVICE_LEARNING_PATHS.test(pathname)) {
+			const token = requestDeviceToken(request.headers);
+			if (token && verifyDeviceToken(token)) return;
+		}
+	}
+	return "Desktop API access requires the trusted LearnHarness window.";
+}
+
+const DEVICE_LEARNING_PATHS = /^\/api\/(?:chats|graph|review|language|plan|today|companion|library|profile|speech)(?:\/|$)/;
+
+export function devicePairingAvailable(env: Record<string, string | undefined> = process.env): boolean {
+	return (env.LH_DESKTOP_API_SECRET?.length ?? 0) >= 64;
+}
+
+export function requestDeviceToken(headers: Headers): string | undefined {
+	const authorization = headers.get("authorization");
+	if (authorization !== null) return /^Bearer\s+(\S+)$/i.exec(authorization)?.[1];
+	return headers.get("x-praxis-device-token") ?? undefined;
 }
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);

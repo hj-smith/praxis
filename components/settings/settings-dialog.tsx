@@ -16,7 +16,7 @@ import { pluginName } from "@/lib/i18n/plugin-copy";
  *   Lucide icons for the built-in sections; active = bg-accent. Icons
  *   inherit the row's color, without a separate palette.
  * - The dialog is surface-agnostic by construction: the sections talk to
- *   /api/settings* and localStorage only, so this shell can be re-mounted
+ *   same-origin APIs and localStorage, so this shell can be re-mounted
  *   as a true OS window in the Electron round with near-zero churn.
  *
  * The record + the single `write` seam moved here from the thin page:
@@ -49,6 +49,7 @@ import {
 import { useAppearance } from "./appearance.tsx";
 import { SettingsSection } from "./controls.tsx";
 import { UpdateSettings } from "./update-settings.tsx";
+import { DevicePairingSection } from "./device-pairing-section.tsx";
 import { AgentSection, composePromptSwitch } from "./agent-section.tsx";
 import type { ModelsSettings } from "@/src/core";
 import type { FileAccessDiagnostic } from "@/src/core/file-access";
@@ -479,6 +480,7 @@ export function SettingsDialogBody({
 											void write("general", { ...record.general, autoUpdate: on })
 										}
 									/>
+									<DevicePairingSection />
 								</SettingsSection>
 							)}
 							{active === "keys" && (
