@@ -17,6 +17,7 @@ import { SettingsDialogBody, SettingsDialogProvider } from "../components/settin
 import nextConfig from "../next.config.ts";
 
 const dom = parseHTML("<html><body></body></html>");
+Object.defineProperty(dom.window, "location", { configurable: true, value: new URL("http://localhost:3000") });
 Object.assign(globalThis, { window: dom.window, document: dom.document, Element: dom.window.Element,
 	HTMLElement: dom.window.HTMLElement, CustomEvent: dom.window.CustomEvent });
 const restoreModalDom = installModalDom(dom);
@@ -244,6 +245,7 @@ describe("Settings integration", () => {
 		const record = { version: 1, general: { autoUpdate: true, futureSibling: "keep" } };
 		const puts: unknown[] = [];
 		globalThis.fetch = async (input, init) => {
+			if (String(input) === "/api/device-pair/status") return new Response(null, { status: 403 });
 			assert.equal(String(input), init?.method === "PUT" ? "/api/settings/general" : "/api/settings");
 			if (init?.method === "PUT") {
 				const body = JSON.parse(String(init.body)); puts.push(body);
@@ -259,7 +261,8 @@ describe("Settings integration", () => {
 
 	it("the shell's navigation request opens General, but opening alone never checks", async () => {
 		const b = bridge();
-		globalThis.fetch = async () => Response.json({ settings: { version: 1 } });
+		globalThis.fetch = async (input) => String(input) === "/api/device-pair/status"
+			? new Response(null, { status: 403 }) : Response.json({ settings: { version: 1 } });
 		const host = await mount(<SettingsDialogProvider><span>app</span></SettingsDialogProvider>);
 		assert.equal(q(document, "settings-dialog"), null);
 		await b.open();
