@@ -66,7 +66,7 @@ export function apiRequestRefusal(request: Request, env: Record<string, string |
 		// These two protocol handlers check the presented credentials themselves.
 		if (pathname === "/api/device-pair/exchange" && request.method === "POST") return;
 		if (pathname === "/api/device-pair/ping" && (request.method === "GET" || request.method === "HEAD")) return;
-		if (pathname === "/api/health" || DEVICE_LEARNING_PATHS.test(pathname)) {
+		if (pathname === "/api/health" || DEVICE_LEARNING_PATHS.test(pathname) || pairedModelRoute(pathname, request.method)) {
 			const token = requestDeviceToken(request.headers);
 			if (token && verifyDeviceToken(token)) return;
 		}
@@ -75,6 +75,12 @@ export function apiRequestRefusal(request: Request, env: Record<string, string |
 }
 
 const DEVICE_LEARNING_PATHS = /^\/api\/(?:chats|graph|review|language|plan|today|companion|library|profile|speech)(?:\/|$)/;
+
+function pairedModelRoute(pathname: string, method: string): boolean {
+	if (method === "GET") return ["/api/settings", "/api/models", "/api/model-services", "/api/antigravity", "/api/claude-code"].includes(pathname);
+	if (method === "PUT") return /^\/api\/settings\/(models|agent|claudeCode|antigravity)$/.test(pathname);
+	return method === "POST" && ["/api/chat", "/api/model-services", "/api/activity/abort"].includes(pathname);
+}
 
 export function devicePairingAvailable(env: Record<string, string | undefined> = process.env): boolean {
 	return (env.LH_DESKTOP_API_SECRET?.length ?? 0) >= 64;

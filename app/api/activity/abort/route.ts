@@ -18,6 +18,7 @@
  * flight is success — the blob is gone either way) -> 200.
  */
 import { abortExtraction, abortJob, abortPluginWorkerActivity, abortTurn } from "@/src/server";
+import { desktopAPIAuthorized } from "@/src/server/desktop-access";
 
 export async function POST(req: Request) {
 	let body: unknown;
@@ -32,6 +33,9 @@ export async function POST(req: Request) {
 	}
 	if (!/^[A-Za-z0-9:_-]+$/.test(id)) {
 		return Response.json({ error: "Invalid id" }, { status: 400 });
+	}
+	if (kind !== "turn" && !desktopAPIAuthorized(req.headers)) {
+		return Response.json({ error: "Desktop API access requires the trusted LearnHarness window." }, { status: 403 });
 	}
 
 	if (kind === "job") {

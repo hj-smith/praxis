@@ -129,7 +129,16 @@ test("exchanges once, stores only the hash, admits learning routes, and refuses 
 	}
 	assert.deepEqual(await health().json(), { ok: true });
 	for (const [method, path] of [
+		["GET", "/api/settings"], ["GET", "/api/models"], ["GET", "/api/model-services"],
+		["GET", "/api/claude-code"], ["GET", "/api/antigravity"], ["PUT", "/api/settings/models"],
+		["PUT", "/api/settings/agent"], ["PUT", "/api/settings/antigravity"], ["PUT", "/api/settings/claudeCode"],
+		["POST", "/api/chat"], ["POST", "/api/model-services"], ["POST", "/api/activity/abort"],
+	] as const) {
+		assert.equal(proxy(request(path, method, bearer(token))).headers.get("x-middleware-next"), "1", path);
+	}
+	for (const [method, path] of [
 		["GET", "/api/settings/keys"], ["GET", "/api/keys"], ["GET", "/api/auth/example"], ["GET", "/api/chatgpt"],
+		["PUT", "/api/settings/general"], ["POST", "/api/models"], ["POST", "/api/antigravity/speech"],
 		["GET", "/api/subscriptions"], ["POST", "/api/plugins"], ["GET", "/api/device-pair/status"],
 		["POST", "/api/device-pair/settings"], ["POST", "/api/device-pair/codes"],
 		["DELETE", `/api/device-pair/devices/${deviceId}`], ["GET", "/api/chats-secret"], ["POST", "/api/device-pair/ping"],
