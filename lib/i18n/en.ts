@@ -12,6 +12,11 @@ import { en as enRecall } from "./recall";
 import { enUpstream } from "./upstream";
 
 export const en = {
+  "mobileNav.label": "Main navigation",
+  "mobileNav.today": "Today",
+  "mobileNav.sessions": "Sessions",
+  "mobileNav.graph": "Graph",
+  "mobileNav.more": "More",
  ...enUpstream,
  ...enWords,
  ...enModelServices,

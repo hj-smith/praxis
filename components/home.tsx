@@ -2,7 +2,7 @@
 
 import { useT } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
 import { GraphView } from "@/components/graph-view";
@@ -17,11 +17,13 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { SidebarToggle } from "@/components/sidebar";
 import { StatsBar } from "@/components/stats-bar";
 import { PathInput } from "@/components/path-input";
+import { MOBILE_VIEWPORT_QUERY } from "@/components/mobile-viewport";
 import { AttachFilesButton } from "@/components/attach-files-button";
 import { SessionStarter } from "@/components/start-session";
 import { RecentImportedSources } from "@/components/graph-learning";
 import { TodayPanel } from "@/components/today-panel";
 import { LibraryHost } from "@/components/library-host"; // [recall]
+import { openLibrary } from "@/components/library-events";
 import type { TurnUsage } from "@/src/core";
 
 /**
@@ -44,8 +46,16 @@ export function Home({
 	const controller = useOptionalInteractionLayers();
 	const router = useRouter();
 	const pathname = usePathname();
+	const searchParams = useSearchParams();
+	useEffect(() => {
+		if (searchParams.get("library") !== "1") return;
+		openLibrary();
+		const url = new URL(window.location.href);
+		url.searchParams.delete("library");
+		window.history.replaceState(null, "", url);
+	}, [searchParams]);
 	const bodyRef = useRef<HTMLDivElement>(null);
-	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/", viewKey: "/", bodyRef });
+	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/" || pathname === "/graph", viewKey: "/", bodyRef });
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
 	const [folderFilterSlot, setFolderFilterSlot] = useState<HTMLElement | null>(null);
 	const [topic, setTopic] = useState("");
@@ -294,7 +304,7 @@ export function Home({
 							}
 						}}
 						placeholder={mode === "practice" ? t("main.practicePrompt") : t("main.learnPrompt")}
-						autoFocus
+						autoFocus={typeof window !== "undefined" && !window.matchMedia(MOBILE_VIEWPORT_QUERY).matches}
 						className="field-sizing-content lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
 					/>
 					<AttachFilesButton editorRef={topicInputRef} />

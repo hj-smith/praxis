@@ -8,7 +8,7 @@ const data = resolve(import.meta.dirname, "../.fixture-zx-g75/data/chats");
 const [mode, shots] = process.argv.slice(2);
 const ids = { practice: "zx_g76_practice", quiz: "zx_g76_quiz" };
 const numericQuestion = "本轮记录的标准样长度是多少？";
-const base = "http://127.0.0.1:35675";
+const base = process.env.LH_BROWSER_TEST_URL ?? "http://127.0.0.1:35675";
 const question = "哪种做法能区分仪器漂移和材料热膨胀？";
 const statement = "为什么材料的热膨胀率会影响测量结果？";
 const lesson = "用同一台仪器交替测量标准样和待测样。";
@@ -55,8 +55,8 @@ if (mode === "--seed") {
 
 const { devices, webkit } = createRequire(import.meta.url)("playwright");
 const browser = await webkit.launch();
-const viewport = { width: 393, height: 793 };
-const context = await browser.newContext({ ...devices["iPhone 13"], viewport, locale: "zh-CN", reducedMotion: "reduce" });
+const viewport = { width: 390, height: 844 };
+const context = await browser.newContext({ ...devices["iPhone 13"], viewport, deviceScaleFactor: 1, locale: "zh-CN", reducedMotion: "reduce" });
 const screenshot = async (page, name, clip) => {
 	if (!shots) return;
 	mkdirSync(shots, { recursive: true });
@@ -141,11 +141,19 @@ try {
 		});
 		assert.equal(await page.getByText(isPractice ? statement : question, { exact: true }).count(), 1);
 		assert.equal(await dock.getByText(isPractice ? statement : question, { exact: true }).count(), 0);
+		const nav = page.getByTestId("mobile-bottom-nav");
+		await nav.getByRole("link", { name: "会话", exact: true }).waitFor();
+		assert.equal(await nav.locator('[aria-current="page"]').innerText(), "会话");
+		if (isPractice) {
+			assert.equal(await questionCard.getByRole("button", { name: "提交思路", exact: true }).count(), 0);
+			assert.equal(await dock.getByRole("button", { name: "发送", exact: true }).count(), 1);
+		}
 		await screenshot(page, name + "_02_读题");
 
 		if (!isPractice) await questionCard.getByRole("radio", { name: option }).tap();
 		else await questionCard.getByText("比较相同温差下的长度变化。", { exact: true }).waitFor();
 		await editor.tap();
+		await nav.waitFor({ state: "hidden" });
 		const draft = isPractice ? practiceAnswer : quizAnswer;
 		await editor.fill(draft);
 		await editor.evaluate(element => {
@@ -154,6 +162,14 @@ try {
 			element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
 		});
 		assert.equal(sent.length, 0);
+		if (isPractice) {
+			await screenshot(page, "iphone13-chat-inline-card");
+			await editor.blur();
+			await nav.waitFor({ state: "visible" });
+			assert.equal(await editor.textContent(), draft);
+			await editor.focus();
+			await nav.waitFor({ state: "hidden" });
+		}
 		const height = 413;
 		const offset = viewport.height - height;
 		await page.evaluate(({ offset, height }) => {
@@ -163,6 +179,8 @@ try {
 			window.visualViewport.dispatchEvent(new Event("resize"));
 		}, { height, offset });
 		await page.waitForFunction(offset => Math.abs(document.body.getBoundingClientRect().top - offset) < 2, offset);
+		await editor.blur();
+		assert.equal(await nav.isVisible(), false);
 		await pane.evaluate(element => { element.scrollTop = 0; });
 		assert.equal(await dock.getByTestId("practice-dock-bar").count() + await dock.getByTestId("question-dock-bar").count(), 0);
 		assert.equal(await editor.textContent(), draft);
@@ -183,10 +201,15 @@ try {
 			window.visualViewport.dispatchEvent(new Event("resize"));
 		}, viewport.height);
 
-		const submit = isPractice ? questionCard.getByTestId("practice-inline-send") : questionCard.locator("button[type=submit]");
+		const submit = isPractice ? dock.getByRole("button", { name: "发送", exact: true }) : questionCard.locator("button[type=submit]");
 		await submit.waitFor({ state: "visible" });
 		assert.ok(await submit.isEnabled());
-		await submit.evaluate(button => { button.click(); button.click(); });
+		if (isPractice) {
+			await editor.focus();
+			await submit.tap();
+		} else {
+			await submit.evaluate(button => { button.click(); button.click(); });
+		}
 		const feedbackCard = isPractice
 			? pane.getByTestId("problem-card").filter({ hasText: statement })
 			: pane.getByTestId("answered-card");
@@ -219,7 +242,7 @@ try {
 		assert.equal(sent[1].type, "text");
 		assert.equal(sent[1].text, followUp);
 		await screenshot(page, name + "_05_继续追问");
-		console.log(name + " / iPhone 13 WebKit 393×793：题干 1，收展 0，跳回和草稿通过，中文候选确认 0 次发送，连击及断线恢复 1 次作答写入，追问通过。");
+		console.log(name + " / iPhone 13 WebKit 390×844：题干 1，收展 0，跳回、草稿和导航隐藏通过，中文候选确认 0 次发送，断线恢复后仅 1 次作答写入，追问通过。");
 		await page.close();
 	}
 	for (const tool of ["quiz", "probe"]) {
@@ -241,15 +264,19 @@ try {
 			assert.equal(await relocated.textContent(), "先看标准样的量程。");
 		}
 		await number.fill("100");
-		await card.getByTestId("numeric-answer-input").locator("input").nth(1).fill("m");
+		const unit = card.getByTestId("numeric-answer-input").locator("input").nth(1);
+		await unit.press("m");
+		assert.equal(await unit.inputValue(), "m");
 		await page.setViewportSize({ width: 820, height: viewport.height });
-		const wideNumber = page.locator(".lh-session-dock input[type=number]");
+		const wideDock = page.locator(".lh-session-dock");
+		const wideNumber = wideDock.locator("input[type=number]");
 		await wideNumber.waitFor();
 		assert.equal(await wideNumber.inputValue(), "100");
+		assert.equal(await wideDock.getByTestId("numeric-answer-input").locator("input").nth(1).inputValue(), "m");
 		await page.setViewportSize(viewport);
 		await number.waitFor();
 		assert.equal(await number.inputValue(), "100");
-		assert.equal(await card.getByTestId("numeric-answer-input").locator("input").nth(1).inputValue(), "m");
+		assert.equal(await unit.inputValue(), "m");
 		assert.equal(await page.getByText(numericQuestion, { exact: true }).count(), 1);
 		const request = page.waitForRequest(req => new URL(req.url()).pathname === "/api/chat" && req.method() === "POST");
 		await card.locator("button[type=submit]").tap();

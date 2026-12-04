@@ -14,7 +14,8 @@ import React from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SessionRow, timeAgo } from "../components/sidebar.tsx";
+import { MobileBottomNav, SessionRow, timeAgo } from "../components/sidebar.tsx";
+import { parseHTML } from "linkedom";
 import { I18nProvider } from "../lib/i18n/index.ts";
 import type { ChatListItem } from "../src/core/index.ts";
 
@@ -38,6 +39,24 @@ function item(overrides: Partial<ChatListItem>): ChatListItem {
 function render(chat: ChatListItem, active = false) {
 	return renderToStaticMarkup(<SessionRow chat={chat} active={active} onOpen={() => {}} />);
 }
+
+describe("MobileBottomNav", () => {
+	for (const [pathname, current] of [["/today", "今天"], ["/", "会话"], ["/chat/example", "会话"], ["/graph", "图谱"], ["/words", "更多"]] as const) {
+		it(`marks the section for ${pathname}`, () => {
+			const { document } = parseHTML(renderToStaticMarkup(
+				<I18nProvider initialLocale="zh-CN"><MobileBottomNav pathname={pathname} open={false} toggle={() => {}} /></I18nProvider>,
+			));
+			const nav = document.querySelector('nav[data-testid="mobile-bottom-nav"]')!;
+			assert.deepEqual(Array.from(nav.querySelectorAll("a"), link => [link.getAttribute("href"), link.textContent]), [
+				["/today", "今天"], ["/", "会话"], ["/graph", "图谱"],
+			]);
+			assert.equal(nav.querySelectorAll('[aria-current="page"]').length, 1);
+			assert.equal(nav.querySelector('[aria-current="page"]')?.textContent, current);
+			assert.equal(nav.querySelector("button")?.getAttribute("aria-controls"), "sessions-sidebar");
+			assert.equal(nav.querySelector("button")?.getAttribute("aria-expanded"), "false");
+		});
+	}
+});
 
 describe("SessionRow", () => {
 	it("displays 未命名 for a cleared title in the Chinese sidebar", () => {

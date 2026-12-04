@@ -1,13 +1,13 @@
 "use client";
 
 import { useT, englishT, type T } from "@/lib/i18n";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { BookOpenTextIcon, DumbbellIcon, FlaskConicalIcon, FolderPlusIcon, HeadphonesIcon, LanguagesIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, TrendingUpIcon } from "lucide-react";
+import { BookOpenTextIcon, CalendarDaysIcon, DumbbellIcon, EllipsisIcon, FlaskConicalIcon, FolderPlusIcon, HeadphonesIcon, LanguagesIcon, LibraryIcon, MessagesSquareIcon, NetworkIcon, NotebookPenIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, TrendingUpIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { ReviewButton } from "@/components/review-button";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -38,6 +38,7 @@ import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { StartupMessage, type StartupMessageOffer } from "@/components/startup-message";
+import { MOBILE_VIEWPORT_QUERY } from "@/components/mobile-viewport";
 
 /**
  * Toggleable sidebar — NOT a modal drawer: no backdrop, no focus theft. It
@@ -883,7 +884,7 @@ function SessionsSidebar() {
 	});
 
 	return (
-		<aside data-sidebar-panel inert={!open}
+		<aside id="sessions-sidebar" data-sidebar-panel inert={!open}
 			className={cn("sidebar-motion shrink-0 overflow-hidden duration-200 max-[927px]:fixed max-[927px]:inset-y-0 max-[927px]:left-0 max-[927px]:z-50", open ? "w-72" : "w-0")}
 			aria-hidden={!open}
 		>
@@ -975,6 +976,14 @@ function SessionsSidebar() {
 					<Link href="/walk" className={DOOR} data-testid="walk-entry">
 						<HeadphonesIcon className="size-4" />
 						{t("shell.walkEntry")}
+					</Link>
+					<Link href="/graph?library=1" prefetch={false} onClick={toggle} className={cn(DOOR, "sm:hidden")}>
+						<LibraryIcon className="size-4" aria-hidden />
+						{t("recall.library.title")}
+					</Link>
+					<Link href="/words" prefetch={false} onClick={toggle} className={cn(DOOR, "sm:hidden")}>
+						<NotebookPenIcon className="size-4" aria-hidden />
+						{t("words.title")}
 					</Link>
 				</PluginSidebarActions>
 
@@ -1286,19 +1295,60 @@ function SessionsSidebar() {
 	);
 }
 
+const mobileDestinations = [
+	{ href: "/today", label: "mobileNav.today", Icon: CalendarDaysIcon },
+	{ href: "/", label: "mobileNav.sessions", Icon: MessagesSquareIcon },
+	{ href: "/graph", label: "mobileNav.graph", Icon: NetworkIcon },
+] as const;
+
+export function MobileBottomNav({ pathname, open, toggle }: { pathname: string; open: boolean; toggle: () => void }) {
+	const t = useT();
+	const active = pathname.startsWith("/chat/") ? "/" : pathname;
+	const itemClass = "flex min-w-0 flex-col items-center justify-center gap-0.5 leading-tight text-muted-foreground aria-[current=page]:font-semibold aria-[current=page]:text-primary aria-expanded:font-semibold aria-expanded:text-primary";
+	return (
+		<nav data-testid="mobile-bottom-nav" aria-label={t("mobileNav.label")} className="lh-mobile-bottom-nav border-t border-border bg-background text-[11px]">
+			{mobileDestinations.map(({ href, label, Icon }) => (
+				<Link key={href} href={href} prefetch={false} aria-current={active === href ? "page" : undefined} className={itemClass}>
+					<Icon className="size-5" aria-hidden />
+					{t(label)}
+				</Link>
+			))}
+			<button type="button" aria-controls="sessions-sidebar" aria-expanded={open}
+				aria-current={!mobileDestinations.some(({ href }) => href === active) ? "page" : undefined}
+				onClick={toggle} className={itemClass}>
+				<EllipsisIcon className="size-5" aria-hidden />
+				{t("mobileNav.more")}
+			</button>
+		</nav>
+	);
+}
+
 /** The app frame: sidebar inline + content. Rendered once in the root layout. */
 export function AppShell({ children }: { children: React.ReactNode }) {
 	const { open, toggle } = useSidebar();
 	const t = useT();
 	const [contentRoot, setContentRoot] = useState<HTMLElement | null>(null);
 	const pathname = usePathname();
+	const navRestoreTimer = useRef(0);
+	useEffect(() => () => window.clearTimeout(navRestoreTimer.current), []);
+	const keepNavHiddenOnBlur = ({ target, currentTarget }: FocusEvent<HTMLDivElement>) => {
+		if (!window.matchMedia(MOBILE_VIEWPORT_QUERY).matches || !target.matches(".lh-app-content :read-write")) return;
+		// WebKit can blur the editor before dispatching a tap on Send.
+		// Keep the button in place until that tap has reached it.
+		currentTarget.dataset.mobileEditorBlur = "";
+		window.clearTimeout(navRestoreTimer.current);
+		navRestoreTimer.current = window.setTimeout(() => { delete currentTarget.dataset.mobileEditorBlur; }, 180);
+	};
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
 			<InteractionLayersProvider><SettingsDialogProvider>
 			{open && <button type="button" aria-label={t("main.closeSidebar")} onClick={toggle} className="fixed inset-0 z-40 hidden bg-foreground/20 max-[927px]:block" />}
 				<SessionsSidebar />
-				<FilePathDropZone className="relative isolate min-w-0 flex-1" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
+				<div className="lh-app-frame" onBlurCapture={keepNavHiddenOnBlur}>
+					<FilePathDropZone className="lh-app-content relative isolate min-w-0 flex-1" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
+					<MobileBottomNav pathname={pathname} open={open} toggle={toggle} />
+				</div>
 				{/* The single document-level keydown listener (keyboard wave A) —
 				    after the content in the tree, but it's window-level so order only
 				    matters for the events it dispatches, never for DOM priority. */}

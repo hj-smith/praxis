@@ -1,7 +1,7 @@
 "use client";
 import { useEffect } from "react";
 
-export const MOBILE_VIEWPORT_QUERY = "(max-width: 639px)";
+export const MOBILE_VIEWPORT_QUERY = "(width < 640px)";
 
 /** Follow Safari's visual viewport while its software keyboard is open. */
 export function MobileViewport() {
