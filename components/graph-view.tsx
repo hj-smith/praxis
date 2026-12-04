@@ -75,7 +75,7 @@ import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, summarizeGraphRegions, type Gra
 import { useAppearance } from "@/components/settings/appearance";
 import { GraphTimeline } from "./graph-timeline";
 import type { GraphNextStepsReply, GraphNextStepsRequest } from "./graph-terrain.worker.ts";
-import { GraphTerrainControls, type TerrainFilters } from "./graph-terrain-controls";
+import { GraphOverviewToggle, GraphTerrainControls, type TerrainFilters } from "./graph-terrain-controls";
 import { NodeEpistemicQuickBar } from "./graph-intel-dock";
 import { displayTitle } from "./session-title";
 import {
@@ -2013,7 +2013,7 @@ export function GraphView({
 					<canvas ref={canvasRef} className="relative block h-full w-full touch-none transition-opacity duration-150 motion-reduce:transition-none" data-testid="graph-stage"
 						style={perspective ? { visibility: "hidden", pointerEvents: "none" } : undefined}
 						aria-hidden={perspective || undefined} aria-label={t("graph.knowledge.graph")} />
-					{!perspective && <div className={`lh-no-drag pointer-events-none absolute inset-x-4 top-60 bottom-48 z-[11] sm:top-16 flex items-center transition-opacity duration-150 motion-reduce:transition-none ${showRegions ? "opacity-100" : "opacity-0"}`}
+					{!perspective && <div className={`lh-no-drag pointer-events-none absolute inset-x-4 top-60 bottom-60 z-[11] sm:top-16 sm:bottom-48 flex items-center transition-opacity duration-150 motion-reduce:transition-none ${showRegions ? "opacity-100" : "opacity-0"}`}
 						inert={!showRegions} aria-hidden={!showRegions}>
 						<div role="region" aria-label={t("terrain.regionOverview")} data-testid="graph-region-overview"
 							className="mx-auto grid max-h-full w-full max-w-4xl grid-cols-2 content-start gap-2 overflow-y-auto p-1 sm:grid-cols-3 lg:grid-cols-4">
@@ -2022,19 +2022,22 @@ export function GraphView({
 									setOverviewMode("auto");
 									rendererRef.current?.focusRegion(region.bounds);
 								}}
-								className={`${showRegions ? "pointer-events-auto" : ""} min-w-0 rounded-xl border bg-card px-3 py-2.5 text-left shadow-sm transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}>
+								className={`${showRegions ? "pointer-events-auto" : ""} min-w-0 rounded-xl border bg-card px-3 py-1.5 text-left shadow-sm sm:py-2.5 transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}>
 								<span title={region.label} className="block truncate text-sm font-medium">{region.label}</span>
 								<span className="mt-1 flex flex-wrap justify-between gap-x-2 text-xs tabular-nums text-muted-foreground">
 									<span>{t("terrain.regionPoints", { n: region.count })}</span>
 									<span className={region.due ? "text-warning" : undefined}>{t("terrain.regionDue", { n: region.due })}</span>
 								</span>
 								<span role="meter" aria-label={t("terrain.regionMastery")} aria-valuemin={0} aria-valuemax={100}
-									aria-valuenow={Math.round(region.mastery * 100)} className="mt-2 block h-1 overflow-hidden rounded-full bg-muted">
+									aria-valuenow={Math.round(region.mastery * 100)} className="mt-1 block h-1 overflow-hidden rounded-full bg-muted sm:mt-2">
 									<span className="block h-full rounded-full bg-primary" style={{ width: `${region.mastery * 100}%` }} />
 								</span>
 							</button>)}
 						</div>
 					</div>}
+					{!perspective && <GraphOverviewToggle regions={showRegions}
+						onRegions={() => setOverviewMode(showRegions ? "nodes" : "regions")}
+						className="lh-no-drag absolute bottom-36 left-3 z-30 min-w-11 justify-center sm:hidden" />}
 					{perspective && <div className="absolute inset-0" data-testid="graph-space-container">
 						<GraphSpace3D nodes={spaceNodes} edges={temporalEdges} visibleIds={visibleIds}
 							dark={typeof document !== "undefined" && document.documentElement.classList.contains("dark")}

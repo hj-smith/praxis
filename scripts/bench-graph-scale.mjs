@@ -182,7 +182,7 @@ async function capture(browser, output, data) {
 		const info = gl.getExtension("WEBGL_debug_renderer_info");
 		return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
 	});
-	await page.getByTestId("graph-region-toggle").click();
+	await page.getByTestId("graph-region-toggle").filter({ visible: true }).click();
 	await page.waitForFunction(() => !document.querySelector('[data-testid="graph-region-overview"]').parentElement.inert);
 	await page.screenshot({ path: join(output, "desktop-region-overview.png"), animations: "disabled" });
 	await page.getByTestId("graph-region").first().click();
@@ -256,7 +256,7 @@ async function capture(browser, output, data) {
 	await desktop.context.close();
 
 	const mobile = await newGraph(browser, payload, "webgl2", true);
-	await mobile.page.getByTestId("graph-region-toggle").tap();
+	await mobile.page.getByTestId("graph-region-toggle").filter({ visible: true }).tap();
 	await mobile.page.waitForFunction(() => !document.querySelector('[data-testid="graph-region-overview"]').parentElement.inert);
 	await mobile.page.screenshot({ path: join(output, "iphone13-graph-overview.png"), scale: "css", animations: "disabled" });
 	await mobile.page.getByTestId("graph-region").first().tap();

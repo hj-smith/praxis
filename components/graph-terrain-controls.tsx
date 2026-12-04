@@ -13,6 +13,24 @@ export interface TerrainFilters {
 	status: string;
 }
 
+const buttonClass = "flex h-9 shrink-0 items-center gap-1.5 rounded-xl border bg-card/85 px-2 text-xs "
+		+ "text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-accent "
+		+ "aria-pressed:border-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground "
+		+ "focus-visible:outline-2 focus-visible:outline-ring";
+
+export function GraphOverviewToggle({ regions, onRegions, className }: {
+	regions: boolean;
+	onRegions: () => void;
+	className: string;
+}) {
+	const t = useT();
+	const label = t(regions ? "terrain.allNodes" : "terrain.regionOverview");
+	return <button type="button" aria-pressed={regions} data-testid="graph-region-toggle"
+		onClick={onRegions} title={label} aria-label={label} className={`${buttonClass} ${className}`}>
+		<Grid2X2Icon className="size-3.5" aria-hidden="true" />
+	</button>;
+}
+
 export function GraphTerrainControls({
 	terrain, perspective, onTerrain, onPerspective, memoryWeakness, onMemoryWeakness, regions, onRegions, filters, onFilters, sources, languages, count, onConclusionMap,
 }: {
@@ -37,10 +55,6 @@ export function GraphTerrainControls({
 	usePopoverDismiss(rootRef, open, () => setOpen(false));
 	const active = filters.source !== "" || filters.language !== "" || filters.status !== "";
 	const selectedFile = sources.find((source) => source.id === filters.source && source.file);
-	const buttonClass = "flex h-9 shrink-0 items-center gap-1.5 rounded-xl border bg-card/85 px-2 text-xs "
-		+ "text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-accent "
-		+ "aria-pressed:border-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground "
-		+ "focus-visible:outline-2 focus-visible:outline-ring";
 	const states: TerrainMemoryBand[] = ["unpracticed", "stable", "fading", "due", "forgotten"];
 	return (
 		<div ref={rootRef} className="lh-no-drag relative flex shrink-0 gap-1 sm:gap-2" data-testid="terrain-controls">
@@ -56,12 +70,7 @@ export function GraphTerrainControls({
 				<Layers3Icon className="size-3.5" aria-hidden="true" />
 				<span className="hidden xl:inline">{t("terrain.perspective")}</span>
 			</button>
-			{!perspective && <button type="button" aria-pressed={regions} data-testid="graph-region-toggle"
-				onClick={onRegions} title={t(regions ? "terrain.allNodes" : "terrain.regionOverview")}
-				aria-label={t(regions ? "terrain.allNodes" : "terrain.regionOverview")}
-				className={`${buttonClass} max-sm:fixed max-sm:bottom-36 max-sm:left-3 max-sm:min-w-11 max-sm:justify-center`}>
-				<Grid2X2Icon className="size-3.5" aria-hidden="true" />
-			</button>}
+			{!perspective && <GraphOverviewToggle regions={regions} onRegions={onRegions} className="max-sm:hidden" />}
 			<button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
 				aria-label={t("terrain.filters")} title={t("terrain.filters")} data-testid="terrain-filter-toggle"
 				className={`relative ${buttonClass}`}>
