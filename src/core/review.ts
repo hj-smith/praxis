@@ -23,6 +23,7 @@
 
 import { createEmptyCard, fsrs, generatorParameters, State, type Card, type Grade } from "ts-fsrs";
 import type { GraphChain, GraphNode } from "./contracts/graph.ts";
+import { graphAliases } from "./graph-refactor.ts";
 import type { LanguageContext, SceneLine, SceneSpec } from "./contracts/language.ts";
 import type { QuestionAnswerData } from "./question-core.ts";
 import {
@@ -318,8 +319,10 @@ export function checkReviewEventsOf(chat: ReviewChatInput, nodes: readonly Graph
 
 export function collectReviewEvents(nodes: readonly GraphNode[], chats: readonly ReviewChatInput[]): ReviewEvent[] {
 	const ids = new Set(nodes.map((node) => node.id));
+	const aliases = graphAliases(nodes);
 	return chats.flatMap((chat) => chat.kind === "practice"
 		? reviewEventsOf(chat.id, chat.messages) : checkReviewEventsOf(chat, nodes))
+		.map((event) => aliases.has(event.nodeId) ? { ...event, nodeId: aliases.get(event.nodeId)! } : event)
 		.filter((event) => ids.has(event.nodeId))
 		.sort((a, b) => a.at - b.at);
 }

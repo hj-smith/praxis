@@ -197,7 +197,7 @@ export function Home({
 			    MINIMAL HOME — a quiet knowledge-base summary + the graph
 			    chrome's survivors; data, extraction, and the pick flow are
 			    untouched, and the chain table stays behind its button. */}
-			<div ref={bodyRef} className="absolute inset-0">
+			<div ref={bodyRef} className="absolute inset-0 [&:has([data-graph-focused=true])_[data-graph-start-panels]]:hidden">
 			<main className="absolute inset-0">
 				{rendering ? (
 					<GraphView
@@ -221,7 +221,7 @@ export function Home({
 
 
 			{/* Today: what is due, what is waiting, where to start. */}
-			<div className="pointer-events-none absolute left-3 top-12 z-10 flex flex-col items-start gap-2 max-sm:right-3 has-[[data-testid=recent-imported-sources]]:max-h-[65dvh] has-[[data-testid=recent-imported-sources]]:overflow-y-auto">
+			<div data-graph-start-panels className={`pointer-events-none absolute left-3 z-10 flex flex-col items-start gap-2 max-sm:right-3 has-[[data-testid=recent-imported-sources]]:max-h-[65dvh] has-[[data-testid=recent-imported-sources]]:overflow-y-auto ${rendering ? "top-36 sm:top-[5.75rem]" : "top-12"}`}>
 				<RecentImportedSources />
 				<div className="pointer-events-auto">
 					<TodayPanel

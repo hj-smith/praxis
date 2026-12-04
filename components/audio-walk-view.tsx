@@ -215,7 +215,7 @@ function segmentSpokenText(seg: WalkSegment): string {
 	return seg.kind === "checkpoint" ? seg.question : seg.text;
 }
 
-export function AudioWalkView() {
+export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 	const { locale } = useI18n();
 	const walkLocale: WalkLocale = locale === "zh-CN" ? "zh-CN" : "en";
 	const copy = COPY[walkLocale];
@@ -287,10 +287,11 @@ export function AudioWalkView() {
 		setLoading(true);
 		setLoadError(null);
 		try {
+			const routeIds = routeKey ? JSON.parse(sessionStorage.getItem(`lh:graph-walk:${routeKey}`) ?? "[]") : undefined;
 			const res = await fetch("/api/walk", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ action: "plan", locale: targetLocale, ...(fast ? { fast: true } : {}) }),
+				body: JSON.stringify({ action: "plan", locale: targetLocale, routeIds, ...(fast ? { fast: true } : {}) }),
 			});
 			const payload = await readWalkResponse<{ episode: WalkEpisode }>(res);
 			setEpisode(payload.episode);
@@ -306,7 +307,7 @@ export function AudioWalkView() {
 		} finally {
 			setLoading(false);
 		}
-	}, [prefetchSpeech, speech]);
+	}, [prefetchSpeech, speech, routeKey]);
 
 	const initialLocaleRef = useRef(walkLocale);
 	useEffect(() => {

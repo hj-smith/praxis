@@ -49,8 +49,10 @@ import type {
 	SessionCheckpoint,
 } from "../core/contracts.ts";
 import type { GraphStore } from "../core/ports.ts";
+import { applyRowChanges, graphRowChanges, prepareGraphUndo, prepareRefactor, type GraphEdit } from "../core/graph-refactor.ts";
 import {
 	isGraphMutationRecord,
+	newGraphMutationId,
 	normalizeEpistemicRecord,
 	type ArenaEpistemicLedgerRow,
 	type EpistemicLedgerInput,
@@ -167,26 +169,46 @@ const isCheckpoint = (v: unknown): v is SessionCheckpoint =>
 const isCoverageEntry = (v: unknown): v is CoverageEntry =>
 	isRecord(v) && isString(v.chatId) && isString(v.fp) && typeof v.tokens === "number" && isString(v.foldedAt);
 
+function structurePatches() {
+	return graphStore.readMutations!().flatMap(({ changes }) => changes ? [changes] : []);
+}
+
+function appendStructureRows(changes: NonNullable<GraphMutationRecord["changes"]>) {
+	graphStore.appendMutation!({ id: newGraphMutationId(), kind: "structure-rows", at: new Date().toISOString(), changes });
+}
+
 // ─── the port implementation ────────────────────────────────────────────────
 
 export const graphStore: GraphStore = {
 	appendNode(node: GraphNode): void {
+		if (structurePatches().some(({ nodes }) => nodes.some(({ id }) => id === node.id))) {
+			const before = graphStore.readNodes().filter(({ id }) => id === node.id);
+			appendStructureRows({ nodes: [{ id: node.id, before, after: [...before, node] }], chains: [] });
+			return;
+		}
 		appendLine(LEDGER_FILES.nodes, node);
 	},
 	/** Raw node lines in append order. A node id may appear on more than
 	 *  one line (a later session's LINK-append: phrasings + provenance); the
 	 *  derivation (core/graph.ts getGraph) merges lines by id. */
 	readNodes(): GraphNode[] {
-		return readValid(LEDGER_FILES.nodes, isGraphNode);
+		const changes = new Map(structurePatches().flatMap(({ nodes }) => nodes.map((row) => [row.id, row] as const)));
+		return applyRowChanges(readValid(LEDGER_FILES.nodes, isGraphNode), [...changes.values()]);
 	},
 
 	/** Append one chain ASSERTION; readers merge lines by (premises,
 	 *  conclusion). */
 	appendChain(assertion: GraphChain): void {
+		if (structurePatches().some(({ chains }) => chains.some(({ id }) => id === assertion.id))) {
+			const before = graphStore.readChains().filter(({ id }) => id === assertion.id);
+			appendStructureRows({ nodes: [], chains: [{ id: assertion.id, before, after: [...before, assertion] }] });
+			return;
+		}
 		appendLine(LEDGER_FILES.chains, assertion);
 	},
 	readChains(): GraphChain[] {
-		return readValid(LEDGER_FILES.chains, isGraphChain);
+		const changes = new Map(structurePatches().flatMap(({ chains }) => chains.map((row) => [row.id, row] as const)));
+		return applyRowChanges(readValid(LEDGER_FILES.chains, isGraphChain), [...changes.values()]);
 	},
 
 	appendCheckpoint(checkpoint: SessionCheckpoint): void {
@@ -285,6 +307,13 @@ export const graphStore: GraphStore = {
 		mutations?: GraphMutationRecord[];
 		epistemic?: EpistemicLedgerInput[];
 	}): void {
+		if ((next.nodes !== undefined || next.chains !== undefined) && structurePatches().length) {
+			const before = { nodes: graphStore.readNodes(), chains: graphStore.readChains() };
+			const { nodes = before.nodes, chains = before.chains, ...rest } = next;
+			const changes = graphRowChanges(before, { nodes, chains });
+			if (changes.nodes.length || changes.chains.length) appendStructureRows(changes);
+			next = rest;
+		}
 		const files = {
 			nodes: LEDGER_FILES.nodes,
 			chains: LEDGER_FILES.chains,
@@ -307,6 +336,20 @@ export const graphStore: GraphStore = {
 		}
 	},
 };
+
+export function refactorGraph(edits: readonly GraphEdit[]) {
+	const result = prepareRefactor({ nodes: graphStore.readNodes(), chains: graphStore.readChains() }, edits);
+	const { changes } = result.mutation;
+	if (changes && (changes.nodes.length || changes.chains.length)) graphStore.appendMutation!(result.mutation);
+	else return { focus: result.focus };
+	return { mutationId: result.mutation.id, focus: result.focus };
+}
+
+export function undoGraphRefactor(id?: string) {
+	const result = prepareGraphUndo({ nodes: graphStore.readNodes(), chains: graphStore.readChains() }, graphStore.readMutations!(), id);
+	graphStore.appendMutation!(result.mutation);
+	return { mutationId: result.mutation.id, focus: result.focus };
+}
 
 /** positions.json — { positions, updatedAt }. Read-modify-write, NOT
  *  append-only: the settle is a full-graph computation, so it replaces the

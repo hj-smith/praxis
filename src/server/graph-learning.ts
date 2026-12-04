@@ -15,6 +15,7 @@ import type { ChatRecord, GraphNode, NotesSource } from "../core/contracts.ts";
 import { filePathLabel } from "../core/file-paths.ts";
 import { computeElevations, memoryBand } from "../core/graph-terrain.ts";
 import { getGraph } from "../core/graph.ts";
+import { graphAliases } from "../core/graph-refactor.ts";
 import { sessionFilePaths } from "../core/session-files.ts";
 import { listChatsWithRecords } from "../store/chats.ts";
 import { fileAccessPolicy } from "./file-access.ts";
@@ -29,6 +30,7 @@ const pick = ({ id, name, statement }: GraphNode) => ({ id, name, statement });
 
 export function nodeLesson(id: string, teach: boolean) {
 	const { nodes, chains } = getGraph(stores.graphStore);
+	id = graphAliases(nodes).get(id) ?? id;
 	const target = nodes.find((node) => node.id === id);
 	if (!target) return null;
 	if (!teach) return { propositions: [pick(target)] };
