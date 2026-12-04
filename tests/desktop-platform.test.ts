@@ -281,15 +281,26 @@ describe("desktop packaging policy", () => {
 			{ target: "AppImage", arch: ["x64"] }, { target: "deb", arch: ["x64"] },
 		]);
 		assert.equal(config.linux.syncDesktopName, true);
-		assert.equal(config.publish[0].releaseType, "draft");
+		assert.equal(config.appId, "com.hjsmith.praxis");
+		assert.equal(config.productName, "Praxis");
+		assert.deepEqual(config.publish, [{ provider: "github", owner: "hj-smith", repo: "praxis", releaseType: "draft" }]);
+	});
+
+	it("keeps the standalone and thin client shortcuts and installer identities separate", () => {
+		const remote = yaml.load(readFileSync(new URL("../electron-builder.remote.yml", import.meta.url), "utf8"));
+		const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+		assert.notEqual(config.appId, remote.appId);
+		assert.notEqual(config.nsis.shortcutName ?? config.productName, remote.nsis.shortcutName);
+		assert.notEqual(pkg.name, remote.extraMetadata.name);
+		assert.equal(remote.extraMetadata.remoteOnly, true);
 	});
 
 	it("deb has public maintainer metadata and a matching desktop identity", () => {
 		const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 		assert.equal(pkg.author.name, "Amos Blomqvist");
 		assert.equal(pkg.author.email, "255718537+amosblomqvist@users.noreply.github.com");
-		assert.equal(pkg.homepage, "https://github.com/amosblomqvist/learnharness");
-		assert.equal(pkg.desktopName, "learnharness.desktop");
+		assert.equal(pkg.homepage, "https://github.com/hj-smith/praxis");
+		assert.equal(pkg.desktopName, "praxis.desktop");
 	});
 });
 

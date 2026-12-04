@@ -1,5 +1,5 @@
 /**
- * LearnHarness — the Electron shell (wrapper milestone, 2026-09-17).
+ * Praxis — the Electron shell (wrapper milestone, 2026-09-17).
  *
  * What this process is and is not:
  *   IS:  a thin launcher + security guard around the app's real server —
@@ -44,15 +44,12 @@ const { URL } = require("node:url");
 // renderer owns the number; this is the IPC widen target).
 const SIDEBAR_AUTOCLOSE = 928;
 
-const PRODUCT_NAME = "LearnHarness";
+const PRODUCT_NAME = "Praxis";
+const { remoteOnly } = require("../package.json");
 
-// APP NAME → userData (owner, 2026-10-10): the Application Support dir is
-// exactly "LearnHarness" in dev AND packaged. Packaged Electron would
-// otherwise derive it from package.json "name" (now lowercase
-// "learnharness"), and productName metadata alone doesn't reach app.name.
-// Must run before the LH_DEV_URL suffix below — dev becomes
-// "LearnHarness-dev".
-app.setName(PRODUCT_NAME);
+// Keep the thin client's saved address and window state in its legacy profile.
+// The standalone app and its server use the separate Praxis profile.
+app.setName(remoteOnly ? "LearnHarness" : PRODUCT_NAME);
 const AUTH_FILE = () => path.join(app.getPath("userData"), "auth.json");
 const DATA_DIR = () => path.join(app.getPath("userData"), "data");
 
@@ -640,15 +637,8 @@ async function main() {
 	process.on("SIGHUP", killServer);
 
 	await app.whenReady();
-	const remoteOnly = require("../package.json").remoteOnly;
-	let remoteUrl = process.argv.find(arg => arg.startsWith("--lh-url="))?.slice(9) ?? process.env.LH_REMOTE_URL;
+	const remoteUrl = process.argv.find(arg => arg.startsWith("--lh-url="))?.slice(9) ?? process.env.LH_REMOTE_URL;
 	const remoteConfig = !remoteUrl && fs.statSync(path.join(app.getPath("userData"), "remote-window.json"), { throwIfNoEntry: false });
-	// First run only: adopt a Praxis service already running on this machine.
-	// A saved address always wins, and the health body must be Praxis's own
-	// ({ ok: true }) — other local apps also answer on :3000/api/health.
-	if (!remoteUrl && !remoteConfig && !process.env.LH_DEV_URL) {
-		try { const response = await fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(1500) }); if (response.ok && (await response.json()).ok === true) remoteUrl = "http://127.0.0.1:3000/today"; } catch { /* no shared host running */ }
-	}
 	if (remoteOnly || remoteUrl || remoteConfig) {
 		return require("./remote-shell.cjs")(remoteUrl, { openExternalLink, allowedPermissions: ALLOWED_PERMISSIONS });
 	}
