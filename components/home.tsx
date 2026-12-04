@@ -17,7 +17,6 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { SidebarToggle } from "@/components/sidebar";
 import { StatsBar } from "@/components/stats-bar";
 import { PathInput } from "@/components/path-input";
-import { MOBILE_VIEWPORT_QUERY } from "@/components/mobile-viewport";
 import { AttachFilesButton } from "@/components/attach-files-button";
 import { SessionStarter } from "@/components/start-session";
 import { RecentImportedSources } from "@/components/graph-learning";
@@ -58,6 +57,8 @@ export function Home({
 	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/" || pathname === "/graph", viewKey: "/", bodyRef });
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
 	const [folderFilterSlot, setFolderFilterSlot] = useState<HTMLElement | null>(null);
+	const [indexStatusSlot, setIndexStatusSlot] = useState<HTMLElement | null>(null);
+	const graphPage = pathname === "/graph";
 	const [topic, setTopic] = useState("");
 	/* The topic MIRROR ("nothing gets lost" round, 2026-10-01 — same
 	 * mechanics as the chat composer, owner's consistency ruling): a
@@ -178,7 +179,7 @@ export function Home({
 	};
 
 	return (
-		<div className="relative h-dvh [&:has([data-graph-focused=true])_[data-graph-start-panels]]:hidden">
+		<div className="lh-home relative h-dvh [&:has([data-graph-focused=true])_[data-graph-start-panels]]:hidden" data-graph-page={graphPage}>
 			{/* Window-drag strip (merged chrome, owner 2026-09-17): a dedicated
 			    mask element, deliberately FIRST in the DOM. Electron's app-region
 			    mask resolves by DOM order — a no-drag element subtracts only drag
@@ -197,10 +198,12 @@ export function Home({
 			    MINIMAL HOME — a quiet knowledge-base summary + the graph
 			    chrome's survivors; data, extraction, and the pick flow are
 			    untouched, and the chain table stays behind its button. */}
-			<div ref={bodyRef} className="absolute inset-0">
+			<div ref={bodyRef} className="lh-home-body absolute inset-0">
 			<main className="absolute inset-0">
 				{rendering ? (
 					<GraphView
+							quietOnMobile={!graphPage}
+						indexStatusSlot={indexStatusSlot}
 						folderFilterSlot={folderFilterSlot}
 						chainSelectOpen={chainSelectOpen}
 						practiceSelection={pickedIds}
@@ -221,9 +224,10 @@ export function Home({
 
 
 			{/* Today: what is due, what is waiting, where to start. */}
-			<div data-graph-start-panels className={`pointer-events-none absolute left-3 z-10 flex flex-col items-start gap-2 max-sm:right-3 has-[[data-testid=recent-imported-sources]]:max-h-[65dvh] has-[[data-testid=recent-imported-sources]]:overflow-y-auto ${rendering ? "top-36 sm:top-[5.75rem]" : "top-12"}`}>
+			<div data-graph-start-panels className={`pointer-events-none absolute left-3 z-10 flex flex-col items-start gap-2 has-[[data-testid=recent-imported-sources]]:max-h-[65dvh] has-[[data-testid=recent-imported-sources]]:overflow-y-auto ${rendering ? "top-[5.75rem]" : "top-12"}`}>
+				<div ref={setIndexStatusSlot} className="w-full empty:hidden md:hidden" />
 				<RecentImportedSources />
-				<div className="pointer-events-auto">
+				<div className="pointer-events-auto max-md:w-full">
 					<TodayPanel
 						onStartLesson={() => {
 							setMode("teach");
@@ -237,7 +241,7 @@ export function Home({
 			    OVER the graph (no gradient: the graph runs clean under it to the
 			    bottom edge). Matches chat.tsx's DOCK geometry (max-w-[46rem]
 			    px-4) so nothing shifts when a session starts (owner). */}
-			<div className="pointer-events-none absolute inset-x-0 bottom-0 pb-5">
+			<div className="lh-home-composer pointer-events-none absolute inset-x-0 bottom-0 pb-5">
 				<div className="pointer-events-auto mx-auto w-full max-w-[46rem] px-4">
 					{/* The pick bar (owner vision, 2026-10-04): the chain
 					    table's selection is PERSISTENT — picked
@@ -304,8 +308,8 @@ export function Home({
 							}
 						}}
 						placeholder={mode === "practice" ? t("main.practicePrompt") : t("main.learnPrompt")}
-						autoFocus={typeof window !== "undefined" && !window.matchMedia?.(MOBILE_VIEWPORT_QUERY)?.matches}
-						className="field-sizing-content lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
+						autoFocus={typeof window !== "undefined" && !window.matchMedia?.("(width < 48rem)")?.matches}
+						className="field-sizing-content lh-input max-h-48 min-h-10 min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
 					/>
 					<AttachFilesButton editorRef={topicInputRef} />
 					{/* No tooltip on the start square — the ↵ glyph is the
@@ -357,7 +361,7 @@ export function Home({
 			{/* Floating host chrome stays outside page-content coverage, after
 			    the region at the same owned-surface rank. The drag mask remains
 			    first so later controls retain their Electron no-drag carve-outs. */}
-			<header style={chromeStyle} className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-2 px-3 py-2">
+			<header style={chromeStyle} className="lh-home-header pointer-events-none absolute inset-x-0 top-0 flex items-center gap-2 px-3 py-2">
 				{/* `contents`: the toggle's own collapse margin (w-0 -mr-3 while
 				    the sidebar is open) must act in THIS row, so the next control
 				    sits the header's top gap from the left edge. */}
@@ -366,7 +370,7 @@ export function Home({
 				</div>
 				{/* The graph's folder filter portals here (view only; graph
 				    rendering on). Empty when GraphView renders no control. */}
-				<div ref={setFolderFilterSlot} data-testid="graph-folder-filter-slot" className="pointer-events-auto empty:hidden" />
+				<div ref={setFolderFilterSlot} data-testid="graph-folder-filter-slot" className="pointer-events-auto hidden empty:hidden md:block" />
 			</header>
 
 			{/* First-run setup (unconfigured): the CTA's target and the send

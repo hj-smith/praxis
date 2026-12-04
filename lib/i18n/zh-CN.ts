@@ -14,6 +14,7 @@ import { zhUpstream } from "./upstream";
 
 export const zhCN: Dictionary = {
   "graph.refactor.views": "图谱视角",
+  "graph.mobileTools": "工具",
   "graph.refactor.view.map": "大地图",
   "graph.refactor.view.tree": "路径树",
   "graph.refactor.view.sources": "资料结论",

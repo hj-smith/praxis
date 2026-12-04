@@ -53,7 +53,7 @@ export function GraphDeletePicker({ items, onDelete }: {
 				className="flex h-7 items-center rounded-lg px-2.5 text-muted-foreground hover:bg-accent">
 				<ListChecks className="size-3.5" aria-hidden="true" />
 			</button>
-			{open && <section aria-label={t("graph.pickForDeletion")} className="absolute right-0 top-11 z-30 w-96 max-w-[calc(100vw-2rem)] space-y-2 rounded-xl border bg-card p-3 text-sm shadow-xl">
+			{open && <section aria-label={t("graph.pickForDeletion")} className="lh-graph-tool-detail absolute right-0 top-11 z-30 w-96 max-w-[calc(100vw-2rem)] space-y-2 rounded-xl border bg-card p-3 text-sm shadow-xl">
 				<input aria-label={t("graph.pickForDeletion")} placeholder={t("graph.pickForDeletion")} value={query}
 					onChange={(e) => setQuery(e.target.value)} className="w-full rounded-md border bg-background px-2 py-1" />
 				<ul className="max-h-[min(55dvh,26rem)] divide-y overflow-y-auto rounded-lg border">
