@@ -2,7 +2,7 @@
 
 import { useT } from "@/lib/i18n";
 import { useRef, useState } from "react";
-import { Layers3Icon, MountainIcon, SlidersHorizontalIcon } from "lucide-react";
+import { Grid2X2Icon, Layers3Icon, MountainIcon, SlidersHorizontalIcon } from "lucide-react";
 import { usePopoverDismiss } from "./popover-dismiss";
 import type { TerrainMemoryBand } from "@/src/core";
 import { SourceLearningAction } from "./graph-learning";
@@ -13,12 +13,34 @@ export interface TerrainFilters {
 	status: string;
 }
 
+const buttonClass = "flex h-9 shrink-0 items-center gap-1.5 rounded-xl border bg-card/85 px-2 text-xs "
+		+ "text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-accent "
+		+ "aria-pressed:border-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground "
+		+ "focus-visible:outline-2 focus-visible:outline-ring";
+
+export function GraphOverviewToggle({ regions, onRegions, className }: {
+	regions: boolean;
+	onRegions: () => void;
+	className: string;
+}) {
+	const t = useT();
+	const label = t(regions ? "terrain.allNodes" : "terrain.regionOverview");
+	return <button type="button" aria-pressed={regions} data-testid="graph-region-toggle"
+		onClick={onRegions} title={label} aria-label={label} className={`${buttonClass} ${className}`}>
+		<Grid2X2Icon className="size-3.5" aria-hidden="true" />
+	</button>;
+}
+
 export function GraphTerrainControls({
-	terrain, perspective, onTerrain, onPerspective, filters, onFilters, sources, languages, count, onConclusionMap,
+	terrain, perspective, onTerrain, onPerspective, memoryWeakness, onMemoryWeakness, regions, onRegions, filters, onFilters, sources, languages, count, onConclusionMap,
 }: {
 	terrain: boolean;
 	perspective: boolean;
 	onTerrain: (value: boolean) => void;
+	memoryWeakness: boolean;
+	onMemoryWeakness: (value: boolean) => void;
+	regions: boolean;
+	onRegions: () => void;
 	onPerspective: (value: boolean) => void;
 	filters: TerrainFilters;
 	onFilters: (filters: TerrainFilters) => void;
@@ -33,10 +55,6 @@ export function GraphTerrainControls({
 	usePopoverDismiss(rootRef, open, () => setOpen(false));
 	const active = filters.source !== "" || filters.language !== "" || filters.status !== "";
 	const selectedFile = sources.find((source) => source.id === filters.source && source.file);
-	const buttonClass = "flex h-9 shrink-0 items-center gap-1.5 rounded-xl border bg-card/85 px-2 text-xs "
-		+ "text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-accent "
-		+ "aria-pressed:border-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground "
-		+ "focus-visible:outline-2 focus-visible:outline-ring";
 	const states: TerrainMemoryBand[] = ["unpracticed", "stable", "fading", "due", "forgotten"];
 	return (
 		<div ref={rootRef} className="lh-no-drag relative flex shrink-0 gap-1 sm:gap-2" data-testid="terrain-controls">
@@ -52,6 +70,7 @@ export function GraphTerrainControls({
 				<Layers3Icon className="size-3.5" aria-hidden="true" />
 				<span className="hidden xl:inline">{t("terrain.perspective")}</span>
 			</button>
+			{!perspective && <GraphOverviewToggle regions={regions} onRegions={onRegions} className="max-sm:hidden" />}
 			<button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
 				aria-label={t("terrain.filters")} title={t("terrain.filters")} data-testid="terrain-filter-toggle"
 				className={`relative ${buttonClass}`}>
@@ -66,6 +85,11 @@ export function GraphTerrainControls({
 				<span className="text-muted-foreground tabular-nums">{t("terrain.visibleCount", { n: count })}</span>
 			</div>
 			<div className="mt-3 grid gap-3">
+				{!perspective && <label className="flex min-h-9 cursor-pointer items-center justify-between gap-3 text-xs">
+					{t("terrain.memoryWeakness")}
+					<input type="checkbox" role="switch" checked={terrain && memoryWeakness} data-testid="terrain-memory-weakness"
+						onChange={(event) => onMemoryWeakness(event.target.checked)} className="size-4 accent-primary" />
+				</label>}
 				<label className="min-w-0 text-xs text-muted-foreground">
 					{t("terrain.source")}
 					<select aria-label={t("terrain.source")} value={filters.source} data-testid="terrain-source"

@@ -7,7 +7,7 @@ import { useT, englishT, type T } from "@/lib/i18n";
  *
  * ARCHITECTURE (2026-09-13, decided after the research pass —
  * docs/research/graph-rendering.md, Option B): sigma.js is GONE. The
- * renderer is now a hand-rolled single Canvas 2D (./graph-canvas.ts) —
+ * renderer shares one camera and frame loop (./graph-canvas.ts) —
  * a DUMB DRAW FUNCTION over plain data with ONE requestAnimationFrame
  * loop and a dirty flag. Everything that made the sigma era fragile is
  * structurally impossible now: hulls cannot lag nodes (one loop, one
@@ -72,10 +72,11 @@ import dynamic from "next/dynamic";
 import type { GraphHistoryEvent } from "@/src/core";
 import { formatChainLine, graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
-import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, type GraphRenderSettings } from "./graph-canvas.ts";
+import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, summarizeGraphRegions, type GraphOverviewMode, type GraphRenderSettings } from "./graph-canvas.ts";
 import { useAppearance } from "@/components/settings/appearance";
 import { GraphTimeline } from "./graph-timeline";
-import { GraphTerrainControls, type TerrainFilters } from "./graph-terrain-controls";
+import type { GraphNextStepsReply, GraphNextStepsRequest } from "./graph-terrain.worker.ts";
+import { GraphOverviewToggle, GraphTerrainControls, type TerrainFilters } from "./graph-terrain-controls";
 import { NodeEpistemicQuickBar } from "./graph-intel-dock";
 import { displayTitle } from "./session-title";
 import {
@@ -1014,6 +1015,9 @@ export function GraphView({
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const interactions = useInteractionLayers();
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
+	const backdropRef = useRef<HTMLCanvasElement | null>(null);
+	const gpuRef = useRef<HTMLCanvasElement | null>(null);
+	const drawerHostRef = useRef<HTMLDivElement | null>(null);
 	const returnContext = useRef<ReturnType<typeof readGraphReturn>>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [liveSnapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
@@ -1031,6 +1035,10 @@ export function GraphView({
 	const selectedDetail = detail?.id === selectedId ? detail?.data : undefined;
 	const [hovered, setHovered] = useState<{ id: string; x: number; y: number } | null>(null);
 	const [terrain, setTerrain] = useState(true);
+	const [memoryWeakness, setMemoryWeakness] = useState(false);
+	const [overviewMode, setOverviewMode] = useState<GraphOverviewMode>("auto");
+	const [showRegions, setShowRegions] = useState(false);
+	const [regionLayout, setRegionLayout] = useState(0);
 	const [perspective, setPerspective] = useState(false);
 	const [highlightedEvent, setHighlightedEvent] = useState<GraphHistoryEvent | null>(null);
 	const [present, setPresent] = useState(() => Date.now());
@@ -1139,13 +1147,31 @@ export function GraphView({
 	const recommendedStop = stop && stationIds.has(stop) ? stop : nextStop ?? undefined;
 	const latestSourceId = overview?.latestFileSourceId;
 	const latestSourcePath = latestSourceId ? snapshot?.fileSources[latestSourceId] : undefined;
-	const nextSteps = useMemo(() => viewingHistory ? [] : computeGraphNextSteps({
+	const nextStepInput = useMemo(() => ({
 		nodes: historyGraph.nodes, chains: historyGraph.chains, states: learnStates, memories, known: knownIds,
 		nextStation: recommendedStop,
 		recentSource: latestSourceId && latestSourcePath ? {
 			name: filePathLabel(latestSourcePath), ids: new Set(nodesBySource.get(latestSourceId)?.map(({ id }) => id)),
 		} : undefined,
-	}), [viewingHistory, historyGraph, learnStates, memories, knownIds, recommendedStop, latestSourceId, latestSourcePath, nodesBySource]);
+	}), [historyGraph, learnStates, memories, knownIds, recommendedStop, latestSourceId, latestSourcePath, nodesBySource]);
+	const largeGraph = nextStepInput.nodes.length >= 1200;
+	const [backgroundSteps, setBackgroundSteps] = useState<GraphNextStepsReply["steps"]>([]);
+	useEffect(() => {
+		if (viewingHistory || !largeGraph) return;
+		// Ancestor ranking can outlive the first paint on a deep graph. The
+		// separate worker instance lets terrain sampling continue concurrently.
+		const worker = new Worker(new URL("./graph-terrain.worker.ts", import.meta.url), { type: "module" });
+		worker.onmessage = ({ data }: MessageEvent<GraphNextStepsReply>) => setBackgroundSteps(data.steps);
+		const request: GraphNextStepsRequest = { nextSteps: {
+			...nextStepInput,
+			nodes: nextStepInput.nodes.map(({ id }) => ({ id })),
+			chains: nextStepInput.chains.map(({ id, premises, conclusion }) => ({ id, premises, conclusion })),
+		} };
+		worker.postMessage(request);
+		return () => worker.terminate();
+	}, [viewingHistory, largeGraph, nextStepInput]);
+	const nextSteps = useMemo(() => viewingHistory ? [] : largeGraph ? backgroundSteps
+		: computeGraphNextSteps(nextStepInput), [viewingHistory, largeGraph, backgroundSteps, nextStepInput]);
 	const recommendation = nextSteps[nextChoice % nextSteps.length];
 	const conclusionMap = useMemo(() => conclusionSource && !viewingHistory ? computeConclusionMap(
 		nodesBySource.get(conclusionSource) ?? [], historyGraph.chains, learnStates,
@@ -1575,12 +1601,14 @@ export function GraphView({
 	}, [ctxNode, interactions]);
 
 	// Reuse the ledger and place only points that do not have coordinates yet.
-	useEffect(() => {
-		if (!snapshot || snapshot.nodes.length === 0) return;
-		const positions = new Map(Object.entries(snapshot.positions ?? {}));
-		posRef.current = incrementalLayout(snapshot.nodes, snapshot.edges, positions, { placeMissingOnly: true });
-		return () => { posRef.current = null; };
+	const layoutPositions = useMemo(() => {
+		if (!snapshot || snapshot.nodes.length === 0) return null;
+		return incrementalLayout(snapshot.nodes, snapshot.edges, new Map(Object.entries(snapshot.positions ?? {})), { placeMissingOnly: true });
 	}, [snapshot]);
+	useEffect(() => {
+		posRef.current = layoutPositions;
+		return () => { posRef.current = null; };
+	}, [layoutPositions]);
 
 	// Construct the renderer once the canvas exists; destroy when it goes
 	// away (the empty-graph placeholder replaces it). The callbacks are
@@ -1628,6 +1656,14 @@ export function GraphView({
 		const renderer = new GraphCanvasRenderer(
 			canvas,
 			{
+				onOverview: setShowRegions,
+				selectionViewport: () => {
+					const drawer = drawerHostRef.current?.firstElementChild?.getBoundingClientRect();
+					if (!drawer) return;
+					const stage = canvas.getBoundingClientRect();
+					return drawer.left - stage.left < 8 ? { width: stage.width, height: drawer.top - stage.top }
+						: { width: drawer.left - stage.left, height: stage.height };
+				},
 				onHover: (id, pos) => setHovered(id === null ? null : { id, ...pos }),
 				onSelect: (nodeId) => {
 					const snap = snapshotRef.current;
@@ -1666,6 +1702,11 @@ export function GraphView({
 				// forget — the next snapshot fetch carries the ledger anyway.
 				onCommit: (positions) => {
 					if (viewingHistoryRef.current) return;
+					const layout = posRef.current;
+					if (layout) {
+						for (const [id, position] of Object.entries(positions)) layout.set(id, position);
+						setRegionLayout((version) => version + 1);
+					}
 					void fetch("/api/graph/positions", {
 						method: "PUT",
 						headers: { "Content-Type": "application/json" },
@@ -1674,6 +1715,7 @@ export function GraphView({
 				},
 			},
 			returnContext.current?.view?.camera ?? initialCamera,
+			{ backdrop: backdropRef.current!, gpu: gpuRef.current! },
 		);
 		rendererRef.current = renderer;
 		return () => {
@@ -1729,6 +1771,26 @@ export function GraphView({
 		});
 	}, [snapshot, isEmpty, resolvedMode, colors]);
 
+	const regions = useMemo(() => {
+		if (!snapshot) return [];
+		const positions = layoutPositions;
+		if (!positions) return [];
+		const labels = new Map(Object.entries(snapshot.fileSources).map(([id, path]) => [id, filePathLabel(path)]));
+		return summarizeGraphRegions(historyGraph.nodes.map((node) => {
+			const ids = filters.source ? [filters.source] : snapshot.nodeSessions[node.id] ?? [];
+			const file = ids.find((id) => labels.has(id));
+			const session = ids.find((id) => snapshot.sessions[id]);
+			const source = file ? { id: file, label: labels.get(file)! }
+				: session ? { id: session, label: snapshot.sessions[session]! } : undefined;
+			return { id: node.id, label: node.name, x: 0, y: 0, ...positions.get(node.id), source };
+		}), snapshot.clusters, learnStates, visibleIds, t("terrain.otherRegion"));
+	}, [layoutPositions, regionLayout, snapshot, historyGraph, filters.source, learnStates, visibleIds, t]);
+
+	useEffect(() => {
+		const direct = perspective || chainSelectOpen || (overviewMode === "auto" && (selectedId || normalizedQuery || routeVisual));
+		rendererRef.current?.setOverview(direct ? "nodes" : overviewMode, visibleCount);
+	}, [perspective, selectedId, normalizedQuery, routeVisual, chainSelectOpen, overviewMode, visibleCount, isEmpty]);
+
 	// Feed #2 — settings: just marks the frame dirty. No rebuild, no
 	// re-layout, no camera touch (the whole point of the new renderer).
 	const deferredSettings = useDeferredValue(settings);
@@ -1749,10 +1811,10 @@ export function GraphView({
 
 	useEffect(() => {
 		// The original Canvas renderer remains a flat map. The separate WebGL scene owns 3D.
-		rendererRef.current?.setTerrain(terrain && !perspective, false);
+		rendererRef.current?.setTerrain(terrain && !perspective, false, memoryWeakness);
 		setHovered(null);
 		setCtxNode(null);
-	}, [terrain, perspective, isEmpty]);
+	}, [terrain, perspective, memoryWeakness, isEmpty]);
 	useEffect(() => {
 		if (!snapshot || !returnContext.current) return;
 		const { id, view, focus } = returnContext.current;
@@ -1805,6 +1867,7 @@ export function GraphView({
 			level: elevations.get(node.id)?.level ?? 0,
 			elevation: elevations.get(node.id)?.elevation ?? 0,
 			learn: learnStates.get(node.id),
+			retrievability: memories.get(node.id)?.retrievability,
 			powered: false,
 		}]));
 		for (const chain of historyGraph.chains) {
@@ -1813,13 +1876,14 @@ export function GraphView({
 				elevation: (Math.max(...chain.premises.map((id) => elevations.get(id)!.elevation))
 					+ elevations.get(chain.conclusion)!.elevation) / 2,
 				learn: undefined,
+				retrievability: undefined,
 				powered: learnStates.get(chain.conclusion)?.stage === "lit"
 					&& chain.premises.every((id) => learnStates.get(id)?.stage === "lit"),
 			});
 		}
 		renderer.setNodeTerrain(states);
 		renderer.setEdges(temporalEdges);
-	}, [snapshot, historyGraph, temporalEdges, elevations, learnStates, isEmpty]);
+	}, [snapshot, historyGraph, temporalEdges, elevations, learnStates, memories, isEmpty]);
 
 	// Feed #4 — region tuning. `isEmpty` in the deps (same as Feed #2):
 	// the settings fetch resolves BEFORE the snapshot creates the renderer,
@@ -1914,7 +1978,7 @@ export function GraphView({
 		setSelected(null);
 	};
 	const listOpen = !!targetNode && !!routeView?.list;
-	const drawerOpen = !listOpen && !!selected && routeNodesById.has(selected.node.id);
+	const drawerOpen = !showRegions && !listOpen && !!selected && routeNodesById.has(selected.node.id);
 	const routeButton = "min-h-11 shrink-0 rounded-md px-2.5 text-xs font-medium hover:bg-accent disabled:opacity-60";
 	const routePosition = route && route.stations.length > 0
 		? t("graph.route.position", { n: position, total: route.stations.length }) : t("graph.route.complete");
@@ -1951,11 +2015,38 @@ export function GraphView({
 				</div>
 			) : (
 				<div ref={containerRef} className="relative h-full w-full">
-					{/* THE single canvas: every layer (hulls, edges, nodes, both
-					    label systems, hover) draws into it, once per frame. */}
-					<canvas ref={canvasRef} className="block h-full w-full touch-none"
+					<div className="pointer-events-none absolute inset-0" hidden={perspective}>
+						<canvas ref={backdropRef} className="absolute inset-0 h-full w-full" aria-hidden="true" />
+						<canvas ref={gpuRef} className="absolute inset-0 h-full w-full transition-opacity duration-150 motion-reduce:transition-none" aria-hidden="true" data-testid="graph-gpu" />
+					</div>
+					<canvas ref={canvasRef} className="relative block h-full w-full touch-none transition-opacity duration-150 motion-reduce:transition-none" data-testid="graph-stage"
 						style={perspective ? { visibility: "hidden", pointerEvents: "none" } : undefined}
 						aria-hidden={perspective || undefined} aria-label={t("graph.knowledge.graph")} />
+					{!perspective && <div className={`lh-no-drag pointer-events-none absolute inset-x-4 top-60 bottom-60 z-[11] sm:top-16 sm:bottom-48 flex items-center transition-opacity duration-150 motion-reduce:transition-none ${showRegions ? "opacity-100" : "opacity-0"}`}
+						inert={!showRegions} aria-hidden={!showRegions}>
+						<div role="region" aria-label={t("terrain.regionOverview")} data-testid="graph-region-overview"
+							className="mx-auto grid max-h-full w-full max-w-4xl grid-cols-2 content-start gap-2 overflow-y-auto p-1 sm:grid-cols-3 lg:grid-cols-4">
+							{regions.map((region) => <button key={region.id} type="button" data-testid="graph-region"
+								onClick={() => {
+									setOverviewMode("auto");
+									rendererRef.current?.focusRegion(region.bounds);
+								}}
+								className={`${showRegions ? "pointer-events-auto" : ""} min-w-0 rounded-xl border bg-card px-3 py-1.5 text-left shadow-sm sm:py-2.5 transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}>
+								<span title={region.label} className="block truncate text-sm font-medium">{region.label}</span>
+								<span className="mt-1 flex flex-wrap justify-between gap-x-2 text-xs tabular-nums text-muted-foreground">
+									<span>{t("terrain.regionPoints", { n: region.count })}</span>
+									<span className={region.due ? "text-warning" : undefined}>{t("terrain.regionDue", { n: region.due })}</span>
+								</span>
+								<span role="meter" aria-label={t("terrain.regionMastery")} aria-valuemin={0} aria-valuemax={100}
+									aria-valuenow={Math.round(region.mastery * 100)} className="mt-1 block h-1 overflow-hidden rounded-full bg-muted sm:mt-2">
+									<span className="block h-full rounded-full bg-primary" style={{ width: `${region.mastery * 100}%` }} />
+								</span>
+							</button>)}
+						</div>
+					</div>}
+					{!perspective && <GraphOverviewToggle regions={showRegions}
+						onRegions={() => setOverviewMode(showRegions ? "nodes" : "regions")}
+						className="lh-no-drag absolute bottom-36 left-3 z-30 min-w-11 justify-center sm:hidden" />}
 					{perspective && <div className="absolute inset-0" data-testid="graph-space-container">
 						<GraphSpace3D nodes={spaceNodes} edges={temporalEdges} visibleIds={visibleIds}
 							dark={typeof document !== "undefined" && document.documentElement.classList.contains("dark")}
@@ -2099,6 +2190,8 @@ export function GraphView({
 					terrainControls={!isEmpty && (
 						<div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
 							<GraphTerrainControls terrain={terrain} perspective={perspective}
+								memoryWeakness={memoryWeakness} onMemoryWeakness={(value) => { setMemoryWeakness(value); if (value) setTerrain(true); }}
+								regions={showRegions} onRegions={() => setOverviewMode(showRegions ? "nodes" : "regions")}
 								onTerrain={setTerrain} onPerspective={(value) => { if (value) setRouteView(undefined); setPerspective(value); }}
 								filters={filters} onFilters={setFilters} sources={sources} languages={languages} count={visibleCount}
 								onConclusionMap={viewingHistory ? undefined : openConclusionMap} />
@@ -2218,7 +2311,7 @@ export function GraphView({
 			</section>}
 
 			{selected && drawerOpen && !isEmpty && (
-				<div>
+				<div ref={drawerHostRef}>
 					<GraphLearningDrawer key={selected.node.id} node={selectedDetail?.node ?? selected.node}
 						confusions={selectedDetail?.confusions} pins={overview?.nodePins?.[selected.node.id]}
 						source={selectedDetail?.sourceAnchors?.map((anchor) =>

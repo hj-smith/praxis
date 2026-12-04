@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * The hand-rolled single-canvas graph renderer (decided 2026-09-13 after
+ * The graph camera, draw loop, and Canvas 2D renderer (decided 2026-09-13 after
  * the research pass — docs/research/graph-rendering.md, Option B).
  *
  * Replaces sigma.js. Why: sigma gave us WebGL node/edge rendering,
@@ -20,7 +20,7 @@
  *     world-space positions, edges, clusters, colors, settings. Layout
  *     (forceAtlas2) and filtering happen OUTSIDE, in the React component;
  *     this module never computes a position.
- *   - ONE canvas, ONE requestAnimationFrame loop with a dirty flag. Input
+ *   - ONE requestAnimationFrame loop with a dirty flag for all surfaces. Input
  *     and DOM events only mutate state and mark dirty; the loop draws at
  *     most once per frame with every layer under the same camera —
  *     hull fills → hull strokes → edges → nodes → region labels → node
@@ -77,6 +77,7 @@ import {
 
 export type { GraphRenderSettings };
 
+import { GRAPH_STAGE, GraphWebGL } from "./graph-webgl.ts";
 import { buildTerrainBitmap, projectTerrainPoint, TerrainLayer, type TerrainBitmap, type TerrainProjection } from "./graph-terrain-layer";
 
 export interface NodeTerrainState {
@@ -84,6 +85,7 @@ export interface NodeTerrainState {
 	elevation: number;
 	learn?: NodeLearnState;
 	powered?: boolean;
+	retrievability?: number;
 }
 
 // ─── Public data contract ──────────────────────────────────────────────────
@@ -166,7 +168,69 @@ export interface CanvasData {
 	fontFamily: string;
 }
 
+export interface GraphRegion {
+	id: string;
+	label: string;
+	bounds: GraphBox;
+	count: number;
+	due: number;
+	mastery: number;
+}
+
+export function summarizeGraphRegions(
+	nodes: readonly (CanvasNode & { source?: { id: string; label: string } })[],
+	clusters: readonly CanvasCluster[],
+	states: ReadonlyMap<string, NodeLearnState>,
+	visible: ReadonlySet<string>,
+	otherLabel: string,
+): GraphRegion[] {
+	const topics = new Map<string, CanvasCluster>();
+	for (const cluster of clusters) {
+		if (cluster.label) for (const id of cluster.members) if (!topics.has(id)) topics.set(id, cluster);
+	}
+	const groups = new Map<string, GraphRegion>();
+	for (const node of nodes) {
+		if (isImpNodeId(node.id) || !visible.has(node.id)) continue;
+		const topic = topics.get(node.id);
+		const id = node.source ? `source:${node.source.id}` : topic ? `topic:${topic.id}` : "other";
+		let region = groups.get(id);
+		if (!region) {
+			region = {
+				id, label: node.source?.label ?? topic?.label ?? otherLabel,
+				bounds: { minX: node.x, maxX: node.x, minY: node.y, maxY: node.y },
+				count: 0, due: 0, mastery: 0,
+			};
+			groups.set(id, region);
+		}
+		const state = states.get(node.id);
+		const box = region.bounds;
+		box.minX = Math.min(box.minX, node.x); box.maxX = Math.max(box.maxX, node.x);
+		box.minY = Math.min(box.minY, node.y); box.maxY = Math.max(box.maxY, node.y);
+		region.count++;
+		if (state?.dueRing) region.due++;
+		region.mastery += state?.brightness ?? 0;
+	}
+	for (const region of groups.values()) region.mastery /= region.count;
+	return [...groups.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
+export type GraphOverviewMode = "auto" | "regions" | "nodes";
+
+function overviewZoom(count: number, width: number, height: number): number {
+	// At the fit scale, a large overview has roughly 3,000 CSS pixels per point.
+	return Math.sqrt(count / Math.max(140, width * height / 3000));
+}
+
+export function showGraphOverview(mode: GraphOverviewMode, count: number, width: number, height: number, ratio: number, shown: boolean): boolean {
+	if (mode === "nodes" || count === 0) return false;
+	if (mode === "regions") return true;
+	const threshold = overviewZoom(count, width, height);
+	return threshold >= 1 && ratio < threshold * (shown ? 1.1 : 1);
+}
+
 export interface RendererCallbacks {
+	onOverview?: (shown: boolean) => void;
+	selectionViewport?: () => { width: number; height: number } | undefined;
 	/** A node was clicked (screen position included for card anchoring). */
 	onSelect: (nodeId: string, screenPos: Pt) => void;
 	/** Right-click: the picked node (canvas-relative screen position) or
@@ -589,7 +653,7 @@ export interface CanvasRoute {
 	target: string;
 }
 
-const ROUTE_BACKGROUND_ALPHA = 0.18;
+const ROUTE_BACKGROUND_ALPHA = 0.15;
 
 interface NodeBatch {
 	dimmed: boolean;
@@ -705,6 +769,13 @@ export class GraphCanvasRenderer {
 	private chainIds: ReadonlySet<string> | null = null;
 	private world: WorldSizes = { nodeR: 0, glowOuter: 0, labelSize: 0, labelGap: 0 };
 	private terrainEnabled = false;
+	private memoryWeakness = false;
+	private overview = { mode: "nodes" as GraphOverviewMode, count: 0, shown: false };
+	private backdrop?: CanvasRenderingContext2D | null;
+	private gpu?: GraphWebGL;
+	private gpuSurface?: HTMLCanvasElement;
+	private gpuDataDirty = true;
+	private wasGpuVisible = false;
 	private perspective = false;
 	private tilt = 0.96;
 	private yaw = -0.45;
@@ -724,12 +795,18 @@ export class GraphCanvasRenderer {
 		 *  where the user left it (2026-09-15: a default zoom exists only
 		 *  on first open, ever). Invalid shapes fall back to fit. */
 		initialCamera?: { k: number; x: number; y: number } | null,
+		surfaces?: { backdrop: HTMLCanvasElement; gpu: HTMLCanvasElement },
 	) {
 		this.canvas = canvas;
 		const ctx = canvas.getContext("2d");
 		if (!ctx) throw new Error("2d context unavailable");
 		this.ctx = ctx;
 		this.callbacks = callbacks;
+		if (surfaces) {
+			this.backdrop = surfaces.backdrop.getContext("2d");
+			this.gpuSurface = surfaces.gpu;
+
+		}
 
 		// d3-zoom owns pan / wheel zoom-to-cursor / touch pinch; every
 		// transform change just marks dirty (draws happen in OUR loop).
@@ -939,9 +1016,25 @@ export class GraphCanvasRenderer {
 		this.markDirty();
 	}
 
-	setTerrain(enabled: boolean, perspective: boolean): void {
+	setOverview(mode: GraphOverviewMode, count: number): void {
+		this.overview.mode = mode;
+		this.overview.count = count;
+		this.markDirty();
+	}
+
+	focusRegion(bounds: GraphBox): void {
+		const { viewW: width, viewH: height } = this;
+		const fitted = fitTransform(bounds, width, height, 80);
+		const threshold = overviewZoom(this.overview.count, width, height);
+		const k = Math.min(40, Math.max(fitted.k, this.kFit * Math.max(1.6, threshold * 1.16)));
+		this.focusCamera(width / 2 - (bounds.minX + bounds.maxX) / 2 * k,
+			height / 2 - (bounds.minY + bounds.maxY) / 2 * k, k);
+	}
+
+	setTerrain(enabled: boolean, perspective: boolean, memoryWeakness = false): void {
 		const toggled3D = this.perspective !== perspective;
 		this.terrainEnabled = enabled;
+		this.memoryWeakness = memoryWeakness;
 		this.perspective = perspective;
 		this.terrainLayer.reset();
 		this.terrainDirty = true;
@@ -958,6 +1051,7 @@ export class GraphCanvasRenderer {
 
 	setRoute(route: CanvasRoute | null): void {
 		this.route = route;
+		this.gpuDataDirty = true;
 		this.visibleBatches = null;
 		this.labelsDirty = true;
 		this.markDirty();
@@ -965,11 +1059,13 @@ export class GraphCanvasRenderer {
 
 	setHighlightedNodes(ids: ReadonlySet<string> | null): void {
 		this.highlightedIds = ids && ids.size > 0 ? ids : null;
+		this.gpuDataDirty = true;
 		this.visibleBatches = null;
 		this.markDirty();
 	}
 
 	setLabelPriorities(selected: string | null, search: ReadonlySet<string> | null, chain: ReadonlySet<string> | null): void {
+		if (this.selectedId !== selected) this.gpuDataDirty = true;
 		this.selectedId = selected;
 		this.searchIds = search;
 		this.chainIds = chain;
@@ -1004,17 +1100,21 @@ export class GraphCanvasRenderer {
 		if (states.size === this.terrainStates.size && [...states].every(([id, state]) => {
 			const previous = this.terrainStates.get(id);
 			return previous !== undefined && state.level === previous.level && state.elevation === previous.elevation
-				&& state.powered === previous.powered && state.learn?.stage === previous.learn?.stage
+				&& state.retrievability === previous.retrievability && state.powered === previous.powered && state.learn?.stage === previous.learn?.stage
 				&& state.learn?.brightness === previous.learn?.brightness && state.learn?.dueRing === previous.learn?.dueRing
 				&& state.learn?.struggling === previous.learn?.struggling && state.learn?.masteredGold === previous.learn?.masteredGold;
 		})) return;
 		if (states.size !== this.terrainStates.size || [...states].some(([id, state]) =>
-			state.elevation !== this.terrainStates.get(id)?.elevation)) {
+			state.elevation !== this.terrainStates.get(id)?.elevation || (this.memoryWeakness && (
+				state.retrievability !== this.terrainStates.get(id)?.retrievability ||
+				state.learn?.dueRing !== this.terrainStates.get(id)?.learn?.dueRing ||
+				state.learn?.struggling !== this.terrainStates.get(id)?.learn?.struggling)))) {
 			this.terrainLayer.reset();
 			this.terrainDirty = true;
 			this.geoVersion++;
 		}
 		this.terrainStates = states;
+		this.gpuDataDirty = true;
 		this.visibleBatches = null;
 		this.markDirty();
 	}
@@ -1104,11 +1204,13 @@ export class GraphCanvasRenderer {
 			select(this.canvas).call(this.zoomBehavior.transform,
 				zoomIdentity.translate(from.x + (x - from.x) * t, from.y + (y - from.y) * t).scale(from.k + (k - from.k) * t));
 			this.focusFrame = progress < 1 ? requestAnimationFrame(step) : 0;
+			if (!this.focusFrame) this.deferLabels();
 		};
 		this.focusFrame = requestAnimationFrame(step);
 	}
 
 	destroy(): void {
+		this.gpu?.destroy();
 		cancelAnimationFrame(this.focusFrame);
 		this.terrainLayer.reset();
 		if (this.frameId !== null) cancelAnimationFrame(this.frameId);
@@ -1282,6 +1384,7 @@ export class GraphCanvasRenderer {
 	}
 
 	private pickAt(px: number, py: number): CanvasNode | null {
+		if (this.overview.shown) return null;
 		if (!this.data || !this.settings) return null;
 		const { x: tx, y: ty, k } = this.transform;
 		const x = (px - tx) / k, y = (py - ty) / k;
@@ -1476,9 +1579,11 @@ export class GraphCanvasRenderer {
 		const dpr = window.devicePixelRatio || 1;
 		const bw = Math.max(1, Math.round(w * dpr));
 		const bh = Math.max(1, Math.round(h * dpr));
-		if (this.canvas.width !== bw || this.canvas.height !== bh) {
-			this.canvas.width = bw;
-			this.canvas.height = bh;
+		for (const surface of [this.canvas, this.backdrop?.canvas, this.gpuSurface]) {
+			if (surface && (surface.width !== bw || surface.height !== bh)) {
+				surface.width = bw;
+				surface.height = bh;
+			}
 		}
 		this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 		this.viewW = w;
@@ -1511,7 +1616,8 @@ export class GraphCanvasRenderer {
 			if (node.id !== live && this.isVisible(node.id) && !isImpNodeId(node.id)) points.push({ ...this.projected(node), node, order });
 		}
 		const edges: IndexedEdge[] = [];
-		for (const edge of data.edges) {
+		this.gpuDataDirty = true;
+		if (!this.wasGpuVisible) for (const edge of data.edges) {
 			if (edge.from === live || edge.to === live) continue;
 			const endpoints = this.edgeEndpoints(edge);
 			if (endpoints) edges.push({ ...graphSegmentBox(endpoints.a, endpoints.b, settings.arrowLength), edge });
@@ -1550,9 +1656,48 @@ export class GraphCanvasRenderer {
 		return this.world.nodeR * (1 + (this.terrainStates.get(id)?.elevation ?? 0) * 0.45);
 	}
 
+	private uploadGpu(data: CanvasData, settings: GraphRenderSettings): void {
+		const nodes = new Float32Array(data.nodes.length * 7);
+		const edges = new Float32Array(settings.edgeWidth ? data.edges.length * 9 : 0);
+		const live = this.dragged ? this.dragId : null;
+		let n = 0, e = 0;
+		for (const active of [false, true]) for (const node of data.nodes) {
+			if (node.id === live || isImpNodeId(node.id) || !this.isVisible(node.id) || active !== this.nodeHighlighted(node.id)) continue;
+			const learn = this.terrainStates.get(node.id)?.learn;
+			nodes[n++] = node.x;
+			nodes[n++] = node.y;
+			nodes[n++] = this.nodeRadius(node.id) * (learn?.stage === "fog" ? 0.77 : 1);
+			nodes[n++] = learn?.brightness ?? 1;
+			nodes[n++] = learn ? GRAPH_STAGE[learn.stage] : 0;
+			nodes[n++] = Number(!!learn?.dueRing) + 2 * Number(!!learn?.masteredGold) + 4 * Number(!!learn?.struggling) + 8 * Number(active);
+			nodes[n++] = this.route && !this.route.nodes.has(node.id) ? ROUTE_BACKGROUND_ALPHA : 1;
+		}
+		if (settings.edgeWidth) for (const edge of data.edges) {
+			if (edge.from === live || edge.to === live) continue;
+			const ends = this.edgeEndpoints(edge);
+			if (!ends) continue;
+			const headless = isImpNodeId(edge.to);
+			const arrow = arrowGeometry(ends.a, ends.b, isImpNodeId(edge.from) ? 0 : this.nodeRadius(edge.from),
+				headless ? 0 : this.nodeRadius(edge.to), headless ? 0 : settings.arrowLength);
+			if (!arrow) continue;
+			const { shaftFrom: from, shaftTo: to, tip, left } = arrow;
+			edges[e++] = from.x; edges[e++] = from.y;
+			edges[e++] = to.x; edges[e++] = to.y;
+			edges[e++] = tip.x; edges[e++] = tip.y;
+			edges[e++] = left.x - to.x; edges[e++] = left.y - to.y;
+			edges[e++] = this.edgeStyle(edge);
+		}
+		this.gpu!.upload(nodes.subarray(0, n), edges.subarray(0, e));
+		this.gpuDataDirty = false;
+	}
+
+	private nodeHighlighted(id: string): boolean {
+		return id === this.selectedId || this.highlightedIds?.has(id) === true;
+	}
+
 	private appendNode(batches: Map<string, NodeBatch>, node: CanvasNode, p: Pt): void {
 		const learn = this.terrainStates.get(node.id)?.learn;
-		const highlighted = node.id === this.selectedId || this.highlightedIds?.has(node.id) === true;
+		const highlighted = this.nodeHighlighted(node.id);
 		const dimmed = !!this.route && !this.route.nodes.has(node.id);
 		const key = `${learn?.stage}:${learn?.brightness}:${learn?.dueRing}:${learn?.struggling}:${learn?.masteredGold}:${highlighted}:${dimmed}`;
 		let batch = batches.get(key);
@@ -1610,15 +1755,16 @@ export class GraphCanvasRenderer {
 	}
 
 	private appendLearningEdge(quiet: EdgePaths, powered: EdgePaths, route: EdgePaths, edge: CanvasEdge): void {
-		if (this.route?.edges.get(edge.from)?.has(edge.to)) {
-			this.appendEdge(route.shafts, route.heads, edge);
-			return;
-		}
+		const style = this.edgeStyle(edge);
+		const paths = style === 2 ? route : style === 1 ? powered : quiet;
+		this.appendEdge(paths.shafts, paths.heads, edge);
+	}
+
+	private edgeStyle(edge: CanvasEdge): number {
+		if (this.route?.edges.get(edge.from)?.has(edge.to)) return 2;
 		const from = this.terrainStates.get(edge.from);
 		const to = this.terrainStates.get(edge.to);
-		const lit = (from?.learn?.stage === "lit" || from?.powered) && (to?.learn?.stage === "lit" || to?.powered);
-		const paths = lit ? powered : quiet;
-		this.appendEdge(paths.shafts, paths.heads, edge);
+		return (from?.learn?.stage === "lit" || from?.powered) && (to?.learn?.stage === "lit" || to?.powered) ? 1 : 0;
 	}
 
 	private batchesForView() {
@@ -1702,7 +1848,7 @@ export class GraphCanvasRenderer {
 	private paintLabels(dpr: number, alpha: number): void {
 		const { ctx, viewW: width, viewH: height } = this;
 		const { k, x, y } = this.transform;
-		const moving = this.cameraMoving || this.zoomTarget !== null || this.dragged || this.tiltDrag !== null || this.simActive;
+		const moving = this.cameraMoving || this.focusFrame !== 0 || this.zoomTarget !== null || this.dragged || this.tiltDrag !== null || this.simActive;
 		const mobile = window.innerWidth < 640;
 		const naturalSize = Math.min(24, Math.max(mobile ? 14 : 11, Math.round(this.world.labelSize * k)));
 		const size = (moving && this.labelFontSize) || naturalSize;
@@ -1711,15 +1857,17 @@ export class GraphCanvasRenderer {
 		const pitch = size * LABEL_LINE_HEIGHT;
 		const font = `${LABEL_WEIGHT} ${size}px ${this.data!.fontFamily}`;
 		const screen = { minX: 0, minY: 0, maxX: width, maxY: height };
+		const selectedView = this.selectedId ? this.callbacks.selectionViewport?.() : undefined;
 		const position = (node: CanvasNode, priority: number) => {
 			const p = this.projected(node);
 			let left = p.x * k + x;
 			let top = p.y * k + y + this.nodeRadius(node.id) * k + Math.max(3, this.world.labelGap * k);
-			const label = this.measureLabel(node.label, font, maxWidth);
+			const label = this.measureLabel(node.label, font, priority === 3 && selectedView
+				? Math.min(maxWidth, Math.max(1, selectedView.width - 16)) : maxWidth);
 			const half = label.width / 2, labelHeight = label.lines.length * pitch;
 			if (priority === 3) {
-				left = Math.max(half + 8, Math.min(left, width - half - 8));
-				top = Math.max(4, Math.min(top, height - labelHeight - 4));
+				left = Math.max(half + 8, Math.min(left, (selectedView?.width ?? width) - half - 8));
+				top = Math.max(4, Math.min(top, (selectedView?.height ?? height) - labelHeight - 4));
 			}
 			const box = { minX: left - half - 4, minY: top - 3, maxX: left + half + 4, maxY: top + labelHeight + 3 };
 			return { left, top, label, box };
@@ -2079,8 +2227,39 @@ export class GraphCanvasRenderer {
 		const dpr = window.devicePixelRatio || 1;
 		const ctx = this.ctx;
 
-		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-		ctx.clearRect(0, 0, w, h);
+		const { x: tx, y: ty, k } = this.transform;
+		const ratio = zoomRatioOf(this.kFit, k);
+		const showOverview = showGraphOverview(this.overview.mode, this.overview.count, w, h, 1 / ratio, this.overview.shown);
+		if (!showOverview && !this.perspective && this.backdrop && this.gpuSurface && !this.gpu) {
+			this.gpu = new GraphWebGL(this.gpuSurface, () => {
+				this.gpuDataDirty = true;
+				this.markDirty();
+			});
+		}
+		const useGpu = !this.perspective && this.gpu?.available === true;
+		if (this.wasGpuVisible !== useGpu) {
+			this.wasGpuVisible = useGpu;
+			this.builtVersion = -1;
+		}
+		const backend = useGpu ? "webgl2" : "canvas2d";
+		if (this.canvas.dataset.renderer !== backend) this.canvas.dataset.renderer = backend;
+		if (showOverview !== this.overview.shown) {
+			this.overview.shown = showOverview;
+			this.canvas.style.opacity = showOverview ? "0" : "";
+			if (this.gpuSurface) this.gpuSurface.style.opacity = this.canvas.style.opacity;
+			this.labelsDirty = true;
+			if (showOverview) {
+				this.setHover(null);
+				this.callbacks.onHover?.(null, { x: 0, y: 0 });
+			}
+			this.callbacks.onOverview?.(showOverview);
+		}
+		if (this.gpuSurface) this.gpuSurface.style.visibility = useGpu ? "" : "hidden";
+		const ground = this.backdrop ?? ctx;
+		if (ground !== ctx) {
+			ground.setTransform(dpr, 0, 0, dpr, 0, 0);
+			ground.clearRect(0, 0, w, h);
+		}
 
 		if (this.terrainDirty) {
 			const box = this.worldBBox!;
@@ -2094,14 +2273,23 @@ export class GraphCanvasRenderer {
 			performance.mark("terrain:field-start");
 			if (this.terrainEnabled && !this.perspective) {
 				const points = new Float64Array(data.nodes.length * 3);
-				let i = 0;
+				const memory = this.memoryWeakness ? new Float64Array(data.nodes.length * 5) : undefined;
+				let i = 0, m = 0;
 				for (const node of data.nodes) {
 					if (isImpNodeId(node.id) || (this.visible && !this.visible.has(node.id))) continue;
 					points[i++] = node.x;
 					points[i++] = node.y;
-					points[i++] = this.terrainStates.get(node.id)?.elevation ?? 0;
+					const state = this.terrainStates.get(node.id);
+					points[i++] = state?.elevation ?? 0;
+					if (memory) {
+						memory[m++] = node.x;
+						memory[m++] = node.y;
+						memory[m++] = state?.retrievability ?? (state?.learn?.stage === "lit" ? 0.5 : 1);
+						memory[m++] = Number(!!state?.learn?.dueRing);
+						memory[m++] = Number(!!state?.learn?.struggling);
+					}
 				}
-				this.terrainLayer.reset(points.subarray(0, i), data.colors.dark === true);
+				this.terrainLayer.reset(points.subarray(0, i), data.colors.dark === true, memory?.subarray(0, m));
 			} else this.terrainLayer.reset();
 			this.terrainBitmap = this.perspective ? buildTerrainBitmap(
 				data.nodes.filter((n) => !isImpNodeId(n.id) && (!this.visible || this.visible.has(n.id)))
@@ -2117,19 +2305,14 @@ export class GraphCanvasRenderer {
 		// Regions: rebuild on stale geometry at rest; during the live sim,
 		// every REGION_EVERY-th frame (others blit the last bitmap).
 		if (
-			this.regionBuiltVersion !== this.geoVersion &&
+			!showOverview && (!this.terrainEnabled || data.nodes.length < 1200) && this.regionBuiltVersion !== this.geoVersion &&
 			(!this.simActive || this.frameCount % REGION_EVERY === 0)
 		) {
 			this.buildRegions();
 			this.regionBuiltVersion = this.geoVersion;
 		}
-		this.ensureGeometry();
-
-		const { x: tx, y: ty, k } = this.transform;
-		// THE camera: one transform, then everything is world coordinates.
-		ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * tx, dpr * ty);
-
-		const ratio = zoomRatioOf(this.kFit, k);
+		// One camera transform shared by terrain, geometry, and labels.
+		ground.setTransform(dpr * k, 0, 0, dpr * k, dpr * tx, dpr * ty);
 		const nodeAlpha = labelAlpha(ratio, settings.labelZoom);
 		const regionAlpha = 1 - nodeAlpha;
 		const { nodeR, glowOuter } = this.world;
@@ -2140,14 +2323,23 @@ export class GraphCanvasRenderer {
 		//    on the dark background).
 		if (this.terrainBitmap) {
 			const { canvas, minX, minY, w, h } = this.terrainBitmap;
-			ctx.drawImage(canvas, minX, minY, w, h);
+			ground.drawImage(canvas, minX, minY, w, h);
 		} else if (!this.perspective &&
-			!(this.terrainEnabled && this.terrainLayer.paint(ctx, { x: tx, y: ty, k, width: w, height: h, dpr })) &&
+			!(this.terrainEnabled && this.terrainLayer.paint(ground, { x: tx, y: ty, k, width: w, height: h, dpr })) &&
 			this.regionCanvas && this.regionRect) {
 			const { minX, minY, w, h } = this.regionRect;
-			ctx.imageSmoothingEnabled = true;
-			ctx.drawImage(this.regionCanvas, minX, minY, w, h);
+			ground.imageSmoothingEnabled = true;
+			ground.drawImage(this.regionCanvas, minX, minY, w, h);
 		}
+		if (showOverview) {
+			performance.measure("terrain:frame", "terrain:frame-start");
+			performance.clearMarks("terrain:frame-start");
+			return;
+		}
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		ctx.clearRect(0, 0, w, h);
+		ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * tx, dpr * ty);
+		this.ensureGeometry();
 
 		// 3. In 3D relief mode, draw ground shadow network + elevation pillars + ground target rings first.
 		if (this.perspective) {
@@ -2238,7 +2430,11 @@ export class GraphCanvasRenderer {
 
 		const draggedNode = this.dragged && this.dragId ? this.nodeById.get(this.dragId) : undefined;
 		const view = this.viewport(VIEWPORT_PAD);
-		this.paintStationary(k, dpr, this.cameraMoving || this.zoomTarget !== null || !!draggedNode);
+		if (useGpu) {
+			if (this.gpuDataDirty) this.uploadGpu(data, settings);
+			this.gpu!.draw({ x: tx, y: ty, k, width: w, height: h, edgeWidth: settings.edgeWidth,
+				quietAlpha: this.terrainStates.size ? 0.43 : 1, dim: this.route ? ROUTE_BACKGROUND_ALPHA : 1, colors: data.colors });
+		} else this.paintStationary(k, dpr, this.cameraMoving || this.focusFrame !== 0 || this.zoomTarget !== null || !!draggedNode);
 		if (draggedNode && settings.edgeWidth) {
 			const quiet = edgePaths(), powered = edgePaths(), route = edgePaths();
 			for (const edge of this.incident.get(draggedNode.id) ?? []) {
