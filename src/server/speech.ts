@@ -1,3 +1,6 @@
+import { isForeignSpokenLang } from "../core/contracts/language.ts";
+import { analyzeAntigravityAudio, DirectAudioError } from "./antigravity-speech.ts";
+import { antigravityAvailable } from "./antigravity-config.ts";
 import { edgeVoices, synthesizeEdge } from "./edge-tts.ts";
 import type { improveTranscript } from "./speech-transcript.ts";
 
@@ -21,6 +24,7 @@ export interface SpeechProxyOptions {
 	url?: string;
 	fetch?: typeof globalThis.fetch;
 	improveTranscript?: typeof improveTranscript;
+	analyzeDirectAudio?: typeof analyzeAntigravityAudio;
 	/** Override the complete upstream request/body deadline, primarily for tests. */
 	timeoutMs?: number;
 }
@@ -58,7 +62,7 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 			const method = endpoint === "health" || endpoint === "voices" ? "GET" : request.method === "DELETE" ? "DELETE" : "POST";
 			let body: BodyInit | undefined;
 			let tts: (Parameters<typeof synthesizeEdge>[0] & { engine?: string }) | undefined;
-			let transcriptContext = "", transcriptLang = "", enhance = false;
+			let transcriptContext = "", transcriptLang = "", enhance = false, foreignAnalysis = false;
 			const recognition = endpoint === "stt" || endpoint === "analyze";
 			const signal = AbortSignal.any([request.signal, controller.signal]);
 			const tidy = async (text: string, context: string, lang: string, tidySignal = signal) => {
@@ -86,11 +90,47 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 				if (tts?.engine === "edge" || tts?.voice?.startsWith("edge:")) return edgePlayback(tts);
 				body = new TextEncoder().encode(json).buffer;
 			} else if (method === "POST" && recognition && contentType?.includes("multipart/form-data")) {
-				// The question on screen becomes recognition hints; the reply is cleaned up below.
 				const form = await request.formData();
 				transcriptContext = String(form.get("context") ?? "").slice(0, 2000);
 				transcriptLang = String(form.get("lang") ?? "");
-				enhance = form.get("enhance") === "true";
+				foreignAnalysis = endpoint === "analyze" && isForeignSpokenLang(transcriptLang);
+				if (foreignAnalysis) {
+					form.delete("initial_prompt");
+					form.delete("hotwords");
+					form.delete("enhance");
+					form.delete("context");
+					const direct = options.analyzeDirectAudio ?? (antigravityAvailable() ? analyzeAntigravityAudio : undefined);
+					if (direct) {
+						const audio = form.get("audio");
+						const headers = { "Cache-Control": "no-store" };
+						if (!(audio instanceof File) || !audio.size) {
+							return Response.json({ error: "Recording required", code: "direct_audio_failed" }, { status: 400, headers });
+						}
+						const expected = String(form.get("expected") ?? form.get("text") ?? "").trim() || undefined;
+						const native = String(form.get("native") ?? "").trim() || undefined;
+						try {
+							const { verbatimTranscript, model, observations, chineseTerms, recast } =
+								await direct({ audio, lang: transcriptLang, native, expected, signal });
+							return Response.json({
+								scoringMode: "direct-audio", engine: "antigravity:" + model,
+								reference: expected ? "expected" : "transcript", transcript: verbatimTranscript,
+								rawText: verbatimTranscript, postprocessed: false, lang: transcriptLang, words: [],
+								pronunciation: null, observations, chineseTerms, recast, notes: [],
+							}, { headers });
+						} catch (error) {
+							logSpeechFailure(endpoint, "direct audio", error);
+							return Response.json({
+								error: error instanceof DirectAudioError ? error.message : "Antigravity could not analyze the recording",
+								code: error instanceof DirectAudioError ? error.code : "direct_audio_failed",
+							}, { status: 503, headers });
+						}
+					}
+				}
+				if (endpoint === "stt" && /^zh(?:[-_]|$)/i.test(transcriptLang)
+					&& !form.has("engine") && !new URL(request.url).searchParams.has("engine")) {
+					form.set("engine", "sensevoice");
+				}
+				enhance = !foreignAnalysis && form.get("enhance") === "true";
 				if (enhance) {
 					const { speechTerms } = await import("./speech-transcript.ts");
 					const terms = speechTerms(transcriptContext);
@@ -104,6 +144,9 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 			const base = options.url ?? process.env.LH_SPEECH_URL ?? "http://127.0.0.1:8765";
 			const url = new URL(`${base.replace(/\/$/, "")}/${endpoint}`);
 			url.search = new URL(request.url).search;
+			if (foreignAnalysis) {
+				for (const hint of ["initial_prompt", "hotwords", "enhance", "context"]) url.searchParams.delete(hint);
+			}
 			let upstream: Response;
 			try {
 				upstream = await (options.fetch ?? globalThis.fetch)(url, { method, headers, body, cache: "no-store", signal });

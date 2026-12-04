@@ -90,9 +90,29 @@ export function parseSayBlock(source: string): SayBlock {
 // Typing is always available as a fallback (no microphone, no service).
 // The model judges, exactly as for the other open answer types.
 
+export type SpeechScoringMode = "phoneme-gop" | "text-confidence-only" | "direct-audio";
+
+export function isForeignSpokenLang(lang: string): boolean {
+	return /^[a-z]{2,3}(?:[-_][a-z0-9]+)*$/i.test(lang) && !/^(?:zh(?:[-_]|$)|und$)/i.test(lang);
+}
+
+export interface SpeechObservation {
+	category: "pronunciation" | "fluency" | "grammar" | "wording" | "stress" | "clarity" | "omission";
+	excerpt: string;
+	detail: string;
+}
+
+export interface DirectSpeechFeedback {
+	observations?: SpeechObservation[];
+	chineseTerms?: Array<{ chinese: string; english: string }>;
+	recast?: string;
+	shadowPractice?: { target: string; transcript: string; observations?: SpeechObservation[] };
+}
+
 /** Rough, UNCALIBRATED acoustic notes. They tell the teacher where to
  *  listen; they are never a grade and never shown as one. */
-export interface SpeechAssessmentSummary {
+export interface SpeechAssessmentSummary extends DirectSpeechFeedback {
+	verbatimTranscript?: string;
 	/** 0–100: share of the expected words recognised in order. */
 	textAgreement?: number;
 	/** Words of the reference sentence that were not heard. */
@@ -109,7 +129,7 @@ export interface SpeechAssessmentSummary {
 	/** Pitch range (10th–90th percentile, semitones); flat = under 4. */
 	intonation?: { rangeSemitones: number; flat: boolean };
 	/** "text-confidence-only" = no acoustic model for this language. */
-	scoringMode?: "phoneme-gop" | "text-confidence-only";
+	scoringMode?: SpeechScoringMode;
 	/** What pronunciation was compared with: the question's sentence, or —
 	 *  for free speech — the learner's own recognised words. */
 	reference?: "expected" | "transcript";

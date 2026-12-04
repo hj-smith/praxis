@@ -1,12 +1,13 @@
+import { isForeignSpokenLang } from "@/src/core";
 import type { SpeechAnalysis, SpeechAssessment, SpeechTranscript } from "./types";
 import type { SpeechAssessmentSummary } from "@/src/core";
 
-function audioForm(audio: Blob, lang: string, context = ""): FormData {
+function audioForm(audio: Blob, lang: string, context = "", enhance = true): FormData {
 	const form = new FormData();
 	const extension = audio.type.includes("mp4") ? "mp4" : audio.type.includes("wav") ? "wav" : "webm";
 	form.set("audio", audio, `recording.${extension}`);
 	form.set("context", context);
-	form.set("enhance", "true");
+	if (enhance) form.set("enhance", "true");
 	if (lang !== "multi" && lang !== "auto") form.set("lang", lang);
 	return form;
 }
@@ -69,21 +70,38 @@ export function assessmentSummary(assessment: SpeechAssessment): SpeechAssessmen
 	};
 }
 
-/** One pass: transcript plus pronunciation, clarity, fluency and intonation. */
-export async function analyzeAudio(audio: Blob, lang: string, expected?: string, context = ""): Promise<(SpeechAnalysis & { analysisFailed?: boolean }) | undefined> {
-	const form = audioForm(audio, lang, context);
+export class SpeechAnalysisError extends Error {
+	constructor(readonly code: string, message: string) {
+		super(message);
+	}
+}
+
+/** One pass: transcript plus feedback from the analysis engine. */
+export async function analyzeAudio(audio: Blob, lang: string, expected?: string, context = "", options?: {
+	native?: string;
+	signal?: AbortSignal;
+}): Promise<SpeechAnalysis & { analysisFailed?: boolean }> {
+	const foreign = isForeignSpokenLang(lang);
+	const form = audioForm(audio, lang, foreign ? undefined : context, !foreign);
 	if (expected?.trim()) form.set("text", expected.trim());
-	const response = await fetch("/api/speech/analyze", { method: "POST", body: form });
+	if (options?.native) form.set("native", options.native);
+	const response = await fetch("/api/speech/analyze", { method: "POST", body: form, signal: options?.signal });
 	if (!response.ok) {
 		const failure = await response.json().catch(() => null);
-		if (response.status === 503 && failure?.detail === "recognition_failed") return undefined;
-		throw new Error(`Analysis ${response.status}`);
+		throw new SpeechAnalysisError(failure?.code ?? failure?.detail ?? "analysis_failed", failure?.error ?? "Analysis " + response.status);
 	}
 	return response.json();
 }
 
 /** What the teacher receives: the analysis without per-frame data. */
 export function analysisSummary(analysis: SpeechAnalysis): SpeechAssessmentSummary {
+	if (analysis.scoringMode === "direct-audio") {
+		return {
+			scoringMode: analysis.scoringMode, reference: analysis.reference,
+			verbatimTranscript: analysis.transcript, observations: analysis.observations,
+			chineseTerms: analysis.chineseTerms, recast: analysis.recast, shadowPractice: analysis.shadowPractice,
+		};
+	}
 	const pron = analysis.pronunciation;
 	const intonation = analysis.intonation;
 	const recording = analysis.loudness && (analysis.loudness.quiet || analysis.loudness.clipped)

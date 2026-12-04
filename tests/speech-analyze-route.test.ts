@@ -57,3 +57,51 @@ it("answers unmatched API multipart POSTs with a JSON 404 instead of a Server Ac
 	assert.deepEqual(await response.json(), { error: "Not found" });
 	assert.equal(apiGet(new Request("http://localhost/api/speech/typo")).status, 404);
 });
+
+it("maps direct feedback and sends only the actual recording, language and shadow target", async () => {
+	const { createSpeechProxy } = await import("../src/server/speech.ts");
+	const heard = "Um, I analysis 半导体.";
+	const observations = [{ category: "grammar" as const, excerpt: "I analysis", detail: "Use a verb here." }];
+	const chineseTerms = [{ chinese: "半导体", english: "semiconductor" }];
+	const recast = "I analyze semiconductors.";
+	const proxy = createSpeechProxy({
+		fetch: async () => assert.fail("direct audio should use a single engine"),
+		improveTranscript: async () => assert.fail("foreign transcripts stay verbatim"),
+		analyzeDirectAudio: async ({ audio, lang, native, expected }) => {
+			assert.equal(await audio.text(), "test audio");
+			assert.equal(lang, "en-US");
+			assert.equal(native, "zh-CN");
+			assert.equal(expected, "I analyze semiconductors.");
+			return { model: "gemini-4-hydrogen-low", verbatimTranscript: heard, observations, chineseTerms, recast };
+		},
+	});
+	const form = new FormData();
+	form.set("audio", new Blob(["test audio"]), "recording.webm");
+	form.set("lang", "en-US");
+	form.set("native", "zh-CN");
+	form.set("text", "I analyze semiconductors.");
+	form.set("context", "Do not pass this question to the engine");
+	form.set("enhance", "true");
+	const res = await proxy(new Request("http://localhost/api/speech/analyze", { method: "POST", body: form }), "analyze");
+	assert.equal(res.status, 200);
+	assert.deepEqual(await res.json(), {
+		transcript: heard, rawText: heard, lang: "en-US", postprocessed: false, scoringMode: "direct-audio",
+		engine: "antigravity:gemini-4-hydrogen-low", reference: "expected", pronunciation: null, words: [],
+		observations, chineseTerms, recast, notes: [],
+	});
+});
+
+it("delivers structured Antigravity failures without trying STT", async () => {
+	const { createSpeechProxy } = await import("../src/server/speech.ts");
+	const { DirectAudioError } = await import("../src/server/antigravity-speech.ts");
+	const proxy = createSpeechProxy({
+		fetch: async () => assert.fail("failed direct audio should not switch engines"),
+		analyzeDirectAudio: async () => { throw new DirectAudioError("antigravity_not_signed_in", "Sign in to the CLI"); },
+	});
+	const form = new FormData();
+	form.set("audio", new Blob(["audio"]), "recording.mp3");
+	form.set("lang", "fr");
+	const res = await proxy(new Request("http://localhost/api/speech/analyze", { method: "POST", body: form }), "analyze");
+	assert.equal(res.status, 503);
+	assert.deepEqual(await res.json(), { error: "Sign in to the CLI", code: "antigravity_not_signed_in" });
+});

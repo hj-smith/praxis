@@ -212,3 +212,19 @@ it("reports a speech failure and preserves the playback and recording lifecycle"
 		console.log(JSON.stringify({ browserChecks: checks.length, checks, pageErrors }));
 	} finally { await browser.close(); }
 });
+
+it("defaults only Chinese STT to SenseVoice and honors an explicit engine", async () => {
+	for (const [lang, engine, expected] of [["zh-CN", null, "sensevoice"], ["zh", "faster-whisper", "faster-whisper"], ["en", null, null]]) {
+		const form = new FormData();
+		form.set("lang", lang!);
+		form.set("audio", new Blob(["audio"]), "recording.webm");
+		if (engine) form.set("engine", engine);
+		const proxy = createSpeechProxy({ fetch: async (url, init) => {
+			const forwarded = await new Request(url, init).formData();
+			assert.equal(forwarded.get("engine"), expected);
+			return Response.json({ text: "hello" });
+		} });
+		const res = await proxy(new Request("http://localhost/api/speech/stt", { method: "POST", body: form }), "stt");
+		assert.equal(res.status, 200);
+	}
+});

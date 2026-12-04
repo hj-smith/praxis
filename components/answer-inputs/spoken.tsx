@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { PitchChart } from "@/components/speech/pitch-chart";
@@ -8,8 +8,9 @@ import type { SpeechAnalysis } from "@/components/speech/types";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { MicrophoneInput } from "@/components/speech/microphone-input";
-import { useLanguageContext, useLanguageReady } from "@/components/language/language-context";
-import type { AnswerRequest, QuizToolInput, SpokenAnswer } from "@/src/core";
+import { useSpeech } from "@/components/speech/use-speech";
+import { languageJson, useLanguageContext, useLanguageReady } from "@/components/language/language-context";
+import type { AnswerRequest, QuizToolInput, SpeechObservation, SpokenAnswer } from "@/src/core";
 
 const SPOKEN_LANGUAGES = [
 	["en", "英语|英文|英語", "English"],
@@ -64,10 +65,108 @@ function MarkedTranscript({ analysis }: { analysis: SpeechAnalysis }) {
 	);
 }
 
+function useRecordingPlayback() {
+	const current = useRef<string | undefined>(undefined);
+	const [url, setUrl] = useState<string>();
+	const replace = useCallback((audio?: Blob) => {
+		if (current.current) URL.revokeObjectURL(current.current);
+		current.current = audio && URL.createObjectURL(audio);
+		setUrl(current.current);
+	}, []);
+	useEffect(() => () => {
+		if (current.current) URL.revokeObjectURL(current.current);
+	}, []);
+	return [url, replace] as const;
+}
+
+function RecordingPlayback({ url, label }: { url?: string; label: string }) {
+	if (!url) return null;
+	return <div className="min-w-0 space-y-1">
+		<p className="text-xs font-medium text-muted-foreground">{label}</p>
+		<audio key={url} src={url} controls preload="metadata" aria-label={label} className="h-10 w-full min-w-0 max-w-full" />
+	</div>;
+}
+
+function SpeechObservations({ notes }: { notes?: SpeechObservation[] }) {
+	const t = useT();
+	if (!notes?.length) return null;
+	return <ul className="space-y-2" data-testid="speech-observations">
+		{notes.slice(0, 3).map(({ category, excerpt, detail }, index) => <li key={index} className="break-words border-l-2 border-primary/30 pl-3 text-sm leading-relaxed">
+			<span className="mr-2 text-xs font-semibold text-primary">{t(`lang.direct.${category}`)}</span>
+			{excerpt && <q className="font-medium text-foreground">{excerpt}</q>}
+			<p className="text-muted-foreground">{detail}</p>
+		</li>)}
+	</ul>;
+}
+
+function VerbatimTranscript({ text, terms }: { text: string; terms: Set<string> }) {
+	const escaped = [...terms].filter(Boolean).sort((a, b) => b.length - a.length)
+		.map((term) => term.replace(/[.*+?^\${}()|[\]\\]/g, "\\$&"));
+	const parts = escaped.length ? text.split(new RegExp("(" + escaped.join("|") + ")", "gu")) : [text];
+	return <p data-testid="speech-verbatim-transcript" className="whitespace-pre-wrap break-words text-sm leading-7">
+		{parts.map((part, index) => terms.has(part)
+			? <mark key={index} className="rounded-sm bg-primary/15 px-0.5 font-medium text-foreground">{part}</mark>
+			: part)}
+	</p>;
+}
+
+function SaveSpokenTerm({ chinese, english, sentence, disabled }: {
+	chinese: string; english: string; sentence?: string; disabled: boolean;
+}) {
+	const t = useT();
+	const [state, setState] = useState<"saving" | "saved" | "failed">();
+	const save = async () => {
+		setState("saving");
+		try {
+			await languageJson("/api/language/notebook", {
+				method: "POST", headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ word: english, lang: "en", meaning: chinese, sentence, native: "zh-CN" }),
+			});
+			setState("saved");
+		} catch { setState("failed"); }
+	};
+	return <div className="inline-flex max-w-full flex-wrap items-center gap-x-2 rounded-lg border border-border/70 bg-background px-2 py-1 text-sm">
+		<span className="min-w-0 break-words">{chinese} → {english}</span>
+		<Button type="button" size="sm" variant="ghost" className="min-h-9 px-2 text-primary"
+			disabled={disabled || state === "saved" || state === "saving"} onClick={() => void save()}>
+			{t(state === "saved" ? "lang.direct.saved" : state === "saving" ? "lang.direct.saving" : "lang.direct.save")}
+		</Button>
+		{state === "failed" && <span role="alert" className="text-xs text-destructive">{t("lang.direct.saveFailed")}</span>}
+	</div>;
+}
+
+function DirectSpeechNotes({ answer, actions, disabled = false }: {
+	answer: SpokenAnswer; actions?: ReactNode; disabled?: boolean;
+}) {
+	const t = useT();
+	const feedback = answer.assessment!;
+	return <aside data-testid="direct-speech-feedback" className="min-w-0 space-y-3 rounded-xl border border-border bg-muted/25 p-3 sm:p-4">
+		<p className="text-sm font-semibold text-foreground">{t("lang.direct.verbatim")}</p>
+		<VerbatimTranscript text={feedback.verbatimTranscript ?? answer.transcript} terms={new Set(feedback.chineseTerms?.map(({ chinese }) => chinese))} />
+		{Boolean(feedback.chineseTerms?.length) && <div className="flex flex-wrap gap-2">
+			{feedback.chineseTerms!.map(({ chinese, english }) => actions
+				? <SaveSpokenTerm key={chinese} chinese={chinese} english={english} sentence={feedback.recast} disabled={disabled} />
+				: <span key={chinese} className="rounded-md border px-2 py-1 text-sm">{chinese} → {english}</span>)}
+		</div>}
+		<SpeechObservations notes={feedback.observations} />
+		{feedback.recast && <div className="min-w-0 space-y-2 rounded-lg bg-background p-3">
+			<p className="text-sm font-semibold">{t("lang.direct.recast")}</p>
+			<p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{feedback.recast}</p>
+			{actions}
+		</div>}
+		{!actions && feedback.shadowPractice && <div className="space-y-2 border-t pt-3">
+			<p className="text-sm font-semibold">{t("lang.direct.shadow")}</p>
+			<p className="break-words text-sm">{feedback.shadowPractice.transcript}</p>
+			<SpeechObservations notes={feedback.shadowPractice.observations} />
+		</div>}
+	</aside>;
+}
+
 export function SpeechAnswerNotes({ answer, analysis }: { answer: SpokenAnswer; analysis?: SpeechAnalysis }) {
 	const t = useT();
 	const summary = answer.assessment;
 	if (!summary) return null;
+	if (summary.scoringMode === "direct-audio") return <DirectSpeechNotes answer={answer} />;
 	const fluency = summary.fluency;
 	const midPauses = fluency?.longPauses.filter((pause) => pause.where === "mid-sentence") ?? [];
 	const rateUnit = fluency?.rateUnit === "characters/min" ? t("lang.analysis.perMinChars") : t("lang.analysis.perMinWords");
@@ -107,14 +206,14 @@ export function SpeechAnswerNotes({ answer, analysis }: { answer: SpokenAnswer; 
 				</NoteRow>}
 				{summary.intonation && <NoteRow label={t("lang.analysis.intonation")}>
 					<p>{t(summary.intonation.flat ? "lang.analysis.flat" : "lang.analysis.range", { range: summary.intonation.rangeSemitones })}</p>
-					{summary.pitchSimilarity !== undefined && <p>{t("lang.analysis.similarity", { value: Math.round(summary.pitchSimilarity) })}</p>}
+					{summary.reference !== "transcript" && summary.pitchSimilarity !== undefined && <p>{t("lang.analysis.similarity", { value: Math.round(summary.pitchSimilarity) })}</p>}
 				</NoteRow>}
 				{(summary.recording?.quiet || summary.recording?.clipped) && <NoteRow label={t("lang.analysis.recording")}>
 					{summary.recording.quiet && <p>{t("lang.analysis.quiet")}</p>}
 					{summary.recording.clipped && <p>{t("lang.analysis.clipped")}</p>}
 				</NoteRow>}
 			</dl>
-			{analysis?.intonation && analysis.intonation.learner.length > 0 && <PitchChart learner={analysis.intonation.learner} reference={analysis.intonation.reference} />}
+			{analysis?.reference === "expected" && analysis.intonation && analysis.intonation.learner.length > 0 && <PitchChart learner={analysis.intonation.learner} reference={analysis.intonation.reference} />}
 			<p>{t("lang.answer.coachHint")}</p>
 		</aside>
 	);
@@ -135,18 +234,30 @@ export function SpokenAnswerInput({
 	const languageReady = useLanguageReady();
 	const [micBlocked, setMicBlocked] = useState(false);
 	const [typing, setTyping] = useState(value.spoken?.via === "typed");
-	const [recordingBusy, setRecordingBusy] = useState(false);
+	const [primaryBusy, setPrimaryBusy] = useState(false);
+	const [shadowBusy, setShadowBusy] = useState(false);
+	const [shadowOpen, setShadowOpen] = useState(Boolean(value.spoken?.assessment?.shadowPractice));
+	const [audioUrl, replaceAudio] = useRecordingPlayback();
+	const [shadowUrl, replaceShadowAudio] = useRecordingPlayback();
+	const recordingBusy = primaryBusy || shadowBusy;
+	const tts = useSpeech();
 	const answer = value.spoken;
+	const feedback = answer?.assessment;
+	const recast = feedback?.recast;
 	const lang = input.lang?.trim() || language?.target || inferSpokenLanguage(input.question) || "auto";
 	const [analysis, setAnalysis] = useState<SpeechAnalysis>();
 	const update = (spoken: SpokenAnswer, latest?: SpeechAnalysis) => {
 		setAnalysis(latest);
 		onChange({ ...value, spoken, text: spoken.transcript });
 	};
-	const handleBusy = useCallback((busy: boolean) => {
-		setRecordingBusy(busy);
-		onBusyChange?.(busy);
-	}, [onBusyChange]);
+	const handleBusy = useCallback((busy: boolean) => setPrimaryBusy(busy), []);
+	const handleShadowBusy = useCallback((busy: boolean) => setShadowBusy(busy), []);
+	useEffect(() => { onBusyChange?.(recordingBusy); }, [onBusyChange, recordingBusy]);
+	const speechButtons = () => ([1, 0.75].map((speed) => <Button key={speed} type="button" variant="outline" size="sm"
+		className="min-h-11" disabled={disabled || recordingBusy}
+		onClick={() => void tts.speak(recast!, { lang, speed }).catch(() => {})}>
+		{t(speed === 1 ? "lang.direct.play" : "lang.direct.playSlow")}
+	</Button>));
 
 	return (
 		<div className="mb-3 space-y-3" data-testid="spoken-answer-input">
@@ -156,21 +267,53 @@ export function SpokenAnswerInput({
 				lang={lang}
 				context={[input.question, input.details].filter(Boolean).join("\n")}
 				expected={input.expected}
+				native={language?.native}
+				onAudioRecorded={replaceAudio}
 				analyse
 				large
 				label={!languageReady ? t("lang.loadingSessionLanguage") : answer ? t("lang.answer.rerecord") : t("lang.answer.record")}
-				disabled={disabled || !languageReady}
+				disabled={disabled || !languageReady || shadowBusy}
 				onBusyChange={handleBusy}
-				onTranscript={update}
+				onTranscript={(spoken, latest) => {
+					setShadowOpen(false);
+					replaceShadowAudio();
+					update(spoken, latest);
+				}}
 				onRetryTranscript={(previous, spoken, latest) => {
 					if (value.spoken?.via !== "speech" || value.spoken.transcript !== previous) return false;
 					update(spoken, latest);
 					return true;
 				}}
 			/>}
+			<RecordingPlayback url={audioUrl} label={t("lang.direct.originalAudio")} />
+			{answer && feedback?.scoringMode === "direct-audio" && <DirectSpeechNotes answer={answer} disabled={disabled}
+				actions={<div className="flex flex-wrap gap-2">
+					{recast && speechButtons()}
+					{recast && <Button type="button" className="min-h-11" aria-expanded={shadowOpen}
+						disabled={disabled || recordingBusy} onClick={() => setShadowOpen(true)}>{t("lang.direct.startShadow")}</Button>}
+				</div>} />}
+			{shadowOpen && answer && feedback && recast && <section aria-label={t("lang.direct.shadow")}
+				data-testid="speech-shadow-practice" className="min-w-0 space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-3 sm:p-4">
+				<p className="text-sm font-semibold">{t("lang.direct.shadow")}</p>
+				<p className="break-words text-sm leading-relaxed">{recast}</p>
+				<div className="flex flex-wrap gap-2">{speechButtons()}</div>
+				<MicrophoneInput lang={lang} expected={recast} native={language?.native} analyse disabled={disabled || primaryBusy}
+					label={shadowUrl ? t("lang.direct.repeatShadow") : t("lang.direct.recordShadow")}
+					onBusyChange={handleShadowBusy} onAudioRecorded={replaceShadowAudio}
+					onTranscript={(read, result) => {
+						if (!result) return;
+						update({ ...answer, assessment: { ...feedback,
+							shadowPractice: { target: recast, transcript: read.transcript, observations: result.observations },
+						} }, analysis);
+					}} />
+				<RecordingPlayback url={shadowUrl} label={t("lang.direct.shadowAudio")} />
+				{feedback.shadowPractice && <p className="break-words text-sm">{feedback.shadowPractice.transcript}</p>}
+				<SpeechObservations notes={feedback.shadowPractice?.observations} />
+			</section>}
+			{tts.error && <p role="alert" className="text-xs text-destructive">{t("lang.direct.playbackFailed")}</p>}
 			{(typing || answer) && <div className="space-y-2">
 				<label htmlFor={`${idPrefix}-spoken`} className="block text-sm font-medium">
-					{answer?.via === "speech" ? t("lang.answer.heard") : t("lang.answer.typed")}
+					{feedback?.scoringMode === "direct-audio" ? t("lang.direct.edit") : answer?.via === "speech" ? t("lang.answer.heard") : t("lang.answer.typed")}
 				</label>
 				<Textarea
 					id={`${idPrefix}-spoken`}
@@ -184,7 +327,7 @@ export function SpokenAnswerInput({
 						: update({ transcript: event.target.value, via: "typed", lang: lang === "auto" ? undefined : lang })}
 				/>
 				{answer?.via === "speech" && <p className="text-xs leading-relaxed text-muted-foreground">{t("lang.answer.editHint")}</p>}
-				{answer && <SpeechAnswerNotes answer={answer} analysis={answer.via === "speech" ? analysis : undefined} />}
+				{answer && feedback?.scoringMode !== "direct-audio" && <SpeechAnswerNotes answer={answer} analysis={answer.via === "speech" ? analysis : undefined} />}
 			</div>}
 			<Button type="button" variant="ghost" size="sm" disabled={disabled}
 				onClick={() => {

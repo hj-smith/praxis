@@ -51,17 +51,18 @@ export function canChooseOutput(): boolean {
 
 /** getUserMedia on the chosen microphone; the system default if it is gone. */
 export async function openMicrophone(extra: MediaTrackConstraints = {}): Promise<MediaStream> {
+	const constraints = { channelCount: 1, echoCancellation: true, noiseSuppression: true, ...extra };
 	const deviceId = preferredInput();
 	if (deviceId) {
 		try {
-			return await navigator.mediaDevices.getUserMedia({ audio: { ...extra, deviceId: { exact: deviceId } } });
+			return await navigator.mediaDevices.getUserMedia({ audio: { ...constraints, deviceId: { exact: deviceId } } });
 		} catch (cause) {
 			const name = (cause as { name?: string }).name;
 			// Unplugged or renamed device: use the default. Permission errors still surface.
 			if (name !== "OverconstrainedError" && name !== "NotFoundError") throw cause;
 		}
 	}
-	return navigator.mediaDevices.getUserMedia({ audio: Object.keys(extra).length ? extra : true });
+	return navigator.mediaDevices.getUserMedia({ audio: constraints });
 }
 
 /** Send this element's sound to the chosen output; the default if that fails. */

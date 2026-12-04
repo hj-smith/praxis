@@ -1,3 +1,5 @@
+import type { DirectSpeechFeedback, SpeechScoringMode } from "@/src/core";
+
 export interface SpeechOptions {
 	lang?: string;
 	voice?: string;
@@ -45,7 +47,7 @@ export interface SpeechAssessment {
 	transcript: string;
 	/** Combined practice score; text-confidence-only is not pronunciation accuracy. */
 	overall: number;
-	scoringMode: "phoneme-gop" | "text-confidence-only";
+	scoringMode: SpeechScoringMode;
 	/** Uncalibrated acoustic GOP aggregate, null when acoustic scoring is unavailable. */
 	pronunciationScore: number | null;
 	textAgreement: number;
@@ -55,15 +57,15 @@ export interface SpeechAssessment {
 }
 
 /** /api/speech/analyze: one pass over a spoken answer (see lh-speech service/analysis.py). */
-export interface SpeechAnalysis {
+export interface SpeechAnalysis extends DirectSpeechFeedback {
 	rawText?: string;
 	postprocessed?: boolean;
 	engine?: string;
 	transcript: string;
 	lang: string;
-	durationMs: number;
+	durationMs?: number;
 	reference: "expected" | "transcript";
-	scoringMode: "phoneme-gop" | "text-confidence-only";
+	scoringMode: SpeechScoringMode;
 	words: { w: string; start: number; end: number; prob: number | null; score: number | null; phones: { p: string; expected: string; score: number }[] }[];
 	textAgreement?: number;
 	missedWords?: string[];

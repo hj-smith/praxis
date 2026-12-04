@@ -92,26 +92,26 @@ test("passes question hints to the recognizer and retries cleanup on text withou
 	assert.equal(recognized, 1);
 });
 
-test("returns recognized speech even if automatic cleanup throws or drops mixed-language words", async () => {
+test("foreign spoken analysis fallback forwards verbatim speech without question hints", async () => {
 	const transcript = "I study 材料 and photograph 夕阳.";
-	for (const failure of ["throw", "translate"]) {
-		let calls = 0;
-		const proxy = createSpeechProxy({
-			fetch: async () => {
-				calls++;
-				return Response.json({ transcript, lang: "en", analysisFailed: true });
-			},
-			improveTranscript: async () => {
-				if (failure === "throw") throw new Error("cleanup offline");
-				return { text: "I study materials and photograph sunsets.", rawText: transcript, postprocessed: true };
-			},
-		});
-		const form = new FormData();
-		form.set("audio", new Blob(["audio"], { type: "audio/mp4" }), "recording.mp4");
-		form.set("enhance", "true");
-		const response = await proxy(new Request("http://local.test/api/speech/analyze", { method: "POST", body: form }), "analyze");
-		assert.equal(response.status, 200);
-		assert.deepEqual(await response.json(), { transcript, lang: "en", analysisFailed: true, rawText: transcript, postprocessed: false });
-		assert.equal(calls, 1);
-	}
+	const proxy = createSpeechProxy({
+		fetch: async (url, init) => {
+			const form = await new Request(url, init).formData();
+			assert.equal(form.get("initial_prompt"), null);
+			assert.equal(form.get("hotwords"), null);
+			assert.equal(form.get("enhance"), null);
+			return Response.json({ transcript, lang: "en", analysisFailed: true });
+		},
+		improveTranscript: async () => assert.fail("foreign spoken analysis must keep the original words"),
+	});
+	const form = new FormData();
+	form.set("audio", new Blob(["audio"], { type: "audio/mp4" }), "recording.mp4");
+	form.set("lang", "en");
+	form.set("context", "Question");
+	form.set("initial_prompt", "Question");
+	form.set("hotwords", "Question");
+	form.set("enhance", "true");
+	const response = await proxy(new Request("http://local.test/api/speech/analyze", { method: "POST", body: form }), "analyze");
+	assert.equal(response.status, 200);
+	assert.deepEqual(await response.json(), { transcript, lang: "en", analysisFailed: true });
 });
