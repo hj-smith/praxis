@@ -13,7 +13,7 @@ import {
 } from "@/src/core";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 type Provider = Omit<ModelService, "models"> & { models: (ServiceModel & { offline?: boolean })[]; keyPresent?: boolean; keySource?: string; keyNeedsReentry?: boolean };
-type View = {
+type View = { authError?: string } & {
   providers: Provider[];
   trashed?: Provider[];
   defaults: ModelServices["defaults"];
@@ -37,6 +37,7 @@ export function ModelServicesPanel() {
   const [view, setView] = useState<View>(),
     [selected, setSelected] = useState<Provider>(),
     [key, setKey] = useState(""),
+    [reuseKey, setReuseKey] = useState(false),
     [visible, setVisible] = useState(false),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""),
@@ -80,6 +81,7 @@ export function ModelServicesPanel() {
     try {
       const data: View = await request();
       setView(data);
+      if (data.authError) setMessage(data.authError);
       setDefaults(data.defaults);
       setSelected((previous) =>
         previous?.id
@@ -99,6 +101,7 @@ export function ModelServicesPanel() {
   const choose = (provider: Provider | undefined) => {
     setSelected(structuredClone(provider));
     setKey("");
+    setReuseKey(false);
     setVisible(false);
     setMessage("");
     setSearch("");
@@ -132,6 +135,7 @@ export function ModelServicesPanel() {
         action: "save",
         provider: selected,
         key: key || undefined,
+        reuseKey,
         builtin: builtin || undefined,
       });
       setView(data);
@@ -306,7 +310,6 @@ export function ModelServicesPanel() {
                             autoComplete="new-password"
                             className="lh-field min-w-0 flex-1"
                             value={key}
-                            disabled={selected.keySource === "env"}
                             placeholder={
                               selected.keyPresent ? t("services.savedKey") : ""
                             }
@@ -323,12 +326,15 @@ export function ModelServicesPanel() {
                             {t(visible ? "services.hide" : "services.show")}
                           </button>
                         </div>
-                        {selected.keyNeedsReentry && (
-                          <span role="status">{t("services.changeKey")}</span>
-                        )}
                         {selected.keySource === "env" && (
                           <span>{t("services.keyEnv")}</span>
                         )}
+                      </label>
+                    )}
+                    {selected.authMode === "apiKey" && selected.id === "custom" && (selected.keyPresent || selected.keyNeedsReentry) && !key.trim() && (
+                      <label className="flex items-center gap-2 text-xs">
+                        <input type="checkbox" data-testid="service-reuse-key" checked={reuseKey} onChange={event => setReuseKey(event.target.checked)} />
+                        {t("settings.reuseKey")}
                       </label>
                     )}
                   </>
@@ -346,7 +352,7 @@ export function ModelServicesPanel() {
                 <button
                   type="button"
                   className="lh-button lh-button-primary"
-                  disabled={busy || !(selected.name.trim() || selected.baseUrl?.trim())}
+                  disabled={busy}
                   onClick={save}
                 >
                   {t(busy ? "services.busy" : "services.save")}

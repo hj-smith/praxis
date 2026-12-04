@@ -15,7 +15,7 @@ const input = z.object({
 const result = z.object({
   grade: z.enum(["again", "hard", "good", "easy"]),
   outcome: z.enum(["solved", "solvedWithHints", "movedOn", "surrendered"]),
-  reason: z.string().min(1).max(500),
+  reason: z.string().min(1),
 });
 export async function gradeWebReview(request: Request) {
   let parsed: z.infer<typeof input>;

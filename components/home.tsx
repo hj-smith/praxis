@@ -132,10 +132,10 @@ export function Home({
 	};
 	const begin = async () => {
 		const t = topicRef.current.trim();
-		if (!t || startingRef.current) return;
+		if (startingRef.current) return;
 		// Unconfigured: the send INTERCEPTS into the setup flow (the draft
 		// stays in the textarea; the learner sends it after Save).
-		if (!configured) {
+		if (t && !configured) {
 			setSetupOpen(true);
 			return;
 		}
@@ -146,12 +146,12 @@ export function Home({
 		// already created the record). Zero providers opens connection setup;
 		// an unavailable selection with another provider opens its ordinary
 		// picker. The server's admission gate remains the belt.
-		if (zeroKeys) {
+		if (t && zeroKeys) {
 			setSetupOpen(true);
 			return;
 		}
 		const strong = catalog?.slots.strong?.model;
-		if (selectedModelUnavailable(catalog, strong ? `${strong.provider}:${strong.id}` : undefined)) {
+		if (t && selectedModelUnavailable(catalog, strong ? `${strong.provider}:${strong.id}` : undefined)) {
 			openModelPicker();
 			return; // Preserve the draft and never create an orphan session.
 		}
@@ -313,7 +313,7 @@ export function Home({
 					<button
 						type="submit"
 						aria-label={t("main.startSession")}
-						disabled={(!topic.trim() && !dictation.active) || busy}
+						disabled={busy}
 						className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-primary text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-40"
 					>
 						<CornerDownLeftIcon className="size-5" />

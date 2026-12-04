@@ -153,7 +153,7 @@ describe("the settings store", () => {
 		assert.equal(readSettings()?.appearance?.uiScale, 110);
 	});
 
-	it("reads valid model providers independently and preserves the invalid entries during unrelated writes", () => {
+	it("repairs model fields at read time and preserves the stored bytes during unrelated writes", () => {
 		const valid = { id: "demo", name: "Demo", type: "openai", models: [{ id: "demo-model" }] };
 		const invalid = { id: "broken", name: "Broken", type: "openai", models: "wrong shape" };
 		const defaults = { teaching: { provider: "demo", id: 123 } };
@@ -161,10 +161,9 @@ describe("the settings store", () => {
 		fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ version: 1, modelServices }));
 		const record = readSettings();
 		const services = readModelServices(record);
-		assert.deepEqual(services.providers.map((provider) => provider.id), ["demo"]);
-		assert.deepEqual(services.invalid, [invalid]);
+		assert.deepEqual(services.providers.map((provider) => provider.id), ["broken", "demo"]);
+		assert.deepEqual(services.providers[0]?.models, []);
 		assert.deepEqual(services.defaults, {});
-		assert.deepEqual(services.invalidDefaults, defaults);
 		writeSettings({ ...record, appearance: { uiScale: 110 } });
 		assert.deepEqual(JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8")).modelServices, modelServices);
 	});

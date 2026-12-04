@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+import { RECORDING_SCRIPT } from "./voice-page.ts";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {speechDependencies} from "./voice-speech.ts";
@@ -25,4 +27,49 @@ test("a second recording preserves its own transcript after the original answer 
  const result = await deps.grade(job, () => {}, new AbortController().signal);
  assert.equal(result?.transcript, "Second recording");
  assert.match(result!.spoken_summary, /录音已转写保存/);
+});
+
+test("phone recording remains sendable when local draft storage is unavailable", async () => {
+	const listeners = new Map<string, () => void | Promise<void>>();
+	function element(id: string) {
+		return {
+			textContent: "", disabled: false, hidden: false, value: "",
+			files: [new Blob(["audio bytes"], { type: "audio/webm" })],
+			addEventListener: (name: string, callback: () => void | Promise<void>) => listeners.set(id + ":" + name, callback),
+			removeAttribute() {}, focus() {},
+		};
+	}
+	const elements = new Map<string, ReturnType<typeof element>>();
+	const byId = (id: string) => {
+		if (!elements.has(id)) elements.set(id, element(id));
+		return elements.get(id)!;
+	};
+	let uploaded = false;
+	runInNewContext(RECORDING_SCRIPT, {
+		document: { getElementById: byId },
+		window: { addEventListener() {} },
+		location: { pathname: "/r/fixture" },
+		URL, Blob, clearTimeout() {}, setTimeout() {},
+		fetch: async (url: string, init?: RequestInit) => {
+			if (url.startsWith("/upload/")) {
+				assert.equal(await (init?.body as Blob).text(), "audio bytes");
+				uploaded = true;
+			}
+			return Response.json({
+				job_id: "fixture", status: uploaded ? "queued" : "waiting_for_audio",
+				upload_offset: uploaded ? 11 : 0, upload_used: uploaded,
+			});
+		},
+	});
+	await new Promise<void>(resolve => setImmediate(resolve));
+	await listeners.get("file:change")!();
+	await new Promise<void>(resolve => setImmediate(resolve));
+	assert.match(byId("status").textContent, /离开页面后可能无法续传/);
+	assert.equal(byId("send").disabled, false);
+	await listeners.get("send:click")!();
+	assert.equal(uploaded, true);
+	assert.match(byId("status").textContent, /已收到/);
+	assert.doesNotMatch(byId("status").textContent, /上传失败/);
+	assert.equal(byId("record").disabled, false);
+	assert.equal(byId("file").disabled, false);
 });

@@ -330,15 +330,3 @@ export async function pdfSearch(
 function escapeRegex(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-
-/** Where rendered pages land (mirrors the skill's /tmp convention). */
-export function renderDir(filePath: string): string {
-	// FNV-1a short hash of the absolute path — stable per file, no deps.
-	const abs = path.resolve(filePath);
-	let h = 0x811c9dc5;
-	for (let i = 0; i < abs.length; i++) {
-		h ^= abs.charCodeAt(i);
-		h = Math.imul(h, 0x01000193) >>> 0;
-	}
-	return path.join("/tmp", `lh-pdf-${h.toString(16).padStart(8, "0")}`);
-}

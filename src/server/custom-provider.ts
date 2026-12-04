@@ -1,6 +1,6 @@
 import { serviceLevels, readModelServices, savedCustomServiceModels } from "../core/model-services.ts";
 import { authStore } from "../store/auth.ts";
-import { currentServicePolicy, managedServiceProvider, applyServiceModel, selectableServiceModels } from "./model-service-runtime.ts";
+import { currentServicePolicy, managedServiceProvider, applyServiceModel, selectableServiceModels, withModelServiceQuery } from "./model-service-runtime.ts";
 import { gatewayRevision, liveGatewayModels } from "./gateway-models.ts";
 /**
  * The custom OpenAI-compatible endpoint: turns the user's non-secret config
@@ -22,6 +22,7 @@ import {
 	CUSTOM_MODEL_DEFAULT_MAX_TOKENS,
 	customProviderUsable,
 	normalizeBaseUrl,
+	modelServiceUrl,
 	type CustomModel,
 	type CustomModelOverride,
 } from "../core/settings.ts";
@@ -66,6 +67,10 @@ export function installCustomProviderSource(readAuth = customAuthState): void {
 			for(const [id,provider] of originals)models.setProvider(provider);
  for (const service of services.providers) {
   if (service.managed && service.id !== CUSTOM_PROVIDER.id) {
+    if (!normalizeBaseUrl(service.baseUrl ?? "")) {
+      models.deleteProvider(service.id);
+      continue;
+    }
     const live = service.type === "openai" ? liveGatewayModels(service.id, service.baseUrl ?? "") : undefined;
     models.setProvider(managedServiceProvider(service, live));
   }
@@ -151,7 +156,7 @@ export function buildOpenAiCompatibleProvider(input: {
 			resolve: async () => ({ auth: { apiKey: input.apiKey ?? KEYLESS_PLACEHOLDER }, source: input.apiKey ? CUSTOM_PROVIDER.envVar : "keyless" }),
 		} },
 		models: input.models.map((m) => toPiModel(m, input.baseUrl, overrides)),
-		api: openAICompletionsApi(),
+		api: withModelServiceQuery(openAICompletionsApi()),
 	});
 }
 
@@ -178,7 +183,7 @@ export async function discoverModels(baseUrl: string, apiKey?: string): Promise<
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), 15_000);
 	try {
-		const res = await fetch(`${base}/models`, {
+		const res = await fetch(modelServiceUrl(base, "models"), {
 			headers: key ? { authorization: `Bearer ${key}` } : {},
 			signal: controller.signal,
 			redirect: "manual",

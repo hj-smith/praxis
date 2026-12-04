@@ -14,6 +14,7 @@ export interface TranscriptRevision {
 export function useTranscriptRetry() {
 	const [pending, setPending] = useState<TranscriptRevision>();
 	const [running, setRunning] = useState(false);
+	const [error, setError] = useState("");
 	const [suggestion, setSuggestion] = useState("");
 	const request = useRef<AbortController>(null);
 
@@ -23,6 +24,7 @@ export function useTranscriptRetry() {
 		setPending(undefined);
 		setRunning(false);
 		setSuggestion("");
+		setError("");
 	}, []);
 	useEffect(() => () => request.current?.abort(), []);
 
@@ -31,14 +33,15 @@ export function useTranscriptRetry() {
 		const controller = new AbortController();
 		request.current = controller;
 		setRunning(true);
+		setError("");
 		try {
 			const result = await retryTranscript(pending.raw, pending.lang, pending.context, controller.signal);
 			if (!controller.signal.aborted && result.postprocessed && result.text.trim()) {
 				setPending(undefined);
 				if (!pending.apply(result.text)) setSuggestion(result.text);
-			}
-		} catch {
-			// The original draft and retry button remain available.
+			} else if (!controller.signal.aborted) setError("语音整理未成功，已保留原文。");
+		} catch (error) {
+			if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "语音整理失败");
 		} finally {
 			if (request.current === controller) {
 				request.current = null;
@@ -47,7 +50,7 @@ export function useTranscriptRetry() {
 		}
 	};
 
-	return { pending, retry, running, suggestion, setPending, clear };
+	return { pending, error, retry, running, suggestion, setPending, clear };
 }
 
 export function TranscriptRetryButton({ revision, disabled }: {
@@ -62,11 +65,11 @@ export function TranscriptRetryButton({ revision, disabled }: {
 		</p>
 	</details>;
 	if (!revision.pending) return null;
-	return <button type="button" data-testid="speech-tidy-retry"
+	return <>{revision.error && <span role="status" className="text-xs text-destructive">{revision.error}</span>}<button type="button" data-testid="speech-tidy-retry"
 		title={t("lang.retrySpeechTidy")} aria-label={t("lang.retrySpeechTidy")}
 		disabled={disabled || revision.running} aria-busy={revision.running}
 		onClick={() => void revision.retry()}
 		className="min-h-7 shrink-0 rounded px-1.5 text-xs text-muted-foreground underline-offset-2 hover:underline disabled:opacity-60">
 		{t(revision.running ? "lang.speechTidying" : "lang.speechUntidied")}
-	</button>;
+	</button></>;
 }

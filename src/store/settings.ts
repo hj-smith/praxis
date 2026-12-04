@@ -29,7 +29,7 @@ import { writeFileAtomicSync } from "./atomic-write.ts";
 import { parseStoreJson, readTextIfExists, StoreFileError } from "./read-file.ts";
 import { parseFileAccessSettings, type FileAccessSettingsResult } from "../core/file-access.ts";
 
-const FILE_ACCESS_ERROR = "File-access configuration cannot be read reliably. Learner-file access is blocked. Repair File access in Settings → Agent → Tools.";
+const FILE_ACCESS_ERROR = "File-access configuration cannot be read reliably. Repair File access in Settings → Agent → Tools.";
 
 /** Report malformed file-access preferences without exposing their contents. */
 function fileAccessFromRecord(raw: unknown): FileAccessSettingsResult {
@@ -98,14 +98,14 @@ function readSettingsJson(): unknown | undefined {
 	return undefined;
 }
 
-export function readFileAccessSettings(): FileAccessSettingsResult {
+export function readFileAccessSettings(): FileAccessSettingsResult & { unreadable?: boolean } {
 	try {
 		const raw = readSettingsJson();
 		return raw === undefined
 			? { ok: true, settings: { restricted: false, folders: [] } }
 			: fileAccessFromRecord(raw);
 	} catch (error) {
-		return { ok: false, error: `${FILE_ACCESS_ERROR} ${error instanceof Error ? error.message : String(error)}` };
+		return { ok: false, unreadable: true, error: `${FILE_ACCESS_ERROR} ${error instanceof Error ? error.message : String(error)}` };
 	}
 }
 
@@ -126,15 +126,10 @@ export function readSettings(): UserSettings | null {
 export function writeSettings(raw: unknown): UserSettings {
 	const settings = sanitizeUserSettings(raw);
 	if (!settings) throw new Error("settings record must be a JSON object");
-	const previous = readSettingsJson();
-	const previousPolicy = (previous as { agent?: { fileAccess?: unknown } } | undefined)?.agent?.fileAccess;
-	// Leave an unedited malformed policy on disk so the strict reader can
-	// keep reporting it. The returned settings only contain validated values.
-	const persisted = previousPolicy !== undefined && settings.agent?.fileAccess === undefined && !fileAccessFromRecord(previous).ok
-		? { ...settings, agent: { ...settings.agent, fileAccess: previousPolicy } }
-		: settings;
+	// Preserve a copy of malformed settings even when saving without a prior read.
+	readSettingsJson();
 	fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
-	writeFileAtomicSync(SETTINGS_FILE, JSON.stringify(persisted, null, "\t"), { allowInPlaceFallback: true });
+	writeFileAtomicSync(SETTINGS_FILE, JSON.stringify(settings, null, "\t"));
 	notice = null;
 	return settings;
 }

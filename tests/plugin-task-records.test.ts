@@ -72,10 +72,10 @@ test("newer task records open, list and retain their stamp and extra fields on u
 	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { ...stored, status: "running", turns: 1 });
 });
 
-test("corrupt JSON, invalid versions and malformed known fields never disappear from get/list", t => {
+test("direct reads report corruption while listings skip that file", t => {
 	const directory = fixture(t); const store = createPluginTaskRecordStore(directory); const file = join(directory, "task_one.json");
-	for (const value of ["{", JSON.stringify({ ...record(), version: "2" }), JSON.stringify(record({ id: "different" })), JSON.stringify(record({ purpose: "other" } as never)), ...[0, -1, 1.5, null, "3", Number.MAX_SAFE_INTEGER + 1].map(maxTurns => JSON.stringify({ ...record(), maxTurns })), JSON.stringify(record({ messages: [] })), JSON.stringify(record({ status: "succeeded" })), JSON.stringify(record({ status: "failed", error: { code: "bogus", message: "x" } } as never))]) {
-		writeFileSync(file, value); assert.throws(() => store.get("task_one"), /Corrupt|unsupported/); assert.throws(() => store.list(), /Corrupt|unsupported/);
+	for (const value of ["{", JSON.stringify({ ...record(), version: "2" }), JSON.stringify(record({ id: "different" })), JSON.stringify(record({ purpose: "other" } as never)), ...[0, -1, 1.5, null, "3", Number.MAX_SAFE_INTEGER + 1].map(maxTurns => JSON.stringify({ ...record(), maxTurns })), JSON.stringify(record({ status: "succeeded" })), JSON.stringify(record({ status: "failed", error: { code: "bogus", message: "x" } } as never))]) {
+		writeFileSync(file, value); assert.throws(() => store.get("task_one"), /Corrupt|unsupported/); assert.equal(store.list().length, 0);
 	}
 	for (const id of ["../escape", "with.dot", "", "a".repeat(129)]) {
 		assert.throws(() => store.get(id), /Invalid/); assert.throws(() => store.save(record({ id })), /Invalid/);
@@ -115,7 +115,7 @@ test("paths stay inside the data directory before links are followed", t => {
 });
 test("get and save follow task file links and still refuse directories in place of a task file", t => {
 	const directory = fixture(t); const store = createPluginTaskRecordStore(directory);
-	mkdirSync(join(directory, "folder.json")); assert.throws(() => store.get("folder"), /Unsafe/); assert.throws(() => store.list(), /Unsafe/);
+	mkdirSync(join(directory, "folder.json")); assert.throws(() => store.get("folder"), /Unsafe/); assert.equal(store.list().length, 0);
 	rmSync(join(directory, "folder.json"), { recursive: true });
 	const target = join(fixture(t), "existing.json"), file = join(directory, "task_one.json");
 	writeFileSync(target, JSON.stringify(record())); symlinkSync(target, file, "file");

@@ -28,13 +28,13 @@ test("locates the standalone installation or an explicit absolute override only"
 	assert.equal(resolveAntigravityBinary({ ...env, PRAXIS_ANTIGRAVITY_BIN: override }, "win32", (file) => file === override), override);
 });
 
-test("models probe returns typed states without echoing diagnostic output", async () => {
+test("models probe returns typed states with probe diagnostics", async () => {
 	assert.deepEqual(await inspectAntigravityInstallation(() => null), { state: "not-found" });
-	assert.deepEqual(await inspectAntigravityInstallation(() => "/fake/agy", async () => { throw new Error("internal"); }), { state: "check-failed" });
+	assert.deepEqual(await inspectAntigravityInstallation(() => "/fake/agy", async () => { throw new Error("internal"); }), { state: "check-failed", error: "internal" });
 	assert.deepEqual(parseAntigravityStatus({ ok: false, stdout: "", stderr: "Authentication required" }), { state: "not-signed-in" });
-	assert.deepEqual(parseAntigravityStatus({ ok: false, stdout: "", stderr: "network timeout" }), { state: "check-failed" });
-	assert.deepEqual(parseAntigravityStatus({ ok: true, stdout: "Fetching…\r\nmodel-high\tModel (High)\r\nwarning\tC:\\local\\file", stderr: "" }),
-		{ state: "ready", models: [{ id: "model-high", label: "Model (High)" }] });
+	assert.deepEqual(parseAntigravityStatus({ ok: false, stdout: "", stderr: "network timeout" }), { state: "check-failed", error: "network timeout" });
+	assert.deepEqual(parseAntigravityStatus({ ok: true, stdout: "Fetching…\r\nmodel-high\tModel (High)\r\nvendor/model\t模型（快速）/版本", stderr: "" }),
+		{ state: "ready", models: [{ id: "model-high", label: "Model (High)" }, { id: "vendor/model", label: "模型（快速）/版本" }] });
 });
 
 test("maps thinking levels to available model slugs", () => {

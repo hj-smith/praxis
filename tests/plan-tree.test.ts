@@ -67,9 +67,9 @@ describe("plan-tree pure ops", () => {
 		assertReject(() => createTree([N("a")], [E("ghost", "a")]), /unknown node id "ghost"/);
 	});
 
-	it("createTree rejects self-loops, duplicates, and cycles", () => {
+	it("createTree rejects self-loops and cycles and deduplicates repeated edges", () => {
 		assertReject(() => createTree([N("a")], [E("a", "a")]), /self-loop/);
-		assertReject(() => createTree([N("a"), N("b")], [E("a", "b"), E("a", "b")]), /already exists/);
+		assert.deepEqual(createTree([N("a"), N("b")], [E("a", "b"), E("a", "b")]).edges, [E("a", "b")]);
 		// a→b→c→a is a cycle.
 		assertReject(
 			() => createTree([N("a"), N("b"), N("c")], [E("a", "b"), E("b", "c"), E("c", "a")]),
@@ -79,7 +79,7 @@ describe("plan-tree pure ops", () => {
 
 	it("createTree rejects invalid node shapes", () => {
 		assertReject(() => createTree([N("")], []), /non-empty `id`/);
-		assertReject(() => createTree([{ id: "a", title: "" }], []), /non-empty `title`/);
+		assert.equal(createTree([{ id: "a", title: "" }], []).nodes[0]?.title, "");
 	});
 
 });

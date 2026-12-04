@@ -402,7 +402,7 @@ test("the Claude Code panel exposes tests, manual model entry and translation", 
 	assert.ok([...translation!.querySelectorAll("option")].some((item) => item.value === option));
 });
 
-test("model services shows the address-binding prompt and successful discovery warning", async () => {
+test("model services edits an address without requiring a new key and shows discovery warnings", async () => {
 	const legacy = { id: "custom", name: "Legacy", type: "openai", authMode: "apiKey", baseUrl: "https://edited.example.test/v1", enabled: true, managed: false, models: [], keyNeedsReentry: true };
 	const view = { providers: [legacy], defaults: {}, available: [], addable: [] };
 	globalThis.fetch = async (input, init) => {
@@ -413,9 +413,11 @@ test("model services shows the address-binding prompt and successful discovery w
 	};
 	await render(<I18nProvider initialLocale="zh-CN"><ModelServicesPanel /></I18nProvider>);
 	const panel = element("model-services-panel");
-	assert.equal(panel.querySelector('[role="status"]')?.textContent, "地址改了，请重新填一次密钥");
+	assert.ok(panel.querySelector('[data-testid="service-reuse-key"]'));
+	assert.equal(panel.querySelector('[role="status"]'), null);
 	const save = [...panel.querySelectorAll("button")].find((button) => button.textContent === "保存服务商");
 	assert.ok(save);
+	assert.equal(save.disabled, false);
 	await act(async () => save.click());
 	assert.equal(panel.querySelector('[role="status"]')?.textContent, "已保存。探测模型失败：Endpoint returned HTTP 500");
 });

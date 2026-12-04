@@ -6,8 +6,9 @@ import { customModelSettings, customProviderConnection, readModelServices, saved
 import { readSettings, writeSettings } from "../store/settings.ts";
 import { readCustomAuth } from "../store/auth.ts";
 import { customAuthState, customKeyAuthorized, persistCustomAuth } from "./custom-provider-auth.ts";
+import { authEnvRecord } from "../core/auth-env.ts";
 import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
-import { CUSTOM_ADDRESS_CHANGED, type CustomAuthBinding } from "../core/custom-provider-auth.ts";
+import { type CustomAuthBinding } from "../core/custom-provider-auth.ts";
 import { discoverModels, mergeManualModels, syncCustomProvider } from "./custom-provider.ts";
 import { setGatewayModels } from "./gateway-models.ts";
 import { parseCustomModelOverridesBody } from "./settings-body.ts";
@@ -43,7 +44,7 @@ function commit(cp: CustomProviderSettings | undefined, service?: ModelService, 
 	const settings = readModelServices(latest, true);
 	const providers = settings.providers.filter(provider => provider.id !== "custom");
 	if (service) providers.push(service);
-	const oldAuth = binding ? readCustomAuth() : undefined;
+	const oldAuth = binding && customAuthState().readable ? readCustomAuth() : undefined;
 	let published = false;
 	try {
 		if (binding) { persistCustomAuth(binding, fileKey); published = true; }
@@ -90,7 +91,7 @@ const rejected = (error: string, status = 400): MutationResult => ({ ok: false, 
 
 function serviceWithModels(service: ModelService | undefined, cp: CustomProviderSettings, models: ServiceModel[]): ModelService {
 	return {
-		id: "custom", name: /:3425(\/|$)/.test(cp.baseUrl ?? "") ? "Magpie" : CUSTOM_PROVIDER.label,
+		id: "custom", name: CUSTOM_PROVIDER.label,
 		type: "openai", enabled: true, managed: false,
 		...service,
 		baseUrl: cp.baseUrl, authMode: cp.authMode ?? "keyless", models,
@@ -105,7 +106,6 @@ export async function applyCustomProviderMutation(
 	const record = readSettings();
 	const cp = record?.customProvider;
 	const auth = customAuthState(raw.authMode === "apiKey");
-	if (!auth.readable) return rejected("Custom authorization storage is unavailable. No changes were saved.", 500);
 	if (action === "purge") {
 		commit(undefined, undefined, { version: 1, id: randomBytes(16).toString("hex"), authMode: "disabled" });
 		return { ok: true };
@@ -122,33 +122,31 @@ export async function applyCustomProviderMutation(
 		return { ok: true, overrides };
 	}
 	const base = normalizeBaseUrl(typeof raw.baseUrl === "string" ? raw.baseUrl : "");
-	if (!base) return rejected("Base URL must be http(s), with no credentials, query or fragment.");
+	if (!base && typeof raw.baseUrl === "string" && raw.baseUrl.trim()) return rejected("Base URL must be http(s), with no credentials or fragment.");
 	if (raw.authMode !== "keyless" && raw.authMode !== "apiKey") return rejected("Choose Keyless or API key authentication.");
 	const authMode = raw.authMode;
 	if (raw.key !== undefined && typeof raw.key !== "string") return rejected("API key must be a string.");
 	const supplied = typeof raw.key === "string" ? raw.key.trim() : undefined;
-	if (authMode === "apiKey" && supplied === "") return rejected("Choose Keyless to clear authentication.");
-	const envOwned = auth.source === "env";
-	if (envOwned && supplied) return rejected("Environment owns the effective key. Change the environment or explicitly reuse that key.");
-	// Explicit reuse authorizes the effective credential, not a shadowed file key.
-	const hasNewEffectiveKey = Boolean(supplied) && !envOwned;
-	const changedTarget = cp?.baseUrl !== base;
-	if (authMode === "apiKey" && (changedTarget || !customKeyAuthorized(cp, auth)) && !hasNewEffectiveKey && raw.reuseKey !== true) {
-		return rejected(CUSTOM_ADDRESS_CHANGED);
-	}
-	const effectiveKey = authMode === "apiKey" ? (envOwned ? auth.key : supplied || auth.key) : undefined;
-	if (authMode === "apiKey" && !effectiveKey) return rejected("API key mode requires an effective key.");
+	const trustedDestination = Boolean(base && cp?.baseUrl && customKeyAuthorized(cp, auth)
+		&& new URL(cp.baseUrl).origin === new URL(base).origin);
+	// A draft can always be saved. Cross-origin key reuse needs the existing
+	// reuse choice, or an explicitly supplied key for this destination.
+	const reuse = raw.reuseKey === true || trustedDestination;
+	const inheritedEnv = process.env.LH_IGNORE_ENV_KEYS !== "1" && authEnvRecord().realEnv.has(CUSTOM_PROVIDER.envVar)
+		? process.env[CUSTOM_PROVIDER.envVar]
+		: undefined;
+	const reuseEnv = Boolean(!trustedDestination && raw.reuseKey === true && inheritedEnv);
+	const effectiveKey = authMode === "apiKey" ? supplied || (reuse ? (reuseEnv ? inheritedEnv : auth.key) : undefined) : undefined;
 	const manualModels = parseModelIds(raw.manualModels);
-	if (manualModels.length > 10_000) return rejected("Model list exceeds 10000 entries");
-	const found = await discoverModels(base, effectiveKey);
-	if (!found.ok && (found.redirected || (!allowDiscoveryFailure && (found.fatal || found.status === 401 || found.status === 403)))) {
+	const found = base ? await discoverModels(base, effectiveKey) : undefined;
+	if (found && !found.ok && !allowDiscoveryFailure && !found.redirected && (found.fatal || found.status === 401 || found.status === 403)) {
 		return rejected(found.error, 502);
 	}
 	const latest = readSettings();
 	const previousService = customService(latest);
 	const sameTarget = latest?.customProvider?.baseUrl === base;
 	const previous = sameTarget ? savedCustomServiceModels(latest?.customProvider, previousService?.models) : [];
-	const discovered = found.ok ? found.models : previous.flatMap(row => row.discovered ? [{ id: row.id, ...row.discovered }] : []);
+	const discovered = found?.ok ? found.models : previous.flatMap(row => row.discovered ? [{ id: row.id, ...row.discovered }] : []);
 	const snapshots = new Map(discovered.map(({ id, ...metadata }) => [id, metadata]));
 	const models = mergeManualModels(discovered, manualModels);
 	if (models.length > 10_000) return rejected("Model list exceeds 10000 entries");
@@ -160,9 +158,14 @@ export async function applyCustomProviderMutation(
 		id, enabled: true, ...pins.get(id), discovered: snapshots.get(id), manual: manual.has(id) ? true : undefined,
 	}));
 	const id = randomBytes(16).toString("hex");
-	const fileKey = authMode === "keyless" ? undefined : supplied && !envOwned ? supplied : auth.fileKey;
-	const fileKeyBaseUrl = authMode === "apiKey" ? envOwned ? auth.binding?.fileKeyBaseUrl : base : undefined;
-	const binding: CustomAuthBinding = { version: 1, id, baseUrl: base, authMode, ...(fileKey && fileKeyBaseUrl ? { fileKeyBaseUrl } : {}) };
+	const fileKey = authMode === "apiKey" ? supplied || auth.fileKey : undefined;
+	const fileKeyBaseUrl = supplied || (reuse && !reuseEnv && auth.source === "file") ? base : auth.binding?.fileKeyBaseUrl;
+	const authorizedBase = authMode === "keyless" || effectiveKey ? base : "";
+	const binding: CustomAuthBinding = {
+		version: 1, id,
+		...(authorizedBase ? { baseUrl: authorizedBase, authMode } : { authMode: "disabled" as const }),
+		...(fileKey && fileKeyBaseUrl ? { fileKeyBaseUrl } : {}),
+	};
 	const connection: CustomProviderSettings = { baseUrl: base, authMode, credentialBindingId: id };
 	const updatedService = serviceWithModels(service ?? previousService, connection, rows);
 	if (!service) {
@@ -170,6 +173,6 @@ export async function applyCustomProviderMutation(
 		delete updatedService.trashedAt;
 	}
 	commit(connection, updatedService, binding, fileKey);
-	if (found.ok) setGatewayModels("custom", base, found.models);
-	return { ok: true, models: customModelSettings(rows).models, ...(!found.ok ? { discoveryWarning: found.error } : {}) };
+	if (found?.ok) setGatewayModels("custom", base, found.models);
+	return { ok: true, models: customModelSettings(rows).models, ...(found && !found.ok ? { discoveryWarning: found.error } : {}) };
 }

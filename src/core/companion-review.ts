@@ -2,28 +2,28 @@
 import { z } from "zod";
 import type { ReviewEvent } from "./review.ts";
 
-const id = z.string().min(1).max(256);
+const id = z.string().min(1);
 export const snapshotInput = z.object({ scope: z.enum(["all", "domain", "language"]).default("all") });
 export const queueInput = z.object({
 	budget_minutes: z.number().positive(), modality: z.enum(["voice", "text", "any"]),
-	domain: id.optional(), lang: z.string().min(1).max(32).optional(),
-	max_items: z.number().int().min(1).max(100), exclude_active_lessons: z.boolean().default(true),
+	domain: id.optional(), lang: z.string().min(1).optional(),
+	max_items: z.number().int().min(1), exclude_active_lessons: z.boolean().default(true),
 });
 export const recordInput = z.object({
 	client: z.literal("web").optional(),
 	event_id: id, queue_token: id, item_id: id, response_text: z.string(),
-	asr_confidence: z.number().min(0).max(1).optional(), audio_ref: z.string().max(2048).optional(),
+	asr_confidence: z.number().min(0).max(1).optional(), audio_ref: z.string().optional(),
 	grade: z.enum(["again", "hard", "good", "easy"]),
 	outcome: z.enum(["solved", "solvedWithHints", "movedOn", "surrendered"]),
 	miss_class: z.enum(["cue", "discrimination", "execution", "careless", "structural"]).nullable(),
 	rung: z.enum(["R0", "R1", "R2", "R3", "R4", "R5"]).nullable(),
-	stated_confidence: z.number().min(0).max(100).optional(), latency_s: z.number().nonnegative().max(86400),
+	stated_confidence: z.number().min(0).max(100).optional(), latency_s: z.number().nonnegative(),
 	modality: z.enum(["voice", "text"]), occurred_at: z.iso.datetime({ offset: true }),
 });
 export const correctionInput = recordInput.pick({ grade: true, miss_class: true }).partial();
 export const packInput = z.object({
  days: z.number().int().min(1).default(2), modality: z.enum(["voice", "text", "any"]).default("any"),
- max_items: z.number().int().min(1).max(100).default(30),
+ max_items: z.number().int().min(1).default(30),
 });
 export const syncEventInput = recordInput.omit({ queue_token: true }).extend({ pack_id: id });
 export const syncInput = z.object({ events: z.array(z.unknown()).min(1) });

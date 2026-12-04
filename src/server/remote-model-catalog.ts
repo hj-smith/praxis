@@ -24,20 +24,20 @@ const builtins = new Map(builtinProviders().flatMap((provider) => {
 		? [[provider.id, models] as const] : [];
 }));
 
-const id = z.string().min(1).max(256).regex(/^[\w.~:@-]+(?:\/[\w.~:@-]+)*$/)
+const id = z.string().min(1).regex(/^[\w.~:@-]+(?:\/[\w.~:@-]+)*$/)
 	.refine((value) => !value.split("/").some((part) => part === "." || part === ".."));
-const rate = z.number().min(0).max(1_000_000);
+const rate = z.number().min(0);
 const rates = z.object({ input: rate, output: rate, cacheRead: rate, cacheWrite: rate });
-const tokens = z.number().int().positive().max(100_000_000);
-const thinking = z.string().max(32).regex(/^[\w-]*$/).nullable().optional();
-const byteLimit = z.number().int().positive().max(1024 ** 3).optional();
-const imageDimension = z.number().int().positive().max(8192).optional();
-const imageCount = z.number().int().positive().max(10_000).optional();
-const cacheSeconds = z.number().positive().max(30 * 24 * 3600).optional();
+const tokens = z.number().int().positive();
+const thinking = z.string().regex(/^[\w-]*$/).nullable().optional();
+const byteLimit = z.number().int().positive().optional();
+const imageDimension = z.number().int().positive().optional();
+const imageCount = z.number().int().positive().optional();
+const cacheSeconds = z.number().positive().optional();
 const rowSchema = z.object({
 	type: z.literal("chat").optional(),
 	id,
-	name: z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f\x7f]*$/),
+	name: z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f]*$/),
 	api: z.string(),
 	baseUrl: z.string(),
 	reasoning: z.boolean(),
@@ -51,7 +51,7 @@ const rowSchema = z.object({
 		}).optional(),
 	}).optional(),
 	promptCache: z.object({ short: cacheSeconds, long: cacheSeconds }).optional(),
-	cost: rates.extend({ tiers: z.array(rates.extend({ inputTokensAbove: tokens })).max(8).optional() }),
+	cost: rates.extend({ tiers: z.array(rates.extend({ inputTokensAbove: tokens })).optional() }),
 	contextWindow: tokens,
 	maxTokens: tokens,
 });
@@ -76,7 +76,7 @@ const completionsCompat = z.object({
 	zaiToolStream: flag, supportsThinkingTokenBudget: flag, supportsMidConvoToolAdditions: flag, sendSessionAffinityHeaders: flag,
 	thinkingTokenBudgetField: z.enum(["thinking_token_budget", "thinking_budget", "thinking_budget_tokens"]).optional(),
 	cacheControlFormat: z.literal("anthropic").optional(),
-	vllmPriority: z.number().int().min(-1000).max(1000).optional(),
+	vllmPriority: z.number().int().optional(),
 });
 const responsesCompat = z.object({
 	...commonOpenAI,

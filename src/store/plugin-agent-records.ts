@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomUUID } from "node:crypto";
+import { writeFileAtomicSync } from "./atomic-write.ts";
 import { types } from "node:util";
 import type { PluginAgentRecord } from "../core/plugin-agents.ts";
 import type { PluginAgentRecordStore } from "../core/ports.ts";
@@ -27,7 +27,12 @@ function safeId(id: string): void {
 	if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error("Invalid plugin agent identifier");
 }
 function validate(value: unknown, id: string): PluginAgentRecord {
-	const r = value as PluginAgentRecord | null;
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid plugin agent record: " + id);
+	const r = {
+		version: 1, id, definitionId: "", messages: [], pending: [], acceptedInputs: [], status: "idle",
+		createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
+		...value,
+	} as PluginAgentRecord;
 	if (!r || !Number.isInteger(r.version) || r.version < 1 || r.id !== id || typeof r.definitionId !== "string"
 		|| !Array.isArray(r.messages) || !Array.isArray(r.pending) || !Array.isArray(r.acceptedInputs)
 		|| typeof r.createdAt !== "string" || typeof r.updatedAt !== "string"
@@ -66,29 +71,20 @@ export function createPluginAgentRecordStore(directory: string): PluginAgentReco
 	return {
 		get,
 		list() {
-			return fs.readdirSync(/* turbopackIgnore: true */ root).filter((name) => name.endsWith(".json")).sort().map((name) => {
-				const id = name.slice(0, -5);
-				const record = get(id);
-				if (!record) throw new Error(`Plugin agent record disappeared while loading: ${id}`);
-				return record;
+			return fs.readdirSync(/* turbopackIgnore: true */ root).filter(name => name.endsWith(".json")).sort().flatMap(name => {
+				try {
+					const record = get(name.slice(0, -5));
+					return record ? [record] : [];
+				} catch (error) {
+					console.warn("[plugin agent] Unable to read " + name, error);
+					return [];
+				}
 			});
 		},
 		save(record) {
 			const file = filename(record.id);
 			const body = `${stringifyPluginRecord(record)}\n`;
-			const temporary = path.join(root, `.${record.id}.${randomUUID()}.tmp`);
-			let fd: number | undefined;
-			try {
-				fd = fs.openSync(temporary, "wx", 0o600);
-				fs.writeFileSync(fd, body, "utf8");
-				fs.fsyncSync(fd);
-				fs.closeSync(fd); fd = undefined;
-				fs.renameSync(temporary, file);
-			} finally {
-				if (fd !== undefined) fs.closeSync(fd);
-				try { fs.unlinkSync(temporary); }
-				catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-			}
+			writeFileAtomicSync(file, body, { mode: 0o600 });
 		},
 	};
 }

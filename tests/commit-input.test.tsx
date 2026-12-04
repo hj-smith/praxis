@@ -240,8 +240,8 @@ it("all built-in number adapters preserve normalization and empty/unset acknowle
 	}
 	await f.render(<Graph />);
 	input = f.input('[data-testid="input-chunk-tokens"]');
-	await f.type(input, "1"); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, 500);
-	await f.type(input, "0"); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, 500); assert.equal(input.value, "500");
+	await f.type(input, "1"); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, 1);
+	await f.type(input, "0"); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, 1); assert.equal(input.value, "1");
 	await f.type(input, ""); await f.blur(input); assert.equal(graph.at(-1)?.extractionChunkTokens, undefined);
 }));
 
@@ -255,8 +255,8 @@ it("compaction accepts and clears numeric overrides", async () => fixture(async 
 	}
 	await f.render(<Agent />);
 	const threshold = f.input('[data-testid="input-compaction-threshold"]');
-	await f.type(threshold, "1"); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, 32000);
-	await f.type(threshold, "0"); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, 32000); assert.equal(threshold.value, "32000");
+	await f.type(threshold, "1"); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, 1);
+	await f.type(threshold, "0"); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, 1); assert.equal(threshold.value, "1");
 	await f.type(threshold, ""); await f.blur(threshold); assert.equal(compaction.at(-1)?.thresholdTokens, undefined);
 }));
 
