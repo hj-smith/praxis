@@ -73,6 +73,7 @@ export interface Theme extends ThemeFile {
 	id: string;
 	builtin: boolean;
 	trashedAt?: string;
+	readError?: string;
 	/** Extra CSS variables a preset pins beyond what the twelve colors
 	 *  derive (the Praxis presets: purple primary buttons, white popovers). */
 	vars?: Record<string, string>;
@@ -100,27 +101,21 @@ function isHex(value: unknown): value is string {
 	return typeof value === "string" && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value);
 }
 
-/** Validate an imported theme: `{ ok: false, error }` names the first bad
- *  field so the import card can say what is wrong. Unknown keys drop. */
+/** Fill missing or invalid palette entries from the matching default theme. */
 export function parseThemeFile(raw: unknown, fallback?: ThemeColors): { ok: true; theme: ThemeFile } | { ok: false, error: string } {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "theme must be a JSON object" };
 	const r = raw as Record<string, unknown>;
-	if (typeof r.name !== "string" || !r.name.trim()) return { ok: false, error: "name must be a non-empty string" };
-	if (!themeIdFromName(r.name)) return { ok: false, error: "name must contain a letter or digit" };
-	const mode = r.mode === undefined ? DEFAULT_THEME.mode : r.mode;
+	const name = typeof r.name === "string" && themeIdFromName(r.name) ? r.name.trim() : "未命名主题";
+	const mode = r.mode ?? DEFAULT_THEME.mode;
 	if (mode !== "dark" && mode !== "light") return { ok: false, error: 'mode must be "dark" or "light"' };
-	if (!r.colors || typeof r.colors !== "object" || Array.isArray(r.colors)) {
-		return { ok: false, error: "colors must be an object" };
-	}
-	const c = r.colors as Record<string, unknown>;
+	const supplied = r.colors as Record<string, unknown> | null | undefined;
 	const defaults = fallback ?? (mode === "light" ? resolveTheme(PRAXIS_LIGHT_THEME_ID).colors : DEFAULT_THEME.colors);
-	const colors = {} as ThemeColors;
+	const colors = { ...defaults };
 	for (const key of THEME_COLOR_KEYS) {
-		const color = c[key] === undefined ? defaults[key] : c[key];
-		if (!isHex(color)) return { ok: false, error: `colors.${key} must be a #hex color` };
-		colors[key] = color;
+		const color = supplied?.[key];
+		if (isHex(color)) colors[key] = color;
 	}
-	return { ok: true, theme: { name: r.name.trim(), mode, colors } };
+	return { ok: true, theme: { name, mode, colors } };
 }
 
 /** The sanitizer form: the theme, or null when anything is off. */
@@ -266,12 +261,15 @@ export function isBuiltinThemeId(id: string): boolean {
 	return BUILTIN_THEMES.some((t) => t.id === id);
 }
 
-type BuiltinThemeSettings = Pick<AppearanceSettings, "hiddenBuiltinThemes" | "builtinOverrides">;
+type BuiltinThemeSettings = Pick<AppearanceSettings, "hiddenBuiltinThemes" | "purgedBuiltinThemes" | "builtinOverrides">;
 
 export function sanitizeBuiltinThemeSettings(raw: Record<string, unknown>): BuiltinThemeSettings {
 	const out: BuiltinThemeSettings = {};
 	if (Array.isArray(raw.hiddenBuiltinThemes)) {
 		out.hiddenBuiltinThemes = raw.hiddenBuiltinThemes.filter((id): id is string => typeof id === "string" && isBuiltinThemeId(id));
+	}
+	if (Array.isArray(raw.purgedBuiltinThemes)) {
+		out.purgedBuiltinThemes = raw.purgedBuiltinThemes.filter((id): id is string => typeof id === "string" && isBuiltinThemeId(id));
 	}
 	if (raw.builtinOverrides && typeof raw.builtinOverrides === "object") {
 		const overrides = raw.builtinOverrides as Record<string, unknown>;
@@ -288,7 +286,7 @@ export function sanitizeBuiltinThemeSettings(raw: Record<string, unknown>): Buil
 
 export function builtinThemeCatalog(appearance: BuiltinThemeSettings | undefined, hidden = false): Theme[] {
 	return BUILTIN_THEMES
-		.filter((theme) => Boolean(appearance?.hiddenBuiltinThemes?.includes(theme.id)) === hidden)
+		.filter((theme) => !appearance?.purgedBuiltinThemes?.includes(theme.id) && Boolean(appearance?.hiddenBuiltinThemes?.includes(theme.id)) === hidden)
 		.map((theme) => {
 			const colors = appearance?.builtinOverrides?.[theme.id];
 			if (!colors) return theme;
@@ -313,7 +311,7 @@ export function builtinThemeCatalog(appearance: BuiltinThemeSettings | undefined
 export function resolveTheme(id: string | null | undefined, customs: readonly Theme[] = [], appearance?: BuiltinThemeSettings): Theme {
 	const builtins = builtinThemeCatalog(appearance);
 	return builtins.find((t) => t.id === id)
-		?? customs.find((t) => t.id === id && !t.trashedAt)
+		?? customs.find((t) => t.id === id && !t.trashedAt && !t.readError)
 		?? builtins.find((t) => t.id === DEFAULT_THEME_ID)
 		?? builtins[0]
 		?? DEFAULT_THEME;

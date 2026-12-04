@@ -418,6 +418,6 @@ test("identifier guards cover operations and store paths; corrupt records fail v
 	assert.deepEqual(readdirSync(join(f.directory, "agents")), [`${id}.json`]);
 	const saved = readFileSync(join(f.directory, "agents", `${id}.json`), "utf8");
 	writeFileSync(join(f.directory, "agents", `${id}.json`), "{broken");
-	assert.throws(() => f.store.list(), /Unable to read/);
+	assert.equal(f.store.list().some(record => record.id === "corrupt"), false);
 	writeFileSync(join(f.directory, "agents", `${id}.json`), saved);
 });

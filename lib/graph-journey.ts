@@ -27,8 +27,8 @@ const tokenParam = "graphTrip";
 
 export function parseGraphJourney(params: Record<string, string | string[] | undefined>) {
 	const id = params[nodeParam], name = params[titleParam], token = params[tokenParam];
-	if (typeof id !== "string" || !id || id.length > 160 || typeof name !== "string" || !name || name.length > 1000) return null;
-	if (typeof token !== "string" || !/^[\w-]{1,80}$/.test(token)) return null;
+	if (typeof id !== "string" || !id || typeof name !== "string" || !name) return null;
+	if (typeof token !== "string" || !/^[\w-]+$/.test(token)) return null;
 	return { id, name, token };
 }
 
@@ -67,7 +67,7 @@ export function readGraphReturn(search: string, storage: Pick<Storage, "getItem"
 	if (!id) return null;
 	const token = params.get(tokenParam);
 	let view: GraphJourneyView | null = null;
-	if (token && /^[\w-]{1,80}$/.test(token)) {
+	if (token && /^[\w-]+$/.test(token)) {
 		try {
 			const value = JSON.parse(storage.getItem(storagePrefix + token) ?? "null");
 			if (typeof value?.query === "string" && ["source", "language", "status"].every((key) =>

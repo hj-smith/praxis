@@ -216,7 +216,7 @@ describe("parseGraphSettingsBody", () => {
 		assert.equal(parseGraphSettingsBody({ rendering: "off" }).ok, false, "rendering must be a boolean");
 	});
 
-	it("extractionChunkTokens: whole tokens ≥ the 500 floor (extraction-UX redesign, 2026-09-24)", () => {
+	it("extractionChunkTokens: positive whole tokens", () => {
 		const ok = parseGraphSettingsBody({ enabled: true, extractionChunkTokens: 2048 });
 		assert.ok(ok.ok);
 		assert.deepEqual(ok.settings, { enabled: true, extractionChunkTokens: 2048 });
@@ -229,7 +229,7 @@ describe("parseGraphSettingsBody", () => {
 		assert.ok(fraction.ok);
 		assert.equal(fraction.settings.extractionChunkTokens, 1024);
 		assert.deepEqual(parseGraphSettingsBody({ extractionChunkTokens: 100 }), {
-			ok: true, settings: { extractionChunkTokens: 500 },
+			ok: true, settings: { extractionChunkTokens: 100 },
 		});
 		// junk shapes: 400
 		assert.equal(parseGraphSettingsBody({ extractionChunkTokens: "4096" }).ok, false);
@@ -268,9 +268,9 @@ describe("parseCompactionSettingsBody (owner round 14)", () => {
 		assert.ok(r.ok);
 		assert.equal(r.settings.thresholdTokens, 120000);
 	});
-	it("clamps below the 32k floor", () => {
+	it("accepts a threshold below 32k", () => {
 		assert.deepEqual(parseCompactionSettingsBody({ thresholdTokens: 20_000 }), {
-			ok: true, settings: { thresholdTokens: 32_000 },
+			ok: true, settings: { thresholdTokens: 20_000 },
 		});
 	});
 	it("rejects non-numbers", () => {
@@ -288,7 +288,7 @@ describe("SETTINGS_SECTIONS (the route's section map)", () => {
 		// connected through POST /api/custom-provider.
 		assert.deepEqual(
 			Object.keys(SETTINGS_SECTIONS),
-			["general", "chat", "agent", "appearance", "graph", "compaction", "models", "dictation", "claudeCode", "antigravity"],
+			["general", "agent", "appearance", "graph", "compaction", "models", "dictation", "claudeCode", "antigravity"],
 		);
 	});
 });

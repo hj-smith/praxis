@@ -29,9 +29,6 @@ export const sourceOrganizationStore: SourceOrganizationStore = {
 			return updated === undefined ? [] : [updated];
 		});
 		const badPlacements = Object.entries(raw.placements).filter(([id]) => !Object.hasOwn(organization.placements, id));
-		for (const [id] of badPlacements) {
-			if (Object.hasOwn(state.placements, id)) throw new StoreFileError(SOURCE_ORGANIZATION_FILE, `资料 ${id} 的原归属条目读不了，不能覆盖。`);
-		}
 		const saved = {
 			...raw,
 			folders: [...folders, ...remaining.values()],

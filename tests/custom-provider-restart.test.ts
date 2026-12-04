@@ -65,10 +65,13 @@ test("unbound development records require explicit manual reauthorization, never
 	closed(home); closed(home, "fixture-real-env");
 	assert.equal(child(home, "mutate", "reuse").data.status, 200); assert.equal(child(home, "inspect").data.enabled, true);
 });
-test("malformed/unreadable private snapshots are never rewritten or used, unrelated bytes survive", () => {
+test("malformed snapshots can be repaired explicitly; unreadable files still report their error", () => {
 	for (const raw of ['{"OTHER_PROVIDER_KEY":"do-not-erase",', '[]', JSON.stringify({ OTHER_PROVIDER_KEY: "do-not-erase", [CUSTOM_AUTH_BINDING]: "not-json" })]) {
 		const home = profile(); const file = path.join(home, "auth.json"); fs.writeFileSync(file, raw);
-		closed(home, "fixture-real-env"); assert.equal(child(home, "mutate").data.status, 500); assert.equal(fs.readFileSync(file, "utf8"), raw);
+		closed(home, "fixture-real-env");
+		assert.equal(child(home, "mutate").data.status, 200);
+		assert.equal(child(home, "inspect").data.enabled, true);
+		if (raw.includes(CUSTOM_AUTH_BINDING)) assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).OTHER_PROVIDER_KEY, "do-not-erase");
 	}
 	const home = profile(); const file = path.join(home, "auth.json"); const before = fs.readFileSync(file, "utf8");
 	assert.equal(child(home, "mutate", "key", "unreadable").data.status, 500); assert.equal(fs.readFileSync(file, "utf8"), before);

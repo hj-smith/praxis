@@ -77,14 +77,14 @@ test("service trash retains the entry and key while omitting models and defaults
 	const changed = await call({ action: "save", provider: { ...a, type: "anthropic" } });
 	assert.equal(changed.providers.find((p: typeof a) => p.id === a.id).type, "anthropic");
 	const moveAddress = await POST(new Request(url, { method: "POST", body: JSON.stringify({ action: "save", provider: { ...a, baseUrl: "https://other.example.test/v1" } }) }));
-	assert.equal((await moveAddress.json()).error, "new_key_required");
+	assert.equal(moveAddress.status, 200);
 	await call({ action: "delete", id: b.id });
 	const purged = await call({ action: "purge", id: b.id });
 	assert.deepEqual(purged.trashed, []);
 	assert.equal(stored().modelServices.providers.some((p: typeof a) => p.id === b.id), false);
 	assert.equal(JSON.stringify(auth()).includes(serviceKeyName(b.id)), false);
 	assert.ok(JSON.stringify(auth()).includes(serviceKeyName(a.id)));
-	assert.deepEqual(stored().modelServices.providers.find((p: typeof a) => p.id === unknown.id), unknown);
+	assert.deepEqual(stored().modelServices.providers.find((p: typeof a) => p.id === unknown.id)?.extra, unknown.extra);
 });
 
 test("saving an OpenAI-compatible service returns the failed model probe reason", async (t) => {
@@ -97,7 +97,7 @@ test("saving an OpenAI-compatible service returns the failed model probe reason"
 	assert.equal(upstream.mock.calls[0]?.arguments[0], `${baseUrl}/models`);
 });
 
-test("legacy provider can be opened after a manual URL edit and must bind a new key", async (t) => {
+test("legacy provider can save an edited URL before authorizing a key", async (t) => {
 	const old = "https://legacy-first.example.test/v1";
 	const baseUrl = "https://legacy-edited.example.test/v1";
 	const customProvider = authorizeFixture({ baseUrl: old, authMode: "apiKey", models: [{ id: "m" }] }, "previous-fixture-key");
@@ -113,8 +113,8 @@ test("legacy provider can be opened after a manual URL edit and must bind a new 
 	assert.equal(piModels().getProvider("custom"), undefined);
 	assert.equal(new Headers(upstream.mock.calls.at(-1)?.arguments[1]?.headers).get("authorization"), null);
 	const attempt = await post({ action: "save", provider: view });
-	assert.equal(attempt.status, 400);
-	assert.deepEqual(await attempt.json(), { error: "new_key_required" });
+	assert.equal(attempt.status, 200);
+	assert.equal((await attempt.json()).discoveryWarning, "Endpoint returned HTTP 401");
 	const saved = await call({ action: "save", provider: view, key: "replacement-fixture-key" });
 	assert.equal(saved.discoveryWarning, "Endpoint returned HTTP 401");
 	assert.equal(custom(saved).keyNeedsReentry, false);
@@ -214,4 +214,30 @@ test("Claude Code accepts a manually saved ID for testing and translation", asyn
 	const discovery = await POST(new Request(url, { method: "POST", body: JSON.stringify({ action: "discover", id }) }));
 	assert.equal(discovery.status, 400);
 	assert.equal((await discovery.json()).error, "cli_discovery_unavailable");
+});
+
+test("saves a blank service without a key, edits it, and reports discovery redirects", async (t) => {
+	writeSettings({ version: 1 });
+	const draft = (await call({ action: "save", provider: { name: "", baseUrl: "", type: "openai", authMode: "apiKey" } })).providers.at(-1);
+	assert.equal(draft.name, "");
+	assert.equal(draft.baseUrl, "");
+	assert.equal(draft.keyPresent, false);
+	const upstream = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 302, headers: { location: "https://other.example.test" } }));
+	const saved = await call({ action: "save", provider: { ...draft, name: "Draft edited", baseUrl: "https://draft.example.test/v1/?api-version=example" } });
+	assert.equal(saved.providers.find((p: { id: string }) => p.id === draft.id).name, "Draft edited");
+	assert.match(saved.discoveryWarning, /redirect/);
+	assert.deepEqual(upstream.mock.calls.map(call => call.arguments[0]), ["https://draft.example.test/v1/models?api-version=example"]);
+});
+
+test("model-service editor exposes stored rows when auth JSON is broken and can save a repaired custom key", async (t) => {
+	const baseUrl = "https://repair.example.test/v1";
+	writeSettings({ version: 1, customProvider: { baseUrl, authMode: "apiKey" } });
+	fs.writeFileSync(process.env.LH_AUTH_FILE!, "{ broken");
+	t.mock.method(globalThis, "fetch", async () => Response.json({ data: [{ id: "m" }] }));
+	const editing = await call();
+	assert.match(editing.authError, /auth\.json/);
+	const provider = editing.providers.find((p: { id: string }) => p.id === "custom");
+	const repaired = await call({ action: "save", provider, key: "repair-fixture-key" });
+	assert.equal(repaired.providers.find((p: { id: string }) => p.id === "custom")?.keyPresent, true);
+	assert.equal(repaired.authError, undefined);
 });

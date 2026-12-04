@@ -159,7 +159,7 @@ it("grades a graph quiz once, persists self-assessment separately and verifies a
 		assert.equal(context.statement, node.statement);
 		assert.deepEqual(sources, ["资料.md"]);
 		checked++;
-		return JSON.stringify({ question: "哪项是直接前提？", options: ["甲", "乙", "丙"], correctIndex: 1, explanation: "乙对应直接前提。" });
+		return JSON.stringify({ question: "哪项是直接前提？".repeat(100), options: ["甲".repeat(301), "乙", "丙"], correctIndex: 1, explanation: "乙对应直接前提。".repeat(100) });
 	};
 	const quiz = async () => {
 		const item = await graphLightAction({ action: "quiz", nodeId: node.id }, new AbortController().signal, generate);
@@ -211,4 +211,10 @@ it("round-trips the graph journey with per-trip state and a node-only fallback",
 	const url = new URL(graphReturnHref(journey), "https://test.local");
 	assert.deepEqual(readGraphReturn(url.search, { getItem: (key) => key.endsWith("test_1") ? JSON.stringify(view) : null }), { id: "n_x", view });
 	assert.deepEqual(readGraphReturn(url.search, { getItem: () => "{bad" }), { id: "n_x", view: null });
+});
+
+it("accepts long node IDs and user questions at the route boundary", async () => {
+	const { graphLightInput } = await import("../src/server/graph-learning.ts");
+	const input = { action: "ask", nodeId: "node-".repeat(60), question: "请再解释".repeat(600) };
+	assert.deepEqual(graphLightInput.parse(input), input);
 });

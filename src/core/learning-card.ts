@@ -2,27 +2,27 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { InboxCluster, InboxItem } from "./capture.ts";
 
-const id = z.string().min(1).max(256);
-const text = z.string().trim().min(1).max(1200);
+const id = z.string().min(1);
+const text = z.string().trim().min(1);
 export const claimSchema = z.object({
 	text,
 	evidence: z.discriminatedUnion("kind", [
-		z.object({ kind: z.literal("capture"), item_ids: z.array(id).min(1).max(20) }),
-		z.object({ kind: z.literal("source"), source_ids: z.array(id).min(1).max(5) }),
+		z.object({ kind: z.literal("capture"), item_ids: z.array(id).min(1) }),
+		z.object({ kind: z.literal("source"), source_ids: z.array(id).min(1) }),
 		z.object({ kind: z.literal("model_background"), confidence: z.literal("low") }),
 	]),
 });
 const interpretationFields = z.object({
-	what_it_says: z.array(claimSchema).min(1).max(8),
-	key_concepts: z.array(claimSchema).min(1).max(10),
-	background_context: z.array(claimSchema).min(1).max(8),
-	web_research: z.array(claimSchema).max(10),
-	common_misconceptions: z.array(claimSchema).min(1).max(8),
-	self_test: z.array(z.object({ question: claimSchema, answer_points: z.array(claimSchema).min(1).max(5) })),
+	what_it_says: z.array(claimSchema).min(1),
+	key_concepts: z.array(claimSchema).min(1),
+	background_context: z.array(claimSchema).min(1),
+	web_research: z.array(claimSchema),
+	common_misconceptions: z.array(claimSchema).min(1),
+	self_test: z.array(z.object({ question: claimSchema, answer_points: z.array(claimSchema).min(1) })),
 });
 export const interpretationSchema = interpretationFields.extend({ source_note: z.string().optional() });
 export const sourceSchema = z.object({
-	source_id: id, url: z.url().regex(/^https?:\/\//i), title: z.string().max(500),
+	source_id: id, url: z.url(), title: z.string(),
 	fetched_at: z.iso.datetime(), excerpt: z.string().min(1),
 	retrieval: z.enum(["model_citation", "page_fetch"]).optional(),
 });
@@ -31,8 +31,8 @@ const metadata = {
 	linked_node_ids: z.array(id), created_at: z.iso.datetime(), errors: z.array(z.string()).optional(),
 };
 export const learningCardSchema = z.discriminatedUnion("status", [
-	z.object({ ...metadata, status: z.literal("pending"), reason: z.enum(["model_unavailable", "daily_cap", "generation_failed"]), sources: z.array(sourceSchema).max(5) }),
-	z.object({ ...metadata, status: z.literal("ready"), sources: z.array(sourceSchema).max(5), interpretation: interpretationSchema }),
+	z.object({ ...metadata, status: z.literal("pending"), reason: z.enum(["model_unavailable", "daily_cap", "generation_failed"]), sources: z.array(sourceSchema) }),
+	z.object({ ...metadata, status: z.literal("ready"), sources: z.array(sourceSchema), interpretation: interpretationSchema }),
 ]);
 export type LearningCard = z.infer<typeof learningCardSchema>;
 export type CardSource = z.infer<typeof sourceSchema>;

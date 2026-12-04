@@ -13,12 +13,7 @@ import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
 import { providerKeyMissing } from "../core/settings.ts";
 
 /** Forward the SDK's generation options while the host owns the transport. */
-function optionsFor(value?: PluginInferenceOptions): PluginInferenceOptions {
-	const { temperature, maxTokens, cacheRetention, reasoning, thinkingBudgets, toolChoice, timeoutMs, maxRetries, maxRetryDelayMs, metadata } = value ?? {};
-	return Object.fromEntries(Object.entries({
-		temperature, maxTokens, cacheRetention, reasoning, thinkingBudgets, toolChoice, timeoutMs, maxRetries, maxRetryDelayMs, metadata,
-	}).filter(([, option]) => option !== undefined));
-}
+import { inferenceOptions } from "../agent/plugin-workers.ts";
 
 /** Complete dependency seam for off-network tests; production defaults are lazy
  * so supplying it never initializes host stores, accounts, or model collections. */
@@ -125,7 +120,7 @@ export function createPluginInference(
 	};
 	const engineFor = async (model: PluginModelSpec, purpose: PluginCallPurpose, options?: PluginInferenceOptions): Promise<PiEngine> => {
 		check(signal);
-		const boundOptions = optionsFor(options);
+		const boundOptions = inferenceOptions(options);
 		const spec = modelSpec(model), classified = purposeOf(purpose);
 		const deps = await available(spec, signal);
 		const base = await bounded(deps.engineForSpec(spec, classified === "background"), signal);
@@ -158,7 +153,7 @@ export function createPluginInference(
 					// rounds). OpenCode Go will not route a request that omits it.
 					// The session id comes from the host Agent's conversation.
 					const { sessionId } = runtime ?? {};
-					const safe = { ...optionsFor(runtime), ...boundOptions };
+					const safe = { ...inferenceOptions(runtime), ...boundOptions };
 					const current = await available(spec, combined);
 					const selected = safe.reasoning === undefined ? spec : { ...spec, thinkingLevel: safe.reasoning };
 					const engine = await bounded(current.engineForSpec(selected, classified === "background", lifecycle), combined);
@@ -202,7 +197,7 @@ export function createPluginInference(
 	const stream = async function* (request: PluginInferenceRequest): AsyncGenerator<AssistantMessageEvent> {
 		const combined = request.signal ? AbortSignal.any([signal, request.signal]) : signal;
 		check(combined);
-		const options = optionsFor(request.options), model = modelSpec(request.model), purpose = purposeOf(request.purpose);
+		const options = inferenceOptions(request.options), model = modelSpec(request.model), purpose = purposeOf(request.purpose);
 		const engine = await bounded(engineFor(model, purpose), combined);
 		// One-shot calls have no saved conversation. Own one routing identity per
 		// invocation (also stable across transport retries), never a plugin option.

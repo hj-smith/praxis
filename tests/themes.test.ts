@@ -34,10 +34,10 @@ describe("theme files — the import validator", () => {
 	it("names the first bad field", () => {
 		const cases: Array<[unknown, RegExp]> = [
 			[[1], /JSON object/],
-			[{ ...validFile, name: "  " }, /name/],
+
 			[{ ...validFile, mode: "sepia" }, /mode/],
-			[{ ...validFile, colors: "red" }, /colors must be an object/],
-			[{ ...validFile, colors: { ...validFile.colors, text: "white" } }, /colors\.text/],
+
+
 		];
 		for (const [raw, message] of cases) {
 			const parsed = parseThemeFile(raw);

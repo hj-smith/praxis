@@ -49,8 +49,9 @@ export const promptOverrides: PromptOverrideStore = {
 			let entries: fs.Dirent[];
 			try {
 				entries = fs.readdirSync(dir, { withFileTypes: true });
-			} catch {
-				return; // no dir yet = no overrides
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+				throw error;
 			}
 			for (const entry of entries) {
 				const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -71,7 +72,7 @@ export const promptOverrides: PromptOverrideStore = {
 		if (!isValidSegmentPath(segmentPath)) throw new StoreFileError(segmentPath, "提示词覆盖路径不合法");
 		const file = overrideFileFor(segmentPath);
 		fs.mkdirSync(path.dirname(file), { recursive: true });
-		writeFileAtomicSync(file, text, { allowInPlaceFallback: true });
+		writeFileAtomicSync(file, text);
 	},
 
 	deleteOverride(segmentPath: string): void {

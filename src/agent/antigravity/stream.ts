@@ -173,7 +173,7 @@ export function createAntigravityStream(run: RunAntigravity = runAntigravity): S
 			}
 		};
 		const dispose = (kill: boolean) => {
-			void cleanup(kill).catch(() => console.error("Antigravity CLI cleanup failed"));
+			void cleanup(kill).catch(error => console.error("Antigravity CLI cleanup failed", error instanceof Error ? error.message : error));
 		};
 		const abort = () => {
 			turn?.fail(ABORTED, "aborted");
@@ -234,7 +234,7 @@ export function createAntigravityStream(run: RunAntigravity = runAntigravity): S
 				return;
 			}
 			closed = new Promise<void>((resolve) => child!.once("close", resolve));
-			child.once("error", () => { turn?.fail(FAILED); dispose(true); });
+			child.once("error", error => { turn?.fail(error.message); dispose(true); });
 			child.stdin.on("error", () => { /* The process exit supplies the failure. */ });
 			child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4096); });
 			const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -255,13 +255,13 @@ export function createAntigravityStream(run: RunAntigravity = runAntigravity): S
 			child.once("close", (code) => {
 				if (closing) return;
 				if (code === 0 && result?.ok) turn?.finish(result.response, result.usage);
-				else turn?.fail(needsAntigravityLogin((result?.error ?? "") + "\n" + stderr) ? SIGN_IN : FAILED);
+				else turn?.fail(needsAntigravityLogin((result?.error ?? "") + "\n" + stderr) ? SIGN_IN : (result?.error || stderr.trim() || FAILED));
 				dispose(false);
 			});
 			setSignal(options?.signal);
 			if (!closing) child.stdin.end(JSON.stringify({ event: "user", message: { content: promptFor(input) } }) + "\n");
-		} catch {
-			turn?.fail(options?.signal?.aborted ? ABORTED : FAILED, options?.signal?.aborted ? "aborted" : "error");
+		} catch (error) {
+			turn?.fail(options?.signal?.aborted ? ABORTED : error instanceof Error ? error.message : String(error), options?.signal?.aborted ? "aborted" : "error");
 			dispose(true);
 		}
 	}
@@ -284,7 +284,7 @@ export function createAntigravityStream(run: RunAntigravity = runAntigravity): S
 			&& isDeepStrictEqual(results.map(({ toolCallId }) => toolCallId).sort(), [...ids].sort())) {
 			held.attach(turn, results, options?.signal);
 		} else {
-			void start(turn, modelArg, toClaudeInput(context.messages), options).catch(() => turn.fail(FAILED));
+			void start(turn, modelArg, toClaudeInput(context.messages), options).catch(error => turn.fail(error instanceof Error ? error.message : String(error)));
 		}
 		return turn.stream;
 	};

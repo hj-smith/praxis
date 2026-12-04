@@ -56,36 +56,21 @@ function isFrontierItem(value: unknown): value is MissionFrontierItem {
 
 function parseMissionRecord(raw: Record<string, unknown>, expectedId?: string): MissionRecord | null {
 	const { version, trashedAt, prunedOutCount, ...fields } = raw;
-	if (
-		typeof raw.id !== "string" ||
-		!VALID_ID.test(raw.id) ||
-		(expectedId !== undefined && raw.id !== expectedId) ||
-		typeof raw.title !== "string" ||
-		typeof raw.objective !== "string" ||
-		!isMissionDeliverableType(raw.deliverableType) ||
-		typeof raw.createdAt !== "string" ||
-		typeof raw.updatedAt !== "string" ||
-		!Array.isArray(raw.sourceIds) ||
-		!raw.sourceIds.every((s) => typeof s === "string") ||
-		!Array.isArray(raw.frontier) ||
-		!raw.frontier.every(isFrontierItem) ||
-		typeof raw.draftMarkdown !== "string"
-	) {
-		return null;
-	}
-
+	const id = raw.id ?? expectedId;
+	if (typeof id !== "string" || !VALID_ID.test(id) || (expectedId !== undefined && id !== expectedId)) return null;
+	const createdAt = typeof raw.createdAt === "string" ? raw.createdAt : new Date(0).toISOString();
 	return {
-		...(typeof version === "number" && version > CURRENT_MISSION_VERSION ? fields : {}),
-		id: raw.id,
-		title: raw.title,
-		objective: raw.objective,
-		deliverableType: raw.deliverableType,
-		createdAt: raw.createdAt,
-		updatedAt: raw.updatedAt,
+		...fields,
+		id,
+		title: typeof raw.title === "string" ? raw.title : id,
+		objective: typeof raw.objective === "string" ? raw.objective : "",
+		deliverableType: isMissionDeliverableType(raw.deliverableType) ? raw.deliverableType : "technical_memo",
+		createdAt,
+		updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : createdAt,
 		...(typeof trashedAt === "string" ? { trashedAt } : {}),
-		sourceIds: [...raw.sourceIds],
-		frontier: raw.frontier,
-		draftMarkdown: raw.draftMarkdown,
+		sourceIds: Array.isArray(raw.sourceIds) ? raw.sourceIds.filter((s): s is string => typeof s === "string") : [],
+		frontier: Array.isArray(raw.frontier) ? raw.frontier.filter(isFrontierItem) : [],
+		draftMarkdown: typeof raw.draftMarkdown === "string" ? raw.draftMarkdown : "",
 		...(typeof prunedOutCount === "number" ? { prunedOutCount } : {}),
 		version: typeof version === "number" ? version : CURRENT_MISSION_VERSION,
 	};
@@ -142,7 +127,13 @@ export function createMissionStore(customDir?: string): MissionStore {
 					const record = getMission(name.slice(0, -5));
 					return record && Boolean(record.trashedAt) === trashed ? [record] : [];
 				} catch (error) {
-					if (error instanceof StoreFileError) return [];
+					if (error instanceof StoreFileError) {
+						console.warn(error.message);
+						if (trashed) return [];
+						const id = name.slice(0, -5);
+						const placeholder = parseMissionRecord({ title: "无法读取：" + id, objective: error.reason }, id);
+						return placeholder ? [placeholder] : [];
+					}
 					throw error;
 				}
 			})
@@ -156,7 +147,7 @@ export function createMissionStore(customDir?: string): MissionStore {
 			...record,
 			version: Math.max(typeof record.version === "number" ? record.version : CURRENT_MISSION_VERSION, CURRENT_MISSION_VERSION),
 		};
-		writeFileAtomicSync(file, JSON.stringify(stamped, null, "\t"), { allowInPlaceFallback: true });
+		writeFileAtomicSync(file, JSON.stringify(stamped, null, "\t"));
 		return stamped;
 	}
 

@@ -11,12 +11,6 @@ function logSpeechFailure(endpoint: string, stage: string, error: unknown) {
 	console.warn(`[speech] ${endpoint} ${stage}: ${reason.replace(/[\r\n]+/g, " ").slice(0, 300)}`);
 }
 
-function keepsEnglishCodeSwitch(source: string, revised: string, lang: string): boolean {
-	if (!/^en(?:[-_]|$)/i.test(lang)) return true;
-	const han = (text: string) => (text.match(/\p{Script=Han}/gu) ?? []).join("");
-	return han(source) === han(revised);
-}
-
 /** Upstream path below the speech service root: "tts", "voices/design", "engines/voxcpm2/load", … */
 export type SpeechEndpoint = string;
 
@@ -76,9 +70,7 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 				}
 				const lang = typeof input.lang === "string" ? input.lang : "";
 				const revised = await tidy(input.text, typeof input.context === "string" ? input.context.slice(0, 2000) : "", lang);
-				const result = keepsEnglishCodeSwitch(input.text, revised.text, lang)
-					? revised : { text: input.text, rawText: input.text, postprocessed: false };
-				return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+				return Response.json(revised, { headers: { "Cache-Control": "no-store" } });
 			}
 			if (method === "POST" && endpoint === "tts") {
 				const json = await request.text();
@@ -197,10 +189,6 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 								tidyController.abort();
 							}, SPOKEN_TIDY_TIMEOUT_MS);
 						})]) : await task;
-						// Keep code-switched words if cleanup translates or drops them.
-						if (!keepsEnglishCodeSwitch(spoken, improved.text, lang)) {
-							return recognisedResponse;
-						}
 						return reply(improved.text, improved.rawText, improved.postprocessed);
 					} catch (error) {
 						logSpeechFailure(endpoint, "cleanup", error);

@@ -117,8 +117,15 @@ test("a short write reports the original ENOSPC and leaves neither an inbox entr
  const error = Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
  const input = { ...note, event_id: "file", attachment: { filename: "n.zip", mime: "application/zip", base64: "YWJjZA==" } };
  const originalWrite = fs.writeFileSync;
+ const originalOpen = fs.openSync;
+ let blobFd = -1;
+ t.mock.method(fs, "openSync", (...args: Parameters<typeof originalOpen>) => {
+  const fd = originalOpen(...args);
+  if (path.dirname(String(args[0])) === blobs) blobFd = fd;
+  return fd;
+ });
  const write = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof originalWrite>) => {
-  if (path.dirname(String(args[0])) !== blobs) return originalWrite(...args);
+  if (args[0] !== blobFd) return originalWrite(...args);
   originalWrite(args[0], Buffer.from("a"), args[2]);
   throw error;
  });
@@ -140,9 +147,16 @@ test("a short write reports the original ENOSPC and leaves neither an inbox entr
 test("capture fences a replacement lease before publishing the attachment or its journal entry", t => {
  const dir = fixture(t), lock = path.join(dir, "capture", "write.lock"), blobs = path.join(dir, "capture", "blobs");
  const store = createCaptureStore(dir), originalWrite = fs.writeFileSync;
+ const originalOpen = fs.openSync;
+ let blobFd = -1;
+ t.mock.method(fs, "openSync", (...args: Parameters<typeof originalOpen>) => {
+  const fd = originalOpen(...args);
+  if (path.dirname(String(args[0])) === blobs) blobFd = fd;
+  return fd;
+ });
  const write = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof originalWrite>) => {
   originalWrite(...args);
-  if (path.dirname(String(args[0])) === blobs) originalWrite(lock, JSON.stringify({ pid: process.pid, timestamp: Date.now(), nonce: "successor" }));
+  if (args[0] === blobFd) originalWrite(lock, JSON.stringify({ pid: process.pid, timestamp: Date.now(), nonce: "successor" }));
  });
  syncBuiltinESMExports();
  try {

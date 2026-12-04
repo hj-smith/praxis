@@ -121,7 +121,6 @@ export interface ModelsNotConfigured {
 	missing: ModelSlotName[];
 }
 const MODEL_SETUP_REQUIRED = "No model configured — select the main conversation model in Settings · Models";
-const LEGACY_MODEL_SETUP_REQUIRED = "No model configured — set up your models first";
 
 export function modelsNotConfigured(missing: ModelSlotName[]): ModelsNotConfigured {
 	return {
@@ -138,7 +137,7 @@ export function modelsNotConfigured(missing: ModelSlotName[]): ModelsNotConfigur
  *  it (info tone, not scary-error) — the envelope's home module owns the
  *  string so the writer and the matcher can never drift. */
 export function isModelsRefusal(error: string | undefined): boolean {
-	return !!error && (error.startsWith(MODEL_SETUP_REQUIRED) || error.startsWith(LEGACY_MODEL_SETUP_REQUIRED));
+	return !!error && (error.startsWith(MODEL_SETUP_REQUIRED) || error.startsWith("No model configured"));
 }
 /** The typed throw for in-process seams (extraction pipeline): callers
  *  catch it to skip honestly (trigger) or surface the 503 envelope
@@ -310,8 +309,15 @@ export function normalizeBaseUrl(raw: string): string {
 		return "";
 	}
 	if (url.protocol !== "http:" && url.protocol !== "https:") return "";
-	if (url.username || url.password || url.search || url.hash || value.includes("?") || value.includes("#")) return "";
-	return url.toString().replace(/\/+$/, "");
+	if (url.username || url.password || url.hash || value.includes("#")) return "";
+	return url.origin + url.pathname.replace(/\/+$/, "") + url.search;
+}
+
+/** Append a resource path before the endpoint's query parameters. */
+export function modelServiceUrl(baseUrl: string, resource: string): string {
+	const url = new URL(baseUrl);
+	url.pathname = url.pathname.replace(/\/+$/, "") + "/" + resource;
+	return url.toString();
 }
 
 /** THE single source of "is the custom endpoint usable?": a non-empty base URL.
@@ -414,6 +420,7 @@ export interface AppearanceSettings {
 	 *  longer read (theme wave, 2026-11-04). */
 	theme?: string;
 	hiddenBuiltinThemes?: string[];
+	purgedBuiltinThemes?: string[];
 	builtinOverrides?: Record<string, ThemeColors>;
 	/** The background override (null = the theme's). Kept at its pre-theme
 	 *  key so existing records keep their color. */
@@ -483,14 +490,7 @@ export interface GraphSettings {
 	 *  constant was 4096, vision-extraction-coverage.md, 2026-09-15).
 	 *  Only the FACTORY moves: an explicit user value always wins.
 	 *
-	 *  FLOOR 500 (EXTRACTION_CHUNK_TOKENS_FLOOR, the implementer's call
-	 *  per the owner's dispatch): every run pays the graph-carrying
-	 *  prompt overhead out of the write channel's money — a budget below
-	 *  ~500 tokens would fire penny-batches that cost more per extracted
-	 *  token than the content is worth, so values below it clamp to the floor.
-	 *  NO CEILING on purpose: a large budget just
-	 *  delays extraction — the user's stated cost/thoroughness tradeoff,
-	 *  not a misconfiguration to police. */
+	 *  Saved budgets are positive whole token counts. */
 	extractionChunkTokens?: number;
 }
 
@@ -502,11 +502,7 @@ export interface GraphSettings {
  * window rules before the provider overflows).
  *
  * FACTORY DEFAULT 150_000 (owner ruling).
- *
- * FLOOR 32_000 (implementer's call, the chunk-budget discipline): below
- * the kept tail (20k) + a summary the chat would re-compact every turn —
- * a burn, not a preference. NO CEILING: a huge threshold just means "fit
- * everything" until the window rule binds.
+ * The configured threshold is a positive token count.
  */
 export interface CompactionSettings {
 	thresholdTokens?: number;
@@ -592,8 +588,8 @@ export const FACTORY_SETTINGS: FactorySettings = {
 	compaction: { thresholdTokens: 150_000, includeReasoning: false },
 };
 
-export const EXTRACTION_CHUNK_TOKENS_FLOOR = 500;
-export const COMPACTION_THRESHOLD_FLOOR = 32_000;
+export const EXTRACTION_CHUNK_TOKENS_FLOOR = 1;
+export const COMPACTION_THRESHOLD_FLOOR = 1;
 export const DAILY_NEW_LIMIT_MIN = 0;
 export const REQUEST_RETENTION_RANGE = [0.7, 0.99] as const;
 
@@ -867,10 +863,7 @@ function sanitizeGraph(raw: Record<string, unknown>): GraphSettings {
 	//
 	// extractionChunkTokens (extraction-UX redesign, 2026-09-24): the chunk
 	// budget — clamp-never-reject (the bd68486 discipline): a finite
-	// positive number floors to EXTRACTION_CHUNK_TOKENS_FLOOR (fractions
-	// floor to integers), anything else drops to the factory default at
-	// resolution. A disk record below the floor (older app, hand edit)
-	// clamps UP — the floor is a cost protection, not data to honor.
+	// Fractions are rounded down to whole tokens.
 	const out: GraphSettings = {};
 	if (raw.propositionLanguage === "source" || raw.propositionLanguage === "en" || raw.propositionLanguage === "zh-CN") {
 		out.propositionLanguage = raw.propositionLanguage;

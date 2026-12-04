@@ -136,9 +136,15 @@ export class VoiceJobs {
 			throw error;
 		}
 	}
-	async uploadChunk(root: VoiceJob, chunks: AsyncIterable<Uint8Array>, offset: number, total: number) {
+	async uploadChunk(root: VoiceJob, chunks: AsyncIterable<Uint8Array>, offset: number, total: number, replaceJobId?: string) {
 		if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(offset) || offset < 0 || offset > total) throw new VoiceError("invalid_range", "上传大小、分块或偏移无效。", 400);
 		let job = this.latest(root);
+		if (replaceJobId !== undefined) {
+			if (offset !== 0 || job.id !== replaceJobId || job.receiving) {
+				throw new VoiceError("offset_mismatch", "上传任务已改变，请重试。", 409);
+			}
+			job = this.newRecording(job);
+		}
 		if (job.status !== "waiting_for_audio" || job.used_at !== undefined) {
 			if (offset !== 0) throw new VoiceError("offset_mismatch", "请查询服务器进度后继续上传。", 409);
 			job = this.newRecording(root);

@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { writeFileAtomicSync } from "./atomic-write.ts";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { positiveCaptureSetting } from "../core/capture-settings.ts";
 import { acquireLeaseSync } from "./lease-lock.ts";
 import { dataPath, dataWriteTarget } from "./data-path.ts";
@@ -91,9 +92,8 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
  }
  function saveOrganization(value: InboxOrganization) {
   const file = dataWriteTarget(inside("capture", "organization.json"));
-  const temp = dataPath(path.dirname(file), `${randomUUID()}.tmp`);
-  const raw = JSON.stringify(value); fence?.();
-  writeFileSync(temp, raw, { mode: 0o600, flag: "wx" }); fence?.(); renameSync(temp, file);
+  fence?.();
+  writeFileAtomicSync(file, JSON.stringify(value), { mode: 0o600, beforeRename: fence });
  }
  return {
   organizerLockPath() { mkdirSync(inside("capture"), { recursive: true }); return inside("capture", "organizer.lock"); },
@@ -124,17 +124,8 @@ export function createCaptureStore(dataDir: string, env: NodeJS.ProcessEnv = pro
      mkdirSync(inside("capture", "blobs"), { recursive: true });
      const blob = inside("capture", "blobs", attachment.metadata.sha256);
      if (!existsSync(blob)) {
-      const temp = inside("capture", "blobs", `${randomUUID()}.tmp`);
       fence?.();
-      try {
-       writeFileSync(temp, attachment.bytes, { mode: 0o600, flag: "wx" });
-       fence?.();
-       renameSync(temp, blob);
-      } catch (error) {
-       // Do not leave a partial file at the attachment's content hash.
-       try { rmSync(temp, { force: true }); } catch { /* Keep the original write failure. */ }
-       throw error;
-      }
+      writeFileAtomicSync(dataWriteTarget(blob), attachment.bytes, { mode: 0o600, beforeRename: fence });
      }
     }
     const item: InboxItem = { ...metadata, inbox_id: randomUUID(), created_at: new Date(clock()).toISOString(), status: "open", source: input.url || attachment ? "share" : "capture", ...(input.url ? { fetch_status: "pending" } : {}), ...(attachment ? { attachment: attachment.metadata } : {}) };

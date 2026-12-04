@@ -36,8 +36,8 @@ export const serviceModelSchema = z.object({
   thinkingLevel: z.enum(serviceLevels).optional(),
 });
 export const modelServiceSchema = z.object({
-  id: z.string().min(1).max(100),
-  name: z.string().min(1),
+  id: z.string().min(1),
+  name: z.string().default(""),
   type: z.enum(["openai", "anthropic", "builtin", "cli"]),
   baseUrl: z.string().optional(),
   authMode: z.enum(["keyless", "apiKey"]).default("keyless"),
@@ -78,9 +78,16 @@ export type ServiceModel = z.infer<typeof serviceModelSchema>;
 export type ModelService = z.infer<typeof modelServiceSchema>;
 export type ModelServices = z.infer<typeof modelServicesSchema> & {
   invalid?: unknown[];
-  invalidDefaults?: unknown;
   trashed?: ModelService[];
 };
+function readableFields(value: unknown, shape: z.ZodRawShape): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(shape).flatMap(([key, schema]) => {
+    const parsed = (schema as z.ZodType).safeParse((value as Record<string, unknown>)[key]);
+    return parsed.success && parsed.data !== undefined ? [[key, parsed.data]] : [];
+  }));
+}
+
 export function readModelServices(
   record: { modelServices?: unknown } | null | undefined,
   includeTrashed = false,
@@ -91,14 +98,30 @@ export function readModelServices(
   const invalid: unknown[] = [];
   if (Array.isArray(raw?.providers)) {
     for (const provider of raw.providers) {
-      const parsed = modelServiceSchema.safeParse(provider);
+      const fields = readableFields(provider, modelServiceSchema.shape);
+      const rows = (provider as { models?: unknown } | null)?.models;
+      const models = Array.isArray(rows) ? rows.flatMap(row => {
+        const fields = readableFields(row, serviceModelSchema.shape);
+        const result = serviceModelSchema.loose().safeParse({
+          ...Object.fromEntries(Object.entries(row ?? {}).filter(([key]) => !(key in serviceModelSchema.shape))),
+          ...fields,
+        });
+        return result.success ? [result.data] : [];
+      }) : [];
+      const parsed = modelServiceSchema.loose().safeParse({
+        ...Object.fromEntries(Object.entries(provider ?? {}).filter(([key]) => !(key in modelServiceSchema.shape))),
+        type: fields.managed || fields.id === "custom" ? "openai" : "builtin",
+        ...fields,
+        baseUrl: fields.baseUrl,
+        trashedAt: fields.trashedAt,
+        models,
+      });
       if (!parsed.success) invalid.push(provider);
       else if (parsed.data.trashedAt && !includeTrashed) trashed.push(parsed.data);
       else providers.push(parsed.data);
     }
   }
-  const parsedDefaults = modelServicesSchema.shape.defaults.safeParse(raw?.defaults);
-  const defaults = parsedDefaults.success ? parsedDefaults.data : {};
+  const defaults = modelServicesSchema.shape.defaults.parse(readableFields(raw?.defaults, modelServicesSchema.shape.defaults.unwrap().shape));
   for (const purpose of modelPurposes) {
     if (trashed.some((service) => service.id === defaults[purpose]?.provider)) delete defaults[purpose];
   }
@@ -107,7 +130,6 @@ export function readModelServices(
     defaults,
     ...(trashed.length ? { trashed } : {}),
     ...(invalid.length ? { invalid } : {}),
-    ...(!parsedDefaults.success ? { invalidDefaults: raw?.defaults } : {}),
   };
 }
 /** Read old custom rows until a model write moves them to the service. */

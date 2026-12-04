@@ -271,7 +271,7 @@ test("a composer restores and sends a long annotated quotation after a session r
     await act(async () => { unsaved.textContent = "Still editable"; unsaved.dispatchEvent(new window.Event("input", { bubbles: true })); });
     assert.equal(unsaved.textContent, "Still editable");
     assert.equal(fixture.document.querySelector<HTMLButtonElement>('[data-testid="composer"] button[aria-label="Send"]')?.disabled, false);
-    assert.equal(readComposerDraft("other"), null);
+    assert.throws(() => readComposerDraft("other"), /Draft storage unavailable/);
   } finally {
     await fixture?.close();
     if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver); else Reflect.deleteProperty(globalThis, "ResizeObserver");

@@ -6,7 +6,6 @@ import { setImmediate as yieldTurn } from "node:timers/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
-import { Worker } from "node:worker_threads";
 import { PATHS } from "../../config.ts";
 import type { RecallDocument, RecallFeedback, RecallIndex } from "../core/recall.ts";
 
@@ -104,70 +103,12 @@ function readSnapshot(file: string): RecallCache {
 
 type LegacyBatch = [path: string[], entries: Array<[string, unknown]>];
 
-// A legacy snapshot is one JSON value. Decode it off the server thread and
-// send large collections back in batches, with one message in flight.
-function readLegacyAsync(fd: number): Promise<RecallCache> {
-	const worker = new Worker(`
-		const { parentPort, workerData } = require('node:worker_threads');
-		const { once } = require('node:events');
-		const { readFileSync } = require('node:fs');
-		async function send(path, entries) {
-			const received = once(parentPort, 'message');
-			parentPort.postMessage([path, entries]);
-			await received;
-		}
-		async function sendCollection(path, collection) {
-			let batch = [];
-			for (const key in collection) {
-				batch.push([key, collection[key]]);
-				if (batch.length === 128) { await send(path, batch); batch = []; }
-			}
-			if (batch.length) await send(path, batch);
-		}
-		async function run() {
-			const { documents, shards, embeddings, chains, skipped, ...header } = JSON.parse(readFileSync(workerData, 'utf8'));
-			await send([], Object.entries({ ...header, documents: [], chains: [], skipped: [], shards: {} }));
-			await sendCollection(['documents'], documents);
-			await sendCollection(['chains'], chains);
-			await sendCollection(['skipped'], skipped);
-			for (const [name, { documents, ...shard }] of Object.entries(shards)) {
-				await send(['shards'], [[name, { ...shard, documents: [] }]]);
-				await sendCollection(['shards', name, 'documents'], documents);
-			}
-			if (embeddings) {
-				const { vectors, ...metadata } = embeddings;
-				await send([], [['embeddings', { ...metadata, vectors: {} }]]);
-				await sendCollection(['embeddings', 'vectors'], vectors);
-			}
-			parentPort.postMessage(null);
-		}
-		void run();
-	`, { eval: true, workerData: fd });
-	return new Promise<RecallCache>((resolve, reject) => {
-		const index: Record<string, unknown> = {};
-		worker.on("message", (batch: LegacyBatch | null) => {
-			if (batch === null) {
-				resolve(index as unknown as RecallCache);
-				return;
-			}
-			const [path, entries] = batch;
-			const target = path.reduce((object, key) => object[key] as Record<string, unknown>, index);
-			for (const [key, value] of entries) {
-				Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
-			}
-			worker.postMessage(true);
-		});
-		worker.once("error", reject);
-		worker.once("exit", code => reject(new Error(`Legacy recall reader exited with code ${code}`)));
-	}).finally(async () => { await worker.terminate(); });
-}
-
 async function readSnapshotAsync(file: string): Promise<RecallCache> {
 	const handle = await open(file, "r");
 	try {
 		const header = Buffer.alloc(PREFIX.length);
 		await handle.read(header, 0, header.length, 0);
-		if (!header.equals(PREFIX)) return await readLegacyAsync(handle.fd);
+		if (!header.equals(PREFIX)) return decodeLegacy(await handle.readFile("utf8"));
 		const decoder = new IndexDecoder();
 		const input = handle.createReadStream({ autoClose: false });
 		const text = new StringDecoder("utf8");

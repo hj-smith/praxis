@@ -13,12 +13,15 @@ export const RECORDING_SCRIPT = String.raw`
   let pollTimer, displayedJob;
   const endpoint = location.pathname.replace(/\/$/, '');
   let saved = Promise.resolve();
+  let storageNotice = '';
+  const draftWarning = '无法保存本地录音，离开页面后可能无法续传。';
   const database = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB unavailable'));
     const request = indexedDB.open('learnharness-recordings', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('recordings');
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('IndexedDB is blocked'));
   });
   async function local(action, value) {
     const db = await database;
@@ -46,13 +49,21 @@ export const RECORDING_SCRIPT = String.raw`
     if (!file || !file.size) return say('音频为空，请重新录音。');
     reset(); draft = entry; objectUrl = URL.createObjectURL(file); playback.src = objectUrl;
     playback.hidden = false; send.disabled = false;
-    const started = Boolean(entry.jobId || entry.afterJobId);
-    record.disabled = picker.disabled = redo.disabled = started;
-    if (started) send.textContent = '继续上传/重试';
-    saved = restoring ? Promise.resolve() : local('put', entry);
-    saved.catch(() => { send.disabled = true; say('无法保存录音，请允许浏览器存储后重试。'); });
-    say(restoring ? '发现本地保存的录音，点击继续上传/重试。' : '录音已保存在本机。先试听，满意后发送；也可以重录。');
+    record.disabled = picker.disabled = redo.disabled = false;
+    if (entry.jobId || entry.afterJobId) send.textContent = '继续上传/重试';
+    storageNotice = '';
+    say(restoring ? '发现本地保存的录音，可以试听或继续上传。' : '可以先试听，满意后发送。');
+    if (!restoring) saved = saved.then(() => persist(entry));
   };
+  async function persist(entry) {
+    try { await local('put', entry); }
+    catch {
+      if (draft === entry) {
+        storageNotice = draftWarning;
+        say(draftWarning + (uploading ? '正在继续上传。' : '仍可在本页发送。'));
+      }
+    }
+  }
   async function status() {
     const res = await fetch(endpoint + '/status', { cache: 'no-store' });
     const data = await res.json();
@@ -72,11 +83,11 @@ export const RECORDING_SCRIPT = String.raw`
         $('result').hidden = false;
         $('summary').textContent = data.result.spoken_summary;
         $('transcript').textContent = data.result.transcript;
-        if (quiet) say('分析完成。可以再录一段，或回到学伴继续练习。');
+        if (quiet) say(storageNotice + '分析完成。可以再录一段，或回到学伴继续练习。');
       } else if (data.status === 'error' || data.status === 'expired') {
-        if (quiet) say(data.error?.message || '未能分析，请重新录音或选择文件。');
+        if (quiet) say(storageNotice + (data.error?.message || '未能分析，请重新录音或选择文件。'));
       } else if (data.status === 'queued' || data.status === 'running') {
-        if (quiet) say(data.status === 'queued' ? '已收到，正在等待分析。可以再录一段。' : data.phase === 'grading' ? '语音已分析，老师正在点评。可以再录一段。' : '分析中，可以再录一段。');
+        if (quiet) say(storageNotice + (data.status === 'queued' ? '已收到，正在等待分析。可以再录一段。' : data.phase === 'grading' ? '语音已分析，老师正在点评。可以再录一段。' : '分析中，可以再录一段。'));
         pollTimer = setTimeout(poll, 2000);
       }
     } catch (error) {
@@ -106,7 +117,11 @@ export const RECORDING_SCRIPT = String.raw`
         release(); record.textContent = '录音'; picker.disabled = false; record.disabled = false;
         select({ file: new Blob(chunks, { type }) });
       };
-      recorder.onerror = () => { release(); say('录音中断，请重新录音或选择音频文件。'); };
+      recorder.onerror = () => {
+        release(); record.textContent = '录音';
+        record.disabled = picker.disabled = false;
+        say('录音中断，请重新录音或选择音频文件。');
+      };
       recorder.start(250); record.textContent = '停止'; record.disabled = false; picker.disabled = true;
       say('正在录音，点停止结束这一段。');
       const started = performance.now();
@@ -128,7 +143,14 @@ export const RECORDING_SCRIPT = String.raw`
       say(error.name === 'NotAllowedError' ? '麦克风权限被拒绝，请在浏览器设置中允许麦克风，或选择音频文件。' : '无法打开麦克风，请检查设备或选择音频文件。');
     } finally { busy = false; }
   });
-  redo.addEventListener('click', () => { local('delete').catch(() => {}); reset(); say('可以重新录音了。'); record.focus(); });
+  redo.addEventListener('click', () => {
+    reset();
+    say('可以重新录音了。');
+    record.focus();
+    saved = saved.then(() => local('delete')).catch(() => {
+      if (!draft) say('旧录音未能从本机清除，仍可重新录音或选文件。');
+    });
+  });
   picker.addEventListener('change', () => select({ file: picker.files?.[0] }));
   send.addEventListener('click', async () => {
     if (!draft || uploading) return;
@@ -140,14 +162,16 @@ export const RECORDING_SCRIPT = String.raw`
       const progress = $('upload-progress'); progress.hidden = false; progress.value = 0;
       await saved;
       let data = await status();
+      let replaceJobId;
       // Remember which job this draft started with so retries cannot confuse it with the previous recording.
       if (!entry.jobId && !entry.afterJobId) {
         if (data.status === 'waiting_for_audio' && !data.upload_used) {
-          if (data.upload_offset > 0 && !entry.legacy) throw new Error('此链接上有未完成的上传，请在原来的页面继续发送。');
-          entry.jobId = data.job_id;
+          if ((data.upload_offset > 0 || data.upload_total != null) && !entry.legacy) { replaceJobId = data.job_id; entry.afterJobId = data.job_id; }
+          else entry.jobId = data.job_id;
         } else entry.afterJobId = data.job_id;
-        await local('put', entry);
+        await persist(entry);
       }
+      if (!entry.jobId && entry.afterJobId === data.job_id && data.status === 'waiting_for_audio' && !data.upload_used) replaceJobId = data.job_id;
       const resume = entry.jobId ? data.job_id === entry.jobId : data.job_id !== entry.afterJobId;
       if (entry.jobId && !resume) throw new Error('链接上的上传任务已改变，请重新选择这段录音。');
       if (resume && data.upload_total != null && data.upload_total !== file.size) throw new Error('请选择与服务器上传进度对应的音频文件。');
@@ -156,27 +180,29 @@ export const RECORDING_SCRIPT = String.raw`
         do {
           const part = file.slice(offset, offset + 256 * 1024);
           const response = await fetch('/upload/' + endpoint.split('/').pop(), {
-            method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'Upload-Offset': String(offset), 'Upload-Length': String(file.size) }, body: part
+            method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'Upload-Offset': String(offset), 'Upload-Length': String(file.size), ...(replaceJobId ? { 'Upload-Replace': replaceJobId } : {}) }, body: part
           });
           data = await response.json();
           if (!response.ok) throw new Error(data.error?.message || '上传中断');
-          if (!entry.jobId && !data.upload_used) { entry.jobId = data.job_id; await local('put', entry); }
+          replaceJobId = undefined;
+          if (!entry.jobId && !data.upload_used) { entry.jobId = data.job_id; await persist(entry); }
           offset = data.upload_offset;
           progress.value = Math.round(offset / file.size * 100);
-          say('正在发送 ' + progress.value + '%');
+          say(storageNotice + '正在发送 ' + progress.value + '%');
         } while (!data.upload_used);
       }
-      await local('delete');
       reset(); complete = true;
-      say('已收到，正在分析。可以再录一段。');
+      storageNotice = '';
+      try { await local('delete'); }
+      catch { storageNotice = '本地录音未能清除。'; }
+      say(storageNotice + '已收到，正在分析。可以再录一段。');
     } catch (error) {
       send.disabled = false; send.textContent = '继续上传/重试';
-      say('录音仍保存在本机。' + error.message + '；请点击继续上传/重试，或重新打开同一链接。');
+      say(storageNotice + error.message + '；可继续上传、重录或选择文件。');
     } finally {
       uploading = false;
-      const resume = !complete && Boolean(entry.jobId || entry.afterJobId);
-      record.disabled = picker.disabled = resume;
-      redo.disabled = complete || resume;
+      record.disabled = picker.disabled = false;
+      redo.disabled = complete;
       $('upload-progress').hidden = true;
     }
     if (complete) await poll();
@@ -184,9 +210,9 @@ export const RECORDING_SCRIPT = String.raw`
   window.addEventListener('pagehide', () => { if (recorder?.state === 'recording') recorder.stop(); release(); });
   say('点击录音开始，或选择已有音频。');
   local('get').then(entry => {
-    if (entry) select(entry instanceof Blob ? { file: entry, legacy: true } : entry, true);
+    if (entry && !draft && !busy && recorder?.state !== "recording") select(entry instanceof Blob ? { file: entry, legacy: true } : entry, true);
     return poll();
-  }).catch(() => { say('无法读取本地录音存储，请允许浏览器存储。'); poll(); });
+  }).catch(() => { storageNotice = '无法读取本地录音，仍可在本页录制和发送。'; say(storageNotice); poll(); });
 })();`;
 
 export function recordingPage(job: VoiceJob) {

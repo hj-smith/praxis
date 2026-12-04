@@ -83,7 +83,7 @@ it("uncatalogued file keys and curated short keys can be edited and deleted", as
 	assert.deepEqual(readFile().futureMetadata, initial.futureMetadata);
 });
 
-it("bad JSON returns the file error for GET, PUT and DELETE while env keys still resolve", async () => {
+it("bad JSON reports the file error on management and runtime reads", async () => {
 	const valid = fs.readFileSync(auth);
 	const broken = Buffer.from('{"unclosed":]');
 	fs.writeFileSync(auth, broken);
@@ -92,10 +92,8 @@ it("bad JSON returns the file error for GET, PUT and DELETE while env keys still
 			assert.equal(response.status, 500);
 			assert.match((await response.json()).error, /auth\.json：不是有效的 JSON/);
 		}
-		assert.equal(keyValue("OPENAI_API_KEY"), "env-key");
-		assert.equal(keyValue("BRAVE_API_KEY"), "engine-env-key");
-		assert.equal(getEnvApiKey("openai"), "env-key");
-		assert.equal(keyStatuses().find(s => s.id === "OPENAI_API_KEY")?.source, "env");
+		assert.throws(() => keyValue("OPENAI_API_KEY"), /auth\.json/);
+		assert.throws(() => keyStatuses(), /auth\.json/);
 		assert.deepEqual(fs.readFileSync(auth), broken);
 	} finally {
 		fs.writeFileSync(auth, valid);

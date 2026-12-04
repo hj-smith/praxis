@@ -30,7 +30,7 @@ export async function handleVoiceRequest(req: IncomingMessage, res: ServerRespon
 			let result;
 			try {
 				result = req.headers["upload-offset"] !== undefined
-					? await jobs.uploadChunk(job, req.iterator({ destroyOnReturn: false }), Number(req.headers["upload-offset"]), Number(req.headers["upload-length"]))
+					? await jobs.uploadChunk(job, req.iterator({ destroyOnReturn: false }), Number(req.headers["upload-offset"]), Number(req.headers["upload-length"]), typeof req.headers["upload-replace"] === "string" ? req.headers["upload-replace"] : undefined)
 					: await jobs.upload(job, req.iterator({ destroyOnReturn: false }));
 			}
 			finally { req.setTimeout(0); }
