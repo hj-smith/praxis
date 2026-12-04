@@ -29,10 +29,17 @@ function ReadRoute() {
 	const t = useT();
 	const params = useSearchParams();
 	const filePath = params.get("filePath");
+	const sourceId = params.get("sourceId");
+	const initialPage = Number(params.get("page")) || undefined;
+	const highlight = params.has("highlight") ? Number(params.get("highlight")) : undefined;
+	const node = params.get("node");
+	const offset = Number(params.get("offset"));
+	const length = Number(params.get("length"));
 	return (
 		<div className="flex h-dvh min-w-0 flex-col">
 			<TopBar><span>{t("read.title")}</span></TopBar>
-			{filePath ? <Reader key={filePath} filePath={filePath} initialPage={Number(params.get("page")) || undefined} /> : <FilePicker />}
+			{filePath || sourceId ? <Reader key={sourceId ? [sourceId, initialPage, highlight, offset, length, node].join(":") : filePath}
+				filePath={filePath ?? ""} sourceId={sourceId} initialPage={initialPage} highlight={highlight} offset={offset} length={length} node={node} /> : <FilePicker />}
 		</div>
 	);
 }
@@ -187,21 +194,24 @@ function batches(paragraphs: string[]): number[][] {
 	return out;
 }
 
-function Reader({ filePath, initialPage }: { filePath: string; initialPage?: number }) {
+function Reader({ filePath, sourceId, initialPage, highlight, offset, length, node }: {
+	filePath: string; sourceId: string | null; initialPage?: number; highlight?: number; offset: number; length: number; node: string | null;
+}) {
 	const t = useT();
 	const { locale } = useI18n();
-	const storageKey = `lh.read.page:${filePath}`;
+	const storageKey = `lh.read.page:${sourceId ?? filePath}`;
 	const stored = (key: string) => typeof window === "undefined" ? null : localStorage.getItem(key);
 	const [page, setPage] = useState(() => initialPage ?? (Number(stored(storageKey)) || 1));
 	const [preview, setPreview] = useState<Preview>();
 	const [previewError, setPreviewError] = useState("");
 	const [retry, setRetry] = useState(0);
-	const [bilingual, setBilingual] = useState(() => stored("lh.read.bilingual") !== "0");
+	const [bilingual, setBilingual] = useState(() => highlight === undefined && stored("lh.read.bilingual") !== "0");
 	const [translations, setTranslations] = useState<Record<number, string | null>>({});
 	// Originals with words split by PDF line breaks rejoined, as the translation call returns them.
 	const [sources, setSources] = useState<Record<number, string>>({});
 	const [articleElement, setArticleElement] = useState<HTMLElement | null>(null);
 	const scroller = useRef<HTMLElement>(null);
+	const anchoredParagraph = useRef<HTMLElement>(null);
 	const wordActions = useMemo(() => createWordActions(t), [t]);
 
 	useEffect(() => {
@@ -209,7 +219,10 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 		const offline = () => { controller.abort(); setPreviewError(t("read.offline")); };
 		window.addEventListener("offline", offline, { once: true });
 		setPreview(undefined); setPreviewError(""); setTranslations({}); setSources({});
-		void readerJson<Preview>(`/api/library/preview?filePath=${encodeURIComponent(filePath)}&page=${page}`, { signal: controller.signal }).then((body) => {
+		const url = sourceId
+			? "/api/graph/sources/" + encodeURIComponent(sourceId) + "/text?page=" + page
+			: "/api/library/preview?filePath=" + encodeURIComponent(filePath) + "&page=" + page;
+		void readerJson<Preview>(url, { signal: controller.signal }).then((body) => {
 			if (controller.signal.aborted) return;
 			localStorage.setItem(storageKey, String(body.page));
 			setPreview(body); scroller.current?.scrollTo({ top: 0 });
@@ -217,9 +230,22 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 			if (!controller.signal.aborted) setPreviewError(error.message);
 		}).finally(() => window.removeEventListener("offline", offline));
 		return () => { controller.abort(); window.removeEventListener("offline", offline); };
-	}, [filePath, page, retry, storageKey, t]);
-
+	}, [filePath, sourceId, page, retry, storageKey, t]);
 	const paragraphs = useMemo(() => readerParagraphs(preview?.textMarkdown ?? "", preview?.kind), [preview]);
+	useEffect(() => {
+		const paragraph = anchoredParagraph.current;
+		if (!paragraph || page !== initialPage || highlight === undefined) return;
+		const term = paragraphs[highlight]?.slice(offset, offset + length).trim().toLowerCase();
+		let row: Element | undefined;
+		const frame = requestAnimationFrame(() => {
+			if (term) row = Array.from(paragraph.querySelectorAll("tr")).find((el) => el.textContent?.toLowerCase().includes(term));
+			row?.classList.add("bg-amber-500/25");
+			row?.setAttribute("data-source-match", "");
+			const focus = row ?? paragraph;
+			focus.scrollIntoView({ block: focus.clientHeight > window.innerHeight / 2 ? "start" : "center" });
+		});
+		return () => { cancelAnimationFrame(frame); row?.classList.remove("bg-amber-500/25"); row?.removeAttribute("data-source-match"); };
+	}, [paragraphs, page, initialPage, highlight, offset, length]);
 	// Foreign text is read in the interface language; Chinese text gets English, for writing practice.
 	const target = useMemo(() => {
 		const text = paragraphs.join("");
@@ -257,6 +283,8 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 			<div className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur">
 				<div className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 px-5 py-2.5">
 					<Link href="/read" className="text-sm text-primary underline underline-offset-4">{t("read.back")}</Link>
+					{node && <Link href={"/?" + new URLSearchParams({ node })} className="text-sm text-primary underline underline-offset-4"
+						data-testid="reader-back-to-graph">{t("graph.week2.backToGraph")}</Link>}
 					<span className="min-w-0 flex-1 truncate font-semibold" title={filePath}>{preview?.title ?? baseName(filePath)}</span>
 					<div className="flex rounded-md border text-sm" role="group">
 						<button type="button" aria-pressed={bilingual} onClick={() => toggle(true)} className={`px-2.5 py-1 ${bilingual ? "bg-accent font-medium" : "text-muted-foreground"}`}>{t("read.bilingual")}</button>
@@ -279,7 +307,9 @@ function Reader({ filePath, initialPage }: { filePath: string; initialPage?: num
 				)}
 				{preview && paragraphs.length > 0 && <p className="mb-4 text-xs text-muted-foreground">{t("read.hint")}</p>}
 				{paragraphs.map((text, i) => (
-					<section key={`${page}:${i}`} className="mb-5">
+					<section key={`${page}:${i}`} ref={page === initialPage && i === highlight ? anchoredParagraph : undefined}
+						data-testid={page === initialPage && i === highlight ? "reader-source-highlight" : undefined}
+						className={page === initialPage && i === highlight ? "mb-5 scroll-mt-20 rounded-md bg-amber-500/15 p-2 ring-1 ring-amber-500/60" : "mb-5"}>
 						<div data-source-message-id={`read-${page}-${i}`} data-word-block><MessageResponse>{sources[i] ?? text}</MessageResponse></div>
 						{bilingual && (
 							<div className="mt-1.5 border-l-2 border-primary/40 pl-3 text-muted-foreground" data-testid="reader-translation">

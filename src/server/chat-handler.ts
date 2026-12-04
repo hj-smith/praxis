@@ -149,6 +149,10 @@ const jobRunner = createJobRunner({
  *  quiz-triggered session runs (turn-service) and notes imports
  *  (/api/graph/import) hit the same single-flight registry. */
 export const extraction = createExtractionPipeline({
+	indexNotesSource: async (id, filePath, text) => {
+		const { indexImportedGraphSource } = await import("./graph-source.ts");
+		await indexImportedGraphSource(id, filePath, text);
+	},
 	...stores,
 	// [i18n] Resolve the graph language for each extraction/audit stage.
 	getPropositionLanguage: () => effectiveSettings().graph.propositionLanguage,

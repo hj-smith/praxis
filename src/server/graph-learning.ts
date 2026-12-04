@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { z } from "zod";
 import { APP_IDENTITY, piEngineForSpec } from "../agent/models.ts";
-import { graphNeighbors } from "../core/graph-learning.ts";
+import { graphConfusions, graphNeighbors } from "../core/graph-learning.ts";
 import { graphLearningStore } from "../store/graph-learning.ts";
 import { purposeDefault } from "./model-service-runtime.ts";
 import { readFileSync, statSync } from "node:fs";
@@ -40,7 +40,7 @@ export function nodeLesson(id: string, teach: boolean) {
 	return { propositions: [target, ...prerequisites.slice(0, PREREQUISITE_COUNT)].map(pick) };
 }
 
-function sourceAttachment(filePath: string): string | undefined {
+export function sourceAttachment(filePath: string): string | undefined {
 	// A browser import can retain just a relative name. Never resolve it
 	// against the server's working directory and attach an unrelated file.
 	if (!path.isAbsolute(filePath) && !filePath.startsWith("~/")) return undefined;
@@ -133,7 +133,7 @@ export function recentGraphSources() {
 }
 
 export const graphLightInput = z.discriminatedUnion("action", [
-	z.object({ action: z.literal("quiz"), nodeId: z.string().min(1).max(160) }),
+	z.object({ action: z.literal("quiz"), nodeId: z.string().min(1).max(160), contrastId: z.string().min(1).max(160).optional() }),
 	z.object({ action: z.literal("answer"), nodeId: z.string().min(1).max(160), quizId: z.uuid(), selectedIndex: z.number().int().min(0).max(3) }),
 	z.object({ action: z.literal("ask"), nodeId: z.string().min(1).max(160), question: z.string().trim().min(1).max(2000) }),
 	z.object({ action: z.literal("known"), nodeId: z.string().min(1).max(160), known: z.boolean() }),
@@ -184,10 +184,15 @@ export async function graphLightAction(
 	}
 	if (input.action === "answer") return learning.grade(node.id, input.quizId, input.selectedIndex, Date.now());
 
+	const contrast = input.action === "quiz" && input.contrastId
+		? graphConfusions(nodes, reviewView().confusionPairs, node.id).find(({ id }) => id === input.contrastId)
+		: undefined;
+	if (input.action === "quiz" && input.contrastId && !contrast) return null;
 	const neighbors = new Set(graphNeighbors(chains, node.id).premises);
 	const sourcePaths = new Map(stores.graphStore.readSources().map(({ id, filePath }) => [id, filePathLabel(filePath)]));
 	const context = {
 		node: { name: node.name, statement: node.statement },
+		contrast: contrast && { name: contrast.name, statement: contrast.statement },
 		premises: nodes.filter(({ id }) => neighbors.has(id)).map(({ name, statement }) => ({ name, statement })),
 		sources: [...new Set(node.provenance.flatMap(({ chatId }) => {
 			const name = sourcePaths.get(chatId) ?? stores.chatStore.getChat(chatId)?.title;
@@ -200,12 +205,13 @@ export async function graphLightAction(
 			JSON.stringify({ ...context, question: input.question }), signal);
 		return { answer };
 	}
-	const result = await complete(boundary +
+	const focus = contrast ? "Focus the question on the decisive difference between the target and the contrast proposition. " : "";
+	const result = await complete(boundary + focus +
 		'Write one concept check about the target proposition, solvable in 30 seconds. Use the proposition’s language. Test understanding, with 3 or 4 plausible options and exactly one correct answer. Return only JSON with keys "question" (string), "options" (string array), "correctIndex" (zero-based integer), "explanation" (one sentence).',
 		JSON.stringify(context), signal);
 	const check = textQuestion.parse(JSON.parse(result.slice(result.indexOf("{"), result.lastIndexOf("}") + 1)));
 	const id = randomUUID();
-	learning.add({ ...check, id, nodeId: node.id });
+	learning.add({ ...check, id, nodeId: node.id, ...(contrast && { contrastId: contrast.id }) });
 	return { id, question: check.question, options: check.options };
 }
 

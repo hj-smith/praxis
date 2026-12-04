@@ -1,5 +1,6 @@
 import type { GraphChain, GraphNode } from "./contracts/graph.ts";
 import type { NodeLearnMemory, NodeLearnState } from "./graph-terrain.ts";
+import { FIRE_ROUTE_CREDIT } from "./graph-learning.ts";
 import { inferenceDepths } from "./layout.ts";
 
 type RouteNode = Pick<GraphNode, "id">;
@@ -53,8 +54,19 @@ function postOrder(target: string, parents: ReadonlyMap<string, readonly string[
 	return ordered;
 }
 
-function routeSatisfied(state: NodeLearnState | undefined) {
-	return state?.stage === "lit" && !state.dueRing && !state.struggling;
+export function routeSatisfied(state: NodeLearnState | undefined) {
+	return !!state && !state.struggling && ((state.stage === "lit" && !state.dueRing)
+		|| (state.indirectGlow ?? 0) >= FIRE_ROUTE_CREDIT);
+}
+
+function orderedRoute(targetId: string, nodes: readonly RouteNode[], graph: RouteIndex) {
+	if (!graph.ids.has(targetId)) return [];
+	const depths = inferenceDepths(nodes, graph.chains.flatMap(({ conclusion, premises }) =>
+		premises.map((from) => ({ from, to: conclusion }))));
+	for (const parents of graph.parents.values()) {
+		parents.sort((a, b) => depths.get(a)! - depths.get(b)!);
+	}
+	return postOrder(targetId, graph.parents);
 }
 
 export function computeGraphRoute(
@@ -62,12 +74,7 @@ export function computeGraphRoute(
 	known: ReadonlySet<string> = new Set(),
 ) {
 	const graph = indexGraph(nodes, chains);
-	const depths = inferenceDepths(nodes, graph.chains.flatMap(({ conclusion, premises }) =>
-		premises.map((from) => ({ from, to: conclusion }))));
-	for (const parents of graph.parents.values()) {
-		parents.sort((a, b) => depths.get(a)! - depths.get(b)!);
-	}
-	const full = graph.ids.has(targetId) ? postOrder(targetId, graph.parents) : [];
+	const full = orderedRoute(targetId, nodes, graph);
 	const stations = full.filter((id) => !known.has(id) && !routeSatisfied(states.get(id)));
 	return {
 		full, stations, skippedCount: full.length - stations.length,
@@ -149,7 +156,7 @@ export function computeConclusionMap(
 	const isolated = nodes.filter(({ id }) => !graph.incoming.has(id) && !graph.children.has(id)).map(({ id }) => id);
 	if (!roots.length) return { conclusions: [], featured: [], isolated };
 	const sets = ancestorSets(graph, graph.ids, roots.length);
-	const lit = sets.mask(nodes.filter(({ id }) => states.get(id)?.stage === "lit").map(({ id }) => id));
+	const lit = sets.mask(nodes.filter(({ id }) => (states.get(id)?.stage === "lit" || routeSatisfied(states.get(id)))).map(({ id }) => id));
 	const ranked = roots.map(({ id, provenance }) => {
 		const coverage = sets.get(id);
 		return { id, count: countBits(coverage), lit: countBits(coverage, lit), importance: provenance?.length ?? 0, coverage };
@@ -199,17 +206,30 @@ export function computeGraphNextSteps(input: {
 	if (due.length) {
 		const sets = ancestorSets(graph, new Set(due), due.length);
 		const dueAt = (id: string) => Date.parse(memories?.get(id)?.due ?? "") || Infinity;
-		const ranked = due.map((id) => ({ id, covered: countBits(sets.get(id)) - 1 }))
-			.sort((a, b) => b.covered - a.covered || dueAt(a.id) - dueAt(b.id));
-		for (const step of ranked) add({ ...step, reason: "review" });
+		const ranked = due.map((id) => {
+			const coverage = sets.get(id);
+			return { id, coverage, count: countBits(coverage) };
+		});
+		ranked.sort((a, b) => b.count - a.count
+			|| (states.get(a.id)?.indirectGlow ?? 0) - (states.get(b.id)?.indirectGlow ?? 0)
+			|| dueAt(a.id) - dueAt(b.id));
+		const positions = new Map(due.map((id, i) => [id, i]));
+		const covered = sets.mask([]);
+		for (const { id, coverage } of ranked) {
+			const i = positions.get(id)!;
+			if (covered[i >>> 5]! & (1 << (i & 31))) continue;
+			const count = countBits(coverage, covered, true) - 1;
+			add({ id, covered: count, reason: "review" });
+			if (count >= 2) for (let word = 0; word < covered.length; word++) covered[word]! |= coverage[word]!;
+		}
 	}
-	const ready = (id: string) => !known?.has(id) && states.get(id)?.stage !== "lit" && (
+	const ready = (id: string) => !known?.has(id) && states.get(id)?.stage !== "lit" && !routeSatisfied(states.get(id)) && (
 		!graph.incoming.has(id) || graph.incoming.get(id)!.some(({ premises }) =>
 			premises.every((premise) => known?.has(premise) || routeSatisfied(states.get(premise))))
 	);
 	if (recentSource) {
 		const sourceNodes = nodes.filter(({ id }) => recentSource.ids.has(id));
-		const local = indexGraph(sourceNodes, graph.chains);
+		const local = sourceNodes.length === nodes.length ? graph : indexGraph(sourceNodes, graph.chains);
 		const roots = sourceNodes.filter(({ id }) => local.incoming.has(id) && !local.children.has(id));
 		if (roots.length) {
 			const sets = ancestorSets(local, local.ids, roots.length);
@@ -219,10 +239,45 @@ export function computeGraphNextSteps(input: {
 				const count = countBits(sets.get(id));
 				if (count > largest) { target = id; largest = count; }
 			}
-			const route = computeGraphRoute(target, nodes, graph.chains, states, known);
-			for (const id of route.stations) if (ready(id)) add({ id, reason: "source", source: recentSource.name });
+			for (const id of orderedRoute(target, nodes, graph)) if (ready(id)) add({ id, reason: "source", source: recentSource.name });
 		}
 	}
 	for (const { id } of nodes) if (ready(id)) add({ id, reason: "frontier" });
 	return steps;
+}
+
+export function graphProbeCandidates(nodes: readonly RouteNode[], chains: readonly RouteChain[]) {
+	const graph = indexGraph(nodes, chains);
+	const depths = inferenceDepths(nodes, graph.chains.flatMap(({ conclusion, premises }) =>
+		premises.map((from) => ({ from, to: conclusion }))));
+	return [...graph.ids].map((id) => {
+		const parents = new Set(graph.parents.get(id));
+		const children = new Set(graph.children.get(id));
+		return { id, depth: depths.get(id) ?? 0, bridge: parents.size + children.size + (parents.size && children.size ? 2 : 0) };
+	});
+}
+
+export function nextGraphProbe(
+	candidates: ReturnType<typeof graphProbeCandidates>,
+	answers: readonly { id: string; correct: boolean }[],
+) {
+	if (answers.length >= 5) return undefined;
+	const depths = new Map(candidates.map(({ id, depth }) => [id, depth]));
+	const asked = new Set(answers.map(({ id }) => id));
+	let low = -Infinity, high = Infinity;
+	for (const { id, correct } of answers) {
+		const depth = depths.get(id);
+		if (depth === undefined) continue;
+		if (correct) low = Math.max(low, depth);
+		else high = Math.min(high, depth);
+	}
+	const unused = candidates.filter(({ id }) => !asked.has(id));
+	const bounded = unused.filter(({ depth }) => low < depth && depth < high);
+	if (!bounded.length && answers.length >= 3) return undefined;
+	const pool = bounded.length ? bounded : unused;
+	if (!pool.length) return undefined;
+	const range = pool.reduce<[number, number]>(([min, max], { depth }) => [Math.min(min, depth), Math.max(max, depth)], [Infinity, -Infinity]);
+	const middle = (range[0] + range[1]) / 2;
+	return pool.sort((a, b) => Math.abs(a.depth - middle) - Math.abs(b.depth - middle)
+		|| b.bridge - a.bridge || a.id.localeCompare(b.id))[0];
 }

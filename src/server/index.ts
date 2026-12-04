@@ -113,3 +113,6 @@ export { gradeWebReview } from "./web-review.ts";
 export { modelServicesRequest } from "./model-services.ts";
 
 export { purposeDefault } from "./model-service-runtime.ts";
+
+export { graphStudyDetail, graphSourcePage } from "./graph-source.ts";
+export { graphNoteInput, graphNotes } from "./graph-notes.ts";
