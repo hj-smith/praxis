@@ -6,9 +6,9 @@
  * outside that the docs require us to copy: public/ and .next/static/.
  * This script finishes the job and sanity-checks the result — including
  * the exclusion that keeps the repo's real data/ OUT of the bundle
- * (see next.config.ts outputFileTracingExcludes). It also removes exact
- * build-only paths the tracer sweeps in: plugin authoring projects,
- * old installers and the development Electron runtime. Broad trace exclusions break externals.
+ * (see next.config.ts outputFileTracingExcludes). Keep the traced runtime
+ * dependencies and runtime assets, and drop checkout artifacts accidentally
+ * copied by the tracer.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -63,6 +63,87 @@ for (const secret of ["auth.json", ...subscriptionSecrets, ".env", ".env.local"]
 	}
 }
 
+// Dynamic filesystem access may trace the entire checkout, including worktree
+// metadata and tests. Curate the standalone root, leaving dependency trees
+// intact: packages use their own dist/ and data/ at runtime.
+const payloadEntries = new Set([
+	".next", "core-plugins.json", "LICENSE", "NOTICE", "node_modules",
+	"package.json", "public", "resources", "server.js", "skills", "src",
+]);
+const buildOnly = fs.readdirSync(STANDALONE).filter(name => !payloadEntries.has(name));
+for (const extra of [...buildOnly, path.join("node_modules", "electron")]) {
+	const target = path.join(STANDALONE, extra);
+	if (exists(target)) {
+		fs.rmSync(target, { recursive: true, force: true });
+		console.log(`[build-server] removed build-only payload: ${extra}`);
+	}
+}
+
+// Next embeds the build root in both copies of its config. These fields are
+// used during tracing and compilation. The generated server already chdirs
+// into its own directory and uses that directory as its runtime root.
+function removeBuildRoots(config) {
+	delete config.outputFileTracingRoot;
+	delete config.repoRoot;
+	if (config.turbopack) delete config.turbopack.root;
+}
+const entryPath = path.join(STANDALONE, "server.js");
+const entry = fs.readFileSync(entryPath, "utf8");
+const configLine = /^const nextConfig = (\{.*\})\r?$/m;
+if (!configLine.test(entry)) throw new Error("[build-server] Cannot find Next's serialized standalone config.");
+// electron-builder turns Windows directory links into absolute junctions.
+// Resolve Next's aliases from the original package locations instead, so
+// nested dependencies and the identities of the modules stay intact.
+const aliasModules = path.join(STANDALONE, ".next", "node_modules");
+const packageAliases = {};
+const aliasPaths = [];
+if (process.platform === "win32" && exists(aliasModules)) {
+	const payloadRoot = fs.realpathSync(STANDALONE) + path.sep;
+	for (const match of fs.readdirSync(aliasModules, { recursive: true, withFileTypes: true })) {
+		if (!match.isSymbolicLink()) continue;
+		const alias = path.join(match.parentPath, match.name);
+		const target = fs.realpathSync(alias);
+		if (!target.startsWith(payloadRoot) || !fs.statSync(target).isDirectory()) {
+			throw new Error(`[build-server] Invalid standalone package alias: ${match.name}`);
+		}
+		const targetParts = path.relative(STANDALONE, target).split(path.sep);
+		const modulesIndex = targetParts.lastIndexOf("node_modules");
+		if (modulesIndex < 0) throw new Error(`[build-server] Alias target is outside node_modules: ${match.name}`);
+		const name = targetParts.slice(modulesIndex + 1).join("/");
+		const parentPath = targetParts.slice(0, modulesIndex).join("/");
+		packageAliases[path.relative(aliasModules, alias).split(path.sep).join("/")] = [name, parentPath];
+		aliasPaths.push(alias);
+	}
+}
+const aliasResolver = Object.keys(packageAliases).length ? `
+const packageAliases = new Map(Object.entries(${JSON.stringify(packageAliases)}));
+const { pathToFileURL: aliasFileURL } = require("node:url");
+require("node:module").registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const parts = specifier.split("/");
+    const nameLength = specifier.startsWith("@") ? 2 : 1;
+    const alias = packageAliases.get(parts.slice(0, nameLength).join("/"));
+    if (!alias) return nextResolve(specifier, context);
+    const [name, parentPath] = alias;
+    const request = [name, ...parts.slice(nameLength)].join("/");
+    const parentURL = aliasFileURL(path.join(__dirname, parentPath, "package.json")).href;
+    return nextResolve(request, { ...context, parentURL });
+  }
+});
+` : "";
+fs.writeFileSync(entryPath, entry.replace(configLine, (_line, json) => {
+	const config = JSON.parse(json);
+	removeBuildRoots(config);
+	return `${aliasResolver}const nextConfig = ${JSON.stringify(config)}`;
+}));
+for (const alias of aliasPaths) fs.unlinkSync(alias);
+
+const manifestPath = path.join(STANDALONE, ".next", "required-server-files.json");
+const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+removeBuildRoots(manifest.config);
+manifest.appDir = manifest.relativeAppDir || ".";
+fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+
 // Assemble plugin assets only after refusing unsafe traced data/credentials.
 // Runtime native plugin loader is deliberately outside Next's module graph.
 // Copy it explicitly: external plugin entries must be loaded by native Node,
@@ -71,7 +152,6 @@ copyTree(path.join(ROOT, "scripts", "plugin-loader.cjs"), path.join(STANDALONE, 
 try {
 	const core = path.join(ROOT, "core-plugins"), packagedCore = path.join(STANDALONE, "core-plugins");
 	validateCorePackages(ROOT, core);
-	fs.rmSync(packagedCore, { recursive: true, force: true });
 	copyTree(core, packagedCore);
 	validateCorePackages(ROOT, packagedCore);
 } catch (error) {
@@ -82,22 +162,6 @@ try {
 // Reassemble from current source, never reuse a potentially stale dev download.
 // Ship the complete portable skill plus its static ZIP; no application toolchain.
 buildPluginAuthoring({ root: ROOT, standalone: true });
-
-// 2c) Payload curation (2026-10-11): the trace sweep can copy repo-root
-// plugins/ (authoring sources/tests), dist/ (previous installers), and the development Electron
-// runtime (the demo helper's dev-only require). Neither belongs in the
-// server: packaged helpers use process.execPath, the app's own binary.
-// Remove ONLY these standalone-root paths AFTER tracing — excluding a
-// generic dist/** earlier broke pi-ai / pi-agent-core's runtime dist/.
-// Never touch ROOT/dist or ROOT/node_modules/electron (the running app
-// and the build runtime); native canvas/resvg packages stay untouched.
-for (const extra of ["plugins", "dist", path.join("node_modules", "electron")]) {
-	const target = path.join(STANDALONE, extra);
-	if (exists(target)) {
-		fs.rmSync(target, { recursive: true, force: true });
-		console.log(`[build-server] removed build-only payload: ${extra}`);
-	}
-}
 
 // 3) Sanity: the runtime-read prompt assets must be present (the teacher
 //    agent reads them from disk at request time).

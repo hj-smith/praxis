@@ -3,12 +3,12 @@
 # Build: npm run desktop:client  →  dist/desktop-client/Praxis-<version>-win-x64-setup.exe
 # The installer puts Praxis in the Start menu and on the desktop. Window and
 # address settings stay in %APPDATA%\LearnHarness\remote-window.json
-# (electron/main.cjs keeps that app name), so earlier clients carry over.
+# (electron/main.cjs keeps that app name in remoteOnly builds), so earlier clients carry over.
 appId: com.hjsmith.praxis.desktop
 productName: Praxis
 extraMetadata:
   # Package name sets the install folder (%LOCALAPPDATA%\Programs\praxis);
-  # it must differ from the full LearnHarness app's folder.
+  # it must differ from the standalone app's folder (Programs/learnharness).
   name: praxis
   remoteOnly: true
   version: 1.2.0

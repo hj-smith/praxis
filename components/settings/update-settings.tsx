@@ -93,6 +93,7 @@ export function UpdateSettings({
 					<>
 						{status && <span className="block" role="status" data-testid="update-status">{status}</span>}
 						{active && <span className="block">{t("settings.manualUpdateHint")}</span>}
+						{homepage && <a href={homepage} target="_blank" rel="noopener noreferrer" className="block underline-offset-2 hover:text-foreground hover:underline" data-testid="source-code">{t("settings.sourceCode")}</a>}
 						{releaseNotes && <a href={releaseNotes} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:text-foreground hover:underline" data-testid="release-notes">{t("settings.releaseNotes")}</a>}
 					</>
 				}
