@@ -5,8 +5,7 @@
  * tool part. Implements core/ports.ts JobStore. Idioms: sync fs, id-guarded
  * filenames, JSON with tab indentation. Writes are small and rare (activity
  * line updates); read-modify-write sections contain no awaits. Plugin-linked
- * jobs require atomic replacement before linkage is acknowledged. Native jobs
- * retain the Windows held-file compatibility fallback (owner integration q22).
+ * jobs require atomic replacement before linkage is acknowledged.
  */
 
 import * as fs from "node:fs";
@@ -27,14 +26,10 @@ function jobFile(id: string): string {
 	return path.join(/* turbopackIgnore: true */ JOBS_DIR, `${id}.json`);
 }
 
-/** Use the shared retry/cleanup law, but never truncate a plugin-linked job.
- * Metadata also makes a builtin job strict: accepted plugin linkage must stay
- * readable even when its worker is native. A malformed/missing plugin identity
- * cannot grant plugin-kind jobs permission to fall back in place. */
+/** Plugin-linked records also sync their directory entry for recovery. */
 function writeJob(record: JobRecord): void {
 	const strict = record.kind === "plugin" || record.plugin !== undefined;
 	writeFileAtomicSync(jobFile(record.id), JSON.stringify(record, null, "\t"), {
-		allowInPlaceFallback: !strict,
 		...(strict ? { mode: 0o600 } : {}),
 	});
 	if (strict && process.platform !== "win32") {
@@ -71,8 +66,20 @@ function getJob(id: string): JobRecord | null {
 	const file = jobFile(id);
 	const parsed = readJsonIfExists(file);
 	if (parsed === undefined) return null;
-	if (parsed === null) throw new StoreFileError(file, "内容格式不对");
-	return parsed as JobRecord;
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new StoreFileError(file, "内容格式不对");
+	const row = parsed as Partial<JobRecord>;
+	const createdAt = typeof row.createdAt === "string" ? row.createdAt : new Date(0).toISOString();
+	return {
+		...row,
+		id,
+		kind: row.kind ?? (row.plugin ? "plugin" : "pdf"),
+		status: row.status ?? "error",
+		chatId: typeof row.chatId === "string" ? row.chatId : "",
+		toolCallId: typeof row.toolCallId === "string" ? row.toolCallId : "",
+		activity: typeof row.activity === "string" ? row.activity : "",
+		createdAt,
+		updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : createdAt,
+	};
 }
 
 /** Merge a partial patch into the record (identity fields are immutable).
@@ -106,7 +113,7 @@ function listJobs(chatId: string): JobRecord[] {
 				const job = getJob(f.slice(0, -5));
 				return job?.chatId === chatId ? [job] : [];
 			} catch (error) {
-				if (error instanceof StoreFileError) return [];
+				if (error instanceof StoreFileError) { console.warn(error.message); return []; }
 				throw error;
 			}
 		})

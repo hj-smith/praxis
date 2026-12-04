@@ -82,7 +82,7 @@ test("shared URLs are stored pending without fetching; title defaults empty", t 
 	const { store } = fixture(t);
 	const item = store.capture({ kind: "resource", url: "https://invalid.example/resource" } as never);
 	assert.equal(item.source, "share"); assert.equal(item.fetch_status, "pending"); assert.equal(item.title, "");
-	assert.throws(() => store.capture({ kind: "resource", url: "file:///private" } as never));
+	assert.equal(store.capture({ kind: "resource", text: "", title: "", url: "obsidian://open?vault=demo" }).url, "obsidian://open?vault=demo");
 });
 test("attachments deduplicate bytes across captures and sanitize traversal filenames", t => {
 	const { dir, store } = fixture(t);

@@ -11,7 +11,7 @@ import type { PlanEdge, PlanNode, PlanTree } from "./contracts.ts";
  * Invariants enforced everywhere:
  * - Node ids are unique and non-empty; every edge endpoint references an
  *   existing node.
- * - The structure is a DAG: no self-loops, no duplicate edges, no cycles.
+ * - The structure is a DAG: no self-loops or cycles.
  * - `version` increments on every successful STATE-CHANGING op. True no-ops
  *   (setCurrent to the already-current node, markDone of an already-done
  *   node) return the input tree unchanged — version drives UI re-animation,
@@ -37,9 +37,6 @@ function assertValidNode(node: PlanNode): void {
 	if (!node || typeof node.id !== "string" || node.id.trim() === "") {
 		throw new PlanTreeError("Every node needs a non-empty `id` (a stable slug like 'chain-rule-intuition').");
 	}
-	if (typeof node.title !== "string" || node.title.trim() === "") {
-		throw new PlanTreeError(`Node "${node.id}" needs a non-empty \`title\`.`);
-	}
 }
 
 function nodeMap(nodes: PlanNode[]): Map<string, PlanNode> {
@@ -61,7 +58,7 @@ function requireNode(map: Map<string, PlanNode>, id: string, what: string): void
 }
 
 function edgeKey(from: string, to: string): string {
-	return `${from}\u0000${to}`;
+	return JSON.stringify([from, to]);
 }
 
 /**
@@ -87,16 +84,12 @@ function createsCycle(edges: PlanEdge[], from: string, to: string): boolean {
 	return false;
 }
 
-/** Full edge validation against existing nodes/edges: endpoints exist, no self-loop, no duplicate, acyclic. */
-function assertValidEdge(from: string, to: string, nodes: PlanNode[], existingEdges: PlanEdge[]): void {
-	const map = nodeMap(nodes); // also re-validates nodes on createTree
+/** Full edge validation against existing nodes/edges: endpoints exist, no self-loop, acyclic. */
+function assertValidEdge(from: string, to: string, map: Map<string, PlanNode>, existingEdges: PlanEdge[]): void {
 	requireNode(map, from, "Edge `from`");
 	requireNode(map, to, "Edge `to`");
 	if (from === to) {
 		throw new PlanTreeError(`Edge "${from}" → "${to}" is a self-loop — a node can't require itself.`);
-	}
-	if (existingEdges.some((e) => e.from === from && e.to === to)) {
-		throw new PlanTreeError(`Edge "${from}" → "${to}" already exists — duplicate edges are not allowed.`);
 	}
 	if (createsCycle(existingEdges, from, to)) {
 		throw new PlanTreeError(
@@ -111,18 +104,20 @@ function assertValidEdge(from: string, to: string, nodes: PlanNode[], existingEd
 /** Build a fresh tree (version 1) from node and edge lists, validating all invariants. */
 export function createTree(nodes: PlanNode[], edges: PlanEdge[]): PlanTree {
 	const map = nodeMap(nodes);
-	for (const e of edges) {
-		requireNode(map, e.from, "Edge `from`");
-		requireNode(map, e.to, "Edge `to`");
-	}
 	const accepted: PlanEdge[] = [];
+	const seen = new Set<string>();
 	for (const e of edges) {
-		// Each edge is checked against the ones already accepted, so any
-		// violation names the culprit edge.
-		assertValidEdge(e.from, e.to, nodes, accepted);
+		const key = edgeKey(e.from, e.to);
+		if (seen.has(key)) continue;
+		assertValidEdge(e.from, e.to, map, accepted);
+		seen.add(key);
 		accepted.push({ from: e.from, to: e.to });
 	}
-	return { nodes: nodes.map((n) => ({ ...n })), edges: accepted, version: 1 };
+	return {
+		nodes: nodes.map(node => ({ ...node, title: typeof node.title === "string" ? node.title : "" })),
+		edges: accepted,
+		version: 1,
+	};
 }
 
 // The per-node mutation ops (addNode/updateNode/removeNode/addEdge/removeEdge/

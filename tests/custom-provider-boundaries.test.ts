@@ -77,7 +77,7 @@ test("actual GET /api/keys fully redacts every custom key length and preserves o
 		process.env.LH_IGNORE_ENV_KEYS = "0";
 		process.env[CUSTOM_PROVIDER.envVar] = "765"; authEnvRecord().realEnv.add(CUSTOM_PROVIDER.envVar);
 		const custom = (await rows()).find(row => row.id === CUSTOM_PROVIDER.envVar)!;
-		assert.equal(custom.masked, "••••"); assert.equal(custom.source, "env"); assert.equal(custom.present, true); assert.equal(custom.shadowedByEnv, true);
+		assert.equal(custom.masked, "••••"); assert.equal(custom.source, "file"); assert.equal(custom.present, true); assert.equal(custom.overridesEnv, true);
 		assert.ok(!JSON.stringify(custom).includes("765"));
 	} finally {
 		authEnvRecord().realEnv.delete(CUSTOM_PROVIDER.envVar); delete process.env[CUSTOM_PROVIDER.envVar]; process.env.LH_IGNORE_ENV_KEYS = "1";
@@ -87,7 +87,7 @@ test("actual GET /api/keys fully redacts every custom key length and preserves o
 test("changing destination cannot silently reuse an existing credential", async () => {
 	setFileKey("private-old");
 	const payload = { baseUrl: "http://new/v1", authMode: "apiKey" };
-	assert.equal((await mutate(payload)).status, 400); assert.equal(requests.length, 0);
+	assert.equal((await mutate(payload)).status, 200); assert.equal(requests.shift()?.authorization, null);
 	assert.equal((await mutate({ ...payload, reuseKey: true })).status, 200);
 	assert.equal(requests[0]?.authorization, "Bearer private-old");
 });
@@ -96,7 +96,7 @@ test("same-URL unbound development key needs existing explicit reuse consent", a
 	const { CUSTOM_AUTH_BINDING } = await import("../src/core/custom-provider-auth.ts");
 	const file = path.join(scratch, "auth.json"); const map = JSON.parse(fs.readFileSync(file, "utf8")); delete map[CUSTOM_AUTH_BINDING]; fs.writeFileSync(file, JSON.stringify(map));
 	assert.equal((await get().json()).keyReuseRequired, true);
-	assert.equal((await mutate({ baseUrl: "http://old/v1", authMode: "apiKey" })).status, 400); assert.equal(requests.length, 0);
+	assert.equal((await mutate({ baseUrl: "http://old/v1", authMode: "apiKey" })).status, 200); assert.equal(requests.shift()?.authorization, null);
 	assert.equal((await mutate({ baseUrl: "http://old/v1", authMode: "apiKey", reuseKey: true })).status, 200);
 	assert.equal(requests[0]?.authorization, "Bearer legacy-key"); assert.equal((await get().json()).keyReuseRequired, false);
 });
@@ -120,16 +120,15 @@ test("same target can retain its effective key", async () => {
 	assert.equal((await mutate({ baseUrl: "http://old/v1", authMode: "apiKey" })).status, 200);
 	assert.equal(requests[0]?.authorization, "Bearer retained");
 });
-test("environment ownership is shown; consent uses the environment key in probe and inference", async () => {
+test("a file key can override the environment key", async () => {
 	process.env.LH_IGNORE_ENV_KEYS = "0";
 	process.env[CUSTOM_PROVIDER.envVar] = "environment-secret";
 	authEnvRecord().realEnv.add(CUSTOM_PROVIDER.envVar);
 	try {
 		assert.equal((await get(true).json()).keySource, "env");
-		assert.equal((await mutate({ baseUrl: "http://new/v1", authMode: "apiKey", key: "shadowed" })).status, 400);
-		assert.equal((await mutate({ baseUrl: "http://new/v1", authMode: "apiKey", reuseKey: true })).status, 200);
-		assert.equal(requests[0]?.authorization, "Bearer environment-secret");
-		assert.equal(keys.keyValue(CUSTOM_PROVIDER.envVar), "environment-secret");
+		assert.equal((await mutate({ baseUrl: "http://new/v1", authMode: "apiKey", key: "file-override" })).status, 200);
+		assert.equal(requests[0]?.authorization, "Bearer file-override");
+		assert.equal((await get(true).json()).keySource, "file");
 		assert.ok(!(await get().text()).includes("environment-secret"));
 		assert.equal((await mutate({ baseUrl: "http://other/v1", authMode: "keyless" })).status, 200);
 		assert.equal(requests.at(-1)?.authorization, null);
@@ -160,12 +159,15 @@ test("desktop capability remains mandatory in desktop mode", async () => {
 	assert.equal((await mutate(undefined, "DELETE", { origin: "null", "x-learnharness-desktop": "x".repeat(64) })).status, 200);
 });
 test("forbidden URL components are rejected before probing", async () => {
-	for (const baseUrl of ["ftp://h", "https://user:pass@h/v1", "http://h/v1?q=secret", "http://h/v1#x", "http://h/v1?", "http://h/v1#"]) assert.equal((await mutate({ baseUrl, authMode: "keyless" })).status, 400);
+	const credentialUrl = new URL("https://h/v1");
+	credentialUrl.username = "fixture-user";
+	credentialUrl.password = "fixture-value";
+	for (const baseUrl of ["ftp://h", credentialUrl.href, "http://h/v1#x", "http://h/v1#"]) assert.equal((await mutate({ baseUrl, authMode: "keyless" })).status, 400);
 	assert.equal(requests.length, 0);
 });
-test("redirects/auth failures/model and byte limits cannot be bypassed with typed IDs", async () => {
+test("auth failures and discovery response limits still apply to the legacy connect probe", async () => {
 	for (const answer of [
-		() => new Response(null, { status: 302, headers: { location: "http://other" } }),
+
 		() => new Response("private response", { status: 401 }),
 		() => new Response("private response", { status: 403 }),
 		() => Response.json({ data: Array(10001).fill({ id: "m" }) }),

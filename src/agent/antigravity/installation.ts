@@ -29,15 +29,15 @@ export function needsAntigravityLogin(text: string): boolean {
 	return /authentication required|not logged in|not signed in|unauthenticated|please log in|please sign in|not authenticated|login required|sign.in required/i.test(text);
 }
 
-type ModelsOutput = { ok: boolean; stdout: string; stderr: string };
+type ModelsOutput = { ok: boolean; stdout: string; stderr: string; error?: string };
 
-export function parseAntigravityStatus({ ok, stdout, stderr }: ModelsOutput): AntigravityStatus {
+export function parseAntigravityStatus({ ok, stdout, stderr, error }: ModelsOutput): AntigravityStatus {
 	if (needsAntigravityLogin(stdout + "\n" + stderr)) return { state: "not-signed-in" };
 	const models = stdout.split(/\r?\n/).flatMap((line) => {
-		const fields = /^([a-z0-9][a-z0-9._-]*)\t([\p{L}\p{N} ()+._-]{1,100})$/u.exec(line.trim());
-		return fields ? [{ id: fields[1]!, label: fields[2]! }] : [];
+		const [id, label] = line.split("\t").map(field => field.trim());
+		return id && label ? [{ id, label }] : [];
 	});
-	return ok && models.length ? { state: "ready", models } : { state: "check-failed" };
+	return ok && models.length ? { state: "ready", models } : { state: "check-failed", ...(error || stderr.trim() ? { error: error || stderr.trim() } : {}) };
 }
 
 function readModels(binary: string): Promise<ModelsOutput> {
@@ -46,10 +46,10 @@ function readModels(binary: string): Promise<ModelsOutput> {
 			cwd: tmpdir(), env: externalCliEnv(), windowsHide: true, maxBuffer: 64 * 1024,
 		}, (error, stdout, stderr) => {
 			clearTimeout(timeout);
-			resolve({ ok: !error, stdout, stderr });
+			resolve({ ok: !error, stdout, stderr, error: error?.message });
 		});
 		const timeout = setTimeout(() => {
-			resolve({ ok: false, stdout: "", stderr: "" });
+			resolve({ ok: false, stdout: "", stderr: "", error: "Antigravity model discovery timed out." });
 			void stopProcessTree(child);
 		}, 10_000);
 		child.stdin?.end();
@@ -63,5 +63,5 @@ export async function inspectAntigravityInstallation(
 	const binary = findBinary();
 	if (!binary) return { state: "not-found" };
 	try { return parseAntigravityStatus(await probe(binary)); }
-	catch { return { state: "check-failed" }; }
+	catch (error) { return { state: "check-failed", error: error instanceof Error ? error.message : String(error) }; }
 }

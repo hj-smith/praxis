@@ -31,14 +31,19 @@ await import("../../src/server/keys.ts");
 if (mode === "inspect") {
 	const { piModels, piEngineForSpec } = await import("../../src/agent/models.ts");
 	const { normalizeContext } = await import("@earendil-works/pi-ai");
-	const enabled = Boolean(piModels().getProvider("custom"));
+	let enabled = false;
+	let statusIds: string[] = [];
+	let storageError: string | undefined;
 	let reason: string | undefined;
 	try {
+		enabled = Boolean(piModels().getProvider("custom"));
 		const engine = piEngineForSpec({ provider: "custom", id: "m" });
 		reason = (await engine.streamFn(engine.model, normalizeContext({ messages: [{ role: "user", content: "fixture", timestamp: 0 }] }), {}).result()).stopReason;
 	} catch { reason = "refused"; }
 	const { keyStatuses } = await import("../../src/server/keys.ts");
-	console.log(JSON.stringify({ enabled, reason, requests, statusIds: keyStatuses().map(row => row.id), metadataInEnv: process.env.__learnharness_custom_provider_binding !== undefined }));
+	try { statusIds = keyStatuses().map(row => row.id); }
+	catch (error) { storageError = (error as Error).message; }
+	console.log(JSON.stringify({ enabled, reason, requests, statusIds, storageError, metadataInEnv: process.env.__learnharness_custom_provider_binding !== undefined }));
 } else {
 	const route = await import("../../app/api/custom-provider/route.ts");
 	const get = route.GET(new Request("http://localhost/api/custom-provider"));

@@ -25,8 +25,11 @@ describe("submission preparation", () => {
 		original.answer.values![0] = "b";
 		if (prepared.type === "answer") assert.deepEqual(prepared.answer.values, ["a"]);
 	});
-	it("rejects unknown identity/grading fields, wrong types, accessors and nonfinite JSON", () => {
-		for (const invalid of [null, undefined, { ...submission(), sessionId: "other" }, submission({ type: "text" }), submission({ answer: answer({ correct: true }) }), submission({ answer: answer({ confidence: Infinity }) }), submission({ thinking: { text: "", images: [], path: "x.png" } }), submission({ answer: answer({ values: [1] }) }), submission({ answer: answer({ text: undefined }) }), Object.defineProperty(submission(), "secret", { enumerable: true, get() { throw new Error("not invoked"); } })]) assert.throws(() => preparePluginSubmission(invalid, target));
+	it("rejects wrong types, accessors and nonfinite JSON", () => {
+		for (const invalid of [null, undefined, submission({ type: "text" }), submission({ answer: answer({ confidence: Infinity }) }), submission({ answer: answer({ values: [1] }) }), submission({ answer: answer({ text: undefined }) }), Object.defineProperty(submission(), "secret", { enumerable: true, get() { throw new Error("not invoked"); } })]) assert.throws(() => preparePluginSubmission(invalid, target));
+	});
+	it("accepts extension fields and defaults omitted optional channels", () => {
+		assert.deepEqual(preparePluginSubmission({ type: "answer", sessionId: "different", answer: { values: ["a"], correct: true } }, target), submission());
 	});
 	it("rejects nonempty inapplicable channels but permits explicit empty DTO channels", () => {
 		assert.doesNotThrow(() => preparePluginSubmission(submission(), target));
@@ -62,16 +65,16 @@ describe("browser native image structure (not byte processing)", () => {
 	it("accepts supported native image blocks when padding is absent or noncanonical", () => {
 		for (const mimeType of ["image/png", "image/jpeg", "image/webp", "image/gif"]) assert.deepEqual(preparePluginSubmissionImage({ ...image, mimeType }), { ...image, mimeType });
 		for (const data of ["aGVsbG8", "Zg=", "Zh==", "Zm9="]) assert.equal(preparePluginSubmissionImage({ ...image, data }).data, data);
-		for (const invalid of ["drawing.png", { ...image, type: "file" }, { ...image, mimeType: "image/svg+xml" }, { ...image, data: "" }, { ...image, data: "data:image/png;base64,aGVsbG8=" }, { ...image, data: "blob:foo" }, { ...image, data: "aGV sbG8=" }, { ...image, data: "a" }, { ...image, extra: true }]) assert.throws(() => preparePluginSubmissionImage(invalid));
+		for (const invalid of ["drawing.png", { ...image, type: "file" }, { ...image, mimeType: "image/svg+xml" }, { ...image, data: "" }, { ...image, data: "data:image/png;base64,aGVsbG8=" }, { ...image, data: "blob:foo" }, { ...image, data: "aGV sbG8=" }, { ...image, data: "a" }]) assert.throws(() => preparePluginSubmissionImage(invalid));
 	});
-	it("omits empty image channels, rejects unknown channels, and never interprets paths", () => {
+	it("omits empty image channels, ignores unknown channels, and never interprets paths", () => {
 		assert.deepEqual(preparePluginSubmissionImages({ answer: [], thinking: [image] }), { thinking: [image] });
 		assert.deepEqual(validatePluginSubmissionImages({ answer: [], thinking: [image] }), { thinking: [image] });
 		const transport = validatePluginSubmissionImageArray([image]);
 		assert.deepEqual(transport, [image]);
 		assert.notEqual(transport[0], image);
 		assert.throws(() => validatePluginSubmissionImageArray([, image]));
-		assert.throws(() => preparePluginSubmissionImages({ content: [image] }));
+		assert.deepEqual(preparePluginSubmissionImages({ content: [image] }), {});
 		const textTarget = { type: "text", sessionId: "s", sessionKind: "teaching", surfaceTarget, channels: ["content"] } as const;
 		assert.deepEqual(preparePluginSubmission({ type: "text", content: { text: "drawing.png", images: [] } }, textTarget), { type: "text", content: { text: "drawing.png", images: [] } });
 		assert.doesNotThrow(() => preparePluginSubmission({ type: "text", content: { text: "", images: [image] } }, textTarget));

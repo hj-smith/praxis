@@ -11,6 +11,7 @@ import {
 	maskKey,
 } from "../core/auth-keys.ts";
 import { authStore, readAuthVars } from "../store/auth.ts";
+import { StoreFileError } from "../store/read-file.ts";
 import { isSubscriptionProvider, subscriptionConnected } from "../agent/subscription-connections.ts";
 import { customProviderAvailable, installCustomProviderSource } from "./custom-provider.ts";
 import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
@@ -121,7 +122,7 @@ function keyStatus(
 	const envValue = env[id];
 	const fileValue = Object.hasOwn(fileVars, id) ? fileVars[id] : undefined;
 	const custom = id === CUSTOM_PROVIDER.envVar;
-	const customUsesEnv = custom && realEnv.has(id) && envValue !== undefined;
+	const customUsesEnv = custom && fileValue === undefined && realEnv.has(id) && envValue !== undefined;
 	const live = customUsesEnv ? envValue : fileValue ?? envValue;
 	const source = customUsesEnv ? "env" : fileValue !== undefined ? "file" : envValue !== undefined ? "env" : "none";
 	return {
@@ -130,12 +131,12 @@ function keyStatus(
 		present: live !== undefined,
 		masked: live === undefined ? null : custom ? "••••" : `${maskKey(live)} (${live.trim().length} chars)`,
 		source,
-		overridesEnv: !custom && source === "file" && envValue !== undefined,
+		overridesEnv: source === "file" && envValue !== undefined,
 		shadowedByEnv: customUsesEnv && fileValue !== undefined && envValue !== fileValue,
 	};
 }
 
-/** Management reports read errors. Runtime callers can still inspect env keys. */
+/** Surface file read errors to callers of both key inventories. */
 export function keyStatuses(reportReadErrors = false): AuthKeyStatus[] {
 	const ignored = envKeysIgnored();
 	const record = boot();
@@ -157,7 +158,7 @@ export function keyValue(id: string): string | undefined {
 	const vars = authStore.authVars();
 	const file = Object.hasOwn(vars, id) ? vars[id] : undefined;
 	const env = fallbackEnv(id, boot());
-	return id === CUSTOM_PROVIDER.envVar ? env ?? file : file ?? env;
+	return file ?? env;
 }
 
 export function providerKeyPresent(provider: string): boolean {
@@ -187,5 +188,9 @@ export function deleteKey(id: string): AuthKeyStatus {
 	return keyStatus(id, {}, { [id]: fallbackEnv(id, record) }, record.realEnv);
 }
 
-initAuthEnv();
+try { initAuthEnv(); }
+catch (error) {
+	if (!(error instanceof StoreFileError)) throw error;
+	console.warn("[auth]", error.message);
+}
 installCustomProviderSource();

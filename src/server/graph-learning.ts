@@ -47,7 +47,8 @@ export function sourceAttachment(filePath: string): string | undefined {
 	try {
 		const fullPath = resolveSourcePath(filePath, resolvePolicy(fileAccessPolicy()));
 		return statSync(fullPath).isFile() ? fullPath : undefined;
-	} catch {
+	} catch (error) {
+		console.warn("[graph] Unable to read source attachment:", error instanceof Error ? error.message : String(error));
 		return undefined;
 	}
 }
@@ -133,17 +134,17 @@ export function recentGraphSources() {
 }
 
 export const graphLightInput = z.discriminatedUnion("action", [
-	z.object({ action: z.literal("quiz"), nodeId: z.string().min(1).max(160), contrastId: z.string().min(1).max(160).optional() }),
-	z.object({ action: z.literal("answer"), nodeId: z.string().min(1).max(160), quizId: z.uuid(), selectedIndex: z.number().int().min(0).max(3) }),
-	z.object({ action: z.literal("ask"), nodeId: z.string().min(1).max(160), question: z.string().trim().min(1).max(2000) }),
-	z.object({ action: z.literal("known"), nodeId: z.string().min(1).max(160), known: z.boolean() }),
+	z.object({ action: z.literal("quiz"), nodeId: z.string().min(1), contrastId: z.string().min(1).optional() }),
+	z.object({ action: z.literal("answer"), nodeId: z.string().min(1), quizId: z.uuid(), selectedIndex: z.number().int().min(0).max(3) }),
+	z.object({ action: z.literal("ask"), nodeId: z.string().min(1), question: z.string().trim().min(1) }),
+	z.object({ action: z.literal("known"), nodeId: z.string().min(1), known: z.boolean() }),
 ]);
 
 const textQuestion = z.object({
-	question: z.string().trim().min(1).max(500),
-	options: z.array(z.string().trim().min(1).max(300)).min(3).max(4),
+	question: z.string().trim().min(1),
+	options: z.array(z.string().trim().min(1)).min(3).max(4),
 	correctIndex: z.number().int().min(0),
-	explanation: z.string().trim().min(1).max(500),
+	explanation: z.string().trim().min(1),
 }).refine(({ options, correctIndex }) => correctIndex < options.length && new Set(options).size === options.length);
 
 export async function graphLearningCompletion(systemPrompt: string, content: string, signal: AbortSignal) {
@@ -156,19 +157,18 @@ export async function graphLearningCompletion(systemPrompt: string, content: str
 		streamFn: engine.streamFn,
 		finishTurn: () => ({ action: "end" }),
 	});
-	const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
 	const abort = () => agent.abort();
-	deadline.throwIfAborted();
-	deadline.addEventListener("abort", abort, { once: true });
+	signal.throwIfAborted();
+	signal.addEventListener("abort", abort, { once: true });
 	try {
 		await agent.prompt({ role: "user", timestamp: Date.now(), content });
-		deadline.throwIfAborted();
+		signal.throwIfAborted();
 		const last = agent.state.messages.findLast((message) => message.role === "assistant");
 		if (!last || ["length", "error", "aborted"].includes(last.stopReason)) throw new Error(last?.errorMessage ?? "graph_learning_model_failed");
 		const text = last.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("").trim();
 		if (!text) throw new Error("graph_learning_model_empty");
 		return text;
-	} finally { deadline.removeEventListener("abort", abort); }
+	} finally { signal.removeEventListener("abort", abort); }
 }
 
 export async function graphLightAction(

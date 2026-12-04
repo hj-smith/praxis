@@ -4,8 +4,7 @@
  * writeFileAtomicSync(file, text) writes a temp beside the target, fsyncs it,
  * and renames it over the target. On this path readers see the old bytes or
  * the complete new bytes. Callers keep building the exact bytes and keep
- * their own mkdirSync. Previously in-place writers explicitly opt into the
- * Windows compatibility fallback; previously atomic writers do not.
+ * their own mkdirSync.
  *
  *   writeFileAtomicSync(file, JSON.stringify(record, null, "\t"));
  *   writeFileAtomicSync(AUTH_FILE, text, { mode: 0o600 }); // secrets
@@ -17,11 +16,8 @@
  *  - No locking: two writers of one file still race, and the last one wins.
  *  - Windows refuses to rename over files another process holds open
  *    (antivirus, the Search indexer, backup tools). The rename is retried for
- *    about 100 ms, blocking the thread. If still held, only callers with
- *    allowInPlaceFallback save in place (the pre-#403 interruption risk),
- *    and never through a symlink.
- *    The fsynced temp stays until that write lands, and is kept if it fails
- *    midway. Other callers throw, leaving the old file untouched.
+ *    about 100 ms. If replacement fails, the old file and the complete
+ *    temporary copy are preserved.
  *  - Rename replaces the named path, including a symlink, not its referent.
  *  - Crashes can leave `<file>.tmp-<uuid>` beside the target. Store listings
  *    only read names ending in .json or .md, so they skip it.
@@ -35,35 +31,33 @@ import { randomUUID } from "node:crypto";
 const TEMP_MARKER = ".tmp-";
 const RENAME_RETRY_MS = 100;
 
-/** Replace `file` with `text` (UTF-8). Throws on failure, with the old file
- *  untouched, except when the in-place fallback fails midway: then the temp
- *  file beside it keeps the complete new bytes. */
-export function writeFileAtomicSync(file: string, text: string, options?: { mode?: number; allowInPlaceFallback?: boolean }): void {
+/** Replace the file atomically after the complete temporary copy is durable. */
+export function writeFileAtomicSync(
+	file: string,
+	data: string | Uint8Array,
+	options?: {
+		mode?: number;
+		beforeRename?: () => void;
+		/** @deprecated Accepted for existing callers; writes always remain atomic. */
+		allowInPlaceFallback?: boolean;
+	},
+): void {
 	const tmp = `${file}${TEMP_MARKER}${randomUUID()}`;
-	let target: number;
 	try {
 		const fd = fs.openSync(tmp, "wx", options?.mode ?? 0o666);
 		try {
-			if (options?.mode !== undefined) fs.fchmodSync(fd, options.mode); // umask may have cleared bits of the create mode
-			fs.writeFileSync(fd, text, "utf-8");
+			if (options?.mode !== undefined) fs.fchmodSync(fd, options.mode);
+			fs.writeFileSync(fd, data, "utf-8");
 			fs.fsyncSync(fd);
 		} finally {
 			fs.closeSync(fd);
 		}
-		// `file` goes to renameSync exactly as given: test fault hooks match on it.
-		if (renameRetryingSync(tmp, file, options?.allowInPlaceFallback ?? false)) return;
-		target = fs.openSync(file, "w"); // held past the retry: save in place, as before #403
+		options?.beforeRename?.();
 	} catch (error) {
-		removeTemp(tmp); // the target was not touched
+		removeTemp(tmp);
 		throw error;
 	}
-	try {
-		fs.writeFileSync(target, text, "utf-8"); // if this fails, the temp is kept: it is the only complete copy
-	} finally {
-		fs.closeSync(target);
-	}
-	console.warn(`[store] ${file} is held open by another program; saved it in place`);
-	removeTemp(tmp);
+	renameRetryingSync(tmp, file, options?.beforeRename);
 }
 
 /** Delete temp files that crashes left beside `file`. Call it after deleting `file`,
@@ -82,23 +76,20 @@ export function removeLeftoverTemps(file: string): void {
 	for (const name of names) if (name.startsWith(prefix)) removeTemp(path.join(path.dirname(file), name));
 }
 
-/** True when the rename landed. False only when the caller allows the
- *  Windows compatibility fallback and sharing violations outlast the retry. */
-function renameRetryingSync(tmp: string, file: string, allowInPlaceFallback: boolean): boolean {
+function renameRetryingSync(tmp: string, file: string, beforeRetry?: () => void): void {
 	const deadline = Date.now() + RENAME_RETRY_MS;
 	for (let delay = 5; ; delay = Math.min(delay * 2, 40)) {
 		try {
 			fs.renameSync(tmp, file);
-			return true;
+			return;
 		} catch (error) {
-			if (!isSharingViolation(error, file)) throw error;
-			if (Date.now() >= deadline) {
-				// Opening a symlink with "w" would truncate its referent instead of
-				// replacing the named path. Retrying may succeed; fallback must not.
-				if (allowInPlaceFallback && !fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+			if (!isSharingViolation(error, file)) {
+				removeTemp(tmp);
 				throw error;
 			}
-			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay); // sleep without spinning
+			if (Date.now() >= deadline) throw error;
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+			beforeRetry?.();
 		}
 	}
 }

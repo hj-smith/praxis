@@ -20,7 +20,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "lh-auth-store-"));
 process.env.LH_AUTH_FILE = path.join(TMP, "auth.json");
 
 // Import AFTER the env redirect — module-load-bound seam.
-const { authStore } = await import("../src/store/auth.ts");
+const { authStore, readCustomAuth, writeCustomAuth } = await import("../src/store/auth.ts");
 const { AUTH_FILE } = await import("../config.ts");
 const { StoreFileError } = await import("../src/store/read-file.ts");
 const { isSensitivePath, resolveSourcePath } = await import("../src/agent/tools/fs-shared.ts");
@@ -73,11 +73,24 @@ describe("AuthStore adapter", () => {
 			const original = Buffer.from(fixture);
 			fs.writeFileSync(AUTH_FILE, original);
 			const expected = (error: unknown) => error instanceof StoreFileError && error.file === AUTH_FILE && error.reason.startsWith(reason);
-			assert.deepEqual(authStore.authVars(), {}, "for use: no keys from a broken file, and no crash");
+			assert.throws(() => authStore.authVars(), expected);
 			assert.throws(() => authStore.setAuthVar("TAVILY_API_KEY", "tvly-2"), expected);
 			assert.throws(() => authStore.deleteAuthVar("OPENAI_API_KEY"), expected);
 			assert.deepEqual(fs.readFileSync(AUTH_FILE), original);
 		}
+	});
+
+	it("replaces damaged custom auth and preserves other entries in a readable map", () => {
+		const binding = { version: 1, id: "1".repeat(32), baseUrl: "https://example.test/v1", authMode: "apiKey" } as const;
+		fs.writeFileSync(AUTH_FILE, '{"KEEP":{"future":true},"CUSTOM_OPENAI_API_KEY":false}');
+		writeCustomAuth(binding, "fixture-key");
+		assert.deepEqual(readCustomAuth().binding, binding);
+		assert.equal(readCustomAuth().fileKey(), "fixture-key");
+		assert.deepEqual(JSON.parse(fs.readFileSync(AUTH_FILE, "utf8")).KEEP, { future: true });
+
+		fs.writeFileSync(AUTH_FILE, "{ broken");
+		writeCustomAuth(binding, "repaired-fixture");
+		assert.equal(readCustomAuth().fileKey(), "repaired-fixture");
 	});
 
 	it("delete removes just that var; absent delete = silent no-op", () => {

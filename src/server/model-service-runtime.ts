@@ -1,4 +1,4 @@
-import { createProvider, type Api, type Model } from "@earendil-works/pi-ai";
+import { createProvider, type Api, type Model, type ProviderStreams, type StreamOptions } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { readSettings } from "../store/settings.ts";
@@ -73,6 +73,39 @@ export function selectableServiceModels(saved: ServiceModel[], live?: readonly C
   return rows.filter(row => row.manual || advertised.has(row.id));
 }
 
+/** SDKs append the resource path to baseURL. Attach saved query parameters
+ * after that step so they reach both OpenAI and Anthropic request URLs. */
+export function withModelServiceQuery(api: ProviderStreams): ProviderStreams {
+  function request(model: Model<Api>, options?: StreamOptions) {
+    const base = new URL(model.baseUrl);
+    const params = base.searchParams;
+    const query = [...params];
+    base.search = "";
+    const send = options?.fetch ?? globalThis.fetch;
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin === base.origin) {
+        for (const [name, value] of query) url.searchParams.append(name, value);
+      }
+      return send(input instanceof Request ? new Request(url, input) : url, init);
+    };
+    return { model: { ...model, baseUrl: base.toString().replace(/\/$/, "") }, options: { ...options, fetch } };
+  }
+  return {
+    ...api,
+    stream(model, context, options) {
+      if (!model.baseUrl.includes("?")) return api.stream(model, context, options);
+      const routed = request(model, options);
+      return api.stream(routed.model, context, routed.options);
+    },
+    streamSimple(model, context, options) {
+      if (!model.baseUrl.includes("?")) return api.streamSimple(model, context, options);
+      const routed = request(model, options);
+      return api.streamSimple(routed.model, context, { ...options, fetch: routed.options.fetch });
+    },
+  };
+}
+
 export function managedServiceProvider(service: ModelService, live?: CustomModel[]) {
   const baseUrl = normalizeBaseUrl(service.baseUrl ?? "");
   if (!baseUrl) throw new Error("invalid_base_url");
@@ -113,10 +146,7 @@ export function managedServiceProvider(service: ModelService, live?: CustomModel
         pin,
       ),
     ),
-    api:
-      service.type === "anthropic"
-        ? anthropicMessagesApi()
-        : openAICompletionsApi(),
+    api: withModelServiceQuery(service.type === "anthropic" ? anthropicMessagesApi() : openAICompletionsApi()),
   });
 }
 

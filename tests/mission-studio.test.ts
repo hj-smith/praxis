@@ -218,11 +218,12 @@ describe("MissionStore atomic persistence in isolated directory", () => {
 			fs.writeFileSync(path.join(scratch, "corrupt.json"), "{not-valid-json", "utf-8");
 
 			const listed = store.listMissions();
-			assert.equal(listed.length, 2);
+			assert.equal(listed.length, 3);
+			assert.match(listed[2]!.title, /无法读取/);
 			assert.deepEqual(
 				listed.map((m) => m.id),
-				["msn_beta", "msn_alpha"],
-				"newest updatedAt appears first and temp/corrupt files are ignored",
+				["msn_beta", "msn_alpha", "corrupt"],
+				"newest updatedAt appears first, and a damaged record has a visible row",
 			);
 
 			const loadedAlpha = store.getMission("msn_alpha");
@@ -244,10 +245,10 @@ describe("MissionStore atomic persistence in isolated directory", () => {
 			const { trashedAt, ...trashedOnDisk } = JSON.parse(fs.readFileSync(alphaFile, "utf-8"));
 			assert.equal(new Date(trashedAt).toISOString(), trashedAt);
 			assert.deepEqual(trashedOnDisk, legacy);
-			assert.deepEqual(store.listMissions().map((m) => m.id), ["msn_beta"]);
-			assert.deepEqual(store.listMissions({ trashed: true }), [{ ...loadedAlpha, trashedAt }]);
-			assert.deepEqual(store.restoreMission("msn_alpha"), loadedAlpha);
-			assert.deepEqual(store.listMissions(), listed);
+			assert.deepEqual(store.listMissions().map((m) => m.id), ["msn_beta", "corrupt"]);
+			assert.deepEqual(store.listMissions({ trashed: true }), [{ ...legacy, version: loadedAlpha.version, trashedAt }]);
+			assert.deepEqual(store.restoreMission("msn_alpha"), { ...legacy, version: loadedAlpha.version });
+			assert.deepEqual(store.listMissions().map((mission) => mission.id), listed.map((mission) => mission.id));
 			assert.deepEqual(store.listMissions({ trashed: true }), []);
 			assert.deepEqual(JSON.parse(fs.readFileSync(alphaFile, "utf-8")), legacy);
 

@@ -51,7 +51,7 @@ async function abortable<T>(value: T | Promise<T>, signal: AbortSignal): Promise
 	finally { signal.removeEventListener("abort", abort); }
 }
 const canonical = (value: unknown): string => JSON.stringify(value, (_k, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
-function inferenceOptions(value?: PluginInferenceOptions): PluginInferenceOptions {
+export function inferenceOptions(value?: PluginInferenceOptions): PluginInferenceOptions {
 	const { temperature, maxTokens, cacheRetention, reasoning, thinkingBudgets, toolChoice, timeoutMs, maxRetries, maxRetryDelayMs, metadata } = value ?? {};
 	return Object.fromEntries(Object.entries({
 		temperature, maxTokens, cacheRetention, reasoning, thinkingBudgets, toolChoice, timeoutMs, maxRetries, maxRetryDelayMs, metadata,

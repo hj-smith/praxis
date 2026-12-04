@@ -1,6 +1,5 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { writeFileAtomicSync } from "./atomic-write.ts";
+import { mkdirSync } from "node:fs";
 import { learningCardSchema, type LearningCard } from "../core/learning-card.ts";
 import { readJsonIfExists, StoreFileError } from "./read-file.ts";
 import { dataPath, dataWriteTarget } from "./data-path.ts";
@@ -12,14 +11,13 @@ export function createLearningCardStore(dataDir: string) {
 		return dataPath(directory, name);
 	}
 	const name = (id: string, version: string) => {
-		if (!/^[a-f0-9]{64}$/.test(version) || !id || id.length > 256) throw new Error("Invalid card identity");
+		if (!/^[a-f0-9]{64}$/.test(version) || !id) throw new Error("Invalid card identity");
 		return `${encodeURIComponent(id).replace(/\./g, "%2E")}.${version}.json`;
 	};
 	function write(filename: string, value: unknown, fence: () => void) {
 		fence();
 		const target = dataWriteTarget(file(filename));
-		const temporary = dataPath(path.dirname(target), `${randomUUID()}.tmp`);
-		writeFileSync(temporary, JSON.stringify(value), { flag: "wx", mode: 0o600 }); fence(); renameSync(temporary, target);
+		writeFileAtomicSync(target, JSON.stringify(value), { mode: 0o600, beforeRename: fence });
 	}
 	return {
 		lockPath: () => file("research.lock"),

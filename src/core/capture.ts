@@ -6,20 +6,20 @@ export const captureSchema = z.object({
 	kind: z.enum(["question", "confusion", "resource", "goal", "language_gap"]),
 	text: z.string().default(""),
 	context: z.string().optional(),
-	url: z.url().refine(value => /^https?:\/\//i.test(value), "Only HTTP(S) URLs are supported").optional(),
+	url: z.url().optional(),
 	title: z.string().default(""),
-	event_id: z.string().min(1).max(256).optional(),
+	event_id: z.string().min(1).optional(),
 	attachment: z.object({
-		filename: z.string().min(1).max(512),
-		mime: z.string().max(150),
+		filename: z.string().default(""),
+		mime: z.string().default(""),
 		base64: z.string(),
 	}).optional(),
 }).refine(value => value.text.trim() || value.title.trim() || value.url || value.attachment, "Supply text, a title, a URL, or an attachment");
 export const teachingFlagSchema = z.object({
-	prop_ids: z.array(z.string().min(1).max(256)).min(1),
-	evidence: z.string().trim().min(1),
+	prop_ids: z.array(z.string().min(1)).min(1),
+	evidence: z.string().trim().default(""),
 	severity: z.enum(["low", "medium", "high"]),
-	event_id: z.string().min(1).max(256).optional(),
+	event_id: z.string().min(1).optional(),
 });
 export type CaptureInput = z.infer<typeof captureSchema>;
 export type TeachingFlagInput = z.infer<typeof teachingFlagSchema>;

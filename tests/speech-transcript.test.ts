@@ -12,7 +12,7 @@ after(() => rmSync(dataDir, { recursive: true, force: true }));
 const { writeSettings } = await import("../src/store/settings.ts");
 const { improveTranscript } = await import("../src/server/speech-transcript.ts");
 
-test("keeps the cleanup assignment separate from review and tries models in priority order", async (t) => {
+test("keeps the cleanup assignment separate from review and uses only the chosen model", async (t) => {
 	const speechTidy = { provider: "custom", id: "chosen-for-speech" };
 	const review = { provider: "claude-code", id: "opus" };
 	const settings = readModelServices({ modelServices: { defaults: { speechTidy, review } } });
@@ -20,28 +20,27 @@ test("keeps the cleanup assignment separate from review and tries models in prio
 	t.after(() => { writeSettings({ version: 1 }); });
 	writeSettings({ version: 1, modelServices: settings });
 	const tried: string[] = [];
-	const raw = "假的说法不对因为玻璃的质量没有变";
+	const raw = "假的说法一定不对因为玻璃的质量没有变";
 	const question = "甲认为一部分原子被挤出去了，甲的说法对吗？";
 	const result = await improveTranscript(raw, question, "zh", {
 		complete: async (spec, request) => {
 			tried.push(spec.id);
 			assert.match(JSON.stringify(request.messages), /甲认为一部分原子被挤出去了/);
-			if (tried.length < 3) throw new Error("model_unavailable");
-			return JSON.stringify({ text: "甲的说法不对，因为玻璃的质量没有变。" });
+			return JSON.stringify({ text: "甲的说法必定不对，因为玻璃的质量没有变。" });
 		},
 	});
-	assert.deepEqual(tried, ["chosen-for-speech", "workbuddy/deepseek-v4.1-flash", "workbuddy-ai/deepseek-v4.1-flash-sg"]);
-	assert.deepEqual(result, { text: "甲的说法不对，因为玻璃的质量没有变。", rawText: raw, postprocessed: true });
+	assert.deepEqual(tried, ["chosen-for-speech"]);
+	assert.deepEqual(result, { text: "甲的说法必定不对，因为玻璃的质量没有变。", rawText: raw, postprocessed: true });
 });
 
-test("allows spoken numbers to be formatted while rejecting changed values, precision, signs and order", async () => {
+test("allows spoken numbers to be formatted while rejecting changed values, precision, signs and order", async (t) => {
+	writeSettings({ version: 1, modelServices: { defaults: { speechTidy: { provider: "custom", id: "fixture" } } } });
+	t.after(() => writeSettings({ version: 1 }));
 	const raw = "甲用负五点零零摄氏度测了两次两次都提高百分之八";
 	const valid = "甲用 -5.00 °C 测了 2 次，2 次都提高 8%。";
-	let calls = 0;
 	const result = await improveTranscript(raw, "温度实验", "zh", {
-		complete: async () => JSON.stringify({ text: calls++ === 0 ? valid.replace("-5.00", "5.00") : valid }),
+		complete: async () => JSON.stringify({ text: valid }),
 	});
-	assert.equal(calls, 2);
 	assert.equal(result.text, valid);
 	assert.equal(result.postprocessed, true);
 	for (const changed of [
@@ -114,4 +113,11 @@ test("foreign spoken analysis fallback forwards verbatim speech without question
 	const response = await proxy(new Request("http://local.test/api/speech/analyze", { method: "POST", body: form }), "analyze");
 	assert.equal(response.status, 200);
 	assert.deepEqual(await response.json(), { transcript, lang: "en", analysisFailed: true });
+});
+
+test("without a chosen cleanup model, returns the original without invoking a provider", async () => {
+	writeSettings({ version: 1 });
+	const text = "第一，一个想法";
+	const result = await improveTranscript(text, "", "zh", { complete: async () => assert.fail("unexpected provider call") });
+	assert.deepEqual(result, { text, rawText: text, postprocessed: false });
 });

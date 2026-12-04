@@ -11,9 +11,10 @@ import {
   modelServicesSchema,
   type ModelService,
 } from "../core/model-services.ts";
-import { normalizeBaseUrl, AUTH_PROVIDER_KEYS, isExternalCliProvider } from "../core/index.ts";
+import { normalizeBaseUrl, modelServiceUrl, AUTH_PROVIDER_KEYS, isExternalCliProvider } from "../core/index.ts";
 import { customBindingMatches } from "../core/custom-provider-auth.ts";
 import { readSettings, writeSettings } from "../store/settings.ts";
+import { AUTH_FILE } from "../../config.ts";
 import { StoreFileError } from "../store/read-file.ts";
 import { authStore } from "../store/auth.ts";
 import { piModels, piEngineForSpec } from "../agent/models.ts";
@@ -74,8 +75,7 @@ function servicesView() {
     ).map(model => ({ ...model, ...(gatewayModelUnlisted(id, baseUrl, model.id) ? { offline: true } : {}) })) : undefined;
     return {
       id,
-      // The legacy custom endpoint is the local Magpie gateway on this machine.
-      name: saved?.name ?? (id === "custom" && /:3425(\/|$)/.test(cp?.baseUrl ?? "") ? "Magpie" : provider?.name ?? id),
+      name: saved?.name ?? provider?.name ?? id,
       type:
         saved?.type ??
         (isExternalCliProvider(id) ? "cli" : id === "custom" ? "openai" : "builtin"),
@@ -121,6 +121,27 @@ function servicesView() {
     })).filter((p) => !ids.has(p.id) && !trashedIds.has(p.id)),
   };
 }
+function servicesForEditor() {
+  try { return servicesView(); }
+  catch (error) {
+    if (!(error instanceof StoreFileError) || error.file !== AUTH_FILE) throw error;
+    const record = readSettings();
+    const settings = readModelServices(record);
+    const providers = [...settings.providers];
+    const custom = record?.customProvider;
+    if (custom && !providers.some(row => row.id === "custom")) {
+      providers.push(modelServiceSchema.parse({
+        id: "custom", name: "Custom", type: "openai", ...custom,
+        models: savedCustomServiceModels(custom),
+      }));
+    }
+    return {
+      providers, trashed: settings.trashed ?? [], defaults: settings.defaults, available: [],
+      addable: AUTH_PROVIDER_KEYS.filter(key => !providers.some(row => row.id === key.id)).map(key => ({ id: key.id, name: key.label })),
+      authError: error.message,
+    };
+  }
+}
 function writeServices(value: ReturnType<typeof readModelServices>, migrateCustomModels = false) {
   const record = readSettings() ?? { version: 1 };
   writeSettings({
@@ -146,8 +167,17 @@ function scrub(text: string, submittedKey?: unknown) {
   if (typeof submittedKey === "string" && submittedKey.trim()) {
     text = text.split(submittedKey.trim()).join("[redacted]");
   }
-  for (const value of [...Object.values(authStore.authVars()), ...AUTH_PROVIDER_KEYS.map(provider=>keyValue(provider.envVar)).filter((key): key is string=>Boolean(key))])
-    if (value.length > 6) text = text.split(value).join("[redacted]");
+  try {
+    for (const value of Object.values(authStore.authVars())) {
+      if (value.length > 6) text = text.split(value).join("[redacted]");
+    }
+  } catch (error) {
+    if (!(error instanceof StoreFileError)) throw error;
+  }
+  for (const name of AUTH_PROVIDER_KEYS.map(provider => provider.envVar)) {
+    const value = process.env[name];
+    if (value && value.length > 6) text = text.split(value).join("[redacted]");
+  }
   return text
     .replace(/(?:Bearer|sk-)[A-Za-z0-9_.\-]+/gi, "[redacted]")
     .slice(0, 500);
@@ -163,8 +193,11 @@ async function applyCustomServiceMutation(action: "save" | "purge", fields: Reco
 export async function modelServicesRequest(request: Request) {
   try {
     if (request.method === "GET") {
-      await refreshGatewayModels();
-      return Response.json(servicesView(), {
+      try { await refreshGatewayModels(); }
+      catch (error) {
+        if (!(error instanceof StoreFileError) || error.file !== AUTH_FILE) throw error;
+      }
+      return Response.json(servicesForEditor(), {
         headers: { "Cache-Control": "no-store" },
       });
     }
@@ -195,10 +228,15 @@ export async function modelServicesRequest(request: Request) {
       }
       settings.defaults = defaults;
       writeServices(settings);
-      return Response.json(servicesView());
+      return Response.json(servicesForEditor());
     }
-    const view = servicesView();
-    const known = view.providers.find((p) => p.id === body.provider?.id || p.id === body.id);
+    const repairingCustom = body.action === "save" && body.provider?.id === "custom";
+    const view = repairingCustom ? undefined : servicesForEditor();
+    const known = repairingCustom
+      ? settings.providers.find(p => p.id === "custom") ?? {
+          id: "custom", type: "openai", managed: false, baseUrl: record.customProvider?.baseUrl, authMode: record.customProvider?.authMode ?? "keyless",
+        }
+      : view?.providers.find(p => p.id === body.provider?.id || p.id === body.id);
     if (body.action === "delete" || body.action === "restore") {
       const deleting = body.action === "delete";
       const service = settings.providers.find((p) => p.id === body.id);
@@ -208,7 +246,7 @@ export async function modelServicesRequest(request: Request) {
       const existing = record.modelServices as { providers?: Array<{ id?: string; trashedAt?: string }> } | undefined;
       const providers = [...(Array.isArray(existing?.providers) ? existing.providers : [])];
       if (service) {
-        const index = providers.findIndex((p) => p?.id === service.id && modelServiceSchema.safeParse(p).success);
+        const index = providers.findIndex((p) => p?.id === service.id);
         const entry = { ...providers[index] };
         if (deleting) entry.trashedAt = new Date().toISOString();
         else delete entry.trashedAt;
@@ -217,10 +255,10 @@ export async function modelServicesRequest(request: Request) {
         providers.push(modelServiceSchema.parse({ ...known, trashedAt: new Date().toISOString() }));
       }
       writeSettings({ ...record, modelServices: { ...existing, providers } });
-      return Response.json(servicesView());
+      return Response.json(servicesForEditor());
     }
     if (body.action === "purge") {
-      const known = view.trashed.find((p) => p.id === body.id);
+      const known = view?.trashed.find((p) => p.id === body.id);
       if (!known) return Response.json({ error: "not_found" }, { status: 404 });
       if (known.managed) {
         settings.providers = settings.providers.filter(
@@ -248,12 +286,12 @@ export async function modelServicesRequest(request: Request) {
         if (settings.defaults[purpose]?.provider === known.id) delete settings.defaults[purpose];
       }
       writeServices(settings);
-      return Response.json(servicesView());
+      return Response.json(servicesForEditor());
     }
     if (body.action === "save") {
       const service = modelServiceSchema.parse({
         ...body.provider,
-        name: body.provider?.name?.trim() || body.provider?.baseUrl?.trim(),
+        name: body.provider?.name?.trim() || body.provider?.baseUrl?.trim() || "",
         trashedAt: undefined,
         id: known?.id ?? `service-${randomUUID()}`,
         managed: known?.managed ?? !body.builtin,
@@ -277,47 +315,31 @@ export async function modelServicesRequest(request: Request) {
           { error: "unsupported_protocol" },
           { status: 400 },
         );
-      if (
-        service.managed &&
-        service.authMode === "apiKey" &&
-        !body.key &&
-        !serviceCredential(service)
-      )
-        return Response.json({ error: "key_required" }, { status: 400 });
-      if (
-        known &&
-        ((normalizeBaseUrl(known.baseUrl) !== normalizeBaseUrl(service.baseUrl ?? "") && known.keyPresent) || known.keyNeedsReentry) &&
-        service.authMode === "apiKey" &&
-        !body.key?.trim()
-      )
-        return Response.json({ error: "new_key_required" }, { status: 400 });
       let discoveryWarning: string | undefined;
       let discovered: Awaited<ReturnType<typeof discoverModels>> | undefined;
       const cp = record.customProvider;
       if (
         service.id === "custom" &&
-        (body.key ||
-          normalizeBaseUrl(service.baseUrl ?? "") !== cp?.baseUrl ||
-          service.authMode !== cp?.authMode ||
+        (body.key || body.reuseKey ||
+          normalizeBaseUrl(service.baseUrl ?? "") !== (cp?.baseUrl ?? "") ||
+          service.authMode !== (cp?.authMode ?? "keyless") ||
           !customBindingMatches(cp, customAuthState().binding))
       ) {
         const result = await applyCustomServiceMutation("save", {
           baseUrl: service.baseUrl,
           authMode: service.authMode,
           manualModels: service.models.filter(m => m.manual).map(m => m.id),
+          reuseKey: body.reuseKey,
           ...(body.key ? { key: body.key } : {}),
         }, service);
         if (!result.ok) return Response.json({ error: result.error }, { status: result.status });
-        return Response.json({ ...servicesView(), ...(result.discoveryWarning ? { discoveryWarning: scrub(result.discoveryWarning) } : {}) });
+        return Response.json({ ...servicesForEditor(), ...(result.discoveryWarning ? { discoveryWarning: scrub(result.discoveryWarning) } : {}) });
       } else {
         if (service.managed && service.type === "openai" && service.baseUrl &&
           (!known || service.baseUrl !== known.baseUrl || service.type !== known.type || service.authMode !== known.authMode || body.key)) {
           const key = service.authMode === "apiKey" ? body.key || serviceCredential(service) : undefined;
           discovered = await discoverModels(service.baseUrl, key);
-          if (!discovered.ok) {
-            if (discovered.redirected) return Response.json({ error: discovered.error }, { status: 502 });
-            discoveryWarning = discovered.error;
-          }
+          if (!discovered.ok) discoveryWarning = discovered.error;
         }
         if (body.key) {
           if (service.managed)
@@ -333,12 +355,12 @@ export async function modelServicesRequest(request: Request) {
       latest.providers = latest.providers.filter((p) => p.id !== service.id).concat(service);
       writeServices(latest, service.id === "custom");
       if (discovered?.ok) setGatewayModels(service.id, service.baseUrl!, discovered.models);
-      return Response.json({ ...servicesView(), ...(discoveryWarning ? { discoveryWarning: scrub(discoveryWarning) } : {}) });
+      return Response.json({ ...servicesForEditor(), ...(discoveryWarning ? { discoveryWarning: scrub(discoveryWarning) } : {}) });
     }
     if (!known)
       return Response.json({ error: "save_provider_first" }, { status: 400 });
     const service = modelServiceSchema.parse(known);
-    if ((body.action === "discover" || body.action === "test") && known.keyNeedsReentry)
+    if ((body.action === "discover" || body.action === "test") && "keyNeedsReentry" in known && known.keyNeedsReentry)
       return Response.json({ error: "new_key_required" }, { status: 400 });
     if (body.action === "discover") {
       if (service.type === "cli")
@@ -349,7 +371,7 @@ export async function modelServicesRequest(request: Request) {
           piModels().getModels(service.id)[0]?.api === "anthropic-messages";
       if (anthropic) {
         const res = await fetch(
-          `${normalizeBaseUrl(service.baseUrl ?? "")}/models`,
+          modelServiceUrl(service.baseUrl ?? "", "models"),
           {
             headers: {
               "x-api-key": key ?? "",
