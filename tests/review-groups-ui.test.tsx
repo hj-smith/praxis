@@ -253,3 +253,43 @@ it("starts another round with an unsaved question and PATCHes a saved grade and 
 		assert.match(fixture.document.body.textContent!, /11\/11\/2026/);
 	} finally { await fixture.close(); }
 });
+
+it("renders Markdown tables, emphasis, and LaTeX math in quick review prompts, hints, expected answers, and rubrics", async () => {
+	const richQuestion: CompanionItem = {
+		...question,
+		prompt_text: [
+			"将 **2.0 L** MMA 单体本体聚合。已知：",
+			"",
+			"| 量 | 数值 |",
+			"|---|---|",
+			"| MMA 摩尔质量 | $100\\ \\text{g/mol}$ |",
+		].join("\n"),
+		expected: "浓度约为 **$9.4\\ \\text{mol/L}$**。",
+		rubric: ["写出 $c = \\rho / M$ 的换算"],
+		hints: { R1: "先算 **质量** $m = \\rho V$。", R2: "two", R3: "three" },
+	};
+	const fixture = await mountPluginChrome({ activate() {} }, <I18nProvider initialLocale="zh-CN"><ReviewRound /></I18nProvider>, {
+		prepareDom: reviewMedia,
+		fetch: async (url) => {
+			if (url === "/api/review") return Response.json(snapshot());
+			assert.equal(url, "/api/review/queue");
+			return Response.json({ data: { queue_token: "rich", items: [richQuestion] } });
+		},
+	});
+	try {
+		const button = (label: string) => [...fixture.document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.trim() === label)!;
+		await fixture.click(button("开始一轮 · 10 分钟"));
+		const prompt = fixture.document.querySelector('[data-testid="review-prompt"]')!;
+		assert.ok(prompt.querySelector("strong"), "prompt bold renders as <strong>");
+		assert.ok(prompt.querySelector("table"), "prompt Markdown table renders as <table>");
+		assert.ok(prompt.querySelector(".katex"), "prompt LaTeX renders with KaTeX");
+		assert.doesNotMatch(prompt.textContent!, /\*\*2\.0 L\*\*|\|---\|---\||\\text\{g\/mol\}/);
+		await fixture.click(button("给点提示"));
+		const hint = fixture.document.querySelector('[data-testid="review-hint-1"]')!;
+		assert.ok(hint.querySelector("strong") && hint.querySelector(".katex"), "hint renders Markdown and KaTeX");
+		await fixture.click(button("不会"));
+		const expected = fixture.document.querySelector('[data-testid="review-expected"]')!;
+		assert.ok(expected.querySelector("strong") && expected.querySelector(".katex"), "expected answer and rubric render Markdown and KaTeX");
+		assert.doesNotMatch(expected.textContent!, /\*\*\$9\.4|\\text\{mol\/L\}/);
+	} finally { await fixture.close(); }
+});
