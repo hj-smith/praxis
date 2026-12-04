@@ -177,7 +177,7 @@ both local servers and removes its temporary data afterwards.
 
 ## 找到 LearnHarness
 
-依次尝试：环境变量 `LH_URL` → 桌面版运行时写的 `%APPDATA%\LearnHarness\desktop-server.json`（地址 + 本次启动的接口密钥，桌面版退出时删除）→ `start-local.cmd` 的 `http://127.0.0.1:3000`。都连不上时，工具返回“LearnHarness 现在没有在运行……请在电脑上启动它”。LearnHarness 本身仍只监听 127.0.0.1，对外只有这个带 token 的 MCP。
+依次尝试：环境变量 `LH_URL`（若设置则使用该地址）→ `start-local.cmd` 的 `http://127.0.0.1:3000` → 桌面版运行时写的 `%APPDATA%\Praxis\desktop-server.json` 等运行文件（地址 + 本次启动的接口密钥，桌面版退出时删除，兼容旧 LearnHarness 路径）。都连不上时，工具返回“LearnHarness 现在没有在运行……请在电脑上启动它”。LearnHarness 本身仍只监听 127.0.0.1，对外只有这个带 token 的 MCP。
 
 ## 现在还做不了的
 
