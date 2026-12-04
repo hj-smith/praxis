@@ -8,6 +8,7 @@ import { readJsonIfExists } from "./read-file.ts";
 export interface GraphQuiz {
 	id: string;
 	nodeId: string;
+	contrastId?: string;
 	question: string;
 	options: string[];
 	correctIndex: number;
@@ -48,7 +49,10 @@ export function createGraphLearningStore(file: string) {
 				const correct = selectedIndex === quiz.correctIndex;
 				quiz.result = { selectedIndex, event: {
 					nodeId, chatId: `graph-quiz:${id}`, concludeCallId: id, source: "graph-quiz",
-					channel: "typed", grade: correct ? 3 : 1, correct, at,
+					channel: "typed", ...(quiz.contrastId && {
+						questionType: "contrast",
+						...(!correct && { confusionPair: [nodeId, quiz.contrastId] as [string, string] }),
+					}), grade: correct ? 3 : 1, correct, at,
 				} };
 				save(record);
 			}
