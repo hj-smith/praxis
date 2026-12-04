@@ -7,6 +7,7 @@ import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
 import { promptModelJson } from "./model-json.ts";
 import {
 	buildDeterministicWalkEpisode,
+	graphRouteWalkCandidates,
 	evaluateCheckpointDeterministically,
 	normalizeWalkSegments,
 	planWalkCandidates,
@@ -56,6 +57,7 @@ export interface WalkPlanRequest {
 	locale?: WalkLocale;
 	maxStops?: number;
 	fast?: boolean;
+	routeIds?: string[];
 }
 
 export type WalkApiPostRequest = WalkPlanRequest | WalkCheckpointRespondRequest;
@@ -445,17 +447,22 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		const locale: WalkLocale = request.locale === "en" ? "en" : "zh-CN";
 		const maxStops = Math.max(1, Math.trunc(request.maxStops ?? 5));
 		const nowMs = nowFn();
-		const overview = await getOverview(maxStops);
+		const routeIds = request.routeIds;
+		const candidates = routeIds ? (() => {
+			const { nodes, chains } = getGraph(deps.graphStore);
+			return graphRouteWalkCandidates(routeIds, nodes, chains);
+		})() : (await getOverview(maxStops)).candidates;
+		if (routeIds && !candidates.length) throw Object.assign(new Error("No remaining graph route stops"), { status: 404 });
 		const fallback = buildDeterministicWalkEpisode({
-			candidates: overview.candidates,
+			candidates,
 			locale,
 			episodeId: `walk_${nowMs.toString(36)}`,
 			nowIso: new Date(nowMs).toISOString(),
 		});
 
-		if (request.fast || !overview.candidates.length) return fallback;
+		if (request.fast || !candidates.length) return fallback;
 		const generator = deps.generateEpisodeWithModel ?? defaultGenerateWithModel;
-		const episode = await generator({ candidates: overview.candidates, locale, fallback });
+		const episode = await generator({ candidates, locale, fallback });
 		if (!episode) throw new Error("Audio Walk model returned no episode");
 		return episode;
 	}
@@ -676,6 +683,10 @@ export async function audioWalkPostResponse(
 	const action = payload.action ?? "plan";
 
 	if (action === "plan") {
+		const routeIds = payload.routeIds;
+		if (routeIds !== undefined && (!Array.isArray(routeIds) || !routeIds.every((id) => typeof id === "string"))) {
+			return Response.json({ error: "routeIds must be an array of node IDs" }, { status: 400 });
+		}
 		const locale: WalkLocale = payload.locale === "en" ? "en" : "zh-CN";
 		const maxStops = typeof payload.maxStops === "number" && Number.isFinite(payload.maxStops)
 			? Math.max(1, Math.trunc(payload.maxStops))
@@ -685,6 +696,7 @@ export async function audioWalkPostResponse(
 			locale,
 			maxStops,
 			fast: payload.fast === true,
+			routeIds,
 		}) }));
 	}
 

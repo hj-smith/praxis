@@ -13,6 +13,8 @@ import { MIN_CLUSTER_SIZE } from "../core/clusters.ts";
 import type { GraphNode, GraphSnapshot } from "../core/contracts.ts";
 import { createGraphHistory, type GraphHistoryChat } from "../core/graph-history.ts";
 import { deriveEpistemicMap } from "../core/graph-mutations.ts";
+import { graphAliases } from "../core/graph-refactor.ts";
+import { graphActivity } from "../core/graph-views.ts";
 import { formatChainLine } from "../core/chains.ts";
 import { sourceFileLabel } from "../core/source-label.ts";
 import {
@@ -74,6 +76,11 @@ function graphSources(nodes: readonly GraphNode[]) {
 function graphTerrain(records: readonly NonNullable<ReturnType<typeof stores.chatStore.getChat>>[], nodes: readonly GraphNode[]) {
 	const terrain = createTerrainHistory(records, nodes);
 	terrain.events.push(...graphLearningStore.events());
+	const aliases = graphAliases(nodes);
+	terrain.events = terrain.events.map((event) => {
+		const id = aliases.get(event.nodeId);
+		return id ? { ...event, nodeId: id } : event;
+	});
 	return terrain;
 }
 
@@ -101,10 +108,13 @@ export function graphOverview(): GraphOverview {
 		}
 	}
 	const positions = stores.graphStore.readPositions();
+	const aliases = graphAliases(graph.nodes);
 	return {
 		...geometry, nodes: nodes.map(graphNodeOutline),
 		chains: graph.chains.map((chain) => ({ ...chain, provenance: [] })),
 		sessions, fileSources, clusters, at, memories, terrainSessions: terrain.sessions, selfKnownIds: graphLearningStore.knownIds(), nodePins: graphNotes.pins(),
+		activity: graphActivity(graph.nodes, terrain, at),
+		...(aliases.size > 0 && { aliases: Object.fromEntries(aliases) }),
 		latestFileSourceId: sources.filter(({ id }) => Object.hasOwn(fileSources, id))
 			.sort((a, b) => b.importedAt.localeCompare(a.importedAt))[0]?.id,
 		hasHistory: nodes.length > 0 || listed.length > 0 || sources.length > 0 ||
@@ -125,10 +135,15 @@ export function graphHistoryView(): GraphHistoryView {
 	return {
 		terrain: graphTerrain([...records.values()], graph.nodes),
 		timeline: createGraphHistory({ nodeLines, chainLines, nodes: graph.nodes, chats: [...chats.values()], sources, mutations, epistemicLines }),
-		mutations: mutations.map(({ id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds, deletedNodes, deletedChains }) => ({
+		mutations: mutations.filter(({ kind }) => kind !== "structure-rows")
+			.map(({ id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds, deletedNodes, deletedChains, changes }) => ({
 			id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds,
 			deletedNodes: deletedNodes?.map(graphNodeOutline),
 			deletedChains,
+			...(changes && { changes: {
+				nodes: changes.nodes.map(({ id, before, after }) => ({ id, before: before.map(graphNodeOutline), after: after.map(graphNodeOutline) })),
+				chains: changes.chains,
+			} }),
 		})),
 	};
 }
@@ -153,6 +168,7 @@ export function graphChainTable(): Pick<GraphSnapshot, "propositions" | "chains"
 
 export function graphNodeDetail(id: string): GraphNodeDetail | null {
 	const graph = getGraph(stores.graphStore);
+	id = graphAliases(graph.nodes).get(id) ?? id;
 	const view = deriveView(graph);
 	const live = view.nodes.find((node) => node.id === id);
 	let node = live;

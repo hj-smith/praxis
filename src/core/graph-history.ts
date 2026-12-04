@@ -12,7 +12,7 @@ import {
 export interface GraphHistoryEvent {
 	id: string;
 	kind: "session" | "extraction" | "source" | "review";
-	subkind?: "deletion" | "restoration" | "simplification" | "epistemic";
+	subkind?: "deletion" | "restoration" | "simplification" | "epistemic" | "refactor" | "refactor-undo";
 	at: number;
 	title: string;
 	sourceId?: string;
@@ -195,6 +195,18 @@ export function createGraphHistory(input: GraphHistoryInput): GraphHistoryPayloa
 		if (mutation.kind === "merge") continue; // merge rows are already represented by raw nodeLines/chainLines
 		const at = recordedTime(mutation.at);
 		if (at === undefined) continue;
+		if (mutation.kind === "structure-rows") continue;
+		if (mutation.kind === "refactor" || mutation.kind === "undo-refactor") {
+			const subkind = mutation.kind === "refactor" ? "refactor" : "refactor-undo";
+			events.push({
+				id: eventId("extraction", subkind, mutation.id, at),
+				kind: "extraction", subkind, at,
+				title: subkind === "refactor" ? "Graph edit" : "Graph edit undone",
+				nodeIds: uniqueSorted(mutation.changes?.nodes.map(({ id }) => id) ?? []),
+				chainIds: uniqueSorted(mutation.changes?.chains.map(({ id }) => id) ?? []),
+			});
+			continue;
+		}
 		if (mutation.kind === "restore") {
 			events.push({
 				id: eventId("extraction", "restoration", mutation.id, at),

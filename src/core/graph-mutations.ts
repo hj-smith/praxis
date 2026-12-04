@@ -6,6 +6,7 @@
 
 import type { CoverageEntry, GraphChain, GraphNode, NotesSource, Position, ProvenancePoint, SessionCheckpoint } from "./contracts.ts";
 import type { SourcePlacement } from "./source-organization.ts";
+import type { GraphRowChanges } from "./graph-refactor.ts";
 
 // ─── Graph Lifecycle Mutation Ledger (`mutations.jsonl`) ────────────────────
 
@@ -16,6 +17,9 @@ export type GraphMutationKind =
 	| "delete-chain"
 	| "delete-session"
 	| "delete-sources"
+	| "refactor"
+	| "undo-refactor"
+	| "structure-rows"
 	| "restore";
 
 export interface GraphMutationRecord {
@@ -42,6 +46,8 @@ export interface GraphMutationRecord {
 	restoredMutationId?: string;
 	restoredNodeIds?: string[];
 	restoredChainIds?: string[];
+	/** Atomic structural patch, with raw assertion rows retained for undo. */
+	changes?: GraphRowChanges;
 	/** Optional diagnostic summary. */
 	note?: string;
 }
@@ -206,6 +212,9 @@ const VALID_MUTATION_KINDS: ReadonlySet<string> = new Set([
 	"delete-session",
 	"delete-sources",
 	"restore",
+	"refactor",
+	"undo-refactor",
+	"structure-rows",
 ]);
 
 export function isGraphMutationRecord(v: unknown): v is GraphMutationRecord {
@@ -232,6 +241,13 @@ export function isGraphMutationRecord(v: unknown): v is GraphMutationRecord {
 	if (v.restoredNodeIds !== undefined && !isStringArray(v.restoredNodeIds)) return false;
 	if (v.restoredChainIds !== undefined && !isStringArray(v.restoredChainIds)) return false;
 	if (v.note !== undefined && !isString(v.note)) return false;
+	if (v.kind === "refactor" || v.kind === "undo-refactor" || v.kind === "structure-rows") {
+		const validChanges = (rows: unknown, valid: (row: unknown) => boolean) =>
+			Array.isArray(rows) && rows.every((row) => isRecord(row) && isString(row.id) &&
+				Array.isArray(row.before) && row.before.every(valid) &&
+				Array.isArray(row.after) && row.after.every(valid));
+		return isRecord(v.changes) && validChanges(v.changes.nodes, isSnapshotNode) && validChanges(v.changes.chains, isSnapshotChain);
+	}
 	return v.kind !== "delete-sources" || hasSourceDeletionSnapshot(v);
 }
 
@@ -942,6 +958,17 @@ export function reconstructGraphAtTime(
 		.sort((a, b) => b.at - a.at || b.index - a.index);
 
 	for (const { m } of futureMutations) {
+		if (m.changes && m.kind !== "structure-rows") {
+			for (const { id, before } of m.changes.nodes) {
+				nodeMap.delete(id);
+				for (const node of before) mergeNodeInto(nodeMap, node);
+			}
+			for (const { before, after } of m.changes.chains) {
+				for (const chain of after) chainMap.delete(canonicalChainKey(chain.premises, chain.conclusion));
+				for (const chain of before) mergeChainInto(chainMap, chain);
+			}
+			continue;
+		}
 		if (m.kind === "restore") {
 			for (const id of m.restoredNodeIds ?? []) nodeMap.delete(id);
 			const restoredChains = new Set(m.restoredChainIds);

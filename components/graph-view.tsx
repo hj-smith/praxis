@@ -1,4 +1,6 @@
 "use client";
+import { GraphPathTree, GraphRefactor, GraphViewModes, GraphWalkButton } from "./graph-refactor";
+import { footprintIds, graphActivity, graphLevels, graphModeIds, type Footprint, type GraphMode } from "@/src/core";
 import { graphChatHref, readGraphReturn } from "@/lib/graph-journey";
 import { useT, englishT, type T } from "@/lib/i18n";
 
@@ -967,13 +969,13 @@ export function graphWithHistoricalNodes(snapshot: TerrainGraphSnapshot): Terrai
 	const impLinks = [...snapshot.impLinks];
 	const nodeSessions = { ...snapshot.nodeSessions };
 	for (const mutation of [...(snapshot.mutations ?? [])].reverse()) {
-		for (const node of mutation.deletedNodes ?? []) {
+		for (const node of [...(mutation.deletedNodes ?? []), ...(mutation.changes?.nodes.flatMap(({ before }) => before) ?? [])]) {
 			if (propositions.has(node.id)) continue;
 			propositions.set(node.id, node);
 			nodes.push(node);
 			nodeSessions[node.id] = [...new Set(node.provenance.map((point) => point.chatId))];
 		}
-		for (const chain of mutation.deletedChains ?? []) {
+		for (const chain of [...(mutation.deletedChains ?? []), ...(mutation.changes?.chains.flatMap(({ before }) => before) ?? [])]) {
 			if (!chains.has(chain.id)) chains.set(chain.id, chain);
 		}
 	}
@@ -1017,7 +1019,7 @@ export function GraphView({
 	const returnContext = useRef<ReturnType<typeof readGraphReturn>>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [liveSnapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
-	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at" | "selfKnownIds" | "latestFileSourceId" | "nodePins"> | null>(null);
+	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at" | "selfKnownIds" | "latestFileSourceId" | "nodePins" | "activity" | "aliases"> | null>(null);
 	const [historyRequested, setHistoryRequested] = useState(false);
 	const [historyData, setHistoryData] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
@@ -1038,13 +1040,21 @@ export function GraphView({
 	const viewingHistory = historicalTime !== null;
 	const timeline = useMemo(() => historyData?.timeline && ({
 		...historyData.timeline,
-		events: historyData.timeline.events.map((event) => event.subkind === "restoration"
-			? { ...event, title: t("graph.trashRestoration") } : event),
+		events: historyData.timeline.events.map((event) => {
+			const label = event.subkind === "restoration" ? "graph.trashRestoration"
+				: event.subkind === "refactor" ? "graph.refactor.editGraph"
+				: event.subkind === "refactor-undo" ? "graph.refactor.undone" : undefined;
+			return label ? { ...event, title: t(label) } : event;
+		}),
 	}), [historyData, t]);
 	const snapshot = useMemo(() => historyData && viewingHistory
 		? graphWithHistoricalNodes(historyData) : liveSnapshot, [liveSnapshot, historyData, viewingHistory]);
 	const [routeView, setRouteView] = useState<{ target: string; source?: string; stop: string | null; list: boolean }>();
 	const [conclusionSource, setConclusionSource] = useState<string>();
+	const [graphMode, setGraphMode] = useState<GraphMode>("map");
+	const [footprint, setFootprint] = useState<Footprint>(0);
+	const [treeRoot, setTreeRoot] = useState<string>();
+	const [refactorPanel, setRefactorPanel] = useState<"edit" | "ai" | null>(null);
 	const [showSkipped, setShowSkipped] = useState(false);
 	const [baseNotice, setBaseNotice] = useState<string>();
 	const [pendingKnown, setPendingKnown] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -1159,6 +1169,18 @@ export function GraphView({
 	}).map(({ id }) => id)), [diagnosticCandidates, learnStates]);
 	const diagnosticRemaining = diagnosticCandidates.filter(({ id }) => !knownIds.has(id) && !routeSatisfied(learnStates.get(id))).length;
 	const nodeMemoryBand = useCallback((id: string) => memoryBand(memories.get(id), at), [memories, at]);
+	const modeSource = conclusionSource ?? (filters.source || overview?.latestFileSourceId);
+	const modeRoot = graphMode === "tree" ? routeView?.target ?? treeRoot ?? selectedId : selectedId;
+	const levels = useMemo(() => graphMode === "tree" || graphMode === "local"
+		? graphLevels(historyGraph.chains, modeRoot, graphMode) : new Map<string, number>(),
+		[historyGraph.chains, modeRoot, graphMode]);
+	const modeIds = useMemo(() => graphModeIds(historyGraph.nodes, graphMode, levels, modeSource, learnStates, nodeMemoryBand),
+		[historyGraph.nodes, graphMode, levels, modeSource, learnStates, nodeMemoryBand]);
+	const recentIds = useMemo(() => footprintIds(viewingHistory && snapshot && footprint
+		? graphActivity(historyGraph.nodes, snapshot.terrain, at) : overview?.activity ?? {}, footprint, at),
+		[viewingHistory, snapshot, historyGraph.nodes, overview?.activity, footprint, at]);
+	const displayHighlights = useMemo(() => recentIds ? new Set([...highlightedIds, ...recentIds]) : highlightedIds,
+		[recentIds, highlightedIds]);
 	const nodeLanguages = useMemo(() => new Map(historyGraph.nodes.map((node) => [node.id,
 		node.provenance.flatMap(({ chatId }) => {
 			const session = snapshot!.terrain.sessions[chatId];
@@ -1297,6 +1319,7 @@ export function GraphView({
 	const visibleIds = useMemo(() => {
 		const set = new Set<string>();
 		for (const node of historyGraph.nodes) {
+			if ((modeIds && !modeIds.has(node.id)) || (recentIds && !recentIds.has(node.id))) continue;
 			const language = nodeLanguages.get(node.id)!;
 			const languageMatches = filters.language === "" || (filters.language === "language" ? language.length > 0
 				: filters.language === "knowledge" ? language.length === 0 : language.includes(filters.language));
@@ -1312,7 +1335,7 @@ export function GraphView({
 			if (chain.premises.every((id) => set.has(id)) && set.has(chain.conclusion)) set.add(chain.id);
 		}
 		return set;
-	}, [historyGraph, normalizedQuery, matchingIds, filters, nodeLanguages, memories, nodeMemoryBand, at, folderVisibleIds]);
+	}, [historyGraph, normalizedQuery, matchingIds, filters, nodeLanguages, memories, nodeMemoryBand, at, folderVisibleIds, modeIds, recentIds]);
 	const visibleCount = historyGraph.nodes.filter((node) => visibleIds.has(node.id)).length;
 
 	// Fetch the derived graph. Re-runs when a background pipeline run
@@ -1340,7 +1363,7 @@ export function GraphView({
 			.then((data) => {
 				if (!request.signal.aborted) {
 					setPresent(data.at);
-					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds, nodePins: data.nodePins, latestFileSourceId: data.latestFileSourceId });
+					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds, nodePins: data.nodePins, latestFileSourceId: data.latestFileSourceId, activity: data.activity, aliases: data.aliases });
 					setSnapshot(unpackGraphOverview(data));
 				}
 			})
@@ -1353,7 +1376,10 @@ export function GraphView({
 		void requestGraphData<GraphHistoryView>("/api/graph?view=history", request.signal)
 			.then(({ terrain, timeline, mutations }) => {
 				if (!request.signal.aborted) setHistoryData({ ...liveSnapshot, terrain, timeline,
-					mutations: mutations.map((mutation) => ({ ...mutation, deletedNodes: mutation.deletedNodes?.map(unpackGraphNode) })),
+					mutations: mutations.map(({ changes, ...mutation }) => ({ ...mutation, deletedNodes: mutation.deletedNodes?.map(unpackGraphNode),
+						...(changes && { changes: { chains: changes.chains, nodes: changes.nodes.map(({ id, before, after }) =>
+							({ id, before: before.map(unpackGraphNode), after: after.map(unpackGraphNode) })) } }),
+					})),
 				});
 			})
 			.catch((error) => { if (!request.signal.aborted) console.error("[graph] history fetch failed:", error); });
@@ -1741,11 +1767,11 @@ export function GraphView({
 	useEffect(() => {
 		const pinned = selectedId && historyGraph.nodes.some(({ id }) => id === selectedId) && !visibleIds.has(selectedId);
 		const routeIds = routeVisual?.nodes;
-		rendererRef.current?.setVisible(routeIds || pinned
+		rendererRef.current?.setVisible(!modeIds && !recentIds && (routeIds || pinned)
 			? new Set([...visibleIds, ...(routeIds ?? []), ...(pinned ? [selectedId] : [])])
 			: visibleIds);
 		setHovered((hover) => (hover && visibleIds.has(hover.id) ? hover : null));
-	}, [visibleIds, isEmpty, selectedId, historyGraph, routeVisual]);
+	}, [visibleIds, isEmpty, selectedId, historyGraph, routeVisual, modeIds, recentIds]);
 
 	useEffect(() => {
 		// The original Canvas renderer remains a flat map. The separate WebGL scene owns 3D.
@@ -1755,8 +1781,9 @@ export function GraphView({
 	}, [terrain, perspective, isEmpty]);
 	useEffect(() => {
 		if (!snapshot || !returnContext.current) return;
-		const { id, view, focus } = returnContext.current;
+		const { id: requested, view, focus } = returnContext.current;
 		returnContext.current = null;
+		const id = overview?.aliases?.[requested] ?? requested;
 		const node = snapshot.nodes.find((node) => node.id === id);
 		if (!node) return;
 		setSelected({ node, sourceIds: snapshot.nodeSessions[id] ?? [] });
@@ -1765,7 +1792,7 @@ export function GraphView({
 			const mobile = window.matchMedia("(max-width: 639px)").matches;
 			rendererRef.current?.focusNode(id, mobile ? 0 : Math.min(376, (containerRef.current?.clientWidth ?? 0) * 0.42) + 12, mobile ? 200 : 0);
 		});
-	}, [snapshot]);
+	}, [snapshot, overview?.aliases]);
 	useEffect(() => {
 		if (!selectedId) return;
 		const close = (event: KeyboardEvent) => {
@@ -1789,8 +1816,8 @@ export function GraphView({
 		return ids;
 	}, [selectedNodeId, highlightedIds, historyGraph, visibleIds]);
 	useEffect(() => {
-		rendererRef.current?.setHighlightedNodes(highlightedIds);
-	}, [highlightedIds, isEmpty]);
+		rendererRef.current?.setHighlightedNodes(displayHighlights);
+	}, [displayHighlights, isEmpty]);
 	useEffect(() => {
 		rendererRef.current?.setLabelPriorities(selectedNodeId, routeVisual ? null : query.trim() ? visibleIds : null, routeVisual?.nodes ?? activeChainIds);
 	}, [selectedNodeId, query, visibleIds, activeChainIds, isEmpty, routeVisual]);
@@ -1805,7 +1832,7 @@ export function GraphView({
 			level: elevations.get(node.id)?.level ?? 0,
 			elevation: elevations.get(node.id)?.elevation ?? 0,
 			learn: learnStates.get(node.id),
-			powered: false,
+			powered: recentIds?.has(node.id) ?? false,
 		}]));
 		for (const chain of historyGraph.chains) {
 			states.set(chain.id, {
@@ -1813,13 +1840,15 @@ export function GraphView({
 				elevation: (Math.max(...chain.premises.map((id) => elevations.get(id)!.elevation))
 					+ elevations.get(chain.conclusion)!.elevation) / 2,
 				learn: undefined,
-				powered: learnStates.get(chain.conclusion)?.stage === "lit"
-					&& chain.premises.every((id) => learnStates.get(id)?.stage === "lit"),
+				powered: recentIds
+					? recentIds.has(chain.conclusion) && chain.premises.every((id) => recentIds.has(id))
+					: learnStates.get(chain.conclusion)?.stage === "lit"
+						&& chain.premises.every((id) => learnStates.get(id)?.stage === "lit"),
 			});
 		}
 		renderer.setNodeTerrain(states);
 		renderer.setEdges(temporalEdges);
-	}, [snapshot, historyGraph, temporalEdges, elevations, learnStates, isEmpty]);
+	}, [snapshot, historyGraph, temporalEdges, elevations, learnStates, isEmpty, recentIds]);
 
 	// Feed #4 — region tuning. `isEmpty` in the deps (same as Feed #2):
 	// the settings fetch resolves BEFORE the snapshot creates the renderer,
@@ -1909,10 +1938,25 @@ export function GraphView({
 		setRouteView({ target: id, source, stop: null, list: false });
 		rendererRef.current?.fitRoute(new Set(plan.full));
 	};
+	const changeView = (mode: GraphMode) => {
+		setGraphMode(mode);
+		if (mode === "tree") setTreeRoot(selectedId);
+		setConclusionSource(mode === "sources" ? modeSource : undefined);
+		setRefactorPanel(null);
+	};
+	const refreshRefactor = (focus?: string) => {
+		if (focus) returnContext.current = { id: focus, view: null };
+		else setSelected(null);
+		setRefreshTick((tick) => tick + 1);
+	};
 	const openConclusionMap = (id: string) => {
 		setConclusionSource(id);
 		setSelected(null);
 	};
+	const featuredTarget = conclusionMap?.featured[0] ?? conclusionMap?.isolated[0];
+	const featuredWalk = useMemo(() => featuredTarget && conclusionSource ? computeGraphRoute(
+		featuredTarget, nodesBySource.get(conclusionSource) ?? [], historyGraph.chains, learnStates, knownIds,
+	).full : [], [featuredTarget, conclusionSource, nodesBySource, historyGraph.chains, learnStates, knownIds]);
 	const listOpen = !!targetNode && !!routeView?.list;
 	const drawerOpen = !listOpen && !!selected && routeNodesById.has(selected.node.id);
 	const routeButton = "min-h-11 shrink-0 rounded-md px-2.5 text-xs font-medium hover:bg-accent disabled:opacity-60";
@@ -1936,7 +1980,15 @@ export function GraphView({
 	</div> : !viewingHistory && <div className="rounded-xl border bg-card px-3 py-2 text-xs text-muted-foreground">{t("graph.route.noNext")}</div>;
 
 	return (
-		<div className="relative h-full w-full">
+		<div className="relative h-full w-full" data-graph-focused={graphMode !== "map" || !!targetNode || !!conclusionSource}>
+			<GraphViewModes mode={graphMode} footprint={footprint} onMode={changeView} onFootprint={setFootprint}
+				onEdit={viewingHistory ? undefined : () => setRefactorPanel("edit")}
+				onAI={viewingHistory ? undefined : () => setRefactorPanel("ai")} />
+			{graphMode === "tree" && <GraphPathTree nodes={historyGraph.nodes} levels={levels} visible={visibleIds}
+				chains={historyGraph.chains} root={modeRoot} onSelect={(id) => { setTreeRoot(modeRoot); jumpToNeighbor(id); }} />}
+			{graphMode === "local" && !selectedId && <p className="pointer-events-none absolute inset-x-4 top-40 z-20 text-center text-sm text-muted-foreground">{t("graph.refactor.pickNode")}</p>}
+			<GraphRefactor active={refactorPanel} selected={selectedId?.startsWith("arg_") ? undefined : selectedDetail?.node ?? selected?.node}
+				nodes={historyGraph.nodes} revision={liveSnapshot} onClose={() => setRefactorPanel(null)} onUpdated={refreshRefactor} />
 			{isEmpty ? (
 				// The empty graph keeps the first action clear without zero-valued statistics.
 				<div className="flex h-full w-full items-center justify-center px-4">
@@ -1959,7 +2011,7 @@ export function GraphView({
 					{perspective && <div className="absolute inset-0" data-testid="graph-space-container">
 						<GraphSpace3D nodes={spaceNodes} edges={temporalEdges} visibleIds={visibleIds}
 							dark={typeof document !== "undefined" && document.documentElement.classList.contains("dark")}
-							selectedId={selected?.node.id ?? null} highlightedIds={highlightedIds}
+							selectedId={selected?.node.id ?? null} highlightedIds={displayHighlights}
 							onSelect={(id) => {
 								const node = snapshot!.nodes.find((candidate) => candidate.id === id);
 								if (node) setSelected({ node, sourceIds: snapshot!.nodeSessions[id] ?? [] });
@@ -2134,7 +2186,7 @@ export function GraphView({
 			</div>
 
 			{targetNode && route && routeView && <div data-testid="graph-route-bar"
-				className="lh-no-drag absolute inset-x-3 top-12 z-[15] rounded-xl border bg-card px-3 shadow-sm sm:left-auto sm:max-w-xl">
+				className="lh-no-drag absolute inset-x-3 top-36 z-[37] sm:top-24 rounded-xl border bg-card px-3 shadow-sm sm:left-auto sm:max-w-xl">
 				<div className="flex flex-wrap items-center gap-x-2 sm:flex-nowrap">
 					<div className="min-w-0 flex-1 basis-full pt-2 sm:basis-auto sm:py-1.5">
 						<h2 className="truncate text-xs font-semibold" title={targetNode.name}>{t("graph.route.routeTitle", { name: targetNode.name })}</h2>
@@ -2142,6 +2194,7 @@ export function GraphView({
 					</div>
 					{!routeView.stop && route.stations.length > 0 && <button type="button" className={`${routeButton} text-primary`}
 						onClick={() => jumpToNeighbor(route.stations[0]!)}>{t("graph.route.start")}</button>}
+					<GraphWalkButton ids={showSkipped || !route.stations.length ? route.full : route.stations} />
 					<button type="button" className={routeButton} onClick={() => setRouteView({ ...routeView, list: !listOpen })}>
 						{t(listOpen ? "graph.route.map" : "graph.route.list")}
 					</button>
@@ -2150,7 +2203,7 @@ export function GraphView({
 			</div>}
 
 			{listOpen && route && <section data-testid="graph-route-list" aria-label={t("graph.route.list")}
-				className="lh-no-drag absolute inset-x-3 bottom-[15.5rem] top-36 z-[14] overflow-y-auto overscroll-contain rounded-xl border bg-card px-3 shadow-sm sm:bottom-[15.5rem] sm:left-auto sm:top-28 sm:w-[min(36rem,calc(100%-1.5rem))]">
+				className="lh-no-drag absolute inset-x-3 bottom-[15.5rem] top-64 z-[14] overflow-y-auto overscroll-contain rounded-xl border bg-card px-3 shadow-sm sm:bottom-[15.5rem] sm:left-auto sm:top-40 sm:w-[min(36rem,calc(100%-1.5rem))]">
 				{knownError && <p role="alert" className="p-2 text-xs text-destructive">{t("graph.learn.lightError")}</p>}
 				{route.skippedCount > 0 && <button type="button" className={`${routeButton} w-full text-left text-primary`} aria-expanded={showSkipped}
 					onClick={() => setShowSkipped(!showSkipped)}>
@@ -2180,15 +2233,23 @@ export function GraphView({
 				? "right-[calc(min(23.5rem,42%)+1.5rem)] max-sm:hidden" : "right-3"}`}>{nextCapsule}</div>}
 
 			{conclusionMap && conclusionSource && <section data-testid="graph-conclusion-map"
-				className="lh-no-drag absolute inset-x-3 bottom-24 top-12 z-40 flex flex-col overflow-hidden rounded-xl border bg-card shadow-lg sm:bottom-8 sm:left-auto sm:w-[min(36rem,calc(100%-1.5rem))]">
+				className="lh-no-drag absolute inset-x-3 bottom-24 top-36 z-40 sm:top-24 flex flex-col overflow-hidden rounded-xl border bg-card shadow-lg sm:bottom-8 sm:left-auto sm:w-[min(36rem,calc(100%-1.5rem))]">
 				<header className="flex items-start justify-between gap-3 border-b px-4 py-2">
 					<div className="min-w-0 pt-1">
 						<h2 className="text-sm font-semibold">{t("graph.route.conclusions")}</h2>
 						<p className="break-words text-xs text-muted-foreground">{sources.find(({ id }) => id === conclusionSource)?.label}</p>
 					</div>
-					<button type="button" className={routeButton} aria-label={t("graph.learn.close")} onClick={() => setConclusionSource(undefined)}>×</button>
+					<button type="button" className={routeButton} aria-label={t("graph.learn.close")} onClick={() => { setConclusionSource(undefined); setGraphMode("map"); }}>×</button>
 				</header>
 				<div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
+					<div className="flex flex-wrap items-center gap-2">
+						<select aria-label={t("graph.refactor.view.sources")} value={conclusionSource} onChange={(event) => setConclusionSource(event.target.value)}
+							className="min-w-0 max-w-full flex-1 truncate rounded-md border bg-background px-2 py-2 text-xs">
+							{sources.filter(({ id }) => snapshot?.fileSources[id] !== undefined).map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+							{snapshot?.fileSources[conclusionSource] === undefined && <option value={conclusionSource}>{sources.find(({ id }) => id === conclusionSource)?.label}</option>}
+						</select>
+						<GraphWalkButton ids={featuredWalk} />
+					</div>
 					{snapshot?.fileSources[conclusionSource] !== undefined && <GraphDiagnostic key={conclusionSource}
 						candidates={diagnosticCandidates} litIds={diagnosticLit} remaining={diagnosticRemaining}
 						overviewAt={overview?.at ?? 0} onUpdated={(event) => {
@@ -2236,6 +2297,7 @@ export function GraphView({
 						onKnown={() => void changeKnown(selected.node.id)}
 						routeAction={!viewingHistory && !selected.node.id.startsWith("arg_") && <div className="flex items-center gap-1">
 							<button type="button" className={`${routeButton} text-primary`} onClick={() => planRoute(selected.node.id)}>{t("graph.route.plan")}</button>
+							<button type="button" className={routeButton} onClick={() => setRefactorPanel("edit")}>{t("graph.refactor.editSelected")}</button>
 							{baseNotice === selected.node.id && <span role="status" className="text-xs text-muted-foreground">{t("graph.route.foundation")}</span>}
 							{knownError && <span role="alert" className="text-xs text-destructive">{t("graph.learn.lightError")}</span>}
 						</div>}
