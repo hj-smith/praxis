@@ -48,7 +48,7 @@ export function Home({
 	const pathname = usePathname();
 	const searchParams = useSearchParams();
 	useEffect(() => {
-		if (searchParams.get("library") !== "1") return;
+		if (searchParams?.get("library") !== "1") return;
 		openLibrary();
 		const url = new URL(window.location.href);
 		url.searchParams.delete("library");
@@ -178,7 +178,7 @@ export function Home({
 	};
 
 	return (
-		<div className="relative h-dvh">
+		<div className="relative h-dvh [&:has([data-graph-focused=true])_[data-graph-start-panels]]:hidden">
 			{/* Window-drag strip (merged chrome, owner 2026-09-17): a dedicated
 			    mask element, deliberately FIRST in the DOM. Electron's app-region
 			    mask resolves by DOM order — a no-drag element subtracts only drag
@@ -197,7 +197,7 @@ export function Home({
 			    MINIMAL HOME — a quiet knowledge-base summary + the graph
 			    chrome's survivors; data, extraction, and the pick flow are
 			    untouched, and the chain table stays behind its button. */}
-			<div ref={bodyRef} className="absolute inset-0 [&:has([data-graph-focused=true])_[data-graph-start-panels]]:hidden">
+			<div ref={bodyRef} className="absolute inset-0">
 			<main className="absolute inset-0">
 				{rendering ? (
 					<GraphView
@@ -304,7 +304,7 @@ export function Home({
 							}
 						}}
 						placeholder={mode === "practice" ? t("main.practicePrompt") : t("main.learnPrompt")}
-						autoFocus={typeof window !== "undefined" && !window.matchMedia(MOBILE_VIEWPORT_QUERY).matches}
+						autoFocus={typeof window !== "undefined" && !window.matchMedia?.(MOBILE_VIEWPORT_QUERY)?.matches}
 						className="field-sizing-content lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
 					/>
 					<AttachFilesButton editorRef={topicInputRef} />

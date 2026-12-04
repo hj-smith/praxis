@@ -851,7 +851,7 @@ export function GraphChromeRow({
 	const searchButtonRef = useRef<HTMLButtonElement>(null);
 	usePopoverDismiss(searchRootRef, searchOpen, () => {
 		setSearchOpen(false);
-		if (window.matchMedia("(max-width: 639px)").matches) searchButtonRef.current!.focus();
+		if (window.matchMedia?.("(max-width: 639px)")?.matches) searchButtonRef.current!.focus();
 	});
 	return (
 		<>
@@ -1851,7 +1851,7 @@ export function GraphView({
 		setSelected({ node, sourceIds: snapshot.nodeSessions[id] ?? [] });
 		if (view) rendererRef.current?.pulseNode(id);
 		if (focus) requestAnimationFrame(() => {
-			const mobile = window.matchMedia("(max-width: 639px)").matches;
+			const mobile = Boolean(window.matchMedia?.("(max-width: 639px)")?.matches);
 			rendererRef.current?.focusNode(id, mobile ? 0 : Math.min(376, (containerRef.current?.clientWidth ?? 0) * 0.42) + 12, mobile ? 200 : 0);
 		});
 	}, [snapshot, overview?.aliases]);
