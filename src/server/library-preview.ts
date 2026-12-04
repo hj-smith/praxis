@@ -124,7 +124,7 @@ function hasPathTraversal(rawPath: string): boolean {
 	return /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawPath);
 }
 
-function splitTextPages(text: string): string[] {
+export function splitTextPages(text: string): string[] {
 	const normalized = text.replace(/\r\n?/g, "\n");
 	if (normalized.includes("\f")) {
 		const parts = normalized.split("\f").map((part) => part.trim()).filter(Boolean);
@@ -136,6 +136,14 @@ function splitTextPages(text: string): string[] {
 		return parts.length > 0 ? parts : [""];
 	}
 	return [normalized.trim()];
+}
+
+export function libraryTextMarkdown(rawBytes: Buffer, ext: string) {
+	const rawText = new TextDecoder(
+		rawBytes[0] === 0xff && rawBytes[1] === 0xfe ? "utf-16le"
+			: rawBytes[0] === 0xfe && rawBytes[1] === 0xff ? "utf-16be" : "utf-8",
+	).decode(rawBytes);
+	return /^\.html?$/i.test(ext) ? xhtmlToMarkdown(prepareHtmlForMarkdown(rawText, true)) : rawText;
 }
 
 interface AuthorizedEntry {
@@ -316,9 +324,7 @@ export function createLibraryPreviewService(options: Partial<LibraryPreviewDepen
 				return Response.json(payload);
 			}
 
-			const rawText = rawBytes.toString("utf8");
-			const converted = /^\.html?$/i.test(ext) ? xhtmlToMarkdown(prepareHtmlForMarkdown(rawText, true)) : rawText;
-			const pages = splitTextPages(converted);
+			const pages = splitTextPages(libraryTextMarkdown(rawBytes, ext));
 			const totalPages = Math.max(1, pages.length);
 			const safePage = Math.min(Math.max(1, requestedPage), totalPages);
 			const payload: LibraryPreviewPayload = {

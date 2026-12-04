@@ -1,3 +1,4 @@
+import { graphNotes } from "./graph-notes.ts";
 import * as fs from "node:fs";
 import { graphLearningStore } from "../store/graph-learning.ts";
 import { readableGraphSources, previousGraphLesson } from "./graph-learning.ts";
@@ -93,17 +94,17 @@ export function graphOverview(): GraphOverview {
 	const terrain = graphTerrain([...records.values()], graph.nodes);
 	const at = Date.now();
 	const memories: GraphOverview["memories"] = {};
-	for (const [id, item] of memoryAtTime(graph.nodes, terrain, at)) {
+	for (const [id, item] of memoryAtTime(graph.nodes, terrain, at, true)) {
 		if (item.reps > 0) {
-			const { reps, due, retrievability, state, routing, stability, lastReview, verified } = item;
-			memories[id] = { reps, due, retrievability, state, routing, stability, lastReview, verified, band: memoryBand(item, at) };
+			const { reps, due, retrievability, state, routing, stability, lastReview, verified, lastAnswerCorrect } = item;
+			memories[id] = { reps, due, retrievability, state, routing, stability, lastReview, verified, ...(lastAnswerCorrect && { lastAnswerCorrect }), band: memoryBand(item, at) };
 		}
 	}
 	const positions = stores.graphStore.readPositions();
 	return {
 		...geometry, nodes: nodes.map(graphNodeOutline),
 		chains: graph.chains.map((chain) => ({ ...chain, provenance: [] })),
-		sessions, fileSources, clusters, at, memories, terrainSessions: terrain.sessions, selfKnownIds: graphLearningStore.knownIds(),
+		sessions, fileSources, clusters, at, memories, terrainSessions: terrain.sessions, selfKnownIds: graphLearningStore.knownIds(), nodePins: graphNotes.pins(),
 		latestFileSourceId: sources.filter(({ id }) => Object.hasOwn(fileSources, id))
 			.sort((a, b) => b.importedAt.localeCompare(a.importedAt))[0]?.id,
 		hasHistory: nodes.length > 0 || listed.length > 0 || sources.length > 0 ||

@@ -1,3 +1,4 @@
+import { computeIndirectGlow, FIRE_ROUTE_CREDIT } from "./graph-learning.ts";
 import { date_diff, default_w, forgetting_curve } from "ts-fsrs";
 import type { ChatRecord, GraphChain, GraphNode, GraphSnapshot } from "./contracts.ts";
 import type { LanguageContext } from "./contracts/language.ts";
@@ -395,9 +396,10 @@ export interface NodeLearnState {
 	dueRing: boolean;
 	struggling: boolean;
 	masteredGold: boolean;
+	indirectGlow?: number;
 }
 
-export type NodeLearnMemory = Pick<ReviewItem, "reps" | "due" | "retrievability" | "state" | "routing" | "stability" | "lastReview"> & { verified?: false };
+export type NodeLearnMemory = Pick<ReviewItem, "reps" | "due" | "retrievability" | "state" | "routing" | "stability" | "lastReview"> & { verified?: false; lastAnswerCorrect?: boolean };
 
 /** Advance a live overview between fetches using the same FSRS curve as memoryAtTime. */
 export function liveRetrievability(item: NodeLearnMemory, at: number): number | undefined {
@@ -428,27 +430,37 @@ export function computeNodeLearnStates(
 	at: number,
 ): Map<string, NodeLearnState> {
 	const lit = new Set(nodes.filter(({ id }) => (memories.get(id)?.reps ?? 0) > 0 && memories.get(id)?.verified !== false).map(({ id }) => id));
+	const direct = new Map<string, number>();
+	for (const id of lit) {
+		const item = memories.get(id)!;
+		if (item.lastAnswerCorrect && item.state !== "relearning" && item.routing !== "teaching") {
+			direct.set(id, item.retrievability ?? 0);
+		}
+	}
+	const inherited = computeIndirectGlow(nodes, chains, direct);
 	const conclusions = new Set<string>();
 	const ready = new Set<string>();
 	for (const { premises, conclusion } of chains) {
 		conclusions.add(conclusion);
-		if (premises.every((id) => lit.has(id))) ready.add(conclusion);
+		if (premises.every((id) => lit.has(id) || (inherited.get(id) ?? 0) >= FIRE_ROUTE_CREDIT)) ready.add(conclusion);
 	}
 
 	const states = new Map<string, NodeLearnState>();
 	for (const { id } of nodes) {
 		const item = memories.get(id);
+		const indirectGlow = inherited.get(id);
+		const inferred = indirectGlow === undefined ? {} : { indirectGlow };
 		if (item && lit.has(id)) {
 			const recall = item.retrievability ?? 0.5;
 			const brightness = Math.max(0.35, Math.min(1, 0.35 + 0.65 * recall));
 			const dueRing = Date.parse(item.due) <= at || recall < 0.85;
 			const struggling = item.state === "relearning" || item.routing === "teaching";
-			states.set(id, { stage: "lit", brightness, dueRing, struggling,
+			states.set(id, { stage: "lit", brightness, dueRing, struggling, ...inferred,
 				masteredGold: !dueRing && !struggling && item.stability >= 30 });
 		} else {
 			const stage = taughtSet.has(id) ? "seen" : !conclusions.has(id) || ready.has(id) ? "frontier" : "fog";
 			const brightness = stage === "seen" ? 0.55 : stage === "frontier" ? 0.35 : 0.18;
-			states.set(id, { stage, brightness, dueRing: !!item && item.reps > 0 && Date.parse(item.due) <= at,
+			states.set(id, { stage, brightness: Math.max(brightness, indirectGlow ?? 0), ...inferred, dueRing: !!item && item.reps > 0 && Date.parse(item.due) <= at,
 				struggling: item?.state === "relearning" || item?.routing === "teaching", masteredGold: false });
 		}
 	}
@@ -478,7 +490,8 @@ export function memoryAtTime(
 	nodes: readonly GraphNode[],
 	history: TerrainHistory,
 	at: number,
-): Map<string, ReviewItem & { verified?: false }> {
+	includeLearningEvidence = false,
+): Map<string, ReviewItem & { verified?: false; lastAnswerCorrect?: boolean }> {
 	const sessions = Object.entries(history.sessions).filter(([, session]) => Date.parse(session.createdAt) <= at);
 	const sessionIds = new Set(sessions.map(([id]) => id));
 	const events = history.events.filter((event) => Number.isFinite(event.at) && event.at <= at && (event.source === "graph-quiz" || sessionIds.has(event.chatId)));
@@ -493,9 +506,15 @@ export function memoryAtTime(
 			return session === undefined || Date.parse(session.createdAt) <= at;
 		}),
 	}));
-	const lastChannels = new Map([...events].sort((a, b) => a.at - b.at).map((event) => [event.nodeId, event.channel]));
+	const lastEvents = new Map([...events].sort((a, b) => a.at - b.at).map((event) => [event.nodeId, event]));
 	const snapshot = reviewSnapshotFromEvents(visible, chats, events, at, REVIEW_DEFAULTS, teachStarts);
 	const verified = new Set(events.filter((event) => event.source !== "graph-quiz" || event.correct).map(({ nodeId }) => nodeId));
-	return new Map(snapshot.scheduled.map((item) => [item.id, item.reps > 0
-		? { ...item, lastChannel: lastChannels.get(item.id), ...(verified.has(item.id) ? {} : { verified: false as const }) } : item]));
+	return new Map(snapshot.scheduled.map((item) => {
+		if (!item.reps) return [item.id, item];
+		const latest = lastEvents.get(item.id);
+		return [item.id, { ...item, lastChannel: latest?.channel,
+			...(includeLearningEvidence && latest?.correct === true && latest.grade >= 3 && !latest.rung && { lastAnswerCorrect: true }),
+			...(verified.has(item.id) ? {} : { verified: false as const }),
+		}];
+	}));
 }
