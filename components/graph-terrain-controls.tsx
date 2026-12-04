@@ -2,7 +2,7 @@
 
 import { useT } from "@/lib/i18n";
 import { useRef, useState } from "react";
-import { Layers3Icon, MountainIcon, SlidersHorizontalIcon } from "lucide-react";
+import { Grid2X2Icon, Layers3Icon, MountainIcon, SlidersHorizontalIcon } from "lucide-react";
 import { usePopoverDismiss } from "./popover-dismiss";
 import type { TerrainMemoryBand } from "@/src/core";
 import { SourceLearningAction } from "./graph-learning";
@@ -14,11 +14,15 @@ export interface TerrainFilters {
 }
 
 export function GraphTerrainControls({
-	terrain, perspective, onTerrain, onPerspective, filters, onFilters, sources, languages, count, onConclusionMap,
+	terrain, perspective, onTerrain, onPerspective, memoryWeakness, onMemoryWeakness, regions, onRegions, filters, onFilters, sources, languages, count, onConclusionMap,
 }: {
 	terrain: boolean;
 	perspective: boolean;
 	onTerrain: (value: boolean) => void;
+	memoryWeakness: boolean;
+	onMemoryWeakness: (value: boolean) => void;
+	regions: boolean;
+	onRegions: () => void;
 	onPerspective: (value: boolean) => void;
 	filters: TerrainFilters;
 	onFilters: (filters: TerrainFilters) => void;
@@ -52,6 +56,12 @@ export function GraphTerrainControls({
 				<Layers3Icon className="size-3.5" aria-hidden="true" />
 				<span className="hidden xl:inline">{t("terrain.perspective")}</span>
 			</button>
+			{!perspective && <button type="button" aria-pressed={regions} data-testid="graph-region-toggle"
+				onClick={onRegions} title={t(regions ? "terrain.allNodes" : "terrain.regionOverview")}
+				aria-label={t(regions ? "terrain.allNodes" : "terrain.regionOverview")}
+				className={`${buttonClass} max-sm:fixed max-sm:bottom-36 max-sm:left-3 max-sm:min-w-11 max-sm:justify-center`}>
+				<Grid2X2Icon className="size-3.5" aria-hidden="true" />
+			</button>}
 			<button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
 				aria-label={t("terrain.filters")} title={t("terrain.filters")} data-testid="terrain-filter-toggle"
 				className={`relative ${buttonClass}`}>
@@ -66,6 +76,11 @@ export function GraphTerrainControls({
 				<span className="text-muted-foreground tabular-nums">{t("terrain.visibleCount", { n: count })}</span>
 			</div>
 			<div className="mt-3 grid gap-3">
+				{!perspective && <label className="flex min-h-9 cursor-pointer items-center justify-between gap-3 text-xs">
+					{t("terrain.memoryWeakness")}
+					<input type="checkbox" role="switch" checked={terrain && memoryWeakness} data-testid="terrain-memory-weakness"
+						onChange={(event) => onMemoryWeakness(event.target.checked)} className="size-4 accent-primary" />
+				</label>}
 				<label className="min-w-0 text-xs text-muted-foreground">
 					{t("terrain.source")}
 					<select aria-label={t("terrain.source")} value={filters.source} data-testid="terrain-source"

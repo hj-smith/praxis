@@ -115,6 +115,7 @@ export class TerrainLayer {
 	private worker?: Worker;
 	private source?: Float64Array<ArrayBuffer>;
 	private dark = false;
+	private memory?: Float64Array<ArrayBuffer>;
 	private version = 0;
 	private pending?: TerrainGrid;
 	private current?: PaintedTerrain;
@@ -127,12 +128,13 @@ export class TerrainLayer {
 	constructor(private readonly invalidate: () => void, private readonly startWorker = () =>
 		new Worker(new URL("./graph-terrain.worker.ts", import.meta.url), { type: "module" })) {}
 
-	reset(points?: Float64Array<ArrayBuffer>, dark = false): void {
+	reset(points?: Float64Array<ArrayBuffer>, dark = false, memory?: Float64Array<ArrayBuffer>): void {
 		this.version++;
 		this.worker?.terminate();
 		this.worker = undefined;
 		this.source = points?.length ? points : undefined;
 		this.dark = dark;
+		this.memory = memory;
 		this.pending = this.current = this.previous = undefined;
 		this.view = undefined;
 		this.zoomAt = -Infinity;
@@ -174,10 +176,12 @@ export class TerrainLayer {
 				this.request();
 			};
 		}
-		const request: TerrainRequest = { version: ++this.version, grid, dark: this.dark, points: this.source };
+		const request: TerrainRequest = { version: ++this.version, grid, dark: this.dark, points: this.source, memory: this.memory };
 		this.pending = grid;
-		this.worker.postMessage(request, this.source ? [this.source.buffer] : []);
-		this.source = undefined;
+		const transfer = this.source ? [this.source.buffer] : [];
+		if (this.memory) transfer.push(this.memory.buffer);
+		this.worker.postMessage(request, transfer);
+		this.source = this.memory = undefined;
 	}
 
 	paint(ctx: CanvasRenderingContext2D, view: TerrainViewport): boolean {

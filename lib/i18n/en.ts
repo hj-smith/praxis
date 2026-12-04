@@ -12,6 +12,13 @@ import { en as enRecall } from "./recall";
 import { enUpstream } from "./upstream";
 
 export const en = {
+  "terrain.regionOverview": "Region overview",
+  "terrain.allNodes": "All nodes",
+  "terrain.otherRegion": "Other knowledge",
+  "terrain.regionPoints": "{n} points",
+  "terrain.regionDue": "{n} due",
+  "terrain.regionMastery": "Overall mastery",
+  "terrain.memoryWeakness": "Memory weakness",
  ...enUpstream,
  ...enWords,
  ...enModelServices,

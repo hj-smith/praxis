@@ -13,6 +13,13 @@ import { zh as zhRecall } from "./recall";
 import { zhUpstream } from "./upstream";
 
 export const zhCN: Dictionary = {
+  "terrain.regionOverview": "区域总览",
+  "terrain.allNodes": "全部节点",
+  "terrain.otherRegion": "其他知识",
+  "terrain.regionPoints": "{n} 个知识点",
+  "terrain.regionDue": "{n} 个到期",
+  "terrain.regionMastery": "整体掌握度",
+  "terrain.memoryWeakness": "记忆薄弱底色",
  ...zhUpstream,
  ...zhWords,
  ...zhModelServices,
