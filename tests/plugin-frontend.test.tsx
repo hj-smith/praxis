@@ -717,7 +717,8 @@ describe("plugin frontend surface and native importer", () => {
 		const provider = await readFile(new URL("../components/plugins.tsx", import.meta.url), "utf8");
 		assert.match(script, /window\.__lhImportPlugin\s*=.*import\(url\)/);
 		assert.match(provider, /script\.type = "module"/);
-		assert.match(provider, /script\.src = "\/plugin-loader.js"/);
+		assert.match(provider, /function importPluginModule\(url: string, loader = "\/plugin-loader.js"\)/);
+		assert.match(provider, /script\.src = loader/);
 		assert.match(provider, /await window\.__lhPluginLoader/);
 		assert.doesNotMatch(script + provider, /new Function|eval\(|webpackIgnore|turbopackIgnore/);
 		assert.doesNotMatch(provider, /new EventSource|setInterval/);
