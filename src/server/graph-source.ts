@@ -107,16 +107,18 @@ export async function graphStudyDetail(node: GraphNode) {
 	};
 }
 
-export async function graphSourcePage(id: string, page: number): Promise<LibraryPreviewPayload | undefined> {
+export async function graphSourcePage(id: string, page: number, withParagraphs = false): Promise<(LibraryPreviewPayload & { paragraphs?: string[] }) | undefined> {
 	const source = stores.graphStore.readSources().find((entry) => entry.id === id);
 	if (!source) return undefined;
 	const indexed = await readSource(source);
 	if (!indexed?.pages.length) return undefined;
 	const totalPages = indexed.pages.at(-1)!.page;
 	const current = Math.max(1, Math.min(page, totalPages));
+	const textMarkdown = indexed.pages.find((entry) => entry.page === current)?.text ?? "";
 	return {
 		ok: true, title: path.basename(source.filePath), filePath: source.filePath,
 		ext: path.extname(source.filePath), kind: indexed.kind, unverified: true, page: current, totalPages,
-		textMarkdown: indexed.pages.find((entry) => entry.page === current)?.text ?? "",
+		textMarkdown,
+		...(withParagraphs && { paragraphs: readerParagraphs(textMarkdown, indexed.kind) }),
 	};
 }

@@ -1,8 +1,6 @@
-import { createRequire } from "node:module";
 import path from "node:path";
 import { withBrowserPage } from "../agent/subagents/headless.ts";
 
-const require = createRequire(import.meta.url);
 type Diagram = { uri: string; width: number; height: number };
 const renders = new Map<string, Promise<Diagram>>();
 
@@ -11,7 +9,7 @@ export function renderMobileDiagram(source: string, dark: boolean) {
 	const cached = renders.get(key);
 	if (cached) return cached;
 	const render = withBrowserPage(async (page) => {
-		const mermaidScript = path.join(path.dirname(require.resolve("mermaid/package.json")), "dist", "mermaid.min.js");
+		const mermaidScript = path.join(/* turbopackIgnore: true */ process.cwd(), "node_modules", "mermaid", "dist", "mermaid.min.js");
 		await page.setViewport({ width: 1160, height: 850, deviceScaleFactor: 2 });
 		await page.setContent("<!doctype html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:\"><main></main>");
 		await page.addScriptTag({ path: mermaidScript });

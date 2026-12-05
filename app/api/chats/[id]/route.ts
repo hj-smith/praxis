@@ -16,7 +16,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 }
 
 async function readSession(req: Request, id: string) {
-	if (new URL(req.url).searchParams.get("view") === "stats") {
+	const view = new URL(req.url).searchParams.get("view");
+	if (view === "coverage") {
+		return getChat(id) ? Response.json({ coverage: sessionCoverage(id) })
+			: Response.json({ error: "Not found" }, { status: 404 });
+	}
+	if (view === "stats") {
 		// Stats refreshes don't adopt history or need plugin availability.
 		const chat = getChat(id);
 		return chat ? Response.json({ turns: chat.turns, pricing: sessionCost(chat) })

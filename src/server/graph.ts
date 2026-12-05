@@ -4,7 +4,7 @@ import { graphLearningStore } from "../store/graph-learning.ts";
 import { readableGraphSources, previousGraphLesson } from "./graph-learning.ts";
 import { LEDGER_FILES, POSITIONS_FILE } from "../../config.ts";
 import type { GraphHistoryView, GraphNodeDetail, GraphNodeOutline, GraphOverview } from "../../app/api/graph/contract.ts";
-import { createTerrainHistory, memoryAtTime, memoryBand, type TerrainGraphSnapshot } from "../core/graph-terrain.ts";
+import { createTerrainHistory, filterGraphAtTime, memoryAtTime, memoryBand, type TerrainGraphSnapshot } from "../core/graph-terrain.ts";
 import type { GraphCostSummary } from "../core/cost-summary.ts";
 import { graphCostSummary } from "../core/cost-summary.ts";
 import { deriveView, getGraph, graphSnapshot } from "../core/graph.ts";
@@ -145,6 +145,25 @@ export function graphHistoryView(): GraphHistoryView {
 				chains: changes.chains,
 			} }),
 		})),
+	};
+}
+
+export function graphHistoryFrame(at: number) {
+	const graph = getGraph(stores.graphStore);
+	const historical = filterGraphAtTime(graph.nodes, graph.chains, at, stores.graphStore.readMutations?.());
+	const { logicalEdges } = deriveView(historical);
+	const { records } = graphSources(historical.nodes);
+	const memories = memoryAtTime(historical.nodes, graphTerrain([...records.values()], historical.nodes), at, true);
+	const positions = stores.graphStore.readPositions();
+	return {
+		propositions: historical.nodes.map((node) => {
+			const memory = memories.get(node.id);
+			return {
+				...graphNodeOutline(node), statement: node.statement, position: positions[node.id],
+				retrievability: memory?.retrievability ?? 0, memoryBand: memoryBand(memory, at),
+			};
+		}),
+		logicalEdges,
 	};
 }
 

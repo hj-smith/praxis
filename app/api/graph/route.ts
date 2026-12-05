@@ -1,4 +1,4 @@
-import { graphChainTable, graphHistoryView, graphOverview, graphSearch, graphView } from "@/src/server";
+import { graphChainTable, graphHistoryFrame, graphHistoryView, graphOverview, graphSearch, graphView } from "@/src/server";
 
 /**
  * The home graph view's data endpoint (W4; vision §1 "Home page") — thin
@@ -14,6 +14,13 @@ export async function GET(request: Request) {
 		switch (params.get("view")) {
 			case "overview": return Response.json(graphOverview());
 			case "history": return Response.json(graphHistoryView());
+			case "history-frame": {
+				const rawAt = params.get("at");
+				const at = Number(rawAt);
+				return rawAt !== null && Number.isFinite(at) && Math.abs(at) <= 8.64e15
+					? Response.json(graphHistoryFrame(at))
+					: Response.json({ error: "Invalid graph history timestamp" }, { status: 400 });
+			}
 			case "search": return Response.json({ ids: graphSearch(params.get("q") ?? "") });
 			case "chains": return Response.json(graphChainTable());
 		}

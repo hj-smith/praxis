@@ -13,11 +13,13 @@
  * touching disk: garbage clamps or falls back to defaults, never throws.
  */
 import { readRenderSettings, writeRenderSettings } from "@/src/server";
+import { DEFAULT_RENDER_SETTINGS } from "@/src/core";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-	return Response.json(readRenderSettings());
+export async function GET(request?: Request) {
+	const settings = readRenderSettings();
+	return Response.json(settings ?? (request && new URL(request.url).searchParams.has("defaults") ? DEFAULT_RENDER_SETTINGS : null));
 }
 
 export async function PUT(request: Request) {
