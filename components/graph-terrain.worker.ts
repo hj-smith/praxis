@@ -41,7 +41,8 @@ if (typeof self !== "undefined") scope.onmessage = ({ data }) => {
 	const { version, grid, dark, points, memory } = data;
 	if (points) {
 		const weakness = memory ? memoryWeaknessPoints(memory) : undefined;
-		buildPatch = createTerrainPatchBuilder(points, dark, weakness);
+		// The worker transfers the pixel buffer to the canvas thread.
+		buildPatch = createTerrainPatchBuilder(points, dark, weakness, false);
 	}
 	const patch = buildPatch(grid);
 	scope.postMessage({ version, ...patch }, [patch.pixels.buffer, patch.contourLines.buffer, patch.indexLines.buffer]);

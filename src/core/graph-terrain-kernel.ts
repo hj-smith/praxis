@@ -326,7 +326,8 @@ function lerp(a: number, b: number, t: number) {
 	return a + (b - a) * t;
 }
 
-export function paintTerrainGrid(field: TerrainField<Float32Array>, grid: TerrainGrid, source: TerrainBounds, dark: boolean): TerrainPatch {
+export function paintTerrainGrid(field: TerrainField<Float32Array>, grid: TerrainGrid, source: TerrainBounds, dark: boolean,
+	previous?: TerrainPatch): TerrainPatch {
 	"worklet";
 	const { columns, rows, values } = field;
 	const width = (columns - 3) * grid.pixelsPerCell;
@@ -346,14 +347,35 @@ export function paintTerrainGrid(field: TerrainField<Float32Array>, grid: Terrai
 		const wx = grid.minX + (x + 0.5) * grid.step / grid.pixelsPerCell;
 		return Math.max(0, 1 - Math.max(source.minX - wx, wx - source.maxX, 0) / padding);
 	});
+	const cellX = new Int32Array(width);
+	const fractionX = new Float64Array(width);
+	for (let x = 0; x < width; x++) {
+		const gx = (x + 0.5) / grid.pixelsPerCell;
+		cellX[x] = Math.floor(gx);
+		fractionX[x] = gx - cellX[x]!;
+	}
+	const reuse = previous?.grid.step === grid.step && previous.grid.pixelsPerCell === grid.pixelsPerCell ? previous : undefined;
+	const offsetX = reuse ? Math.round((grid.minX - reuse.grid.minX) / grid.step * grid.pixelsPerCell) : 0;
+	const offsetY = reuse ? Math.round((grid.minY - reuse.grid.minY) / grid.step * grid.pixelsPerCell) : 0;
+	const keepFrom = reuse ? Math.max(0, -offsetX) : 0;
+	const keepTo = reuse ? Math.min(width, reuse.width - offsetX) : 0;
 	for (let y = 0, p = 0; y < height; y++) {
 		const gy = (y + 0.5) / grid.pixelsPerCell;
 		const row = Math.floor(gy), fy = gy - row;
 		const wy = grid.minY + gy * grid.step;
 		const alpha = 255 * Math.max(0, 1 - Math.max(source.minY - wy, wy - source.maxY, 0) / padding);
+		const oldRow = y + offsetY;
+		const copy = reuse && keepFrom < keepTo && oldRow >= 0 && oldRow < reuse.height ? reuse : undefined;
 		for (let x = 0; x < width; x++, p += 4) {
-			const gx = (x + 0.5) / grid.pixelsPerCell;
-			const col = Math.floor(gx), fx = gx - col;
+			if (copy && x === keepFrom) {
+				const oldStart = (oldRow * copy.width + keepFrom + offsetX) * 4;
+				const bytes = (keepTo - keepFrom) * 4;
+				pixels.set(copy.pixels.subarray(oldStart, oldStart + bytes), p);
+				x = keepTo - 1;
+				p += bytes - 4;
+				continue;
+			}
+			const col = cellX[x]!, fx = fractionX[x]!;
 			const i = (row + 1) * columns + col + 1;
 			const value = 3 * lerp(lerp(values[i]!, values[i + 1]!, fx), lerp(values[i + columns]!, values[i + columns + 1]!, fx), fy);
 			const shade = lerp(lerp(shades[i]!, shades[i + 1]!, fx), lerp(shades[i + columns]!, shades[i + columns + 1]!, fx), fy);
@@ -478,20 +500,23 @@ export function graphMemoryWeakness(recall: number, due: number, struggling: num
 }
 
 /** Shared work queue state, used by the browser worker and the native worklet. */
-export function createTerrainPatchBuilder(points: Float64Array, dark: boolean, weaknessPoints?: Float64Array) {
+export function createTerrainPatchBuilder(points: Float64Array, dark: boolean, weaknessPoints?: Float64Array, retainPixels = true) {
 	"worklet";
 	const sampler = createTerrainSampler(points);
 	const weakness = weaknessPoints?.length ? createTerrainSampler(weaknessPoints) : undefined;
 	let previous: TerrainField<Float32Array> | undefined;
 	let previousWeakness: TerrainField<Float32Array> | undefined;
+	let previousPatch: TerrainPatch | undefined;
 	let step = 0;
 	return (grid: TerrainGrid) => {
 		const field = sampleTerrainGrid(sampler, grid, step === grid.step ? previous : undefined);
 		previous = field;
-		const patch = paintTerrainGrid(field, grid, sampler.bounds, dark);
+		const patch = paintTerrainGrid(field, grid, sampler.bounds, dark, previousPatch);
 		if (weakness) {
 			previousWeakness = sampleTerrainGrid(weakness, grid, step === grid.step ? previousWeakness : undefined);
 			tintMemoryWeakness(patch, previousWeakness, dark);
+		} else if (retainPixels) {
+			previousPatch = patch;
 		}
 		step = grid.step;
 		return patch;
