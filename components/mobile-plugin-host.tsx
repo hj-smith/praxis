@@ -10,7 +10,7 @@ import { PluginsSection } from "./settings/plugins-section";
 import { PluginSettingsPage } from "./settings/plugin-settings-page";
 import { PluginCodeBlock } from "./plugin-renderers";
 import { pluginItemLabel } from "@/lib/i18n/plugin-copy";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 import { type PluginHost } from "./plugin-manager";
 import { dispatchPluginActionShortcut, usePluginShortcutPage, usePluginShortcutRows } from "./plugin-shortcuts";
 import { SurfaceRegion, usePageSurfaceBoundary } from "./plugin-surfaces";
@@ -56,6 +56,8 @@ export function MobilePluginWorkspace({ pluginId, viewId, settings, codeBlock }:
 }
 
 function WorkspaceCodeBlock() {
+	const { locale } = useI18n();
+	const en = locale === "en";
 	const { snapshot } = usePlugins();
 	const [block, setBlock] = useState<{ language: string; source: string }>();
 	useEffect(() => {
@@ -67,13 +69,16 @@ function WorkspaceCodeBlock() {
 		return () => { window.removeEventListener("praxis-mobile-code", receive); window.removeEventListener("keydown", close); };
 	}, []);
 	return <main className="min-h-dvh bg-background p-4 text-foreground">
-		{snapshot.loading || !block ? <p role="status">正在准备插件图块</p> : <PluginCodeBlock {...block} meta="" incomplete={false}
-			fallback={<><p className="mb-3 text-sm text-muted-foreground">这类图块当前不可渲染，可查看原文。</p><pre className="overflow-x-auto text-sm">{block.source}</pre></>} />}
+		{snapshot.loading || !block ? <p role="status">{en ? "Preparing plugin preview…" : "正在准备插件图块"}</p> : <PluginCodeBlock {...block} meta="" incomplete={false}
+			fallback={<><p className="mb-3 text-sm text-muted-foreground">{en ? "Preview is unavailable. The source is shown below." : "这类图块当前不可渲染，可查看原文。"}</p><pre className="overflow-x-auto text-sm">{block.source}</pre></>} />}
 	</main>;
 }
 
 function Workspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?: string; settings: boolean }) {
 	const t = useT();
+	const { locale } = useI18n();
+	const en = locale === "en";
+	const title = en ? "Plugins" : "插件";
 	const { snapshot, manager } = usePlugins();
 	const controller = useInteractionLayers();
 	const body = useRef<HTMLElement>(null);
@@ -115,21 +120,21 @@ function Workspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?:
 	}, [controller, manager, openSettings, settings, settingsPlugin]);
 	return <main ref={body} className="relative flex h-dvh min-h-0 flex-col bg-background text-foreground">
 		<header className="flex min-h-12 flex-wrap items-center gap-2 border-b px-3">
-			<span className="flex-1 text-sm font-semibold">{openSettings ? "插件设置" : view?.name ?? "插件"}</span>
+			<span className="flex-1 text-sm font-semibold">{openSettings ? (en ? "Plugin settings" : "插件设置") : view ? pluginItemLabel(t, pluginId!, view.name) : title}</span>
 			{!openSettings && context.surface === "plugin-view" && <PluginTopBarActions context={{ placement: "top-bar", ...context }} />}
-			{!openSettings && <button type="button" onClick={() => { setOpenSettings(true); setSettingsPlugin(pluginId); }} className="lh-button">管理插件</button>}
+			{!openSettings && <button type="button" onClick={() => { setOpenSettings(true); setSettingsPlugin(pluginId); }} className="lh-button">{en ? "Manage plugins" : "管理插件"}</button>}
 			{openSettings && (settingsPlugin || !settings) && <button type="button" className="lh-button" onClick={() => {
 				if (settingsPlugin) setSettingsPlugin(undefined); else setOpenSettings(false);
-			}}>返回</button>}
+			}}>{en ? "Back" : "返回"}</button>}
 		</header>
 		<div className="min-h-0 flex-1 overflow-y-auto p-3">
 			{snapshot.error && <p role="alert" className="text-sm text-destructive">{snapshot.error}</p>}
-			{snapshot.loading ? <p role="status" className="text-sm text-muted-foreground">正在加载插件</p> : openSettings ? activeSettings
+			{snapshot.loading ? <p role="status" className="text-sm text-muted-foreground">{en ? "Loading plugins…" : "正在加载插件"}</p> : openSettings ? activeSettings
 				? <PluginSettingsPage plugin={activeSettings} />
 				: <div className="space-y-5"><PluginsSection origin="core" onOpenSettings={setSettingsPlugin} /><PluginsSection onOpenSettings={setSettingsPlugin} /></div>
 				: pluginId && viewId ? plugin?.info.enabled && view
 					? <PluginMountPoint key={`${key}/${plugin.info.revision}`} pluginId={pluginId} mount={view.mount} label={view.name} />
-					: <p role="status" className="text-sm text-muted-foreground">{!plugin ? "插件未安装" : !plugin.info.enabled ? "插件已停用" : "此视图不可用"}</p>
+					: <p role="status" className="text-sm text-muted-foreground">{!plugin ? (en ? "Plugin not installed" : "插件未安装") : !plugin.info.enabled ? (en ? "Plugin disabled" : "插件已停用") : (en ? "This view is unavailable" : "此视图不可用")}</p>
 					: <>
 						<div className="grid gap-2">{snapshot.plugins.flatMap((item) => item.info.enabled ? item.views.map((entry) => {
 							const path = `/plugins/${encodeURIComponent(item.info.id)}/${encodeURIComponent(entry.id)}`;
@@ -213,6 +218,7 @@ export function MobilePluginHost({ session }: { session: MobilePluginSession }) 
 }
 
 function SessionActions({ initial }: { initial: MobilePluginSession }) {
+	const { locale } = useI18n();
 	const [session, setSession] = useState(initial);
 	const [exerciseOpen, setExerciseOpen] = useState(false);
 	const [exerciseError, setExerciseError] = useState("");
@@ -262,7 +268,7 @@ function SessionActions({ initial }: { initial: MobilePluginSession }) {
 	const actions = context ? placedPluginActions(snapshot.plugins, context) : [];
 	const bindings = context ? rows.filter(row => row.status === "active" && pluginShortcutMatches(row, context)).map(row => row.binding) : [];
 	const payload = JSON.stringify({ type: "actions", actions: context ? actions.map(item => ({ key: item.key, title: item.action.name, disabled: item.busy || pluginActionDisabled(item.action, context) })) : [],
-		bindings, exercise: hasMobilePluginExercise(session) });
+		bindings, exercise: hasMobilePluginExercise(session), exercisePending: Boolean(session.question || session.problem) });
 	useEffect(() => {
 		if (!snapshot.loading && target) {
 			if (snapshot.error) notify({ type: "error", text: snapshot.error });
@@ -314,7 +320,7 @@ function SessionActions({ initial }: { initial: MobilePluginSession }) {
 	return <main ref={body} className="relative flex h-dvh min-h-0 flex-col bg-background text-foreground">
 		{!exerciseOpen && <header className="flex min-h-12 items-center gap-2 border-b px-3">
 			<PluginSessionTopBarActions readContext={() => actionContext()} captureContext={capture} refreshRef={refreshActions} />
-			{extension && <button onClick={() => setExtension(undefined)} className="px-2 py-1">返回课堂插件</button>}
+			{extension && <button onClick={() => setExtension(undefined)} className="px-2 py-1">{locale === "en" ? "Back to lesson plugins" : "返回课堂插件"}</button>}
 		</header>}
 		{!exerciseOpen && plugin && view && <PluginMountPoint pluginId={plugin.info.id} mount={view.mount} label={view.name} />}
 		<div className="min-h-0 flex-1 overflow-y-auto" style={{ display: exerciseOpen ? undefined : "none" }}>
