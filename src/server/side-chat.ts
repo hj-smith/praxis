@@ -5,9 +5,9 @@
 import { emit } from "../core/events.ts";
 import type { ChatRecord, SideChatMessage, SideChatThread } from "../core/contracts.ts";
 import type { ChatStore } from "../core/ports.ts";
-import { failedOutputCallIds, newMessageId, userFacingTextOf } from "../core/native-messages.ts";
+import { newMessageId } from "../core/native-messages.ts";
 import {
-	newSideQuestion, newSideThread, sideSegmentId, sideChatLessonDocument,
+	newSideQuestion, newSideThread, sideSegmentId, sideSegmentProse, sideChatLessonDocument,
 	sideChatModelTurns, sideThreadAwaitsAnswer, type SideAskInput,
 } from "../core/side-chat.ts";
 import { collectCitations } from "../core/citations.ts";
@@ -134,7 +134,7 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 			target = threads.find((thread) => thread.anchor.messageId === segment) ?? newSideThread({
 				...input.anchor, messageId: segment, partId: `${segment}-t0`, blockIndex: 0,
 				// The client chooses a segment, not what the tutor allegedly said.
-				blockText: userFacingTextOf(record.messages.find((message) => message.id === segment && message.role === "assistant")?.content ?? [], failedOutputCallIds(record.messages)).join("\n\n") || "This teaching segment and its associated question.",
+				blockText: sideSegmentProse(record.messages, segment),
 			});
 		}
 		if (!target) return Response.json({ error: "A teaching segment or threadId is required" }, { status: 400 });
@@ -172,7 +172,7 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 			modelThread = thread;
 		}
 		const lesson = sideChatLessonDocument(record.messages);
-		const turns = sideChatModelTurns(modelThread, lesson, input.retry ? input.working : undefined);
+		const turns = sideChatModelTurns(modelThread, lesson, threads, input.retry ? input.working : undefined);
 		const instructions = deps.instructions();
 		const stored = deps.chatStore.updateSideChats(chatId, (current) => current.some((entry) => entry.id === thread.id)
 			? current.map((entry) => entry.id === thread.id ? thread : entry) : [...current, thread]);
