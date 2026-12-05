@@ -25,7 +25,10 @@ export function proxy(request: NextRequest) {
 			: devicePairingAvailable() && token && verifyDeviceToken(token) && (request.method === "GET" || sameOrigin);
 		if (allowedMethod && allowed) {
 			const headers = new Headers(request.headers);
+			const locale = host ? request.nextUrl.searchParams.get("locale") : null;
 			headers.set("x-praxis-plugin-host", host ? "1" : "0");
+			headers.delete("x-praxis-plugin-locale");
+			if (locale === "en" || locale === "zh-CN") headers.set("x-praxis-plugin-locale", locale);
 			const response = NextResponse.next({ request: { headers } });
 			if (host && device && !browser) response.headers.set("set-cookie", pluginDeviceCookie(request, device));
 			return response;

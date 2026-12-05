@@ -39,7 +39,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	const requestHeaders = await headers();
 	const acceptLanguage = requestHeaders.get("accept-language") ?? "en";
 	const pluginHost = requestHeaders.get("x-praxis-plugin-host") === "1";
-	const locale = resolveLocale(appearance?.language ?? "auto", acceptLanguage.split(",")[0]!.split(";")[0]!.trim());
+	const pluginLocale = pluginHost ? requestHeaders.get("x-praxis-plugin-locale") : null;
+	const locale = pluginLocale === "en" || pluginLocale === "zh-CN"
+		? pluginLocale
+		: resolveLocale(appearance?.language ?? "auto", acceptLanguage.split(",")[0]!.split(";")[0]!.trim());
 	return (
 		<html
 			lang={locale}
