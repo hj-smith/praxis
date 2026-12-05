@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPluginSessionActionContext, pluginShortcutMatches, type LhMessage, type LhViewMessage, type PluginSessionViewContext } from "@/src/core";
 import { InteractionLayersProvider, useInteractionLayers } from "./interaction-layers";
-import { placedPluginActions, pluginActionDisabled, PluginSessionTopBarActions, PluginSidebarActions, PluginTopBarActions } from "./plugin-chrome";
+import { placedPluginActions, pluginActionDisabled, PluginSessionTopBarActions, PluginTopBarActions } from "./plugin-chrome";
 import { PluginsSection } from "./settings/plugins-section";
 import { PluginSettingsPage } from "./settings/plugin-settings-page";
 import { pluginItemLabel } from "@/lib/i18n/plugin-copy";
@@ -57,7 +57,10 @@ function Workspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?:
 	const plugin = snapshot.plugins.find((item) => item.info.id === pluginId);
 	const view = plugin?.views.find((item) => item.id === viewId);
 	const activeSettings = snapshot.plugins.find((item) => item.info.id === settingsPlugin);
-	const context = pluginId && viewId ? { surface: "plugin-view" as const, pluginId, viewId } : { surface: "sidebar" as const };
+	const sidebar = { surface: "sidebar", placement: "sidebar" } as const;
+	const context = pluginId && viewId ? { surface: "plugin-view" as const, pluginId, viewId } : sidebar;
+	const viewNames = new Set(snapshot.plugins.flatMap((item) => item.views.map((entry) => `${item.info.id}:${entry.name}`)));
+	const sidebarActions = placedPluginActions(snapshot.plugins, sidebar).filter((item) => !viewNames.has(`${item.pluginId}:${item.action.name}`));
 	usePluginShortcutPage(key, () => context.surface === "plugin-view" && !openSettings ? context : undefined);
 	useEffect(() => {
 		if (!manager) return;
@@ -104,7 +107,10 @@ function Workspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?:
 								{pluginItemLabel(t, item.info.id, entry.name)}
 							</button>;
 						}) : [])}</div>
-						<PluginSidebarActions>{null}</PluginSidebarActions>
+						{sidebarActions.map((item) => <button key={item.key} type="button" className="lh-button mt-2 w-full justify-start"
+							disabled={item.busy || pluginActionDisabled(item.action, sidebar)} onClick={() => void manager?.runAction(item.pluginId, item.action, () => sidebar)}>
+							{item.action.name}
+						</button>)}
 					</>}
 		</div>
 		<SurfaceRegion target={target} /><PluginWidgets />
