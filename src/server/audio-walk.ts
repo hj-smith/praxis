@@ -50,6 +50,7 @@ export interface WalkCheckpointRespondRequest {
 	via: "speech" | "typed";
 	attempt?: number;
 	forceReveal?: boolean;
+	fast?: boolean;
 }
 
 export interface WalkPlanRequest {
@@ -473,7 +474,7 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		const replyText = (request.replyText ?? "").trim();
 
 		let evaluation: WalkCheckpointEvaluation | null;
-		if (!request.forceReveal && replyText) {
+		if (!request.fast && !request.forceReveal && replyText) {
 			const evaluator = deps.evaluateReplyWithModel ?? defaultEvaluateWithModel;
 			evaluation = await evaluator({ checkpoint: request.checkpoint, replyText, attempt, locale });
 			if (!evaluation) throw new Error("Audio Walk model returned no checkpoint evaluation");
@@ -724,6 +725,7 @@ export async function audioWalkPostResponse(
 			via,
 			attempt: typeof payload.attempt === "number" ? payload.attempt : 1,
 			forceReveal,
+			fast: payload.fast === true,
 		}));
 	}
 

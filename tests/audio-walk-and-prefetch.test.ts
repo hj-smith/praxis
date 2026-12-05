@@ -651,6 +651,13 @@ describe("Audio Walk episode planning, voice assignment, and checkpoint review l
 		assert.equal(reply.status, 500);
 		assert.deepEqual(await reply.json(), { error: "fixture evaluation network lost" });
 		assert.equal(env.chats.size, count);
+		const mobileReply = await post({
+			action: "respond", checkpoint, replyText: "not sure", via: "typed", locale: "en", fast: true,
+		});
+		assert.equal(mobileReply.status, 200);
+		const mobile = await mobileReply.json() as { evaluation: { verdict: string }; loggedNodeIds: string[] };
+		assert.equal(mobile.evaluation.verdict, "scaffold");
+		assert.deepEqual(mobile.loggedNodeIds, []);
 	});
 
 	it("returns eight real checkpoints when requested and five by default", async () => {
