@@ -79,7 +79,10 @@ function Workspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?:
 	const context = pluginId && viewId ? { surface: "plugin-view" as const, pluginId, viewId } : sidebar;
 	const viewNames = new Set(snapshot.plugins.flatMap((item) => item.views.map((entry) => `${item.info.id}:${entry.name}`)));
 	const sidebarActions = placedPluginActions(snapshot.plugins, sidebar).filter((item) => !viewNames.has(`${item.pluginId}:${item.action.name}`));
-	usePluginShortcutPage(key, () => context.surface === "plugin-view" && !openSettings ? context : undefined);
+	usePluginShortcutPage(key, () => {
+		if (openSettings) return undefined;
+		return context.surface === "plugin-view" ? context : { surface: "app", pathname: key };
+	});
 	useEffect(() => {
 		if (!manager) return;
 		const interval = window.setInterval(() => void manager.reload(false), 10000);

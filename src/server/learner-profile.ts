@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { emit } from "../core/events.ts";
 import { optimizeFsrs } from "../core/fsrs-optimize.ts";
 import {
 	buildLearnerProfile,
@@ -57,7 +58,9 @@ export function updateLearnerProfile(patch: LearnerProfilePatch): LearnerProfile
 		manual.requestRetention = clamp(patch.requestRetention, ...REQUEST_RETENTION_RANGE);
 	}
 	writeLearnerProfile({ ...stored, manual });
-	return learnerProfileView();
+	const profile = learnerProfileView();
+	emit("profile-changed", {});
+	return profile;
 }
 
 export function refitLearnerProfile(nowMs: number = Date.now()): LearnerProfile {
@@ -67,6 +70,7 @@ export function refitLearnerProfile(nowMs: number = Date.now()): LearnerProfile 
 	const fitted = fitProfile(readLearnerProfile(), events, nowMs, true);
 	const profile = buildLearnerProfile(fitted, nodes, chats, nowMs, { additionalEvents });
 	writeLearnerProfile(profile);
+	emit("profile-changed", {});
 	return profile;
 }
 

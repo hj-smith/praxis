@@ -1,6 +1,11 @@
 import { jsonErrorReason, storageError } from "../../electron/subscription-store.cjs";
-import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
+import { NATIVE_SUBSCRIPTIONS, type NativeSubscriptionSnapshot } from "../core/contracts/subscriptions.ts";
+import type { ChatGPTStatus } from "../core/contracts/chatgpt.ts";
+import { AUTH_KEYS } from "../core/auth-keys.ts";
+import { chatGPTRequest } from "../agent/chatgpt-bridge.ts";
+import { subscriptionRequest } from "../agent/subscription-bridge.ts";
 import { subscriptionRequestOrigin } from "./desktop-access.ts";
+import { keyStatuses } from "./keys.ts";
 import { webSubscriptionOwner, webSubscriptionsEnabled, webSubscriptionStatus } from "./web-subscriptions.ts";
 
 // Lives in desktop-access.ts so proxy.ts can share it without loading the
@@ -9,6 +14,35 @@ export { subscriptionRequestOrigin };
 
 const HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 function error(message: string, status: number) { return Response.json({ error: message }, { status, headers: HEADERS }); }
+
+function connectionState(status: { available: boolean; pending: boolean } | undefined, connected = false) {
+	if (!status?.available) return "unavailable";
+	if (status.pending) return "pending";
+	return connected ? "connected" : "sign-in";
+}
+
+/** Paired clients get connection states only. Account management uses the owner's controls. */
+export async function pairedSubscriptionStatusResponse() {
+	const [chatGPTReply, nativeReply] = await Promise.allSettled([
+		chatGPTRequest<{ status: ChatGPTStatus }>("status"),
+		subscriptionRequest<NativeSubscriptionSnapshot>("snapshot"),
+	]);
+	const chatgpt = chatGPTReply.status === "fulfilled" ? chatGPTReply.value.status : undefined;
+	const native = nativeReply.status === "fulfilled" ? nativeReply.value.statuses : [];
+	const active = chatgpt?.accounts.find((account) => account.id === chatgpt.activeId);
+	const configured = new Set(keyStatuses().filter((key) => key.present).map((key) => key.id));
+	return Response.json({
+		subscriptions: [
+			{ name: "ChatGPT", state: connectionState(chatgpt, active?.connected === true && active.planEnabled === true) },
+			...NATIVE_SUBSCRIPTIONS.map(({ providerId, label }) => {
+				const status = native.find((entry) => entry.providerId === providerId);
+				return { name: label, state: connectionState(status, status?.connected) };
+			}),
+		],
+		tools: AUTH_KEYS.map((key) => ({ name: key.label, configured: configured.has(key.id) })),
+	}, { headers: HEADERS });
+}
+
 export async function subscriptionControlsResponse(request: Request): Promise<Response> {
 	if (!webSubscriptionsEnabled()) return error("Web subscription controls are unavailable in desktop-owned mode.", 404);
 	try {

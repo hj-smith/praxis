@@ -84,6 +84,7 @@ export function ProgressDashboard() {
 	useServerEvent("turn-settled", () => void refresh());
 	useServerEvent("chats-changed", () => void refresh());
 	useServerEvent("sources-changed", () => void refresh());
+	useServerEvent("profile-changed", () => void refresh());
 	useServerResync(() => void refresh());
 
 	const startLesson = async (item: ReviewItem) => {
