@@ -17,7 +17,10 @@ function notify(payload: object) {
 }
 function prefix() { return location.pathname.split("/api/praxis-plugin/")[0] ?? ""; }
 function pluginUrl(path: string) {
-	return prefix() + path.replace(/^\/api\/plugins(?=\/|$)/, "/api/praxis-plugin") + (path === "/api/plugins" ? "/registry" : "");
+	if (path === "/api/plugins") return `${prefix()}/api/praxis-plugin/registry`;
+	const resource = path.replace(/^\/api\/plugins\//, "/api/praxis-plugin/")
+		.replace(/^\/api\/praxis-plugin\/([^/]+)\/assets\//, "/api/praxis-plugin/$1/bundle/");
+	return prefix() + resource;
 }
 const host: PluginHost = {
 	fetch: (input, init) => fetch(pluginUrl(String(input)), init),
