@@ -6,6 +6,7 @@ import { InteractionLayersProvider, useInteractionLayers } from "./interaction-l
 import { placedPluginActions, pluginActionDisabled, PluginSessionTopBarActions, PluginTopBarActions } from "./plugin-chrome";
 import { PluginsSection } from "./settings/plugins-section";
 import { PluginSettingsPage } from "./settings/plugin-settings-page";
+import { PluginCodeBlock } from "./plugin-renderers";
 import { pluginItemLabel } from "@/lib/i18n/plugin-copy";
 import { useT } from "@/lib/i18n";
 import { type PluginHost } from "./plugin-manager";
@@ -39,10 +40,27 @@ const host: PluginHost = {
 	},
 };
 
-export function MobilePluginWorkspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?: string; settings: boolean }) {
+export function MobilePluginWorkspace({ pluginId, viewId, settings, codeBlock }: { pluginId?: string; viewId?: string; settings: boolean; codeBlock: boolean }) {
 	return <InteractionLayersProvider><SessionPluginsProvider host={host}>
-		<Workspace pluginId={pluginId} viewId={viewId} settings={settings} />
+		{codeBlock ? <WorkspaceCodeBlock /> : <Workspace pluginId={pluginId} viewId={viewId} settings={settings} />}
 	</SessionPluginsProvider></InteractionLayersProvider>;
+}
+
+function WorkspaceCodeBlock() {
+	const { snapshot } = usePlugins();
+	const [block, setBlock] = useState<{ language: string; source: string }>();
+	useEffect(() => {
+		const receive = (event: Event) => setBlock((event as CustomEvent<{ language: string; source: string }>).detail);
+		const close = (event: KeyboardEvent) => { if (event.key === "Escape") notify({ type: "close" }); };
+		window.addEventListener("praxis-mobile-code", receive);
+		window.addEventListener("keydown", close);
+		notify({ type: "block-ready" });
+		return () => { window.removeEventListener("praxis-mobile-code", receive); window.removeEventListener("keydown", close); };
+	}, []);
+	return <main className="min-h-dvh bg-background p-4 text-foreground">
+		{snapshot.loading || !block ? <p role="status">正在准备插件图块</p> : <PluginCodeBlock {...block} meta="" incomplete={false}
+			fallback={<><p className="mb-3 text-sm text-muted-foreground">这类图块当前不可渲染，可查看原文。</p><pre className="overflow-x-auto text-sm">{block.source}</pre></>} />}
+	</main>;
 }
 
 function Workspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?: string; settings: boolean }) {
