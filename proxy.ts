@@ -18,7 +18,8 @@ export function proxy(request: NextRequest) {
 		const browser = browserOnlyMode();
 		const site = request.headers.get("sec-fetch-site");
 		const sameOrigin = site === "same-origin" || (site === null && request.headers.get("origin") === subscriptionRequestOrigin(request));
-		const allowedMethod = request.method === "GET" || (!start && request.method === "POST");
+		const allowedMethod = request.method === "GET" || (!start && request.method === "POST") ||
+			(request.method === "PUT" && /^\/api\/praxis-plugin\/[^/]+$/.test(path));
 		const allowed = browser
 			? !start && !apiRequestRefusal(request)
 			: devicePairingAvailable() && token && verifyDeviceToken(token) && (request.method === "GET" || sameOrigin);
@@ -29,7 +30,7 @@ export function proxy(request: NextRequest) {
 			if (host && device && !browser) response.headers.set("set-cookie", pluginDeviceCookie(request, device));
 			return response;
 		}
-		return NextResponse.json({ error: "需要重新连接电脑后打开课堂插件。" }, { status: 403, headers: { "Cache-Control": "no-store" } });
+		return NextResponse.json({ error: "需要重新连接电脑后打开插件。" }, { status: 403, headers: { "Cache-Control": "no-store" } });
 	}
 	const refusal = apiRequestRefusal(request);
 	if (refusal) {

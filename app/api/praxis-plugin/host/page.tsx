@@ -2,13 +2,14 @@ import { notFound } from "next/navigation";
 import { headers } from "next/headers";
 import { projectView, phaseAt3Lh } from "@/src/core";
 import { chatStore } from "@/src/store/chats";
-import { MobilePluginHost } from "@/components/mobile-plugin-host";
+import { MobilePluginHost, MobilePluginWorkspace } from "@/components/mobile-plugin-host";
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ chat?: string }> }) {
+export default async function Page({ searchParams }: { searchParams: Promise<{ chat?: string; plugin?: string; view?: string; settings?: string }> }) {
 	const request = await headers();
 	if (request.get("x-praxis-plugin-host") !== "1") notFound();
-	const { chat } = await searchParams;
-	const record = chat ? chatStore.getChat(chat) : null;
+	const { chat, plugin, view, settings } = await searchParams;
+	if (!chat) return <MobilePluginWorkspace pluginId={plugin} viewId={view} settings={settings === "1"} />;
+	const record = chatStore.getChat(chat);
 	if (!record) notFound();
 	const kind = record.kind === "practice" ? "practice" : "teaching";
 	return <MobilePluginHost session={{ sessionId: record.id, title: record.title ?? record.id, kind,

@@ -131,7 +131,11 @@ test("exchanges once, stores only the hash, admits learning routes, and refuses 
 	for (const [method, path] of [
 		["GET", "/api/settings"], ["GET", "/api/models"], ["GET", "/api/model-services"],
 		["GET", "/api/claude-code"], ["GET", "/api/antigravity"], ["PUT", "/api/settings/models"],
-		["GET", "/api/activity"], ["GET", "/api/plugins"], ["GET", "/api/missions"], ["GET", "/api/missions/sample"],
+		["GET", "/api/activity"], ["GET", "/api/events"], ["GET", "/api/plugins"], ["GET", "/api/missions"], ["GET", "/api/missions/sample"],
+		["POST", "/api/missions"], ["PATCH", "/api/missions/sample"], ["DELETE", "/api/missions/sample"],
+		["POST", "/api/missions/sample"], ["POST", "/api/missions/sample/restore"], ["POST", "/api/missions/sample/prune"],
+		["POST", "/api/micro-lab"], ["POST", "/api/feynman"], ["POST", "/api/arena"],
+		["PUT", "/api/settings/appearance"], ["PUT", "/api/settings/graph"], ["PUT", "/api/settings/compaction"],
 		["PUT", "/api/settings/agent"], ["PUT", "/api/settings/antigravity"], ["PUT", "/api/settings/claudeCode"],
 		["POST", "/api/chat"], ["POST", "/api/model-services"], ["POST", "/api/activity/abort"],
 	] as const) {
@@ -141,7 +145,7 @@ test("exchanges once, stores only the hash, admits learning routes, and refuses 
 		["GET", "/api/settings/keys"], ["GET", "/api/keys"], ["GET", "/api/auth/example"], ["GET", "/api/chatgpt"],
 		["PUT", "/api/settings/general"], ["POST", "/api/models"], ["POST", "/api/antigravity/speech"],
 		["GET", "/api/subscriptions"], ["POST", "/api/plugins"], ["GET", "/api/device-pair/status"],
-		["POST", "/api/missions"], ["PATCH", "/api/missions/sample"], ["GET", "/api/missions/sample/restore"],
+		["GET", "/api/missions/sample/restore"],
 		["POST", "/api/device-pair/settings"], ["POST", "/api/device-pair/codes"],
 		["DELETE", `/api/device-pair/devices/${deviceId}`], ["GET", "/api/chats-secret"], ["POST", "/api/device-pair/ping"],
 	] as const) {

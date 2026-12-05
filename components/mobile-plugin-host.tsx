@@ -3,7 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { createPluginSessionActionContext, pluginShortcutMatches, type LhMessage, type LhViewMessage, type PluginSessionViewContext } from "@/src/core";
 import { InteractionLayersProvider, useInteractionLayers } from "./interaction-layers";
-import { placedPluginActions, pluginActionDisabled, PluginSessionTopBarActions } from "./plugin-chrome";
+import { placedPluginActions, pluginActionDisabled, PluginSessionTopBarActions, PluginSidebarActions, PluginTopBarActions } from "./plugin-chrome";
+import { PluginsSection } from "./settings/plugins-section";
+import { PluginSettingsPage } from "./settings/plugin-settings-page";
+import { pluginItemLabel } from "@/lib/i18n/plugin-copy";
+import { useT } from "@/lib/i18n";
 import { type PluginHost } from "./plugin-manager";
 import { dispatchPluginActionShortcut, usePluginShortcutPage, usePluginShortcutRows } from "./plugin-shortcuts";
 import { SurfaceRegion, usePageSurfaceBoundary } from "./plugin-surfaces";
@@ -34,6 +38,73 @@ const host: PluginHost = {
 		return () => link.remove();
 	},
 };
+
+export function MobilePluginWorkspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?: string; settings: boolean }) {
+	return <InteractionLayersProvider><SessionPluginsProvider host={host}>
+		<Workspace pluginId={pluginId} viewId={viewId} settings={settings} />
+	</SessionPluginsProvider></InteractionLayersProvider>;
+}
+
+function Workspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?: string; settings: boolean }) {
+	const t = useT();
+	const { snapshot, manager } = usePlugins();
+	const controller = useInteractionLayers();
+	const body = useRef<HTMLElement>(null);
+	const [openSettings, setOpenSettings] = useState(settings);
+	const [settingsPlugin, setSettingsPlugin] = useState(settings ? pluginId : undefined);
+	const key = pluginId && viewId ? `/plugins/${encodeURIComponent(pluginId)}/${encodeURIComponent(viewId)}` : "/plugins";
+	const target = usePageSurfaceBoundary({ active: true, viewKey: key, bodyRef: body });
+	const plugin = snapshot.plugins.find((item) => item.info.id === pluginId);
+	const view = plugin?.views.find((item) => item.id === viewId);
+	const activeSettings = snapshot.plugins.find((item) => item.info.id === settingsPlugin);
+	const context = pluginId && viewId ? { surface: "plugin-view" as const, pluginId, viewId } : { surface: "sidebar" as const };
+	usePluginShortcutPage(key, () => context);
+	useEffect(() => {
+		const navigate = (event: Event) => notify({ type: "navigate", path: (event as CustomEvent<string>).detail });
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") { dispatchPluginActionShortcut(event, manager, controller); return; }
+			if (event.defaultPrevented || controller.isEscapeOwned(event)) return;
+			if (settingsPlugin) setSettingsPlugin(undefined);
+			else if (openSettings && !settings) setOpenSettings(false);
+			else notify({ type: "close" });
+		};
+		window.addEventListener("praxis-plugin-navigation", navigate);
+		window.addEventListener("keydown", onKey);
+		return () => {
+			window.removeEventListener("praxis-plugin-navigation", navigate);
+			window.removeEventListener("keydown", onKey);
+		};
+	}, [controller, manager, openSettings, settings, settingsPlugin]);
+	return <main ref={body} className="relative flex h-dvh min-h-0 flex-col bg-background text-foreground">
+		<header className="flex min-h-12 flex-wrap items-center gap-2 border-b px-3">
+			<span className="flex-1 text-sm font-semibold">{openSettings ? "插件设置" : view?.name ?? "插件"}</span>
+			{!openSettings && context.surface === "plugin-view" && <PluginTopBarActions context={{ placement: "top-bar", ...context }} />}
+			{!openSettings && <button type="button" onClick={() => { setOpenSettings(true); setSettingsPlugin(pluginId); }} className="lh-button">管理插件</button>}
+			{openSettings && (settingsPlugin || !settings) && <button type="button" className="lh-button" onClick={() => {
+				if (settingsPlugin) setSettingsPlugin(undefined); else setOpenSettings(false);
+			}}>返回</button>}
+		</header>
+		<div className="min-h-0 flex-1 overflow-y-auto p-3">
+			{snapshot.error && <p role="alert" className="text-sm text-destructive">{snapshot.error}</p>}
+			{snapshot.loading ? <p role="status" className="text-sm text-muted-foreground">正在加载插件</p> : openSettings ? activeSettings
+				? <PluginSettingsPage plugin={activeSettings} />
+				: <div className="space-y-5"><PluginsSection origin="core" onOpenSettings={setSettingsPlugin} /><PluginsSection onOpenSettings={setSettingsPlugin} /></div>
+				: pluginId && viewId ? plugin?.info.enabled && view
+					? <PluginMountPoint key={`${key}/${plugin.info.revision}`} pluginId={pluginId} mount={view.mount} label={view.name} />
+					: <p role="status" className="text-sm text-muted-foreground">{!plugin ? "插件未安装" : !plugin.info.enabled ? "插件已停用" : "此视图不可用"}</p>
+					: <>
+						<div className="grid gap-2">{snapshot.plugins.flatMap((item) => item.info.enabled ? item.views.map((entry) => {
+							const path = `/plugins/${encodeURIComponent(item.info.id)}/${encodeURIComponent(entry.id)}`;
+							return <button key={path} type="button" className="lh-button w-full justify-start" onClick={() => notify({ type: "navigate", path })}>
+								{pluginItemLabel(t, item.info.id, entry.name)}
+							</button>;
+						}) : [])}</div>
+						<PluginSidebarActions>{null}</PluginSidebarActions>
+					</>}
+		</div>
+		<SurfaceRegion target={target} /><PluginWidgets />
+	</main>;
+}
 
 export function MobilePluginHost({ session }: { session: Session }) {
 	return <InteractionLayersProvider><SessionPluginsProvider host={host}><SessionActions session={session} /></SessionPluginsProvider></InteractionLayersProvider>;

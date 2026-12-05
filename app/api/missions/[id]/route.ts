@@ -1,4 +1,4 @@
-import { isMissionDeliverableType, type MissionFrontierItem } from "@/src/core";
+import { analyzeDeliverableGrounding, exportGroundedDeliverableMarkdown, isMissionDeliverableType, type MissionFrontierItem } from "@/src/core";
 import { deleteMission, getMissionDetail, patchMissionRecord, purgeMission } from "@/src/server";
 import { missionErrorResponse } from "@/src/server/missions";
 
@@ -13,6 +13,24 @@ export async function GET(
 			return Response.json({ error: "Mission not found", code: "not_found" }, { status: 404 });
 		}
 		return Response.json(detail);
+	} catch (error) { return missionErrorResponse(error); }
+}
+
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+	const { id } = await params;
+	const body = await req.json().catch(() => null) as { draftMarkdown?: unknown; locale?: string } | null;
+	if (typeof body?.draftMarkdown !== "string") return Response.json({ error: "需要提供成果文稿" }, { status: 400 });
+	try {
+		const detail = getMissionDetail(id);
+		if (!detail) return Response.json({ error: "找不到工作室任务" }, { status: 404 });
+		if (detail.epistemicError) return Response.json({ error: detail.epistemicError }, { status: 503 });
+		const { frontier } = detail.mission;
+		const { draftMarkdown } = body;
+		const locale = body.locale === "en" ? "en" : "zh-CN";
+		return Response.json({
+			grounding: analyzeDeliverableGrounding(draftMarkdown, frontier, detail.availableNodes, detail.epistemicStates),
+			markdown: exportGroundedDeliverableMarkdown(draftMarkdown, frontier, { locale, graphNodes: detail.availableNodes, epistemicStates: detail.epistemicStates }),
+		});
 	} catch (error) { return missionErrorResponse(error); }
 }
 

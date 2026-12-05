@@ -19,6 +19,13 @@ export async function GET(_request: Request, context: Context) {
 export async function POST(request: Request, context: Context) {
 	const { resource } = await context.params;
 	const [id, operation] = resource;
+	if (resource.length === 1 && id === "registry") return pluginTransport.refresh(request);
 	if (resource.length === 2 && id && operation === "call") return pluginTransport.call(id, request);
 	return Response.json({ error: "插件动作不存在。" }, { status: 404 });
+}
+
+export async function PUT(request: Request, context: Context) {
+	const { resource } = await context.params;
+	if (resource.length === 1 && resource[0] && resource[0] !== "registry") return pluginTransport.setEnabled(resource[0], request);
+	return Response.json({ error: "插件设置不存在。" }, { status: 404 });
 }

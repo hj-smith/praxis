@@ -78,13 +78,17 @@ const DEVICE_LEARNING_PATHS = /^\/api\/(?:chats|graph|review|language|plan|today
 
 function pairedModelRoute(pathname: string, method: string): boolean {
 	if (method === "GET") return ["/api/settings", "/api/models", "/api/model-services", "/api/antigravity", "/api/claude-code", "/api/walk", "/api/chem"].includes(pathname)
-		|| pathname === "/api/recall/suggestions" || pathname === "/api/inbox"
-		|| pathname === "/api/activity" || pathname === "/api/plugins" || pathname === "/api/missions"
+		|| pathname === "/api/recall/suggestions" || pathname === "/api/inbox" || pathname === "/api/search" || pathname === "/api/settings/prompts" || pathname === "/api/themes"
+		|| pathname === "/api/activity" || pathname === "/api/events" || pathname === "/api/plugins" || pathname === "/api/missions"
 		|| /^\/api\/missions\/[^/]+$/.test(pathname)
 		|| /^\/api\/illustrate\/[a-zA-Z0-9_-]+$/.test(pathname);
-	if (method === "PUT") return /^\/api\/settings\/(models|agent|claudeCode|antigravity)$/.test(pathname);
-	return method === "POST" && ["/api/chat", "/api/model-services", "/api/activity/abort", "/api/attachments",
-		"/api/illustrate", "/api/translate-thinking", "/api/walk", "/api/recall/feedback"].includes(pathname);
+	const promptSegment = /^\/api\/settings\/prompts\/[a-zA-Z0-9._/-]+$/.test(pathname);
+	if (method === "PUT") return promptSegment || /^\/api\/settings\/(models|agent|appearance|graph|compaction|claudeCode|antigravity)$/.test(pathname);
+	if (method === "DELETE" && promptSegment) return true;
+	if (method === "PATCH" || method === "DELETE") return /^\/api\/missions\/[^/]+$/.test(pathname);
+	return method === "POST" && (["/api/chat", "/api/model-services", "/api/activity/abort", "/api/attachments",
+		"/api/illustrate", "/api/translate-thinking", "/api/walk", "/api/recall/feedback", "/api/missions",
+		"/api/micro-lab", "/api/feynman", "/api/arena"].includes(pathname) || /^\/api\/missions\/[^/]+(?:\/(prune|restore))?$/.test(pathname));
 }
 
 export function devicePairingAvailable(env: Record<string, string | undefined> = process.env): boolean {
