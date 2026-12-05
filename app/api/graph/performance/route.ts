@@ -9,7 +9,7 @@ const range = (value: unknown, max: number): value is number => typeof value ===
 
 function performanceRecord(value: unknown) {
 	if (!value || typeof value !== "object") return;
-	const { id, at, platform, os, kind, ms, cache, nodes, mode, selected, startZoom, endZoom, frames, settleMs } =
+	const { id, at, platform, os, kind, ms, cache, nodes, mode, selected, startZoom, endZoom, frames, settleMs, labelMs } =
 		value as Record<string, unknown>;
 	if (typeof id !== "string" || !/^[a-z0-9-]{1,64}$/.test(id) || !range(at, 1e14)
 		|| (platform !== "ios" && platform !== "android" && platform !== "web")
@@ -20,9 +20,10 @@ function performanceRecord(value: unknown) {
 		&& (cache === "memory" || cache === "disk" || cache === "cold")) return { ...common, kind, ms, cache, nodes };
 	if (kind === "gesture" && (mode === "pan" || mode === "pinch" || mode === "mixed") && typeof selected === "boolean"
 		&& range(nodes, 1e7) && range(startZoom, 1e6) && range(endZoom, 1e6) && (settleMs === null || range(settleMs, 600_000))
+		&& (labelMs === undefined || range(labelMs, 600_000))
 		&& Array.isArray(frames) && frames.length <= 600 && frames.every((frame: unknown) =>
 			Array.isArray(frame) && frame.length === 4 && frame.every((number: unknown) => range(number, 600_000)))) {
-		return { ...common, kind, nodes, mode, selected, startZoom, endZoom, frames, settleMs };
+		return { ...common, kind, nodes, mode, selected, startZoom, endZoom, frames, settleMs, labelMs };
 	}
 }
 
