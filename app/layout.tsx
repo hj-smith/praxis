@@ -36,7 +36,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// prerendered route (settings) would bake the BUILD machine's record.
 	await connection();
 	const { appearance, theme, vars } = readThemeBoot();
-	const acceptLanguage = (await headers()).get("accept-language") ?? "en";
+	const requestHeaders = await headers();
+	const acceptLanguage = requestHeaders.get("accept-language") ?? "en";
+	const pluginHost = requestHeaders.get("x-praxis-plugin-host") === "1";
 	const locale = resolveLocale(appearance?.language ?? "auto", acceptLanguage.split(",")[0]!.split(";")[0]!.trim());
 	return (
 		<html
@@ -47,6 +49,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 		>
 			<body className="min-h-dvh antialiased">
 			<MobileViewport /><I18nProvider initialLocale={locale}>
+			{pluginHost ? children : <>
 			{/* The notification channel rides OUTSIDE everything: sidebar, dock,
 				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
 			<ServerEventsProvider>
@@ -62,6 +65,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			</ServerEventsProvider>
 			{/* Auto-update banner (Wave C): fixed card, Electron-only pushes. */}
 			<UpdateBanner />
+			</>}
 			</I18nProvider>
 		</body>
 		</html>

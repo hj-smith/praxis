@@ -50,12 +50,12 @@ declare global {
 /** The external module must be imported by the BROWSER, not rewritten into a
  * Next/Webpack chunk. This public module installs the native import wrapper;
  * await its load event before ever asking it to import a package asset. */
-export async function importPluginModule(url: string): Promise<PluginFrontendModule> {
+export async function importPluginModule(url: string, loader = "/plugin-loader.js"): Promise<PluginFrontendModule> {
 	if (!window.__lhImportPlugin) {
 		window.__lhPluginLoader ??= new Promise<void>((resolve, reject) => {
 			const script = document.createElement("script");
 			script.type = "module";
-			script.src = "/plugin-loader.js";
+			script.src = loader;
 			script.onload = () => {
 				if (window.__lhImportPlugin) resolve();
 				else reject(new Error("Plugin module loader did not initialize"));
@@ -108,6 +108,14 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
 	}, [hub, manager]);
 	const snapshot = useSyncExternalStore(manager?.subscribe ?? emptySubscribe, manager?.getSnapshot ?? emptySnapshot, emptySnapshot);
 	return <PluginsContext.Provider value={{ manager, snapshot, uiStore }}>{children}</PluginsContext.Provider>;
+}
+
+/** A paired classroom owns a separate browser runtime and a narrower transport. */
+export function SessionPluginsProvider({ host, children }: { host: PluginHost; children: ReactNode }) {
+	const [owner] = useState(() => createPluginWindowOwner(host));
+	useEffect(() => owner.acquire(), [owner]);
+	const snapshot = useSyncExternalStore(owner.manager.subscribe, owner.manager.getSnapshot, emptySnapshot);
+	return <PluginsContext.Provider value={{ manager: owner.manager, snapshot, uiStore: owner.uiStore }}>{children}</PluginsContext.Provider>;
 }
 
 /** Missing-provider fallback is intentional: existing sidebar render tests and
