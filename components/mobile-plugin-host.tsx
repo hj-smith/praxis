@@ -60,6 +60,11 @@ function Workspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?:
 	const context = pluginId && viewId ? { surface: "plugin-view" as const, pluginId, viewId } : { surface: "sidebar" as const };
 	usePluginShortcutPage(key, () => context.surface === "plugin-view" && !openSettings ? context : undefined);
 	useEffect(() => {
+		if (!manager) return;
+		const interval = window.setInterval(() => void manager.reload(false), 10000);
+		return () => window.clearInterval(interval);
+	}, [manager]);
+	useEffect(() => {
 		const navigate = (event: Event) => notify({ type: "navigate", path: (event as CustomEvent<string>).detail });
 		const onKey = (event: KeyboardEvent) => {
 			if (event.key !== "Escape") { dispatchPluginActionShortcut(event, manager, controller); return; }

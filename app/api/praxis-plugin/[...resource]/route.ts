@@ -18,9 +18,10 @@ export async function GET(_request: Request, context: Context) {
 
 export async function POST(request: Request, context: Context) {
 	const { resource } = await context.params;
-	const [id, operation] = resource;
+	const [id, operation, output] = resource;
 	if (resource.length === 1 && id === "registry") return pluginTransport.refresh(request);
 	if (resource.length === 2 && id && operation === "call") return pluginTransport.call(id, request);
+	if (resource.length === 3 && id && operation === "documents" && output === "markdown") return pluginTransport.convertDocument(id, request);
 	return Response.json({ error: "插件动作不存在。" }, { status: 404 });
 }
 
