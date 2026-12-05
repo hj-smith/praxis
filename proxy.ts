@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { apiRequestRefusal, devicePairingAvailable, requestDeviceToken, subscriptionRequestOrigin } from "./src/server/desktop-access.ts";
+import { apiRequestRefusal, browserOnlyMode, devicePairingAvailable, requestDeviceToken, subscriptionRequestOrigin } from "./src/server/desktop-access.ts";
 import { verifyDeviceToken } from "./src/server/device-pairing.ts";
 
 /** Protects API methods, including SSE and spending/settings routes. The one
@@ -14,7 +14,11 @@ export function proxy(request: NextRequest) {
 		const token = start ? requestDeviceToken(request.headers) : request.cookies.get("praxis-plugin-device")?.value;
 		const site = request.headers.get("sec-fetch-site");
 		const sameOrigin = site === "same-origin" || (site === null && request.headers.get("origin") === subscriptionRequestOrigin(request));
-		if (devicePairingAvailable() && token && verifyDeviceToken(token) && (request.method === "GET" || (!start && request.method === "POST" && sameOrigin))) {
+		const allowedMethod = request.method === "GET" || (!start && request.method === "POST");
+		const allowed = browserOnlyMode()
+			? !apiRequestRefusal(request)
+			: devicePairingAvailable() && token && verifyDeviceToken(token) && (request.method === "GET" || sameOrigin);
+		if (allowedMethod && allowed) {
 			const headers = new Headers(request.headers);
 			headers.set("x-praxis-plugin-host", path === "/api/praxis-plugin/host" ? "1" : "0");
 			return NextResponse.next({ request: { headers } });

@@ -109,6 +109,25 @@ describe("proxy", () => {
 		});
 	});
 
+	it("gives the classroom plugin host and transport the existing browser-only access rules", () => {
+		withEnv(browserEnv, () => {
+			const base = "http://localhost:3000/api/praxis-plugin";
+			assert.equal(proxy(new NextRequest(`${base}/start?chat=class`)).headers.get("x-middleware-next"), "1");
+			assert.equal(proxy(new NextRequest(`${base}/host?chat=class`)).headers.get("x-middleware-request-x-praxis-plugin-host"), "1");
+			const local = proxy(new NextRequest(`${base}/drawing-pad/call`, { method: "POST", headers: { origin: "http://localhost:3000", "sec-fetch-site": "same-origin" } }));
+			assert.equal(local.headers.get("x-middleware-next"), "1");
+			const crossSite = proxy(new NextRequest(`${base}/drawing-pad/call`, { method: "POST", headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site" } }));
+			assert.equal(crossSite.status, 403);
+			assert.equal(proxy(new NextRequest("http://other.example/api/praxis-plugin/host?chat=class")).status, 403);
+		});
+	});
+
+	it("continues to require a paired device for the classroom plugin in desktop mode", () => {
+		withEnv({ LH_DESKTOP_SERVER: "1", LH_DESKTOP_API_SECRET: secret }, () => {
+			assert.equal(proxy(new NextRequest("http://localhost:3000/api/praxis-plugin/host?chat=class")).status, 403);
+		});
+	});
+
 	it("keeps the desktop path unchanged: the secret decides, not Host or Origin", () => {
 		withEnv({ LH_DESKTOP_SERVER: "1", LH_DESKTOP_API_SECRET: secret, LH_ALLOWED_HOSTS: undefined }, () => {
 			const viaGateway = proxy(new NextRequest("http://mymac.local:4747/api/chats", { method: "POST", headers: { "x-learnharness-desktop": secret } }));
