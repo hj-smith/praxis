@@ -1,5 +1,6 @@
 import { normalizeContext } from "@earendil-works/pi-ai";
 import type { ResolvedModelSpec } from "../agent/models.ts";
+import type { DirectSpeechFeedback } from "../core/contracts/language.ts";
 import { purposeDefault } from "./model-service-runtime.ts";
 
 /** Whisper's well-known end-of-recording hallucinations (video-subtitle boilerplate). */
@@ -113,7 +114,8 @@ async function completeTranscript(spec: ResolvedModelSpec, context: ReturnType<t
 	return response.content.filter((block) => block.type === "text").map((block) => block.text).join("");
 }
 
-export async function coachRecognizedSpeech(text: string, target: string, native: string, expected: string, signal: AbortSignal) {
+export async function coachRecognizedSpeech(text: string, target: string, native: string, expected: string, signal: AbortSignal):
+Promise<Partial<Pick<DirectSpeechFeedback, "observations" | "recast">> & { feedbackModel?: string }> {
 	const spec = purposeDefault("speechTidy");
 	if (!spec) return {};
 	const request = normalizeContext({
