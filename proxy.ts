@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { apiRequestRefusal, browserOnlyMode, devicePairingAvailable, requestDeviceToken, subscriptionRequestOrigin } from "./src/server/desktop-access.ts";
+import { pluginDeviceCookie } from "./app/api/praxis-plugin/_cookie.ts";
 import { verifyDeviceToken } from "./src/server/device-pairing.ts";
 
 /** Protects API methods, including SSE and spending/settings routes. The one
@@ -11,17 +12,22 @@ export function proxy(request: NextRequest) {
 	const path = request.nextUrl.pathname.replace(/\/$/, "");
 	if (path.startsWith("/api/praxis-plugin/")) {
 		const start = path === "/api/praxis-plugin/start";
-		const token = start ? requestDeviceToken(request.headers) : request.cookies.get("praxis-plugin-device")?.value;
+		const host = path === "/api/praxis-plugin/host";
+		const device = start || host ? requestDeviceToken(request.headers) : undefined;
+		const token = start ? device : device ?? request.cookies.get("praxis-plugin-device")?.value;
+		const browser = browserOnlyMode();
 		const site = request.headers.get("sec-fetch-site");
 		const sameOrigin = site === "same-origin" || (site === null && request.headers.get("origin") === subscriptionRequestOrigin(request));
 		const allowedMethod = request.method === "GET" || (!start && request.method === "POST");
-		const allowed = browserOnlyMode()
-			? !apiRequestRefusal(request)
+		const allowed = browser
+			? !start && !apiRequestRefusal(request)
 			: devicePairingAvailable() && token && verifyDeviceToken(token) && (request.method === "GET" || sameOrigin);
 		if (allowedMethod && allowed) {
 			const headers = new Headers(request.headers);
-			headers.set("x-praxis-plugin-host", path === "/api/praxis-plugin/host" ? "1" : "0");
-			return NextResponse.next({ request: { headers } });
+			headers.set("x-praxis-plugin-host", host ? "1" : "0");
+			const response = NextResponse.next({ request: { headers } });
+			if (host && device && !browser) response.headers.set("set-cookie", pluginDeviceCookie(request, device));
+			return response;
 		}
 		return NextResponse.json({ error: "需要重新连接电脑后打开课堂插件。" }, { status: 403, headers: { "Cache-Control": "no-store" } });
 	}
