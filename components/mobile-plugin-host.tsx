@@ -58,7 +58,7 @@ function Workspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?:
 	const view = plugin?.views.find((item) => item.id === viewId);
 	const activeSettings = snapshot.plugins.find((item) => item.info.id === settingsPlugin);
 	const context = pluginId && viewId ? { surface: "plugin-view" as const, pluginId, viewId } : { surface: "sidebar" as const };
-	usePluginShortcutPage(key, () => context);
+	usePluginShortcutPage(key, () => context.surface === "plugin-view" && !openSettings ? context : undefined);
 	useEffect(() => {
 		const navigate = (event: Event) => notify({ type: "navigate", path: (event as CustomEvent<string>).detail });
 		const onKey = (event: KeyboardEvent) => {
