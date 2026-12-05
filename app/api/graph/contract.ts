@@ -1,6 +1,6 @@
 import type {
 	EpistemicRecord, GraphHistoryPayload, GraphMutationRecord, GraphNode, GraphSnapshot,
-	NodeLearnMemory, ReviewEvent, TerrainGraphSnapshot, TerrainMemoryBand,
+	NodeLearnMemory, NodeLearnState, ReviewEvent, TerrainGraphSnapshot, TerrainMemoryBand,
 } from "@/src/core";
 
 import type { GraphPin } from "@/src/core";
@@ -13,6 +13,7 @@ export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdg
 	nodes: GraphNodeOutline[];
 	at: number;
 	memories: Record<string, GraphMemory>;
+	learningStates?: Record<string, Pick<NodeLearnState, "brightness" | "dueRing" | "masteredGold">>;
 	terrainSessions: TerrainGraphSnapshot["terrain"]["sessions"];
 	hasHistory: boolean;
 	selfKnownIds?: string[];

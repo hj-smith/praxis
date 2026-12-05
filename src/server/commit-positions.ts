@@ -20,7 +20,10 @@
  */
 import type { Position } from "../core/contracts.ts";
 import { deriveView, getGraph } from "../core/graph.ts";
+import { createGraphSimulation, LIVE_ALPHA_DECAY, liveGraphOptions, SIM_SETTLE_ALPHA } from "../core/layout.ts";
 import { settleGraphLayout } from "../core/layout-settle.ts";
+import type { PhysicsTuning } from "../core/render-settings.ts";
+import { graphOverview } from "./graph.ts";
 import { stores } from "./stores.ts";
 
 /** Max |x| or |y| accepted — NaN/Infinity clamp here, absurd too. */
@@ -69,4 +72,21 @@ export function commitPositions(input: unknown): Record<string, Position> {
 		}
 	}
 	return positions;
+}
+
+/** Settle a phone's explicit tuning change with the same forces as the desktop canvas. */
+export function settlePhoneLayout(tuning: PhysicsTuning) {
+	const { nodes, edges, logicalEdges, impLinks, clusters, positions = {} } = graphOverview();
+	if (!nodes.length) return;
+	const placed = nodes.map(({ id }) => ({ id, ...positions[id] }));
+	const anchors = Object.values(positions);
+	const xs = anchors.map(({ x }) => x);
+	const ys = anchors.map(({ y }) => y);
+	const center = xs.length
+		? { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }
+		: { x: 0, y: 0 };
+	const simulation = createGraphSimulation(placed, edges, liveGraphOptions(tuning, center, { logicalEdges, impLinks }, clusters));
+	const steps = Math.ceil(Math.log(SIM_SETTLE_ALPHA) / Math.log(1 - LIVE_ALPHA_DECAY));
+	simulation.alpha(1).tick(steps);
+	commitPositions(Object.fromEntries(placed.map(({ id, x, y }) => [id, { x, y }])));
 }

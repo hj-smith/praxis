@@ -34,10 +34,35 @@ import {
 } from "d3-force";
 import type { GraphEdge, GraphNode, Position } from "./contracts.ts";
 import { seededRandom } from "./question-core.ts";
+import type { PhysicsTuning } from "./render-settings.ts";
 
 /** A node the d3 simulation mutates (x/y/vx/vy; fx/fy = pinned). */
 export interface LayoutNode extends SimulationNodeDatum {
 	id: string;
+}
+
+export const LIVE_ALPHA_DECAY = 0.05;
+export const SIM_SETTLE_ALPHA = 0.005;
+
+export function liveGraphOptions(
+	tuning: PhysicsTuning, center: Position,
+	geometry: Pick<SimOptions, "logicalEdges" | "impLinks">,
+	clusters: NonNullable<SimOptions["clusterPull"]>["clusters"],
+): SimOptions {
+	return {
+		...geometry,
+		gravity: { ...center, strength: tuning.gravity },
+		alphaDecay: LIVE_ALPHA_DECAY,
+		velocityDecay: tuning.velocityDecay,
+		chargeStrength: tuning.chargeStrength,
+		linkStrength: tuning.linkStrength,
+		linkDistance: tuning.linkDistance,
+		clusterPull: clusters.length ? { clusters, strength: tuning.clusterPull } : undefined,
+		depthAnchor: tuning.depthMode === "off" ? undefined : {
+			mode: tuning.depthMode, strength: tuning.depthStrength, spacing: tuning.depthSpacing,
+			baseRadius: tuning.depthBaseRadius, center,
+		},
+	};
 }
 
 /** A link as d3 sees it (id strings resolve to node refs on init). */

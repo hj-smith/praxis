@@ -4,7 +4,7 @@ import { graphLearningStore } from "../store/graph-learning.ts";
 import { readableGraphSources, previousGraphLesson } from "./graph-learning.ts";
 import { LEDGER_FILES, POSITIONS_FILE } from "../../config.ts";
 import type { GraphHistoryView, GraphNodeDetail, GraphNodeOutline, GraphOverview } from "../../app/api/graph/contract.ts";
-import { createTerrainHistory, filterGraphAtTime, memoryAtTime, memoryBand, type TerrainGraphSnapshot } from "../core/graph-terrain.ts";
+import { computeNodeLearnStates, createTerrainHistory, filterGraphAtTime, memoryAtTime, memoryBand, taughtNodeIds, type TerrainGraphSnapshot } from "../core/graph-terrain.ts";
 import type { GraphCostSummary } from "../core/cost-summary.ts";
 import { graphCostSummary } from "../core/cost-summary.ts";
 import { deriveView, getGraph, graphSnapshot } from "../core/graph.ts";
@@ -109,10 +109,15 @@ export function graphOverview(): GraphOverview {
 	}
 	const positions = stores.graphStore.readPositions();
 	const aliases = graphAliases(graph.nodes);
+	const selfKnownIds = graphLearningStore.knownIds();
+	const states = computeNodeLearnStates(graph.nodes, graph.chains, new Map(Object.entries(memories)),
+		new Set([...taughtNodeIds(graph.nodes, terrain.sessions, at), ...selfKnownIds]), at);
+	const learningStates = Object.fromEntries([...states].map(([id, { brightness, dueRing, masteredGold }]) =>
+		[id, { brightness, dueRing, masteredGold }]));
 	return {
 		...geometry, nodes: nodes.map(graphNodeOutline),
 		chains: graph.chains.map((chain) => ({ ...chain, provenance: [] })),
-		sessions, fileSources, clusters, at, memories, terrainSessions: terrain.sessions, selfKnownIds: graphLearningStore.knownIds(), nodePins: graphNotes.pins(),
+		sessions, fileSources, clusters, at, memories, learningStates, terrainSessions: terrain.sessions, selfKnownIds, nodePins: graphNotes.pins(),
 		activity: graphActivity(graph.nodes, terrain, at),
 		...(aliases.size > 0 && { aliases: Object.fromEntries(aliases) }),
 		latestFileSourceId: sources.filter(({ id }) => Object.hasOwn(fileSources, id))

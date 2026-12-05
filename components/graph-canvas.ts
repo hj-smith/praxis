@@ -53,6 +53,8 @@ import {
 	CHARGE_STRENGTH,
 	CLUSTER_PULL_STRENGTH,
 	createGraphSimulation,
+	liveGraphOptions,
+	SIM_SETTLE_ALPHA,
 	graphBoxIndex,
 	graphBoxesOverlap,
 	graphPointIndex,
@@ -398,10 +400,8 @@ const PICKING_PAD = 10;
 /** Click vs drag threshold: pointer travel under this many px is a click. */
 const CLICK_SLOP = 4;
 /** Live-sim tuning — see the class doc comment. */
-const LIVE_ALPHA_DECAY = 0.05; // snappier anneal than the settle's 0.0228
 const VIEWPORT_PAD = 80;
 const LABEL_SETTLE_MS = 140;
-const SIM_SETTLE_ALPHA = 0.005; // below this, the sim counts as settled
 const COMMIT_DEBOUNCE_MS = 250; // settle → ledger PUT delay (new drags cancel)
 
 /** Cluster region styling — a low-res world-space SPLAT bitmap (the
@@ -1928,29 +1928,10 @@ export class GraphCanvasRenderer {
 			this.sim = null;
 			return;
 		}
-		const t = this.physicsTuning;
-		this.sim = createGraphSimulation(data.nodes, data.edges, {
+		this.sim = createGraphSimulation(data.nodes, data.edges, liveGraphOptions(this.physicsTuning, this.simCenter, {
 			logicalEdges: data.logicalEdges,
 			impLinks: data.impLinks,
-			gravity: { x: this.simCenter.x, y: this.simCenter.y, strength: t.gravity },
-			alphaDecay: LIVE_ALPHA_DECAY,
-			velocityDecay: t.velocityDecay,
-			chargeStrength: t.chargeStrength,
-			linkStrength: t.linkStrength,
-			linkDistance: t.linkDistance,
-			clusterPull:
-				data.clusters.length > 0 ? { clusters: data.clusters, strength: t.clusterPull } : undefined,
-			depthAnchor:
-				t.depthMode === "off"
-					? undefined
-					: {
-							mode: t.depthMode,
-							strength: t.depthStrength,
-							spacing: t.depthSpacing,
-							baseRadius: t.depthBaseRadius,
-							center: this.simCenter,
-						},
-		});
+		}, data.clusters));
 		this.sim.alpha(SIM_SETTLE_ALPHA);
 	}
 
