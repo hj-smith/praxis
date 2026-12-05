@@ -77,9 +77,11 @@ export function apiRequestRefusal(request: Request, env: Record<string, string |
 const DEVICE_LEARNING_PATHS = /^\/api\/(?:chats|graph|review|language|plan|today|companion|library|profile|speech)(?:\/|$)/;
 
 function pairedModelRoute(pathname: string, method: string): boolean {
-	if (method === "GET") return ["/api/settings", "/api/models", "/api/model-services", "/api/antigravity", "/api/claude-code"].includes(pathname);
+	if (method === "GET") return ["/api/settings", "/api/models", "/api/model-services", "/api/antigravity", "/api/claude-code", "/api/walk"].includes(pathname)
+		|| /^\/api\/illustrate\/[a-zA-Z0-9_-]+$/.test(pathname);
 	if (method === "PUT") return /^\/api\/settings\/(models|agent|claudeCode|antigravity)$/.test(pathname);
-	return method === "POST" && ["/api/chat", "/api/model-services", "/api/activity/abort"].includes(pathname);
+	return method === "POST" && ["/api/chat", "/api/model-services", "/api/activity/abort", "/api/attachments",
+		"/api/illustrate", "/api/translate-thinking", "/api/walk"].includes(pathname);
 }
 
 export function devicePairingAvailable(env: Record<string, string | undefined> = process.env): boolean {

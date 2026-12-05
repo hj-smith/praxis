@@ -67,6 +67,7 @@ export { getComprehensibleStory } from "./language-story.ts";
 export { saveWord, updateWord, deleteWord, restoreWord, notebookView, readNotebook, type NotebookEntry } from "./language-notebook.ts";
 export { translateSelection, translateParagraphs, readGlossary, writeGlossary, type GlossaryTerm } from "./language-translate.ts";
 export { refreshModelCatalog } from "./remote-model-catalog.ts";
+export { renderMobileDiagram } from "./mobile-diagram.ts";
 export { subscriptionControlsResponse, subscriptionBrowserResponse } from "./web-subscription-http.ts";
 export { sessionCost } from "./pricing.ts";
 export { initializePlugins, getPluginHost, getPluginAgentContributions, getPluginQuestionTypeResolver, pluginTransport } from "./plugins.ts";
