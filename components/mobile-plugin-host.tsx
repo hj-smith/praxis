@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { createPluginSessionActionContext, pluginShortcutMatches, type LhMessage, type LhViewMessage, type PluginSessionViewContext } from "@/src/core";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPluginSessionActionContext, pluginShortcutMatches } from "@/src/core";
+import type { MobilePluginSession } from "@/src/server";
+import { hasMobilePluginExercise, MobilePluginExercise, type ExerciseCommand } from "./mobile-plugin-exercise";
 import { InteractionLayersProvider, useInteractionLayers } from "./interaction-layers";
 import { placedPluginActions, pluginActionDisabled, PluginSessionTopBarActions, PluginTopBarActions } from "./plugin-chrome";
 import { PluginsSection } from "./settings/plugins-section";
@@ -14,8 +16,8 @@ import { dispatchPluginActionShortcut, usePluginShortcutPage, usePluginShortcutR
 import { SurfaceRegion, usePageSurfaceBoundary } from "./plugin-surfaces";
 import { importPluginModule, PluginMountPoint, PluginWidgets, SessionPluginsProvider, usePlugins } from "./plugins";
 
-type Session = Pick<PluginSessionViewContext, "sessionId" | "title" | "kind" | "phase"> & { messages: LhMessage[]; transcript: LhViewMessage[] };
-type Command = { type: "run" | "key" | "close"; key?: string; draft?: string };
+type Command = { type: "run" | "key" | "close" | "refresh" | "exercise" | "exercise-result";
+	key?: string; draft?: string; request?: number; accepted?: boolean; error?: string };
 
 function notify(payload: object) {
 	(window as Window & { ReactNativeWebView?: { postMessage(value: string): void } }).ReactNativeWebView?.postMessage(JSON.stringify(payload));
@@ -27,10 +29,17 @@ function pluginUrl(path: string) {
 		.replace(/^\/api\/praxis-plugin\/([^/]+)\/assets\//, "/api/praxis-plugin/$1/bundle/");
 	return prefix() + resource;
 }
+function pluginPathname() {
+	const query = new URLSearchParams(location.search);
+	const page = query.get("page"), chat = query.get("chat"), plugin = query.get("plugin"), view = query.get("view");
+	if (page) return page;
+	if (chat) return `/chat/${encodeURIComponent(chat)}`;
+	return plugin && view ? `/plugins/${encodeURIComponent(plugin)}/${encodeURIComponent(view)}` : "/plugins";
+}
 const host: PluginHost = {
 	fetch: (input, init) => fetch(pluginUrl(String(input)), init),
 	importModule: path => importPluginModule(pluginUrl(path), `${prefix()}/plugin-loader.js`),
-	pathname: () => location.pathname,
+	pathname: pluginPathname,
 	navigate: path => window.dispatchEvent(new CustomEvent("praxis-plugin-navigation", { detail: path })),
 	style: (path, onError) => {
 		const link = document.createElement("link");
@@ -138,11 +147,99 @@ function Workspace({ pluginId, viewId, settings }: { pluginId?: string; viewId?:
 	</main>;
 }
 
-export function MobilePluginHost({ session }: { session: Session }) {
-	return <InteractionLayersProvider><SessionPluginsProvider host={host}><SessionActions session={session} /></SessionPluginsProvider></InteractionLayersProvider>;
+function dispatchMobileKey(command: Command, fallback: HTMLElement | null) {
+	const pieces = command.type === "close" ? ["Escape"] : (command.key ?? "").split("+");
+	const key = pieces.at(-1) === "escape" ? "Escape" : pieces.at(-1);
+	(document.activeElement ?? fallback)?.dispatchEvent(new KeyboardEvent("keydown", { key,
+		ctrlKey: pieces.includes("mod"), shiftKey: pieces.includes("shift"), altKey: pieces.includes("alt"), bubbles: true, cancelable: true }));
 }
 
-function SessionActions({ session }: { session: Session }) {
+export function MobilePagePluginHost({ path }: { path: string }) {
+	return <InteractionLayersProvider><SessionPluginsProvider host={host}><PageActions path={path} /></SessionPluginsProvider></InteractionLayersProvider>;
+}
+
+const sidebar = { placement: "sidebar", surface: "sidebar" } as const;
+const graph = { placement: "graph", surface: "graph" } as const;
+
+function PageActions({ path }: { path: string }) {
+	const { manager, snapshot } = usePlugins();
+	const { rows } = usePluginShortcutRows();
+	const controller = useInteractionLayers();
+	const body = useRef<HTMLElement>(null);
+	const target = usePageSurfaceBoundary({ active: true, viewKey: path, bodyRef: body });
+	const page = { surface: "app", pathname: path } as const;
+	usePluginShortcutPage(path, () => page);
+	const actions = [sidebar, ...(path === "/graph" ? [graph] : [])].flatMap(context =>
+		placedPluginActions(snapshot.plugins, context).map(item => ({ ...item, context })));
+	const bindings = rows.filter(row => row.status === "active" && pluginShortcutMatches(row, page)).map(row => row.binding);
+	const payload = JSON.stringify({ type: "actions", actions: actions.map(item => ({ key: item.key, title: item.action.name,
+		placement: item.context.placement, disabled: item.busy || pluginActionDisabled(item.action, item.context) })), bindings });
+	useEffect(() => {
+		if (snapshot.error) notify({ type: "error", text: snapshot.error });
+		else if (!snapshot.loading && target) notify(JSON.parse(payload));
+	}, [payload, snapshot.error, snapshot.loading, target]);
+	useEffect(() => {
+		if (!manager) return;
+		const interval = window.setInterval(() => void manager.reload(false), 10000);
+		return () => window.clearInterval(interval);
+	}, [manager]);
+	useEffect(() => {
+		const navigate = (event: Event) => notify({ type: "navigate", path: (event as CustomEvent<string>).detail });
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") { dispatchPluginActionShortcut(event, manager, controller); return; }
+			if (!event.defaultPrevented && !controller.isEscapeOwned(event)) notify({ type: "close" });
+		};
+		const onCommand = (event: Event) => {
+			const command = (event as CustomEvent<Command>).detail;
+			if (command.type === "run") {
+				const item = actions.find(action => action.key === command.key);
+				if (item) void manager?.runAction(item.pluginId, item.action, item.context);
+			} else if (command.type === "key" || command.type === "close") dispatchMobileKey(command, body.current);
+		};
+		window.addEventListener("praxis-plugin-navigation", navigate);
+		window.addEventListener("keydown", onKey);
+		window.addEventListener("praxis-mobile-command", onCommand);
+		return () => {
+			window.removeEventListener("praxis-plugin-navigation", navigate);
+			window.removeEventListener("keydown", onKey);
+			window.removeEventListener("praxis-mobile-command", onCommand);
+		};
+	}, [actions, controller, manager]);
+	return <main ref={body} className="relative min-h-dvh bg-background text-foreground"><SurfaceRegion target={target} /><PluginWidgets /></main>;
+}
+
+export function MobilePluginHost({ session }: { session: MobilePluginSession }) {
+	return <InteractionLayersProvider><SessionPluginsProvider host={host}><SessionActions initial={session} /></SessionPluginsProvider></InteractionLayersProvider>;
+}
+
+function SessionActions({ initial }: { initial: MobilePluginSession }) {
+	const [session, setSession] = useState(initial);
+	const [exerciseOpen, setExerciseOpen] = useState(false);
+	const [exerciseError, setExerciseError] = useState("");
+	const sequence = useRef(0);
+	const refreshSequence = useRef(0);
+	const requests = useRef(new Map<number, (accepted: boolean) => void>());
+	const reload = useCallback(async () => {
+		const sequence = ++refreshSequence.current;
+		try {
+			const response = await fetch(`${prefix()}/api/praxis-plugin/session/${encodeURIComponent(initial.sessionId)}`, { cache: "no-store" });
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+			const fresh: MobilePluginSession = await response.json();
+			if (sequence === refreshSequence.current) setSession(fresh);
+		} catch (error) {
+			if (sequence === refreshSequence.current) setExerciseError(String(error));
+		}
+	}, [initial.sessionId]);
+	useEffect(() => {
+		const pending = requests.current;
+		return () => { for (const finish of pending.values()) finish(false); pending.clear(); };
+	}, []);
+	const sendExercise = useCallback((input: ExerciseCommand) => new Promise<boolean>((resolve) => {
+		setExerciseError("");
+		const request = ++sequence.current;
+		requests.current.set(request, resolve);
+		notify({ type: "exercise-submit", request, input });
+	}), []);
 	const { manager, snapshot } = usePlugins();
 	useEffect(() => {
 		if (!manager) return;
@@ -155,18 +252,17 @@ function SessionActions({ session }: { session: Session }) {
 	const refreshActions = useRef<(() => void) | null>(null);
 	const draft = useRef("");
 	const [extension, setExtension] = useState<{ plugin: string; view: string }>();
-	const [pathname, setPathname] = useState("");
-	useEffect(() => { setPathname(location.pathname); }, []);
 	const target = usePageSurfaceBoundary({ active: true, viewKey: session.sessionId, bodyRef: body });
 	const actionContext = () => target ? createPluginSessionActionContext({ placement: "top-bar", surface: "session", sessionId: session.sessionId, kind: session.kind, surfaceTarget: target },
-		() => ({ ...session, status: "ready", reconciliation: "ready", busy: false, compacting: false, contextTokens: null, queuedSteers: [],
+		() => ({ ...session, status: session.busy ? "streaming" : "ready", reconciliation: "ready", busy: session.busy, compacting: false, contextTokens: null, queuedSteers: [],
 			composer: { text: draft.current }, input: { type: "text", sessionId: session.sessionId, sessionKind: session.kind, channels: ["content"], surfaceTarget: target } })) : undefined;
 	const context = actionContext();
 	const capture = () => { const current = actionContext(); if (current) void current.view; return current; };
-	usePluginShortcutPage(pathname, capture);
+	usePluginShortcutPage(`/chat/${encodeURIComponent(session.sessionId)}`, () => exerciseOpen ? undefined : capture());
 	const actions = context ? placedPluginActions(snapshot.plugins, context) : [];
 	const bindings = context ? rows.filter(row => row.status === "active" && pluginShortcutMatches(row, context)).map(row => row.binding) : [];
-	const payload = JSON.stringify({ type: "actions", actions: context ? actions.map(item => ({ key: item.key, title: item.action.name, disabled: item.busy || pluginActionDisabled(item.action, context) })) : [], bindings });
+	const payload = JSON.stringify({ type: "actions", actions: context ? actions.map(item => ({ key: item.key, title: item.action.name, disabled: item.busy || pluginActionDisabled(item.action, context) })) : [],
+		bindings, exercise: hasMobilePluginExercise(session) });
 	useEffect(() => {
 		if (!snapshot.loading && target) {
 			if (snapshot.error) notify({ type: "error", text: snapshot.error });
@@ -188,33 +284,43 @@ function SessionActions({ session }: { session: Session }) {
 			if (event.key !== "Escape") { dispatchPluginActionShortcut(event, manager, controller); return; }
 			if (event.defaultPrevented || controller.isEscapeOwned(event)) return;
 			if (extension) setExtension(undefined);
-			else notify({ type: "close" });
+			else { setExerciseOpen(false); notify({ type: "close" }); }
 		};
 		const onCommand = (event: Event) => {
 			const command = (event as CustomEvent<Command>).detail;
 			if (typeof command.draft === "string") draft.current = command.draft;
+			if (command.type === "refresh") { void reload(); return; }
+			if (command.type === "exercise") { setExerciseOpen(true); setExerciseError(""); void reload(); return; }
+			if (command.type === "exercise-result" && command.request !== undefined) {
+				requests.current.get(command.request)?.(command.accepted === true);
+				requests.current.delete(command.request);
+				setExerciseError(command.error ?? "");
+				void reload();
+				return;
+			}
 			if (command.type === "run") {
 				const item = actions.find(action => action.key === command.key);
 				if (item) void manager?.runAction(item.pluginId, item.action, capture);
 				return;
 			}
-			const pieces = command.type === "close" ? ["Escape"] : (command.key ?? "").split("+");
-			const key = pieces.at(-1) === "escape" ? "Escape" : pieces.at(-1);
-			(document.activeElement ?? body.current)?.dispatchEvent(new KeyboardEvent("keydown", { key,
-				ctrlKey: pieces.includes("mod"), shiftKey: pieces.includes("shift"), altKey: pieces.includes("alt"), bubbles: true, cancelable: true }));
+			dispatchMobileKey(command, body.current);
 		};
 		window.addEventListener("keydown", onKey);
 		window.addEventListener("praxis-mobile-command", onCommand);
 		return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("praxis-mobile-command", onCommand); };
-	}, [actions, context, controller, extension, manager]);
+	}, [actions, context, controller, extension, manager, reload]);
 	const plugin = extension && snapshot.plugins.find(item => item.info.id === extension.plugin);
 	const view = plugin && plugin.views.find(item => item.id === extension.view);
 	return <main ref={body} className="relative flex h-dvh min-h-0 flex-col bg-background text-foreground">
-		<header className="flex min-h-12 items-center gap-2 border-b px-3">
+		{!exerciseOpen && <header className="flex min-h-12 items-center gap-2 border-b px-3">
 			<PluginSessionTopBarActions readContext={() => actionContext()} captureContext={capture} refreshRef={refreshActions} />
 			{extension && <button onClick={() => setExtension(undefined)} className="px-2 py-1">返回课堂插件</button>}
-		</header>
-		{plugin && view && <PluginMountPoint pluginId={plugin.info.id} mount={view.mount} label={view.name} />}
+		</header>}
+		{!exerciseOpen && plugin && view && <PluginMountPoint pluginId={plugin.info.id} mount={view.mount} label={view.name} />}
+		<div className="min-h-0 flex-1 overflow-y-auto" style={{ display: exerciseOpen ? undefined : "none" }}>
+			{exerciseError && <p role="alert" className="p-3 text-destructive">{exerciseError}</p>}
+			<MobilePluginExercise session={session} send={sendExercise} />
+		</div>
 		{snapshot.error && <p role="alert" className="p-3 text-destructive">{snapshot.error}</p>}
 		<SurfaceRegion target={target} />
 		<PluginWidgets />
