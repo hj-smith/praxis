@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { apiRequestRefusal } from "./src/server/desktop-access.ts";
+import { apiRequestRefusal, devicePairingAvailable, requestDeviceToken, subscriptionRequestOrigin } from "./src/server/desktop-access.ts";
+import { verifyDeviceToken } from "./src/server/device-pairing.ts";
 
 /** Protects API methods, including SSE and spending/settings routes. The one
  * streamed document route enforces the identical all-method request policy
@@ -7,6 +8,19 @@ import { apiRequestRefusal } from "./src/server/desktop-access.ts";
  * Device exchange and ping enforce their own credentials in the handlers.
  * Internal self-HTTP still needs the desktop capability. */
 export function proxy(request: NextRequest) {
+	const path = request.nextUrl.pathname.replace(/\/$/, "");
+	if (path.startsWith("/api/praxis-plugin/")) {
+		const start = path === "/api/praxis-plugin/start";
+		const token = start ? requestDeviceToken(request.headers) : request.cookies.get("praxis-plugin-device")?.value;
+		const site = request.headers.get("sec-fetch-site");
+		const sameOrigin = site === "same-origin" || (site === null && request.headers.get("origin") === subscriptionRequestOrigin(request));
+		if (devicePairingAvailable() && token && verifyDeviceToken(token) && (request.method === "GET" || (!start && request.method === "POST" && sameOrigin))) {
+			const headers = new Headers(request.headers);
+			headers.set("x-praxis-plugin-host", path === "/api/praxis-plugin/host" ? "1" : "0");
+			return NextResponse.next({ request: { headers } });
+		}
+		return NextResponse.json({ error: "需要重新连接电脑后打开课堂插件。" }, { status: 403, headers: { "Cache-Control": "no-store" } });
+	}
 	const refusal = apiRequestRefusal(request);
 	if (refusal) {
 		return NextResponse.json(

@@ -74,15 +74,19 @@ export interface ActivityExtraction {
  *  graph changed underneath me" (a merge landed, a deletion purged) and
  *  refetch clusters/layout. Reads never move it; the DELETE response
  *  returns the same stamp. */
-export function activityFeed(): {
+type ActivityFailure = { id: string; title: string; error: string; at: string; openHref: string | null };
+
+export function activityFeed(includeFailures = false): {
 	jobs: ActivityJob[];
 	pluginWorkers: ActivityPluginWorker[];
 	extractions: ActivityExtraction[];
 	graphRevision: number;
+	failures?: ActivityFailure[];
 } {
 	const chats = chatStore.listChats();
 	const limits = catalogContextLimits();
 	const jobs: ActivityJob[] = [];
+	const failures: ActivityFailure[] = [];
 	for (const chat of chats) {
 		for (const job of listJobs(chat.id)) {
 			if (job.status === "running") {
@@ -92,6 +96,9 @@ export function activityFeed(): {
 					title: chat.title ?? chat.id,
 					contextLimit: job.usage ? (limits.get(job.usage.model) ?? null) : null,
 				});
+			} else if (includeFailures && job.status === "error" && job.error && job.delivery?.kind !== "abort") {
+				failures.push({ id: job.id, title: chat.title ?? chat.id, error: job.error, at: job.updatedAt,
+					openHref: `/chat/${encodeURIComponent(chat.id)}` });
 			}
 		}
 	}
@@ -133,5 +140,6 @@ export function activityFeed(): {
 		pluginWorkers,
 		extractions: extractions.sort((a, b) => a.startedAt - b.startedAt),
 		graphRevision: graphRevision(),
+		...(includeFailures ? { failures: failures.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20) } : {}),
 	};
 }
