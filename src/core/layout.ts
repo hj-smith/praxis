@@ -35,6 +35,8 @@ import {
 import type { GraphEdge, GraphNode, Position } from "./contracts.ts";
 import { seededRandom } from "./question-core.ts";
 import type { PhysicsTuning } from "./render-settings.ts";
+import { inferenceDepths } from "./graph-terrain-kernel.ts";
+export { inferenceDepths } from "./graph-terrain-kernel.ts";
 
 /** A node the d3 simulation mutates (x/y/vx/vy; fx/fy = pinned). */
 export interface LayoutNode extends SimulationNodeDatum {
@@ -98,92 +100,6 @@ export interface DepthAnchor {
  * acyclic) condensation, and every cycle member shares its component's
  * depth — mutual support reads as equal footing. Iterative Tarjan (no
  * recursion depth limits), O(V+E), deterministic. */
-export function inferenceDepths(
-	nodes: ReadonlyArray<Pick<GraphNode, "id">>,
-	edges: ReadonlyArray<LayoutEdge>,
-): Map<string, number> {
-	const valid = new Set(nodes.map((n) => n.id));
-	const adj = new Map<string, string[]>();
-	for (const e of edges) {
-		if (e.from === e.to || !valid.has(e.from) || !valid.has(e.to)) continue;
-		let list = adj.get(e.from);
-		if (!list) adj.set(e.from, (list = []));
-		list.push(e.to);
-	}
-
-	// Iterative Tarjan SCC.
-	const num = new Map<string, number>();
-	const low = new Map<string, number>();
-	const onStack = new Set<string>();
-	const stack: string[] = [];
-	const comp = new Map<string, number>();
-	let counter = 0;
-	let compCount = 0;
-	for (const start of valid) {
-		if (num.has(start)) continue;
-		num.set(start, counter);
-		low.set(start, counter);
-		counter++;
-		stack.push(start);
-		onStack.add(start);
-		const work: [string, number][] = [[start, 0]];
-		while (work.length > 0) {
-			const frame = work[work.length - 1]!;
-			const v = frame[0];
-			const outs = adj.get(v) ?? [];
-			if (frame[1] < outs.length) {
-				const i = frame[1];
-				frame[1] = i + 1;
-				const w = outs[i]!;
-				if (!num.has(w)) {
-					num.set(w, counter);
-					low.set(w, counter);
-					counter++;
-					stack.push(w);
-					onStack.add(w);
-					work.push([w, 0]);
-				} else if (onStack.has(w)) {
-					low.set(v, Math.min(low.get(v)!, num.get(w)!));
-				}
-			} else {
-				work.pop();
-				if (low.get(v) === num.get(v)) {
-					let w: string;
-					do {
-						w = stack.pop()!;
-						onStack.delete(w);
-						comp.set(w, compCount);
-					} while (w !== v);
-					compCount++;
-				}
-				if (work.length > 0) {
-					const parent = work[work.length - 1]![0];
-					low.set(parent, Math.min(low.get(parent)!, low.get(v)!));
-				}
-			}
-		}
-	}
-
-	// Condensation predecessors, then longest path. Tarjan emits sinks
-	// first, so descending comp index = topological order (sources first).
-	const preds: Set<number>[] = Array.from({ length: compCount }, () => new Set<number>());
-	for (const e of edges) {
-		const a = comp.get(e.from);
-		const b = comp.get(e.to);
-		if (a == null || b == null || a === b) continue;
-		preds[b]!.add(a);
-	}
-	const depth = new Array<number>(compCount).fill(0);
-	for (let c = compCount - 1; c >= 0; c--) {
-		let d = 0;
-		for (const p of preds[c]!) d = Math.max(d, depth[p]! + 1);
-		depth[c] = d;
-	}
-	const out = new Map<string, number>();
-	for (const n of nodes) out.set(n.id, depth[comp.get(n.id)!] ?? 0);
-	return out;
-}
-
 export interface SimOptions {
 	/** Link spring rest length (world units). */
 	linkDistance?: number;

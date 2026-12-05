@@ -79,7 +79,9 @@ import {
 
 export type { GraphRenderSettings };
 
-import { GRAPH_STAGE, GraphWebGL } from "./graph-webgl.ts";
+import { GraphWebGL } from "./graph-webgl.ts";
+// eslint-disable-next-line import/no-restricted-paths
+import { GRAPH_STAGE, graphStarFlags, graphStarRadiusFactor } from "../src/core/graph-star-kernel.ts";
 import { buildTerrainBitmap, projectTerrainPoint, TerrainLayer, type TerrainBitmap, type TerrainProjection } from "./graph-terrain-layer";
 
 export interface NodeTerrainState {
@@ -1653,7 +1655,7 @@ export class GraphCanvasRenderer {
 	}
 
 	private nodeRadius(id: string): number {
-		return this.world.nodeR * (1 + (this.terrainStates.get(id)?.elevation ?? 0) * 0.45);
+		return this.world.nodeR * graphStarRadiusFactor(this.terrainStates.get(id)?.elevation ?? 0, 0);
 	}
 
 	private uploadGpu(data: CanvasData, settings: GraphRenderSettings): void {
@@ -1669,7 +1671,7 @@ export class GraphCanvasRenderer {
 			nodes[n++] = this.nodeRadius(node.id) * (learn?.stage === "fog" ? 0.77 : 1);
 			nodes[n++] = learn?.brightness ?? 1;
 			nodes[n++] = learn ? GRAPH_STAGE[learn.stage] : 0;
-			nodes[n++] = Number(!!learn?.dueRing) + 2 * Number(!!learn?.masteredGold) + 4 * Number(!!learn?.struggling) + 8 * Number(active);
+			nodes[n++] = graphStarFlags(!!learn?.dueRing, !!learn?.masteredGold, !!learn?.struggling, active);
 			nodes[n++] = this.route && !this.route.nodes.has(node.id) ? ROUTE_BACKGROUND_ALPHA : 1;
 		}
 		if (settings.edgeWidth) for (const edge of data.edges) {

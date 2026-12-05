@@ -1,4 +1,6 @@
 import type { CanvasColors } from "./graph-canvas.ts";
+// eslint-disable-next-line import/no-restricted-paths
+import { GRAPH_STAR_INK } from "../src/core/graph-star-kernel.ts";
 
 const camera = `
 uniform vec3 u_camera;
@@ -51,18 +53,18 @@ void main() {
 	ink = vec4(0.0);
 	if (highlighted) over(u_selection, u_halo * ring(d, radius, 12.0));
 	if (stage != 2) {
-		over(stage == 1 ? u_quiet : u_ink, disk(d, radius) * brightness * (stage == 3 ? 0.52 : 1.0));
+		over(stage == 1 ? u_quiet : u_ink, disk(d, radius) * brightness * (stage == 3 ? ${GRAPH_STAR_INK.seenDiskOpacity} : 1.0));
 	}
 	if (stage == 2 || stage == 4) {
-		float glow = stage == 2 ? 0.4 : brightness;
-		over(u_ink, glow * 0.14 * ring(d, radius, 1.0 + glow * 3.0));
+		float glow = stage == 2 ? ${GRAPH_STAR_INK.frontierGlow} : brightness;
+		over(u_ink, glow * ${GRAPH_STAR_INK.glowOpacity} * ring(d, radius, 1.0 + glow * ${GRAPH_STAR_INK.glowWidth.toFixed(1)}));
 	}
 	if (stage == 2 || stage == 3) {
 		over(u_ink, (0.42 + brightness * 0.62) * ring(d, radius, stage == 3 ? 1.55 : 1.25));
 	}
 	if (stage == 1) over(u_quiet, 0.30 * ring(d, radius, 0.8));
-	if ((flags & 1) != 0) over(u_warning, 0.88 * ring(d, radius * 1.38, 1.45));
-	if ((flags & 2) != 0) over(u_warning, 0.64 * ring(d, radius * 1.19, 0.9));
+	if ((flags & 1) != 0) over(u_warning, 0.88 * ring(d, radius * ${GRAPH_STAR_INK.dueRadius}, 1.45));
+	if ((flags & 2) != 0) over(u_warning, 0.64 * ring(d, radius * ${GRAPH_STAR_INK.masteredRadius}, 0.9));
 	if ((flags & 4) != 0) over(u_error, disk(length(local - vec2(0.85, -0.85) * radius), radius * 0.31));
 	if (highlighted) over(u_selection, ring(d, radius, 2.0));
 	ink *= style.z;
@@ -162,7 +164,6 @@ function makeInstances(gl: WebGL2RenderingContext, vertex: string, fragment: str
 	return { program, vao, buffer, uniforms: {}, count: 0 };
 }
 
-export const GRAPH_STAGE = { fog: 1, frontier: 2, seen: 3, lit: 4 };
 
 interface GraphFrame {
 	x: number;

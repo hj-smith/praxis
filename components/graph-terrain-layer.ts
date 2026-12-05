@@ -1,4 +1,7 @@
-import { marchingSquares, sampleTerrainField, type TerrainBounds, type TerrainGrid } from "@/src/core";
+import { marchingSquares, sampleTerrainField, type TerrainGrid } from "@/src/core";
+// eslint-disable-next-line import/no-restricted-paths
+import { terrainCovers, terrainGridForView, traceTerrainPath, type TerrainViewport } from "../src/core/graph-terrain-kernel.ts";
+export { terrainGridForView, type TerrainViewport } from "../src/core/graph-terrain-kernel.ts";
 import type { TerrainReply, TerrainRequest } from "./graph-terrain.worker.ts";
 
 export interface TerrainPoint {
@@ -43,59 +46,9 @@ export interface TerrainBitmap {
 	h: number;
 }
 
-export interface TerrainViewport {
-	x: number;
-	y: number;
-	k: number;
-	width: number;
-	height: number;
-	dpr: number;
-}
-
-function visibleBounds({ x, y, k, width, height }: TerrainViewport): TerrainBounds {
-	return { minX: -x / k, minY: -y / k, maxX: (width - x) / k, maxY: (height - y) / k };
-}
-
-function terrainDetail({ k, dpr }: TerrainViewport) {
-	const step = 2 ** Math.round(Math.log2(18 / (k * dpr)));
-	return { step, pixelsPerCell: Math.max(1, Math.round(step * k * dpr)) };
-}
-
-export function terrainGridForView(view: TerrainViewport): TerrainGrid {
-	const { minX, minY, maxX, maxY } = visibleBounds(view);
-	const { step, pixelsPerCell } = terrainDetail(view);
-	const dx = Math.max(step, (maxX - minX) / 5), dy = Math.max(step, (maxY - minY) / 5);
-	return { step, pixelsPerCell,
-		minX: Math.floor((minX - dx) / step) * step, minY: Math.floor((minY - dy) / step) * step,
-		maxX: Math.ceil((maxX + dx) / step) * step, maxY: Math.ceil((maxY + dy) / step) * step };
-}
-
-function covers(grid: TerrainGrid, view: TerrainViewport): boolean {
-	const bounds = visibleBounds(view);
-	const { step, pixelsPerCell } = terrainDetail(view);
-	return grid.step === step && grid.pixelsPerCell === pixelsPerCell &&
-		grid.minX <= bounds.minX && grid.minY <= bounds.minY && grid.maxX >= bounds.maxX && grid.maxY >= bounds.maxY;
-}
-
-/** Smooth turns through edge intersections. The working viewport sits inside
- *  the padded grid, so path endpoints remain beyond the visible area. */
 function terrainPath(coords: Float64Array): Path2D {
 	const path = new Path2D();
-	for (let start = 0; start < coords.length;) {
-		let end = start;
-		while (!Number.isNaN(coords[end]!)) end += 2;
-		const last = end - 2;
-		const isClosed = last > start && coords[start] === coords[last] && coords[start + 1] === coords[last + 1];
-		const firstSegment = isClosed ? last - 2 : start;
-		const midpoint = (a: number, b: number, axis: number) => (coords[a + axis]! + coords[b + axis]!) / 2;
-		path.moveTo(isClosed ? midpoint(firstSegment, start, 0) : coords[start]!, isClosed ? midpoint(firstSegment, start, 1) : coords[start + 1]!);
-		for (let pos = isClosed ? start : start + 2; pos < last; pos += 2) {
-			path.quadraticCurveTo(coords[pos]!, coords[pos + 1]!, midpoint(pos, pos + 2, 0), midpoint(pos, pos + 2, 1));
-		}
-		if (isClosed) path.closePath();
-		else path.lineTo(coords[last]!, coords[last + 1]!);
-		start = end + 2;
-	}
+	traceTerrainPath(coords, path);
 	return path;
 }
 
@@ -148,7 +101,7 @@ export class TerrainLayer {
 
 	private request(): void {
 		const view = this.view;
-		if (!view || (!this.source && !this.worker) || this.pending || (this.current && covers(this.current.grid, view))) return;
+		if (!view || (!this.source && !this.worker) || this.pending || (this.current && terrainCovers(this.current.grid, view))) return;
 		const settle = this.current ? this.zoomAt + TERRAIN_SETTLE_MS - performance.now() : 0;
 		if (settle > 0) {
 			clearTimeout(this.timer);
@@ -163,7 +116,7 @@ export class TerrainLayer {
 				if (data.version !== this.version) return;
 				this.pending = undefined;
 				// Avoid uploading a superseded patch once another is already visible.
-				if (!this.current || covers(data.grid, this.view!)) {
+				if (!this.current || terrainCovers(data.grid, this.view!)) {
 					const canvas = document.createElement("canvas");
 					canvas.width = data.width;
 					canvas.height = data.height;
