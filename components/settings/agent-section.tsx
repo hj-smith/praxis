@@ -641,7 +641,7 @@ export function AgentSection({
 									onClick={() => setOpenMenu(thisMenuOpen === "model" ? null : { target: slot, kind: "model" })}
 									widthClass="min-w-20"
 								/>
-								<MenuTrigger
+								{(slot !== "backup" || override?.model) && <MenuTrigger
 									// Legacy display (chunk 2 item 4): no stored level + a known
 									// model → the RESOLVED level (the ordering's first supported —
 									// what the engine build runs). Display-only until a pick writes.
@@ -652,8 +652,8 @@ export function AgentSection({
 									open={thisMenuOpen === "thinking"}
 									onClick={() => setOpenMenu(thisMenuOpen === "thinking" ? null : { target: slot, kind: "thinking" })}
 									widthClass="w-20"
-								/>
-								{advancedModels && <MenuTrigger
+								/>}
+								{advancedModels && (slot !== "backup" || override?.model) && <MenuTrigger
 									value={cacheRetentionLabel(override?.cacheRetention, t)}
 									emptyLabel={t("settings.cacheDefault")}
 									ariaLabel={t("settings.retentionLabel", { tier: slotMeta(t)[slot].label })}

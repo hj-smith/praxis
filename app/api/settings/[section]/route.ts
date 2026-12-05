@@ -28,7 +28,7 @@
  * lands here.
  */
 
-import { CACHE_RETENTIONS, MODEL_SLOTS, isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ModelsSettings } from "@/src/core";
+import { CACHE_RETENTIONS, MODEL_PICK_SLOTS, isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ModelsSettings } from "@/src/core";
 import {
 	SETTINGS_SECTIONS,
 	parseSettingsBody,
@@ -56,7 +56,7 @@ function parseModelsSection(body: unknown): SettingsBodyResult<ModelsSettings> {
 	}
 	const raw = body as Record<string, unknown>;
 	const settings: ModelsSettings = {};
-	for (const name of MODEL_SLOTS) {
+	for (const name of MODEL_PICK_SLOTS) {
 		if (raw[name] === undefined) continue;
 		const parsed = parseSettingsBody(raw[name]);
 		if (!parsed.ok) return { ok: false, error: `${name}: ${parsed.error}` };
