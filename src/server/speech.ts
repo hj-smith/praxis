@@ -2,7 +2,7 @@ import { isForeignSpokenLang } from "../core/contracts/language.ts";
 import { analyzeAntigravityAudio, DirectAudioError } from "./antigravity-speech.ts";
 import { antigravityAvailable } from "./antigravity-config.ts";
 import { edgeVoices, synthesizeEdge } from "./edge-tts.ts";
-import type { improveTranscript } from "./speech-transcript.ts";
+import type { coachRecognizedSpeech, improveTranscript } from "./speech-transcript.ts";
 
 const SPOKEN_TIDY_TIMEOUT_MS = 2_000;
 
@@ -18,6 +18,8 @@ export interface SpeechProxyOptions {
 	url?: string;
 	fetch?: typeof globalThis.fetch;
 	improveTranscript?: typeof improveTranscript;
+	coachRecognizedSpeech?: typeof coachRecognizedSpeech;
+	localAnalysis?: boolean;
 	analyzeDirectAudio?: typeof analyzeAntigravityAudio;
 	/** Override the complete upstream request/body deadline, primarily for tests. */
 	timeoutMs?: number;
@@ -57,6 +59,8 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 			let body: BodyInit | undefined;
 			let tts: (Parameters<typeof synthesizeEdge>[0] & { engine?: string }) | undefined;
 			let transcriptContext = "", transcriptLang = "", enhance = false, foreignAnalysis = false;
+			const localAnalysis = endpoint === "analyze" && (options.localAnalysis ?? process.env.LH_SPEECH_ANALYZE_MODE === "local");
+			let coaching: { native: string; expected: string } | undefined;
 			const recognition = endpoint === "stt" || endpoint === "analyze";
 			const signal = AbortSignal.any([request.signal, controller.signal]);
 			const tidy = async (text: string, context: string, lang: string, tidySignal = signal) => {
@@ -91,7 +95,7 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 					form.delete("hotwords");
 					form.delete("enhance");
 					form.delete("context");
-					const direct = options.analyzeDirectAudio ?? (antigravityAvailable() ? analyzeAntigravityAudio : undefined);
+					const direct = localAnalysis ? undefined : options.analyzeDirectAudio ?? (antigravityAvailable() ? analyzeAntigravityAudio : undefined);
 					if (direct) {
 						const audio = form.get("audio");
 						const headers = { "Cache-Control": "no-store" };
@@ -116,6 +120,13 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 								code: error instanceof DirectAudioError ? error.code : "direct_audio_failed",
 							}, { status: 503, headers });
 						}
+					}
+				}
+				if (localAnalysis) {
+					coaching = { native: String(form.get("native") ?? ""), expected: String(form.get("expected") ?? form.get("text") ?? "") };
+					if (coaching.expected && !form.has("text")) form.set("text", coaching.expected);
+					if (/^(zh|en|ja|ko|yue)(?:[-_]|$)/i.test(transcriptLang) && !form.has("engine") && !new URL(request.url).searchParams.has("engine")) {
+						form.set("engine", "sensevoice");
 					}
 				}
 				if (endpoint === "stt" && /^zh(?:[-_]|$)/i.test(transcriptLang)
@@ -166,6 +177,19 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 			const bytes = await upstream.arrayBuffer();
 			if (endpoint === "analyze" && !upstream.ok) {
 				logSpeechFailure(endpoint, "upstream", `HTTP ${upstream.status} ${new TextDecoder().decode(bytes)}`);
+			}
+			if (upstream.ok && coaching) {
+				const data = JSON.parse(new TextDecoder().decode(bytes)) as { transcript: string; lang?: string };
+				recognisedResponse = Response.json({ ...data, rawText: data.transcript }, { headers: responseHeaders });
+				if (!data.transcript.trim()) return recognisedResponse;
+				try {
+					const coach = options.coachRecognizedSpeech ?? (await import("./speech-transcript.ts")).coachRecognizedSpeech;
+					const feedback = await coach(data.transcript, transcriptLang || data.lang || "", coaching.native, coaching.expected, signal);
+					return Response.json({ ...data, rawText: data.transcript, ...feedback }, { headers: responseHeaders });
+				} catch (error) {
+					logSpeechFailure(endpoint, "local coaching", error);
+					return recognisedResponse;
+				}
 			}
 			if (upstream.ok && enhance && recognition) {
 				const data = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;

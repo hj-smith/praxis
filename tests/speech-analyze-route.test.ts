@@ -105,3 +105,30 @@ it("delivers structured Antigravity failures without trying STT", async () => {
 	assert.equal(res.status, 503);
 	assert.deepEqual(await res.json(), { error: "Sign in to the CLI", code: "antigravity_not_signed_in" });
 });
+
+it("uses SenseVoice and text coaching when local analysis is selected", async () => {
+	const { createSpeechProxy } = await import("../src/server/speech.ts");
+	const proxy = createSpeechProxy({
+		localAnalysis: true,
+		analyzeDirectAudio: async () => assert.fail("local mode should not contact Antigravity"),
+		fetch: async (_url, init) => {
+			const form = init?.body as FormData;
+			assert.equal(form.get("engine"), "sensevoice");
+			assert.equal(await (form.get("audio") as File).text(), "recording");
+			return Response.json({ transcript: "I am agree.", engine: "sensevoice", lang: "en" });
+		},
+		coachRecognizedSpeech: async (text, target, native, expected) => {
+			assert.deepEqual([text, target, native, expected], ["I am agree.", "en", "zh-CN", ""]);
+			return { recast: "I agree.", feedbackModel: "test-model" };
+		},
+	});
+	const form = new FormData();
+	form.set("audio", new Blob(["recording"]), "recording.wav");
+	form.set("lang", "en");
+	form.set("native", "zh-CN");
+	const response = await proxy(new Request("http://localhost/api/speech/analyze", { method: "POST", body: form }), "analyze");
+	assert.equal(response.status, 200);
+	assert.deepEqual(await response.json(), {
+		transcript: "I am agree.", rawText: "I am agree.", lang: "en", engine: "sensevoice", recast: "I agree.", feedbackModel: "test-model",
+	});
+});
