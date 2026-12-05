@@ -5,6 +5,8 @@ import { activeProblemOf, newSceneLineMessage } from "../core/native-messages.ts
 import { sceneStateOf } from "../core/scene.ts";
 import { resolveSlot } from "../core/settings-resolution.ts";
 import { piEngineForSpec } from "../agent/models.ts";
+import { withQuotaBackup } from "../agent/quota-backup.ts";
+import { quotaBackupEngine } from "./quota-backup.ts";
 import { runSceneCharacter, type CharacterCall } from "../agent/scene/character.ts";
 import { stores } from "./stores.ts";
 import { beginTurn, endTurn } from "./turn-liveness.ts";
@@ -18,7 +20,7 @@ export class SceneTurnError extends Error {
 
 export interface SceneTurnDeps {
 	chatStore: Pick<ChatStore, "getChat" | "saveMessages">;
-	character: CharacterCall;
+	character: () => CharacterCall;
 	begin: (chatId: string) => boolean;
 	end: (chatId: string) => void;
 	compacting: (chatId: string) => boolean;
@@ -53,18 +55,19 @@ export function createSceneTurnService(deps: SceneTurnDeps) {
 			};
 			const lines: SceneLine[] = [learner];
 			try {
-				const reply = await deps.character({
+				const character = deps.character();
+				const reply = await character({
 					language: record.language, spec: state.spec, beat, nextBeat: next,
 					character: state.spec.cast.find((member) => member.id === beat.speaker)!,
 					lines: [...state.lines, learner], opening: false,
 				});
 				lines.push({
 					problemCallId: request.problemCallId, role: "character", speaker: beat.speaker,
-					text: reply.text, beat: beat.id,
+					text: reply.text, beat: beat.id, ...(reply.modelFallback ? { modelFallback: reply.modelFallback } : {}),
 					beatStatus: reply.beatStatus === "advance" && next === undefined ? "done" : reply.beatStatus,
 				});
 				if (reply.beatStatus === "advance" && next !== undefined && next.speaker !== beat.speaker) {
-					const opening = await deps.character({
+					const opening = await character({
 						language: record.language, spec: state.spec, beat: next, nextBeat: state.spec.beats[index + 2],
 						character: state.spec.cast.find((member) => member.id === next.speaker)!,
 						lines: [...state.lines, ...lines], opening: true,
@@ -72,6 +75,7 @@ export function createSceneTurnService(deps: SceneTurnDeps) {
 					lines.push({
 						problemCallId: request.problemCallId, role: "character", speaker: next.speaker,
 						text: opening.text, beat: next.id, beatStatus: "hold",
+						...(opening.modelFallback ? { modelFallback: opening.modelFallback } : {}),
 					});
 				}
 			} catch (error) {
@@ -94,12 +98,13 @@ export function createSceneTurnService(deps: SceneTurnDeps) {
 	};
 }
 
-async function cheapCharacter(input: Parameters<CharacterCall>[0]) {
+function cheapCharacter(): CharacterCall {
 	const settings = stores.settingsStore.readSettings();
 	const cheap = resolveSlot(settings?.models?.cheap);
 	if (cheap === null) throw new SceneTurnError(503, "Cheap model slot is not configured");
-	const engine = piEngineForSpec(cheap, false, undefined, () => stores.settingsStore.readSettings()?.models?.cheap?.cacheRetention);
-	return runSceneCharacter(engine, input);
+	const primary = piEngineForSpec(cheap, false, undefined, () => stores.settingsStore.readSettings()?.models?.cheap?.cacheRetention);
+	const { engine } = withQuotaBackup(primary, quotaBackupEngine);
+	return (input) => runSceneCharacter(engine, input);
 }
 
 export const runSceneTurn = createSceneTurnService({

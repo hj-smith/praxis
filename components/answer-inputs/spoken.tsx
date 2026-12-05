@@ -178,6 +178,7 @@ export function SpeechAnswerNotes({ answer, analysis }: { answer: SpokenAnswer; 
 				<p className="text-sm font-medium text-foreground">{t("lang.analysis.title")}</p>
 				<p>{t("lang.answer.rough")}</p>
 			</div>
+			{summary.modelFallback && <p role="status">{summary.modelFallback}</p>}
 			{analysis && answer.via === "speech" && <MarkedTranscript analysis={analysis} />}
 			<dl className="space-y-2">
 				{summary.scoringMode === "phoneme-gop" ? <NoteRow label={t("lang.analysis.pronunciation")}>

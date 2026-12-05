@@ -2091,6 +2091,8 @@ export function Chat({
 													);
 												}
 												switch (part.type) {
+													case "data-model-fallback":
+														return <p key={pi} role="status" className="my-1 text-xs text-muted-foreground">{part.text}</p>;
 													case "text": {
 														return renderSourcePassage(part, part.id || pi);
 													}

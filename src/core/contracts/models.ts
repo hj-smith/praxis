@@ -46,7 +46,9 @@ export type RolePins = Record<
 
 /** Resolved model choice for each slot tier. Null means that tier has no model;
  * configured entries include optional thinking and cache-retention preferences. */
-export type SlotPins = Record<ModelSlotName, (ModelSlot & { model: { provider: string; id: string } }) | null>;
+export type SlotPins = Record<ModelSlotName, (ModelSlot & { model: { provider: string; id: string } }) | null> & {
+	backup?: (ModelSlot & { model: { provider: string; id: string } }) | null;
+};
 
 /** GET /api/models response. */
 export interface ModelCatalogResponse {

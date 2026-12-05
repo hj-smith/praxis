@@ -69,14 +69,14 @@ import type React from "react";
 import {
 	clamp,
 	COMPACTION_THRESHOLD_FLOOR,
-	MODEL_SLOTS,
+	MODEL_PICK_SLOTS,
 	SEARCH_ENGINES,
 	resolveSettings,
 	isFileAccessFolder,
 	type AgentSettings,
 	type CompactionSettings,
 	type GraphSettings,
-	type ModelSlotName,
+	type ModelPickSlot,
 	type ModelsSettings,
 	type SearchEngineId,
 } from "@/src/core";
@@ -90,10 +90,11 @@ import { NativeSubscriptionBackgroundAccess } from "./subscription-connections";
 
 /** One slot's display identity — the tier's roster as the row hint rides
  *  with the resolved default (owner: the hint ALWAYS names the default). */
-function slotMeta(t: T): Record<ModelSlotName, { label: string; roster: string }> { return {
+function slotMeta(t: T): Record<ModelPickSlot, { label: string; roster: string }> { return {
 	strong: { label: t("settings.strong"), roster: t("settings.strongRoster") },
 	cheap: { label: t("settings.cheap"), roster: t("settings.cheapRoster") },
 	vision: { label: t("settings.vision"), roster: t("settings.visionRoster") },
+	backup: { label: t("settings.backupModel"), roster: t("settings.backupModelHint") },
 }; }
 
 /** The owner's final toggleable-tool list (confirm with the user before
@@ -192,7 +193,7 @@ export function composeGraphTools(agent: AgentSettings | undefined, on: boolean)
  *  as the schema's ModelSlot. Pure — exported for tests. */
 export function composeSlotModel(
 	models: ModelsSettings | undefined,
-	slot: ModelSlotName,
+	slot: ModelPickSlot,
 	provider: string,
 	id: string,
 	thinking: string,
@@ -213,7 +214,7 @@ export function composeSlotModel(
 }
 
 /** Retention is slot-only; selecting Pi default removes the field entirely. */
-export function composeSlotCacheRetention(models: ModelsSettings | undefined, slot: ModelSlotName, value: CacheRetention | undefined): ModelsSettings {
+export function composeSlotCacheRetention(models: ModelsSettings | undefined, slot: ModelPickSlot, value: CacheRetention | undefined): ModelsSettings {
 	const next = { ...models };
 	const preference = { ...models?.[slot] };
 	if (value === undefined) delete preference.cacheRetention;
@@ -386,7 +387,7 @@ export function AgentSection({
 	const [switchError, setSwitchError] = useState<string | null>(null);
 	/** One open dropdown for the whole section: which slot (or the search
 	 *  row), which kind. */
-	const [openMenu, setOpenMenu] = useState<{ target: ModelSlotName | "search"; kind: "model" | "thinking" | "engine" | "cache" } | null>(null);
+	const [openMenu, setOpenMenu] = useState<{ target: ModelPickSlot | "search"; kind: "model" | "thinking" | "engine" | "cache" } | null>(null);
 	const [advancedModels, setAdvancedModels] = useState(false);
 	const menuAnchorRef = useRef<HTMLSpanElement>(null);
 	const interactions = useInteractionLayers();
@@ -588,7 +589,7 @@ export function AgentSection({
 					className="mb-1 self-start text-xs text-muted-foreground hover:text-foreground"
 				>{advancedModels ? t("settings.hideAdvanced") : t("settings.showAdvanced")}</button>
 				{catalogError && <p role="alert" className="text-xs text-error">{t("settings.catalogFailed", { reason: catalogError })}{" "}<button type="button" className="underline" onClick={refreshCatalog}>{t("settings.retry")}</button></p>}
-				{MODEL_SLOTS.map((slot) => {
+				{MODEL_PICK_SLOTS.map((slot) => {
 					const override = models?.[slot];
 					const modelId = override?.model?.id ?? "";
 					const provider = override?.model?.provider ?? "";
@@ -608,7 +609,7 @@ export function AgentSection({
 					const thisMenuOpen = openMenu?.target === slot ? openMenu.kind : null;
 					// A pinned model the live catalog no longer offers (owner,
 					// 2026-11-18): say so on the tier and offer the likely successor.
-					const gone = catalog && coord && !chosen ? coord : undefined;
+					const gone = catalog && coord && !chosen && (slot !== "backup" || override?.model) ? coord : undefined;
 					const successor = gone && catalog ? modelSuccessor(gone, catalog) : undefined;
 					return (
 						<SettingsRow
@@ -633,7 +634,7 @@ export function AgentSection({
 								<MenuTrigger
 									value={modelId ? prettyModel(modelId) : ""}
 									hint={modelId ? `${provider}:${modelId}` : undefined}
-									emptyLabel={slot === "cheap" ? t("settings.cheapUsesStrong") : "—"}
+									emptyLabel={slot === "backup" ? `${t("settings.backupAuto")}${pin?.model ? ` · ${prettyModel(pin.model.id)}` : ""}` : slot === "cheap" ? t("settings.cheapUsesStrong") : "—"}
 									ariaLabel={t("settings.modelLabel", { tier: slotMeta(t)[slot].label })}
 									testid={`slot-model-${slot}`}
 									open={thisMenuOpen === "model"}
@@ -681,6 +682,10 @@ export function AgentSection({
 										onClose={() => { setOpenMenu(null); return "closed"; }}
 										menuClass="flex w-[22rem] flex-col rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
 									>
+										{slot === "backup" && override?.model && <button type="button" className="rounded-md px-2 py-1 text-left hover:bg-accent" onClick={() => {
+											onModelsChange(composeSlotModel(models, slot, "", "", ""));
+											setOpenMenu(null);
+										}}>{t("settings.backupAuto")}</button>}
 										<ModelMenuList
 											models={catalog ?? undefined}
 											effectiveId={modelId}

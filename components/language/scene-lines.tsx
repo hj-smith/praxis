@@ -37,6 +37,7 @@ export function SceneLineRow({ line, cast, lang, listenOnly, active, loading, on
 					{t(loading ? "lang.scene.loading" : "lang.scene.playing")}
 				</span>}
 			</div>
+			{line.modelFallback && <p role="status" className="mb-1 text-xs text-muted-foreground">{line.modelFallback}</p>}
 			{visible && <p id={textId} lang={lang} data-source-message-id={`scene-line${textId}`} className="whitespace-pre-wrap break-words text-base leading-[1.85]">
 				{line.text}
 			</p>}

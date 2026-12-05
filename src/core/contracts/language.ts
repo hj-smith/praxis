@@ -103,6 +103,7 @@ export interface SpeechObservation {
 }
 
 export interface DirectSpeechFeedback {
+	modelFallback?: string;
 	observations?: SpeechObservation[];
 	chineseTerms?: Array<{ chinese: string; english: string }>;
 	recast?: string;
@@ -229,6 +230,7 @@ export interface SceneSpec {
  *  (`customType: "scene-line"`, this object as `details`); the opening line
  *  is not persisted — it is `spec.opening`. */
 export interface SceneLine {
+	modelFallback?: string;
 	problemCallId: string;
 	role: "learner" | "character";
 	/** Cast id, for character lines. */

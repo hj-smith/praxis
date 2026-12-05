@@ -27,7 +27,7 @@ import type {
 	ModelSlot,
 	RoleModelOverride,
 } from "../core/settings.ts";
-import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, HEADING_WEIGHT_RANGE, MODEL_SLOTS, parseFileAccessPreferences, PROSE_FONT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE } from "../core/settings.ts";
+import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, HEADING_WEIGHT_RANGE, MODEL_PICK_SLOTS, parseFileAccessPreferences, PROSE_FONT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE } from "../core/settings.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
@@ -367,7 +367,7 @@ export function parseModelsSettingsBody(body: unknown): SettingsBodyResult<Model
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const settings: ModelsSettings = {};
-	for (const key of MODEL_SLOTS) {
+	for (const key of MODEL_PICK_SLOTS) {
 		if (raw[key] === undefined) continue;
 		const parsed = parseRoleOverride(raw[key], key);
 		if (!parsed.ok) return { ok: false, error: parsed.error };

@@ -19,6 +19,7 @@ export interface CharacterInput {
 export interface CharacterReply {
 	text: string;
 	beatStatus: "hold" | "advance";
+	modelFallback?: string;
 }
 
 export type CharacterCall = (input: CharacterInput) => Promise<CharacterReply>;
@@ -77,5 +78,6 @@ export async function runSceneCharacter(engine: PiEngine, input: CharacterInput)
 	const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("");
 	const reply: unknown = JSON.parse(text);
 	if (!Value.Check(replySchema, reply)) throw new Error("Character returned invalid scene JSON");
-	return reply;
+	const modelFallback = (message as { modelFallback?: string }).modelFallback;
+	return modelFallback ? { ...reply, modelFallback } : reply;
 }

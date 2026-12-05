@@ -46,7 +46,7 @@ it("pose → independent character turns → coach normal turn → end normal tu
 	let calls = 0;
 	const sceneTurn = createSceneTurnService({
 		chatStore, begin: beginTurn, end: endTurn, compacting: () => false,
-		character: async (input) => {
+		character: () => async (input) => {
 			calls++;
 			return { text: input.opening ? "¿Qué quieren beber?" : "Claro.", beatStatus: input.opening ? "hold" : "advance" };
 		},

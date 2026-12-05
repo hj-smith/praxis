@@ -243,7 +243,7 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 			// UNDER the message. The view canon owns presentation order:
 			// stable-partition each assistant message, reasoning parts first
 			// (their own order kept), then everything else.
-			const rest: LhViewPart[] = [];
+			const rest: LhViewPart[] = m.modelFallback ? [{ type: "data-model-fallback", text: m.modelFallback }] : [];
 			const reasoning: LhViewPart[] = [];
 			let textN = 0;
 			let reasoningN = 0;

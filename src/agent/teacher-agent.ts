@@ -119,7 +119,7 @@ const composedInstructions: Record<AgentKind, string> = {
 // Money channel (wave 4): the chat-handler passes a per-turn collector;
 // every model call's usage lands in the chat record's turns log
 // (ChatStore.appendTurnUsage). The narrow param keeps the seam honest.
-export type StepUsageCollector = (usage: Usage) => void;
+export type StepUsageCollector = (usage: Usage, model: string) => void;
 
 /** Per-request construction options (the handler wires all of these). */
 export interface AgentBuildOptions {
@@ -333,8 +333,9 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			if (event.type === "message_end" && event.message.role === "assistant" && "usage" in event.message) {
 				// A cancelled call is not a billed step (partial/estimated
 				// usage on an aborted message is not money spent).
-				if (event.message.stopReason === "aborted" || !usageWasAdmitted(event.message.usage) || (opts.requestCycle && !opts.requestCycle.acceptsUsage(event.message))) return;
-				opts.onUsage!(event.message.usage);
+				const onPrimary = event.message.provider === engine.model.provider && event.message.model === engine.model.id;
+				if (event.message.stopReason === "aborted" || !usageWasAdmitted(event.message.usage) || (onPrimary && opts.requestCycle && !opts.requestCycle.acceptsUsage(event.message))) return;
+				opts.onUsage!(event.message.usage, `${event.message.provider}:${event.message.model}`);
 			}
 		});
 	}

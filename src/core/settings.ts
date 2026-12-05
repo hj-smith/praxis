@@ -80,6 +80,8 @@ export interface RoleModelOverride {
  *  ROLE OVERRIDE → slot → factory pin. */
 export const MODEL_SLOTS = ["strong", "cheap", "vision"] as const;
 export type ModelSlotName = (typeof MODEL_SLOTS)[number];
+export const MODEL_PICK_SLOTS = [...MODEL_SLOTS, "backup"] as const;
+export type ModelPickSlot = (typeof MODEL_PICK_SLOTS)[number];
 
 /** The DEFAULT thinking level for UNSET levels only (owner, 2026-09-22):
  *  a slot/override/chat that names a model but no thinking level resolves
@@ -225,6 +227,7 @@ export interface ModelsSettings {
 	strong?: ModelSlot;
 	cheap?: ModelSlot;
 	vision?: ModelSlot;
+	backup?: ModelSlot;
 }
 
 // ─── Custom OpenAI-compatible endpoint ───────────────────────────────────────
@@ -658,7 +661,7 @@ function sanitizeRoleOverride(raw: unknown): RoleModelOverride | undefined {
  *  stale client can't park junk in a slot. */
 function sanitizeModels(raw: Record<string, unknown>): ModelsSettings {
 	const out: ModelsSettings = {};
-	for (const slot of MODEL_SLOTS) {
+	for (const slot of MODEL_PICK_SLOTS) {
 		const cleaned: ModelSlot = sanitizeRoleOverride(raw[slot]) ?? {};
 		const value = raw[slot];
 		if (value && typeof value === "object" && !Array.isArray(value)) {

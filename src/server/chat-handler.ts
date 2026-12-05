@@ -8,6 +8,8 @@ import {
 	type TeachingAgent,
 } from "../agent/teacher-agent.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { withQuotaBackup } from "../agent/quota-backup.ts";
+import { quotaBackupEngine } from "./quota-backup.ts";
 import { connectionBackgroundAllowed as subscriptionBackgroundAllowed, connectionScopeCurrent, isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { nativeSubscriptionError } from "../agent/subscription-stream.ts";
 import { chatGPTStreamError } from "../agent/chatgpt-stream.ts";
@@ -675,8 +677,10 @@ export async function handleChatInput(
 	// message_end events. Every model call's usage lands in the chat record's
 	// append-only turns log at onFinish — idempotent per turn id.
 	const turnUsageId = crypto.randomUUID();
-	const steps: CallUsage[] = [];
-	const collectUsage = (usage: Usage) => {
+	const usageByModel = new Map<string, CallUsage[]>();
+	const collectUsage = (usage: Usage, model: string) => {
+		const steps = usageByModel.get(model) ?? [];
+		usageByModel.set(model, steps);
 		steps.push({
 			inputTokens: usage.input,
 			outputTokens: usage.output,
@@ -699,10 +703,7 @@ export async function handleChatInput(
 	// turn gate above (chat.model override → strong slot → refused) — the
 	// engine build is pure from here; thinking levels clamp natively.
 	// (Built once above the compaction gate; reused verbatim.)
-	const engine = conversationEngine;
-	// Provider-qualified stamp (model slots wave): matches the price table's
-	// provider:id keys.
-	const modelId = `${engine.model.provider}:${engine.model.id}`;
+	const engine = stagedAutomatic ? conversationEngine : withQuotaBackup(conversationEngine, quotaBackupEngine).engine;
 	// Tests inject a factory: the agent is stateless per turn, so each
 	// request builds a fresh one off the record — the factory mirrors that
 	// seam exactly. Wave B: the record IS the agent state (native messages;
@@ -915,16 +916,15 @@ export async function handleChatInput(
 				const admittedMessages = turnMessages.filter((message) => !tentativeSideIds.has((message as LhMessage).id) || admittedSideIds.has((message as LhMessage).id));
 				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted);
 				noteSteersDurable(chatId, stores.chatStore.getChat(chatId)?.messages ?? stamped);
-				// usage log append (idempotent per turn id) — the stats bar
-				// refolds this on the client after the turn settles. The
-				// provenance message is the turn's FIRST new assistant message.
-				const response = stamped.find((m) => (m as { role?: string }).role === "assistant");
-				if (response && steps.length > 0) {
+				// Keep calls billed to the model that actually answered.
+				for (const [model, steps] of usageByModel) {
+					const response = stamped.find((message) => message.role === "assistant" && `${message.provider}:${message.model}` === model);
+					if (!response) continue;
 					stores.chatStore.appendTurnUsage(chatId, {
-						id: turnUsageId,
+						id: usageByModel.size === 1 ? turnUsageId : `${turnUsageId}:${model}`,
 						messageId: response.id,
 						at: new Date().toISOString(),
-						model: modelId,
+						model,
 						steps,
 					});
 				}

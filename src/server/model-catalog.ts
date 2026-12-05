@@ -1,6 +1,7 @@
 import { clampThinkingLevel, getSupportedThinkingLevels } from "../core/thinking-levels.ts";
 import { gatewayModelUnlisted } from "./gateway-models.ts";
 import { currentServicePolicy } from "./model-service-runtime.ts";
+import { quotaBackupSpec } from "./quota-backup.ts";
 import { readModelServices } from "../core/model-services.ts";
 /**
  * The model catalog's server surface (model-control wave, 2026-09-12;
@@ -62,7 +63,7 @@ import { claudeCodeAvailable } from "./claude-code-config.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import {
 	BACKGROUND_MODEL_ROLES,
-	MODEL_SLOTS,
+	MODEL_PICK_SLOTS,
 	customProviderUsable,
 	type BackgroundModelRole,
 	type ModelsSettings,
@@ -146,6 +147,8 @@ export function catalogSlots(): SlotPins {
 				}
 			: null;
 	}
+	const backup = quotaBackupSpec(slots.strong ? { provider: slots.strong.provider, id: slots.strong.id } : undefined);
+	if (backup) pins.backup = { model: { provider: backup.provider, id: backup.id }, thinkingLevel: backup.thinkingLevel };
 	return pins;
 }
 
@@ -272,7 +275,7 @@ export function validateChatSettings(settings: ChatSettings): SettingsValidation
 /** Keep unchanged pins for services that are currently unavailable. New pins
  *  need a recognized provider, but any model ID on it may be saved. */
 export function validateModelsSettings(settings: ModelsSettings, stored?: ModelsSettings): SettingsValidation {
-	for (const name of MODEL_SLOTS) {
+	for (const name of MODEL_PICK_SLOTS) {
 		const model = settings[name]?.model;
 		if (!model) continue;
 		const previous = stored?.[name]?.model;
@@ -299,7 +302,7 @@ function clampLevelFor(provider: string, id: string, level: ThinkingLevel): Thin
 /** Clamp each slot's thinking preference once it has a known model. */
 export function clampModelsLevels(settings: ModelsSettings): ModelsSettings {
 	const out: ModelsSettings = {};
-	for (const name of MODEL_SLOTS) {
+	for (const name of MODEL_PICK_SLOTS) {
 		const slot = settings[name];
 		if (!slot) continue;
 		out[name] =

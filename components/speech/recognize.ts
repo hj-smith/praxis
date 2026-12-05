@@ -108,6 +108,7 @@ export function analysisSummary(analysis: SpeechAnalysis): SpeechAssessmentSumma
 		? { ...(analysis.loudness.quiet ? { quiet: true } : {}), ...(analysis.loudness.clipped ? { clipped: true } : {}) } : undefined;
 	return {
 		reference: analysis.reference,
+		...(analysis.modelFallback ? { modelFallback: analysis.modelFallback } : {}),
 		scoringMode: analysis.scoringMode,
 		...(analysis.textAgreement !== undefined ? { textAgreement: analysis.textAgreement } : {}),
 		...(analysis.missedWords?.length ? { missedWords: analysis.missedWords } : {}),

@@ -21,7 +21,7 @@ function fixture(replies: Array<CharacterReply | Error>) {
 	const calls: CharacterInput[] = [];
 	const run = createSceneTurnService({
 		chatStore, begin: beginTurn, end: endTurn, compacting: () => false,
-		character: async (input) => {
+		character: () => async (input) => {
 			calls.push(input);
 			const reply = replies.shift()!;
 			if (reply instanceof Error) throw reply;
@@ -155,7 +155,7 @@ it("an in-flight character call conflicts with another turn; a compaction confli
 	let finish: (reply: CharacterReply) => void;
 	const pending = new Promise<CharacterReply>((resolve) => { finish = resolve; });
 	const run = createSceneTurnService({
-		chatStore, begin: beginTurn, end: endTurn, compacting: () => false, character: () => pending,
+		chatStore, begin: beginTurn, end: endTurn, compacting: () => false, character: () => () => pending,
 	});
 	const first = run(f.chat.id, f.request);
 	await assert.rejects(run(f.chat.id, { ...f.request, clientRequestId: "r2" }), { status: 409 });
@@ -164,7 +164,7 @@ it("an in-flight character call conflicts with another turn; a compaction confli
 	await first;
 	const compacting = createSceneTurnService({
 		chatStore, begin: beginTurn, end: endTurn, compacting: () => true,
-		character: async () => { throw new Error("must not call"); },
+		character: () => async () => { throw new Error("must not call"); },
 	});
 	await assert.rejects(compacting(f.chat.id, { ...f.request, clientRequestId: "r3" }), { status: 409 });
 	assert.equal(isTurnRunning(f.chat.id), false);
