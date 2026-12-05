@@ -80,6 +80,7 @@ export function runDailyPlan(date = planDate(Date.now(), timezone()), trigger: D
   // Reload after async triage to carry edits made while it was running, even on failure.
   const latest = planStore.read(date) ?? previous;
   plan.items = latest?.items ?? [];
+  plan.custom_order = latest?.custom_order;
   if (input) {
    try {
     plan.items = buildPlanItems(input, plan.caps, latest);
@@ -204,6 +205,20 @@ export async function updatePlanItemRequest(req: Request) {
   const item = saved?.items.find(i => i.item_id === body.item_id && i.trashedAt !== PURGED_PLAN_ITEM);
   if (!saved || !item) return Response.json({ error: "item_not_found", data: { error: "item_not_found" } }, { status: 404 });
   switch (body.action) {
+   case "move": {
+    if (item.trashedAt || (body.direction !== "up" && body.direction !== "down")) {
+     return planFailure(new Error("invalid_plan_item: direction"), 400);
+    }
+    const active = saved.items.filter(entry => !entry.trashedAt).sort((a, b) => a.order - b.order);
+    const others = active.filter(entry => entry !== item);
+    const neighbor = others.findIndex(entry => entry.item_id === body.neighbor_id);
+    if (neighbor < 0) return planFailure(new Error("invalid_plan_item: neighbor_id"), 400);
+    others.splice(neighbor + (body.direction === "down" ? 1 : 0), 0, item);
+    others.forEach((entry, position) => { entry.order = position + 1; });
+    saved.items = [...others, ...saved.items.filter(entry => entry.trashedAt)];
+    saved.custom_order = true;
+    break;
+   }
    case "edit":
     if (typeof body.title !== "string") return planFailure(new Error("invalid_plan_item: title"), 400);
     item.edited_title = body.title;

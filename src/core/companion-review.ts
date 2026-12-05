@@ -6,11 +6,12 @@ const id = z.string().min(1);
 export const snapshotInput = z.object({ scope: z.enum(["all", "domain", "language"]).default("all") });
 export const queueInput = z.object({
 	budget_minutes: z.number().positive(), modality: z.enum(["voice", "text", "any"]),
-	domain: id.optional(), lang: z.string().min(1).optional(),
+	domain: id.optional(), lang: z.string().min(1).optional(), node_id: id.optional(),
 	max_items: z.number().int().min(1), exclude_active_lessons: z.boolean().default(true),
+	report_excluded: z.boolean().optional(),
 });
 export const recordInput = z.object({
-	client: z.literal("web").optional(),
+	client: z.enum(["web", "mobile"]).optional(),
 	event_id: id, queue_token: id, item_id: id, response_text: z.string(),
 	asr_confidence: z.number().min(0).max(1).optional(), audio_ref: z.string().optional(),
 	grade: z.enum(["again", "hard", "good", "easy"]),

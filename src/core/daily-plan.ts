@@ -17,7 +17,7 @@ export interface DailyPlan {
  version: 1; date: string; timezone: string; status: "building" | "ready" | "failed";
  trigger: "nightly" | "catch_up" | "manual"; built_at: string; caps: PlanCaps;
  triage: { organizer: string; clusters: number; research: { status: string; ready: number; pending: number }; unprocessed: number; pending_fetch: number; stale: number };
- items: PlanItem[]; error?: string;
+ items: PlanItem[]; error?: string; custom_order?: true;
 }
 export function planTimezone(tz = "Asia/Shanghai") { try { new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(); return tz; } catch { return "Asia/Shanghai"; } }
 export function planDate(now: number = Date.now(), tz = "Asia/Shanghai") { return new Intl.DateTimeFormat("en-CA", { timeZone: planTimezone(tz), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(now)); }
@@ -86,9 +86,12 @@ export function buildPlanItems(input: PlanInputs, caps: PlanCaps, previous?: Dai
   };
  });
  const regenerated = new Set(items.map(item => item.item_id));
- return [...rebuilt, ...oldItems.filter(item =>
+ const next = [...rebuilt, ...oldItems.filter(item =>
   !regenerated.has(item.item_id) && (item.manual || item.edited_title !== undefined || item.trashedAt),
  )];
+ if (!previous?.custom_order) return next;
+ return next.sort((a, b) => (oldById.get(a.item_id)?.order ?? Infinity) - (oldById.get(b.item_id)?.order ?? Infinity))
+  .map((item, index) => ({ ...item, order: index + 1 }));
 }
 export function mergeLiveStatus(plan: DailyPlan, live: { review: ReviewSnapshot; priorities: TeachingPriorities; cards: LearningCard[] }): DailyPlan {
  return { ...plan, items: plan.items.map(item => {

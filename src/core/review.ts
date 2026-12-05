@@ -99,7 +99,7 @@ export interface ReviewEvent {
 	confusionPair?: [string, string];
 	questionType?: string;
 	source?: "practice" | "check" | "probe" | "xueban" | "graph-quiz";
-	client?: "web";
+	client?: "web" | "mobile";
 	channel?: "spoken" | "heard" | "typed";
 	nodeId: string;
 	/** Epoch ms of the concluding assistant message. */

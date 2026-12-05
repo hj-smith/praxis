@@ -136,9 +136,10 @@ export function eligibleItems(raw: unknown, now = Date.now(), evidence = reviewE
 	};
 	const outsideActiveLessons = (item: ReviewItem) => !nodes.get(item.id)!.provenance.some((p) => active.has(p.chatId));
 	const due = [...review.dueReviews, ...review.dueNew].filter(eligible);
-	const remaining = due.filter(outsideActiveLessons);
+	const requested = input.node_id ? due.filter((item) => item.id === input.node_id) : due;
+	const remaining = requested.filter(outsideActiveLessons);
 	const available = review.scheduled.filter((item) => eligible(item) && outsideActiveLessons(item));
-	return { input, evidence, review, nodes, problems, remaining, available, excludedActiveCount: due.length - remaining.length };
+	return { input, evidence, review, nodes, problems, remaining, available, excludedActiveCount: requested.length - remaining.length };
 }
 
 function pickItems(remaining: ReviewItem[], available: ReviewItem[], limit: number, seen: Set<string>, input: QueueInput, nodes: Map<string, GraphNode>, problems: ReturnType<typeof recordedProblems>) {
@@ -171,7 +172,7 @@ export function getReviewQueue(raw: unknown, now = Date.now()) {
 			data: { queue_token, items, excluded_active_count: excludedActiveCount },
 		};
 	}
-	return { spoken: items.length ? `准备好了，共${items.length}道题。我们一次做一道。` : "这次没有合适的到期复习题。", data: { queue_token, items } };
+	return { spoken: items.length ? `准备好了，共${items.length}道题。我们一次做一道。` : "这次没有合适的到期复习题。", data: { queue_token, items, ...(input.report_excluded && excludedActiveCount ? { excluded_active_count: excludedActiveCount } : {}) } };
 }
 
 function answerTime(occurredAt: string, createdAt: string, now: number) {
