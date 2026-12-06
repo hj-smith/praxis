@@ -71,6 +71,7 @@ export interface PracticeDockProps {
 	/** text — POST {type:"thinking"} (one lane; the register is read from the text). */
 	onSubmit: (text: string) => void;
 	onPrepareSubmission?: PrepareThinkingSubmission;
+	clipboard?: ReturnType<typeof useQuestionImageClipboard>;
 	/** Host-owned alternative editor. The native statement/thinking/controls stay shared. */
 	customInput?: {
 		editor: ReactNode;
@@ -113,10 +114,11 @@ export function PracticeDock(props: PracticeDockProps) {
 	return <ThinkingPracticeDock {...props} />;
 }
 
-function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, inlineTarget, dictationActive = false }: PracticeDockProps) {
+function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, clipboard: parentClipboard, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, inlineTarget, dictationActive = false }: PracticeDockProps) {
 	const labels = copy[useI18n().locale];
 	const controller = useOptionalInteractionLayers();
-	const clipboard = useQuestionImageClipboard(Boolean(expanded && onPrepareSubmission && !customInput), problemCallId);
+	const localClipboard = useQuestionImageClipboard(Boolean(expanded && onPrepareSubmission && !customInput && !parentClipboard), problemCallId);
+	const clipboard = parentClipboard ?? localClipboard;
 	const rootRef = useRef<HTMLElement>(null);
 	const [nativeThinking, setNativeThinking] = useState("");
 	const custom = useRef(customInput); custom.current = customInput;
