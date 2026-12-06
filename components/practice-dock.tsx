@@ -17,6 +17,7 @@ import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { PathInput } from "@/components/path-input";
 import type { PrepareThinkingSubmission } from "./plugin-submission-adapters";
+import { QuestionImageStrip, useQuestionImageClipboard } from "./question-image-clipboard";
 import { cn } from "@/lib/utils";
 import { useI18n, useT } from "@/lib/i18n";
 import { ScenePractice, type ScenePracticeProps } from "@/components/language/scene-practice";
@@ -115,6 +116,7 @@ export function PracticeDock(props: PracticeDockProps) {
 function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, inlineTarget, dictationActive = false }: PracticeDockProps) {
 	const labels = copy[useI18n().locale];
 	const controller = useOptionalInteractionLayers();
+	const clipboard = useQuestionImageClipboard(Boolean(expanded && onPrepareSubmission && !customInput), problemCallId);
 	const rootRef = useRef<HTMLElement>(null);
 	const [nativeThinking, setNativeThinking] = useState("");
 	const custom = useRef(customInput); custom.current = customInput;
@@ -155,7 +157,7 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 	);
 
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, thinking]);
-	const canSubmit = !compactionRunning && !preparing && (customInput ? customInput.ready : !!thinking.trim() || hasPendingInput || dictationActive);
+	const canSubmit = !compactionRunning && !preparing && (customInput ? customInput.ready : !!thinking.trim() || hasPendingInput || dictationActive || clipboard.images.length > 0);
 	const updateThinking = (value: string) => {
 		thinkingRef.current = value;
 		editRevision.current++;
@@ -165,11 +167,11 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 		if (compactionRunning || preparing) return;
 		const prepare = customInput?.prepare ?? onPrepareSubmission;
 		if (prepare) {
-			if (customInput ? !customInput.ready : (!thinkingRef.current.trim() && !hasPendingInput && !dictationActive)) return;
+			if (customInput ? !customInput.ready : (!thinkingRef.current.trim() && !hasPendingInput && !dictationActive && !clipboard.images.length)) return;
 			let capturedRevision = editRevision.current;
 			prepare(() => { capturedRevision = editRevision.current; return customInput ? thinkingRef.current : thinkingRef.current.trim(); }, captured => {
 				if (editRevision.current === capturedRevision && (customInput ? thinkingRef.current : thinkingRef.current.trim()) === captured) { thinkingRef.current = ""; setThinking(""); }
-			});
+			}, clipboard.capture);
 			return;
 		}
 		const text = thinkingRef.current.trim();
@@ -186,7 +188,8 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 	useEnterSubmits(submit, rootRef);
 
 	if (inlineTarget) return (
-		<div ref={element => { rootRef.current = element; }} data-testid="practice-thinking-field">
+		<div ref={element => { rootRef.current = element; }} data-testid="practice-thinking-field" {...(!customInput ? clipboard.scope : {})}>
+			{!customInput && <QuestionImageStrip clipboard={clipboard} />}
 			{customInput && createPortal(customInput.editor, inlineTarget)}
 			<Composer busy={false} value={thinking} onChange={updateThinking} onSend={submit}
 				onStop={() => {}} canSend={canSubmit} onEscape={onEscape} placeholder={labels.placeholder} />
@@ -211,7 +214,7 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 
 	/* ── the expanded form ── */
 	return (
-		<div ref={element => { rootRef.current = element; }} data-testid="practice-dock" data-problem={problemCallId}>
+		<div ref={element => { rootRef.current = element; }} data-testid="practice-dock" data-problem={problemCallId} {...(!customInput ? clipboard.scope : {})}>
 			{!expanded && bar}
 			<div hidden={!expanded}>
 			{/* The agent's half: the 'Problem' eyebrow (mirroring the quiz
@@ -241,6 +244,7 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 				<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 					{labels.thinking}
 				</div>
+				{!customInput && <QuestionImageStrip clipboard={clipboard} />}
 				<PathInput
 					value={thinking}
 					onValueChange={updateThinking}
@@ -278,7 +282,7 @@ function ThinkingPracticeDock({ viewReader, problemCallId, input, expanded, onEx
 					<Button
 						type="button"
 						data-testid="practice-send"
-						disabled={(customInput ? !customInput.ready : (!thinking.trim() && !hasPendingInput)) || compactionRunning || preparing}
+						disabled={(customInput ? !customInput.ready : (!thinking.trim() && !hasPendingInput && !dictationActive && !clipboard.images.length)) || compactionRunning || preparing}
 						onClick={() => submit()}
 						className="ml-auto h-9 rounded-[6px] px-3.5 text-sm font-medium"
 					>

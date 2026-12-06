@@ -72,6 +72,7 @@ export interface PluginSubmissionInterceptor {
 
 const identifier = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+export const isSubmissionImageMimeType = (value: string) => imageMimeTypes.has(value);
 const base64 = /^[A-Za-z0-9+/]+={0,2}$/;
 function object(value: unknown): Record<string, unknown> {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Submission must contain objects");
@@ -86,7 +87,7 @@ function content(value: unknown): PluginSubmissionContent {
 export function preparePluginSubmissionImage(value: unknown): Readonly<ImageContent> {
 	const item = object(clonePluginQuestionJson(value));
 
-	if (item.type !== "image" || typeof item.mimeType !== "string" || !imageMimeTypes.has(item.mimeType) || typeof item.data !== "string" || !base64.test(item.data) || item.data.replace(/=+$/, "").length % 4 === 1) throw new Error("Submission images require PNG, JPEG, WebP or GIF native base64 image blocks");
+	if (item.type !== "image" || typeof item.mimeType !== "string" || !isSubmissionImageMimeType(item.mimeType) || typeof item.data !== "string" || !base64.test(item.data) || item.data.replace(/=+$/, "").length % 4 === 1) throw new Error("Submission images require PNG, JPEG, WebP or GIF native base64 image blocks");
 	return { type: "image", data: item.data, mimeType: item.mimeType };
 }
 function imageList(value: unknown): readonly Readonly<ImageContent>[] {

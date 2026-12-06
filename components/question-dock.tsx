@@ -51,6 +51,7 @@ import {
 	type Phase3,
 } from "@/src/core";
 import type { PrepareBuiltinSubmission } from "./plugin-submission-adapters";
+import { QuestionImageStrip, useQuestionImageClipboard } from "./question-image-clipboard";
 import { CONFIDENCE_COLORS, confidenceRailStyle } from "@/components/confidence-rail";
 import {
 	ANSWER_COLUMN_FRAME,
@@ -459,6 +460,7 @@ function QuestionDockForm({
 	const languageReady = useLanguageReady();
 	const kind = toolQuestionKind(toolName);
 	const controller = useOptionalInteractionLayers();
+	const clipboard = useQuestionImageClipboard(Boolean(active && onPrepareSubmission), toolCallId);
 	const rootRef = useRef<HTMLDivElement>(null);
 	const questionPartRef = useRef<HTMLDivElement>(null);
 	const optionsRef = useRef<HTMLDivElement>(null);
@@ -537,7 +539,7 @@ function QuestionDockForm({
 
 	const nativeCanSubmit =
 		richInput ? sel.dontKnow || isAnswerReady(quizSpec!, response) : qd.mode === "text"
-			? text.trim().length > 0
+			? text.trim().length > 0 || clipboard.images.length > 0
 			: sel.dontKnow || (sel.otherSelected && other.trim().length > 0) || sel.selected.size > 0;
 
 	const canSubmit = nativeCanSubmit || hasPendingInput?.(qd) === true;
@@ -567,7 +569,7 @@ function QuestionDockForm({
 	const submit = () => {
 		if (!canSubmit || compactionRunning || preparing || answerBusy || thinkingBusy) return;
 		if (onPrepareSubmission) {
-			onPrepareSubmission({ question: qd, isCurrent: () => mounted.current && currentQuestion.current === qd && isInteractionScopeEligible(rootRef.current, controller), capture: captureRequest });
+			onPrepareSubmission({ question: qd, isCurrent: () => mounted.current && currentQuestion.current === qd && isInteractionScopeEligible(rootRef.current, controller), capture: captureRequest, captureImages: clipboard.capture });
 			return;
 		}
 		/* FINISH DICTATION FIRST (owner, 2026-10-01): Enter may arrive while
@@ -1153,6 +1155,7 @@ function QuestionDockForm({
 				{qd.mode === "text" && !richInput ? labels.yourAnswer : labels.thinking}
 			</div>
 			{microphone}
+			<QuestionImageStrip clipboard={clipboard} />
 			{qd.mode === "text" && !richInput ? (
 				<PathInput
 					value={text}
@@ -1226,12 +1229,13 @@ function QuestionDockForm({
 	if (inlineComposer) {
 		const textAnswer = qd.mode === "text" && !richInput;
 		return (
-			<div ref={rootRef} data-testid="question-dock" className="p-3">
+			<div ref={rootRef} data-testid="question-dock" className="p-3" {...clipboard.scope}>
 				{active && !richInput && <QuestionEnterShortcut submit={submit} scope={rootRef} />}
 				{questionPart}
 				{richInput ? richOptions : optionList}
 				{confidenceRow}
 				{microphone}
+				<QuestionImageStrip clipboard={clipboard} />
 				<form className="mt-2" onSubmit={event => { event.preventDefault(); submit(); }}>
 					{submitRow}
 				</form>
@@ -1248,7 +1252,7 @@ function QuestionDockForm({
 	}
 
 	return (
-		<div ref={rootRef} data-testid="question-dock" data-question-layout={columns ? "columns" : "stacked"} className="relative">
+		<div ref={rootRef} data-testid="question-dock" data-question-layout={columns ? "columns" : "stacked"} className="relative" {...clipboard.scope}>
 			{!richInput && <QuestionEnterShortcut submit={submit} scope={rootRef} />}
 			{/* ONE subtree for both arrangements (identity is what keeps focus,
 			    the Other caret, scroll positions and an active drag across a
