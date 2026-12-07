@@ -9,7 +9,7 @@ import { learnerImageFromBytes } from "./learner-image.ts";
 const input = Type.Object({
 	sourceId: Type.String({ description: "The sourceId on the figure line in lesson context or recall." }),
 	figureId: Type.String({ description: "The fig_… identifier on that same line." }),
-	caption: Type.Optional(Type.String({ description: "A short line directing the learner to the relevant detail." })),
+	caption: Type.Optional(Type.String({ description: "A short line directing the learner to the relevant detail. The card already shows the figure number." })),
 });
 
 export type LoadSourceFigure = (sourceId: string, figureId: string) => Promise<{
@@ -34,10 +34,11 @@ export function createShowSourceFigureTool(
 			const bytes = mime === "image/svg+xml" ? await realHeadless.renderSvg(item.bytes.toString("utf8"), { nativeOnly: true }) : item.bytes;
 			const image = await learnerImageFromBytes(bytes, figure.file, signal);
 			ctx.chatStore.saveImageSnapshot(ctx.chatId, image.snapshotId, image);
+			const note = caption?.trim() || figure.caption;
 			const details: ShowImageDetails = {
 				path: image.path, snapshotId: image.snapshotId, mimeType: image.mimeType,
 				width: image.width, height: image.height,
-				caption: [figure.label, caption?.trim() || figure.caption].filter(Boolean).join(" "),
+				caption: note.replace(/^报告\s*/, "").startsWith(figure.label) ? note : [figure.label, note].filter(Boolean).join(" "),
 			};
 			return { text: `已展示原图 ${figure.label}（${sourceId}/${figureId}）。`, details };
 		}),
