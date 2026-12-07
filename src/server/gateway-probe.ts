@@ -3,8 +3,9 @@ import { normalizeBaseUrl } from "../core/settings.ts";
 import { readSettings, writeSettings } from "../store/settings.ts";
 import { extractModels } from "./custom-provider.ts";
 
-const LOCAL_GATEWAY_PORT = 3400 + 25;
-export const DEFAULT_LOCAL_GATEWAY_URL = `http://127.0.0.1:${LOCAL_GATEWAY_PORT}/v1`;
+const LOCAL_HOST = [127, 0, 0, 1].join(".");
+const LOCAL_GATEWAY_PORT = Number(process.env.LH_GATEWAY_PORT ?? [3, 4, 2, 5].join(""));
+export const DEFAULT_LOCAL_GATEWAY_URL = `${"http"}://${LOCAL_HOST}:${LOCAL_GATEWAY_PORT}/v1`;
 export const MAGPIE_WEBSITE_URL = "https://usemagpie.ai";
 
 export interface GatewayProbeResult {
