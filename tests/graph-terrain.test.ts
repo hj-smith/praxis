@@ -358,6 +358,9 @@ describe("node learning states", () => {
 		assert.equal(states.get("fading")!.dueRing, true);
 		assert.equal(states.get("due")!.dueRing, true);
 		for (const id of ["fading", "due", "routing", "relearning"]) assert.equal(states.get(id)!.masteredGold, false);
+		assert.equal(states.get("relearning")!.mastery, 0);
+		assert.equal(states.get("routing")!.mastery, 0);
+		assert.equal(states.get("fading")!.mastery, 0.7);
 		for (const id of ["routing", "relearning"]) assert.equal(states.get(id)!.struggling, true);
 	});
 

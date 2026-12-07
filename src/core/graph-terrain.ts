@@ -194,7 +194,9 @@ export function computeNodeLearnStates(
 			const dueRing = Date.parse(item.due) <= at || recall < 0.85;
 			const struggling = item.state === "relearning" || item.routing === "teaching";
 			states.set(id, { stage: "lit", brightness, dueRing, struggling, ...inferred,
-				masteredGold: !dueRing && !struggling && item.stability >= 30, mastery: item.retrievability ?? 0 });
+				masteredGold: !dueRing && !struggling && item.stability >= 30,
+				// FSRS restarts recall near 1 right after any review, so a wrong last answer counts as not mastered.
+				mastery: struggling || item.lastAnswerCorrect === false ? 0 : item.retrievability ?? 0 });
 		} else {
 			const stage = taughtSet.has(id) ? "seen" : !conclusions.has(id) || ready.has(id) ? "frontier" : "fog";
 			const brightness = stage === "seen" ? 0.55 : stage === "frontier" ? 0.35 : 0.18;
