@@ -25,13 +25,13 @@ const labels = {
 		remove: (name: string) => `Remove ${name}`,
 	},
 	"zh-CN": {
-		format: "??? PNG?JPEG?WebP ? GIF ???",
-		size: "?????? 25 MiB?",
-		count: "?????? 10 ????",
-		heading: "??????",
-		pasted: (index: number) => `????? ${index}`,
-		preview: (name: string) => `?? ${name}`,
-		remove: (name: string) => `?? ${name}`,
+		format: "请粘贴 PNG、JPEG、WebP 或 GIF 图片。",
+		size: "每张图片最多 25 MiB。",
+		count: "每题最多附上 10 张图片。",
+		heading: "待发送的图片",
+		pasted: (index: number) => `粘贴的图片 ${index}`,
+		preview: (name: string) => `预览 ${name}`,
+		remove: (name: string) => `移除 ${name}`,
 	},
 };
 
