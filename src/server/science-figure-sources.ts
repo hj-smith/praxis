@@ -1,6 +1,6 @@
 import { setTimeout as wait } from "node:timers/promises";
 import { DOMParser } from "linkedom/worker";
-import { fetch as undiciFetch, ProxyAgent } from "undici";
+import { Agent, fetch as undiciFetch, ProxyAgent } from "undici";
 
 export interface ScienceFigure {
 	id?: string;
@@ -36,6 +36,7 @@ const PMC_CLOUD = "https://pmc-oa-opendata.s3.amazonaws.com";
 const ARXIV = "https://arxiv.org";
 const headers = { "User-Agent": "Praxis/0.7 (https://github.com/hj-smith/praxis)" };
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/svg+xml", "image/webp"]);
+const directAgent = new Agent({ connect: { timeout: 30_000 }, allowH2: true });
 let wikimediaProxy: { url: string; agent: ProxyAgent } | undefined;
 
 interface SourceOptions {
@@ -52,7 +53,7 @@ export function figureFetch({ fetchImpl, timeoutMs, signal }: SourceOptions = {}
 			const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
 			const response = await (fetchImpl
 				? fetchImpl(url, { headers, signal: requestSignal })
-				: undiciFetch(url, { headers, signal: requestSignal, dispatcher: agent }));
+				: undiciFetch(url, { headers, signal: requestSignal, dispatcher: agent ?? directAgent }));
 			if (!response.ok) {
 				await response.body?.cancel();
 				throw new Error(new URL(url).hostname + new URL(url).pathname + " HTTP " + response.status);
@@ -63,7 +64,9 @@ export function figureFetch({ fetchImpl, timeoutMs, signal }: SourceOptions = {}
 		const host = new URL(url).hostname;
 		const isWikimedia = [".wikimedia.org", ".wikipedia.org"].some((suffix) => host.endsWith(suffix));
 		if (!proxyUrl || !isWikimedia || fetchImpl) return dispatch();
-		if (wikimediaProxy?.url !== proxyUrl) wikimediaProxy = { url: proxyUrl, agent: new ProxyAgent(proxyUrl) };
+		if (wikimediaProxy?.url !== proxyUrl) {
+			wikimediaProxy = { url: proxyUrl, agent: new ProxyAgent({ uri: proxyUrl, connect: { timeout: 20_000 } }) };
+		}
 		try {
 			return await dispatch(wikimediaProxy.agent);
 		} catch (error) {
@@ -152,8 +155,8 @@ function wikiImage(page: WikimediaPage, source: string): ScienceFigure | undefin
 		id: source === "Wikimedia Commons" && page.pageid ? "wiki_" + page.pageid : undefined,
 		title, description: value("ImageDescription"),
 		categories: value("Categories").split("|").filter(Boolean).slice(0, 8),
-			thumbnailUrl: info.thumburl || info.url,
-			originalUrl: info.url.split("?")[0]!,
+		thumbnailUrl: info.thumburl || info.url,
+		originalUrl: info.url.split("?")[0]!,
 		source, license, author: value("Artist"),
 		attributionUrl: info.descriptionurl,
 		width: info.width, height: info.height,
@@ -234,9 +237,8 @@ async function pmcAssets(pmcid: string, request: FigureFetch): Promise<Map<strin
 
 async function searchEuropePmc(query: string, request: FigureFetch, report: ReportFailure): Promise<ScienceFigure[]> {
 	const phrase = query.replace(/["\\]/g, " ").trim();
-	const url = PMC_REST + "/search?" + new URLSearchParams({
-		query: 'CAPTION:"' + phrase + '" AND OPEN_ACCESS:y', resultType: "lite", pageSize: "3", format: "json",
-	});
+	const url = PMC_REST + "/search?query=" + encodeURIComponent('CAPTION:"' + phrase + '" AND OPEN_ACCESS:y') +
+		"&format=json&pageSize=3";
 	const data = await request(url, async (res) => await res.json() as {
 		resultList: { result: Array<{ pmcid?: string; title: string; authorString?: string }> };
 	});
