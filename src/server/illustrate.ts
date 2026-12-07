@@ -826,7 +826,7 @@ async function lessonScienceAid(
 
 	try {
 		const result = await Promise.race([found, budget]);
-		if (result?.items.length && !(known?.plot && local)) return { ok: true, kind: "search", ...result };
+		if (result?.items.length) return { ok: true, kind: "search", ...result };
 		if (!local && !raster) {
 			await Promise.race([Promise.allSettled([localJob, plannedJob, imageJob]), budget]);
 		}
