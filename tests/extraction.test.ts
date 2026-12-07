@@ -27,6 +27,7 @@ import * as fs from "node:fs";
 import { after, describe, it } from "node:test";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type ToolCall, type Usage } from "@earendil-works/pi-ai";
 import type { PiEngine } from "../src/agent/models.ts";
+import { ANTIGRAVITY_INPUT_BUDGET, antigravityPrompt } from "../src/agent/antigravity/input.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import { newPlanBlockMessage } from "../src/core/native-messages.ts";
 import { projectView as projectNative } from "../src/core/view.ts";
@@ -2319,6 +2320,39 @@ describe("digest-aware serialized extraction (the extractor is the assembler)", 
 		assert.equal(calls, 1);
 		assert.equal(stats.nodes, 0);
 		assert.equal(getGraph(ledgers).nodes.length, 1);
+	});
+
+	it("splits only oversized Antigravity audits while keeping eight candidates per finding", async () => {
+		const ledgers = memoryLedgers();
+		const findings = ["钟面", "摆锤"].map((name, i) => ({ id: `p${i}`, name, statement: name, aliases: [] }));
+		for (const p of findings) {
+			for (let i = 0; i < 8; i++) {
+				ledgers.appendNode({
+					id: `n_${p.id}_${i}`, name: p.name, statement: p.name + ("例".repeat(4400)),
+					aliases: [], createdAt: "2026-01-01T00:00:00Z", provenance: [{ chatId: "older", messageId: "" }],
+				});
+			}
+		}
+		const requests: string[] = [];
+		const auditor = fauxEngine(findings.map((p) => (context) => {
+			const view = capturedView(context);
+			const system = context.messages.find((message) => message.role === "system");
+			assert.ok(system && typeof system.content === "string");
+			assert.ok(Buffer.byteLength(antigravityPrompt(system.content, view), "utf8") <= ANTIGRAVITY_INPUT_BUDGET);
+			const initial = JSON.parse(view.slice(view.indexOf("{")));
+			assert.deepEqual(initial.propositions.map(({ id }: { id: string }) => id), [p.id]);
+			assert.equal(initial.matches[0].candidateIds.length, 8);
+			requests.push(p.id);
+			return fauxAssistantMessage([fauxToolCall("submit_review", { links: [{ id: p.id, linkTo: `n_${p.id}_0` }] })], { stopReason: "toolUse" });
+		}));
+		const pipeline = createExtractionPipeline({
+			chatStore, graphStore: ledgers,
+			extractor: submitModel("submit_findings", { propositions: findings, chains: [] }),
+			auditor: { ...auditor, model: { ...auditor.model, provider: "antigravity" } },
+		});
+		const stats = await pipeline.importNotes({ filePath: "synthetic-large-audit.txt", text: "比较钟面和摆锤。" });
+		assert.deepEqual(requests, ["p0", "p1"]);
+		assert.equal(stats.nodes, 0);
 	});
 
 	it("a seeded digest rides the extractor's view: mixed-namespace chains reference existing ids VERBATIM", async () => {

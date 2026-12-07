@@ -10,8 +10,6 @@ import type { IllustrateItem } from "@/src/core";
 
 export type VisualAidKind = "diagram" | "image" | "search";
 
-const KINDS: readonly VisualAidKind[] = ["diagram", "image", "search"];
-
 interface CachedVisualAidPayload {
 	kind: VisualAidKind;
 	markdown?: string;
@@ -28,7 +26,7 @@ interface AidRequest {
  * button group and the panel read the same slots. The server keeps the
  * finished figures (keyed by the question text), so a reload or a second
  * device gets them instantly; sessionStorage only spares a round trip. */
-const STORAGE_PREFIX = "lh:visual-aid:v2:";
+const STORAGE_PREFIX = "lh:visual-aid:v3:";
 const memoryAidCache = new Map<string, CachedVisualAidPayload>();
 const loadingSlots = new Set<string>();
 const failedSlots = new Set<string>();
@@ -93,11 +91,18 @@ function loadAid(subjectId: string, kind: VisualAidKind, request: AidRequest): P
 				items?: IllustrateItem[];
 			} | null;
 			if (!res.ok || !data || data.ok === false) throw new Error(`visual aid ${res.status}`);
+			if (kind === "search" && !data.items?.length) throw new Error("No prepared illustration");
 			writeCachedAid(subjectId, kind, {
 				kind,
 				...(typeof data.markdown === "string" ? { markdown: data.markdown } : {}),
 				...(Array.isArray(data.items) ? { items: data.items } : {}),
 			});
+			if (kind === "search") {
+				for (const item of data.items ?? []) {
+					const image = new window.Image();
+					image.src = item.imageUrl;
+				}
+			}
 		} catch {
 			failedSlots.add(key);
 		} finally {
@@ -153,7 +158,6 @@ const copy = {
 		hide: "Hide visual",
 		failed: "This one did not come out well.",
 		retry: "Try again",
-		noFigures: "No suitable reference figure was found. Try AI Figure or Schematic.",
 	},
 	"zh-CN": {
 		groupLabel: "可视化辅助",
@@ -167,7 +171,6 @@ const copy = {
 		hide: "收起图示",
 		failed: "这次没画好。",
 		retry: "重试",
-		noFigures: "没找到贴题的真实配图，可以试试「AI 生成配图」或「原理示意图」。",
 	},
 } as const;
 
@@ -175,7 +178,7 @@ export interface VisualAidControlsProps {
 	subjectId: string;
 	text: string;
 	isUnansweredQuestion?: boolean;
-	/** Start all three figures in the background as soon as the question shows. */
+	/** Start the figures in the background as soon as the question shows. */
 	prefetch?: boolean;
 	/**
 	 * When true (default for standalone usage), renders the resulting panel right
@@ -202,7 +205,8 @@ export function VisualAidControls({
 
 	useEffect(() => {
 		if (!prefetch || !text.trim()) return;
-		for (const kind of KINDS) void loadAid(subjectId, kind, { text, locale, isUnansweredQuestion });
+		const aidRequest = { text, locale, isUnansweredQuestion };
+		for (const kind of ["search", "diagram", "image"] as const) void loadAid(subjectId, kind, aidRequest);
 	}, [prefetch, subjectId, text, locale, isUnansweredQuestion]);
 
 	const actions: ReadonlyArray<{ kind: VisualAidKind; label: string; Icon: typeof ShapesIcon }> = [
@@ -308,8 +312,6 @@ export function VisualAidPanel({ subjectId, className }: { subjectId: string; cl
 					</div>
 				) : cached?.items?.length ? (
 					<IllustrateItemsGallery items={cached.items} compact />
-				) : cached ? (
-					<div className="text-xs text-muted-foreground">{labels.noFigures}</div>
 				) : (
 					<div role="alert" data-testid="visual-aid-error" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 						<span>{labels.failed}</span>

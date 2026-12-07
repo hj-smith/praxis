@@ -253,19 +253,32 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 		assert.equal(meta.license, "CC BY-SA 4.0");
 	});
 
-	it("caches an empty science search and records it once", async () => {
+	it("shares prefetch and click and stores a computed plot when the search yields no reference", async () => {
 		let planned = 0;
-		const req = { kind: "search", text: "Derive the unrelated fixture equation.", locale: "en" } as const;
-		const opts = { diagramModelRunner: async () => {
+		const req = { kind: "search", text: "For a first-order reaction, how does the half-life depend on the initial concentration?", locale: "en" } as const;
+		const opts = { fetchImpl: async (input: RequestInfo | URL) => {
+			const url = new URL(String(input));
+			if (url.hostname === "export.arxiv.org") return new Response("<feed/>");
+			if (url.hostname === "www.ebi.ac.uk") return Response.json({ resultList: { result: [] } });
+			return Response.json({ query: { pages: [] } });
+		}, diagramModelRunner: async () => {
 			planned += 1;
 			return JSON.stringify({ coreEntity: "equation", mechanismOrContext: "fixture", queryType: "mechanism", queries: [] });
 		} };
-		const first = await cachedVisualAid(req, opts);
-		assert.deepEqual(first.items, []);
+		const prefetch = cachedVisualAid(req, opts);
+		assert.equal(cachedVisualAid(req, opts), prefetch);
+		const first = await prefetch;
+		assert.equal(first.items?.length, 1);
+		assert.equal(first.items?.[0]?.sourceLabel, "Computed plot");
+		assert.equal(first.fallbackUsed, true);
+		const image = illustrationAssetResponse(first.items![0]!.id);
+		assert.equal(image.status, 200);
+		assert.equal(image.headers.get("Content-Type"), "image/png");
+		assert.ok((await image.arrayBuffer()).byteLength > 1000);
 		assert.deepEqual(await cachedVisualAid(req, opts), first);
 		assert.equal(planned, 1);
 		const events = readFileSync(path.join(PATHS.illustrations, "search-log.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-		assert.equal(events.filter((row) => row.question === req.text).length, 1);
+		assert.equal(events.filter((row) => row.question === req.text.slice(0, 80)).length, 1);
 	});
 	it("keeps the unanswered-question spoiler rule, sanitizes SVG, and fails instead of drawing a template", async () => {
 		let capturedSystemPrompt = "";

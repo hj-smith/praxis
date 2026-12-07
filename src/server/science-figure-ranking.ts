@@ -8,6 +8,7 @@ export interface ScienceSearchPlan {
 	mechanismOrContext: string;
 	queryType: "mechanism" | "data" | "morphology" | "stereo_3d";
 	queries: string[];
+	chineseQuery?: string;
 }
 
 const rejectedFile = /3d[-_ ]*(?:ball|vdw)|ball[-_ ]*and[-_ ]*stick|jmol|(?:^|[._ -])(?:logo|icon|portrait)(?=$|[._ -])/i;

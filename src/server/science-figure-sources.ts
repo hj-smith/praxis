@@ -238,7 +238,7 @@ async function pmcAssets(pmcid: string, request: FigureFetch): Promise<Map<strin
 async function searchEuropePmc(query: string, request: FigureFetch, report: ReportFailure): Promise<ScienceFigure[]> {
 	const phrase = query.replace(/["\\]/g, " ").trim();
 	const url = PMC_REST + "/search?query=" + encodeURIComponent('CAPTION:"' + phrase + '" AND OPEN_ACCESS:y') +
-		"&format=json&pageSize=3";
+		"&format=json&pageSize=5";
 	const data = await request(url, async (res) => await res.json() as {
 		resultList: { result: Array<{ pmcid?: string; title: string; authorString?: string }> };
 	});
@@ -347,10 +347,11 @@ const scienceSources = [
 	{ name: "Wikimedia Commons", search: searchCommons },
 ];
 
-export async function collectScienceFigures(queries: string[], request: FigureFetch, failures: string[]) {
+export async function collectScienceFigures(queries: string[], request: FigureFetch, failures: string[], chineseQuery?: string) {
 	const groups = await Promise.all(scienceSources.map(async ({ name, search }) => {
 		const report = (message: string) => failures.push(name + ": " + message);
-		const results = await gather(queries.map((query) => search(query, request, report)), report);
+		const sourceQueries = name === "Wikipedia" && chineseQuery ? [...queries, chineseQuery] : queries;
+		const results = await gather(sourceQueries.map((query) => search(query, request, report)), report);
 		return [...new Map(results.map((figure) => [figure.originalUrl, figure])).values()]
 			.slice(0, name === "Wikimedia Commons" ? 4 : 6);
 	}));
