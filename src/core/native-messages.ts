@@ -380,6 +380,14 @@ export interface GraphContextPick {
 	lastChannel?: "spoken" | "heard" | "typed";
 }
 
+export function sourceLessonContext(messages: readonly LhMessage[]) {
+	for (const message of messages) {
+		if (message.role !== "custom" || message.customType !== "graph-context") continue;
+		const context = message.details as { lessonSourceId?: string; propositions: GraphContextPick[] } | undefined;
+		if (context?.lessonSourceId) return { id: context.lessonSourceId, propositions: context.propositions };
+	}
+}
+
 /** The session's map context (owner, 2026-10-04): a SEPARATE custom
  *  message BEFORE the learner's first user message — the picked
  *  propositions plus the reasoning chains among them (pre-formatted

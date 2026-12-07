@@ -14,13 +14,12 @@ import { filePathLabel } from "../core/file-paths.ts";
 import { computeElevations, memoryBand } from "../core/graph-terrain.ts";
 import { getGraph } from "../core/graph.ts";
 import { graphAliases } from "../core/graph-refactor.ts";
+import { SOURCE_LESSON_POINTS } from "../core/source-study.ts";
 import { listChatsWithRecords } from "../store/chats.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { reviewView } from "./review.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 
-// One opening batch keeps the graph marker and its chain descriptions short.
-const SOURCE_BATCH = 24;
 const RECENT_COUNT = 3;
 const PREREQUISITE_COUNT = 5;
 const pick = ({ id, name, statement }: GraphNode) => ({ id, name, statement });
@@ -76,7 +75,7 @@ export function graphSourceLesson(id: string) {
 		id,
 		name: filePathLabel(source.filePath),
 		total: matching.length,
-		propositions: matching.slice(0, SOURCE_BATCH).map(pick),
+		propositions: matching.slice(0, SOURCE_LESSON_POINTS).map(pick),
 		attachment: sourceAttachment(source.filePath),
 		previousSessionId: matchingSession([source], listChatsWithRecords().chats).get(id),
 	};

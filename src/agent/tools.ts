@@ -239,6 +239,7 @@ export const probeExplainTool: AgentTool<typeof explainInputBase> = {
  *  ProbeDoneContext) PLUS the job-dispatch wiring, since the owner ruling
  *  (2026-09-20) puts research + pdf in the probe phase's registry too. */
 export interface ProberToolContext extends ProbeDoneContext {
+	sourceLesson?: boolean;
 	/** Creates the job record (deduped by toolCallId). */
 	jobStore: JobStore;
 	/** Fire the background runner for a freshly created job. */
@@ -285,7 +286,11 @@ export function createProberTools(
 	// differently-typed literals makes the whole object's type a union —
 	// unusable as Record<string, AgentTool<any>> downstream).
 	const quizzing: Record<string, AgentTool<any>> =
-		mechanics === "free" ? { explain: probeExplainTool } : { probe: probeQuizTool }; // [recall]
+		ctx.sourceLesson ? { probe: {
+			...probeQuizTool,
+			description: probeQuizTool.description + " Set sourceNodeId to the knowledge point from the provided source you are testing.",
+			parameters: Type.Object({ sourceNodeId: Type.String(), ...probeQuizInputSchema.properties }),
+		} } : mechanics === "free" ? { explain: probeExplainTool } : { probe: probeQuizTool }; // [recall]
 	// healToolRecord (owner, 2026-10-09 — the whitehead generalization):
 	// the standard argument heal over the WHOLE registry — every tool,
 	// not just the one the latest wobble incident landed on.

@@ -1,11 +1,13 @@
 "use client";
 
 import { useId, useState } from "react";
+import Link from "next/link";
 import { FolderOpenIcon } from "lucide-react";
 import type { LibraryRoot } from "@/src/core";
 import { droppedLibraryPaths, pastedLibraryPaths } from "@/components/library-events";
 import { libraryReason } from "@/components/library-reasons";
 import { useI18n, useT } from "@/lib/i18n";
+import { sourceStudyHref } from "@/src/core/source-study";
 
 export function LibraryPanel({ roots, loading, busy, onPaths, onScan, onRemove }: {
 	roots: LibraryRoot[];
@@ -63,10 +65,20 @@ export function LibraryPanel({ roots, loading, busy, onPaths, onScan, onRemove }
 					const chunks = root.files.reduce((sum, file) => sum + file.chunks, 0);
 					const embedded = root.files.reduce((sum, file) => sum + file.embedded, 0);
 					const problems = root.files.filter((file) => file.status !== "ready");
+					const sources = root.files.flatMap(({ filePath, studySourceId }) => studySourceId ? [{ id: studySourceId, filePath }] : []);
 					const running = root.status === "scanning" || root.status === "embedding";
 					return (
 						<li key={root.id} data-library-id={root.id} className="py-4">
-							<p className="break-all text-sm font-medium">{root.path}</p>
+							{sources.length === 1 && sources[0]!.filePath === root.path
+								? <Link href={sourceStudyHref(sources[0]!.id)} className="break-all text-sm font-medium text-primary hover:underline">{root.path}</Link>
+								: <p className="break-all text-sm font-medium">{root.path}</p>}
+							{sources.some(({ filePath }) => filePath !== root.path) && <details className="mt-2 text-xs">
+								<summary className="cursor-pointer py-1">资料学习</summary>
+								<ul className="space-y-1">
+									{sources.map(({ id, filePath }) => <li key={id}><Link href={sourceStudyHref(id)}
+										className="block break-all py-1 text-primary hover:underline">{filePath.split(/[\\/]/).at(-1)}</Link></li>)}
+								</ul>
+							</details>}
 							<p className="mt-1 text-xs text-muted-foreground">
 								{t("recall.library.counts", { files: root.files.length, chunks, embedded })}
 							</p>

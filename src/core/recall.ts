@@ -37,6 +37,7 @@ export interface RecallFeedback {
 }
 
 export interface LibraryFile {
+	studySourceId?: string;
 	filePath: string;
 	mtimeMs: number;
 	size: number;

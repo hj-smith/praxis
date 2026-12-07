@@ -15,6 +15,7 @@ export function createGraphNotes(file: string) {
 		writeFileAtomicSync(file, JSON.stringify(Object.fromEntries(notes)));
 	};
 	return {
+		all: read,
 		get(id: string): GraphNote {
 			return read().get(id) ?? { text: "", pins: [] };
 		},

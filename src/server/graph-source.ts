@@ -78,7 +78,7 @@ async function loadOldSource(file: string, ext: string): Promise<SourceText | un
 }
 
 const oldSourceCache = new Map<string, { key: string; content: Promise<SourceText | undefined> }>();
-async function readSource(source: NotesSource) {
+export async function readGraphSourceText(source: Pick<NotesSource, "id" | "filePath">) {
 	try {
 		return JSON.parse(await fs.readFile(indexedPath(source.id), "utf8")) as SourceText;
 	} catch (error) {
@@ -107,7 +107,7 @@ export async function graphStudyDetail(node: GraphNode) {
 	const anchors = await Promise.all([...ids].map(async (sourceId) => {
 		const source = sources.get(sourceId);
 		if (!source) return undefined;
-		const indexed = await readSource(source).catch(() => undefined);
+		const indexed = await readGraphSourceText(source).catch(() => undefined);
 		if (!indexed) return undefined;
 		const match = matchGraphSource(node, indexed.passages);
 		return match && { sourceId, ...match };
@@ -158,7 +158,7 @@ export function graphSourceFigureLines(nodes: readonly GraphNode[], lessonSource
 export async function graphSourcePage(id: string, page: number, withParagraphs = false): Promise<(LibraryPreviewPayload & { paragraphs?: string[] }) | undefined> {
 	const source = stores.graphStore.readSources().find((entry) => entry.id === id);
 	if (!source) return undefined;
-	const indexed = await readSource(source);
+	const indexed = await readGraphSourceText(source);
 	if (!indexed?.pages.length) return undefined;
 	const totalPages = indexed.pages.at(-1)!.page;
 	const current = Math.max(1, Math.min(page, totalPages));

@@ -6,7 +6,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "@/lib/i18n";
-import { quoteFilePath, type GraphContextPick } from "@/src/core";
+import type { GraphContextPick } from "@/src/core";
+import { sourceStudyHref } from "@/src/core/source-study";
 import { SessionStarter } from "./start-session";
 import { openModelPicker, selectedModelUnavailable, useModelSetup } from "./setup-cta";
 import { SetupDialog } from "./setup-dialog";
@@ -44,7 +45,7 @@ export function sourceSessionRequest(lesson: SourceLesson, title: string) {
 	return { ...nodeSessionRequest("teach", lesson.propositions, title), lessonSourceId: lesson.id };
 }
 
-function useLearningStart(withJourney?: (href: string) => string) {
+export function useLearningStart(withJourney?: (href: string) => string) {
 	const t = useT();
 	const router = useRouter();
 	const { catalog, zeroKeys } = useModelSetup(true);
@@ -124,38 +125,10 @@ export function NodeLearningActions({ node, selected, due, previousLessonId, wit
 
 export function SourceLearningAction({ source, recent = false }: { source: RecentSource; recent?: boolean }) {
 	const t = useT();
-	const [choice, setChoice] = useState<SourceLesson>();
-	const { busy, run, start, feedback } = useLearningStart();
-	const startSource = async (lesson: SourceLesson) => {
-		const title = t("graph.learn.sourceTitle", { name: lesson.name });
-		const prompt = [
-			t("graph.learn.sourcePrompt", { name: lesson.name }),
-			lesson.total > lesson.propositions.length
-				? t("graph.learn.sourceBatch", { n: lesson.propositions.length, total: lesson.total }) : "",
-			lesson.attachment
-				? t("graph.learn.sourceAttachment", { path: quoteFilePath(lesson.attachment) })
-				: t("graph.learn.sourceExtracts"),
-		].filter(Boolean).join("\n");
-		await start(sourceSessionRequest(lesson, title), prompt);
-	};
-	return <div className="flex flex-wrap items-center gap-1.5" data-testid="source-learning" data-source-id={source.id}>
-		{choice?.previousSessionId ? <>
-			<Link className={buttonClass} href={`/chat/${encodeURIComponent(choice.previousSessionId)}`}>
-				{t("graph.learn.resume")}
-			</Link>
-			<button type="button" className={buttonClass} disabled={busy} onClick={() => void run(() => startSource(choice))}>
-				{t("graph.learn.newLesson")}
-			</button>
-		</> : <button type="button" className={buttonClass} disabled={busy}
-			title={source.name} onClick={() => void run(async () => {
-				const lesson = await readLesson<SourceLesson>(`?source=${encodeURIComponent(source.id)}`);
-				if (lesson.previousSessionId) setChoice(lesson);
-				else await startSource(lesson);
-			})}>
-			{t(recent ? "graph.learn.start" : "graph.learn.source")}
-		</button>}
-		{feedback}
-	</div>;
+	return <Link className={buttonClass} href={sourceStudyHref(source.id)} title={source.name}
+		data-testid="source-learning" data-source-id={source.id}>
+		{t(recent ? "graph.learn.start" : "graph.learn.source")}
+	</Link>;
 }
 
 export function RecentImportedSources() {
@@ -191,7 +164,7 @@ export function RecentImportedSources() {
 		{error && <p role="alert" className="px-1 text-xs text-destructive">{t("graph.learn.error")}</p>}
 		<ul className="mt-1 divide-y">
 			{sources.map((source) => <li key={source.id} className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 px-1">
-				<span className="min-w-[7rem] flex-1 truncate text-sm" title={source.name}>{source.name}</span>
+				<Link href={sourceStudyHref(source.id)} className="min-w-[7rem] flex-1 truncate py-2 text-sm hover:underline" title={source.name}>{source.name}</Link>
 				<SourceLearningAction source={source} recent />
 			</li>)}
 		</ul>
@@ -418,7 +391,7 @@ function GraphQuizChoices({ quiz, result, busy, onAnswer }: {
 	</>;
 }
 
-function GraphNodeNotes({ id, pins, onSaved }: { id: string; pins?: GraphPin[]; onSaved: () => void }) {
+export function GraphNodeNotes({ id, pins, onSaved, suggestQuestion }: { id: string; pins?: GraphPin[]; onSaved: () => void; suggestQuestion?: boolean }) {
 	const t = useT();
 	const href = `/api/graph/nodes/${encodeURIComponent(id)}/notes`;
 	const [note, setNote] = useState<GraphNote>({ text: "", pins: pins ?? [] });
@@ -432,10 +405,11 @@ function GraphNodeNotes({ id, pins, onSaved }: { id: string; pins?: GraphPin[]; 
 			const response = await fetch(href, { signal: controller.signal });
 			if (!response.ok) throw new Error("Node notes unavailable");
 			const data: GraphNote = await response.json();
+			if (suggestQuestion && !data.pins.some((pin) => pin === "question" || pin === "verify")) data.pins.push("question");
 			if (!controller.signal.aborted) { setNote(data); setStatus("ready"); }
 		}
 		return () => controller.abort();
-	}, [href, reload]);
+	}, [href, reload, suggestQuestion]);
 	useEffect(() => () => request.current?.abort(), []);
 	const update = (next: GraphNote) => { setNote(next); setStatus("ready"); };
 	const busy = status === "loading" || status === "loadError" || status === "saving";

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { graphReturnHref, readGraphJourneyRoute, type GraphJourney, type GraphRouteJourney } from "@/lib/graph-journey";
+import { sourceStudyHref } from "@/src/core/source-study";
 
 import { SessionLanguageProvider } from "@/components/language/language-context"; // [voice-ui]
 import { createWordActions, WordTools } from "@/components/language/word-tools";
@@ -363,6 +364,7 @@ export function Chat({
 	initialError,
 	initialPrompt,
 	graphJourney,
+	lessonSourceId,
 	initiallyInFlight,
 	initiallyCompacting = false,
 	initialConfigured = false,
@@ -379,6 +381,7 @@ export function Chat({
 	kind?: "teach" | "practice";
 	initialPrompt?: string;
 	graphJourney?: GraphJourney | null;
+	lessonSourceId?: string;
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
 	initiallyInFlight?: boolean;
@@ -1917,6 +1920,11 @@ export function Chat({
 					</button>
 				</TopBar>
 				{graphJourney && <GraphJourneyBar journey={graphJourney} />}
+				{lessonSourceId && <nav className="lh-no-drag flex min-h-11 shrink-0 items-center border-b px-3 text-sm sm:px-5">
+					<Link href={sourceStudyHref(lessonSourceId)} className="flex min-h-11 items-center font-medium hover:underline" prefetch={false}>
+						<span aria-hidden="true">‹&nbsp;</span>返回资料学习页
+					</Link>
+				</nav>}
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">

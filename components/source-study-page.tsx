@@ -1,0 +1,240 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ArrowRight, BookOpen, ChevronDown } from "lucide-react";
+import { TopBar } from "./top-bar";
+import { GraphNodeNotes, sourceSessionRequest, useLearningStart } from "./graph-learning";
+import { useServerEvent } from "./server-events";
+import { sourceStudyOpening } from "@/src/core/source-study-session";
+import type { SourceStudyStatus } from "@/src/core/source-study";
+import type { GraphSourceStudy } from "@/src/server/source-study";
+import styles from "./source-study-page.module.css";
+
+type Chapter = GraphSourceStudy["chapters"][number];
+type Defense = GraphSourceStudy["defenses"][number];
+type Tab = "chapters" | "defense" | "doubts";
+const labels: Record<SourceStudyStatus, string> = { steady: "稳了", fresh: "刚懂", taught: "讲过", unseen: "没学", stuck: "卡壳" };
+const bands = ["steady", "fresh", "stuck", "taught", "unseen"] as const;
+const percent = (n: number) => `${Number(n.toFixed(n > 0 && n < 1 ? 1 : 0))}%`;
+const chapterName = (title: string) => title.replace(/^(\d+)\s+/, "第 $1 章 ");
+const chapterMark = (title: string) => /^\d+/.exec(title)?.[0] ?? title.slice(0, 1);
+const questionCount = (points: number) => points < 20 ? 3 : points <= 60 ? 4 : 5;
+
+function Progress({ mastery, learned }: Pick<Chapter, "mastery" | "learned">) {
+	return <div className={styles.progress} role="meter" aria-label={`掌握 ${percent(mastery)} · 已学 ${percent(learned)}`}
+		aria-valuemin={0} aria-valuemax={100} aria-valuenow={mastery}>
+		<span className={styles.learned} style={{ width: `${learned}%` }} />
+		<span className={styles.mastered} style={{ width: `${mastery}%` }} />
+	</div>;
+}
+
+function StateLabel({ status }: { status: SourceStudyStatus }) {
+	return <span className={styles.state} data-state={status}><i />{labels[status]}</span>;
+}
+
+export function SourceStudyPage({ sourceId }: { sourceId: string }) {
+	const [data, setData] = useState<GraphSourceStudy>();
+	const [error, setError] = useState("");
+	const [tab, setTab] = useState<Tab>("chapters");
+	const [selected, setSelected] = useState<string>();
+	const [expanded, setExpanded] = useState<string>();
+	const [showMap, setShowMap] = useState(false);
+	const [editNote, setEditNote] = useState<string>();
+	const request = useRef<AbortController | null>(null);
+	const { busy, run, start, feedback } = useLearningStart();
+	const load = useCallback(() => {
+		request.current?.abort();
+		const controller = new AbortController();
+		request.current = controller;
+		void fetch(`/api/sources/${encodeURIComponent(sourceId)}/study`, { cache: "no-store", signal: controller.signal })
+			.then(async (response) => {
+				if (!response.ok) throw new Error(response.status === 404 ? "找不到这份资料。" : "资料学习进度读取失败。");
+				const study: GraphSourceStudy = await response.json();
+				if (!controller.signal.aborted) { setData(study); setError(""); }
+			})
+			.catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); });
+	}, [sourceId]);
+	useEffect(() => {
+		load();
+		window.addEventListener("pageshow", load);
+		return () => { request.current?.abort(); window.removeEventListener("pageshow", load); };
+	}, [load]);
+	useServerEvent("turn-settled", load);
+	useServerEvent("sources-changed", load);
+
+	if (!data) return <StudyFrame>{error ? <div role="alert" className={styles.notice}>{error} <button onClick={load} className={styles.button}>重试</button></div>
+		: <p role="status" className={styles.notice}>正在读取资料学习进度…</p>}</StudyFrame>;
+	const active = data.chapters.find(({ id }) => id === selected) ?? data.chapters[0];
+	const recommendation = data.continue;
+	const nextChapter = data.chapters.find(({ id }) => id === recommendation?.chapterId);
+	const chapterTitles = new Map(data.chapters.map(({ id, title }) => [id, chapterName(title)]));
+	const freshSource = data.counts.unseen === data.points;
+	const openChapter = (id: string, jump = false) => {
+		setTab("chapters");
+		setSelected(id);
+		setExpanded(jump || expanded !== id ? id : undefined);
+		setShowMap(false);
+		if (jump) requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "nearest" }));
+	};
+	const openLesson = (ids: string[], title: string, chapter?: string, reviewCount = 0, blindCount = ids.length - reviewCount,
+		probe?: Parameters<typeof sourceStudyOpening>[0]["probe"]) => void run(async () => {
+			const propositions = [...new Set(ids)].map((id) => data.propositions[id]!);
+			const opening = sourceStudyOpening({ name: data.name, attachment: data.attachment, chapter, propositions, reviewCount, blindCount, probe });
+			await start(sourceSessionRequest({ id: data.id, name: data.name, total: data.points, propositions }, `${title} · ${data.name}`), opening);
+		});
+	const wholeProbe = () => {
+		const chapters = data.chapters.filter(({ points }) => points > 0);
+		const body = chapters.filter(({ title }) => !/^(摘要|附录|未定位|abstract|appendix)$/i.test(title));
+		const scope = (body.length ? body : chapters).slice(0, 12);
+		const primary = scope.map(({ probeNodeIds }) => probeNodeIds[0]!);
+		const reserve = scope.map(({ probeNodeIds }) => probeNodeIds[1]).filter((id) => id !== undefined);
+		const supplemental = chapters.filter((chapter) => !scope.includes(chapter)).flatMap(({ probeNodeIds }) => probeNodeIds.slice(0, 1));
+		openLesson([...primary, ...reserve, ...supplemental], "整份摸底", undefined, 0, 0, {
+			min: 10, max: 12, chapters: scope.map(({ title }) => chapterName(title)),
+			guide: scope.map(({ title, probeNodeIds }) => `${chapterName(title)} → ${data.propositions[probeNodeIds[0]!]!.name}`),
+		});
+	};
+	const chapterProbe = (chapter: Chapter) => {
+		const count = questionCount(chapter.points);
+		openLesson(chapter.probeNodeIds, "单章摸底", chapterName(chapter.title), 0, 0, { min: count, max: count, chapters: [] });
+	};
+	const resume = () => {
+		if (freshSource) { wholeProbe(); return; }
+		if (recommendation) openLesson([...recommendation.reviewNodeIds, ...recommendation.blindSpotNodeIds], "接着学",
+			nextChapter && chapterName(nextChapter.title), recommendation.reviewNodeIds.length, recommendation.blindSpotNodeIds.length);
+	};
+	const nodeLink = (id: string) => `/?${new URLSearchParams({ node: id })}`;
+	const chapterOriginal = (chapter: Chapter) => chapter.original
+		? `${data.originalHref}&${new URLSearchParams({ page: String(chapter.original.page), highlight: String(chapter.original.paragraph) })}`
+		: data.originalHref;
+	const noteEditor = (id: string) => editNote === id && <GraphNodeNotes key={id} id={id} onSaved={load} suggestQuestion={tab === "defense"} />;
+	const chapterDetail = (chapter: Chapter) => <div className={styles.detail}>
+		<h2>{chapterName(chapter.title)}</h2>
+		<p className={styles.muted}>{chapter.points} 个知识点 · 待复习 {chapter.due} · 存疑 {chapter.doubts}</p>
+		<div className={styles.actions}>
+			{chapter.points > 0 && <>
+				<button className={styles.button} type="button" disabled={busy} onClick={() => chapterProbe(chapter)}>单章摸底 · {questionCount(chapter.points)} 题</button>
+				<button className={`${styles.button} ${styles.primary}`} type="button" disabled={busy}
+					onClick={() => openLesson(chapter.lessonNodeIds, "开讲本章", chapterName(chapter.title), 0, chapter.blindSpotNodeIds.length)}>开讲本章</button>
+			</>}
+			<button className={styles.button} type="button" aria-expanded={showMap} onClick={() => setShowMap(!showMap)}>看本章结论地图</button>
+			<Link className={styles.button} href={chapterOriginal(chapter)}>看原文 <BookOpen size={15} aria-hidden="true" /></Link>
+		</div>
+		{showMap ? <section>
+			<h3>本章结论地图</h3>
+			{chapter.conclusionNodeIds.length ? <ul className={styles.points}>
+				{chapter.conclusionNodeIds.map((id) => <li key={id}>
+					<Link href={nodeLink(id)}>{data.propositions[id]!.name} <ArrowRight size={13} aria-hidden="true" /></Link>
+					<p>{data.propositions[id]!.statement}</p>
+					{data.inference[id]?.map((chain) => <div className={styles.prerequisites} key={chain.join("/")}>
+						<span>由这些前提推出</span>{chain.map((premise) => <Link key={premise} href={nodeLink(premise)}>{data.propositions[premise]?.name}</Link>)}
+					</div>)}
+				</li>)}
+			</ul> : <p className={styles.muted}>本章暂无推理链结论。</p>}
+		</section> : <section>
+			<h3>本章盲区</h3>
+			{chapter.blindSpotNodeIds.length ? <ol className={styles.points}>
+				{chapter.blindSpotNodeIds.map((id) => {
+					const node = data.propositions[id]!;
+					return <li key={id}><div className={styles.pointTitle}><Link href={nodeLink(id)}>{node.name}</Link><StateLabel status={node.status} /></div>
+						<p>{node.statement}</p></li>;
+				})}
+			</ol> : <p className={styles.muted}>{chapter.points ? "本章知识点已达到掌握目标。" : "本章暂无定位到的知识点。"}</p>}
+		</section>}
+	</div>;
+	const defenseCard = (entry: Defense) => {
+		const node = data.propositions[entry.id]!;
+		return <article className={styles.defense} key={entry.id}>
+			<div className={styles.pointTitle}><span className={styles.muted}>{chapterTitles.get(entry.chapterId)} · 覆盖 {entry.covers} 点</span><StateLabel status={entry.status} /></div>
+			<h3><Link href={nodeLink(entry.id)}>{node.name}</Link></h3>
+			<p>{node.statement}</p>
+			{entry.prerequisiteIds.length > 0 && <div className={styles.prerequisites}>
+				<span>缺口前提</span>{entry.prerequisiteIds.map((id) => <Link key={id} href={nodeLink(id)}>{data.propositions[id]!.name}</Link>)}
+			</div>}
+			<div className={styles.actions}>
+				<button className={styles.button} disabled={busy} onClick={() => openLesson([entry.id], "结论质询", chapterTitles.get(entry.chapterId), 0, 0,
+					{ min: 1, max: 1, chapters: [] })}>先测懂没懂</button>
+				<button className={styles.button} disabled={busy} onClick={() => openLesson([...entry.prerequisiteIds, entry.id], "拆缺口", chapterTitles.get(entry.chapterId))}>拆缺口</button>
+				<button className={styles.button} aria-expanded={editNote === entry.id} onClick={() => setEditNote(editNote === entry.id ? undefined : entry.id)}>这里报告存疑</button>
+			</div>
+			{noteEditor(entry.id)}
+		</article>;
+	};
+
+	return <StudyFrame>
+		<header className={styles.ledger}>
+			<h1>{data.name}</h1>
+			<div className={styles.headline}><span>掌握 <strong>{percent(data.mastery)}</strong><span className={styles.muted}> · 已学 {percent(data.learned)}</span></span>
+				<span className={styles.muted}>{data.points} 个知识点 · {data.conclusionCount} 条核心结论</span></div>
+			<Progress mastery={data.mastery} learned={data.learned} />
+			<div className={styles.legend}>{bands.map((status) => <span key={status}><StateLabel status={status} /> <strong>{data.counts[status]}</strong></span>)}</div>
+			{data.chapters.length > 0 && <section className={styles.heatmap} aria-label="全书热力带">
+				<h2>全书热力带</h2>
+				<div className={styles.bands}>{data.chapters.map((chapter) => <button type="button" key={chapter.id} title={chapterName(chapter.title)}
+					aria-label={`${chapterName(chapter.title)}，${chapter.points} 个知识点，掌握 ${percent(chapter.mastery)}`}
+					style={{ flexGrow: chapter.points || 1 }} onClick={() => openChapter(chapter.id, true)}>
+					<span aria-hidden="true" className={styles.stack}>{bands.map((status) => <i key={status} data-state={status}
+						style={{ flexGrow: chapter.points ? chapter.counts[status] : Number(status === "unseen") }} />)}</span>
+					<span aria-hidden="true">{chapterMark(chapter.title)}</span>
+				</button>)}</div>
+			</section>}
+			{data.points > 0 ? <div className={styles.startActions}>
+				{(freshSource || recommendation) && <button type="button" className={`${styles.button} ${styles.primary} ${styles.next}`} disabled={busy} onClick={resume}>
+					<span><strong>{freshSource ? "先做整份快速摸底（10–12 题）" : `接着学${nextChapter ? ` · ${chapterName(nextChapter.title)}` : " · 到期复习"}`}</strong>
+						{!freshSource && recommendation && <small>{[
+							recommendation.reviewNodeIds.length ? `先热身 ${recommendation.reviewNodeIds.length} 题复习` : "",
+							recommendation.blindSpotNodeIds.length ? `讲 ${recommendation.blindSpotNodeIds.length} 个盲区` : "",
+							`约 ${recommendation.minutes} 分钟`,
+						].filter(Boolean).join(" · ")}</small>}</span>
+					<ArrowRight size={18} aria-hidden="true" />
+				</button>}
+				{!freshSource && <button type="button" className={styles.button} disabled={busy} onClick={wholeProbe}>整份摸底</button>}
+			</div> : <div className={styles.actions}><Link className={styles.button} href={data.originalHref}>看原文</Link></div>}
+			{feedback}
+			{error && <p role="status">{error} <button onClick={load}>重试</button></p>}
+		</header>
+		<nav aria-label="资料学习视图" className={styles.tabs}>
+			{([ ["chapters", "按章"], ["defense", "结论攻防"], ["doubts", `存疑 ${data.doubtCount}`] ] as const)
+				.map(([value, label]) => <button key={value} type="button" aria-pressed={tab === value}
+					onClick={() => { setTab(value); setEditNote(undefined); }}>{label}</button>)}
+		</nav>
+		{tab === "chapters" && (active ? <div className={styles.workspace}>
+			<ol className={styles.chapters} aria-label="原文章节目录">
+				{data.chapters.map((chapter) => <li key={chapter.id} id={chapter.id}>
+					<button className={styles.chapter} data-selected={active.id === chapter.id} type="button" aria-expanded={expanded === chapter.id}
+						onClick={() => openChapter(chapter.id)}>
+						<span><strong>{chapterName(chapter.title)}</strong><ChevronDown size={16} className={styles.chevron} aria-hidden="true" /></span>
+						<Progress mastery={chapter.mastery} learned={chapter.learned} />
+						<span className={styles.muted}><span>{chapter.points} 点 · {chapter.learned === 0 ? "没学" : chapter.mastery === 0 && !chapter.counts.stuck ? "讲过 · 待测" : `掌握 ${percent(chapter.mastery)}`}</span>
+							{chapter.due > 0 && <span className={styles.due}>待复习 {chapter.due}</span>}</span>
+					</button>
+					{expanded === chapter.id && <div className={styles.mobileDetail}>{chapterDetail(chapter)}</div>}
+				</li>)}
+			</ol>
+			<div className={styles.desktopDetail}>{chapterDetail(active)}</div>
+		</div> : <p className={styles.notice}>这份资料暂无章节和知识点，可先打开原文。</p>)}
+		{tab === "defense" && <section className={styles.tabContent}>
+			<h2>{data.defenses.length} 场核心结论攻防</h2>
+			{data.defenses.length ? data.defenses.map(defenseCard) : <p className={styles.muted}>这份资料暂无推理链结论。</p>}
+		</section>}
+		{tab === "doubts" && <section className={styles.tabContent}>
+			<h2>存疑账本</h2>
+			{!data.doubts.length && <p className={styles.muted}>目前没有存疑。可在结论攻防或知识点批注中记下待核问题。</p>}
+			{data.doubts.map(({ nodeId, chapterId, text, pins }) => <article className={styles.defense} key={nodeId}>
+				<div className={styles.pointTitle}><span className={styles.muted}>{chapterTitles.get(chapterId)}</span><span>{pins.includes("question") ? "疑问" : "待核"}</span></div>
+				<h3><Link href={nodeLink(nodeId)}>{data.propositions[nodeId]!.name}</Link></h3>
+				{text && <p className={styles.note}>{text}</p>}
+				<button className={styles.button} aria-expanded={editNote === nodeId} onClick={() => setEditNote(editNote === nodeId ? undefined : nodeId)}>编辑批注</button>
+				{noteEditor(nodeId)}
+			</article>)}
+		</section>}
+	</StudyFrame>;
+}
+
+function StudyFrame({ children }: { children: ReactNode }) {
+	return <div className={`${styles.frame} h-dvh`}>
+		<TopBar><Link className={styles.back} href="/graph"><ArrowLeft size={17} aria-hidden="true" /> 图谱</Link><span>资料学习</span></TopBar>
+		<main className={styles.scroll}><div className={styles.content}>{children}</div></main>
+	</div>;
+}

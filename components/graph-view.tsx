@@ -2,6 +2,7 @@
 import { GraphPathTree, GraphRefactor, GraphViewModes, GraphViewSelect, GraphWalkButton } from "./graph-refactor";
 import { footprintIds, graphActivity, graphLevels, graphModeIds, type Footprint, type GraphMode } from "@/src/core";
 import { graphChatHref, readGraphReturn } from "@/lib/graph-journey";
+import { sourceStudyHref } from "@/src/core/source-study";
 import { useT, englishT, type T } from "@/lib/i18n";
 
 /**
@@ -2087,13 +2088,18 @@ export function GraphView({
 						inert={!showRegions} aria-hidden={!showRegions}>
 						<div role="region" aria-label={t("terrain.regionOverview")} data-testid="graph-region-overview"
 							className="mx-auto grid max-h-full w-full max-w-4xl grid-cols-2 content-start gap-2 overflow-y-auto p-1 sm:grid-cols-3 lg:grid-cols-4">
-							{regions.map((region) => <button key={region.id} type="button" data-testid="graph-region"
-								onClick={() => {
+							{regions.map((region) => {
+								const sourceId = region.id.startsWith("source:") ? region.id.slice(7) : undefined;
+								const isFile = sourceId !== undefined && snapshot?.fileSources[sourceId] !== undefined;
+								const focusRegion = () => {
 									setOverviewMode("auto");
 									rendererRef.current?.focusRegion(region.bounds);
-								}}
-								className={`${showRegions ? "pointer-events-auto" : ""} min-w-0 rounded-xl border bg-card px-3 py-1.5 text-left shadow-sm sm:py-2.5 transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}>
-								<span title={region.label} className="block truncate text-sm font-medium">{region.label}</span>
+								};
+								return <div key={region.id} className={`${showRegions ? "pointer-events-auto" : ""} min-w-0 rounded-xl border bg-card px-3 py-1.5 text-left shadow-sm sm:py-2.5`}>
+								{isFile && <Link href={sourceStudyHref(sourceId)} title={region.label} className="block truncate rounded-sm text-sm font-medium hover:underline">{region.label}</Link>}
+								<button type="button" data-testid="graph-region" aria-label={region.label} onClick={focusRegion}
+									className="block w-full rounded-sm text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+								{!isFile && <span title={region.label} className="block truncate text-sm font-medium">{region.label}</span>}
 								<span className="mt-1 flex flex-wrap justify-between gap-x-2 text-xs tabular-nums text-muted-foreground">
 									<span>{t("terrain.regionPoints", { n: region.count })}</span>
 									<span className={region.due ? "text-warning" : undefined}>{t("terrain.regionDue", { n: region.due })}</span>
@@ -2102,7 +2108,8 @@ export function GraphView({
 									aria-valuenow={Math.round(region.mastery * 100)} className="mt-1 block h-1 overflow-hidden rounded-full bg-muted sm:mt-2">
 									<span className="block h-full rounded-full bg-primary" style={{ width: `${region.mastery * 100}%` }} />
 								</span>
-							</button>)}
+								</button></div>;
+							})}
 						</div>
 					</div>}
 					{perspective && <div className="absolute inset-0" data-testid="graph-space-container">
@@ -2460,9 +2467,9 @@ export function GraphView({
 									return (
 										<div key={sourceId} className="flex flex-wrap items-center gap-1.5">
 											<FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-											<span className="min-w-[6rem] flex-1 break-all px-1 py-1.5 text-sm text-muted-foreground">
+											<Link href={sourceStudyHref(sourceId)} className="min-w-[6rem] flex-1 break-all px-1 py-1.5 text-sm hover:underline">
 												{filePathLabel(snapshot.fileSources[sourceId]!)}
-											</span>
+											</Link>
 											{selectedDetail.readableSourceIds?.includes(sourceId) && <Link
 												href={`/read?filePath=${encodeURIComponent(snapshot.fileSources[sourceId]!)}`}
 												className="inline-flex min-h-11 items-center rounded-md border px-2 text-xs hover:bg-accent">{t("graph.learn.original")}</Link>}

@@ -20,6 +20,7 @@ import { LIBRARY_ADDED_EVENT, LIBRARY_CLOSED_EVENT } from "@/components/library-
 import { LibraryHost } from "@/components/library-host";
 import { openLibrary } from "@/components/library-events";
 import type { LibraryRoot } from "@/src/core";
+import { sourceStudyHref } from "@/src/core/source-study";
 
 export default function ReadPage() {
 	return <Suspense><ReadRoute /></Suspense>;
@@ -160,7 +161,7 @@ function FilePicker() {
 				{shown.map(({ file, processing }) => (
 					<li key={file.filePath}>
 						<button type="button" className="flex w-full items-start gap-3 px-4 py-2.5 text-left hover:bg-accent" data-testid="reader-file"
-							onClick={() => router.push(`/read?filePath=${encodeURIComponent(file.filePath)}`)}>
+							onClick={() => router.push(file.studySourceId ? sourceStudyHref(file.studySourceId) : `/read?filePath=${encodeURIComponent(file.filePath)}`)}>
 							<FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
 							<span className="min-w-0 flex-1">
 								<span className="block truncate font-medium">{baseName(file.filePath)}</span>

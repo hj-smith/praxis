@@ -2,6 +2,7 @@ import { parseGraphJourney } from "@/lib/graph-journey";
 import { notFound } from "next/navigation";
 import { Chat } from "@/components/chat";
 import { slotsConfigured } from "@/src/core";
+import { sourceLessonContext } from "@/src/core/native-messages";
 import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +35,7 @@ export default async function ChatPage({
 			initialConfigured={slotsConfigured(record?.models)}
 			initialPrompt={typeof query.prompt === "string" ? query.prompt : undefined}
 			graphJourney={parseGraphJourney(query)}
+			lessonSourceId={sourceLessonContext(chat.messages)?.id}
 			// A teacher turn that outlived its client: the remounted view must
 			// attach (busy shimmer + poll), never resurrect the stale record.
 			initiallyInFlight={isTurnRunning(chat.id)}

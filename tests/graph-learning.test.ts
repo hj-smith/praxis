@@ -113,7 +113,7 @@ it("counts only lessons started from the source as its lesson and always lists r
 		entry.type === "session" && entry.session.id), [existing.id]);
 });
 
-it("orders a large source by prerequisite level and limits the first batch to 24 of its own propositions", async () => {
+it("orders a large source by prerequisite level and limits the first batch to eight of its own propositions", async () => {
 	const id = "src_large";
 	graphStore.upsertSource({ id, filePath: "长资料.md", importedAt: at });
 	const conclusion = addNode("n_00_conclusion", id);
@@ -123,7 +123,7 @@ it("orders a large source by prerequisite level and limits the first batch to 24
 		createdAt: at, provenance: foundation.provenance });
 	const lesson = await read("?source=src_large");
 	assert.equal(lesson.total, 25);
-	assert.equal(lesson.propositions.length, 24);
+	assert.equal(lesson.propositions.length, 8);
 	assert.equal(ids(lesson).includes(conclusion.id), false);
 	assert.equal(ids(lesson).includes(foundation.id), true);
 	assert.equal(ids(lesson).includes("n_target"), false);

@@ -30,6 +30,7 @@ import {
 	cleanToolCallIds,
 	PRACTICE_CONCLUDE_TOOL,
 	PRACTICE_PROBLEM_TOOL,
+	sourceLessonContext,
 	type LhMessage,
 } from "./native-messages.ts";
 
@@ -282,6 +283,7 @@ export interface ReviewChatInput {
 
 /** Plan ids are session-local. A unique anchored proposition is required for a check. */
 export function checkReviewEventsOf(chat: ReviewChatInput, nodes: readonly GraphNode[]): ReviewEvent[] {
+	const sourceIds = new Set(sourceLessonContext(chat.messages)?.propositions.map(({ id }) => id));
 	const clean = cleanToolCallIds(chat.messages);
 	const calls = chat.messages.flatMap((message) => message.role === "assistant"
 		? message.content.flatMap((block) => block.type === "toolCall" && clean.has(block.id)
@@ -289,13 +291,15 @@ export function checkReviewEventsOf(chat: ReviewChatInput, nodes: readonly Graph
 	const events: ReviewEvent[] = [];
 	for (const [index, { messageId, block }] of calls.entries()) {
 		if (block.name !== "quiz" && block.name !== "probe") continue;
-		const input = block.arguments as { nodeId?: string; type?: string; answerType?: string; question?: string };
+		const input = block.arguments as { nodeId?: string; sourceNodeId?: string; type?: string; answerType?: string; question?: string };
 		if (block.name === "quiz" && (input.type !== "check" || input.nodeId === undefined)) continue;
 		const result = chat.messages.find((m) => m.role === "toolResult" && m.toolCallId === block.id);
 		if (result?.role !== "toolResult" || result.isError) continue;
 		const answer = result.details as QuestionAnswerData | undefined;
 		if (answer === undefined || answer.dismissed || answer.correct === undefined) continue;
-		const exact = nodes.filter((node) => node.provenance.some((p) =>
+		const sourceId = block.name === "probe" ? input.sourceNodeId : input.nodeId;
+		const sourceNode = sourceId && sourceIds.has(sourceId) ? nodes.find(({ id }) => id === sourceId) : undefined;
+		const exact = sourceNode ? [sourceNode] : nodes.filter((node) => node.provenance.some((p) =>
 			p.chatId === chat.id && p.messageId === messageId));
 		const relatedMessages = new Set(calls.slice(0, index + 1).filter((call) => {
 			const args = call.block.arguments as { nodeId?: string };
