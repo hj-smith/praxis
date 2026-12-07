@@ -90,6 +90,7 @@ export interface LhMarkerMessage {
 		| "practice-next"
 		| "problem-dismissed"
 		| "compaction"
+		| "lesson-memory-handoff"
 		| "side-question"
 		| "side-question-told";
 	/** The model-facing text ("" for plan blocks — UI-only). */
@@ -156,7 +157,7 @@ export function isSideQuestionMarker(m: LhMessage | AgentMessage | undefined): b
 function isNeutralTailMarker(m: LhMessage | AgentMessage | undefined): boolean {
 	if ((m as { role?: string } | undefined)?.role !== "custom") return false;
 	const type = (m as LhMarkerMessage).customType;
-	return type === "side-question" || type === "side-question-told" || type === "compaction" || type === "plan-block";
+	return type === "side-question" || type === "side-question-told" || type === "compaction" || type === "plan-block" || type === "lesson-memory-handoff";
 }
 
 function tailIgnoringNeutralMarkers<T>(messages: readonly T[]): readonly T[] {

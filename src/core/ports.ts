@@ -26,6 +26,7 @@ import type {
 	PlanTree,
 	Position,
 	CoverageEntry,
+	LessonMemory,
 	SessionCheckpoint,
 	SideChatThread,
 	TurnUsage,
@@ -104,6 +105,9 @@ export interface ChatStore {
 	 *  side-chat service announces its own changes. Not conversation
 	 *  activity — updatedAt stays put. */
 	updateSideChats(id: string, update: (threads: SideChatThread[]) => SideChatThread[]): SideChatThread[] | null;
+	/** Read-modify-write structured lesson memory (L1 state board + L2 station summaries).
+	 *  Not conversation activity — updatedAt stays put. Optional on test doubles. */
+	updateMemory?(id: string, update: (memory: LessonMemory | undefined) => LessonMemory): LessonMemory | null;
 }
 
 // ─── GraphStore — the append-only evidence ledgers (data/graph) ──────────────

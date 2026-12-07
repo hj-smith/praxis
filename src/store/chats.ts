@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
-import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
+import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, LessonMemory, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
@@ -110,7 +110,7 @@ function buildChatSummary(entry: CachedChatEntry, includeFileNames: boolean): Ch
 	if (includeFileNames && entry.summaryWithFiles) return { ...entry.summaryWithFiles };
 	if (!includeFileNames && entry.summary) return { ...entry.summary };
 	const record = entry.record;
-	const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, ...summary } = record;
+	const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, memory: _memory, ...summary } = record;
 	const base: ChatSummary = {
 		...summary,
 		kind: summary.kind ?? "teach",
@@ -346,6 +346,17 @@ function updateSideChats(id: string, update: (threads: SideChatThread[]) => Side
 	return next;
 }
 
+/** Structured lesson memory (L1 state board + L2 frozen station summaries):
+ *  synchronous read-modify-write so concurrent turn persists never lose memory updates. */
+function updateMemory(id: string, update: (memory: LessonMemory | undefined) => LessonMemory): LessonMemory | null {
+	const record = getChat(id);
+	if (!record) return null;
+	const next = update(record.memory);
+	record.memory = next;
+	writeChat(record);
+	return next;
+}
+
 export const chatStore: ChatStore = {
 	createChat,
 	getChat,
@@ -360,4 +371,5 @@ export const chatStore: ChatStore = {
 	appendTurnUsage,
 	appendExtractionUsage,
 	updateSideChats,
+	updateMemory,
 };

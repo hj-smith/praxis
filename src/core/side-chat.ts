@@ -23,6 +23,9 @@
 
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ChatRecord, SideChatAnchor, SideChatMessage, SideChatThread } from "./contracts/chat.ts";
+import type { LessonMemory } from "./contracts/lesson-memory.ts";
+import type { PlanTree } from "./contracts/plan.ts";
+import { formatLessonMemoryBlock, hasLessonMemoryContent } from "./lesson-memory.ts";
 import { isSubagentFailure, type DemoResult, type VisualResult } from "./contracts/jobs.ts";
 import type { LhMarkerMessage, LhMessage } from "./native-messages.ts";
 import type { LhViewMessage, LhViewPart } from "./view.ts";
@@ -489,23 +492,69 @@ function problemMarkdown(args: { statement?: unknown } | undefined, open: boolea
 		: `### Problem\n\n${statement}`;
 }
 
+export interface SideChatLessonOptions {
+	tree?: PlanTree;
+	memory?: LessonMemory;
+	/** Anchor message id of the current side thread — focuses local transcript excerpt around this passage. */
+	anchorMessageId?: string;
+	updatedAt?: string;
+}
+
 /**
- * The lesson as one markdown document for the side model. Honors the
- * active compaction cut (retained tail, never its private summary).
- * An open assessment is preserved even before the cut. Teacher prose, learner text, practice
- * thinking, answered/open questions and practice problems render; other
- * tool traffic and scaffolding markers do not.
+ * The lesson as one markdown document for the side model.
+ * When structured lesson memory (L1 state board + L2 station summaries) is available via
+ * `options`, supplies that compact spoiler-safe state board plus the local window around
+ * the anchored passage instead of dumping the full lesson transcript.
+ * Without `options`, honors the active compaction cut (retained tail, never its private summary).
+ * An open assessment is preserved without its answer key.
  */
-export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
+export function sideChatLessonDocument(
+	messages: readonly LhMessage[],
+	options?: SideChatLessonOptions,
+): string {
+	const useStateBoard = Boolean(
+		options && hasLessonMemoryContent({
+			tree: options.tree,
+			messages: [...messages],
+			memory: options.memory,
+			updatedAt: options.updatedAt ?? "",
+		}),
+	);
 	const blocks: string[] = [];
 	let start = 0;
-	const marker = activeCompactionOf(messages);
-	if (marker) {
-		const kept = keptIndexFor(messages, marker);
-		if (kept >= 0) {
-			start = kept;
-			// A model-private summary may contain the open assessment's key.
-			blocks.push("### Earlier session history\n\nEarlier history is omitted after compaction; its private summary is not supplied to the helper.");
+	let end = messages.length;
+	if (useStateBoard) {
+		const board = formatLessonMemoryBlock(
+			{
+				tree: options?.tree,
+				messages: [...messages],
+				memory: options?.memory,
+				updatedAt: options?.updatedAt ?? "",
+			},
+			{ includeHeader: false, includePlanTree: true, spoilerSafe: true },
+		);
+		if (board) blocks.push(board);
+		// Focus raw transcript excerpt strictly around the anchor passage (±3 turns)
+		// or the latest 6 messages when no anchor is specified — never dump the whole lesson.
+		const anchorIdx = options?.anchorMessageId
+			? messages.findIndex((m) => m.id === options.anchorMessageId)
+			: -1;
+		if (anchorIdx >= 0) {
+			start = Math.max(0, anchorIdx - 4);
+			end = Math.min(messages.length, anchorIdx + 5);
+		} else {
+			start = Math.max(0, messages.length - 6);
+		}
+		blocks.push("### Local lesson excerpt around the anchored passage");
+	} else {
+		const marker = activeCompactionOf(messages);
+		if (marker) {
+			const kept = keptIndexFor(messages, marker);
+			if (kept >= 0) {
+				start = kept;
+				// A model-private summary may contain the open assessment's key.
+				blocks.push("### Earlier session history\n\nEarlier history is omitted after compaction; its private summary is not supplied to the helper.");
+			}
 		}
 	}
 	const calls = new Map<string, { name: string; args: Record<string, unknown> | undefined }>();
@@ -558,7 +607,7 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 		}
 	}
 
-	for (const [offset, m] of messages.slice(start).entries()) {
+	for (const [offset, m] of messages.slice(start, end).entries()) {
 		if (m.role === "user") {
 			for (const text of userFacingTextOf(m.content)) blocks.push(`### Learner\n\n${text.trim()}`);
 		} else if (m.role === "assistant") {
@@ -613,33 +662,54 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 			}
 		}
 	}
+	// Also preserve any open assessment that lies after `end` in state-board local window mode.
+	if (end < messages.length) {
+		for (const question of pluginQuestions) {
+			if (!question.result && messages.slice(end).some(message => message.id === question.occurrence.messageId)) {
+				const md = sidePluginQuestionMarkdown(question);
+				if (md) blocks.push(md);
+			}
+		}
+		for (const m of messages.slice(end)) {
+			if (m.role === "assistant") for (const block of m.content) {
+				if (block.type === "toolCall" && openQuestions.has(block.id)) {
+					const open = openQuestionMarkdown(block.name, block.arguments, block.id);
+					if (open) blocks.push(open);
+				}
+			}
+			if (m.role === "toolResult" && m.toolCallId === activeProblem && !m.isError) {
+				const problem = problemMarkdown(pluginProblems.get(m)?.input ?? calls.get(m.toolCallId)?.args, true);
+				if (problem) blocks.push(problem);
+			}
+		}
+	}
 	const full = citationsToReadableText(blocks.join("\n\n"));
-	return fitSideLessonDocument(full, blocks);
+	return fitSideLessonDocument(full, blocks, useStateBoard ? 18_000 : SIDE_LESSON_MAX_BYTES);
 }
 
 /** Bound the side-chat lesson context so an uncompacted long lesson never
  *  dumps 100+ turns into a clarification request. Keeps the opening topic,
  *  any preserved pre-cut/open assessment blocks, and the most recent turns. */
 const SIDE_LESSON_MAX_BYTES = 48_000;
-function fitSideLessonDocument(full: string, rawBlocks: readonly string[]): string {
+function fitSideLessonDocument(full: string, rawBlocks: readonly string[], maxBytes = SIDE_LESSON_MAX_BYTES): string {
 	const encoder = new TextEncoder();
-	if (encoder.encode(full).length <= SIDE_LESSON_MAX_BYTES || rawBlocks.length <= 4) return full;
+	if (encoder.encode(full).length <= maxBytes || rawBlocks.length <= 4) return full;
 	const normalized = rawBlocks.map((block) => citationsToReadableText(block));
 	const head: string[] = [];
 	let used = 0;
-	// Preserve the opening 2 blocks (topic/earlier notice/open assessment) when small.
+	// Preserve the opening 2 blocks (state board / topic / earlier notice / open assessment).
 	for (let i = 0; i < Math.min(2, normalized.length); i++) {
 		const b = normalized[i]!;
 		const size = encoder.encode(b).length;
-		if (used + size <= SIDE_LESSON_MAX_BYTES * 0.25) {
+		if (used + size <= maxBytes * 0.55) {
 			head.push(b);
 			used += size + 2;
 		}
 	}
-	const notice = "### Earlier lesson turns omitted\n\n[Middle turns of this long lesson were omitted from helper context to stay concise; the opening and most recent exchanges are shown.]";
+	const notice = "### Earlier lesson turns omitted\n\n[Middle turns of this long lesson were omitted from helper context to stay concise; the state board and local exchanges are shown.]";
 	const noticeBytes = encoder.encode(notice).length + 4;
 	const tail: string[] = [];
-	const tailBudget = Math.max(8_000, SIDE_LESSON_MAX_BYTES - used - noticeBytes);
+	const tailBudget = Math.max(4_000, maxBytes - used - noticeBytes);
 	let tailBytes = 0;
 	for (let i = normalized.length - 1; i >= head.length; i--) {
 		const b = normalized[i]!;

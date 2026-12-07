@@ -228,7 +228,7 @@ export function estimateTokens(messages: readonly (LhMessage | AgentMessage)[], 
  * markers have no context, just like native metadata entries. */
 function cutMessage(message: LhMessage): LhMessage | null {
 	if (message.role !== "custom") return message;
-	if (["compaction", "plan-block", "problem-dismissed"].includes(message.customType)) return null;
+	if (["compaction", "plan-block", "problem-dismissed", "lesson-memory-handoff"].includes(message.customType)) return null;
 	if (message.customType === "side-question" && !message.content) return null; // an empty marker has no model-visible text
 	return message;
 }
@@ -343,7 +343,7 @@ export function keptIndexFor(messages: readonly LhMessage[], marker: LhMarkerMes
  *  results and assessment answers verbatim, folding older multi-KB payloads
  *  into a compact preview + recall handle. Applies uniformly across API and CLI channels. */
 export const OLD_TOOL_RESULT_TRIGGER_BYTES = 40_000;
-const PRESERVED_TOOL_RESULT_NAMES = new Set(["quiz", "ask", "explain", "problem", "conclude", "plan_init", "plan_update"]);
+const PRESERVED_TOOL_RESULT_NAMES = new Set(["quiz", "ask", "explain", "problem", "conclude", "plan_init", "plan_update", "update_lesson_memory"]);
 
 function utf8Bytes(text: string): number {
 	return new TextEncoder().encode(text).length;

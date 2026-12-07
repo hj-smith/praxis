@@ -151,12 +151,21 @@ export function fitAntigravityPrompt(
 	if (current.bytes <= budget) return { ...current, trimmed: true };
 
 	// Step 4: drop oldest non-summary history turns while keeping any leading
-	// compaction summary and the latest user/tool tail intact.
-	const hasSummaryHead = working[0]?.role === "user"
-		&& typeof working[0].content === "string"
-		&& working[0].content.includes("[SESSION HISTORY COMPACTED]");
-	const head = hasSummaryHead ? [working[0]!] : [];
-	let tail = hasSummaryHead ? working.slice(1) : working;
+	// compaction summary / L1+L2 lesson memory handoff and the latest user/tool tail intact.
+	const isProtectedHead = (msg: Message | undefined): boolean => {
+		if (!msg || msg.role !== "user") return false;
+		const text = typeof msg.content === "string"
+			? msg.content
+			: msg.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+		return text.includes("[SESSION HISTORY COMPACTED]") || text.includes("[LESSON MEMORY");
+	};
+	const head: Message[] = [];
+	let tailStart = 0;
+	while (tailStart < working.length - 1 && isProtectedHead(working[tailStart])) {
+		head.push(working[tailStart]!);
+		tailStart++;
+	}
+	let tail = working.slice(tailStart);
 	while (tail.length > 1) {
 		// Drop from the front of tail; keep assistant+toolResult pairs clean by
 		// advancing until the next user/assistant boundary.

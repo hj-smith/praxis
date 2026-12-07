@@ -11,6 +11,7 @@ import type { Phase3 } from "../phases.ts";
 import type { PlanNodeStatus, PlanTree } from "./plan.ts";
 import type { EmissionStats } from "./graph.ts";
 import type { LanguageContext, SceneState } from "./language.ts";
+import type { LessonMemory } from "./lesson-memory.ts";
 
 // ─── Chat records (the session store's on-disk format) ───────────────────────
 
@@ -58,6 +59,9 @@ export interface ChatRecord {
 	 * shares one thread. Every main request appends new raw exchanges across
 	 * all threads; already-recorded teacher history is never rewritten. */
 	sideChats?: SideChatThread[];
+	/** Structured lesson memory (L1 state board + L2 frozen station summaries).
+	 * Absent on legacy sessions; read-only views derive deterministic state on the fly. */
+	memory?: LessonMemory;
 	/** Schema version. Absence denotes version 1; writes stamp the current
 	 * supported version. Reads refuse records stamped newer than this build
 	 * so a downgraded app cannot rewrite an unsupported record. */

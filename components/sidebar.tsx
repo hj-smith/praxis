@@ -6,6 +6,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog } from "@/components/delete-session-dialog";
+import { LessonMemoryDialog } from "@/components/lesson-memory-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
 import { BookOpenTextIcon, CalendarDaysIcon, DumbbellIcon, EllipsisIcon, FlaskConicalIcon, FolderPlusIcon, HeadphonesIcon, LanguagesIcon, LibraryIcon, MessagesSquareIcon, NetworkIcon, NotebookPenIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, TrendingUpIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
@@ -469,6 +470,7 @@ function SessionsSidebar() {
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [renameError, setRenameError] = useState<string | null>(null);
+	const [memoryChatId, setMemoryChatId] = useState<string | null>(null);
 	const [query, setQuery] = useState("");
 	const [sessionLocation, setSessionLocation] = useState<"active" | "archived" | "trash">("active");
 	const [moveError, setMoveError] = useState("");
@@ -1191,6 +1193,17 @@ function SessionsSidebar() {
 						>
 							{t("main.rename")}
 						</button>
+						<button
+							type="button"
+							data-testid="ctx-lesson-memory"
+							onClick={() => {
+								setMemoryChatId(ctxChatId);
+								setCtxChatId(null);
+							}}
+							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+						>
+							{t("main.lessonMemory")}
+						</button>
 						{/* Export as Markdown (owner, release polish 2026-10-06): the
 					    session-markdown engine's user-facing debut — same-origin
 						    anchor download; the route's Content-Disposition names the
@@ -1291,6 +1304,9 @@ function SessionsSidebar() {
 					onClose={() => setDeletingFolder(null)}
 					onDeleted={onFolderDeleted}
 				/>
+				{memoryChatId !== null && (
+					<LessonMemoryDialog chatId={memoryChatId} onClose={() => setMemoryChatId(null)} />
+				)}
 			</aside>
 	);
 }

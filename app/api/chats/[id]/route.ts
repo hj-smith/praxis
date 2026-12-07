@@ -1,5 +1,5 @@
 import { moveChat, compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
-import { pendingPluginQuestionOf, activeProblemOf } from "@/src/core";
+import { pendingPluginQuestionOf, activeProblemOf, buildLessonMemoryView } from "@/src/core";
 import { isPluginHostError } from "@/src/server/plugin-host";
 import { storeFileErrorResponse } from "@/src/store/read-file";
 
@@ -25,6 +25,11 @@ async function readSession(req: Request, id: string) {
 		// Stats refreshes don't adopt history or need plugin availability.
 		const chat = getChat(id);
 		return chat ? Response.json({ turns: chat.turns, pricing: sessionCost(chat) })
+			: Response.json({ error: "Not found" }, { status: 404 });
+	}
+	if (view === "memory") {
+		const chat = getChat(id);
+		return chat ? Response.json({ memory: buildLessonMemoryView(chat) })
 			: Response.json({ error: "Not found" }, { status: 404 });
 	}
 	await reconcilePluginQuestionCompatibility(stores.chatStore, id);
@@ -66,6 +71,7 @@ async function readSession(req: Request, id: string) {
 		turnError: turnFailure(id),
 		compacting: compactionInFlight(id),
 		coverage: sessionCoverage(id),
+		memoryView: buildLessonMemoryView(chat),
 	});
 }
 

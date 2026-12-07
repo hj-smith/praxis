@@ -1,5 +1,5 @@
 import { teachingPriorities } from "./capture.ts";
-import type { Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import {
 	createPracticeAgent,
 	createProberAgent,
@@ -70,7 +70,9 @@ import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQue
 import { samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { composeInstructions } from "../agent/teacher-agent.ts";
 import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedContextTokens, compactionInFlight } from "./compaction.ts";
-import { activeCompactionOf, COMPACTION_RESERVE_TOKENS, estimateMessageTokens, estimateTextTokens, estimateTokens, keptIndexFor, pruneOldToolResults } from "../core/compaction.ts";
+import { freezeVisitedStations, kickStationMemoryFreeze } from "./lesson-memory.ts";
+import { activeCompactionOf, compactionCutIndex, COMPACTION_RESERVE_TOKENS, estimateMessageTokens, estimateTextTokens, estimateTokens, keptIndexFor, pruneOldToolResults } from "../core/compaction.ts";
+import { buildMemoryRebuildMessages, formatLessonMemoryBlock, hasLessonMemoryContent, unfrozenVisitedStations } from "../core/lesson-memory.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
@@ -203,6 +205,17 @@ setJobRespawn((jobId) => void jobRunner.runJob(jobId));
 // built in this composition root, so the seam is installed here — the
 // tools read it fresh per call (allowed folders + the app's private paths).
 setFileAccessPolicy(fileAccessPolicy);
+
+function lastSuccessfulAssistantModel(messages: readonly LhMessage[]): string | null {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i]!;
+		if (m.role !== "assistant") continue;
+		const a = m as AssistantMessage;
+		if (a.stopReason === "error" || a.stopReason === "aborted") continue;
+		if (a.provider && a.model && a.provider !== "synthetic") return `${a.provider}:${a.model}`;
+	}
+	return null;
+}
 
 /** Fit picked points into the space left by the live conversation. Only the
  * transient message content is shortened; the record and card keep all picks. */
@@ -446,19 +459,48 @@ export async function handleChatInput(
 	const sideBudgetError = () => new Error(SIDE_CONTEXT_BUDGET_ERROR);
 	const beforeCompaction = record.messages;
 	const isAntigravity = conversation.provider === ANTIGRAVITY_PROVIDER;
+	const isClaudeCode = conversation.provider === CLAUDE_CODE_PROVIDER;
 	// If Antigravity already holds a persisted CLI session cursor for this chat
 	// (and this turn is not a retry that rewinds history), the turn will resume
 	// incrementally and does not need a full-history byte compaction.
 	const existingAgyCursor = isAntigravity && input.type !== "retry"
 		? getCliSessionStore().get("antigravity", chatId)
 		: undefined;
+	const existingClaudeCursor = isClaudeCode && input.type !== "retry"
+		? getCliSessionStore().get("claude-code", chatId)
+		: undefined;
 	const expectedAgyModel = isAntigravity
 		? antigravityModelArg(conversationEngine.model.id, conversationEngine.level === "off" ? undefined : conversationEngine.level)
 		: undefined;
 	const needsAgyByteGate = isAntigravity && (!existingAgyCursor || existingAgyCursor.model !== expectedAgyModel);
+	const previousAssistantModel = lastSuccessfulAssistantModel(record.messages);
+	const isModelSwitch = Boolean(previousAssistantModel && previousAssistantModel !== modelIdForCompaction);
+	const isCliColdRebuild = (isAntigravity && needsAgyByteGate)
+		|| (isClaudeCode && (!existingClaudeCursor || !existingClaudeCursor.model.includes(conversationEngine.model.id)));
+	const hasSubstantialHistory = record.messages.length >= 12 || unfrozenVisitedStations(record).length > 0;
+	const needsMemoryRebuild = (isModelSwitch || isCliColdRebuild) && hasSubstantialHistory && (
+		hasLessonMemoryContent(record) || unfrozenVisitedStations(record).length > 0
+	);
+	if (needsMemoryRebuild && process.env.NODE_ENV !== "test" && unfrozenVisitedStations(record).length > 0) {
+		await freezeVisitedStations(
+			{
+				chatStore: stores.chatStore,
+				engine: compactionEngine,
+				modelId: modelIdForCompaction,
+				canStart: () => !isTurnRunning(chatId) && connectionBackgroundAllowed(conversation.provider),
+			},
+			chatId,
+			{ maxLlmStations: 3, deterministicFallback: true },
+		);
+		record = stores.chatStore.getChat(chatId) ?? record;
+	}
 	const measureAntigravityBytes = isAntigravity
 		? (msgs: readonly LhMessage[]) => antigravityFullPromptBytes(composedPromptText, toLlmMessages(asAgentMessages(pruneOldToolResults(msgs))))
 		: undefined;
+	const activeBefore = activeCompactionOf(record.messages);
+	const staleLayeredCompaction = !activeBefore
+		|| !activeBefore.content.includes("## L1 课堂状态板")
+		|| Boolean(record.memory?.updatedAt && record.memory.updatedAt > activeBefore.details.at);
 	const compactedThisTurn = await ensureCompacted(
 		{
 			chatStore: stores.chatStore,
@@ -468,6 +510,7 @@ export async function handleChatInput(
 			kind: record.kind === "practice" ? "practice" : hasProbeDone(record.messages) ? "teach" : "probe",
 			includeReasoning: effective.compaction.includeReasoning,
 			thresholdTokens,
+			...(needsMemoryRebuild && staleLayeredCompaction ? { forceLayeredRebuild: true } : {}),
 			...(needsAgyByteGate ? {
 				maxInputBytes: ANTIGRAVITY_COMPACT_THRESHOLD,
 				rebuildTargetBytes: ANTIGRAVITY_REBUILD_TARGET,
@@ -687,7 +730,38 @@ export async function handleChatInput(
 	// tail to start continue(), so its temporary history omits the trailing
 	// failures only. Count that SAME temporary prefix at settlement, or the
 	// retained failures would make persistTurn skip genuinely new output.
-	const agentMessages = fitGraphContextForTurn(input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged);
+	const baseAgentMessages = fitGraphContextForTurn(input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged);
+	// On model switch or CLI cold rebuild where compaction did not just commit a
+	// fresh L1+L2 checkpoint, prepend/rebuild with the latest L1 state board + L2
+	// station summaries + recent verbatim tail (transiently, without mutating WAL).
+	const latestCompaction = activeCompactionOf(baseAgentMessages);
+	const needsTransientMemoryHandoff = needsMemoryRebuild
+		&& !compactedThisTurn
+		&& hasLessonMemoryContent(record)
+		&& (!latestCompaction
+			|| !latestCompaction.content.includes("## L1 课堂状态板")
+			|| Boolean(record.memory?.updatedAt && record.memory.updatedAt > latestCompaction.details.at));
+	let agentMessages: readonly LhMessage[] = baseAgentMessages;
+	if (needsTransientMemoryHandoff) {
+		const cut = compactionCutIndex(baseAgentMessages, undefined, estimateModel);
+		if (cut > 0 && cut < baseAgentMessages.length) {
+			agentMessages = buildMemoryRebuildMessages(record, baseAgentMessages, cut);
+		} else {
+			const handoffText = formatLessonMemoryBlock(record, { includeHeader: true, includePlanTree: true });
+			agentMessages = [
+				{
+					id: `mem_handoff_${baseAgentMessages.at(-1)?.id ?? "init"}`,
+					role: "custom",
+					customType: "lesson-memory-handoff",
+					content: handoffText,
+					display: false,
+					details: {},
+					timestamp: Date.now(),
+				},
+				...baseAgentMessages,
+			];
+		}
+	}
 	const stagedAutomatic = isSubscriptionProvider(conversation.provider) && input.type === "steers";
 	let persistBaseCount = stagedAutomatic ? record.messages.length : agentMessages.length;
 	try {
@@ -732,7 +806,7 @@ export async function handleChatInput(
 	// the session is still probing: build the PROBER (quiz/ask + probe_done).
 	// Both share this whole composition (write-ahead persist, liveness,
 	// steers, usage, extraction) — only the agent differs.
-	const teaching = hasProbeDone(agentMessages);
+	const teaching = hasProbeDone(merged);
 	// BYOK (owner, 2026-09-22): the conversation chain was resolved by the
 	// turn gate above (chat.model override → strong slot → refused) — the
 	// engine build is pure from here; thinking levels clamp natively.
@@ -755,7 +829,7 @@ export async function handleChatInput(
 		scopeCurrent: (scope) => connectionScopeCurrent(conversation.provider, scope),
 		commitStaged: () => {
 			stores.chatStore.saveMessages(chatId, merged);
-			persistBaseCount = merged.length;
+			persistBaseCount = agentMessages.length;
 			noteSteersDurable(chatId, merged);
 		},
 		restoreAutomatic: (automaticIds, retainedIds) => restoreUncommittedAutomatic(chatId, constructed, automaticIds, retainedIds),
@@ -811,6 +885,7 @@ export async function handleChatInput(
 		onUsage: collectUsage,
 		toolToggles: effective.agent.tools,
 		chatId,
+		lessonMemory: { chatId, chatStore: stores.chatStore },
 		// The prompt-override switches (P2, 2026-09-19): same resolution
 		// point as the tool delta — the agent layer composes the system
 		// prompt fresh per turn, swapping in any enabled override segments.
@@ -1007,7 +1082,20 @@ export async function handleChatInput(
 				// beneath-threshold record is a silent no-op. Skipped under
 				// tests (the extraction precedent — scripted chats are
 				// fixtures; the service itself is pinned directly).
-				if (process.env.NODE_ENV !== "test" && !pendingSideBudgetError && (!requestCycle || requestCycle.dispatched))
+				if (process.env.NODE_ENV !== "test" && !pendingSideBudgetError && (!requestCycle || requestCycle.dispatched)) {
+					kickStationMemoryFreeze(() => {
+						const fresh = effectiveSettings();
+						const spec = resolveConversationSpec(stores.chatStore.getChat(chatId)?.settings, fresh.models.strong);
+						if (!spec || !connectionBackgroundAllowed(spec.provider)) return null;
+						let freezeEngine: PiEngine;
+						try { freezeEngine = piEngineForSpec(spec, true, undefined, retentionForSlot("strong")); } catch { return null; }
+						return {
+							chatStore: stores.chatStore,
+							engine: freezeEngine,
+							modelId: `${freezeEngine.model.provider}:${freezeEngine.model.id}`,
+							canStart: () => !isTurnRunning(chatId) && connectionBackgroundAllowed(spec.provider),
+						};
+					}, chatId);
 					kickCompaction(() => {
 						const fresh = effectiveSettings();
 						const spec = resolveConversationSpec(stores.chatStore.getChat(chatId)?.settings, fresh.models.strong);
@@ -1036,6 +1124,7 @@ export async function handleChatInput(
 							systemPromptTokens: estimateTextTokens(kickPromptText),
 						};
 					}, chatId);
+				}
 			},
 		});
 		// The turn is now a live background object: register it so any view

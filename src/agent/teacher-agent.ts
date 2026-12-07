@@ -32,6 +32,8 @@ import type { LanguageContext } from "../core/contracts/language.ts";
 import { createRecallTool, type RecallSearch } from "./tools/recall.ts"; // [recall]
 import { microLabTool } from "./tools/micro-lab.ts";
 import { createIllustrateTool, type RunIllustrate } from "./tools/illustrate.ts";
+import { createLessonMemoryTool, type LessonMemoryToolContext } from "./tools/lesson-memory.ts";
+import { LESSON_MEMORY_TOOL } from "../core/contracts/lesson-memory.ts";
 
 /**
  * The two teaching-side agents (docs/archive/probe-teach-split.md): the PROBER and
@@ -65,7 +67,7 @@ export type AgentKind = "prober" | "teacher" | "practice";
  * New builtin names must join this catalog; actual turn tools are reserved too. */
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
-	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
+	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name, LESSON_MEMORY_TOOL,
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE
@@ -166,6 +168,8 @@ export interface AgentBuildOptions {
 	promptSwitches?: Record<string, boolean>;
 	/** Native conversation identity reused across reconstructed agents. */
 	chatId?: string;
+	/** Server-owned L1 lesson memory writer (mounted when tools are not overridden). */
+	lessonMemory?: LessonMemoryToolContext;
 }
 
 /**
@@ -248,6 +252,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			: []),
 		...(opts.recall ? [withArgumentHeal(createRecallTool(opts.recall))] : []),
 		...(opts.illustrate && opts.tools === undefined ? [createIllustrateTool(opts.illustrate)] : []),
+		...(opts.lessonMemory && opts.tools === undefined ? [withArgumentHeal(createLessonMemoryTool(opts.lessonMemory))] : []),
 	];
 	const contributions = opts.tools === undefined && opts.chatId && opts.pluginContributions
 		? opts.pluginContributions({ chatId: opts.chatId, agent: kind }, [...CONVERSATION_TOOL_NAMES, ...builtinTools.map(tool => tool.name)])

@@ -84,7 +84,8 @@ import { PlanMarginalia, PlanWindow, planExists, usePlanProgressLabel } from "@/
 
 const ROUTE_PANEL_KEY = "lh.routePanel";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
-import { ArrowRightIcon, ChevronDownIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, BookMarkedIcon, ChevronDownIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { LessonMemoryDialog } from "@/components/lesson-memory-dialog";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
@@ -1373,6 +1374,7 @@ export function Chat({
 	// The live plan popup (wave 4): opened by any transcript plan block, the
 	// top-bar plan chip, and the dock band's marginalia.
 	const [planOpen, setPlanOpen] = useState(false);
+	const [memoryOpen, setMemoryOpen] = useState(false);
 	// Real plan presence — gates the marginalia's clickable flank. A JSX
 	// element is always truthy; gating on the node alone mounted a phantom
 	// (invisible, clickable) button in the bottom-right whenever a question
@@ -1889,6 +1891,21 @@ export function Chat({
 						</button>
 </Hint>
 					)}
+					<Hint label={t("main.lessonMemory")} side="bottom">
+						<button
+							type="button"
+							data-testid="lesson-memory-chip"
+							aria-pressed={memoryOpen}
+							onClick={(e) => {
+								blurAfterPointerClick(e);
+								setMemoryOpen(true);
+							}}
+							className={`lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground ${memoryOpen ? "border-border bg-accent text-foreground" : "border-border/80"}`}
+						>
+							<BookMarkedIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+							<span>{t("main.lessonMemory")}</span>
+						</button>
+					</Hint>
 					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills
 					    with uncovered vs the chunk threshold, pulses while a run is in
 					    flight, vanishes when the graph is off. Click → the exact
@@ -2408,6 +2425,7 @@ export function Chat({
 					/>
 				)}
 				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
+				{memoryOpen && <LessonMemoryDialog chatId={chatId} onClose={() => setMemoryOpen(false)} />}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				<WordTools source={{ chatId }} />
 				{citationEdit && (

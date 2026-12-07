@@ -17,3 +17,4 @@ export * from "./contracts/jobs.ts";
 export * from "./contracts/probe.ts";
 export * from "./contracts/models.ts";
 export * from "./contracts/language.ts";
+export * from "./contracts/lesson-memory.ts";

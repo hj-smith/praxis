@@ -208,6 +208,7 @@ describe("the source-derived segment list", () => {
 				"shared/30-learner-profile.md",
 				"shared/35-recall.md", // [recall] The new retrieval instructions compose for every agent.
 				"shared/35-side-conversations.md",
+				"shared/36-lesson-memory.md",
 				"shared/40-formatting.md",
 			],
 		);

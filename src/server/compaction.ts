@@ -33,13 +33,16 @@ import {
 	activeCompactionOf,
 	buildCompactionPrompt,
 	compactionCutIndex,
+	composeLayeredCompactionSummary,
 	COMPACTION_RESERVE_TOKENS,
+	currentStationMessagesSinceFrozen,
 	estimateContextTokens,
 	estimateTokens,
 	newCompactionMarker,
 	planTreeToText,
 	serializeForSummary,
 	toLlmMessages,
+	unfrozenVisitedStations,
 	type CompactionDetails,
 	type ChatRecord,
 	type LhMessage,
@@ -50,6 +53,7 @@ import type { ChatStore } from "../core/ports.ts";
 import type { PiEngine } from "../agent/models.ts";
 import { runSubagent } from "../agent/subagents/pi-run.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
+import { awaitStationMemoryFreeze, freezeVisitedStations } from "./lesson-memory.ts";
 
 /** The summarizer's system prompt — server-owned operational framing,
  *  not model-facing doctrine (buildCompactionPrompt carries the shape). */
@@ -129,6 +133,9 @@ export interface CompactionDeps {
 	projectMessages?: (record: ChatRecord) => readonly LhMessage[];
 	/** Injectable summarizer (tests); default = the sub-agent one-shot. */
 	summarize?: Summarizer;
+	/** Force an L1+L2 layered rebuild compaction (e.g. on model switch or CLI cold rebuild)
+	 *  even when below the raw token/byte ceiling. */
+	forceLayeredRebuild?: boolean;
 }
 
 // ─── the registry (module-global on globalThis, jobs.ts's pattern) ─────────
@@ -296,11 +303,23 @@ async function summarizeSpan(
 /** Pick a cut index that also satisfies byte-budget rebuild targets when present. */
 function chooseCompactionCut(
 	deps: CompactionDeps,
-	messages: readonly LhMessage[],
+	record: ChatRecord,
 	model: PiEngine["model"] | undefined,
 	byBytes: boolean,
 ): number {
+	const messages = record.messages;
 	let cut = compactionCutIndex(messages, undefined, model);
+	if (cut === 0 && deps.forceLayeredRebuild && (record.memory?.stationSummaries.length ?? 0) > 0) {
+		let latestFrozenIdx = -1;
+		for (const summary of record.memory!.stationSummaries) {
+			if (!summary.throughMessageId) continue;
+			const idx = messages.findIndex((m) => m.id === summary.throughMessageId);
+			if (idx > latestFrozenIdx) latestFrozenIdx = idx;
+		}
+		if (latestFrozenIdx >= 0 && latestFrozenIdx + 1 < messages.length) {
+			cut = latestFrozenIdx + 1;
+		}
+	}
 	const targetBytes = deps.rebuildTargetBytes ?? (deps.maxInputBytes ? Math.floor(deps.maxInputBytes * 0.85) : undefined);
 	if (!byBytes || !deps.measureInputBytes || !targetBytes) return cut;
 
@@ -332,15 +351,32 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<boolean> {
 	// There is no await between this check and starting the summary; an
 	// already-running compaction is still awaited by every preflight.
 	if (isTurnRunning(chatId)) return false;
-	const record = deps.chatStore.getChat(chatId);
+	await awaitStationMemoryFreeze(chatId);
+	let record = deps.chatStore.getChat(chatId);
 	if (!record) return false;
-	const messages = record.messages;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
 	const check = exceedsCompactionBudget(deps, record);
-	if (!check.exceeded) return false; // settled beneath while we waited
+	if (!check.exceeded && !deps.forceLayeredRebuild) return false; // settled beneath while we waited
 	const tokensBefore = check.tokensBefore;
 
-	const cut = chooseCompactionCut(deps, messages, model, check.byBytes);
+	// Freeze any newly visited stations into immutable L2 summaries before compacting
+	// so we never re-summarize completed stations (no chained summary-of-summary drift).
+	if (record.tree && unfrozenVisitedStations(record).length > 0 && (process.env.NODE_ENV !== "test" || deps.forceLayeredRebuild)) {
+		await freezeVisitedStations(
+			{
+				chatStore: deps.chatStore,
+				engine: deps.engine,
+				modelId: deps.modelId,
+				canStart: deps.canStart,
+			},
+			chatId,
+			{ maxLlmStations: 3, deterministicFallback: true },
+		);
+		record = deps.chatStore.getChat(chatId) ?? record;
+	}
+
+	const messages = record.messages;
+	const cut = chooseCompactionCut(deps, record, model, check.byBytes || Boolean(deps.forceLayeredRebuild));
 	if (cut <= 0 || cut >= messages.length) return false; // no history can be dropped
 
 	// The previous compaction's kept boundary (chained compactions
@@ -353,6 +389,14 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<boolean> {
 	// cannot shrink it. Reachable only when the threshold sits below
 	// kept-tail + summary (a hand-edited record below the settings
 	// floor); skipping keeps the loop honest instead of churning.
+	const hasLayeredMemory = Boolean(
+		record.memory && (
+			record.memory.stationSummaries.length > 0
+			|| record.memory.misconceptions.length > 0
+			|| record.memory.openPromises.length > 0
+			|| record.memory.sharedAnchors.length > 0
+		),
+	);
 	if (previous && prevKept !== -1 && cut <= prevKept) {
 		console.info(
 			`[chat ${chatId}] compaction skipped — the kept tail alone exceeds the threshold (raise it or shrink the tail)`,
@@ -379,8 +423,31 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<boolean> {
 	emit("compaction-changed", { chatId, running: true });
 	try {
 		const summarize = deps.summarize ?? subagentSummarizer;
-		const { summary, usage } = await summarizeSpan(deps, summaryMessages, priorSummary, planTreeText, summarize);
-		const trimmed = summary.trim();
+		let trimmed = "";
+		let usage: Usage = {
+			input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+
+		if (hasLayeredMemory && (record.memory?.stationSummaries.length ?? 0) > 0) {
+			// Layered L1+L2 mode: never re-summarize frozen L2 stations (no chained compaction).
+			// Summarize ONLY the current active station's pre-cut messages if any exist.
+			const currentStationSpan = currentStationMessagesSinceFrozen(record, cut);
+			let currentStationNote = "";
+			if (currentStationSpan.length >= 4) {
+				const step = await summarizeSpan(deps, currentStationSpan, null, planTreeText, summarize);
+				currentStationNote = step.summary.trim();
+				usage = step.usage;
+			}
+			trimmed = composeLayeredCompactionSummary(record, currentStationNote).trim();
+		} else {
+			const res = await summarizeSpan(deps, summaryMessages, priorSummary, planTreeText, summarize);
+			usage = res.usage;
+			const rawSummary = res.summary.trim();
+			trimmed = hasLayeredMemory && rawSummary
+				? composeLayeredCompactionSummary(record, rawSummary).trim()
+				: rawSummary;
+		}
 		if (!trimmed) return false; // an empty summary is a refusal artifact — leave the record honest
 
 		const firstKept = messages[cut]!;
@@ -456,7 +523,7 @@ export async function ensureCompacted(deps: CompactionDeps, chatId: string): Pro
 	if (deps.canStart?.() === false) return false;
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return false;
-	if (!exceedsCompactionBudget(deps, record).exceeded) return false;
+	if (!exceedsCompactionBudget(deps, record).exceeded && !deps.forceLayeredRebuild) return false;
 	const admitted = state().inFlight.get(chatId);
 	if (admitted) {
 		await admitted;

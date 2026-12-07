@@ -42,6 +42,7 @@ import { pluginProblemForCall, type PluginProblemSnapshot } from "./plugin-probl
 import { activeCompactionOf, type CompactionDetails } from "./compaction.ts";
 import { isQuestionToolCall } from "./pending.ts"; // [recall]
 import type { SubagentArtifactData, SubagentResultMeta } from "./contracts/jobs.ts";
+import { LESSON_MEMORY_TOOL } from "./contracts/lesson-memory.ts";
 import type { PlanBlockData } from "./contracts/chat.ts";
 
 /** One projected transcript part consumed by host renderers and phase/input
@@ -287,6 +288,9 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 					if (isQuestionToolCall(block.name, block.arguments)) { // [recall]
 						part.sourceMessageId = m.id;
 						part.sourceContentIndex = contentIndex;
+					}
+					if (block.name === LESSON_MEMORY_TOOL) {
+						continue;
 					}
 					if (block.name === SEND_TO_USER_TOOL) {
 						// Failed/aborted generations never execute their calls;

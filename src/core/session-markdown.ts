@@ -20,6 +20,7 @@
  * learning evidence); custom markers are invisible, same as the view.
  */
 
+import { LESSON_MEMORY_TOOL } from "./contracts/lesson-memory.ts";
 import { citationsToReadableText } from "./citations.ts";
 import type { LhMessage } from "./native-messages.ts";
 import {
@@ -209,7 +210,7 @@ export function messageMarkdown(
 		}
 	} else if (role === "toolResult") {
 		const result = message as ToolResultMessage;
-		if (result.isError || result.toolName === SEND_TO_USER_TOOL) return null; // retry context or output ack, not learning evidence
+		if (result.isError || result.toolName === SEND_TO_USER_TOOL || result.toolName === LESSON_MEMORY_TOOL) return null; // retry context or internal bookkeeping ack, not learning evidence
 		const { heading, body } = toolResultBody(result, ctx);
 		parts.push(`### ${heading}${anchor}\n\n${citationsToReadableText(body.join("\n\n"))}`);
 	}

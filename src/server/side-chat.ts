@@ -171,7 +171,12 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 			thread = { ...target, open: true, messages: [...target.messages, question] };
 			modelThread = thread;
 		}
-		const lesson = sideChatLessonDocument(record.messages);
+		const lesson = sideChatLessonDocument(record.messages, {
+			tree: record.tree,
+			memory: record.memory,
+			anchorMessageId: modelThread.anchor.messageId,
+			updatedAt: record.updatedAt,
+		});
 		const turns = sideChatModelTurns(modelThread, lesson, threads, input.retry ? input.working : undefined);
 		const instructions = deps.instructions();
 		const stored = deps.chatStore.updateSideChats(chatId, (current) => current.some((entry) => entry.id === thread.id)
