@@ -248,7 +248,6 @@ function clipExact(text: string, max: number): string {
 	return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-const SHOW_IMAGE_TOOL = "show_image";
 const VISUAL_BLOCK_MAX_CHARS = 1_200;
 const PRIOR_SIDE_MAX_EXCHANGES = 4;
 const PRIOR_SIDE_MAX_CHARS = 1_500;
@@ -596,7 +595,7 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 				// Concluded: the shared engine reveals the committed solution.
 				const md = messageMarkdown(m, m.id, false, { messages, calls, failedOutputCalls: failedOutputs });
 				if (md) blocks.push(md);
-			} else if (result.toolName === SHOW_IMAGE_TOOL) {
+			} else if (result.toolName === "show_image" || result.toolName === "show_source_figure") {
 				const md = showImageMarkdown(result.details);
 				if (md) blocks.push(md);
 			}

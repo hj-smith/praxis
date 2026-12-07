@@ -313,7 +313,7 @@ describe("side lesson document", () => {
 		const onlyTool = assistant([call("r2", "read", { path: "empty.md" })], "toolUse");
 		assert.equal(sideSegmentProse([onlyTool], onlyTool.id), "This teaching segment and its associated question.");
 
-		// Long segment prose caps at 4,000 characters.
+		// The complete long segment remains available to Praxis.
 		const longMsg = assistant([text("a".repeat(5_000))]);
 		assert.equal(sideSegmentProse([longMsg], longMsg.id), "a".repeat(5_000));
 	});
@@ -330,7 +330,9 @@ describe("side lesson document", () => {
 			result("i8", "show_image", { path: "   ", caption: "   " }),
 			result("i9", "show_image", { path: "/secret/error.png", caption: "Failed image" }, true),
 			result("i10", "show_image", null),
+			result("i11", "show_source_figure", { path: "figures/spectrum.png", caption: "Figure 3 ? Spectrum" }),
 		]);
+		assert.match(doc, /spectrum\.png ? Figure 3 ? Spectrum/);
 		assert.ok(doc.includes("[Image shown to learner: cell_cycle.png — Mitosis phases]"));
 		assert.ok(doc.includes("[Image shown to learner: slope_graph.jpg]"));
 		assert.ok(doc.includes("[Image shown to learner: diagram.webp — Secant line]"));
