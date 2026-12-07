@@ -2,7 +2,7 @@
 
 Praxis 基于 Amos Blomqvist 的开源项目 [LearnHarness](https://github.com/amosblomqvist/learnharness)，遵循 [AGPL-3.0](LICENSE)。Praxis 根据你已经理解的内容组织课程，用练习、间隔复习和知识图谱把每次学习积累起来。你可以用网页和桌面端继续课程，也可以用学伴查看计划和待复习内容。
 
-[工作原理](#how-it-works) · [文档](docs/README.md) · [本地开发](#development-and-support)
+[▶ 宣传动画](https://hj-smith.github.io/praxis/) · [下载 Windows 版](https://github.com/hj-smith/praxis/releases/latest) · [工作原理](#how-it-works) · [文档](docs/README.md) · [本地开发](#development-and-support)
 
 The teaching agent plans lessons from your current understanding to your goal. It builds a detailed picture of what you understand and how you reason. That picture is updated as you learn.
 
