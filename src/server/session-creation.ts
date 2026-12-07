@@ -6,6 +6,7 @@ import type { GraphContextPick } from "../core/native-messages.ts";
 import { purposeDefault } from "./model-service-runtime.ts";
 import { reviewView } from "./review.ts";
 import { stores } from "./stores.ts";
+import { graphSourceFigureLines } from "./graph-source.ts";
 
 export function sessionModelDefault(kind?: "practice", language?: LanguageContext) {
 	const purpose = purposeDefault(language ? "language" : kind === "practice" ? "practice" : "teaching");
@@ -34,6 +35,8 @@ export function createSeededSession(title: string, kind: "practice" | undefined,
 		const nodes = Object.fromEntries(byId);
 		const chainLines = chainsForSelection(pickedNodes, stores.graphStore.readChains()).map((chain) => formatChainLine(chain, nodes));
 		const context = newGraphContextMessage(seededPicks, chainLines);
+		const figureLines = kind === "practice" ? [] : graphSourceFigureLines(pickedNodes, lessonSourceId);
+		if (figureLines.length) context.content += "\n\n同章节资料原图（供 show_source_figure 使用）\n" + figureLines.join("\n");
 		if (lessonSourceId) context.details = { ...(context.details as object), lessonSourceId };
 		stores.chatStore.saveMessages(chat.id, [context]);
 	}

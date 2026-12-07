@@ -19,6 +19,7 @@ export interface RecallResult {
 	id: string;
 	title: string;
 	snippet: string;
+	sourceFigures?: string[];
 	location?: RecallDocument["location"];
 	score: number;
 	reasons: RecallReason[];

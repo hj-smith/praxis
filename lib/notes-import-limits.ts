@@ -1,5 +1,5 @@
 /** Parser dispatch by extension. Plain-text formats share the text decoder. */
-const TEXT_FORMATS = ["txt", "md", "markdown", "rst", "org", "adoc", "tex"];
+const TEXT_FORMATS = ["txt", "md", "markdown", "rst", "org", "adoc", "tex", "html", "htm"];
 const OFFICE_FORMATS = ["docx", "epub", "xlsx", "pptx"];
 export const IMPORT_ACCEPT = [...TEXT_FORMATS, "pdf", ...OFFICE_FORMATS].map((name) => `.${name}`).join(",");
 

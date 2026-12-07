@@ -62,6 +62,7 @@ export function recallContextMarker(
 			return `[${result.id}]${tag} ${result.title}${at ? ` (${at})` : ""}\n${result.snippet.slice(0, 1200)}\n` +
 				result.reasons.map((reason) => `${reason.code}: ${reason.detail}`).join("; ");
 		}),
+		...results.flatMap((result) => result.sourceFigures ?? []),
 	].join("\n\n");
 	return marker;
 }

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PATHS } from "../../config.ts";
@@ -9,7 +10,8 @@ import type { GraphNode, NotesSource } from "../core/contracts.ts";
 import { getGraph } from "../core/graph.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { sourceAttachment } from "./graph-learning.ts";
-import { libraryTextMarkdown, splitTextPages, type LibraryPreviewPayload } from "./library-preview.ts";
+import { indexHtmlSource, libraryTextMarkdown, splitTextPages, type LibraryPreviewPayload } from "./library-preview.ts";
+import { formatSourceFigureLines, readSourceFigures, type SourceFigure } from "./source-figures.ts";
 import { extractOfficePages } from "./office-ocr.ts";
 import { reviewView } from "./review.ts";
 import { stores } from "./stores.ts";
@@ -36,7 +38,8 @@ const indexedPath = (id: string) => path.join(indexedDir, encodeURIComponent(id)
 export async function indexImportedGraphSource(id: string, filePath: string, text: string) {
 	const ext = path.extname(filePath).toLowerCase();
 	const kind = ext === ".pdf" ? "pdf" : [".docx", ".pptx", ".epub", ".xlsx"].includes(ext) ? "office" : "text";
-	const markdown = kind === "text" ? libraryTextMarkdown(Buffer.from(text), ext) : text;
+	const html = /^\.html?$/.test(ext);
+	const markdown = html ? await indexHtmlSource(id, Buffer.from(text)) : text;
 	const pages: TextPage[] = [];
 	const markers = [...markdown.matchAll(/^--- Page (\d+) ---[ \t]*$/gm)];
 	if (markers[0]?.index === 0) {
@@ -48,6 +51,15 @@ export async function indexImportedGraphSource(id: string, filePath: string, tex
 	}
 	await fs.mkdir(indexedDir, { recursive: true });
 	writeFileAtomicSync(indexedPath(id), JSON.stringify(indexSource(kind, pages)));
+	return markdown;
+}
+
+/** Rebuild an HTML source's text and figure indexes without running extraction. */
+export async function reindexHtmlGraphSource(id: string, filePath: string) {
+	const markdown = await indexHtmlSource(id, await fs.readFile(filePath));
+	const pages = splitTextPages(markdown).map((text, i) => ({ page: i + 1, text }));
+	await fs.mkdir(indexedDir, { recursive: true });
+	writeFileAtomicSync(indexedPath(id), JSON.stringify(indexSource("text", pages)));
 }
 
 async function loadOldSource(file: string, ext: string): Promise<SourceText | undefined> {
@@ -105,6 +117,42 @@ export async function graphStudyDetail(node: GraphNode) {
 			.map(({ id, name, statement }) => ({ id, name, statement })),
 		sourceAnchors: anchors.filter((anchor) => anchor !== undefined),
 	};
+}
+
+export function graphSourceFigureLines(nodes: readonly GraphNode[], lessonSourceId?: string) {
+	const sources = new Map(stores.graphStore.readSources().map((source) => [source.id, source]));
+	const indexes = new Map<string, { catalog: SourceFigure[]; indexed?: SourceText }>();
+	const sections = new Set<string>();
+	const matches: Array<{ sourceId: string; figure: SourceFigure }> = [];
+	for (const node of nodes) {
+		for (const sourceId of new Set(node.provenance.map(({ chatId }) => chatId))) {
+			if (lessonSourceId && sourceId !== lessonSourceId) continue;
+			const source = sources.get(sourceId);
+			if (!source || !/\.html?$/i.test(source.filePath)) continue;
+			let entry = indexes.get(sourceId);
+			if (!entry) {
+				const catalog = readSourceFigures(sourceId);
+				entry = { catalog };
+				if (catalog.length) {
+					try {
+						entry.indexed = JSON.parse(readFileSync(indexedPath(sourceId), "utf8")) as SourceText;
+					} catch (error) {
+						if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+					}
+				}
+				indexes.set(sourceId, entry);
+			}
+			const { catalog, indexed } = entry;
+			const anchor = indexed && matchGraphSource(node, indexed.passages);
+			if (!anchor) continue;
+			const section = JSON.stringify([sourceId, anchor.heading]);
+			if (sections.has(section)) continue;
+			sections.add(section);
+			matches.push(...catalog.filter((figure) => figure.heading === (anchor.heading ?? "")).map((figure) => ({ sourceId, figure })));
+			if (matches.length >= 8) return formatSourceFigureLines(matches);
+		}
+	}
+	return formatSourceFigureLines(matches);
 }
 
 export async function graphSourcePage(id: string, page: number, withParagraphs = false): Promise<(LibraryPreviewPayload & { paragraphs?: string[] }) | undefined> {

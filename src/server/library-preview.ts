@@ -17,6 +17,7 @@ import {
 	type RenderPdfPagePreviewOptions,
 } from "./office-ocr.ts";
 import { stores } from "./stores.ts";
+import { anchorHtmlFigures, htmlAttribute, saveSourceFigures } from "./source-figures.ts";
 
 export {
 	extractPdfPageFigures,
@@ -60,12 +61,13 @@ const embeddedUrl = /^\s*data:/i;
 const embeddedCssImage = /\burl\(\s*['"]?\s*data:image\//i;
 const imageMarkdown = new TurndownService();
 
-function htmlAttribute(element: Element, name: string): string {
-	return element.getAttribute(name) ?? Array.from(element.attributes).find((attr) => attr.name.toLowerCase() === name)?.value ?? "";
-}
-
-export function prepareHtmlForMarkdown(html: string, imagesAsMarkdown = false): string {
+export function prepareHtmlForMarkdown(
+	html: string, imagesAsMarkdown = false,
+	onFigures?: (drafts: ReturnType<typeof anchorHtmlFigures>) => void,
+): string {
 	const { document } = parseHTML(html);
+	const figures = anchorHtmlFigures(document);
+	onFigures?.(figures);
 	for (const element of document.querySelectorAll("*")) {
 		if (embeddedCssImage.test(htmlAttribute(element, "style")) || embeddedUrl.test(htmlAttribute(element, "background"))) {
 			if (element.localName === "body") element.prepend(`${IMAGE_PLACEHOLDER} `);
@@ -138,12 +140,23 @@ export function splitTextPages(text: string): string[] {
 	return [normalized.trim()];
 }
 
-export function libraryTextMarkdown(rawBytes: Buffer, ext: string) {
-	const rawText = new TextDecoder(
+function decodeLibraryText(rawBytes: Buffer) {
+	return new TextDecoder(
 		rawBytes[0] === 0xff && rawBytes[1] === 0xfe ? "utf-16le"
 			: rawBytes[0] === 0xfe && rawBytes[1] === 0xff ? "utf-16be" : "utf-8",
 	).decode(rawBytes);
+}
+
+export function libraryTextMarkdown(rawBytes: Buffer, ext: string) {
+	const rawText = decodeLibraryText(rawBytes);
 	return /^\.html?$/i.test(ext) ? xhtmlToMarkdown(prepareHtmlForMarkdown(rawText, true)) : rawText;
+}
+
+export async function indexHtmlSource(sourceId: string, rawBytes: Buffer, toMarkdown?: (html: string) => string) {
+	let figures: ReturnType<typeof anchorHtmlFigures> = [];
+	const html = prepareHtmlForMarkdown(decodeLibraryText(rawBytes), toMarkdown === undefined, (drafts) => { figures = drafts; });
+	await saveSourceFigures(sourceId, figures);
+	return (toMarkdown ?? xhtmlToMarkdown)(html);
 }
 
 interface AuthorizedEntry {

@@ -27,7 +27,7 @@ type StoredLibraryFile = LibraryFile & { extracted?: boolean };
 type StoredLibraryRoot = Omit<NamedLibraryRoot, "files"> & { files: StoredLibraryFile[] };
 
 const scanInProgress = (root: LibraryRoot) => root.status === "scanning" || root.status === "embedding";
-const FORMATS = new Set([".md", ".txt", ".html", ".pdf", ".docx", ".pptx", ".epub", ".xlsx"]);
+const FORMATS = new Set([".md", ".txt", ".html", ".htm", ".pdf", ".docx", ".pptx", ".epub", ".xlsx"]);
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const sourceId = (filePath: string) => `src_${hash(filePath).slice(0, 12)}`;
 const excludedDirectory = (name: string) => name.startsWith(".") || name === "node_modules";

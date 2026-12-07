@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import path from "node:path";
-import TurndownService from "turndown";
 import { getGraph } from "../core/graph.ts";
 import type { ChatRecord } from "../core/contracts/chat.ts";
 import type { ChatStore, GraphStore } from "../core/ports.ts";
@@ -15,7 +14,9 @@ import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
 import { resolvePolicy, type FileAccessPolicy } from "../agent/tools/file-access.ts";
 import { convertPdf } from "../agent/subagents/pdf-ops.ts";
 import { extractOfficePages, ocrPdfImagePages } from "./office-ocr.ts";
-import { prepareHtmlForMarkdown } from "./library-preview.ts";
+import TurndownService from "turndown";
+import { indexHtmlSource, libraryTextMarkdown } from "./library-preview.ts";
+import { figuresInSection, formatSourceFigureLines } from "./source-figures.ts";
 import { createRecallStore, recallStore, type RecallCache, type RecallShard } from "../store/recall.ts";
 import { storeFileErrorResponse } from "../store/read-file.ts";
 import { fileAccessPolicy } from "./file-access.ts";
@@ -318,7 +319,7 @@ export function createRecallService(deps: RecallDependencies) {
 				const ext = path.extname(absolute).toLowerCase();
 				const isHtml = ext === ".html" || ext === ".htm";
 				// Reconvert existing HTML shards once so their old image payloads leave the index too.
-				const stamp = `${absolute}:${libraryHashes.get(source.filePath) ?? `${stat.mtimeMs}:${stat.size}`}${isHtml ? ":html-text-v2" : ""}`;
+				const stamp = `${absolute}:${libraryHashes.get(source.filePath) ?? `${stat.mtimeMs}:${stat.size}`}${isHtml ? ":html-figures-v1" : ""}`;
 				if (previous?.shards[key]?.fingerprint === stamp) {
 					shards[key] = previous.shards[key];
 					skipped.push(...previous.shards[key].skipped ?? []);
@@ -356,8 +357,7 @@ export function createRecallService(deps: RecallDependencies) {
 				} else if (ext === ".docx" || ext === ".pptx" || ext === ".epub" || ext === ".xlsx") {
 					pages = extractOfficePages(ext, data);
 				} else {
-					const text = data.toString("utf8");
-					pages = [{ text: isHtml ? htmlMarkdown.turndown(prepareHtmlForMarkdown(text)) : text }];
+					pages = [{ text: isHtml ? await indexHtmlSource(source.id, data, (html) => htmlMarkdown.turndown(html)) : data.toString("utf8") }];
 				}
 				shards[key] = {
 					fingerprint: stamp,
@@ -550,7 +550,23 @@ export async function recallResponse(read: () => Promise<unknown>): Promise<Resp
 	}
 }
 
-export const recall = service.recall;
+export const recall: typeof service.recall = async (...args) => {
+	const results = await service.recall(...args);
+	const lines = results.map((result) => {
+		const location = result.location;
+		if (result.kind !== "source" || !location || !("filePath" in location) || !/\.html?$/i.test(location.filePath)) return [];
+		return formatSourceFigureLines(figuresInSection(result.id.split(":")[0]!, location.heading));
+	});
+	const seen = new Set<string>();
+	return results.map((result, index) => {
+		const sourceFigures = lines[index]!.filter((line) => {
+			if (seen.size >= 8 || seen.has(line)) return false;
+			seen.add(line);
+			return true;
+		});
+		return sourceFigures.length ? { ...result, sourceFigures } : result;
+	});
+};
 export const recallSuggestions = service.suggestions;
 export const recordRecallFeedback = service.feedback;
 export const reindexRecall = () => service.index(true);
@@ -563,7 +579,11 @@ export async function refreshLibraryIndex(changedPaths: string[], extract: boole
 		for (const filePath of changedPaths) {
 			const documents = lexical.documents.filter((document) => document.kind === "source" &&
 				document.location && "filePath" in document.location && document.location.filePath === filePath);
-			if (documents.length > 0) await extraction.importNotes({ filePath, text: documents.map((document) => document.text).join("\n\n") });
+			if (documents.length > 0) {
+				const text = /\.html?$/i.test(filePath) ? libraryTextMarkdown(await fs.readFile(filePath), ".txt")
+					: documents.map((document) => document.text).join("\n\n");
+				await extraction.importNotes({ filePath, text });
+			}
 		}
 	}
 	const current = await service.refreshVectors();

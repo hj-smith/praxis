@@ -1,6 +1,7 @@
 "use client";
 
 import { ChemBlock } from "@/components/chem-block";
+import { PlotBlock } from "@/components/plot-block";
 import { SayBlock } from "@/components/language/say-block";
 import { SvgDiagramBlock } from "@/components/svg-diagram-block";
 
@@ -268,6 +269,7 @@ export function MarkdownCode(props: ComponentProps<"code"> & ExtraProps) {
 
 	if (language === BUILTIN_MERMAID_LANGUAGE) return <MermaidInline chart={source} />;
 	if (!displayOnly && (language === "chem" || language === "smiles")) return <ChemBlock source={source} incomplete={incomplete} />;
+	if (!displayOnly && language === "plot") return <PlotBlock source={source} incomplete={incomplete} />;
 	if (!displayOnly && (language === "svg")) return <SvgDiagramBlock source={source} incomplete={incomplete} />;
 	if (!displayOnly && (language === "say" || language === "listen")) return <SayBlock source={source} mode={language} />;
 

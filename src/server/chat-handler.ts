@@ -35,6 +35,7 @@ import { setFileAccessPolicy } from "../agent/tools/file-access.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { collectToolCallIds } from "./pi/call-ids.ts";
 import { effectiveSettings, stores } from "./stores.ts";
+import { readSourceFigure } from "./source-figures.ts";
 import { runIllustrate } from "./illustrate.ts";
 import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
 import { preparePluginQuestionSubmission, reconcilePluginQuestionCompatibility, type QuestionTypeResolver } from "./plugin-questions.ts";
@@ -153,7 +154,7 @@ const jobRunner = createJobRunner({
 export const extraction = createExtractionPipeline({
 	indexNotesSource: async (id, filePath, text) => {
 		const { indexImportedGraphSource } = await import("./graph-source.ts");
-		await indexImportedGraphSource(id, filePath, text);
+		return indexImportedGraphSource(id, filePath, text);
 	},
 	...stores,
 	// [i18n] Resolve the graph language for each extraction/audit stage.
@@ -818,6 +819,7 @@ export async function handleChatInput(
 					{
 						chatId,
 						chatStore: stores.chatStore,
+					loadSourceFigure: readSourceFigure,
 						jobStore: stores.jobStore,
 						spawn: (job, input) => void jobRunner.runJob(job.id, input),
 						// The registry drop's signal (2026-09-20): no live engine
