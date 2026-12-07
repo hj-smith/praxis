@@ -2,7 +2,8 @@
 
 import { useT } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useAppPathname } from "@/lib/app-pathname";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { Conversation, ConversationContent, ConversationEmptyState } from "@/components/ai-elements/conversation";
 import { Composer } from "@/components/composer";
@@ -125,7 +126,7 @@ export function DraftShell({
 }) {
 	const t = useT();
 	const controller = useOptionalInteractionLayers();
-	const pathname = usePathname();
+	const pathname = useAppPathname();
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/chat/new", viewKey: "/chat/new", bodyRef });
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);

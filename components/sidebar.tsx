@@ -3,7 +3,8 @@
 import { useT, englishT, type T } from "@/lib/i18n";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
+import { useAppPathname } from "@/lib/app-pathname";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog } from "@/components/delete-session-dialog";
 import { LessonMemoryDialog } from "@/components/lesson-memory-dialog";
@@ -132,7 +133,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	const [narrow, setNarrow] = useState(false);
 	const [mobileOpen, setMobileOpen] = useState(false);
 	const [mounted, setMounted] = useState(false);
-	const pathname = usePathname();
+	const pathname = useAppPathname();
 	useEffect(() => setMobileOpen(false), [pathname]);
 	useEffect(() => {
 		if (!mobileOpen || !narrow) return;
@@ -483,7 +484,7 @@ function SessionsSidebar() {
 		setKindFilter(f);
 		window.localStorage.setItem(KIND_FILTER_KEY, f);
 	}, []);
-	const pathname = usePathname();
+	const pathname = useAppPathname();
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
 
@@ -1344,7 +1345,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 	const { open, toggle } = useSidebar();
 	const t = useT();
 	const [contentRoot, setContentRoot] = useState<HTMLElement | null>(null);
-	const pathname = usePathname();
+	const pathname = useAppPathname();
 	const navRestoreTimer = useRef(0);
 	useEffect(() => () => window.clearTimeout(navRestoreTimer.current), []);
 	const keepNavHiddenOnBlur = ({ target, currentTarget }: FocusEvent<HTMLDivElement>) => {

@@ -2,7 +2,8 @@
 
 import { useT } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useAppPathname } from "@/lib/app-pathname";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
 import { GraphView } from "@/components/graph-view";
@@ -44,7 +45,7 @@ export function Home({
 	const t = useT();
 	const controller = useOptionalInteractionLayers();
 	const router = useRouter();
-	const pathname = usePathname();
+	const pathname = useAppPathname();
 	const searchParams = useSearchParams();
 	useEffect(() => {
 		if (searchParams?.get("library") !== "1") return;

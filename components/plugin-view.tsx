@@ -5,7 +5,7 @@ import { pluginName } from "@/lib/i18n/plugin-copy";
 
 import Link from "next/link";
 import { useRef } from "react";
-import { usePathname } from "next/navigation";
+import { useAppPathname } from "@/lib/app-pathname";
 import { SurfaceRegion, usePageSurfaceBoundary } from "./plugin-surfaces";
 import { PluginMountPoint, usePlugins } from "@/components/plugins";
 import { SettingsIcon } from "lucide-react";
@@ -20,7 +20,7 @@ export function PluginViewScreen({ pluginId, viewId }: { pluginId: string; viewI
 	const t = useT();
 	const { snapshot } = usePlugins();
 	const { open } = useSettingsDialog();
-	const pathname = usePathname();
+	const pathname = useAppPathname();
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const viewPath = `/plugins/${encodeURIComponent(pluginId)}/${encodeURIComponent(viewId)}`;
 	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === viewPath, viewKey: viewPath, bodyRef });
