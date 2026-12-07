@@ -5,6 +5,7 @@ export type CliUsage = Partial<Pick<Usage, "input" | "output" | "cacheRead" | "c
 export type CliBlock = { type: "text" } | { type: "thinking" } | { type: "toolUse"; id: string; name: string };
 
 export type CliEvent =
+	| { type: "sessionInit"; sessionId: string }
 	| { type: "messageStart"; usage: CliUsage }
 	| { type: "blockStart"; index: number; block: CliBlock }
 	| { type: "textDelta"; index: number; text: string }
@@ -17,7 +18,7 @@ export type CliEvent =
 	| { type: "messageAbandoned" }
 	| { type: "assistantError"; error: string; text: string }
 	| { type: "resultError"; text: string }
-	| { type: "resultSuccess" }
+	| { type: "resultSuccess"; sessionId?: string }
 	| { type: "toolResults"; ids: string[] };
 
 type RawUsage = {
@@ -48,6 +49,7 @@ type RawStreamEvent = {
 
 type RawCliLine = {
 	type?: string;
+	session_id?: string;
 	event?: RawStreamEvent;
 	error?: string | null;
 	message?: { content?: { type: string; text?: string; tool_use_id?: string }[] };
@@ -169,6 +171,12 @@ export function parseCliLine(text: string): CliEvent | null {
 	const line = parsed as RawCliLine;
 
 	switch (line.type) {
+		case "system":
+			if (line.subtype === "init" && typeof line.session_id === "string" && line.session_id) {
+				return { type: "sessionInit", sessionId: line.session_id };
+			}
+			return null;
+
 		case "stream_event":
 			// The CLI closes a stream it is about to retry with a synthetic message_stop marked this way.
 			if (line.event?.type === "message_stop" && line.abandoned_blocks) return { type: "messageAbandoned" };
@@ -185,7 +193,11 @@ export function parseCliLine(text: string): CliEvent | null {
 		}
 
 		case "result":
-			if (line.is_error !== true) return { type: "resultSuccess" };
+			if (line.is_error !== true) {
+				return typeof line.session_id === "string" && line.session_id
+					? { type: "resultSuccess", sessionId: line.session_id }
+					: { type: "resultSuccess" };
+			}
 			return { type: "resultError", text: getResultErrorText(line) };
 
 		default:

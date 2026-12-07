@@ -79,6 +79,20 @@ export function calculateContextTokens(usage: {
 	);
 }
 
+/** Weighted char length: ASCII = 1 (0.25 tok/char), non-ASCII e.g. CJK = 3 (0.75 tok/char).
+ *  Preserves exact chars/4 for pure ASCII while eliminating the 2.5-3x CJK underestimation. */
+function weightedChars(text: string): number {
+	let weight = 0;
+	for (let i = 0; i < text.length; i++) {
+		weight += text.charCodeAt(i) > 0x7f ? 3 : 1;
+	}
+	return weight;
+}
+
+export function estimateTextTokens(text: string): number {
+	return Math.ceil(weightedChars(text) / 4);
+}
+
 /** Pi 1.4.0's heuristic: text + thinking + toolCall name/args for
  * assistants, content text plus a fixed image allowance for other roles. NEVER JSON.stringify of the
  * whole message — record scaffolding (ids, usage, responseId, app-side
@@ -99,11 +113,11 @@ export function estimateMessageTokens(message: LhMessage | AgentMessage, model?:
 			name?: string;
 			arguments?: unknown;
 		}>) {
-			if (block.type === "text") chars += block.text?.length ?? 0;
+			if (block.type === "text") chars += weightedChars(block.text ?? "");
 			else if (block.type === "thinking") {
-				chars += block.thinking?.length ?? 0;
+				chars += weightedChars(block.thinking ?? "");
 				hasSignedThinking ||= typeof block.thinkingSignature === "string" && block.thinkingSignature.length > 0;
-			} else if (block.type === "toolCall") chars += (block.name?.length ?? 0) + JSON.stringify(block.arguments ?? {}).length;
+			} else if (block.type === "toolCall") chars += weightedChars(block.name ?? "") + weightedChars(JSON.stringify(block.arguments ?? {}));
 		}
 		const assistant = message as AssistantMessage;
 		const output = assistant.usage?.output;
@@ -120,8 +134,8 @@ export function estimateMessageTokens(message: LhMessage | AgentMessage, model?:
 		chars += textCharsOfContent(content);
 		if (message.role === "system") {
 			const system = message as SystemMessage;
-			for (const section of Object.values(system.sections ?? {})) chars += section?.length ?? 0;
-			if (system.toolsAdded) chars += JSON.stringify(system.toolsAdded).length;
+			for (const section of Object.values(system.sections ?? {})) chars += weightedChars(section ?? "");
+			if (system.toolsAdded) chars += weightedChars(JSON.stringify(system.toolsAdded));
 		}
 	}
 	return Math.ceil(chars / 4);
@@ -131,13 +145,13 @@ export function estimateMessageTokens(message: LhMessage | AgentMessage, model?:
 // measurement of encrypted reasoning or actual provider vision tokens.
 const ESTIMATED_IMAGE_CHARS = 4_800;
 function textCharsOfContent(content: unknown): number {
-	if (typeof content === "string") return content.length;
+	if (typeof content === "string") return weightedChars(content);
 	if (!Array.isArray(content)) return 0;
 	let chars = 0;
 	for (const block of content as Array<string | { type?: string; text?: string }>) {
-		if (typeof block === "string") chars += block.length;
+		if (typeof block === "string") chars += weightedChars(block);
 		else if (block?.type === "image") chars += ESTIMATED_IMAGE_CHARS;
-		else if (block?.type === "text") chars += block.text?.length ?? 0;
+		else if (block?.type === "text") chars += weightedChars(block.text ?? "");
 	}
 	return chars;
 }
@@ -323,6 +337,86 @@ export function keptIndexFor(messages: readonly LhMessage[], marker: LhMarkerMes
 }
 
 // ─── the summarizer input (pi's mirror: labeled text, truncated results) ─────
+
+/** Zero-cost micro-compaction of bulky old tool results for model context only
+ *  (never mutates persisted ChatRecord history). Keeps the most recent tool
+ *  results and assessment answers verbatim, folding older multi-KB payloads
+ *  into a compact preview + recall handle. Applies uniformly across API and CLI channels. */
+export const OLD_TOOL_RESULT_TRIGGER_BYTES = 40_000;
+const PRESERVED_TOOL_RESULT_NAMES = new Set(["quiz", "ask", "explain", "problem", "conclude", "plan_init", "plan_update"]);
+
+function utf8Bytes(text: string): number {
+	return new TextEncoder().encode(text).length;
+}
+
+function previewUtf8(text: string, maxBytes: number): string {
+	if (utf8Bytes(text) <= maxBytes) return text;
+	let lo = 0;
+	let hi = text.length;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >> 1;
+		if (utf8Bytes(text.slice(0, mid)) <= maxBytes) lo = mid;
+		else hi = mid - 1;
+	}
+	return text.slice(0, lo).trimEnd();
+}
+
+export function pruneOldToolResults(
+	messages: readonly LhMessage[],
+	opts: { minTotalBytes?: number; keepRecent?: number; maxEntryBytes?: number; previewBytes?: number } = {},
+): readonly LhMessage[] {
+	const minTotalBytes = opts.minTotalBytes ?? OLD_TOOL_RESULT_TRIGGER_BYTES;
+	const keepRecent = opts.keepRecent ?? 4;
+	const maxEntryBytes = opts.maxEntryBytes ?? 3_000;
+	const previewBytes = opts.previewBytes ?? 500;
+
+	const compaction = activeCompactionOf(messages);
+	const start = compaction ? Math.max(0, keptIndexFor(messages, compaction)) : 0;
+
+	let totalToolBytes = 0;
+	const toolResultIndices: number[] = [];
+	for (let i = start; i < messages.length; i++) {
+		const message = messages[i]!;
+		if (message.role !== "toolResult") continue;
+		toolResultIndices.push(i);
+		const result = message as ToolResultMessage;
+		for (const block of result.content) {
+			if (block.type === "text") totalToolBytes += utf8Bytes(block.text);
+		}
+	}
+	if (totalToolBytes <= minTotalBytes || toolResultIndices.length <= keepRecent) return messages;
+
+	const eligibleCount = toolResultIndices.length - keepRecent;
+	// Quantize to 8-tool blocks under normal load so API prompt caches and CLI
+	// session prefixes stay stable between block boundaries; drop quantization
+	// under heavy tool bloat (>100 KB) to shed weight immediately.
+	const pruneCount = totalToolBytes > 100_000
+		? eligibleCount
+		: Math.floor(eligibleCount / 8) * 8;
+	if (pruneCount <= 0) return messages;
+	const prunableIndices = new Set(toolResultIndices.slice(0, pruneCount));
+	let changed = false;
+	const pruned = messages.map((message, index) => {
+		if (!prunableIndices.has(index) || message.role !== "toolResult") return message;
+		const result = message as LhMessage & ToolResultMessage;
+		if (PRESERVED_TOOL_RESULT_NAMES.has(result.toolName)) return message;
+		const text = result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+		const origBytes = utf8Bytes(text);
+		if (origBytes <= maxEntryBytes) return message;
+		changed = true;
+		const preview = previewUtf8(text, previewBytes);
+		return {
+			...result,
+			content: [
+				{
+					type: "text" as const,
+					text: `${preview}\n\n[Earlier ${result.toolName} result shortened (${origBytes} bytes, id: ${result.id}). Use recall if verbatim detail is needed.]`,
+				},
+			],
+		};
+	});
+	return changed ? pruned : messages;
+}
 
 /** Serialize a message span as labeled text for the summarizer. Tool
  * results truncate at ~2k chars (the kept tail carries them verbatim for

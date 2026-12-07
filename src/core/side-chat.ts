@@ -613,7 +613,42 @@ export function sideChatLessonDocument(messages: readonly LhMessage[]): string {
 			}
 		}
 	}
-	return citationsToReadableText(blocks.join("\n\n"));
+	const full = citationsToReadableText(blocks.join("\n\n"));
+	return fitSideLessonDocument(full, blocks);
+}
+
+/** Bound the side-chat lesson context so an uncompacted long lesson never
+ *  dumps 100+ turns into a clarification request. Keeps the opening topic,
+ *  any preserved pre-cut/open assessment blocks, and the most recent turns. */
+const SIDE_LESSON_MAX_BYTES = 48_000;
+function fitSideLessonDocument(full: string, rawBlocks: readonly string[]): string {
+	const encoder = new TextEncoder();
+	if (encoder.encode(full).length <= SIDE_LESSON_MAX_BYTES || rawBlocks.length <= 4) return full;
+	const normalized = rawBlocks.map((block) => citationsToReadableText(block));
+	const head: string[] = [];
+	let used = 0;
+	// Preserve the opening 2 blocks (topic/earlier notice/open assessment) when small.
+	for (let i = 0; i < Math.min(2, normalized.length); i++) {
+		const b = normalized[i]!;
+		const size = encoder.encode(b).length;
+		if (used + size <= SIDE_LESSON_MAX_BYTES * 0.25) {
+			head.push(b);
+			used += size + 2;
+		}
+	}
+	const notice = "### Earlier lesson turns omitted\n\n[Middle turns of this long lesson were omitted from helper context to stay concise; the opening and most recent exchanges are shown.]";
+	const noticeBytes = encoder.encode(notice).length + 4;
+	const tail: string[] = [];
+	const tailBudget = Math.max(8_000, SIDE_LESSON_MAX_BYTES - used - noticeBytes);
+	let tailBytes = 0;
+	for (let i = normalized.length - 1; i >= head.length; i--) {
+		const b = normalized[i]!;
+		const size = encoder.encode(b).length + 2;
+		if (tail.length > 0 && tailBytes + size > tailBudget) break;
+		tail.unshift(b);
+		tailBytes += size;
+	}
+	return [...head, notice, ...tail].join("\n\n");
 }
 
 // ─── the model turns ─────────────────────────────────────────────────────────

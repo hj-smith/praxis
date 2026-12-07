@@ -20,7 +20,7 @@
 
 import path from "node:path";
 import { normalizeContext, type AssistantMessage, type Message, type SimpleStreamOptions, type Usage } from "@earendil-works/pi-ai";
-import { CLAUDE_CODE_PROVIDER } from "./claude-code/constants.ts";
+import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
 import { PATHS } from "../../config.ts";
 import type { SideModelTurn } from "../core/side-chat.ts";
 import type { PiEngine } from "./models.ts";
@@ -83,6 +83,8 @@ export async function streamSideAnswer(opts: {
 	onText?: (text: string) => void;
 	/** Chat identity for provider session routing. */
 	chatId?: string;
+	/** Side-thread identity for isolated CLI session continuation. */
+	threadId?: string;
 	runId?: string;
 }): Promise<SideAnswerResult> {
 	const now = Date.now();
@@ -102,9 +104,13 @@ export async function streamSideAnswer(opts: {
 	);
 	let text = "";
 	// OpenCode Go rejects requests without `x-opencode-session`; pi-ai derives
-	// it from this option. Claude Code treats it as a live process to resume,
-	// which a side question must never do.
-	const sessionId = opts.chatId && opts.engine.model.provider !== CLAUDE_CODE_PROVIDER ? opts.chatId : undefined;
+	// it from this option. External CLIs use a side-thread-scoped session ID so
+	// clarification threads resume incrementally without sharing the main lesson's CLI process.
+	const sessionId = opts.chatId
+		? isExternalCliProvider(opts.engine.model.provider)
+			? (opts.threadId ? `${opts.chatId}:side:${opts.threadId}` : undefined)
+			: opts.chatId
+		: undefined;
 	try {
 		const options: SimpleStreamOptions = {
 			signal: opts.signal,

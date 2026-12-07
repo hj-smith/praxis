@@ -14,6 +14,7 @@ import { settingsStore } from "../store/settings.ts";
 import { themeStore } from "../store/themes.ts";
 import { resolveSettings, type EffectiveSettings } from "../core/settings-resolution.ts";
 import { StoreFileError } from "../store/read-file.ts";
+import { installCliSessionStore } from "./cli-sessions.ts";
 import { syncCustomProvider } from "./custom-provider.ts";
 /** The wired adapters. Satisfies core/graph.ts's GraphDeps structurally. */
 export const stores = {
@@ -40,6 +41,7 @@ export function effectiveSettings(): EffectiveSettings {
 }
 
 // Runtime policy is supplied at the composition root, never imported by agents.
+if (process.env.NODE_ENV !== "test") installCliSessionStore();
 
 // Boot: register the custom endpoint (when configured) into piModels(); the
 // POST /api/custom-provider route re-syncs after every connect.

@@ -36,7 +36,7 @@ import type { AssistantMessage, ImageContent, ToolResultMessage } from "@earendi
 import type { LhMarkerMessage, LhMessage } from "./native-messages.ts";
 import { sceneStateOf, sceneForConclude } from "./scene.ts";
 import type { SceneState } from "./contracts/language.ts";
-import { modelSolutionForConclude, PRACTICE_CONCLUDE_TOOL, problemInputForConclude, SEND_TO_USER_TOOL, sendToUserText, pluginQuestionResultMatches } from "./native-messages.ts";
+import { modelSolutionForConclude, PRACTICE_CONCLUDE_TOOL, problemInputForConclude, SEND_TO_USER_TOOL, sendToUserText, pluginQuestionResultMatches, unescapeToolQuotes } from "./native-messages.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionCancellation, type PluginQuestionAnnotationRead } from "./plugin-questions.ts";
 import { pluginProblemForCall, type PluginProblemSnapshot } from "./plugin-problems.ts";
 import { activeCompactionOf, type CompactionDetails } from "./compaction.ts";
@@ -109,6 +109,18 @@ function textPart(text: string): LhViewPart {
 	return { type: "text", text, state: "done" };
 }
 
+function unescapeQuestionAnswerSnapshot(details: unknown): unknown {
+	if (!details || typeof details !== "object" || Array.isArray(details)) return details;
+	const src = details as Record<string, unknown>;
+	if (typeof src.questionText !== "string") return details;
+	const out: Record<string, unknown> = { ...src, questionText: unescapeToolQuotes(src.questionText) };
+	if (Array.isArray(src.options)) out.options = unescapeToolQuotes(src.options);
+	if (Array.isArray(src.answers)) out.answers = unescapeToolQuotes(src.answers);
+	if (typeof src.explanation === "string") out.explanation = unescapeToolQuotes(src.explanation);
+	if (typeof src.committed === "string") out.committed = unescapeToolQuotes(src.committed);
+	return out;
+}
+
 /** The result a tool part should show, from a native toolResult. */
 function applyResult(part: LhViewPart, result: ToolResultMessage): void {
 	const details = result.details as { pluginPose?: boolean; problems?: string[] } | undefined;
@@ -133,7 +145,8 @@ function applyResult(part: LhViewPart, result: ToolResultMessage): void {
 		part.errorText = text && text.type === "text" ? text.text : "The tool call failed.";
 	} else {
 		part.state = "output-available";
-		part.output = result.details;
+		const tool = part.type.startsWith("tool-") ? part.type.slice("tool-".length) : part.type;
+		part.output = isQuestionToolCall(tool, part.input) ? unescapeQuestionAnswerSnapshot(result.details) : result.details;
 	}
 }
 
@@ -297,8 +310,8 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 					// hero of a conclude card is the modelSolution committed at POSE
 					// time — a record fold, enriched here so the card renders pure.
 					if (block.name === PRACTICE_CONCLUDE_TOOL) {
-						part.reveal = modelSolutionForConclude(messages, block.id);
-						part.problemInput = problemInputForConclude(messages, block.id);
+						part.reveal = unescapeToolQuotes(modelSolutionForConclude(messages, block.id));
+						part.problemInput = unescapeToolQuotes(problemInputForConclude(messages, block.id));
 					}
 					if (block.name === "problem") {
 						const scene = sceneStateOf(messages, block.id);
@@ -363,13 +376,13 @@ function toolPartOf(
 	live: LiveTurnState | undefined,
 	streamingMessage: boolean,
 ): LhViewPart {
+	const isQuestion = isPlaceholderResultTool(block.name, block.arguments); // [recall]
 	const part: LhViewPart = {
 		type: `tool-${block.name}`,
 		toolCallId: block.id,
-		input: block.arguments,
+		input: isQuestion || block.name === PRACTICE_CONCLUDE_TOOL ? unescapeToolQuotes(block.arguments) : block.arguments,
 	};
 	const exec = live?.executions.get(block.id);
-	const isQuestion = isPlaceholderResultTool(block.name, block.arguments); // [recall]
 	if (exec) {
 		if (exec.result) part.result = exec.result;
 		if (exec.isError) {

@@ -111,6 +111,14 @@ export interface CompactionDeps {
 	 *  effective-trigger ruling. The catalog window lookup is the
 	 *  caller's (chat-handler has the model id at hand). */
 	thresholdTokens: number;
+	/** Optional UTF-8 byte trigger for CLI transports with a per-message byte cap. */
+	maxInputBytes?: number;
+	/** Target UTF-8 byte ceiling for the post-compaction kept tail + prompt. */
+	rebuildTargetBytes?: number;
+	/** Measure the exact UTF-8 byte size of a projected request. */
+	measureInputBytes?: (messages: readonly LhMessage[]) => number;
+	/** Maximum UTF-8 byte size for a single summarizer prompt; oversized spans chunk automatically. */
+	summarizeMaxBytes?: number;
 	/** Opt-in reasoning accounting; absent/false uses the original heuristic. */
 	includeReasoning?: boolean;
 	/** The composed system prompt's token estimate (chars/4) — the
@@ -126,7 +134,7 @@ export interface CompactionDeps {
 // ─── the registry (module-global on globalThis, jobs.ts's pattern) ─────────
 
 interface CompactionState {
-	inFlight: Map<string, Promise<void>>;
+	inFlight: Map<string, Promise<boolean>>;
 }
 const g = globalThis as typeof globalThis & { __lhCompaction?: CompactionState };
 function state(): CompactionState {
@@ -175,28 +183,165 @@ export function projectedContextTokens(messages: readonly LhMessage[], systemPro
 	return estimateTokens(toLlmMessages(messages as readonly AgentMessage[]) as unknown as readonly LhMessage[], model) + systemPromptTokens;
 }
 
+function exceedsCompactionBudget(deps: CompactionDeps, record: ChatRecord): { exceeded: boolean; tokensBefore: number; byBytes: boolean } {
+	const model = deps.includeReasoning ? deps.engine.model : undefined;
+	const projected = deps.projectMessages?.(record) ?? record.messages;
+	const tokensBefore = projectedContextTokens(projected, deps.systemPromptTokens, model);
+	const byTokens = tokensBefore > deps.thresholdTokens;
+	const byBytes = deps.maxInputBytes !== undefined && deps.measureInputBytes !== undefined
+		&& deps.measureInputBytes(projected) > deps.maxInputBytes;
+	return { exceeded: byTokens || byBytes, tokensBefore, byBytes };
+}
+
+function addUsage(total: Usage, next: Usage): Usage {
+	return {
+		input: total.input + next.input,
+		output: total.output + next.output,
+		cacheRead: total.cacheRead + next.cacheRead,
+		cacheWrite: total.cacheWrite + next.cacheWrite,
+		cacheWrite1h: (total.cacheWrite1h ?? 0) + (next.cacheWrite1h ?? 0),
+		reasoning: (total.reasoning ?? 0) + (next.reasoning ?? 0),
+		totalTokens: total.totalTokens + next.totalTokens,
+		cost: {
+			input: total.cost.input + next.cost.input,
+			output: total.cost.output + next.cost.output,
+			cacheRead: total.cost.cacheRead + next.cost.cacheRead,
+			cacheWrite: total.cost.cacheWrite + next.cost.cacheWrite,
+			total: total.cost.total + next.cost.total,
+		},
+	};
+}
+
+function truncateTextUtf8(text: string, maxBytes: number): string {
+	if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+	const suffix = "\n…[truncated for summary chunk]";
+	const limit = Math.max(0, maxBytes - Buffer.byteLength(suffix, "utf8"));
+	let lo = 0;
+	let hi = text.length;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >> 1;
+		if (Buffer.byteLength(text.slice(0, mid), "utf8") <= limit) lo = mid;
+		else hi = mid - 1;
+	}
+	return text.slice(0, lo).trimEnd() + suffix;
+}
+
+/** Run the summarizer in one shot when it fits, or roll through bounded UTF-8 chunks
+ *  so summarizing a huge uncompacted session never trips the model's own input cap. */
+async function summarizeSpan(
+	deps: CompactionDeps,
+	summaryMessages: readonly LhMessage[],
+	priorSummary: string | null,
+	planTreeText: string | null,
+	summarize: Summarizer,
+): Promise<{ summary: string; usage: Usage }> {
+	const formatFull = (prior: string | null, text: string) =>
+		prior ? `[SYSTEM NOTE — prior compaction summary, still authoritative where not superseded]\n${prior}\n\n${text}` : text;
+
+	const maxBytes = deps.summarizeMaxBytes;
+	const fullPrompt = buildCompactionPrompt({
+		spanText: formatFull(priorSummary, serializeForSummary(summaryMessages)),
+		planTreeText,
+		kind: deps.kind,
+	});
+	if (!maxBytes || Buffer.byteLength(fullPrompt, "utf8") <= maxBytes) {
+		return summarize(fullPrompt, deps.engine);
+	}
+
+	const overhead = Buffer.byteLength(buildCompactionPrompt({ spanText: "", planTreeText, kind: deps.kind }), "utf8");
+	const chunkBudget = Math.max(16_000, maxBytes - overhead - 16_000);
+	const maxSingleEntryBytes = Math.max(4_000, Math.floor(chunkBudget / 2));
+
+	const chunks: string[] = [];
+	let currentParts: string[] = [];
+	let currentBytes = 0;
+	for (const message of summaryMessages) {
+		const raw = serializeForSummary([message]);
+		if (!raw) continue;
+		const serialized = truncateTextUtf8(raw, maxSingleEntryBytes);
+		const entryBytes = Buffer.byteLength(serialized, "utf8") + 2;
+		if (currentParts.length > 0 && currentBytes + entryBytes > chunkBudget) {
+			chunks.push(currentParts.join("\n\n"));
+			currentParts = [serialized];
+			currentBytes = entryBytes;
+		} else {
+			currentParts.push(serialized);
+			currentBytes += entryBytes;
+		}
+	}
+	if (currentParts.length > 0) chunks.push(currentParts.join("\n\n"));
+	if (chunks.length === 0) return summarize(fullPrompt, deps.engine);
+
+	let rollingSummary = priorSummary;
+	let totalUsage: Usage = {
+		input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+	for (const chunk of chunks) {
+		const boundedPrior = rollingSummary ? truncateTextUtf8(rollingSummary, Math.max(8_000, Math.floor(chunkBudget / 3))) : null;
+		const prompt = buildCompactionPrompt({
+			spanText: formatFull(boundedPrior, chunk),
+			planTreeText,
+			kind: deps.kind,
+		});
+		const step = await summarize(prompt, deps.engine);
+		totalUsage = addUsage(totalUsage, step.usage);
+		const trimmed = step.summary.trim();
+		if (!trimmed) return { summary: "", usage: totalUsage };
+		rollingSummary = trimmed;
+	}
+	return { summary: rollingSummary ?? "", usage: totalUsage };
+}
+
+/** Pick a cut index that also satisfies byte-budget rebuild targets when present. */
+function chooseCompactionCut(
+	deps: CompactionDeps,
+	messages: readonly LhMessage[],
+	model: PiEngine["model"] | undefined,
+	byBytes: boolean,
+): number {
+	let cut = compactionCutIndex(messages, undefined, model);
+	const targetBytes = deps.rebuildTargetBytes ?? (deps.maxInputBytes ? Math.floor(deps.maxInputBytes * 0.85) : undefined);
+	if (!byBytes || !deps.measureInputBytes || !targetBytes) return cut;
+
+	const summaryAllowanceBytes = 14_000;
+	const fits = (idx: number) => idx > 0 && idx < messages.length
+		&& deps.measureInputBytes!(messages.slice(idx)) + summaryAllowanceBytes <= targetBytes;
+	if (fits(cut)) return cut;
+
+	for (const keepTokens of [12_000, 8_000, 4_000, 2_000, 500]) {
+		const candidate = compactionCutIndex(messages, keepTokens, model);
+		if (candidate > cut && candidate < messages.length) {
+			cut = candidate;
+			if (fits(cut)) return cut;
+		}
+	}
+	return cut;
+}
+
 // ─── the compaction run ─────────────────────────────────────────────────────
 
 /** Run one compaction for the chat (the registry mutex is HELD by the
  *  caller — ensureCompacted). Reads the record fresh, cuts, summarizes,
  *  inserts the marker after the summarized messages, records usage,
  *  notifies. Never throws upward past the registry cleanup. */
-async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
+async function compact(deps: CompactionDeps, chatId: string): Promise<boolean> {
 	// The actual start seam, shared by preflight, background, and manual
 	// callers. An earlier request check is insufficient: a competing answer
 	// may claim ownership while ensureCompacted awaits the structural gate.
 	// There is no await between this check and starting the summary; an
 	// already-running compaction is still awaited by every preflight.
-	if (isTurnRunning(chatId)) return;
+	if (isTurnRunning(chatId)) return false;
 	const record = deps.chatStore.getChat(chatId);
-	if (!record) return;
+	if (!record) return false;
 	const messages = record.messages;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
-	const tokensBefore = projectedContextTokens(deps.projectMessages?.(record) ?? messages, deps.systemPromptTokens, model);
-	if (tokensBefore <= deps.thresholdTokens) return; // settled beneath while we waited
+	const check = exceedsCompactionBudget(deps, record);
+	if (!check.exceeded) return false; // settled beneath while we waited
+	const tokensBefore = check.tokensBefore;
 
-	const cut = compactionCutIndex(messages, undefined, model);
-	if (cut <= 0 || cut >= messages.length) return; // no history can be dropped
+	const cut = chooseCompactionCut(deps, messages, model, check.byBytes);
+	if (cut <= 0 || cut >= messages.length) return false; // no history can be dropped
 
 	// The previous compaction's kept boundary (chained compactions
 	// summarize the old summary + what rode after it).
@@ -212,7 +357,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 		console.info(
 			`[chat ${chatId}] compaction skipped — the kept tail alone exceeds the threshold (raise it or shrink the tail)`,
 		);
-		return;
+		return false;
 	}
 
 	// The span: from the PREVIOUS kept boundary through the cut.
@@ -229,21 +374,14 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	const summaryMessages = priorSummary
 		? span.filter((m) => m.role !== "custom" || m.customType !== "compaction")
 		: span;
-	const spanText = serializeForSummary(summaryMessages);
-	const fullSpan = priorSummary ? `[SYSTEM NOTE — prior compaction summary, still authoritative where not superseded]\n${priorSummary}\n\n${spanText}` : spanText;
-
-	const prompt = buildCompactionPrompt({
-		spanText: fullSpan,
-		planTreeText: planTreeToText(record.tree, messages),
-		kind: deps.kind,
-	});
+	const planTreeText = planTreeToText(record.tree, messages);
 
 	emit("compaction-changed", { chatId, running: true });
 	try {
 		const summarize = deps.summarize ?? subagentSummarizer;
-		const { summary, usage } = await summarize(prompt, deps.engine);
+		const { summary, usage } = await summarizeSpan(deps, summaryMessages, priorSummary, planTreeText, summarize);
 		const trimmed = summary.trim();
-		if (!trimmed) return; // an empty summary is a refusal artifact — leave the record honest
+		if (!trimmed) return false; // an empty summary is a refusal artifact — leave the record honest
 
 		const firstKept = messages[cut]!;
 		const details: CompactionDetails = {
@@ -282,11 +420,13 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 		// Notify-then-fetch: the record gained the marker (the client's
 		// dividers appear) and the status event ends the send gate.
 		emit("record-changed", { chatId });
+		return true;
 	} catch (err) {
 		// A failed compaction leaves the record untouched — the next
 		// turn-start gate retries (the same self-healing law as the
 		// extraction trigger).
 		console.error(`[chat ${chatId}] compaction failed:`, err);
+		return false;
 	} finally {
 		emit("compaction-changed", { chatId, running: false });
 	}
@@ -297,12 +437,13 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
  * the record is STILL over threshold — run one synchronously (the
  * caller's request waits; the owner's structural-gate ruling). Idempotent
  * under concurrency through the registry mutex.
+ * Returns true when this call itself ran and committed a compaction marker.
  */
-export async function ensureCompacted(deps: CompactionDeps, chatId: string): Promise<void> {
+export async function ensureCompacted(deps: CompactionDeps, chatId: string): Promise<boolean> {
 	// Skipped under tests, the extraction-trigger precedent: scripted
 	// chats are fixtures — the service itself is tested directly with an
 	// injected summarizer.
-	if (process.env.NODE_ENV === "test" && !deps.summarize) return;
+	if (process.env.NODE_ENV === "test" && !deps.summarize) return false;
 	await awaitCompaction(chatId);
 	// Another fresh preflight may have started a summary after our initial
 	// structural check. Join it BEFORE any eligibility/threshold early exit:
@@ -310,22 +451,21 @@ export async function ensureCompacted(deps: CompactionDeps, chatId: string): Pro
 	const concurrent = state().inFlight.get(chatId);
 	if (concurrent) {
 		await concurrent;
-		return;
+		return false;
 	}
-	if (deps.canStart?.() === false) return;
+	if (deps.canStart?.() === false) return false;
 	const record = deps.chatStore.getChat(chatId);
-	if (!record) return;
-	const model = deps.includeReasoning ? deps.engine.model : undefined;
-	if (projectedContextTokens(deps.projectMessages?.(record) ?? record.messages, deps.systemPromptTokens, model) <= deps.thresholdTokens) return;
+	if (!record) return false;
+	if (!exceedsCompactionBudget(deps, record).exceeded) return false;
 	const admitted = state().inFlight.get(chatId);
 	if (admitted) {
 		await admitted;
-		return;
+		return false;
 	}
 	const run = compact(deps, chatId);
 	state().inFlight.set(chatId, run);
 	try {
-		await run;
+		return await run;
 	} finally {
 		if (state().inFlight.get(chatId) === run) state().inFlight.delete(chatId);
 	}
@@ -345,7 +485,7 @@ export function kickCompaction(buildDeps: () => CompactionDeps | null, chatId: s
 	if (!deps || deps.canStart?.() === false) return;
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
-	if (projectedContextTokens(record.messages, deps.systemPromptTokens, deps.includeReasoning ? deps.engine.model : undefined) <= deps.thresholdTokens) return;
+	if (!exceedsCompactionBudget(deps, record).exceeded) return;
 	const run = compact(deps, chatId);
 	state().inFlight.set(chatId, run);
 	void run.finally(() => {

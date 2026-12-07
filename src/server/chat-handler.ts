@@ -44,7 +44,11 @@ import { prepareSubmissionImages, prepareSubmissionImageChannels, prepareProblem
 import { preparePluginProblemSubmission, requirePluginProblemTarget, type ProblemTypeResolver } from "./plugin-problems.ts";
 import { providerKeyPresent } from "./keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
+import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
+import { ANTIGRAVITY_COMPACT_THRESHOLD, ANTIGRAVITY_REBUILD_TARGET, antigravityFullPromptBytes } from "../agent/antigravity/input.ts";
+import { antigravityModelArg } from "../agent/antigravity/provider.ts";
+import { getCliSessionStore } from "../agent/cli-sessions.ts";
 import {
 	extractionEnabled,
 	graphToolsEnabled,
@@ -66,7 +70,7 @@ import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQue
 import { samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { composeInstructions } from "../agent/teacher-agent.ts";
 import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedContextTokens, compactionInFlight } from "./compaction.ts";
-import { activeCompactionOf, COMPACTION_RESERVE_TOKENS, estimateMessageTokens, estimateTokens, keptIndexFor } from "../core/compaction.ts";
+import { activeCompactionOf, COMPACTION_RESERVE_TOKENS, estimateMessageTokens, estimateTextTokens, estimateTokens, keptIndexFor, pruneOldToolResults } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
@@ -413,9 +417,11 @@ export async function handleChatInput(
 		throw err;
 	}
 	const modelIdForCompaction = `${conversationEngine.model.provider}:${conversationEngine.model.id}`;
-	const contextWindow = catalogContextLimits().get(modelIdForCompaction);
+	const contextWindow = catalogContextLimits().get(modelIdForCompaction)
+		?? (!isExternalCliProvider(conversationEngine.model.provider) ? conversationEngine.model.contextWindow : undefined);
 	const thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
-	const systemPromptTokens = Math.ceil(composeInstructions(record.kind === "practice" ? "practice" : "teacher").length / 4);
+	const composedPromptText = composeInstructions(record.kind === "practice" ? "practice" : "teacher");
+	const systemPromptTokens = estimateTextTokens(composedPromptText);
 	const estimateModel = effective.compaction.includeReasoning ? conversationEngine.model : undefined;
 	const contextBudget = (messages: readonly LhMessage[]) => {
 		const live = messages.filter((message) => (message as { role: string }).role !== "system");
@@ -431,14 +437,29 @@ export async function handleChatInput(
 		const window = sideContextWindow(reportHistory, conversationEngine.model, contextWindow, input.type === "retry");
 		return window === undefined ? thresholdTokens : Math.max(1, window - Math.min(COMPACTION_RESERVE_TOKENS, conversationEngine.model.maxTokens));
 	};
-	const fitGraphContextForTurn = (messages: readonly LhMessage[]) => fitGraphContext(messages, contextBudget(messages), systemPromptTokens, estimateModel);
+	const fitGraphContextForTurn = (messages: readonly LhMessage[]) =>
+		fitGraphContext(pruneOldToolResults(messages), contextBudget(messages), systemPromptTokens, estimateModel);
 	const fitsSideContext = (messages: readonly LhMessage[]) => {
 		const live = messages.filter((message) => (message as { role: string }).role !== "system");
 		return projectedContextTokens(live, systemPromptTokens, estimateModel) <= contextBudget(live);
 	};
 	const sideBudgetError = () => new Error(SIDE_CONTEXT_BUDGET_ERROR);
 	const beforeCompaction = record.messages;
-	await ensureCompacted(
+	const isAntigravity = conversation.provider === ANTIGRAVITY_PROVIDER;
+	// If Antigravity already holds a persisted CLI session cursor for this chat
+	// (and this turn is not a retry that rewinds history), the turn will resume
+	// incrementally and does not need a full-history byte compaction.
+	const existingAgyCursor = isAntigravity && input.type !== "retry"
+		? getCliSessionStore().get("antigravity", chatId)
+		: undefined;
+	const expectedAgyModel = isAntigravity
+		? antigravityModelArg(conversationEngine.model.id, conversationEngine.level === "off" ? undefined : conversationEngine.level)
+		: undefined;
+	const needsAgyByteGate = isAntigravity && (!existingAgyCursor || existingAgyCursor.model !== expectedAgyModel);
+	const measureAntigravityBytes = isAntigravity
+		? (msgs: readonly LhMessage[]) => antigravityFullPromptBytes(composedPromptText, toLlmMessages(asAgentMessages(pruneOldToolResults(msgs))))
+		: undefined;
+	const compactedThisTurn = await ensureCompacted(
 		{
 			chatStore: stores.chatStore,
 			engine: compactionEngine,
@@ -447,6 +468,12 @@ export async function handleChatInput(
 			kind: record.kind === "practice" ? "practice" : hasProbeDone(record.messages) ? "teach" : "probe",
 			includeReasoning: effective.compaction.includeReasoning,
 			thresholdTokens,
+			...(needsAgyByteGate ? {
+				maxInputBytes: ANTIGRAVITY_COMPACT_THRESHOLD,
+				rebuildTargetBytes: ANTIGRAVITY_REBUILD_TARGET,
+				measureInputBytes: measureAntigravityBytes,
+			} : {}),
+			...(isAntigravity ? { summarizeMaxBytes: ANTIGRAVITY_REBUILD_TARGET } : contextWindow ? { summarizeMaxBytes: Math.max(48_000, Math.floor(contextWindow * 2.2)) } : {}),
 			systemPromptTokens,
 			projectMessages: (current) => {
 				try {
@@ -524,7 +551,13 @@ export async function handleChatInput(
 	let retryOmissions = new Set<string>();
 	if (input.type === "retry") {
 		try {
-			retryOmissions = sideBudgetRetryDrops(beforeCompaction, record.messages) ?? retryDrops(record.messages);
+			const selfCompactedDrops = compactedThisTurn
+				&& record.messages.length > beforeCompaction.length
+				&& beforeCompaction.every((message, index) => message.id === record.messages[index]?.id)
+				&& record.messages.slice(beforeCompaction.length).every((message) => message.role === "custom" && message.customType === "compaction")
+				? retryDrops(beforeCompaction)
+				: undefined;
+			retryOmissions = selfCompactedDrops ?? sideBudgetRetryDrops(beforeCompaction, record.messages) ?? retryDrops(record.messages);
 		} catch (err) {
 			if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
 			throw err;
@@ -984,6 +1017,10 @@ export async function handleChatInput(
 						const kickModelId = `${kickEngine.model.provider}:${kickEngine.model.id}`;
 						const freshRecord = stores.chatStore.getChat(chatId);
 						if (!freshRecord) return null;
+						const kickContextWindow = catalogContextLimits().get(kickModelId)
+							?? (!isExternalCliProvider(kickEngine.model.provider) ? kickEngine.model.contextWindow : undefined);
+						const kickPromptText = composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher");
+						const kickIsAgy = kickEngine.model.provider === ANTIGRAVITY_PROVIDER;
 						return {
 							chatStore: stores.chatStore,
 							engine: kickEngine,
@@ -993,9 +1030,10 @@ export async function handleChatInput(
 							includeReasoning: fresh.compaction.includeReasoning,
 							thresholdTokens: effectiveThresholdTokens(
 								fresh.compaction?.thresholdTokens,
-								catalogContextLimits().get(kickModelId),
+								kickContextWindow,
 							),
-							systemPromptTokens: Math.ceil(composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher").length / 4),
+							...(kickIsAgy ? { summarizeMaxBytes: ANTIGRAVITY_REBUILD_TARGET } : kickContextWindow ? { summarizeMaxBytes: Math.max(48_000, Math.floor(kickContextWindow * 2.2)) } : {}),
+							systemPromptTokens: estimateTextTokens(kickPromptText),
 						};
 					}, chatId);
 			},

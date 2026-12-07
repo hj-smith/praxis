@@ -26,6 +26,13 @@ import { parseStreamingJson, parseToolCallArguments } from "@earendil-works/pi-a
 
 import { externalCliEnv } from "../../core/auth-env.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
+import {
+	getCliSessionStore,
+	hashCliConfig,
+	hashConversationMessages,
+	matchCliSession,
+	type CliSessionStore,
+} from "../cli-sessions.ts";
 import { createClaudeLauncher } from "./launch.ts";
 import { parseCliLine, type CliBlock, type CliEvent, type CliUsage } from "./cli-events.ts";
 import { ClaudeCodeError } from "./constants.ts";
@@ -84,6 +91,8 @@ type ClaudeArgsInput = {
 	systemPromptFile: string;
 	mcpConfigFile: string;
 	allowedTools: string[];
+	persistSession?: boolean;
+	resumeSessionId?: string;
 };
 
 export function toClaudeArgs(input: ClaudeArgsInput): string[] {
@@ -114,7 +123,8 @@ export function toClaudeArgs(input: ClaudeArgsInput): string[] {
 		// showThinkingSummaries: newer models omit thinking text unless asked.
 		JSON.stringify({ disableAllHooks: true, outputStyle: "default", showThinkingSummaries: true, env: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" } }),
 		"--disable-slash-commands",
-		"--no-session-persistence",
+		...(input.persistSession || input.resumeSessionId ? [] : ["--no-session-persistence"]),
+		...(input.resumeSessionId ? ["--resume", input.resumeSessionId] : []),
 		"--permission-prompts",
 		"none",
 		...(input.allowedTools.length > 0 ? ["--allowedTools", input.allowedTools.join(",")] : []),
@@ -442,11 +452,21 @@ async function removeTurnResources(bridge: ToolBridge, files: TurnFiles): Promis
 	]);
 }
 
+interface ClaudePersistMeta {
+	store: CliSessionStore;
+	modelKey: string;
+	configHash: string;
+	persistSession: boolean;
+	resumeSessionId?: string;
+	onResumeFailed?: () => void;
+}
+
 class ClaudeProcess implements LiveProcess {
 	toolCallIds: string[] = [];
 	private stderr = "";
 	private closed = false;
 	private stopping = false;
+	private finishing = false;
 	private killTimer: NodeJS.Timeout | undefined;
 	private signal: AbortSignal | undefined;
 	private sourceCalls: ToolCall[] = [];
@@ -456,6 +476,7 @@ class ClaudeProcess implements LiveProcess {
 	private pendingError: string | undefined;
 	private contextWindow: number | undefined;
 	private contextProbe: ContextWindowProbe | undefined;
+	private cliSessionId: string | undefined;
 
 	constructor(
 		private readonly child: ChildProcessWithoutNullStreams,
@@ -466,7 +487,11 @@ class ClaudeProcess implements LiveProcess {
 		readonly sessionId: string | undefined,
 		private readonly configuration: unknown,
 		private conversation: unknown[],
-	) {}
+		private latestMessages: readonly Message[],
+		private readonly persistMeta?: ClaudePersistMeta,
+	) {
+		this.cliSessionId = persistMeta?.resumeSessionId;
+	}
 
 	start(stdinLine: string, signal: AbortSignal | undefined): void {
 		this.child.once("close", (code: number | null) => {
@@ -495,7 +520,7 @@ class ClaudeProcess implements LiveProcess {
 
 	canContinue(owner: symbol, sessionId: string | undefined, configuration: unknown, messages: Message[], results: ToolResultMessage[]): boolean {
 		const conversation = conversationForReuse(messages);
-		return !this.stopping && owner === this.owner && !!sessionId && sessionId === this.sessionId
+		return !this.stopping && !this.finishing && owner === this.owner && !!sessionId && sessionId === this.sessionId
 			&& isDeepStrictEqual(configuration, this.configuration)
 			&& isDeepStrictEqual(conversation.slice(0, this.conversation.length), this.conversation)
 			&& conversation.length === this.conversation.length + this.admitted.length
@@ -509,6 +534,7 @@ class ClaudeProcess implements LiveProcess {
 		const admitted = this.admitted;
 		this.admitted = [];
 		this.conversation = structuredClone(conversationForReuse(messages));
+		this.latestMessages = messages;
 		this.turn = turn;
 		this.turn.setContextWindow(this.contextWindow);
 		this.sourceComplete = this.sourceCalls.length > 0;
@@ -527,10 +553,52 @@ class ClaudeProcess implements LiveProcess {
 		this.stopChild();
 	}
 
+	/** Allow a persistent CLI session to flush its transcript to disk before exiting. */
+	private finishGracefully(): void {
+		removeLiveProcess(this);
+		if (this.stopping || this.closed || this.finishing) return;
+		this.finishing = true;
+		this.setSignal(undefined);
+		this.contextProbe?.close();
+		try { this.child.stdin.end(); } catch { /* stdin already closed */ }
+		this.killTimer = setTimeout(() => this.stopChild(), 3_000);
+		this.killTimer.unref();
+	}
+
+	private persistSessionCursor(): void {
+		if (!this.persistMeta?.persistSession || !this.sessionId || !this.cliSessionId) return;
+		this.persistMeta.store.set({
+			provider: "claude-code",
+			key: this.sessionId,
+			cliSessionId: this.cliSessionId,
+			model: this.persistMeta.modelKey,
+			configHash: this.persistMeta.configHash,
+			messageHashes: hashConversationMessages([...this.latestMessages, this.turn.getMessage()]),
+			updatedAt: Date.now(),
+		});
+	}
+
+	private tryFallbackFromResume(reason: string): boolean {
+		if (!this.persistMeta?.resumeSessionId || !this.persistMeta.onResumeFailed || this.turn.started || this.turn.finished) {
+			return false;
+		}
+		if (this.signal?.aborted) return false;
+		this.finishing = true;
+		const fallback = this.persistMeta.onResumeFailed;
+		this.persistMeta.onResumeFailed = undefined;
+		if (this.sessionId) this.persistMeta.store.delete("claude-code", this.sessionId);
+		console.warn(`[claude-code] resume ${this.persistMeta.resumeSessionId} failed (${reason}), rebuilding fresh session`);
+		this.setSignal(undefined);
+		this.stopChild();
+		fallback();
+		return true;
+	}
+
 	private stopChild(): void {
 		removeLiveProcess(this);
 		if (this.stopping || this.closed) return;
 		this.stopping = true;
+		clearTimeout(this.killTimer);
 		this.contextProbe?.close();
 		this.child.kill();
 		this.killTimer = setTimeout(() => this.child.kill("SIGKILL"), 1000);
@@ -540,7 +608,8 @@ class ClaudeProcess implements LiveProcess {
 	fail(message: string): void {
 		// The bridge stays open until close. A late callback must not restore
 		// a retired continuation or replace an already queued failure.
-		if (this.stopping || this.closed) return;
+		if (this.stopping || this.closed || this.finishing) return;
+		if (this.tryFallbackFromResume(message)) return;
 		// A parallel request can fail after the admitted slice was handed to
 		// Pi. Retain that failure for its continuation instead of silently
 		// replaying and hiding the compatibility error.
@@ -570,7 +639,7 @@ class ClaudeProcess implements LiveProcess {
 
 	/** Only authenticated MCP requests, never stdout intent alone, admit side effects. */
 	flushToolCalls(): void {
-		if (this.stopping || this.turn.finished) return;
+		if (this.stopping || this.finishing || this.turn.finished) return;
 		if (this.turn.awaitingRetry && this.bridge.getPendingToolCalls().length > 0) {
 			this.fail("claude CLI called a tool from a response it did not stream");
 			return;
@@ -613,6 +682,18 @@ class ClaudeProcess implements LiveProcess {
 		if (this.contextProbe?.handle(JSON.parse(line))) return;
 		const event = parseCliLine(line);
 		if (!event) return;
+		if (event.type === "sessionInit") {
+			this.cliSessionId = event.sessionId;
+			return;
+		}
+		if (this.finishing) {
+			if (event.type === "resultSuccess") {
+				if (event.sessionId) this.cliSessionId = event.sessionId;
+				this.persistSessionCursor();
+				this.stopChild();
+			}
+			return;
+		}
 		if (event.type === "toolResults") {
 			if (event.ids.some((id) => this.sourceCalls.some((call) => call.id === id))) {
 				this.fail("claude CLI refused a harness tool call before MCP admission");
@@ -629,9 +710,18 @@ class ClaudeProcess implements LiveProcess {
 			this.fail("claude CLI moved on without admitting its harness tool calls");
 			return;
 		}
+		if (event.type === "resultError" && this.tryFallbackFromResume(event.text)) return;
 		if (event.type === "messageStart") this.contextProbe?.refresh();
 		this.turn.handle(event);
-		if (this.turn.finished) { this.kill(); return; }
+		if (this.turn.finished) {
+			if (this.turn.getMessage().stopReason === "stop" && this.cliSessionId && this.persistMeta?.persistSession) {
+				this.persistSessionCursor();
+				this.finishGracefully();
+			} else {
+				this.kill();
+			}
+			return;
+		}
 		if (event.type === "messageStop" && this.turn.waitingForToolCalls) {
 			const intents = this.turn.getIntents();
 			// Only rejected bare calls: keep the turn open for the model's retry in its next message.
@@ -652,6 +742,18 @@ class ClaudeProcess implements LiveProcess {
 		this.contextProbe?.close();
 		clearTimeout(this.killTimer);
 		removeLiveProcess(this);
+		if (this.finishing) {
+			removeTurnResources(this.bridge, this.files).catch((error: unknown) => {
+				console.error("claude CLI cleanup failed:", error instanceof Error ? error.name : typeof error);
+			});
+			return;
+		}
+		if (this.tryFallbackFromResume(message)) {
+			removeTurnResources(this.bridge, this.files).catch((error: unknown) => {
+				console.error("claude CLI cleanup failed:", error instanceof Error ? error.name : typeof error);
+			});
+			return;
+		}
 		if (this.pendingError) addLiveProcess(this);
 		if (!this.pendingError) this.setSignal(undefined);
 		// A structured CLI failure already ended the stream, so exit diagnostics cannot replace it.
@@ -702,9 +804,22 @@ async function startProcess(
 	owner: symbol,
 	configuration: unknown,
 	env: NodeJS.ProcessEnv,
+	sessionStore: CliSessionStore,
+	allowResume = true,
 ): Promise<void> {
 	if (options?.signal?.aborted) { turn.fail(ABORT_MESSAGE, "aborted"); return; }
+	const effort = toEffort(options?.reasoning);
 	const input = toClaudeInput(context.messages);
+	const modelKey = `${model.id}:${effort}`;
+	const configHash = hashCliConfig({ model: modelKey, systemPrompt: input.systemPrompt, tools: input.tools });
+	const persistSession = Boolean(options?.sessionId);
+	const matched = allowResume && persistSession
+		? matchCliSession(sessionStore, "claude-code", options?.sessionId, modelKey, configHash, hashConversationMessages(context.messages))
+		: null;
+	const wireContent = matched
+		? toClaudeInput(context.messages.filter((message) => message.role !== "system").slice(matched.syncedCount)).userContent
+		: input.userContent;
+
 	let cliProcess: ClaudeProcess | undefined;
 	const bridge = await createToolBridge(input.tools, {
 		onCall: () => cliProcess?.flushToolCalls(),
@@ -728,10 +843,12 @@ async function startProcess(
 	try {
 		const args = toClaudeArgs({
 			model: model.id,
-			effort: toEffort(options?.reasoning),
+			effort,
 			systemPromptFile: files.systemPromptFile,
 			mcpConfigFile: files.mcpConfigFile,
 			allowedTools: bridge.allowedTools,
+			persistSession,
+			resumeSessionId: matched?.cliSessionId,
 		});
 		child = await runClaude(args, { cwd: files.cwd, env, signal: options?.signal });
 	} catch (error) {
@@ -745,11 +862,36 @@ async function startProcess(
 		return;
 	}
 
-	cliProcess = new ClaudeProcess(child, bridge, files, turn, owner, options?.sessionId, configuration, structuredClone(conversationForReuse(context.messages)));
-	cliProcess.start(toStreamJsonLine(input.userContent), options?.signal);
+	const persistMeta: ClaudePersistMeta = {
+		store: sessionStore,
+		modelKey,
+		configHash,
+		persistSession,
+		resumeSessionId: matched?.cliSessionId,
+		onResumeFailed: matched
+			? () => {
+				startProcess(runClaude, turn, model, context, options, owner, configuration, env, sessionStore, false).catch((error: unknown) => {
+					if (options?.signal?.aborted) {
+						turn.fail(ABORT_MESSAGE, "aborted");
+						return;
+					}
+					turn.fail(withOriginalError(START_FAILED_MESSAGE, error instanceof Error ? error.message : String(error)), "error");
+				});
+			}
+			: undefined,
+	};
+
+	cliProcess = new ClaudeProcess(
+		child, bridge, files, turn, owner, options?.sessionId, configuration,
+		structuredClone(conversationForReuse(context.messages)), context.messages, persistMeta,
+	);
+	cliProcess.start(toStreamJsonLine(wireContent), options?.signal);
 }
 
-export function createClaudeCodeStreamFunction(runClaude: RunClaude): StreamFunction<Api, SimpleStreamOptions> {
+export function createClaudeCodeStreamFunction(
+	runClaude: RunClaude,
+	sessionStore?: CliSessionStore,
+): StreamFunction<Api, SimpleStreamOptions> {
 	const owner = Symbol("claude-code stream owner");
 	return (model, context, options) => {
 		const stream = createAssistantMessageEventStream();
@@ -760,7 +902,7 @@ export function createClaudeCodeStreamFunction(runClaude: RunClaude): StreamFunc
 		const configuration = { request: configurationForReuse(model, context, toEffort(options?.reasoning)), env };
 		if (continueLiveProcess(turn, owner, options?.sessionId, configuration, context.messages, options?.signal)) return stream;
 
-		startProcess(runClaude, turn, model, context, options, owner, configuration, env).catch((error: unknown) => {
+		startProcess(runClaude, turn, model, context, options, owner, configuration, env, sessionStore ?? getCliSessionStore()).catch((error: unknown) => {
 			console.error("claude CLI turn failed:", error instanceof Error ? error.name : typeof error);
 			if (options?.signal?.aborted) {
 				turn.fail(ABORT_MESSAGE, "aborted");

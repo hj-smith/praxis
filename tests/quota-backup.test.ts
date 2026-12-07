@@ -63,16 +63,14 @@ test("a non-quota failure does not retry and a failed backup ends the turn", asy
 	assert.ok(!isModelQuotaError("Invalid model alias ending in 429"));
 });
 
-test("input overflow reuses the unchanged context and attaches the long-content notice", async () => {
+test("long input overflow does not switch to a backup model", async () => {
 	const calls: unknown[] = [];
 	const primary = scripted("Antigravity", ANTIGRAVITY_INPUT_TOO_LONG, calls);
 	const backup = scripted("Grok", undefined, calls);
-	const { engine } = withQuotaBackup(primary, async () => backup, { onlyLongInput: true });
+	const { engine } = withQuotaBackup(primary, async () => backup);
 	const result = await engine.streamFn(engine.model, context, { apiKey: "primary-only" }).result();
-	assert.equal(result.model, "Grok");
-	assert.equal((result as AssistantMessage & { modelFallback?: string }).modelFallback, "内容较长，本轮改用备用模型");
-	assert.deepEqual(calls, [
-		{ id: "Antigravity", request: context, apiKey: "primary-only" },
-		{ id: "Grok", request: context, apiKey: undefined },
-	]);
+	assert.equal(result.stopReason, "error");
+	assert.equal(result.model, "Antigravity");
+	assert.equal(result.errorMessage, ANTIGRAVITY_INPUT_TOO_LONG);
+	assert.deepEqual(calls, [{ id: "Antigravity", request: context, apiKey: "primary-only" }]);
 });

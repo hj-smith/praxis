@@ -331,7 +331,7 @@ export const zhMain = {
 	"main.restartInstall": "重启即可完成安装。",
 	"main.restart": "重启",
 	"main.dismissUpdate": "关闭更新通知",
-	"main.contextCompacted": "上下文已压缩",
+	"main.contextCompacted": "前面内容已整理成摘要，继续讲",
 	"main.historyCompacted": "历史记录已压缩",
 	"main.readingThinking": "边读边想",
 	"main.readingPlaceholder": "记下你读到这里的想法。",

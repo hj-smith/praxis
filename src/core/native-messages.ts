@@ -169,6 +169,19 @@ function tailIgnoringNeutralMarkers<T>(messages: readonly T[]): readonly T[] {
 
 export const SEND_TO_USER_TOOL = "send_to_user";
 
+/** Models sometimes double-escape quotes inside tool arguments (`\"贵\"`);
+ *  render them as plain quotes without mutating the native persisted record. */
+export function unescapeToolQuotes<T>(value: T): T {
+	if (typeof value === "string") return value.replace(/\\"/g, '"') as T;
+	if (Array.isArray(value)) return value.map(unescapeToolQuotes) as T;
+	if (value && typeof value === "object") {
+		return Object.fromEntries(
+			Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, unescapeToolQuotes(v)]),
+		) as T;
+	}
+	return value;
+}
+
 /** Read the output tool's message without changing the native call. Also
  * accepts partial arguments while streaming; malformed/empty inputs carry
  * no prose. This projection is independent of the currently selected model. */
@@ -178,7 +191,7 @@ export function sendToUserText(block: unknown): string | undefined {
 	if (call.type !== "toolCall" || call.name !== SEND_TO_USER_TOOL) return undefined;
 	if (!call.arguments || typeof call.arguments !== "object") return undefined;
 	const message = (call.arguments as { message?: unknown }).message;
-	return typeof message === "string" && message.trim() ? message : undefined;
+	return typeof message === "string" && message.trim() ? unescapeToolQuotes(message) : undefined;
 }
 
 /** Learner-facing prose, in content order. Only the explicit output tool

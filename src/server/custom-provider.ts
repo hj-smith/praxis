@@ -43,7 +43,6 @@ export function installCustomProviderSource(readAuth = customAuthState): void {
  const originals = new Map<string, Provider<Api>>();
 	configureProviderSource({
 		isCustom: (id) => id === CUSTOM_PROVIDER.id || readModelServices(readSettings()).providers.some(p=>p.managed && p.id===id),
-		longInputBackup: async (primary) => (await import("./quota-backup.ts")).quotaBackupEngine(primary, primary.model.provider),
  modelPolicy: currentServicePolicy,
 		sync(models) {
 			const cp = readSettings()?.customProvider;

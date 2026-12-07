@@ -1,7 +1,6 @@
 import type { AssistantMessage, AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import type { PiEngine } from "./models.ts";
-import { ANTIGRAVITY_INPUT_TOO_LONG } from "./antigravity/input.ts";
 
 export function isModelQuotaError(message: string): boolean {
 	return /(?:^|\b(?:HTTP|status(?: code)?|code)[\s:=]+)429\b|["'](?:status|code)["']\s*:\s*429\b|credits (?:balance is )?too low|insufficient[_ ](?:quota|credits|balance)|resource[_ ]exhausted|(?:quota|credit|rate)[ _-]limit(?:ed|[_ ]exceeded)?|too many requests|(?:quota|credits?)(?:\s+\w+){0,3}\s+(?:exceeded|exhausted)|额度(?:不足|已用完|耗尽)|配额(?:不足|已用完|耗尽|超限)/i.test(message);
@@ -11,7 +10,6 @@ export function isModelQuotaError(message: string): boolean {
 export function withQuotaBackup(
 	primary: PiEngine,
 	getBackup: (primary: PiEngine) => PiEngine | undefined | Promise<PiEngine | undefined>,
-	{ onlyLongInput = false }: { onlyLongInput?: boolean } = {},
 ) {
 	let active = primary;
 	let notice: string | undefined;
@@ -30,13 +28,11 @@ export function withQuotaBackup(
 					let retry = false;
 					for await (const event of stream) {
 						const error = event.type === "error" && event.reason === "error" ? event.error.errorMessage : undefined;
-						const longInput = error === ANTIGRAVITY_INPUT_TOO_LONG;
-						if (current === primary && !options?.signal?.aborted &&
-							(onlyLongInput ? longInput : isModelQuotaError(error ?? ""))) {
+						if (current === primary && !options?.signal?.aborted && isModelQuotaError(error ?? "")) {
 							const backup = await getBackup(primary);
 							if (backup) {
 								active = backup;
-								notice = longInput ? "内容较长，本轮改用备用模型" : `${primary.model.name}额度不足，已改用${backup.model.name}`;
+								notice = `${primary.model.name}额度不足，已改用${backup.model.name}`;
 								retry = annotate = true;
 								break;
 							}
