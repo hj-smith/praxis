@@ -17,7 +17,6 @@ import {
 	newPlanBlockMessage,
 	newUserMessage,
 	planTreeToText,
-	probeHandoffOwed,
 	serializeForSummary,
 	serializeCitation,
 	toLlmMessages,
