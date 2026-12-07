@@ -178,7 +178,7 @@ export interface VisualAidControlsProps {
 	subjectId: string;
 	text: string;
 	isUnansweredQuestion?: boolean;
-	/** Prepare the scientific figure when the question shows. */
+	/** Start the figures in the background as soon as the question shows. */
 	prefetch?: boolean;
 	/**
 	 * When true (default for standalone usage), renders the resulting panel right
@@ -205,7 +205,8 @@ export function VisualAidControls({
 
 	useEffect(() => {
 		if (!prefetch || !text.trim()) return;
-		void loadAid(subjectId, "search", { text, locale, isUnansweredQuestion });
+		const aidRequest = { text, locale, isUnansweredQuestion };
+		for (const kind of ["search", "diagram", "image"] as const) void loadAid(subjectId, kind, aidRequest);
 	}, [prefetch, subjectId, text, locale, isUnansweredQuestion]);
 
 	const actions: ReadonlyArray<{ kind: VisualAidKind; label: string; Icon: typeof ShapesIcon }> = [
