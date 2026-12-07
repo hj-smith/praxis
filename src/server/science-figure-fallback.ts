@@ -89,8 +89,8 @@ export function knownScienceFallback(text: string, locale: FigureLocale, unanswe
 	if (chem) return { chem, caption: zh ? "题目中的分子或反应结构。" : "Molecular or reaction structure from the question." };
 	if (/二芳基甲基正离子|diarylmethyl cation|benzhydryl cation/i.test(text) && /二芳基甲烷|diarylmethane|diphenylmethane/i.test(text)) {
 		return {
-			chem: "c1ccccc1Cc2ccccc2 (" + (zh ? "二苯基甲烷" : "Diphenylmethane") + ") >> [CH+](c1ccccc1)c2ccccc2 (" +
-				(zh ? "二苯基甲基正离子" : "Diphenylmethyl cation") + ")",
+			chem: "c1ccccc1Cc2ccccc2 | " + (zh ? "二苯基甲烷" : "Diphenylmethane") +
+				"\n[CH+](c1ccccc1)c2ccccc2 | " + (zh ? "二苯基甲基正离子" : "Diphenylmethyl cation"),
 			caption: zh ? "以两个苯环为例，对照中性二芳基甲烷与二芳基甲基正离子的中心碳。" :
 				"Phenyl rings illustrate the central carbon of a neutral diarylmethane and its carbocation.",
 		};
@@ -300,7 +300,7 @@ export async function renderScienceFallback(
 		if (species[i]?.label) ctx.fillText(species[i]!.label!, center, 316, width - 55);
 		if (i < images.length - 1) {
 			const boundary = (i + 1) * width + 10;
-			const arrow = course.kind === "reaction" && i + 1 === course.reactants.length ? "→" : "+";
+			const arrow = course.kind === "reaction" ? (i + 1 === course.reactants.length ? "→" : "+") : "·";
 			ctx.fillText(arrow, boundary, 145);
 		}
 	});

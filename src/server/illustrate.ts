@@ -327,6 +327,7 @@ export async function generateEducationalImage(
 		throw new Error(`Educational image generation failed (${errors.join(" | ")})`);
 	}
 
+	opts?.signal?.throwIfAborted();
 	const { bytes } = generated;
 	const { mimeType, ext } = detectMimeAndExt(bytes, generated.mimeHint);
 	let content: Buffer | string = bytes;
@@ -778,7 +779,8 @@ async function lessonScienceAid(
 	const signal = opts?.signal ? AbortSignal.any([opts.signal, abort.signal]) : abort.signal;
 	let deadline: ReturnType<typeof setDeadline> | number | undefined;
 	const budget = new Promise<undefined>((resolve) => {
-		deadline = setDeadline(() => resolve(undefined), LESSON_SEARCH_BUDGET_MS - 2_000);
+		// Leave room for PNG encoding, atomic cache writes and the response after remote work stops.
+		deadline = setDeadline(() => resolve(undefined), LESSON_SEARCH_BUDGET_MS - 4_800);
 	});
 	const jobOptions = { ...opts, signal };
 	const zh = locale === "zh-CN";
@@ -787,6 +789,7 @@ async function lessonScienceAid(
 	const grounded = groundedScienceSchematic(text, locale);
 	const known = knownScienceFallback(text, locale, isUnanswered);
 	const original = inlineScienceDiagram(text);
+	const groundedAsset = grounded ? renderScienceSchematic(grounded, locale, false) : undefined;
 
 	let local: FigureFallbackAsset | undefined;
 	let raster: IllustrateItem | undefined;
@@ -827,7 +830,7 @@ async function lessonScienceAid(
 		if (!local && !raster) {
 			await Promise.race([Promise.allSettled([localJob, plannedJob, imageJob]), budget]);
 		}
-		const available = local ?? schematic ?? (grounded && renderScienceSchematic(grounded, locale, false)) ?? renderQuestionSetup(shortText || text, locale);
+		const available = local ?? schematic ?? groundedAsset ?? renderQuestionSetup(shortText || text, locale);
 		const item = local ? savePreparedFigure(local, dir) : raster ?? (available && savePreparedFigure(available, dir));
 		if (!item) throw new Error(zh ? "配图生成超时，请重试。" : "The figure did not finish in time. Try again.");
 		return { ok: true, kind: "search", items: [item], fallbackUsed: true, queryUsed: result?.queryUsed };
