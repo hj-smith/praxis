@@ -67,33 +67,93 @@ function words(text: string): string[] {
 	return [...chinese, ...tokenize(other).filter((word) => !STOP_WORDS.has(word))];
 }
 
-export interface CandidateSource { title: string; domain?: string; folder?: string }
+const SOURCE_SIGNATURE_LIMIT = 80;
+const SOURCE_TOPICS_LIMIT = 6;
+const LOW_SIMILARITY_THRESHOLD = 0.06;
 
-/** Infer a broad subject domain from folder, title, or optional source proposition names. */
-export function candidateSource(title: string, folder?: string, sample?: string): CandidateSource {
-	const domains = [
-		["宏观经济与金融", /央行|量化宽松|货币政策|宏观经济|微观经济|金融|现金流|债券|利率|贴现|资产负债|商业银行|通胀|通货|财政|汇率|收益率|信贷|存款|准备金|贴现率|\b(?:economics?|central bank|quantitative easing|monetary policy|bond market|cash flow|finance)\b/i],
-		["材料化学", /(?:^|[^A-Za-z0-9])PANA\s*[-‐‑–—]\s*NA(?:$|[^A-Za-z0-9])|材料化学|聚合|高分子|树脂|环氧|催化|缩合|核磁|(?:^|[^A-Za-z0-9])NMR(?:$|[^A-Za-z0-9])|波谱|分子|反应机理|溶剂|密度泛函|缩聚|凝胶|\b(?:polymer|epoxy|condensation chemistry|catalysis|spectroscopy)\b/i],
-		["量子物理", /波函数|量子力学|薛定谔|算符|本征态|轨道|\b(?:wavefunction|quantum mechanics|schrodinger)\b/i],
-	] as const;
-	const classify = (text: string) => {
-		const matched = domains.filter(([, pattern]) => pattern.test(text));
-		return matched.length === 1 ? matched[0]![0] : undefined;
+const isSubstantive = (term: string) => !/^\p{Script=Han}$/u.test(term) && !/^[a-z0-9]$/i.test(term);
+
+export interface CandidateSource { title: string; folder?: string; topics?: string[] }
+
+/** Build source metadata without any hardcoded domain rules. */
+export function candidateSource(title: string, folder?: string): CandidateSource {
+	return { title, ...(folder ? { folder } : {}) };
+}
+
+function normalizedVector(counts: ReadonlyMap<string, number>, idf: (term: string) => number, limit?: number): Map<string, number> {
+	const entries = [...counts.entries()].map(([term, count]): [string, number] => [term, (1 + Math.log(count)) * idf(term)]);
+	entries.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+	const selected = limit === undefined ? entries : entries.slice(0, limit);
+	const norm = Math.hypot(...selected.map(([, weight]) => weight));
+	if (norm === 0) return new Map();
+	return new Map(selected.map(([term, weight]) => [term, weight / norm]));
+}
+
+function cosineSimilarity(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): number {
+	if (a.size === 0 || b.size === 0) return 0;
+	const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+	let sum = 0;
+	for (const [term, weight] of small) {
+		const other = large.get(term);
+		if (other !== undefined) sum += weight * other;
+	}
+	return sum;
+}
+
+/** Build per-source TF-IDF topic signatures automatically from existing graph
+ *  nodes, source titles/folders, and optional incoming propositions. */
+export function buildSourceSignatures(
+	nodes: readonly GraphNode[],
+	sources?: ReadonlyMap<string, CandidateSource>,
+	sourceId?: string,
+	incoming?: readonly CandidateProposition[],
+) {
+	const termCounts = new Map<string, Map<string, number>>();
+	const bump = (id: string, text: string, weight: number) => {
+		const terms = new Set(words(text).filter(isSubstantive));
+		if (terms.size === 0) return;
+		let counts = termCounts.get(id);
+		if (!counts) {
+			counts = new Map();
+			termCounts.set(id, counts);
+		}
+		for (const term of terms) counts.set(term, (counts.get(term) ?? 0) + weight);
 	};
-	const classifyByScore = (text: string) => {
-		const counts = domains.map(([name, pattern]) => {
-			const global = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
-			return { name, count: [...text.matchAll(global)].length };
-		}).filter(({ count }) => count > 0).sort((a, b) => b.count - a.count);
-		if (!counts.length) return undefined;
-		if (counts.length === 1 || counts[0]!.count >= counts[1]!.count * 2) return counts[0]!.name;
-		return undefined;
-	};
-	return {
-		title,
-		folder,
-		domain: (folder ? classify(folder) : undefined) ?? classify(title) ?? (sample ? classifyByScore(sample) : undefined),
-	};
+	for (const node of nodes) {
+		const ids = new Set(node.provenance.map(({ chatId }) => chatId));
+		const body = [node.statement, ...node.aliases].join(" ");
+		for (const id of ids) {
+			bump(id, node.name, 2);
+			bump(id, body, 1);
+		}
+	}
+	if (sourceId && incoming?.length) {
+		for (const proposition of incoming) {
+			bump(sourceId, proposition.name, 2);
+			bump(sourceId, [proposition.statement, ...proposition.aliases].join(" "), 1);
+		}
+	}
+	if (sources) {
+		for (const [id, meta] of sources) {
+			if (meta.title) bump(id, meta.title, 2);
+			if (meta.folder) bump(id, meta.folder, 2);
+		}
+	}
+	const df = new Map<string, number>();
+	for (const counts of termCounts.values()) {
+		for (const term of counts.keys()) df.set(term, (df.get(term) ?? 0) + 1);
+	}
+	const sourceCount = Math.max(1, termCounts.size);
+	const sourceIdf = (term: string) => Math.log(1 + (sourceCount + 1) / ((df.get(term) ?? 0) + 0.5));
+	const signatures = new Map<string, Map<string, number>>();
+	const topics = new Map<string, string[]>();
+	for (const [id, counts] of termCounts) {
+		const vector = normalizedVector(counts, sourceIdf, SOURCE_SIGNATURE_LIMIT);
+		if (vector.size === 0) continue;
+		signatures.set(id, vector);
+		topics.set(id, [...vector.keys()].slice(0, SOURCE_TOPICS_LIMIT));
+	}
+	return { signatures, topics, sourceIdf };
 }
 
 const comparable = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[\p{P}\s]+/gu, "");
@@ -121,19 +181,28 @@ function indexText(text: string, alias?: string): TextIndex {
  * they never replace it. There is no network, embedding model, persistent cache,
  * equivalence threshold, or cross-call "already seen" filtering.
  */
-export function createPropositionCandidateSearch(nodes: readonly GraphNode[], sourceId?: string, sources?: ReadonlyMap<string, CandidateSource>) {
+export function createPropositionCandidateSearch(
+	nodes: readonly GraphNode[],
+	sourceId?: string,
+	sources?: ReadonlyMap<string, CandidateSource>,
+	incoming?: readonly CandidateProposition[],
+) {
 	const source = sourceId === undefined ? undefined : sources?.get(sourceId);
-	const domain = source?.domain;
+	const { signatures, sourceIdf } = buildSourceSignatures(nodes, sources, sourceId, incoming);
+	const currentSignature = sourceId === undefined ? undefined : signatures.get(sourceId);
 	const indexed = nodes.map((node) => {
-		const sameSource = node.provenance.some(({ chatId }) => chatId === sourceId);
-		const provenance = node.provenance.map(({ chatId }) => sources?.get(chatId));
-		const domains = provenance.map((item) => item?.domain);
-		const sameDomain = domain !== undefined && domains.includes(domain);
-		const sameFolder = source?.folder !== undefined && provenance.some((item) => item?.folder === source.folder);
-		const crossDomain = !sameSource && domain !== undefined && domains.length > 0 && domains.every((other) => other !== undefined && other !== domain);
+		const provenanceIds = [...new Set(node.provenance.map(({ chatId }) => chatId))];
+		const sameSource = sourceId !== undefined && provenanceIds.includes(sourceId);
+		const sameFolder = !sameSource && source?.folder !== undefined && provenanceIds.some((id) => sources?.get(id)?.folder === source.folder);
+		const nodeSignatures = provenanceIds.flatMap((id) => {
+			const sig = signatures.get(id);
+			return sig ? [sig] : [];
+		});
+		const sourceSimilarity = currentSignature && nodeSignatures.length > 0
+			? Math.max(...nodeSignatures.map((sig) => cosineSimilarity(currentSignature, sig)))
+			: 0;
 		return {
-			node, crossDomain,
-			sourceWeight: sameSource ? 1.4 : crossDomain ? 0.65 : sameDomain || sameFolder ? 1.15 : 1,
+			node, sameSource, sameFolder, nodeSignatures, sourceSimilarity,
 			texts: [
 				indexText(`${node.name} ${node.statement}`),
 				...[...new Set(node.aliases)].filter((alias) => alias !== node.statement)
@@ -160,13 +229,37 @@ export function createPropositionCandidateSearch(nodes: readonly GraphNode[], so
 	};
 
 	return (proposition: CandidateProposition, hints: readonly string[] = []) => {
-		const query = new Set(words([proposition.name, proposition.statement, ...proposition.aliases, ...hints].join(" ")));
-		const queryTerms = [...query].map((term) => ({ term, weight: idf(term), substantive: !/^\p{Script=Han}$/u.test(term) }));
+		const queryWordList = words([proposition.name, proposition.statement, ...proposition.aliases, ...hints].join(" "));
+		const query = new Set(queryWordList);
+		const queryTerms = [...query].map((term) => ({ term, weight: idf(term), substantive: isSubstantive(term) }));
 		const queryWeight = queryTerms.reduce((sum, { weight, substantive }) => sum + (substantive ? weight : 0), 0);
+		const queryCounts = new Map<string, number>();
+		for (const term of queryWordList) {
+			if (isSubstantive(term)) queryCounts.set(term, (queryCounts.get(term) ?? 0) + 1);
+		}
+		const queryVector = normalizedVector(queryCounts, sourceIdf);
 		const wording = new Set([proposition.statement, ...proposition.aliases].map(comparable).filter(Boolean));
+		const queryName = comparable(proposition.name);
 		const hits: Array<{ node: GraphNode; score: number; matchedAlias?: string }> = [];
-		for (const { node, sourceWeight, crossDomain, texts } of indexed) {
-			const sharedWording = crossDomain && [node.statement, ...node.aliases].some((text) => wording.has(comparable(text)));
+		for (const { node, sameSource, sameFolder, nodeSignatures, sourceSimilarity, texts } of indexed) {
+			let sourceWeight = 1;
+			let lowSimilarity = false;
+			if (sameSource) {
+				sourceWeight = 1.4;
+			} else if (sameFolder) {
+				sourceWeight = 1.15;
+			} else if (sourceId !== undefined && nodeSignatures.length > 0 && queryWeight > 0) {
+				const propSimilarity = Math.max(...nodeSignatures.map((sig) => cosineSimilarity(queryVector, sig)));
+				const similarity = Math.max(propSimilarity, sourceSimilarity);
+				if (similarity < LOW_SIMILARITY_THRESHOLD) {
+					lowSimilarity = true;
+					sourceWeight = 0.65;
+				}
+			}
+			const sharedWording = lowSimilarity && (
+				(queryName.length > 0 && comparable(node.name) === queryName) ||
+				[node.statement, ...node.aliases].some((text) => wording.has(comparable(text)))
+			);
 			let bestScore = 0;
 			let matchedAlias: string | undefined;
 			for (const text of texts) {
@@ -182,9 +275,9 @@ export function createPropositionCandidateSearch(nodes: readonly GraphNode[], so
 					}
 					score += weight * (tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * text.length / averageLength));
 				}
-				// A cross-domain candidate needs shared subject vocabulary or the
-				// same assertion, even when a page has fewer than eight matches.
-				if (crossDomain && !sharedWording && (sharedTerms < 3 || sharedWeight < queryWeight * 0.25)) continue;
+				// A cross-source low-similarity candidate needs shared subject vocabulary
+				// or the same assertion, even when a page has fewer than eight matches.
+				if (lowSimilarity && !sharedWording && (sharedTerms < 3 || sharedWeight < queryWeight * 0.25)) continue;
 				if (score > bestScore) {
 					bestScore = score;
 					// An alias is useful evidence only when its own wording

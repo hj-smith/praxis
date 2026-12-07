@@ -281,9 +281,9 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 		assert.equal(meta.license, "CC BY-SA 4.0");
 	});
 
-	it("shares prefetch and click and stores a computed plot when the search yields no reference", async () => {
+	it("shares prefetch and click and renders a model-planned computed plot when search yields no reference", async () => {
 		let planned = 0;
-		const req = { kind: "search", text: "For a first-order reaction, how does the half-life depend on the initial concentration?", locale: "en" } as const;
+		const req = { kind: "search", text: "How does damped harmonic oscillator amplitude decay with time?", locale: "en" } as const;
 		const opts = { fetchImpl: async (input: RequestInfo | URL) => {
 			const url = new URL(String(input));
 			if (url.hostname === "export.arxiv.org") return new Response("<feed/>");
@@ -291,7 +291,21 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 			return Response.json({ query: { pages: [] } });
 		}, diagramModelRunner: async () => {
 			planned += 1;
-			return JSON.stringify({ coreEntity: "equation", mechanismOrContext: "fixture", queryType: "mechanism", queries: [] });
+			return JSON.stringify({
+				coreEntity: "damped harmonic oscillator",
+				mechanismOrContext: "exponential envelope decay",
+				queryType: "data",
+				queries: [],
+				fallback: {
+					kind: "plot",
+					caption: "Damped oscillation and exponential envelope.",
+					plot: {
+						x: { label: "Time t (s)", min: 0, max: 10 },
+						y: { label: "Displacement x(t)" },
+						series: [{ label: "Damped oscillation", expr: "exp(-g*x)*cos(w*x)", params: { g: 0.25, w: 3.14159 } }],
+					},
+				},
+			});
 		} };
 		const prefetch = cachedVisualAid(req, opts);
 		assert.equal(cachedVisualAid(req, opts), prefetch);
@@ -307,6 +321,67 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 		assert.equal(planned, 1);
 		const events = readFileSync(path.join(PATHS.illustrations, "search-log.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 		assert.equal(events.filter((row) => row.question === req.text.slice(0, 80)).length, 1);
+	});
+
+	it("renders model-planned SMILES structures and reuses the concept SVG diagram generator for non-plot questions", async () => {
+		const emptyFetch: typeof fetch = async (input) => {
+			const url = new URL(String(input));
+			if (url.hostname === "export.arxiv.org") return new Response("<feed/>");
+			if (url.hostname === "www.ebi.ac.uk") return Response.json({ resultList: { result: [] } });
+			return Response.json({ query: { pages: [] } });
+		};
+		const chemRes = await generateVisualAid(
+			{ action: "visual-aid", kind: "search", text: "比较阿司匹林与水杨酸的官能团差异。", locale: "zh-CN", isUnansweredQuestion: true },
+			{
+				fetchImpl: emptyFetch,
+				diagramModelRunner: async () => JSON.stringify({
+					coreEntity: "aspirin",
+					mechanismOrContext: "esterification of salicylic acid",
+					queryType: "mechanism",
+					queries: [],
+					fallback: {
+						kind: "chem",
+						caption: "水杨酸与阿司匹林的分子结构对比。",
+						chem: "O=C(O)c1ccccc1O | 水杨酸\nCC(=O)Oc1ccccc1C(=O)O | 阿司匹林",
+					},
+				}),
+			},
+		);
+		assert.equal(chemRes.items?.[0]?.sourceLabel, "化学结构绘图");
+		assert.equal(chemRes.fallbackUsed, true);
+
+		let calls = 0;
+		const diagramRes = await generateVisualAid(
+			{ action: "visual-aid", kind: "search", text: "比较二叉树的前序遍历与层序遍历访问顺序。", locale: "zh-CN", isUnansweredQuestion: true },
+			{
+				fetchImpl: emptyFetch,
+				diagramModelRunner: async () => {
+					calls += 1;
+					if (calls === 1) {
+						return JSON.stringify({
+							coreEntity: "tree traversal",
+							mechanismOrContext: "preorder vs breadth-first order",
+							queryType: "mechanism",
+							queries: [],
+							fallback: {
+								kind: "diagram",
+								caption: "二叉树遍历顺序示意。",
+								panels: [{ title: "前序", labels: ["根→左→右"] }, { title: "层序", labels: ["逐层访问"] }],
+							},
+						});
+					}
+					return [
+						"```svg",
+						'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 380"><rect width="600" height="380" fill="#ffffff"/><circle cx="300" cy="80" r="24" fill="#e3eff7" stroke="#2a7ab0"/><text x="300" y="87" text-anchor="middle" font-size="20">A</text></svg>',
+						"```",
+						"观察深度优先与逐层推进的区别。",
+					].join("\n");
+				},
+			},
+		);
+		assert.equal(calls, 2);
+		assert.equal(diagramRes.items?.[0]?.sourceLabel, "原理示意图");
+		assert.equal(diagramRes.items?.[0]?.caption, "观察深度优先与逐层推进的区别。");
 	});
 	it("keeps the unanswered-question spoiler rule, sanitizes SVG, and fails instead of drawing a template", async () => {
 		let capturedSystemPrompt = "";

@@ -621,9 +621,9 @@ knowledge point is already represented by one of these records. Link useful para
 explanations of that same knowledge point. Otherwise leave the finding new. Shared subject matter alone is not a match.
 
 sourceId identifies the finding's source. Candidate sessions refer to sources, which supplies their readable
-titles and any known domains. Across different domains, keep findings independent unless the statements
-assert the same proposition under the same definitions and conditions. Similar terminology, equations
-with different meanings, and analogies are evidence for independent propositions.
+titles, folders, and inferred topic keywords. Across different subjects or sources, keep findings independent
+unless the statements assert the same proposition under the same definitions and conditions. Similar terminology,
+equations with different meanings, and analogies are evidence for independent propositions.
 
 A record's statement AND its matched aliases are accepted knowledge already in the graph. Use either as evidence
 of what it represents; its name is just a label. If an accepted alias already states the incoming knowledge point,

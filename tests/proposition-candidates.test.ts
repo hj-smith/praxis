@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { GraphNode } from "../src/core/contracts/graph.ts";
 import {
+	buildSourceSignatures,
 	CANDIDATE_PAGE_SIZE,
 	candidateSource,
 	createPropositionCandidateSearch,
@@ -91,18 +92,76 @@ describe("proposition candidate retrieval", () => {
 		assert.equal(hits[0]!.score, hits[1]!.score * 1.4);
 	});
 
-	it("retains same-source and cross-domain equivalences without suggesting generic cross-domain overlap", () => {
+	it("retains same-source and cross-subject equivalences while filtering low-similarity cross-source noise", () => {
 		const proposed = proposition("p", "央行调控流动性的机制。", "央行流动性");
+		const incoming = [
+			proposed,
+			proposition("p2", "商业银行发放贷款时同步创造活期存款并扩大资产负债表。", "存款创造"),
+			proposition("p3", "固定票息债券的现值等于各期现金流按贴现率折现之和。", "债券定价"),
+		];
 		const same = node("same", "央行流动性", "央行能调控银行间流动性。");
-		const withChemSource = (item: GraphNode): GraphNode => ({ ...item, provenance: [{ chatId: "chem", messageId: "" }] });
-		const analogy = withChemSource(node("analogy", "缩合溶剂调控机制", "缩合溶剂可调控流动性。"));
-		const equivalent = withChemSource(node("equivalent", "流动性", proposed.statement));
-		const sources = new Map([["source", candidateSource("多笔现金流定价 · 第 8/15 步")], ["chem", candidateSource("PANA-NA_理论报告_合订本_v1.10")]]);
-		assert.equal(sources.get("source")?.domain, "宏观经济与金融");
-		assert.equal(sources.get("chem")?.domain, "材料化学");
-		assert.equal(candidateSource("第 8 步复习", undefined, "央行扩表 资产负债表恒等式 利率走廊").domain, "宏观经济与金融");
-		const hits = createPropositionCandidateSearch([analogy, equivalent, same], "source", sources)(proposed);
+		const fromSource = (chatId: string, id: string, name: string, statement: string): GraphNode => ({
+			...node(id, name, statement),
+			provenance: [{ chatId, messageId: "" }],
+		});
+		const analogy = fromSource("history", "analogy", "漕运运河调控机制", "朝廷修筑运河并设立常平仓以调控粮食流动性。");
+		const historyContext = [
+			fromSource("history", "h1", "均田制与授田原则", "唐代按丁男分配口分田与永业田以维持自耕农税基。"),
+			fromSource("history", "h2", "租庸调制", "丁男按户籍缴纳谷物绢帛并服徭役或输庸代役。"),
+			fromSource("history", "h3", "两税法改革", "安史之乱后改为按资产和田亩分夏秋两季征收税赋。"),
+			fromSource("history", "h4", "府兵制瓦解", "土地兼并破坏兵农合一基础，促成募兵制与藩镇兴起。"),
+		];
+		const equivalent = fromSource("geography", "equivalent", "流动性", proposed.statement);
+		const geoContext = [
+			fromSource("geography", "geo1", "季风气候成因", "海陆热力性质差异与气压带风带季节移动共同驱动东亚季风。"),
+			fromSource("geography", "geo2", "喀斯特地貌", "可溶性石灰岩受地下水溶蚀与淀积形成溶洞和峰林。"),
+			fromSource("geography", "geo3", "板块俯冲带", "大洋板块俯冲至大陆板块下方诱发海沟与火山弧。"),
+			fromSource("geography", "geo4", "洋流热盐环流", "海水温度与盐度梯度驱动深层温盐环流调节全球气候。"),
+			fromSource("geography", "geo5", "冲积扇沉积", "河流出山口流速骤降搬运能力减弱形成扇状碎屑堆积。"),
+			fromSource("geography", "geo6", "断层地垒地堑", "地壳张裂或挤压沿断裂面错动塑造块状山地与裂谷盆地。"),
+		];
+		const sources = new Map([
+			["source", candidateSource("第 8 步复习")],
+			["history", candidateSource("唐代财政与赋税制度演进")],
+			["geography", candidateSource("自然地理地貌与气候")],
+		]);
+		const corpus = [analogy, equivalent, same, ...historyContext, ...geoContext];
+		const { topics } = buildSourceSignatures(corpus, sources, "source", incoming);
+		assert.ok(topics.get("history")?.some((term) => ["均田制", "两税法", "唐代", "租庸调制"].includes(term)));
+		assert.ok(topics.get("source")?.some((term) => ["央行", "流动性", "现金流", "银行"].includes(term)));
+		const hits = createPropositionCandidateSearch(corpus, "source", sources, incoming)(proposed);
 		assert.deepEqual(hits.map(({ node }) => node.id), ["same", "equivalent"]);
+	});
+
+	it("works generically across arbitrary domains such as guitar theory without hardcoded dictionaries", () => {
+		const fromGuitar = (id: string, name: string, statement: string): GraphNode => ({
+			...node(id, name, statement),
+			provenance: [{ chatId: "guitar1", messageId: "" }],
+		});
+		const fromCooking = (id: string, name: string, statement: string): GraphNode => ({
+			...node(id, name, statement),
+			provenance: [{ chatId: "cooking", messageId: "" }],
+		});
+		const graph = [
+			fromGuitar("g1", "大三和弦构成", "大三和弦由根音、大三度和纯五度三个音程叠置构成，指板上可跨弦移动把位。"),
+			fromGuitar("g2", "五度圈调号规律", "沿五度圈顺时针每升高纯五度增加一个升号，用于快速推导大调音阶与和弦级数。"),
+			fromGuitar("g3", "属七和弦解决", "属七和弦包含三全音张力，导音上行半音解决到主音，七音下行解决到三音。"),
+			fromCooking("c1", "焦糖化反应", "蔗糖加热超过熔点后发生脱水裂解，产生坚果风味与琥珀色泽，注意火候和张力控制。"),
+			fromCooking("c2", "美拉德反应", "还原糖与氨基酸在高温干热下褐变，生成烘烤香气化合物。"),
+			fromCooking("c3", "乳化体系稳定", "蛋黄卵磷脂分子包裹油滴使油水混合酱汁维持稳定乳化状态。"),
+		];
+		const incoming = [
+			proposition("q1", "吉他伴奏中的属七和弦凭借三全音张力向主和弦解决。", "属七解决"),
+			proposition("q2", "利用五度圈可迅速判断任意大调音阶的升号数量与顺阶和弦。", "五度圈顺阶和弦"),
+		];
+		const search = createPropositionCandidateSearch(graph, "guitar2", new Map([
+			["guitar1", candidateSource("吉他指板与和声基础")],
+			["guitar2", candidateSource("流行吉他编配进阶")],
+			["cooking", candidateSource("厨房风味化学")],
+		]), incoming);
+		const hits = search(incoming[0]!);
+		assert.equal(hits[0]?.node.id, "g3");
+		assert.ok(!hits.some(({ node }) => node.id === "c1"), "unrelated cooking source sharing one word ('张力') should not leak in");
 	});
 
 	it("repeating a request never silently suppresses previously shown candidates", () => {

@@ -6,7 +6,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
 import { getGraph, graphSessionIndex, graphSessionPropositions } from "../../core/graph.ts";
 import type { ChatStore, GraphStore, SourceOrganizationStore } from "../../core/ports.ts";
-import { CANDIDATE_PAGE_SIZE, candidateSource, createPropositionCandidateSearch, propositionCandidateBatch, type CandidateBatch, type CandidateProposition, type CandidateRequest, type CandidateSource } from "../../core/proposition-candidates.ts";
+import { buildSourceSignatures, CANDIDATE_PAGE_SIZE, candidateSource, createPropositionCandidateSearch, propositionCandidateBatch, type CandidateBatch, type CandidateProposition, type CandidateRequest, type CandidateSource } from "../../core/proposition-candidates.ts";
 import { sourceFileLabel } from "../../core/source-label.ts";
 
 /**
@@ -136,24 +136,11 @@ export function prepareAuditorReview(ctx: GraphToolContext, propositions: readon
 	const organization = ctx.sourceOrganizationStore?.read();
 	const folders = new Map(organization?.folders.filter(({ trashedAt }) => !trashedAt).map((folder) => [folder.id, folder]));
 	const sourceDetails = new Map<string, CandidateSource>();
-	const sourceSamples = new Map<string, string[]>();
-	const addSample = (id: string, name: string) => {
-		if (!name) return;
-		const list = sourceSamples.get(id) ?? [];
-		if (list.length < 30) list.push(name);
-		sourceSamples.set(id, list);
-	};
-	for (const node of getGraph(deps.graphStore).nodes) {
-		for (const point of node.provenance) addSample(point.chatId, node.name);
-	}
-	if (sourceId) {
-		for (const proposition of propositions) addSample(sourceId, proposition.name);
-	}
 	const registerSource = (id: string, title: string) => {
 		const placement = organization?.placements[id];
 		let folder = placement?.folderId ? folders.get(placement.folderId) : undefined;
 		while (folder?.parentId && folders.has(folder.parentId)) folder = folders.get(folder.parentId);
-		sourceDetails.set(id, candidateSource(placement?.name ?? title, folder?.name, sourceSamples.get(id)?.join(" ")));
+		sourceDetails.set(id, candidateSource(placement?.name ?? title, folder?.name));
 	};
 	for (const { id, filePath } of ctx.graphStore.readSources()) registerSource(id, sourceFileLabel(filePath));
 	for (const { id, title } of ctx.chatStore.listChats()) registerSource(id, title);
@@ -167,6 +154,7 @@ export function prepareAuditorReview(ctx: GraphToolContext, propositions: readon
 		}, { additionalProperties: false }), { minItems: 1, description: "Look up only findings needing a specific additional search. Include each id once." }),
 	}, { additionalProperties: false });
 	let search: ReturnType<typeof createPropositionCandidateSearch> | undefined;
+	let sourceTopics: Map<string, string[]> | undefined;
 	const continuations = new Map<string, CandidateRequest>();
 	const tokens = new Map<string, string>();
 	function lookup(requests: readonly CandidateLookup[]): AuditorCandidateBatch {
@@ -177,7 +165,11 @@ export function prepareAuditorReview(ctx: GraphToolContext, propositions: readon
 			if (!query || query.id !== request.id) throw new Error("Unknown cursor for this finding and audit. Start a fresh lookup without cursor.");
 			return query;
 		});
-		search ??= createPropositionCandidateSearch(getGraph(deps.graphStore).nodes, sourceId, sourceDetails);
+		if (!search) {
+			const graphNodes = getGraph(deps.graphStore).nodes;
+			sourceTopics = buildSourceSignatures(graphNodes, sourceDetails, sourceId, propositions).topics;
+			search = createPropositionCandidateSearch(graphNodes, sourceId, sourceDetails, propositions);
+		}
 		const batch = propositionCandidateBatch(search, propositions, queries);
 		const ids = new Set(batch.candidates.flatMap(({ sessions }) => sessions));
 		if (sourceId) ids.add(sourceId);
@@ -197,7 +189,9 @@ export function prepareAuditorReview(ctx: GraphToolContext, propositions: readon
 			...(sourceId && { sourceId }),
 			sources: Object.fromEntries([...ids].flatMap((id) => {
 				const detail = sourceDetails.get(id);
-				return detail ? [[id, detail]] : [];
+				const topics = sourceTopics?.get(id);
+				if (!detail && !topics?.length) return [];
+				return [[id, { ...(detail ?? { title: id }), ...(topics?.length ? { topics } : {}) }]];
 			})),
 		};
 	}

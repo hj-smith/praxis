@@ -25,14 +25,14 @@ import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { stores } from "./stores.ts";
 import { collectScienceFigures, figureFetch } from "./science-figure-sources.ts";
 import { prepareSciencePreviews, rankScienceCandidates, scienceContactSheet, type FigurePreview, type ScienceSearchPlan } from "./science-figure-ranking.ts";
-import { groundedScienceSchematic, inlineScienceDiagram, knownScienceFallback, lessonSearchTerms, renderQuestionDiagram, renderQuestionSetup, renderScienceFallback, renderScienceSchematic, type FigureFallbackAsset, type ScienceFallback } from "./science-figure-fallback.ts";
+import { extractDiagramMarkdown, inlineScienceDiagram, inlineScienceFallback, renderQuestionDiagram, renderQuestionSetup, renderScienceFallback, renderScienceSchematic, type FigureFallbackAsset, type ScienceFallback } from "./science-figure-fallback.ts";
 
 export const PRIMARY_ILLUSTRATE_MODEL = "codex/gpt-image-2" as const;
 /** Plans and draws the 图示 when Settings → model services leaves 图示 unset. */
 const VISUAL_DEFAULT_MODEL = "group/smart-split";
 const IMAGE_GENERATION_TIMEOUT_MS = 90_000;
 const EMPTY_SEARCH_TTL_MS = 60 * 60 * 1000;
-const LESSON_SEARCH_BUDGET_MS = 25_000;
+const LESSON_SEARCH_BUDGET_MS = 45_000;
 const VISUAL_AID_MAX_CHARS = 1_800;
 
 /** Keep only the active question and a concise summary of necessary course context;
@@ -524,24 +524,27 @@ async function planScienceSearch(
 	locale: "zh-CN" | "en",
 	opts?: IllustrateRuntimeOptions,
 	lesson = false,
+	isUnanswered = false,
 ): Promise<ScienceSearchPlan & { fallback?: ScienceFallback }> {
 	const prompt = [
-		"You plan searches for real scientific pictures for a learner. Return JSON only.",
-		'{"coreEntity":"exact English entity, material or named phenomenon","synonyms":["exact alternate names"],"mechanismOrContext":"English words that distinguish what the learner needs to see","queryType":"mechanism","queries":["one narrow English search phrase","one wider or synonymous English search phrase"]}',
-		"Select queryType from mechanism (default), data (experimental spectra, thermal or time series), morphology (microscopy, defects, apparatus), stereo_3d (stereochemistry, geometry, packing).",
-		"Use the standard indexed name as coreEntity, without teaching qualifiers. For an acoustics question on Doppler wavefronts, coreEntity is Doppler effect, not acoustic Doppler effect; put moving sound source, wavefront spacing and wavelength in mechanismOrContext. For a compound or chemical species keep its exact identity. Include exact synonyms, acronyms, alternate spellings, and relevant translations; never substitute a different chemical species.",
+		"You plan visual references for a learner studying any subject (science, math, statistics, computing, economics, history, music, biology, etc.). Return JSON only.",
+		'{"coreEntity":"exact English entity, concept, structure, or named phenomenon","synonyms":["exact alternate names"],"mechanismOrContext":"English words that distinguish what the learner needs to see","queryType":"mechanism","queries":["one narrow English search phrase","one wider or synonymous English search phrase"]}',
+		"Select queryType from mechanism (default), data (curves, distributions, spectra, time series), morphology (microscopy, anatomy, artifacts, apparatus), stereo_3d (geometry, stereochemistry, spatial packing).",
+		"Use the standard indexed name as coreEntity, without teaching qualifiers. For a compound or chemical species keep its exact identity. Include exact synonyms, acronyms, alternate spellings, and relevant translations; never substitute a different entity.",
 		"Return two different search phrases of one to five words each. One should be the coreEntity or a standard alternate name as it occurs in encyclopedias, the other a standard technical phrase that occurs verbatim in figure captions. Do not copy the question, list all its details, or append diagram or figure.",
-		"For a named material, keep at least one material-specific query with its abbreviation or accepted full name and its property. For a financial question, use the precise accounting operation (such as loan loss write-off or payroll journal entry) and drop generic bank terms from the narrow query.",
+		"Keep queries specific to the exact process, mechanism, or relation asked in the question rather than generic discipline words.",
 		'For a Chinese question, include "chineseQuery" with a concise Chinese encyclopedia topic and Chinese exact equivalents in synonyms.',
 		lesson ? [
-			'Also include "fallback": {"caption":"one takeaway in the learner language","panels":[{"title":"first state","labels":["1–3 short facts or object labels"]},{"title":"second state","labels":["1–3 short facts or object labels"]}],"link":"concise causal relation"}. Use 2 or 3 panels with contrasting states or an observable physical mechanism. Do not repeat the question or print the answer to a pending question.',
-			'For a known mathematical relation add fallback.plot = {"x":{"label":"units","min":0,"max":1},"y":{"label":"units"},"series":[{"label":"caption","expr":"known expression in x","params":{}}]}. Preserve given units, do not invent measurements or display the numeric solution.',
-			'For a molecule or reaction add fallback.chem in chem-fence syntax using exact valid SMILES. Never swap chemically distinct entities.',
-			locale === "zh-CN" ? "Write fallback caption and labels in Simplified Chinese." : "Write fallback caption and labels in English.",
+			'Also include "fallback" choosing the single most suitable visualization for this question:',
+			'- Use {"kind":"plot","caption":"...","plot":{"x":{"label":"axis with units","min":0,"max":10},"y":{"label":"axis with units","log":false},"series":[{"label":"curve name","expr":"expression in x","params":{}}],"marks":[{"x":5,"label":"reference point"}]}} whenever the question involves a quantitative/functional relation, equation, statistical distribution, curve comparison, or numerical trend. Expression rules: variable MUST be x; put constants in params; allowed operators/functions are + - * / ^ pi e exp ln log10 log sqrt abs sin cos tan pow min max clamp step smoothstep logistic (never use Math.* or **). Preserve given units and do not invent measurements.',
+			'- Use {"kind":"chem","caption":"...","chem":"VALID_SMILES | label"} (multiple lines or "REACTANT1 + REACTANT2 >> PRODUCT | label") whenever the question is about specific chemical molecules, isomers, functional groups, or chemical reactions. Use exact valid SMILES only; never swap chemically distinct species. When the question is unanswered, draw the given reactants or compared molecules without revealing the asked product.',
+			'- Use {"kind":"diagram","caption":"...","panels":[{"title":"stage or state","labels":["1-3 short labels"]},{"title":"next or contrasting state","labels":["1-3 short labels"]}],"link":"concise causal or structural relation"} for structural, spatial, procedural, historical, biological, musical, algorithmic, or conceptual relationships that are neither a pure mathematical plot nor a pure chemical structure. The panels serve as a backup while a dedicated SVG concept diagram is drawn.',
+			spoilerRule(isUnanswered),
+			locale === "zh-CN" ? "Write fallback caption, axis labels, chemical labels, and panel text in Simplified Chinese." : "Write fallback caption, axis labels, chemical labels, and panel text in English.",
 		].join("\n") : "",
 		locale === "zh-CN" ? "The question may be in Chinese. Translate the exact entity and technical terms accurately." : "",
 	].join("\n");
-	const raw = await lightModelText(prompt, text.slice(0, 4_000), lesson ? 9_500 : 30_000, opts, lesson ? "lesson-search-plan" : "search-plan");
+	const raw = await lightModelText(prompt, text.slice(0, 4_000), lesson ? 26_000 : 30_000, opts, lesson ? "lesson-search-plan" : "search-plan");
 	return JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, "")) as ScienceSearchPlan & { fallback?: ScienceFallback };
 }
 
@@ -575,7 +578,7 @@ async function chooseScienceFigures(
 		"Clarity (0–20): 16–20 readable focused figure, 10–15 slightly dense or less accessible labels. Give 0 to visible watermarks, illegible detail, or six or more cluttered subfigures.",
 		"Source (0–15): 13–15 peer-reviewed open-access article or authoritative textbook, 10–12 Wikipedia article or arXiv, 5–9 Commons without article context, 0–4 commercial or uncredited source.",
 		spoilerRule(isUnanswered),
-		"An accounting illustration of lending is not applicable to repayment, interest, payroll or write-off unless the image clearly shows that specific operation. Avoid showing unlabeled numerical answers to a question still being answered.",
+		"An illustration of a broader category is not applicable to a specific sub-process or counter-case unless the image clearly shows the asked mechanism or operation. Avoid showing unlabeled numerical answers to a question still being answered.",
 		"If two cells show substantially the same figure or add no distinct teaching value, set duplicateOf to the id of the better cell on the weaker row.",
 		'Return JSON only: {"scores":[{"id":1,"accuracy":38,"fit":25,"clarity":18,"source":12,"duplicateOf":null}]}. Score each numbered cell exactly once.',
 	].join("\n");
@@ -741,14 +744,19 @@ async function lightModelText(
 	const smart = process.env.LH_PUBLIC_DESKTOP_BUILD !== "1" && piModels().getModel("custom", VISUAL_DEFAULT_MODEL)
 		? { provider: "custom", id: VISUAL_DEFAULT_MODEL, thinkingLevel: "low" as const } : null;
 	const preferCheap = purpose === "search-plan" || purpose === "lesson-search-plan" || purpose === "visual-plan";
+	const models = piModels();
+	const usable = <T extends { provider: string; id: string }>(candidate: T | null | undefined): T | null =>
+		candidate && !isExternalCliProvider(candidate.provider) && Boolean(models.getModel(candidate.provider, candidate.id)) ? candidate : null;
 	const spec =
-		(preferCheap && cheap && !isExternalCliProvider(cheap.provider) ? cheap : null) ??
-		(chosen && !isExternalCliProvider(chosen.provider) ? chosen : null) ??
+		(preferCheap ? usable(cheap) : null) ??
+		usable(chosen) ??
 		smart ??
-		(cheap && !isExternalCliProvider(cheap.provider) ? cheap : null) ??
-		(strong && !isExternalCliProvider(strong.provider) ? strong : null);
+		usable(cheap) ??
+		usable(strong);
 	if (!spec) throw new Error("No API model is set for visual aids (Settings → model services → 图示).");
-	const cappedLevel = purpose === "visual-plan" ? "minimal" as const : purpose ? "low" as const : undefined;
+	const cappedLevel = purpose === "visual-plan" || purpose === "lesson-search-plan" || purpose === "search-plan"
+		? "minimal" as const
+		: purpose ? "low" as const : undefined;
 	const engine = piEngineForSpec(cappedLevel ? { ...spec, thinkingLevel: cappedLevel } : spec, false);
 	if (image && !engine.model.input.includes("image")) throw new Error("The visual-aid model does not support images.");
 	const agent = new Agent({
@@ -883,7 +891,7 @@ const visualAidJobs = new Map<string, Promise<VisualAidResponse>>();
  *  fallback is not kept; an empty search is kept briefly and can be retried later. */
 export function cachedVisualAid(req: VisualAidRequest, opts?: IllustrateRuntimeOptions): Promise<VisualAidResponse> {
 	const key = createHash("sha256")
-		.update(JSON.stringify([req.kind === "search" ? "science-search-v3" : req.kind, req.locale, Boolean(req.isUnansweredQuestion), req.text]))
+		.update(JSON.stringify([req.kind === "search" ? "science-search-v4" : req.kind, req.locale, Boolean(req.isUnansweredQuestion), req.text]))
 		.digest("hex")
 		.slice(0, 32);
 	const dir = path.join(opts?.illustrationsDir ?? PATHS.illustrations, "aids");
@@ -935,61 +943,96 @@ async function lessonScienceAid(
 	let deadline: ReturnType<typeof setDeadline> | number | undefined;
 	const budget = new Promise<undefined>((resolve) => {
 		// Leave room for PNG encoding, atomic cache writes and the response after remote work stops.
-		deadline = setDeadline(() => resolve(undefined), LESSON_SEARCH_BUDGET_MS - 4_800);
+		deadline = setDeadline(() => resolve(undefined), LESSON_SEARCH_BUDGET_MS - 3_500);
 	});
 	const jobOptions = { ...opts, signal };
 	const zh = locale === "zh-CN";
 	const dir = opts?.illustrationsDir ?? PATHS.illustrations;
 	const caption = zh ? "科学参考配图" : "Scientific reference figure";
-	const grounded = groundedScienceSchematic(text, locale);
-	const known = knownScienceFallback(text, locale, isUnanswered);
-	const original = inlineScienceDiagram(text);
-	const groundedAsset = grounded ? renderScienceSchematic(grounded, locale, false) : undefined;
+	const inlineFallback = inlineScienceFallback(text, locale);
+	const inlineSvg = inlineScienceDiagram(text);
 
-	let local: FigureFallbackAsset | undefined;
-	let raster: IllustrateItem | undefined;
+	let inlineAsset: FigureFallbackAsset | undefined;
+	let structuredAsset: FigureFallbackAsset | undefined;
+	let diagramAsset: FigureFallbackAsset | undefined;
 	let schematic: FigureFallbackAsset | undefined;
-	const shortText = text.replace(/\x60{3}[\s\S]*?\x60{3}/g, "").trim().slice(0, 4_000);
-	const plan = planScienceSearch(shortText, locale, jobOptions, true);
-	const indexed = lessonSearchTerms(shortText);
-	const found = findScienceFigures(shortText, () => indexed ? Promise.resolve(indexed) : plan, caption, isUnanswered, jobOptions, true).catch(() => undefined);
+	let planFallbackCaption: string | undefined;
+	let diagramJob: Promise<void> | undefined;
+	let diagramTimer: ReturnType<typeof setDeadline> | number | undefined;
 
-	const prepare = async (value: ScienceFallback) => {
-		local = await renderScienceFallback(value, locale);
+	const shortText = text.replace(/\x60{3}[\s\S]*?\x60{3}/g, "").trim().slice(0, 4_000);
+	const plan = planScienceSearch(shortText, locale, jobOptions, true, isUnanswered);
+	const found = findScienceFigures(shortText, () => plan, caption, isUnanswered, jobOptions, true).catch(() => undefined);
+
+	const inlineJob = (inlineFallback
+		? renderScienceFallback(inlineFallback, locale).then((asset) => { inlineAsset = asset; })
+		: inlineSvg
+			? renderQuestionDiagram(inlineSvg, locale).then((asset) => { inlineAsset = asset; })
+			: undefined)?.catch(() => undefined);
+
+	const startDiagram = () => {
+		if (diagramJob || inlineJob || structuredAsset || signal.aborted) return diagramJob;
+		diagramJob = generateDiagramMarkdownWithLlm(shortText, locale, isUnanswered, jobOptions)
+			.then(async (markdown) => {
+				if (signal.aborted || structuredAsset) return;
+				const extracted = extractDiagramMarkdown(markdown);
+				if (extracted) {
+					diagramAsset = await renderQuestionDiagram(
+						extracted.svg,
+						locale,
+						extracted.caption || planFallbackCaption,
+						zh ? "原理示意图" : "Concept diagram",
+					);
+				}
+			})
+			.catch(() => undefined);
+		return diagramJob;
 	};
-	const localJob = (known ? prepare(known) : original ? renderQuestionDiagram(original, locale).then((asset) => { local = asset; }) : undefined)
-		?.catch(() => undefined);
+
+	if (!inlineJob) {
+		// Launch the general SVG concept diagram in parallel once real network planning starts
+		// (short 300ms yield avoids unnecessary second calls for fast local plot/chem plans).
+		diagramTimer = setDeadline(() => { startDiagram(); }, 300);
+	}
+
 	const plannedJob = plan.then(async ({ fallback }) => {
-		if (fallback) {
+		if (inlineJob) return;
+		if (fallback?.caption) planFallbackCaption = fallback.caption;
+		if (fallback?.panels?.length) {
 			schematic = renderScienceSchematic(fallback, locale);
-			if (!localJob && (fallback.plot || fallback.chem)) await prepare(fallback);
 		}
-	}).catch(() => undefined);
-	const imageJob = !known && !original ? generateEducationalImage({
-		prompt: [
-			"Make one scientifically accurate educational illustration for the question. Show what changes or what should be compared. Show only the relevant physical objects, causal relation, or bookkeeping operation. Use very few labels.",
-			spoilerRule(isUnanswered),
-			isUnanswered ? "Keep requested result cells visibly blank. Do not draw the requested final asset, liability, or equity signs or amounts. Do not print any solution." : "",
-			zh ? "Use Simplified Chinese for essential labels." : "Label in English.",
-			(isUnanswered ? shortText.replace(/\$[^$]*\$/g, "[given value or formula]") : shortText).slice(0, 2_200),
-		].join("\n"),
-		caption: zh ? "本题的概念示意。" : "Conceptual illustration for this question.",
-		model: PRIMARY_ILLUSTRATE_MODEL,
-	}, jobOptions).then((item) => {
-		if (!signal.aborted) raster = { ...item, sourceLabel: zh ? "AI 示意 · " + item.sourceLabel : "AI illustration · " + item.sourceLabel };
-	}).catch(() => undefined) : undefined;
+		if (fallback && (fallback.plot || fallback.chem || fallback.svg)) {
+			try {
+				const rendered = await renderScienceFallback(fallback, locale);
+				if (rendered) {
+					clearDeadline(diagramTimer);
+					structuredAsset = rendered;
+					return;
+				}
+			} catch {
+				// Invalid plot expression or SMILES falls through to the general SVG diagram generator.
+			}
+		}
+		clearDeadline(diagramTimer);
+		await startDiagram();
+	}).catch(async () => {
+		clearDeadline(diagramTimer);
+		await startDiagram();
+	});
 
 	try {
 		const result = await Promise.race([found, budget]);
 		if (result?.items.length) return { ok: true, kind: "search", ...result };
-		if (!local && !raster) {
-			await Promise.race([Promise.allSettled([localJob, plannedJob, imageJob]), budget]);
+		const bestLocal = () => inlineAsset ?? structuredAsset ?? diagramAsset;
+		if (!bestLocal()) {
+			await Promise.race([Promise.allSettled([inlineJob, plannedJob, diagramJob]), budget]);
 		}
-		const available = local ?? schematic ?? groundedAsset ?? renderQuestionSetup(shortText || text, locale);
-		const item = local ? savePreparedFigure(local, dir) : raster ?? (available && savePreparedFigure(available, dir));
+		const available = bestLocal() ?? schematic ?? renderQuestionSetup(shortText || text, locale);
+		const item = available && savePreparedFigure(available, dir);
 		if (!item) throw new Error(zh ? "配图生成超时，请重试。" : "The figure did not finish in time. Try again.");
 		return { ok: true, kind: "search", items: [item], fallbackUsed: true, queryUsed: result?.queryUsed };
 	} finally {
+		clearDeadline(diagramTimer);
 		clearDeadline(deadline);
 		abort.abort();
 	}
