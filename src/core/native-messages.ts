@@ -169,10 +169,17 @@ function tailIgnoringNeutralMarkers<T>(messages: readonly T[]): readonly T[] {
 
 export const SEND_TO_USER_TOOL = "send_to_user";
 
-/** Models sometimes double-escape quotes inside tool arguments (`\"贵\"`);
- *  render them as plain quotes without mutating the native persisted record. */
+/** Models sometimes double-escape quotes or newlines inside tool arguments (`\"贵\"`, `\n`);
+ *  render them cleanly without mutating the native persisted record.
+ *  Literal \n / \t written as text breaks code fences (an svg block shows as raw code).
+ *  A lowercase letter after the backslash is a LaTeX command (\nabla, \neq, \theta) and stays. */
 export function unescapeToolQuotes<T>(value: T): T {
-	if (typeof value === "string") return value.replace(/\\"/g, '"') as T;
+	if (typeof value === "string") {
+		return value
+			.replace(/\\"/g, '"')
+			.replace(/\\n(?![a-z])/g, "\n")
+			.replace(/\\t(?![a-z])/g, "\t") as T;
+	}
 	if (Array.isArray(value)) return value.map(unescapeToolQuotes) as T;
 	if (value && typeof value === "object") {
 		return Object.fromEntries(

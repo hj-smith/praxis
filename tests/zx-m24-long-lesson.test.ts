@@ -410,3 +410,18 @@ test("projectView and sendToUserText unescape double-escaped quotes in questions
 	assert.equal((pendingQuiz?.input as { question: string }).question, '什么是"久期"？');
 	assert.equal((pendingQuiz?.input as { options: Array<{ label: string }> }).options[0]!.label, '"敏感度"');
 });
+
+test("unescapeToolQuotes restores literal \\n and \\t for SVG code fences while preserving LaTeX commands", () => {
+	const rawSvgQuestion = '看下方示意图：\\n```svg\\n<svg viewBox=\\"0 0 100 50\\"><text>A</text></svg>\\n```\\n第一列\\t第二列';
+	assert.equal(
+		unescapeToolQuotes(rawSvgQuestion),
+		'看下方示意图：\n```svg\n<svg viewBox="0 0 100 50"><text>A</text></svg>\n```\n第一列\t第二列',
+	);
+
+	// LaTeX commands starting with \n or \t followed by lowercase letters must stay intact
+	const latex = '若 $\\nabla f \\neq 0$ 且 $\\theta \\times \\tan x = 1$，求极值。\\n下一步：\\t验证边界';
+	assert.equal(
+		unescapeToolQuotes(latex),
+		'若 $\\nabla f \\neq 0$ 且 $\\theta \\times \\tan x = 1$，求极值。\n下一步：\t验证边界',
+	);
+});
