@@ -80,7 +80,7 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
 		if (!window.__lhPluginWindow || window.__lhPluginWindow.disposed) {
 			window.__lhPluginWindow = createPluginWindowOwner({
 				reservedCodeBlockLanguages: [BUILTIN_MERMAID_LANGUAGE], reservedToolNames: reservedToolRendererNames(),
-				fetch: (...args) => fetch(...args), importModule: importPluginModule,
+				fetch: (...args) => fetch(...args), importModule: url => importPluginModule(url, "/plugin-loader.js?v=2"),
 				pathname: () => window.location.pathname, navigate: path => routerRef.current.push(path),
 				openSettings: pluginId => window.dispatchEvent(new CustomEvent("lh:open-plugin-settings", { detail: pluginId })),
 				style: (url, onError) => {
