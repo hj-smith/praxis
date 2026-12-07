@@ -69,17 +69,34 @@ function orderedRoute(targetId: string, nodes: readonly RouteNode[], graph: Rout
 	return postOrder(targetId, graph.parents);
 }
 
+export function createRoutePlanner(nodes: readonly RouteNode[], chains: readonly RouteChain[]) {
+	const graph = indexGraph(nodes, chains);
+	const depths = inferenceDepths(nodes, graph.chains.flatMap(({ conclusion, premises }) =>
+		premises.map((from) => ({ from, to: conclusion }))));
+	for (const parents of graph.parents.values()) {
+		parents.sort((a, b) => depths.get(a)! - depths.get(b)!);
+	}
+	return {
+		fullRoute(targetId: string): string[] {
+			if (!graph.ids.has(targetId)) return [];
+			return postOrder(targetId, graph.parents);
+		},
+		route(targetId: string, states: LearnStates, known: ReadonlySet<string> = new Set()) {
+			const full = graph.ids.has(targetId) ? postOrder(targetId, graph.parents) : [];
+			const stations = full.filter((id) => !known.has(id) && !routeSatisfied(states.get(id)));
+			return {
+				full, stations, skippedCount: full.length - stations.length,
+				chains: full.flatMap((id) => graph.incoming.get(id) ?? []),
+			};
+		},
+	};
+}
+
 export function computeGraphRoute(
 	targetId: string, nodes: readonly RouteNode[], chains: readonly RouteChain[], states: LearnStates,
 	known: ReadonlySet<string> = new Set(),
 ) {
-	const graph = indexGraph(nodes, chains);
-	const full = orderedRoute(targetId, nodes, graph);
-	const stations = full.filter((id) => !known.has(id) && !routeSatisfied(states.get(id)));
-	return {
-		full, stations, skippedCount: full.length - stations.length,
-		chains: full.flatMap((id) => graph.incoming.get(id) ?? []),
-	};
+	return createRoutePlanner(nodes, chains).route(targetId, states, known);
 }
 
 /** Accumulate unique ancestor sets once across the DAG. A cycle and any

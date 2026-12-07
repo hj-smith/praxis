@@ -6,9 +6,9 @@ import { NATIVE_SUBSCRIPTIONS, type NativeSubscriptionProviderId, type NativeSub
 import { Button } from "@/components/ui/button";
 import { notifySettingsSaved } from "@/components/settings-signal";
 import { ConnectionDialog, ConnectionFooter, ConnectionRow } from "./connection-controls";
-import { ChatGPTConnection } from "./chatgpt-connection";
+import { ChatGPTConnection, useChatGPTUnavailable } from "./chatgpt-connection";
 import { Toggle } from "./controls";
-import { useNativeSubscriptionBridge, subscriptionError, subscriptionStatusError } from "./subscription-client";
+import { useNativeSubscriptionBridge, isSubscriptionUnavailableError, subscriptionError, subscriptionStatusError } from "./subscription-client";
 import type { CloseOutcome } from "@/components/interaction-layers";
 
 export const COPILOT_POLICY_NOTICE = "Pi's native Copilot sign-in may enable additional models whose policy is not yet configured. Models explicitly disabled by policy are not enabled. Organization restrictions still apply.";
@@ -16,7 +16,13 @@ export const SUBSCRIPTION_BACKGROUND_HINT = "Allow Praxis helper agents and auto
 export function subscriptionNotice(label: string, web = false, t: T = englishT): string { return t("settings.subscriptionNotice", { provider: label, location: t(web ? "settings.subscriptionWeb" : "settings.subscriptionLocal") }); }
 export function subscriptionDisconnectCopy(label: string, web = false, t: T = englishT): string { return t("settings.subscriptionDisconnect", { provider: label, location: t(web ? "settings.subscriptionMachine" : "settings.subscriptionDevice") }); }
 export function emptySubscriptionStatus(providerId: NativeSubscriptionProviderId): NativeSubscriptionStatus { return { providerId, available: false, connected: false, pending: false, allowBackgroundUse: true, connectionId: null, epoch: 0, authorityRevision: 0, revision: 0 }; }
-const Context = createContext({ statuses: [] as NativeSubscriptionStatus[], busy: false, error: null as string | null, open: (_providerId: NativeSubscriptionProviderId) => {} });
+const Context = createContext({ statuses: [] as NativeSubscriptionStatus[], unavailable: false, busy: false, error: null as string | null, open: (_providerId: NativeSubscriptionProviderId) => {} });
+
+export function useSubscriptionsUnavailable(): boolean {
+	const nativeUnavailable = useContext(Context).unavailable;
+	const chatgptUnavailable = useChatGPTUnavailable();
+	return nativeUnavailable || chatgptUnavailable;
+}
 
 export function NativeSubscriptionUIProvider({ children }: { children: React.ReactNode }) {
 	const t = useT();
@@ -25,6 +31,7 @@ export function NativeSubscriptionUIProvider({ children }: { children: React.Rea
 	const bridge = useNativeSubscriptionBridge();
 	const web = typeof window !== "undefined" && bridge !== window.lh?.subscriptions;
 	const [statuses, setStatuses] = useState<NativeSubscriptionStatus[]>([]);
+	const [unavailable, setUnavailable] = useState(false);
 	const [dialog, setDialog] = useState<NativeSubscriptionProviderId | null>(null);
 	const [view, setView] = useState<"connection" | "manage">("connection");
 	const [confirm, setConfirm] = useState(false), [promptValue, setPromptValue] = useState("");
@@ -44,8 +51,17 @@ export function NativeSubscriptionUIProvider({ children }: { children: React.Rea
 				const next = values.find((s) => s.providerId === providerId), old = statusesRef.current.find((s) => s.providerId === providerId);
 				return next && (!old || next.revision >= old.revision) ? next : old ?? emptySubscriptionStatus(providerId);
 			});
-			statusesRef.current = accepted; setStatuses(accepted);
-		} catch (cause) { if (mounted.current && request === sequence.current) setError(subscriptionError(cause, currentT.current("settings.desktopUnavailable"))); }
+			statusesRef.current = accepted; setStatuses(accepted); setUnavailable(false);
+		} catch (cause) {
+			if (mounted.current && request === sequence.current) {
+				if (isSubscriptionUnavailableError(cause)) {
+					setUnavailable(true);
+					setError(null);
+				} else {
+					setError(subscriptionError(cause, currentT.current("settings.desktopUnavailable")));
+				}
+			}
+		}
 	}
 	useEffect(() => {
 		mounted.current = true; void refresh();
@@ -83,7 +99,7 @@ export function NativeSubscriptionUIProvider({ children }: { children: React.Rea
 		catch (cause) { if (mounted.current && generation.current === owner) setError(subscriptionError(cause, t("settings.signInFailed"))); }
 		finally { if (mounted.current && generation.current === owner) setOperation(null); }
 	}
-	return <Context.Provider value={{ statuses, busy: !!operation, error: dialog ? null : error, open }}>
+	return <Context.Provider value={{ statuses, unavailable, busy: !!operation, error: dialog ? null : error, open }}>
 		{children}
 		{dialog && descriptor && status && <ConnectionDialog key={`${dialog}:${view}:${confirm}`} label={t("settings.connectionLabel", { provider: descriptor.label })} testid="subscription-connection-dialog" backdropTestid="subscription-dialog-backdrop" busy={busy} onClose={close}>
 			<h2 className="text-sm font-semibold text-foreground">{descriptor.label}</h2>
@@ -140,6 +156,8 @@ export function SubscriptionConnections({ setup = false }: { setup?: boolean }) 
 	// keeps its existing compact labels; dialogs and actions are untouched.
 	const labelClassName = setup ? undefined : "font-prose text-(length:--lh-prose-size) text-foreground";
 	const { error } = useContext(Context);
+	const unavailable = useSubscriptionsUnavailable();
+	if (unavailable) return null;
 	return <div className="space-y-3" data-testid="subscription-connections">
 		<ChatGPTConnection setup={setup} labelClassName={labelClassName} />
 		{error && <p role="alert" className="text-xs text-error">{error}</p>}

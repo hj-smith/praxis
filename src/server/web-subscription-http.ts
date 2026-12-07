@@ -43,8 +43,15 @@ export async function pairedSubscriptionStatusResponse() {
 	}, { headers: HEADERS });
 }
 
+export const WEB_SUBSCRIPTIONS_UNAVAILABLE_CODE = "desktop_owned_unavailable" as const;
+
 export async function subscriptionControlsResponse(request: Request): Promise<Response> {
-	if (!webSubscriptionsEnabled()) return error("Web subscription controls are unavailable in desktop-owned mode.", 404);
+	if (!webSubscriptionsEnabled()) {
+		return Response.json(
+			{ error: "Web subscription controls are unavailable in desktop-owned mode.", code: WEB_SUBSCRIPTIONS_UNAVAILABLE_CODE },
+			{ status: 404, headers: HEADERS },
+		);
+	}
 	try {
 		if (request.method === "GET") return Response.json(await webSubscriptionStatus(), { headers: HEADERS });
 		if (request.method !== "POST") return error("Unsupported method.", 405);

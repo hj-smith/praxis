@@ -50,7 +50,7 @@ function truncateForEmbedding(text: string, numCtx: number): string {
 	return text.slice(0, end);
 }
 
-export interface RecallOptions { limit?: number; deep?: boolean }
+export interface RecallOptions { limit?: number; deep?: boolean; backgroundVectors?: boolean }
 export interface RecallEvidence { id: string; score: number; reason: string }
 export type RecallJudge = (query: string, candidates: RecallResult[], signal: AbortSignal) => Promise<RecallEvidence[]>;
 
@@ -403,8 +403,18 @@ export function createRecallService(deps: RecallDependencies) {
 		return result;
 	}
 
-	async function readableIndex(): Promise<RecallCache> {
-		if (!building) return index();
+	async function readableIndex(backgroundVectors = false): Promise<RecallCache> {
+		if (!building) {
+			if (!backgroundVectors) return index();
+			const lexical = await index(false, false);
+			if (deps.embedding && vectorAvailable !== false) {
+				const identity = `${deps.embedding.url}:${deps.embedding.model}`;
+				const vectors = lexical.embeddings?.identity === identity ? lexical.embeddings.vectors : undefined;
+				const missing = lexical.documents.some((doc) => !vectors || vectors[embeddingKey(doc)] === undefined);
+				if (missing) void index(false, true).catch(() => {});
+			}
+			return lexical;
+		}
 		const snapshot = deps.cache.committedIndex();
 		if (!snapshot) return { builtAt: "", documents: [], chains: [], shards: {}, skipped: [] };
 		const policy = resolvePolicy(deps.policy());
@@ -435,7 +445,8 @@ export function createRecallService(deps: RecallDependencies) {
 	async function recall(query: string, limitOrOptions: number | RecallOptions = 6, deep = false): Promise<RecallResult[]> {
 		const limit = typeof limitOrOptions === "number" ? limitOrOptions : limitOrOptions.limit ?? 6;
 		const evidenceMode = typeof limitOrOptions === "number" ? deep : limitOrOptions.deep === true;
-		const current = await readableIndex();
+		const backgroundVectors = typeof limitOrOptions === "number" ? false : limitOrOptions.backgroundVectors === true;
+		const current = await readableIndex(backgroundVectors);
 		const candidates = await searchRecallAsync(current, query, evidenceMode ? 15 : limit,
 			deps.cache.readFeedback(), await queryEmbeddings(current, query), yieldTurn);
 		if (!evidenceMode || !deps.judge || candidates.length === 0) return candidates.slice(0, limit);

@@ -356,43 +356,89 @@ export function undoGraphRefactor(id?: string) {
  *  whole map. The updatedAt stamp exists for future live-physics conflict
  *  handling (a browser commit must be able to detect "the graph changed
  *  underneath me"); reads just return the map. */
+interface CachedPositions {
+	mtimeMs: number;
+	size: number;
+	positions: Record<string, Position>;
+}
+let positionsCache: CachedPositions | undefined;
+
 function readPositionMap(): Record<string, Position> {
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(POSITIONS_FILE);
+	} catch (error) {
+		positionsCache = undefined;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+		throw new StoreFileError(POSITIONS_FILE, error instanceof Error ? error.message : String(error));
+	}
+	if (positionsCache && positionsCache.mtimeMs === stat.mtimeMs && positionsCache.size === stat.size) {
+		return { ...positionsCache.positions };
+	}
 	const parsed = readJsonIfExists(POSITIONS_FILE);
-	if (parsed === undefined) return {};
+	if (parsed === undefined) {
+		positionsCache = undefined;
+		return {};
+	}
 	if (!isRecord(parsed) || !isRecord(parsed.positions)) throw new StoreFileError(POSITIONS_FILE, "内容格式不对");
 	const out: Record<string, Position> = {};
 	for (const [id, value] of Object.entries(parsed.positions)) {
 		if (isPosition(value)) out[id] = { x: value.x, y: value.y };
 	}
-	return out;
+	positionsCache = { mtimeMs: stat.mtimeMs, size: stat.size, positions: out };
+	return { ...out };
 }
 
 function writePositionMap(positions: Record<string, Position>): void {
 	fs.mkdirSync(path.dirname(POSITIONS_FILE), { recursive: true });
 	writeFileAtomicSync(POSITIONS_FILE, JSON.stringify({ positions, updatedAt: new Date().toISOString() }, null, "\t"));
+	positionsCache = undefined;
 }
 
 const isPosition = (v: unknown): v is Position =>
 	isRecord(v) && typeof v.x === "number" && Number.isFinite(v.x) && typeof v.y === "number" && Number.isFinite(v.y);
 
+interface CachedSources {
+	mtimeMs: number;
+	size: number;
+	sources: Record<string, NotesSource>;
+}
+let sourcesCache: CachedSources | undefined;
+
 /** sources.json — { id: NotesSource }. Read-modify-write, NOT append-only:
  *  the usage log lives inside the record (like a chat's JSON file). */
 function readSourceMap(): Record<string, NotesSource> {
 	assertGraphFormat();
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(SOURCES_FILE);
+	} catch (error) {
+		sourcesCache = undefined;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+		throw new StoreFileError(SOURCES_FILE, error instanceof Error ? error.message : String(error));
+	}
+	if (sourcesCache && sourcesCache.mtimeMs === stat.mtimeMs && sourcesCache.size === stat.size) {
+		return { ...sourcesCache.sources };
+	}
 	const parsed = readJsonIfExists(SOURCES_FILE);
-	if (parsed === undefined) return {};
+	if (parsed === undefined) {
+		sourcesCache = undefined;
+		return {};
+	}
 	if (!isRecord(parsed)) throw new StoreFileError(SOURCES_FILE, "内容格式不对");
 	const out: Record<string, NotesSource> = {};
 	for (const [id, value] of Object.entries(parsed)) {
 		if (isNotesSource(value)) out[id] = value;
 	}
-	return out;
+	sourcesCache = { mtimeMs: stat.mtimeMs, size: stat.size, sources: out };
+	return { ...out };
 }
 
 function writeSourceMap(map: Record<string, NotesSource>): void {
 	fs.mkdirSync(path.dirname(SOURCES_FILE), { recursive: true });
 	ensureGraphFormat(); // the lazy format stamp (graph-format.ts)
 	writeFileAtomicSync(SOURCES_FILE, JSON.stringify(map, null, "\t"), { allowInPlaceFallback: true });
+	sourcesCache = undefined;
 }
 
 const isNotesSource = (v: unknown): v is NotesSource =>

@@ -21,6 +21,16 @@ import { sessionFileNames } from "../core/session-files.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 import { readJsonIfExists, StoreFileError } from "./read-file.ts";
 
+interface CachedChatEntry {
+	mtimeMs: number;
+	size: number;
+	record: ChatRecord;
+	summary?: ChatSummary;
+	summaryWithFiles?: ChatSummary;
+}
+
+const chatCache = new Map<string, CachedChatEntry>();
+
 function chatFile(id: string): string {
 	if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`Invalid chat id: ${id}`);
 	return path.join(/* turbopackIgnore: true */ PATHS.chats, `${id}.json`);
@@ -57,16 +67,64 @@ function createChat(title: string, kind?: "practice", language?: import("../core
 /** Stamp unstamped and older records lazily. Preserve a newer stamp and
  * the record's additional fields when a known field is updated. */
 function writeChat(record: ChatRecord): void {
+	const file = chatFile(record.id);
 	const version = Math.max(typeof record.version === "number" ? record.version : CURRENT_CHAT_VERSION, CURRENT_CHAT_VERSION);
-	writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version }, null, "\t"), { allowInPlaceFallback: true });
+	writeFileAtomicSync(file, JSON.stringify({ ...record, version }, null, "\t"), { allowInPlaceFallback: true });
+	chatCache.delete(file);
+}
+
+function readChatCached(id: string): CachedChatEntry | null {
+	const file = chatFile(id);
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(file);
+	} catch (error) {
+		chatCache.delete(file);
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw new StoreFileError(file, error instanceof Error ? error.message : String(error));
+	}
+	const hit = chatCache.get(file);
+	if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+		return hit;
+	}
+	const parsed = readJsonIfExists(file);
+	if (parsed === undefined) {
+		chatCache.delete(file);
+		return null;
+	}
+	if (parsed === null) {
+		chatCache.delete(file);
+		throw new StoreFileError(file, "内容格式不对");
+	}
+	const entry: CachedChatEntry = { mtimeMs: stat.mtimeMs, size: stat.size, record: parsed as ChatRecord };
+	chatCache.set(file, entry);
+	return entry;
 }
 
 function getChat(id: string): ChatRecord | null {
-	const file = chatFile(id);
-	const parsed = readJsonIfExists(file);
-	if (parsed === undefined) return null;
-	if (parsed === null) throw new StoreFileError(file, "内容格式不对");
-	return parsed as ChatRecord;
+	const entry = readChatCached(id);
+	return entry ? { ...entry.record } : null;
+}
+
+function buildChatSummary(entry: CachedChatEntry, includeFileNames: boolean): ChatSummary {
+	if (includeFileNames && entry.summaryWithFiles) return { ...entry.summaryWithFiles };
+	if (!includeFileNames && entry.summary) return { ...entry.summary };
+	const record = entry.record;
+	const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, ...summary } = record;
+	const base: ChatSummary = {
+		...summary,
+		kind: summary.kind ?? "teach",
+		messageCount: messages.length,
+		phase: phaseAt3Lh(messages),
+		pendingQuestion: danglingQuestionOf(messages) !== null,
+		pendingProblem: activeProblemOf(messages) !== null,
+	};
+	entry.summary = base;
+	if (!includeFileNames) return { ...base };
+	const fileNames = sessionFileNames(messages);
+	const withFiles: ChatSummary = fileNames.length ? { ...base, fileNames } : base;
+	entry.summaryWithFiles = withFiles;
+	return { ...withFiles };
 }
 
 function summarizeChats(loadedRecords: ChatRecord[] | undefined, includeUnreadable: boolean): ChatSummary[] {
@@ -82,22 +140,10 @@ function summarizeChats(loadedRecords: ChatRecord[] | undefined, includeUnreadab
 		.flatMap<ChatSummary>((filename) => {
 			const id = filename.slice(0, -5);
 			try {
-				const record = getChat(id);
-				if (record === null) return [];
-				const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, ...summary } = record;
-				const result: ChatSummary = {
-					...summary,
-					kind: summary.kind ?? "teach",
-					messageCount: messages.length,
-					phase: phaseAt3Lh(messages),
-					pendingQuestion: danglingQuestionOf(messages) !== null,
-					pendingProblem: activeProblemOf(messages) !== null,
-				};
-				if (includeUnreadable) {
-					const fileNames = sessionFileNames(messages);
-					if (fileNames.length) result.fileNames = fileNames;
-				}
-				loadedRecords?.push(record);
+				const entry = readChatCached(id);
+				if (entry === null) return [];
+				const result = buildChatSummary(entry, includeUnreadable);
+				loadedRecords?.push({ ...entry.record });
 				return [result];
 			} catch (error) {
 				if (!includeUnreadable) return [];
@@ -264,7 +310,9 @@ function deleteChat(id: string): boolean {
 	const file = chatFile(id);
 	try {
 		fs.unlinkSync(file);
+		chatCache.delete(file);
 	} catch (error) {
+		chatCache.delete(file);
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
 		throw new StoreFileError(file, error instanceof Error ? error.message : String(error));
 	}

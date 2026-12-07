@@ -29,6 +29,7 @@ interface AidRequest {
 const STORAGE_PREFIX = "lh:visual-aid:v3:";
 const memoryAidCache = new Map<string, CachedVisualAidPayload>();
 const loadingSlots = new Set<string>();
+const loadingStartedAt = new Map<string, number>();
 const failedSlots = new Set<string>();
 const inflight = new Map<string, Promise<void>>();
 const shownKind = new Map<string, VisualAidKind | null>();
@@ -76,6 +77,7 @@ function loadAid(subjectId: string, kind: VisualAidKind, request: AidRequest): P
 	const running = inflight.get(key);
 	if (running) return running;
 	loadingSlots.add(key);
+	loadingStartedAt.set(key, Date.now());
 	failedSlots.delete(key);
 	notifyListeners();
 	const job = (async () => {
@@ -97,16 +99,19 @@ function loadAid(subjectId: string, kind: VisualAidKind, request: AidRequest): P
 				...(typeof data.markdown === "string" ? { markdown: data.markdown } : {}),
 				...(Array.isArray(data.items) ? { items: data.items } : {}),
 			});
-			if (kind === "search") {
+			if (kind === "search" || kind === "image") {
 				for (const item of data.items ?? []) {
-					const image = new window.Image();
-					image.src = item.imageUrl;
+					if (typeof window.Image === "function") {
+						const image = new window.Image();
+						image.src = item.imageUrl;
+					}
 				}
 			}
 		} catch {
 			failedSlots.add(key);
 		} finally {
 			loadingSlots.delete(key);
+			loadingStartedAt.delete(key);
 			inflight.delete(key);
 			notifyListeners();
 		}
@@ -118,6 +123,7 @@ function loadAid(subjectId: string, kind: VisualAidKind, request: AidRequest): P
 export function clearVisualAidCacheForTests(): void {
 	memoryAidCache.clear();
 	loadingSlots.clear();
+	loadingStartedAt.clear();
 	failedSlots.clear();
 	inflight.clear();
 	shownKind.clear();
@@ -151,9 +157,12 @@ const copy = {
 		diagram: "Schematic",
 		image: "AI Figure",
 		search: "Search Figure",
-		loadingDiagram: "Drawing the schematic in the background — you can keep answering.",
-		loadingImage: "Generating the AI figure in the background — you can keep answering.",
+		loadingDiagram: "Drawing the schematic (~30s) — you can keep answering.",
+		loadingImage: "Generating the AI figure (~30s) — you can keep answering.",
 		loadingSearch: "Searching scientific figures…",
+		drawingShort: "Drawing (~30s)",
+		searchingShort: "Searching…",
+		elapsedSuffix: (sec: number) => ` (${sec}s elapsed)`,
 		ready: "ready",
 		hide: "Hide visual",
 		failed: "This one did not come out well.",
@@ -164,9 +173,12 @@ const copy = {
 		diagram: "原理示意图",
 		image: "AI 生成配图",
 		search: "搜科学配图",
-		loadingDiagram: "正在后台绘制示意图，可以先继续答题。",
-		loadingImage: "正在后台生成配图，可以先继续答题。",
+		loadingDiagram: "正在画示意图，约半分钟，可以先继续答题。",
+		loadingImage: "正在画，约半分钟，可以先继续答题。",
 		loadingSearch: "正在检索科学配图…",
+		drawingShort: "正在画，约半分钟",
+		searchingShort: "检索中…",
+		elapsedSuffix: (sec: number) => `（已用 ${sec} 秒）`,
 		ready: "已就绪",
 		hide: "收起图示",
 		failed: "这次没画好。",
@@ -224,6 +236,7 @@ export function VisualAidControls({
 					const isActive = active === kind;
 					const isLoading = loadingSlots.has(key);
 					const isReady = !isLoading && Boolean(readCachedAid(subjectId, kind));
+					const loadingShort = kind === "search" ? labels.searchingShort : labels.drawingShort;
 					return (
 						<button
 							key={kind}
@@ -231,7 +244,8 @@ export function VisualAidControls({
 							data-testid={`visual-aid-btn-${kind}`}
 							data-ready={isReady ? "" : undefined}
 							aria-pressed={isActive}
-							aria-label={isReady ? `${label} · ${labels.ready}` : label}
+							title={isLoading ? `${label} · ${loadingShort}` : undefined}
+							aria-label={isReady ? `${label} · ${labels.ready}` : isLoading ? `${label} · ${loadingShort}` : label}
 							onClick={(event) => {
 								event.stopPropagation();
 								shownKind.set(subjectId, isActive ? null : kind);
@@ -250,6 +264,7 @@ export function VisualAidControls({
 						>
 							{isLoading ? <Loader2Icon className="size-3.5 animate-spin" /> : <Icon className="size-3.5" />}
 							<span>{label}</span>
+							{isLoading && isActive && <span className="text-[11px] text-muted-foreground">· {loadingShort}</span>}
 							{isReady && !isActive && <span aria-hidden className="size-1.5 rounded-full bg-primary" />}
 						</button>
 					);
@@ -265,11 +280,29 @@ export function VisualAidPanel({ subjectId, className }: { subjectId: string; cl
 	const labels = copy[locale];
 	useVisualAidUpdates();
 	const kind = shownKind.get(subjectId) ?? null;
+	const key = kind ? slotKey(subjectId, kind) : "";
+	const isLoading = Boolean(kind && loadingSlots.has(key));
+	const [elapsedSec, setElapsedSec] = useState(0);
+	useEffect(() => {
+		if (!isLoading) {
+			setElapsedSec(0);
+			return;
+		}
+		const update = () => {
+			const started = loadingStartedAt.get(key);
+			setElapsedSec(started ? Math.max(0, Math.floor((Date.now() - started) / 1000)) : 0);
+		};
+		update();
+		const timer = setInterval(update, 1000);
+		return () => clearInterval(timer);
+	}, [isLoading, key]);
 	if (!kind) return null;
-	const key = slotKey(subjectId, kind);
 	const cached = readCachedAid(subjectId, kind);
 	const title = kind === "diagram" ? labels.diagram : kind === "image" ? labels.image : labels.search;
-	const loadingMessage = kind === "diagram" ? labels.loadingDiagram : kind === "image" ? labels.loadingImage : labels.loadingSearch;
+	const baseLoadingMessage = kind === "diagram" ? labels.loadingDiagram : kind === "image" ? labels.loadingImage : labels.loadingSearch;
+	const loadingMessage = elapsedSec > 0 && kind !== "search"
+		? `${baseLoadingMessage}${labels.elapsedSuffix(elapsedSec)}`
+		: baseLoadingMessage;
 	const request = requests.get(subjectId);
 
 	return (

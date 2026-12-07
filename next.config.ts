@@ -126,6 +126,9 @@ const nextConfig: NextConfig = {
 		"@napi-rs/canvas", // native binding — bundling breaks the .node require
 		"@silvia-odwyer/photon-node", // CJS loads its adjacent WASM from disk
 		"@resvg/resvg-js", // native binding — same
+		"linkedom", // avoid duplicating across server route chunks
+		"openchemlib", // avoid duplicating 1 MiB bundle + resources.json across server chunks
+		"puppeteer-core", // server-only browser driver
 	],
 };
 

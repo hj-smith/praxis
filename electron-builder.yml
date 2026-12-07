@@ -10,6 +10,7 @@
 #     the login keychain; notarization credentials from the environment).
 appId: com.hjsmith.praxis
 productName: Praxis
+compression: maximum
 directories:
   output: dist
 # Icons (owner ruling, 2026-10-13) — per-platform sources in build/:

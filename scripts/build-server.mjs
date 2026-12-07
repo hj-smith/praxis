@@ -163,6 +163,111 @@ try {
 // Ship the complete portable skill plus its static ZIP; no application toolchain.
 buildPluginAuthoring({ root: ROOT, standalone: true });
 
+// 2c) Slim standalone payload: remove build-time traces, source maps, type
+// declarations, dev/test/doc leftovers, unused pdfjs viewer/min duplicates,
+// and compiled-away .ts sources under standalone/src (keeping prompts & workers).
+function pruneStandalonePayload(standaloneDir) {
+	let removedFiles = 0;
+	let savedBytes = 0;
+	const dropFile = (target) => {
+		try {
+			const st = fs.lstatSync(target);
+			if (st.isFile() || st.isSymbolicLink()) {
+				savedBytes += st.isFile() ? st.size : 0;
+				fs.unlinkSync(target);
+				removedFiles++;
+			}
+		} catch { /* ignore */ }
+	};
+	const dropTree = (target) => {
+		if (!exists(target)) return;
+		const stack = [target];
+		while (stack.length) {
+			const cur = stack.pop();
+			const st = fs.lstatSync(cur);
+			if (st.isDirectory() && !st.isSymbolicLink()) {
+				for (const name of fs.readdirSync(cur)) stack.push(path.join(cur, name));
+			} else if (st.isFile()) {
+				savedBytes += st.size;
+				removedFiles++;
+			}
+		}
+		fs.rmSync(target, { recursive: true, force: true });
+	};
+	const walkAndPrune = (dir, shouldDropFile, shouldDropDir) => {
+		if (!exists(dir)) return;
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+			const full = path.join(dir, entry.name);
+			if (entry.isSymbolicLink()) continue;
+			if (entry.isDirectory()) {
+				if (shouldDropDir?.(entry.name, full)) {
+					dropTree(full);
+				} else {
+					walkAndPrune(full, shouldDropFile, shouldDropDir);
+					try {
+						if (fs.readdirSync(full).length === 0) fs.rmdirSync(full);
+					} catch { /* ignore */ }
+				}
+			} else if (entry.isFile() && shouldDropFile(entry.name, full)) {
+				dropFile(full);
+			}
+		}
+	};
+
+	// Build-time Next.js file trace manifests (never read at runtime) & source maps
+	walkAndPrune(
+		path.join(standaloneDir, ".next"),
+		(name) => name.endsWith(".nft.json") || name.endsWith(".map"),
+	);
+
+	// Compiled-away TypeScript sources under standalone/src (keep .md prompts, .mjs workers, LICENSE)
+	walkAndPrune(
+		path.join(standaloneDir, "src"),
+		(name) => name.endsWith(".ts") || name.endsWith(".mts") || name.endsWith(".tsx") || name.endsWith(".map"),
+	);
+
+	// Node_modules build/dev/type/map clutter
+	const NON_RUNTIME_DIRS = new Set(["test", "tests", "__tests__", "docs", "doc", "examples", "example"]);
+	walkAndPrune(
+		path.join(standaloneDir, "node_modules"),
+		(name) =>
+			name.endsWith(".map") ||
+			name.endsWith(".d.ts") ||
+			name.endsWith(".d.mts") ||
+			name.endsWith(".d.cts") ||
+			name.endsWith(".tsbuildinfo"),
+		(dirName, fullPath) => {
+			if (!NON_RUNTIME_DIRS.has(dirName)) return false;
+			// Never prune runtime data dirs or package roots that legitimately use these names
+			return !fullPath.includes(`${path.sep}pi-ai${path.sep}`);
+		},
+	);
+
+	// Unused pdfjs-dist viewer UI, sandbox, and duplicate minified copies
+	const pdfLegacy = path.join(standaloneDir, "node_modules", "pdfjs-dist", "legacy");
+	dropTree(path.join(pdfLegacy, "web"));
+	for (const extra of ["pdf.min.mjs", "pdf.worker.min.mjs", "pdf.sandbox.mjs", "pdf.sandbox.min.mjs"]) {
+		dropFile(path.join(pdfLegacy, "build", extra));
+	}
+
+	// Build-time-only font metrics table in Next.js (never read by standalone runtime)
+	dropFile(path.join(standaloneDir, "node_modules", "next", "dist", "server", "capsize-font-metrics.json"));
+
+	// Shiki grammars/themes under server standalone node_modules:
+	// code highlighting runs exclusively in the browser from .next/static/chunks;
+	// SSR statically imports @shikijs/engine-oniguruma from shiki/dist/bundle-full.mjs,
+	// while langs/ and themes/ are lazy-loaded only on highlight().
+	const shikiBase = path.join(standaloneDir, "node_modules", "@streamdown", "code", "node_modules", "@shikijs");
+	for (const sub of ["langs", "themes"]) {
+		dropTree(path.join(shikiBase, sub));
+	}
+
+	if (removedFiles > 0) {
+		console.log(`[build-server] pruned ${removedFiles} non-runtime files (-${(savedBytes / 1048576).toFixed(2)} MiB)`);
+	}
+}
+pruneStandalonePayload(STANDALONE);
+
 // 3) Sanity: the runtime-read prompt assets must be present (the teacher
 //    agent reads them from disk at request time).
 for (const asset of [

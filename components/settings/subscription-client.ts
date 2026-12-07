@@ -10,7 +10,14 @@ type Reply<T> = { value: T; browserAction?: string; error?: string };
 const PATH = "/api/subscriptions";
 const headers = { "Content-Type": "application/json", "x-learnharness-subscriptions": "1" };
 
+const WEB_SUBSCRIPTIONS_UNAVAILABLE_CODE = "desktop_owned_unavailable";
+const WEB_SUBSCRIPTIONS_UNAVAILABLE_MSG = "Web subscription controls are unavailable in desktop-owned mode.";
+
 class SubscriptionRequestError extends Error {}
+export class SubscriptionUnavailableError extends SubscriptionRequestError {}
+export function isSubscriptionUnavailableError(cause: unknown): boolean {
+	return cause instanceof SubscriptionUnavailableError;
+}
 export function subscriptionStatusError(message: string, t: T): string {
 	return message.replace(/^Sign in again\./, t("settings.subscriptionSignInRequired"));
 }
@@ -20,7 +27,11 @@ export function subscriptionError(cause: unknown, fallback: string): string {
 async function readReply<T>(response: Response): Promise<T> {
 	if (response.ok) return response.json() as Promise<T>;
 	const body = await response.json().catch(() => null);
-	throw new SubscriptionRequestError(typeof body?.error === "string" ? body.error : `HTTP ${response.status} ${response.statusText}`.trim());
+	const message = typeof body?.error === "string" ? body.error : `HTTP ${response.status} ${response.statusText}`.trim();
+	if (response.status === 404 && (body?.code === WEB_SUBSCRIPTIONS_UNAVAILABLE_CODE || message === WEB_SUBSCRIPTIONS_UNAVAILABLE_MSG)) {
+		throw new SubscriptionUnavailableError(message);
+	}
+	throw new SubscriptionRequestError(message);
 }
 async function status() {
 	const response = await fetch(PATH, { headers, cache: "no-store" });

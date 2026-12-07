@@ -329,17 +329,28 @@ function startServer(port) {
 	});
 }
 
-/** No "ready" event exists — poll until the server answers (docs-confirmed). */
-function waitUntilUp(url, tries = 150) {
+/** Poll /api/health (constant-time 0ms) instead of "/" (heavy SSR) so cold start
+ *  never pays for a discarded home-page render before BrowserWindow loads. */
+function waitUntilUp(url, headers = {}, tries = 1000) {
+	const parsed = new URL(url);
+	const healthUrl = `${parsed.origin}/api/health`;
+	const requestOptions = {
+		hostname: parsed.hostname,
+		port: parsed.port,
+		path: "/api/health",
+		headers,
+	};
 	return new Promise((resolve, reject) => {
 		const attempt = (n) => {
-			const req = http.get(url, (res) => {
+			const req = http.get(requestOptions, (res) => {
 				res.resume();
-				resolve(res.statusCode !== undefined);
+				if (res.statusCode === 200) resolve(true);
+				else if (n <= 0) reject(new Error(`server returned ${res.statusCode} on ${healthUrl}`));
+				else setTimeout(() => attempt(n - 1), 30);
 			});
 			req.on("error", () => {
-				if (n <= 0) reject(new Error(`server never answered on ${url}`));
-				else setTimeout(() => attempt(n - 1), 200);
+				if (n <= 0) reject(new Error(`server never answered on ${healthUrl}`));
+				else setTimeout(() => attempt(n - 1), 30);
 			});
 		};
 		attempt(tries);
@@ -394,7 +405,7 @@ function openExternalLink(target) {
 }
 
 /** Keep navigation in-app, with outside links handled by the OS. */
-function createWindow(url) {
+function createWindow(url, { deferLoad = false } = {}) {
 	const win = new BrowserWindow({
 		width: 1440,
 		height: 900,
@@ -454,7 +465,7 @@ function createWindow(url) {
 		return { action: "deny" };
 	});
 
-	void win.loadURL(url);
+	if (!deferLoad) void win.loadURL(url);
 	// Zoom truth reaches the renderer for EVERY load (reload, nav): the
 	// renderer's --lh-zoom must never go stale. The fallback catcher below
 	// covers ⌘= / layout variants the menu's ⌘Plus may not claim — menu-
@@ -745,6 +756,7 @@ async function main() {
 	// (guards, menu, single instance).
 	const devUrl = process.env.LH_DEV_URL;
 	const url = devUrl ?? `http://127.0.0.1:${await freePort()}`;
+	let prewarmedWindow = null;
 	if (!devUrl) {
 		desktopAPISecret = randomBytes(32).toString("hex");
 		const ownedOrigin = new URL(url).origin;
@@ -770,15 +782,20 @@ async function main() {
 			},
 			onChangeError: (error) => reportMainError("Praxis 订阅状态通知失败", error),
 		});
-		await subscriptions.ready;
 		log(`starting server: ${serverEntry()}`);
 		log(`data dir: ${DATA_DIR()}${fs.existsSync(AUTH_FILE()) ? " · auth.json: present" : " · auth.json: ABSENT (no BYOK keys yet)"}`);
+		// Start the Next server and pre-warm the hidden BrowserWindow in parallel
+		// with subscriptions.ready so Electron renderer init overlaps server boot.
 		await startServer(new URL(url).port);
-		await waitUntilUp(url);
+		prewarmedWindow = createWindow(url, { deferLoad: true });
+		await Promise.all([
+			waitUntilUp(url, { "x-learnharness-desktop": desktopAPISecret }),
+			subscriptions.ready,
+		]);
 		log(`server up: ${url}`);
 		const remoteCfg = readRemoteAccessSetting();
 		if (remoteCfg.enabled) {
-			await applyRemoteAccessProxy(new URL(url).port, remoteCfg);
+			void applyRemoteAccessProxy(new URL(url).port, remoteCfg);
 		}
 		writeRuntimeFile(url, desktopAPISecret);
 	} else {
@@ -894,7 +911,11 @@ async function main() {
 	app.on("activate", () => {
 		if (BrowserWindow.getAllWindows().length === 0) reopenWindow();
 	});
-	createWindow(url);
+	if (prewarmedWindow && (typeof prewarmedWindow.isDestroyed !== "function" || !prewarmedWindow.isDestroyed())) {
+		void prewarmedWindow.loadURL(url);
+	} else {
+		createWindow(url);
+	}
 	log(`window open: ${url}`);
 	if (autoUpdater) {
 		checkForUpdates();

@@ -564,7 +564,6 @@ export function incrementalLayout(
 	options: IncrementalLayoutOptions = {},
 ): Map<string, Position> {
 	if (options.placeMissingOnly) return placeMissingPositions(nodes, edges, previous);
-	const ticks = options.ticks ?? 300;
 	const retention = options.anchorRetention ?? ANCHOR_RETENTION;
 
 	// Anchors: the warm-start set (the previous rest state).
@@ -573,6 +572,15 @@ export function incrementalLayout(
 		const prev = previous.get(node.id);
 		if (prev) anchors.set(node.id, { x: prev.x, y: prev.y });
 	}
+	// On large anchored graphs where only a small batch of new nodes arrived,
+	// strong anchor retention settles the neighborhood much faster than a full
+	// 300-tick cold bootstrap. Keep explicit options.ticks and small graphs intact.
+	const newNodeCount = nodes.length - anchors.size;
+	const ticks = options.ticks ?? (
+		anchors.size >= 200 && newNodeCount <= anchors.size * 0.25
+			? Math.min(180, Math.max(80, 70 + newNodeCount * 2))
+			: 300
+	);
 
 	// The anchored core's bounding box + centroid, for rim seeds.
 	let minX = Infinity;

@@ -7,7 +7,7 @@ import type { ChatGPTStatus } from "@/src/core";
 import { ConnectionDialog, ConnectionFooter, ConnectionRow } from "./connection-controls";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "./controls";
-import { useChatGPTBridge, subscriptionError, subscriptionStatusError } from "./subscription-client";
+import { useChatGPTBridge, isSubscriptionUnavailableError, subscriptionError, subscriptionStatusError } from "./subscription-client";
 import type { CloseOutcome } from "@/components/interaction-layers";
 
 export const CHATGPT_NOTICE = "Praxis stores your ChatGPT account details and credentials in an unencrypted local file on this device. When this connection is used, relevant conversation context, learning material, and tool results are sent directly to OpenAI. ChatGPT plan limits apply; any additional credits are authorized and managed in ChatGPT, not Praxis.";
@@ -29,6 +29,7 @@ function replyError(value: unknown, t: T = englishT): string {
 }
 const Context = createContext({
 	web: false,
+	unavailable: false,
 	status: empty,
 	busy: false,
 	error: null as string | null,
@@ -40,6 +41,10 @@ const Context = createContext({
 	dismissWarning: () => {},
 });
 
+export function useChatGPTUnavailable(): boolean {
+	return useContext(Context).unavailable;
+}
+
 /** UI lifetime spans setup's keys → models transition. Only existing safe controls
  * are used; account IDs remain control values, never displayed account labels. */
 export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
@@ -49,6 +54,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 	const bridge = useChatGPTBridge();
 	const web = typeof window !== "undefined" && bridge !== window.lh?.chatgpt;
 	const [status, setStatus] = useState<ChatGPTStatus>(empty);
+	const [unavailable, setUnavailable] = useState(false);
 	const [dialog, setDialog] = useState<Dialog | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -133,8 +139,20 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 			const request = ++statusSequence.current;
 			try {
 				const next: unknown = await bridge?.status();
-				if (next && mounted.current && request === statusSequence.current) receive.current(next);
-			} catch (cause) { if (mounted.current && request === statusSequence.current) setError(subscriptionError(cause, currentT.current("settings.desktopUnavailable"))); }
+				if (next && mounted.current && request === statusSequence.current) {
+					setUnavailable(false);
+					receive.current(next);
+				}
+			} catch (cause) {
+				if (mounted.current && request === statusSequence.current) {
+					if (isSubscriptionUnavailableError(cause)) {
+						setUnavailable(true);
+						setError(null);
+					} else {
+						setError(subscriptionError(cause, currentT.current("settings.desktopUnavailable")));
+					}
+				}
+			}
 		};
 		void refresh();
 		const off = bridge?.onChange(() => void refresh());
@@ -259,7 +277,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 		// completion, failure, or explicit cancellation releases the attempt.
 	}
 	const context = {
-		web, status, busy, error: warning ? null : visibleError, inlineError: dialog || warning ? null : visibleError, warning: dialog?.kind === "warning" ? null : warning,
+		web, unavailable, status, busy, error: warning ? null : visibleError, inlineError: dialog || warning ? null : visibleError, warning: dialog?.kind === "warning" ? null : warning,
 		connect: openConnect,
 		manage: (id: string) => {
 			const account = statusRef.current.accounts.find((a) => a.id === id);

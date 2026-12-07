@@ -19,6 +19,8 @@ import {
 } from "../core/visual-blocks.ts";
 import { APP_IDENTITY, piEngineForSpec, piModels } from "../agent/models.ts";
 import { readModelServices } from "../core/model-services.ts";
+import { customAuthState } from "./custom-provider-auth.ts";
+import { serviceKeyName } from "./model-service-runtime.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { stores } from "./stores.ts";
 import { collectScienceFigures, figureFetch } from "./science-figure-sources.ts";
@@ -28,10 +30,57 @@ import { groundedScienceSchematic, inlineScienceDiagram, knownScienceFallback, l
 export const PRIMARY_ILLUSTRATE_MODEL = "codex/gpt-image-2" as const;
 /** Plans and draws the 图示 when Settings → model services leaves 图示 unset. */
 const VISUAL_DEFAULT_MODEL = "group/smart-split";
-export const FALLBACK_ILLUSTRATE_MODEL = "ai-studio/gemini-3.1-flash-image" as const;
 const IMAGE_GENERATION_TIMEOUT_MS = 90_000;
 const EMPTY_SEARCH_TTL_MS = 60 * 60 * 1000;
 const LESSON_SEARCH_BUDGET_MS = 25_000;
+const VISUAL_AID_MAX_CHARS = 1_800;
+
+/** Keep only the active question and a concise summary of necessary course context;
+ *  never feed long multi-turn lesson histories into schematic or image-plan calls. */
+export function condenseVisualAidContext(raw: string): string {
+	const cleaned = raw
+		.replace(/```[\s\S]*?```/g, " ")
+		.replace(/\r\n/g, "\n")
+		.trim();
+	if (cleaned.length <= VISUAL_AID_MAX_CHARS) return cleaned;
+	const parts = cleaned.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+	if (parts.length <= 1) return cleaned.slice(0, VISUAL_AID_MAX_CHARS);
+	const question = parts[0]!.slice(0, 1_100);
+	const remainingBudget = VISUAL_AID_MAX_CHARS - question.length - 16;
+	if (remainingBudget <= 120) return question;
+	const contextPieces: string[] = [];
+	let used = 0;
+	for (const piece of parts.slice(1)) {
+		if (used >= remainingBudget) break;
+		const trimmed = piece.slice(0, Math.min(280, remainingBudget - used));
+		contextPieces.push(trimmed);
+		used += trimmed.length + 2;
+	}
+	return contextPieces.length ? `${question}\n\n${contextPieces.join("\n")}` : question;
+}
+
+function resolveConfiguredGatewayForImages(settings: UserSettings | null | undefined): { baseUrl: string; apiKey?: string; model: string } | null {
+	const services = readModelServices(settings);
+	const customService = services.providers.find((p) => p.id === "custom");
+	const cp = settings?.customProvider;
+	const cpUrl = cp?.baseUrl?.trim().replace(/\/+$/, "");
+	if (cpUrl && customService?.enabled !== false) {
+		const apiKey = cp?.authMode === "apiKey"
+			? (customAuthState(true, cp).key ?? keyValue("LH_CUSTOM_API_KEY")?.trim())
+			: undefined;
+		return { baseUrl: cpUrl, apiKey, model: PRIMARY_ILLUSTRATE_MODEL };
+	}
+	for (const provider of services.providers) {
+		if (!provider.enabled || provider.type !== "openai") continue;
+		const url = provider.baseUrl?.trim().replace(/\/+$/, "");
+		if (!url) continue;
+		const apiKey = provider.authMode === "apiKey"
+			? (provider.managed ? keyValue(serviceKeyName(provider.id))?.trim() : keyValue("LH_CUSTOM_API_KEY")?.trim())
+			: undefined;
+		return { baseUrl: url, apiKey, model: PRIMARY_ILLUSTRATE_MODEL };
+	}
+	return null;
+}
 
 const SAFE_ILLUSTRATION_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
 const ALLOWED_IMAGE_MIMES = new Set([
@@ -357,10 +406,7 @@ export async function generateEducationalImage(
 		if (!envBaseUrl) throw new Error("未检测到环境变量 LH_MAGPIE_BASE_URL。请在设置中切换其他 AI 配图来源，或先配置环境变量。");
 		targetBaseUrl = envBaseUrl;
 		targetApiKey = process.env.LH_MAGPIE_API_KEY?.trim();
-		const requested = input.model ?? PRIMARY_ILLUSTRATE_MODEL;
-		candidateModels = requested === PRIMARY_ILLUSTRATE_MODEL
-			? [PRIMARY_ILLUSTRATE_MODEL, FALLBACK_ILLUSTRATE_MODEL]
-			: [requested];
+		candidateModels = [input.model ?? PRIMARY_ILLUSTRATE_MODEL];
 	} else if (source === "openai") {
 		if (!openaiApiKey) throw new Error("尚未填写 OpenAI API 密钥。请先在「设置 → 服务商」中添加 OpenAI 密钥。");
 		targetBaseUrl = OPENAI_IMAGES_BASE_URL;
@@ -370,7 +416,7 @@ export async function generateEducationalImage(
 		if (!customBaseUrl) throw new Error("尚未填写自定义图片接口地址。请在「设置 → AI 配图」中填写 Base URL。");
 		targetBaseUrl = customBaseUrl;
 		targetApiKey = customApiKey;
-		candidateModels = [cfg?.model?.trim() || OPENAI_DEFAULT_IMAGE_MODEL];
+		candidateModels = [cfg?.model?.trim() || PRIMARY_ILLUSTRATE_MODEL];
 	} else if (source === "antigravity") {
 		if (!antigravityAvailable()) throw new Error("Antigravity 尚未启用或未登录，无法使用其图片模型。");
 		const status = await inspectAntigravityInstallation();
@@ -380,18 +426,20 @@ export async function generateEducationalImage(
 		}
 		throw new Error("当前 Antigravity CLI 仅支持对话与音频直听，请在设置中选择 OpenAI 或自定义图片接口生成配图。");
 	} else {
-		// auto: env (or explicit test override) → custom endpoint → OpenAI key
+		// auto: env (or explicit test override) → explicit illustrate custom → model-services OpenAI-compatible gateway → OpenAI key
+		const gateway = !envBaseUrl && !customBaseUrl ? resolveConfiguredGatewayForImages(settings) : null;
 		if (envBaseUrl) {
 			targetBaseUrl = envBaseUrl;
 			targetApiKey = process.env.LH_MAGPIE_API_KEY?.trim();
-			const requested = input.model ?? PRIMARY_ILLUSTRATE_MODEL;
-			candidateModels = requested === PRIMARY_ILLUSTRATE_MODEL
-				? [PRIMARY_ILLUSTRATE_MODEL, FALLBACK_ILLUSTRATE_MODEL]
-				: [requested];
+			candidateModels = [input.model ?? PRIMARY_ILLUSTRATE_MODEL];
 		} else if (customBaseUrl) {
 			targetBaseUrl = customBaseUrl;
 			targetApiKey = customApiKey;
-			candidateModels = [cfg?.model?.trim() || OPENAI_DEFAULT_IMAGE_MODEL];
+			candidateModels = [cfg?.model?.trim() || PRIMARY_ILLUSTRATE_MODEL];
+		} else if (gateway) {
+			targetBaseUrl = gateway.baseUrl;
+			targetApiKey = gateway.apiKey;
+			candidateModels = [cfg?.model?.trim() || input.model || gateway.model];
 		} else if (openaiApiKey) {
 			targetBaseUrl = OPENAI_IMAGES_BASE_URL;
 			targetApiKey = openaiApiKey;
@@ -681,7 +729,7 @@ async function lightModelText(
 	userPrompt: string,
 	timeoutMs: number,
 	opts?: IllustrateRuntimeOptions,
-	purpose?: "search-plan" | "lesson-search-plan" | "search-vision",
+	purpose?: "search-plan" | "lesson-search-plan" | "search-vision" | "diagram" | "visual-plan",
 	image?: ImageContent,
 ): Promise<string> {
 	if (opts?.diagramModelRunner) return (await opts.diagramModelRunner({ systemPrompt, userPrompt, ...(image ? { image } : {}) })).trim();
@@ -691,15 +739,17 @@ async function lightModelText(
 	const chosen = readModelServices(settings).defaults.visual;
 	// The owner's 图示 choice in Settings → model services; unset, the Magpie smart route.
 	const smart = process.env.LH_PUBLIC_DESKTOP_BUILD !== "1" && piModels().getModel("custom", VISUAL_DEFAULT_MODEL)
-		? { provider: "custom", id: VISUAL_DEFAULT_MODEL, thinkingLevel: "medium" as const } : null;
+		? { provider: "custom", id: VISUAL_DEFAULT_MODEL, thinkingLevel: "low" as const } : null;
+	const preferCheap = purpose === "search-plan" || purpose === "lesson-search-plan" || purpose === "visual-plan";
 	const spec =
-		((purpose === "search-plan" || purpose === "lesson-search-plan") && cheap && !isExternalCliProvider(cheap.provider) ? cheap : null) ??
+		(preferCheap && cheap && !isExternalCliProvider(cheap.provider) ? cheap : null) ??
 		(chosen && !isExternalCliProvider(chosen.provider) ? chosen : null) ??
 		smart ??
 		(cheap && !isExternalCliProvider(cheap.provider) ? cheap : null) ??
 		(strong && !isExternalCliProvider(strong.provider) ? strong : null);
 	if (!spec) throw new Error("No API model is set for visual aids (Settings → model services → 图示).");
-	const engine = piEngineForSpec(purpose ? { ...spec, thinkingLevel: "low" } : spec, false);
+	const cappedLevel = purpose === "visual-plan" ? "minimal" as const : purpose ? "low" as const : undefined;
+	const engine = piEngineForSpec(cappedLevel ? { ...spec, thinkingLevel: cappedLevel } : spec, false);
 	if (image && !engine.model.input.includes("image")) throw new Error("The visual-aid model does not support images.");
 	const agent = new Agent({
 		identity: APP_IDENTITY,
@@ -777,7 +827,7 @@ function planVisual(
 			+ `At most three short labels in ${lang}. No sentences, no equations, no numbers unless the question gives them, no watermark, no logos, no UI, no decorative clutter, no people unless the question is about them.`,
 		"searchQueries: the concrete things a real figure on Wikimedia Commons would show (a named object, organism, molecule, material, place, artwork, apparatus or phenomenon), in English, most specific first, never question words or numbers. Use [] when real reference figures would not help (for example pure algebra or grammar).",
 	].join("\n");
-	const plan = lightModelText(systemPrompt, text.slice(0, 4_000), 120_000, opts)
+	const plan = lightModelText(systemPrompt, condenseVisualAidContext(text), 60_000, opts, "visual-plan")
 		.then((raw) => {
 			const parsed = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, "")) as Partial<VisualPlan>;
 			if (typeof parsed.imagePrompt !== "string" || parsed.imagePrompt.trim().length < 30 || typeof parsed.idea !== "string") {
@@ -819,7 +869,7 @@ async function generateDiagramMarkdownWithLlm(
 		"- One idea per figure, reading left to right. For a comparison use two panels with short titles.",
 		`Output Markdown only: one \`\`\`svg fenced block, then one caption line in ${lang} (at most 40 characters) saying what to notice. Nothing else.`,
 	].join("\n");
-	const raw = await lightModelText(systemPrompt, text.slice(0, 6_000), 180_000, opts);
+	const raw = await lightModelText(systemPrompt, condenseVisualAidContext(text), 120_000, opts, "diagram");
 	const markdown = sanitizeSvgFencesInMarkdown(raw);
 	if (!markdown.includes("```svg")) throw new Error("The model did not return a drawable figure.");
 	return markdown;

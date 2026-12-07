@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 import { parseHTML } from "linkedom";
 import { createNotifyHub } from "../components/server-events.tsx";
-import { createWebChatGPTBridge, createWebNativeBridge } from "../components/settings/subscription-client.ts";
+import { createWebChatGPTBridge, createWebNativeBridge, isSubscriptionUnavailableError } from "../components/settings/subscription-client.ts";
 import { createRequire } from "node:module";
 
 const dom = parseHTML("<html><body></body></html>");
@@ -96,4 +96,14 @@ test("desktop-dev opener accepts only local action IDs, does not follow redirect
 	for (const target of ["https://unrelated.invalid", "//unrelated.invalid", "/api/keys", `${action}&target=evil`]) await assert.rejects(openWebSubscriptionBrowser(target, "http://localhost:3000", options), /Invalid sign-in action/);
 	for (const target of ["file:///private/fixture", "http://unrelated.invalid", "https://user:pass@unrelated.invalid"]) await assert.rejects(openWebSubscriptionBrowser(action, "http://localhost:3000", { ...options, fetch: async () => new Response(null, { status: 303, headers: { Location: target } }) }));
 	assert.equal(opened.length, 1);
+});
+
+test("desktop-owned 404 is classified as SubscriptionUnavailableError so UI hides subscription controls cleanly", async () => {
+	globalThis.fetch = async () =>
+		Response.json(
+			{ error: "Web subscription controls are unavailable in desktop-owned mode.", code: "desktop_owned_unavailable" },
+			{ status: 404 },
+		);
+	await assert.rejects(createWebChatGPTBridge(null).status(), (err: unknown) => isSubscriptionUnavailableError(err));
+	await assert.rejects(createWebNativeBridge(null).status(), (err: unknown) => isSubscriptionUnavailableError(err));
 });

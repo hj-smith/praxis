@@ -17,7 +17,7 @@ import {
 	type CustomModelOverride,
 } from "@/src/core";
 import { SettingsGroup } from "./controls.tsx";
-import { SubscriptionConnections } from "./subscription-connections.tsx";
+import { SubscriptionConnections, useSubscriptionsUnavailable } from "./subscription-connections.tsx";
 import { AntigravityInstallationStatus } from "./antigravity-status.tsx";
 import { ClaudeCodeInstallationStatus } from "./claude-code-status.tsx";
 import { ExternalCliGuide } from "./external-cli-guide.tsx";
@@ -354,6 +354,7 @@ export function KeysSection({
 	initialRow?: string;
 }) {
 	const t = useT();
+	const subscriptionsUnavailable = useSubscriptionsUnavailable();
 	const [statuses, setStatuses] = useState<AuthKeyStatus[] | null>(null);
 	const [providers, setProviders] = useState<ProviderKeyInfo[] | undefined>(undefined);
 	const [loading, setLoading] = useState(true);
@@ -449,9 +450,9 @@ export function KeysSection({
 				</div>}
 			</SettingsGroup>}
 
-			<SettingsGroup label={t("settings.subscriptions")} testid="group-subscriptions">
+			{!subscriptionsUnavailable && <SettingsGroup label={t("settings.subscriptions")} testid="group-subscriptions">
 				<SubscriptionConnections />
-			</SettingsGroup>
+			</SettingsGroup>}
 
 			<SettingsGroup label={t("settings.externalCLI")} testid="group-external-cli">
 				<ExternalCliGuide />

@@ -17,11 +17,31 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
+const KEEP_LOCALES = new Set(["en-US.pak", "zh-CN.pak"]);
+
 module.exports = async function afterPack(context) {
-	if (context.electronPlatformName !== "darwin") return;
-	const appBundle = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
-	const target = path.join(appBundle, "Contents", "Resources", "icon.icns");
-	const source = path.join(context.packager.info.projectDir, "build", "icon.icns");
-	fs.copyFileSync(source, target);
-	console.log(`[after-pack] pre-Tahoe fallback icns (full-res) → ${target}`);
+	if (context.electronPlatformName === "darwin") {
+		const appBundle = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
+		const target = path.join(appBundle, "Contents", "Resources", "icon.icns");
+		const source = path.join(context.packager.info.projectDir, "build", "icon.icns");
+		fs.copyFileSync(source, target);
+		console.log(`[after-pack] pre-Tahoe fallback icns (full-res) → ${target}`);
+		return;
+	}
+	const localesDir = path.join(context.appOutDir, "locales");
+	if (!fs.existsSync(localesDir)) return;
+	let removed = 0;
+	let savedBytes = 0;
+	for (const entry of fs.readdirSync(localesDir)) {
+		if (!entry.endsWith(".pak") || KEEP_LOCALES.has(entry)) continue;
+		const fullPath = path.join(localesDir, entry);
+		try {
+			savedBytes += fs.statSync(fullPath).size;
+			fs.unlinkSync(fullPath);
+			removed++;
+		} catch { /* ignore */ }
+	}
+	if (removed > 0) {
+		console.log(`[after-pack] trimmed ${removed} unused Electron locales (-${(savedBytes / 1048576).toFixed(2)} MiB)`);
+	}
 };

@@ -12,6 +12,7 @@ import type { ArtifactPartProps, IllustrateItem } from "../src/core";
 import { createIllustrateTool } from "../src/agent/tools/illustrate.ts";
 import {
 	cachedVisualAid,
+	condenseVisualAidContext,
 	illustrationAssetResponse,
 	generateEducationalImage,
 	generateVisualAid,
@@ -104,37 +105,64 @@ describe("Server: Magpie Image Generation, Fallback, & Asset Route", () => {
 		assert.equal(traversalRes.status, 404);
 	});
 
-	it("automatically falls back once from codex/gpt-image-2 to ai-studio/gemini-3.1-flash-image on failure or timeout", async () => {
-		const modelsTried: string[] = [];
-		const mockFetch: typeof fetch = async (_input, init) => {
-			const body = JSON.parse(String(init?.body ?? "{}")) as { model: string };
-			modelsTried.push(body.model);
-			if (body.model === "codex/gpt-image-2") {
-				return new Response("upstream timeout", { status: 504 });
-			}
-			return Response.json({
-				model: "ai-studio/gemini-3.1-flash-image",
-				data: [
+	it("uses the configured model-services OpenAI-compatible gateway in auto mode when env is absent and drops removed fallback models", async () => {
+		const prevEnv = process.env.LH_MAGPIE_BASE_URL;
+		const prevDefault = process.env.LH_DEFAULT_GATEWAY_URL;
+		delete process.env.LH_MAGPIE_BASE_URL;
+		delete process.env.LH_DEFAULT_GATEWAY_URL;
+		try {
+			const calls: Array<{ url: string; model: string }> = [];
+			const mockFetch: typeof fetch = async (input, init) => {
+				const body = JSON.parse(String(init?.body ?? "{}")) as { model: string };
+				calls.push({ url: String(input), model: body.model });
+				return Response.json({
+					model: body.model,
+					data: [{ b64_json: TINY_PNG_B64, mime_type: "image/png" }],
+				});
+			};
+			const item = await generateEducationalImage(
+				{ prompt: "Carnot cycle PV diagram", caption: "Carnot cycle pressure-volume schematic" },
+				{
+					fetchImpl: mockFetch,
+					readSettings: () => ({
+						version: 1,
+						customProvider: { baseUrl: "http://127.0.0.1:3425/v1", authMode: "keyless" },
+					}),
+				},
+			);
+			assert.deepEqual(calls, [{ url: "http://127.0.0.1:3425/v1/images/generations", model: "codex/gpt-image-2" }]);
+			assert.equal(item.modelUsed, "codex/gpt-image-2");
+			assert.ok(existsSync(path.join(PATHS.illustrations, `${item.id}.png`)));
+
+			// Removed ai-studio/gemini-3.1-flash-image fallback must not be retried on failure
+			const failedModels: string[] = [];
+			await assert.rejects(
+				generateEducationalImage(
+					{ prompt: "Carnot cycle", caption: "Carnot" },
 					{
-						b64_json: TINY_PNG_B64,
-						mime_type: "image/png",
+						fetchImpl: async (_input, init) => {
+							const body = JSON.parse(String(init?.body ?? "{}")) as { model: string };
+							failedModels.push(body.model);
+							return new Response("upstream timeout", { status: 504 });
+						},
+						magpieBaseUrl: "http://127.0.0.1:39117/v1",
 					},
-				],
-			});
-		};
+				),
+			);
+			assert.deepEqual(failedModels, ["codex/gpt-image-2"]);
+		} finally {
+			if (prevEnv !== undefined) process.env.LH_MAGPIE_BASE_URL = prevEnv;
+			if (prevDefault !== undefined) process.env.LH_DEFAULT_GATEWAY_URL = prevDefault;
+		}
+	});
 
-		const item = await generateEducationalImage(
-			{
-				prompt: " Carnot cycle PV diagram ",
-				caption: "Carnot cycle pressure-volume schematic",
-			},
-			{ fetchImpl: mockFetch, magpieBaseUrl: "http://127.0.0.1:39117/v1" },
-		);
-
-		assert.deepEqual(modelsTried, ["codex/gpt-image-2", "ai-studio/gemini-3.1-flash-image"]);
-		assert.equal(item.modelUsed, "ai-studio/gemini-3.1-flash-image");
-		assert.equal(item.sourceLabel, "Gemini 3.1 Flash Image");
-		assert.ok(existsSync(path.join(PATHS.illustrations, `${item.id}.png`)));
+	it("condenses long lesson context for visual-aid generation while preserving the question", () => {
+		const longHistory = Array.from({ length: 12 }, (_, i) => `第${i + 1}段历史：${"详细推导过程".repeat(80)}`).join("\n\n");
+		const raw = `简述卡诺循环的四个可逆过程。\n\n\`\`\`python\nprint("huge code block")\n\`\`\`\n\n${longHistory}`;
+		const condensed = condenseVisualAidContext(raw);
+		assert.ok(condensed.startsWith("简述卡诺循环的四个可逆过程。"));
+		assert.ok(!condensed.includes("huge code block"));
+		assert.ok(condensed.length <= 1800, `condensed length ${condensed.length} should stay <= 1800`);
 	});
 });
 
@@ -529,5 +557,47 @@ describe("UI: IllustrateArtifactCard & VisualAidControls in QuestionDock / Pract
 		// Close lightbox via close button
 		await clickEl(host.querySelector('[data-testid="illustrate-lightbox-close"]')!);
 		assert.equal(host.querySelector('[data-testid="illustrate-lightbox"]'), null, "Lightbox must close cleanly");
+	});
+
+	it("prefetches all three visual-aid kinds on mount and shows explicit drawing progress copy while loading", async () => {
+		const requestedKinds: string[] = [];
+		const resolvers: Array<() => void> = [];
+		globalThis.fetch = async (_input, init) => {
+			const body = JSON.parse(String(init?.body ?? "{}")) as { kind?: string };
+			if (body.kind) requestedKinds.push(body.kind);
+			await new Promise<void>((resolve) => { resolvers.push(resolve); });
+			return Response.json({ ok: true, markdown: "```svg\n<svg viewBox='0 0 10 10'></svg>\n```", items: [] });
+		};
+
+		host = document.createElement("div") as unknown as HTMLDivElement;
+		document.body.appendChild(host);
+		root = createRoot(host);
+
+		await act(async () => {
+			root!.render(
+				createElement(I18nProvider, {
+					initialLocale: "zh-CN",
+					children: createElement(VisualAidControls, {
+						subjectId: "q_prefetch_progress",
+						text: "卡诺循环效率与高低热源温度有何关系？",
+						isUnansweredQuestion: true,
+					}),
+				}),
+			);
+		});
+
+		assert.deepEqual([...requestedKinds].sort(), ["diagram", "image", "search"]);
+		const imageBtn = host.querySelector('[data-testid="visual-aid-btn-image"]');
+		assert.ok(imageBtn);
+		await clickEl(imageBtn!);
+		assert.match(imageBtn!.textContent ?? "", /正在画，约半分钟/);
+		const loading = host.querySelector('[data-testid="visual-aid-loading"]');
+		assert.ok(loading);
+		assert.match(loading!.textContent ?? "", /正在画，约半分钟/);
+
+		await act(async () => {
+			while (resolvers.length) resolvers.pop()!();
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		});
 	});
 });

@@ -21,7 +21,7 @@ export interface RecallContextPorts {
 }
 
 const defaultPorts: RecallContextPorts = {
-	search: recall,
+	search: (query, limit = 6) => recall(query, { limit, backgroundVectors: true }),
 	nodes: () => getGraph(stores.graphStore).nodes,
 	chains: () => getGraph(stores.graphStore).chains,
 	review: reviewView,

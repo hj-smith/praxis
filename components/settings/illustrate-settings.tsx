@@ -123,7 +123,7 @@ export function IllustrateSettingsSection() {
 						disabled={busy}
 						onChange={(e) => setSource(e.target.value as ImageSourceMode)}
 					>
-						<option value="auto">自动选择（自定义接口 / 环境变量 → 已填的 OpenAI 密钥）</option>
+						<option value="auto">自动选择（环境变量 / 自定义接口 / 模型服务网关 → 已填的 OpenAI 密钥）</option>
 						<option value="openai">使用已填的 OpenAI 密钥调官方图片模型</option>
 						<option value="custom">自定义 OpenAI 兼容图片接口（填地址和密钥）</option>
 						<option value="antigravity">使用 Antigravity 图片模型（若可用）</option>

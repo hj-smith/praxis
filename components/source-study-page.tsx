@@ -33,8 +33,8 @@ function StateLabel({ status }: { status: SourceStudyStatus }) {
 	return <span className={styles.state} data-state={status}><i />{labels[status]}</span>;
 }
 
-export function SourceStudyPage({ sourceId }: { sourceId: string }) {
-	const [data, setData] = useState<GraphSourceStudy>();
+export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; initialStudy?: GraphSourceStudy }) {
+	const [data, setData] = useState<GraphSourceStudy | undefined>(initialStudy);
 	const [error, setError] = useState("");
 	const [tab, setTab] = useState<Tab>("chapters");
 	const [selected, setSelected] = useState<string>();
@@ -56,10 +56,10 @@ export function SourceStudyPage({ sourceId }: { sourceId: string }) {
 			.catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); });
 	}, [sourceId]);
 	useEffect(() => {
-		load();
+		if (!initialStudy) load();
 		window.addEventListener("pageshow", load);
 		return () => { request.current?.abort(); window.removeEventListener("pageshow", load); };
-	}, [load]);
+	}, [initialStudy, load]);
 	useServerEvent("turn-settled", load);
 	useServerEvent("sources-changed", load);
 

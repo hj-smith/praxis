@@ -52,7 +52,7 @@ import { type ProviderKeyInfo, CUSTOM_PROVIDER_INFO } from "@/components/setting
 import { CustomEndpointSetup } from "@/components/settings/custom-endpoint-setup";
 import { ProviderMenuList } from "@/components/settings/model-menu";
 import { ChatGPTBackgroundAccess } from "@/components/settings/chatgpt-connection";
-import { NativeSubscriptionBackgroundAccess, SubscriptionConnections } from "@/components/settings/subscription-connections";
+import { NativeSubscriptionBackgroundAccess, SubscriptionConnections, useSubscriptionsUnavailable } from "@/components/settings/subscription-connections";
 import { ExternalCliGuide } from "@/components/settings/external-cli-guide";
 import { defaultOrderLevel, populateLevel, THINKING_LABEL } from "@/components/thinking-default";
 import { ThinkingMenuList } from "@/components/settings/model-menu";
@@ -163,6 +163,7 @@ export function SetupKeysBody({
 	onCustomSaved?: () => void;
 }) {
 	const t = useT();
+	const subscriptionsUnavailable = useSubscriptionsUnavailable();
 	return (
 		<div className="flex flex-col gap-3 px-6 py-5" data-testid="setup-stage-keys">
 			<p className="text-xs text-muted-foreground">
@@ -230,7 +231,7 @@ export function SetupKeysBody({
 					</p>
 				)}
 			</div>
-			<div className="mt-2 border-t border-border/60 pt-4"><h3 className="mb-3 font-ui text-xs text-muted-foreground">{t("settings.subscriptions")}</h3><SubscriptionConnections setup /></div>
+			{!subscriptionsUnavailable && <div className="mt-2 border-t border-border/60 pt-4"><h3 className="mb-3 font-ui text-xs text-muted-foreground">{t("settings.subscriptions")}</h3><SubscriptionConnections setup /></div>}
 			<div className="mt-2 border-t border-border/60 pt-4"><ExternalCliGuide compact onEnabled={() => notifySettingsSaved("keys")} /></div>
 		</div>
 	);

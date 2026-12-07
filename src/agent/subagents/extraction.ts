@@ -1394,6 +1394,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			// part rides the registry entry (feed suffix "· i/N") only when
 			// the file actually chunked.
 			const settled: PromiseSettledResult<EmissionStats>[] = [];
+			let layoutDirty = false;
 			for (const [chunkIndex, chunk] of chunks.entries()) {
 				const part = chunks.length > 1 ? { i: chunkIndex + 1, n: chunks.length } : undefined;
 				// Keep the actual signal after runJob tears down its registry row:
@@ -1427,9 +1428,9 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 								mergedStats.chains! += merged.chains ?? 0;
 								if (merged.droppedChains)
 									mergedStats.droppedChains = (mergedStats.droppedChains ?? 0) + merged.droppedChains;
-								// The layout ledger evolves with each merge — the next
-								// snapshot fetch reflects every finished chunk.
-								settleGraphLayout(graphStore);
+								// Defer full-graph layout settle until the multi-chunk import finishes
+								// so large graphs do not pay O(chunks * ticks * N) force simulation cost.
+								if (merged.nodes > 0 || (merged.chains ?? 0) > 0) layoutDirty = true;
 								console.info(`[extraction ${jobKey}] merged: ${merged.nodes} nodes, ${merged.chains ?? 0} chains`);
 								return merged;
 							});
@@ -1451,6 +1452,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 					if (failure instanceof Error && failure.name === "AbortError") break;
 				}
 			}
+			if (layoutDirty) settleGraphLayout(graphStore);
 			const stats = aggregateJobs(id, settled);
 			// Completion is a chunk-status contract, never a node-count test.
 			// Zero findings (and an empty file after the readiness gate) are valid.

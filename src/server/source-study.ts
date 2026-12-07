@@ -1,5 +1,5 @@
 import type { GraphContextPick } from "../core/native-messages.ts";
-import { computeConclusionMap, computeGraphRoute } from "../core/graph-route.ts";
+import { computeConclusionMap, createRoutePlanner } from "../core/graph-route.ts";
 import { computeNodeLearnStates, taughtNodeIds, type NodeLearnMemory } from "../core/graph-terrain.ts";
 import {
 	chapterBlindSpots, emptyStudyCounts, SOURCE_LESSON_POINTS, SOURCE_STUDY_MASTERY, sourceStudyChapters,
@@ -63,9 +63,10 @@ export async function graphSourceStudy(sourceId: string, at = Date.now()) {
 		inference.set(chain.conclusion, entries);
 	}
 	const sourceMap = computeConclusionMap(matching, chains, states).conclusions;
+	const planner = createRoutePlanner(nodes, chains);
 	const routes = new Map<string, string[]>();
 	const premises = (id: string) => {
-		if (!routes.has(id)) routes.set(id, computeGraphRoute(id, nodes, chains, states).full
+		if (!routes.has(id)) routes.set(id, planner.fullRoute(id)
 			.filter((entry) => entry !== id && sourceIds.has(entry)));
 		return routes.get(id)!;
 	};
@@ -81,8 +82,9 @@ export async function graphSourceStudy(sourceId: string, at = Date.now()) {
 	};
 	const chapters = groups.map(({ nodes: items, ...chapter }, order) => {
 		const ids = items.map(({ id }) => id);
+		const idSet = new Set(ids);
 		const localMap = computeConclusionMap(items, chains, states).conclusions;
-		const conclusionNodeIds = [...new Set([...localMap.map(({ id }) => id), ...sourceMap.filter(({ id }) => ids.includes(id)).map(({ id }) => id),
+		const conclusionNodeIds = [...new Set([...localMap.map(({ id }) => id), ...sourceMap.filter(({ id }) => idSet.has(id)).map(({ id }) => id),
 			...ids.filter((id) => conclusions.has(id))])];
 		const primary = conclusionNodeIds[0];
 		const probeNodeIds = primary ? [primary, ...premises(primary).slice(-2), ...conclusionNodeIds, ...ids] : ids;
