@@ -256,9 +256,16 @@
     padding: 9px 13px; margin-bottom: 12px;
   }
   .ai-stream {
-    font-size: clamp(12.5px, 1.15vw, 14px); line-height: 1.65; color: var(--ink-soft);
-    min-height: 118px; max-height: 230px; overflow: hidden;
+    font-size: clamp(11.5px, 1.05vw, 13px); line-height: 1.62; color: var(--ink-soft);
+    height: clamp(210px, 34vh, 300px); overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 34px, #000 100%);
+            mask-image: linear-gradient(to bottom, transparent 0, #000 34px, #000 100%);
   }
+  .ai-stream .sec { margin-top: 8px; font-weight: 800; color: var(--ink); }
+  .ai-stream .fx { font-family: var(--mono); font-size: 0.95em; color: var(--purple); background: var(--purple-soft); border-radius: 6px; padding: 2px 8px; display: inline-block; margin: 2px 0; }
+  .ai-stream .cur { display: inline-block; width: 7px; height: 1.05em; vertical-align: -2px; background: var(--purple); margin-left: 2px; animation: aiBlink 0.6s steps(2) infinite; }
+  @keyframes aiBlink { 50% { opacity: 0; } }
+  .ai-count { font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .ai-stream b { color: var(--ink); }
   .ai-nod {
     margin-top: 12px; padding: 10px 14px; border-radius: 10px;
@@ -949,10 +956,49 @@
     { tag: '熟悉错觉', text: '刷了一晚上的科普短视频', t0: 14.28, t1: 15.05 }
   ];
 
-  const AI_LONG_REPLY =
-    '1. 核心机制：当市场基准利率上升时，新发行债券提供更高票息，既有低票息债券的未来现金流折现率上升，导致现值随之下降。\n' +
-    '2. 数学推导：债券价格 P = Σ C/(1+r)^t + F/(1+r)^n，价格对收益率 r 的一阶导数恒为负，久期越长价格跌幅越大。\n' +
-    '3. 二阶修正：由于价格-收益率曲线呈凸性，利率上升时的跌幅略小于同等幅度利率下降时的涨幅，因此机构常结合修正久期与凸性管理风险……';
+  const AI_LONG_REPLY = [
+    '【一、核心机制】',
+    '债券的票息在发行时就固定了。市场利率上升后，新发行的债券给出更高票息，旧债券的固定现金流相对不再划算，买家只愿意用更低的价格买入，直到它的到期收益率追平新的市场利率。',
+    '【二、定价公式】',
+    '§P = Σ C/(1+r)^t + F/(1+r)^n',
+    '其中 C 为每期票息，F 为面值，r 为到期收益率，n 为剩余期数。r 出现在每一项的分母里：r 上升 → 每一笔未来现金流的现值都下降 → 价格 P 下降。',
+    '【三、久期：价格对利率有多敏感】',
+    '§ΔP / P ≈ −D* · Δr',
+    '修正久期 D* 衡量利率每变动 1% 时价格大约变动百分之几。期限越长、票息越低，久期越大，利率一动价格波动越剧烈。',
+    '【四、凸性：二阶修正】',
+    '§ΔP / P ≈ −D* · Δr + ½ · C · (Δr)²',
+    '价格—收益率曲线向下凸：利率上升时实际跌幅小于久期的线性估算，利率下降时实际涨幅大于线性估算。',
+    '【五、算一个例子】',
+    '10 年期、票息 3%、面值 100 元的债券，市场利率 3% 时按 100 元交易，修正久期约 8.5。利率升到 4%：久期估算下跌约 8.5%，约 91.5 元；精确重算约 91.89 元，实际只跌 8.1%，差额正是凸性的贡献。',
+    '【六、市场上的表现】',
+    '加息周期里，长久期国债基金的净值回撤往往最大；2022 年全球快速加息时，长期国债的价格跌幅超过了多数主要股票指数。',
+    '【七、常见误区】',
+    '· 持有到期就不受影响？票面现金流不变，但期间的市值波动和机会成本是真实的。',
+    '· 加息对债券全是坏事？再投资收益率随之提高，长期持有者的总回报会被部分弥补。',
+    '【八、收益率曲线】',
+    '短端利率和长端利率并不同步：央行加息通常先推高短端，长端还受通胀预期和期限溢价影响，曲线可能变平甚至倒挂，不同期限的债券跌幅也因此不同。',
+    '【九、组合里怎么用】',
+    '想降低利率风险，可以缩短组合久期、换成浮动利率债，或者用国债期货、利率互换对冲；想押注降息，则反过来拉长久期，让价格弹性为你所用。',
+    '【十、和其他资产的关系】',
+    '利率上升同样会压低股票估值、抬高房贷成本、推高本币汇率；债券只是对利率最直接、最容易算清楚的那一类资产。',
+    '【十一、结论】',
+    '利率与债券价格反向变动，本质是固定现金流在更高折现率下现值变小；久期衡量敏感度，凸性修正非线性，二者结合才能完整刻画利率风险……'
+  ];
+  const AI_REPLY_CHARS = AI_LONG_REPLY.reduce((a, l) => a + (l.startsWith('§') ? l.length - 1 : l.length), 0);
+  function aiReplyHtml(n) {
+    let left = n, out = '';
+    for (const line of AI_LONG_REPLY) {
+      if (left <= 0) break;
+      const isFx = line.startsWith('§');
+      const body = isFx ? line.slice(1) : line;
+      const esc = body.slice(0, left).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      left -= body.length;
+      if (line.startsWith('【')) out += `<div class="sec">${esc}</div>`;
+      else if (isFx) out += `<div><span class="fx">${esc}</span></div>`;
+      else out += `<div>${esc}</div>`;
+    }
+    return out;
+  }
 
   const hookLayer = document.getElementById('hookLayer');
   const hookEls = HOOKS.map(h => {
@@ -2484,9 +2530,13 @@
 
       if (p < 0.66) {
         // Fast impressive streaming answer -> comfortable nodding
-        const chars = Math.floor(easeOutCubic(clamp(p / 0.48)) * AI_LONG_REPLY.length);
-        aiStreamEl.innerHTML = AI_LONG_REPLY.slice(0, chars).replace(/\n/g, '<br>');
-        aiTrapBadge.textContent = p < 0.46 ? 'AI 飞速生成完整长文…' : '回答结构工整、头头是道';
+        const k = clamp(p / 0.56);
+        const chars = Math.floor((0.12 * k + 0.88 * k * k) * AI_REPLY_CHARS);
+        aiStreamEl.innerHTML = aiReplyHtml(chars) + (k < 1 ? '<span class="cur"></span>' : '');
+        aiStreamEl.scrollTop = aiStreamEl.scrollHeight;
+        aiTrapBadge.innerHTML = k < 1
+          ? `AI 飞速生成中 · 已写 <span class="ai-count">${chars.toLocaleString('en-US')}</span> 字`
+          : `共 <span class="ai-count">${AI_REPLY_CHARS.toLocaleString('en-US')}</span> 字 · 11 节 · 3 个公式`;
         aiNodEl.className = 'ai-nod comfort';
         aiNodText.textContent = '边看边点头：「写得太清楚了，我懂了。」';
       } else {
