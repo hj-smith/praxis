@@ -69,7 +69,7 @@ it("starts teaching with evidenced weak prerequisites and practice with only the
 	assert.deepEqual((multi.messages[0] as { details: { propositions: unknown } }).details.propositions, selected);
 });
 
-it("matches the same uploaded file by content, supports old source lines and lists only unstarted sources", async () => {
+it("counts only lessons started from the source as its lesson and always lists recent sources", async () => {
 	const attachments = join(fixture, "attachments", "2026-11-12");
 	mkdirSync(attachments, { recursive: true });
 	const original = join(attachments, "材料报告.html");
@@ -89,10 +89,11 @@ it("matches the same uploaded file by content, supports old source lines and lis
 		addNode(`n_${id}`, id!);
 	}
 	const resumed = await read("?source=src_same");
-	assert.equal(resumed.previousSessionId, existing.id);
+	// A chat that only asked about one passage of the file is not a lesson on the whole source.
+	assert.equal(resumed.previousSessionId, undefined);
 	assert.equal(resumed.attachment, same);
 	assert.deepEqual(ids(resumed), ["n_src_same"]);
-	assert.deepEqual((await read()).sources.map(({ id }: { id: string }) => id), ["src_different", "src_relative"]);
+	assert.deepEqual((await read()).sources.map(({ id }: { id: string }) => id).sort(), ["src_different", "src_relative", "src_same"]);
 
 	const lessons = await read("?source=src_different");
 	assert.equal(lessons.previousSessionId, undefined);
@@ -105,7 +106,7 @@ it("matches the same uploaded file by content, supports old source lines and lis
 		{ id: "opening", role: "user", content: "请讲这份资料", timestamp: Date.parse(at) }]);
 	assert.equal((await read("?source=src_different")).previousSessionId, created.id);
 	assert.equal((await read("?source=src_relative")).attachment, undefined);
-	assert.deepEqual((await read()).sources, [{ id: "src_relative", name: "只存图谱.md" }]);
+	assert.equal((await read()).sources.length, 3);
 	const { chats } = await (await listSessions()).json();
 	assert.deepEqual(chats.find(({ id }: { id: string }) => id === existing.id).fileNames, ["材料报告.html"]);
 	assert.deepEqual(buildSessionTree(chats, undefined, { query: "材料报告.html" }).map((entry) =>

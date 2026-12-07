@@ -13,7 +13,7 @@ export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdg
 	nodes: GraphNodeOutline[];
 	at: number;
 	memories: Record<string, GraphMemory>;
-	learningStates?: Record<string, Pick<NodeLearnState, "brightness" | "dueRing" | "masteredGold">>;
+	learningStates?: Record<string, Pick<NodeLearnState, "brightness" | "dueRing" | "masteredGold" | "mastery">>;
 	terrainSessions: TerrainGraphSnapshot["terrain"]["sessions"];
 	hasHistory: boolean;
 	selfKnownIds?: string[];

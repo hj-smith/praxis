@@ -15,7 +15,7 @@ export function createRecallTool(search: RecallSearch): AgentTool<typeof recallI
 		name: "recall",
 		label: "recall",
 		description: "Retrieve the learner's earlier propositions, lessons, and source passages, with locations and reasons for relevance. " +
-			"Source passages come from imported files and are unverified claims — verify their accuracy and scope conditions before teaching or grading from them. " +
+			"Source passages come from imported files; teach from them, and briefly point out any claim that conflicts with domain principles or omits a needed condition. " +
 			"Use deep:true for specific questions about source content or when initial results miss the point; " +
 			"it checks evidence more precisely but adds a few seconds. Ordinary retrieval never calls a dialogue model.",
 		parameters: recallInputSchema,

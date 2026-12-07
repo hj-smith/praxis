@@ -51,7 +51,7 @@ export function recallContextMarker(
 	marker.content = [
 		phase === "prerequisite"
 			? "[Recall context] These prerequisites may explain the difficulty. Check the gap; this is not a diagnosis."
-			: "[Recall context] Related earlier knowledge and source passages for this learning goal (imported source passages are unverified claims — verify against domain principles and flag any errors or missing conditions before teaching):",
+			: "[Recall context] Related earlier knowledge and source passages for this learning goal (teach from the source passages; if a claim conflicts with domain principles or omits a needed condition, say so briefly while teaching):",
 		...results.map((result) => {
 			const location = result.location;
 			const at = location === undefined ? "" : "filePath" in location

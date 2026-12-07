@@ -112,8 +112,8 @@ export function graphOverview(): GraphOverview {
 	const selfKnownIds = graphLearningStore.knownIds();
 	const states = computeNodeLearnStates(graph.nodes, graph.chains, new Map(Object.entries(memories)),
 		new Set([...taughtNodeIds(graph.nodes, terrain.sessions, at), ...selfKnownIds]), at);
-	const learningStates = Object.fromEntries([...states].map(([id, { brightness, dueRing, masteredGold }]) =>
-		[id, { brightness, dueRing, masteredGold }]));
+	const learningStates = Object.fromEntries([...states].map(([id, { brightness, dueRing, masteredGold, mastery }]) =>
+		[id, { brightness, dueRing, masteredGold, mastery }]));
 	return {
 		...geometry, nodes: nodes.map(graphNodeOutline),
 		chains: graph.chains.map((chain) => ({ ...chain, provenance: [] })),

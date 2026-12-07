@@ -212,7 +212,7 @@ export function summarizeGraphRegions(
 		box.minY = Math.min(box.minY, node.y); box.maxY = Math.max(box.maxY, node.y);
 		region.count++;
 		if (state?.dueRing) region.due++;
-		region.mastery += state?.brightness ?? 0;
+		region.mastery += state?.mastery ?? 0;
 	}
 	for (const region of groups.values()) region.mastery /= region.count;
 	return [...groups.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));

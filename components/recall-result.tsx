@@ -42,11 +42,6 @@ export function RecallSource({ result }: { result: RecallResult }) {
 					<FilePathChip path={location.filePath} className="text-xs" />
 					{location.page !== undefined && <span>{t("recall.page", { n: location.page })}</span>}
 					{location.heading && <span className="break-words">{location.heading}</span>}
-					{result.kind === "source" && (
-						<span className="rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-xs text-warning">
-							{t("recall.unverifiedSource")}
-						</span>
-					)}
 					<button
 						type="button"
 						data-testid="recall-view-page"

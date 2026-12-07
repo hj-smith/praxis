@@ -5,7 +5,7 @@ import type { NodeLearnState } from "../src/core/graph-terrain.ts";
 
 const nodes = (...ids: string[]) => ids.map((id) => ({ id }));
 const chain = (conclusion: string, ...premises: string[]) => ({ id: "arg_" + conclusion, premises, conclusion });
-const lit: NodeLearnState = { stage: "lit", brightness: 1, dueRing: false, struggling: false, masteredGold: false };
+const lit: NodeLearnState = { stage: "lit", brightness: 1, dueRing: false, struggling: false, masteredGold: false, mastery: 1 };
 const due = { ...lit, dueRing: true };
 
 test("DFS finishes each branch, shorter first, keeping every joint and shared premise once", () => {

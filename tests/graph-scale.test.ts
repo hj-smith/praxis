@@ -13,8 +13,8 @@ test("overview groups visible propositions once and preserves mastery, due count
 		{ id: "hidden", label: "", x: 30, y: 30 },
 		{ id: "arg_joint", label: "", x: 4, y: 4 },
 	];
-	const lit = { stage: "lit", brightness: 0.9, dueRing: true, masteredGold: false, struggling: false } as const;
-	const states = new Map([["a", lit], ["b", { ...lit, brightness: 0.5, dueRing: false }]]);
+	const lit = { stage: "lit", brightness: 0.9, dueRing: true, masteredGold: false, struggling: false, mastery: 0.9 } as const;
+	const states = new Map([["a", lit], ["b", { ...lit, brightness: 0.5, dueRing: false, mastery: 0.5 }]]);
 	const regions = summarizeGraphRegions(nodes, [{ id: "topic", label: "Topic", members: ["a", "c", "hidden"] }],
 		states, new Set(["a", "b", "c", "arg_joint"]), "Other");
 	assert.deepEqual(regions, [

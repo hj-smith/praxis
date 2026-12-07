@@ -353,7 +353,7 @@ describe("node learning states", () => {
 		assert.deepEqual([...states.values()].map(({ stage }) => stage),
 			["frontier", "frontier", "fog", "seen", "lit", "lit", "lit", "lit", "lit"]);
 		assert.deepEqual(states.get("lit"), { stage: "lit", brightness: 0.35 + 0.65 * 0.95, masteredGold: true,
-			dueRing: false, struggling: false });
+			dueRing: false, struggling: false, mastery: 0.95 });
 		assert.equal(states.get("fading")!.brightness, 0.35 + 0.65 * 0.7);
 		assert.equal(states.get("fading")!.dueRing, true);
 		assert.equal(states.get("due")!.dueRing, true);

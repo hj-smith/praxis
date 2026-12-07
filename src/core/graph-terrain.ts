@@ -132,6 +132,8 @@ export interface NodeLearnState {
 	dueRing: boolean;
 	struggling: boolean;
 	masteredGold: boolean;
+	/** 0–1: current recall of a node with graded answers; 0 until there is answer evidence. */
+	mastery: number;
 	indirectGlow?: number;
 }
 
@@ -192,12 +194,12 @@ export function computeNodeLearnStates(
 			const dueRing = Date.parse(item.due) <= at || recall < 0.85;
 			const struggling = item.state === "relearning" || item.routing === "teaching";
 			states.set(id, { stage: "lit", brightness, dueRing, struggling, ...inferred,
-				masteredGold: !dueRing && !struggling && item.stability >= 30 });
+				masteredGold: !dueRing && !struggling && item.stability >= 30, mastery: item.retrievability ?? 0 });
 		} else {
 			const stage = taughtSet.has(id) ? "seen" : !conclusions.has(id) || ready.has(id) ? "frontier" : "fog";
 			const brightness = stage === "seen" ? 0.55 : stage === "frontier" ? 0.35 : 0.18;
 			states.set(id, { stage, brightness: Math.max(brightness, indirectGlow ?? 0), ...inferred, dueRing: !!item && item.reps > 0 && Date.parse(item.due) <= at,
-				struggling: item?.state === "relearning" || item?.routing === "teaching", masteredGold: false });
+				struggling: item?.state === "relearning" || item?.routing === "teaching", masteredGold: false, mastery: 0 });
 		}
 	}
 	return states;
