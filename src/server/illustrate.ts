@@ -2,6 +2,7 @@ import "./keys.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { clearTimeout as clearDeadline, setTimeout as setDeadline } from "node:timers";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { PATHS } from "../../config.ts";
@@ -19,6 +20,7 @@ import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { stores } from "./stores.ts";
 import { collectScienceFigures, figureFetch } from "./science-figure-sources.ts";
 import { prepareSciencePreviews, rankScienceCandidates, scienceContactSheet, type FigurePreview, type ScienceSearchPlan } from "./science-figure-ranking.ts";
+import { groundedScienceSchematic, inlineScienceDiagram, knownScienceFallback, lessonSearchTerms, renderQuestionDiagram, renderQuestionSetup, renderScienceFallback, renderScienceSchematic, type FigureFallbackAsset, type ScienceFallback } from "./science-figure-fallback.ts";
 
 export const DEFAULT_MAGPIE_BASE_URL = "http://127.0.0.1:3425/v1";
 export const PRIMARY_ILLUSTRATE_MODEL = "codex/gpt-image-2" as const;
@@ -27,6 +29,7 @@ const VISUAL_DEFAULT_MODEL = "group/smart-split";
 export const FALLBACK_ILLUSTRATE_MODEL = "ai-studio/gemini-3.1-flash-image" as const;
 const IMAGE_GENERATION_TIMEOUT_MS = 90_000;
 const EMPTY_SEARCH_TTL_MS = 60 * 60 * 1000;
+const LESSON_SEARCH_BUDGET_MS = 25_000;
 
 const SAFE_ILLUSTRATION_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
 const ALLOWED_IMAGE_MIMES = new Set([
@@ -367,17 +370,26 @@ async function planScienceSearch(
 	text: string,
 	locale: "zh-CN" | "en",
 	opts?: IllustrateRuntimeOptions,
-): Promise<ScienceSearchPlan> {
+	lesson = false,
+): Promise<ScienceSearchPlan & { fallback?: ScienceFallback }> {
 	const prompt = [
 		"You plan searches for real scientific pictures for a learner. Return JSON only.",
 		'{"coreEntity":"exact English entity, material or named phenomenon","synonyms":["exact alternate names"],"mechanismOrContext":"English words that distinguish what the learner needs to see","queryType":"mechanism","queries":["one narrow English search phrase","one wider or synonymous English search phrase"]}',
 		"Select queryType from mechanism (default), data (experimental spectra, thermal or time series), morphology (microscopy, defects, apparatus), stereo_3d (stereochemistry, geometry, packing).",
 		"Use the standard indexed name as coreEntity, without teaching qualifiers. For an acoustics question on Doppler wavefronts, coreEntity is Doppler effect, not acoustic Doppler effect; put moving sound source, wavefront spacing and wavelength in mechanismOrContext. For a compound or chemical species keep its exact identity. Include exact synonyms, acronyms, alternate spellings, and relevant translations; never substitute a different chemical species.",
 		"Return two different search phrases of one to five words each. One should be the coreEntity or a standard alternate name as it occurs in encyclopedias, the other a standard technical phrase that occurs verbatim in figure captions. Do not copy the question, list all its details, or append diagram or figure.",
+		"For a named material, keep at least one material-specific query with its abbreviation or accepted full name and its property. For a financial question, use the precise accounting operation (such as loan loss write-off or payroll journal entry) and drop generic bank terms from the narrow query.",
+		'For a Chinese question, include "chineseQuery" with a concise Chinese encyclopedia topic and Chinese exact equivalents in synonyms.',
+		lesson ? [
+			'Also include "fallback": {"caption":"one takeaway in the learner language","panels":[{"title":"first state","labels":["1–3 short facts or object labels"]},{"title":"second state","labels":["1–3 short facts or object labels"]}],"link":"concise causal relation"}. Use 2 or 3 panels with contrasting states or an observable physical mechanism. Do not repeat the question or print the answer to a pending question.',
+			'For a known mathematical relation add fallback.plot = {"x":{"label":"units","min":0,"max":1},"y":{"label":"units"},"series":[{"label":"caption","expr":"known expression in x","params":{}}]}. Preserve given units, do not invent measurements or display the numeric solution.',
+			'For a molecule or reaction add fallback.chem in chem-fence syntax using exact valid SMILES. Never swap chemically distinct entities.',
+			locale === "zh-CN" ? "Write fallback caption and labels in Simplified Chinese." : "Write fallback caption and labels in English.",
+		].join("\n") : "",
 		locale === "zh-CN" ? "The question may be in Chinese. Translate the exact entity and technical terms accurately." : "",
 	].join("\n");
-	const raw = await lightModelText(prompt, text.slice(0, 4_000), 30_000, opts, "search-plan");
-	return JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, "")) as ScienceSearchPlan;
+	const raw = await lightModelText(prompt, text.slice(0, 4_000), lesson ? 9_500 : 30_000, opts, lesson ? "lesson-search-plan" : "search-plan");
+	return JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, "")) as ScienceSearchPlan & { fallback?: ScienceFallback };
 }
 
 interface ScoredScienceFigure {
@@ -410,6 +422,7 @@ async function chooseScienceFigures(
 		"Clarity (0–20): 16–20 readable focused figure, 10–15 slightly dense or less accessible labels. Give 0 to visible watermarks, illegible detail, or six or more cluttered subfigures.",
 		"Source (0–15): 13–15 peer-reviewed open-access article or authoritative textbook, 10–12 Wikipedia article or arXiv, 5–9 Commons without article context, 0–4 commercial or uncredited source.",
 		spoilerRule(isUnanswered),
+		"An accounting illustration of lending is not applicable to repayment, interest, payroll or write-off unless the image clearly shows that specific operation. Avoid showing unlabeled numerical answers to a question still being answered.",
 		"If two cells show substantially the same figure or add no distinct teaching value, set duplicateOf to the id of the better cell on the weaker row.",
 		'Return JSON only: {"scores":[{"id":1,"accuracy":38,"fit":25,"clarity":18,"source":12,"duplicateOf":null}]}. Score each numbered cell exactly once.',
 	].join("\n");
@@ -465,6 +478,7 @@ async function findScienceFigures(
 	caption: string,
 	isUnanswered: boolean,
 	opts?: IllustrateRuntimeOptions,
+	bounded = false,
 ) {
 	const started = Date.now();
 	const dir = opts?.illustrationsDir ?? PATHS.illustrations;
@@ -475,15 +489,22 @@ async function findScienceFigures(
 	const failures: string[] = [];
 	let queries: string[] = [];
 	let count = 0;
+	let afterEntityFilter = 0;
+	let scoredCandidates = 0;
 	let selected = 0;
 	try {
 		const plan = await makePlan();
 		queries = [...new Set(plan.queries.map((query) => query.trim()).filter(Boolean))].slice(0, 2);
-		const candidates = await collectScienceFigures(queries, figureFetch({ ...opts, signal: signalWithDeadline(43_000) }), failures);
+		const candidates = await collectScienceFigures(queries,
+			figureFetch({ ...opts, signal: signalWithDeadline(bounded ? 8_000 : 43_000) }), failures, plan.chineseQuery);
 		count = candidates.length;
 		const ranked = rankScienceCandidates(candidates, plan);
-		const previews = await prepareSciencePreviews(ranked, figureFetch({ ...opts, signal: signalWithDeadline(12_000) }), failures);
+		afterEntityFilter = ranked.length;
+		const previews = await prepareSciencePreviews(ranked,
+			figureFetch({ ...opts, signal: signalWithDeadline(bounded ? 4_000 : 12_000) }), failures);
+		scoredCandidates = previews.length;
 		const chosen = previews.length ? await chooseScienceFigures(text, plan, previews, isUnanswered, opts) : [];
+		opts?.signal?.throwIfAborted();
 		const items = chosen.map(({ preview }) => saveScienceFigure(preview, caption, dir));
 		const figureScores = Object.fromEntries(items.map(({ id }, index) => [id, chosen[index]!.score]));
 		selected = items.length;
@@ -496,7 +517,7 @@ async function findScienceFigures(
 		appendFileSync(path.join(dir, "search-log.jsonl"), JSON.stringify({
 			time: new Date(started + 8 * 60 * 60 * 1000).toISOString().replace("Z", "+08:00"),
 			question: [...text].slice(0, 80).join(""),
-			queries, candidateCount: count, selectedCount: selected,
+			queries, candidateCount: count, afterEntityFilter, scoredCandidates, selectedCount: selected,
 			durationMs: Date.now() - started,
 			failures,
 		}) + "\n", "utf8");
@@ -555,7 +576,7 @@ async function lightModelText(
 	userPrompt: string,
 	timeoutMs: number,
 	opts?: IllustrateRuntimeOptions,
-	purpose?: "search-plan" | "search-vision",
+	purpose?: "search-plan" | "lesson-search-plan" | "search-vision",
 	image?: ImageContent,
 ): Promise<string> {
 	if (opts?.diagramModelRunner) return (await opts.diagramModelRunner({ systemPrompt, userPrompt, ...(image ? { image } : {}) })).trim();
@@ -566,13 +587,13 @@ async function lightModelText(
 	// The owner's 图示 choice in Settings → model services; unset, the Magpie smart route.
 	const smart = piModels().getModel("custom", VISUAL_DEFAULT_MODEL) ? { provider: "custom", id: VISUAL_DEFAULT_MODEL, thinkingLevel: "medium" as const } : null;
 	const spec =
-		(purpose === "search-plan" && cheap && !isExternalCliProvider(cheap.provider) ? cheap : null) ??
+		((purpose === "search-plan" || purpose === "lesson-search-plan") && cheap && !isExternalCliProvider(cheap.provider) ? cheap : null) ??
 		(chosen && !isExternalCliProvider(chosen.provider) ? chosen : null) ??
 		smart ??
 		(cheap && !isExternalCliProvider(cheap.provider) ? cheap : null) ??
 		(strong && !isExternalCliProvider(strong.provider) ? strong : null);
 	if (!spec) throw new Error("No API model is set for visual aids (Settings → model services → 图示).");
-	const engine = piEngineForSpec(spec, false);
+	const engine = piEngineForSpec(purpose ? { ...spec, thinkingLevel: "low" } : spec, false);
 	if (image && !engine.model.input.includes("image")) throw new Error("The visual-aid model does not support images.");
 	const agent = new Agent({
 		identity: APP_IDENTITY,
@@ -581,6 +602,10 @@ async function lightModelText(
 		finishTurn: () => ({ action: "end" }),
 	});
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	const signal = purpose ? opts?.signal : undefined;
+	const abort = () => agent.abort();
+	signal?.throwIfAborted();
+	signal?.addEventListener("abort", abort, { once: true });
 	try {
 		await Promise.race([
 			agent.prompt({ role: "user", timestamp: Date.now(), content: image ? [{ type: "text", text: userPrompt }, image] : userPrompt }),
@@ -593,7 +618,9 @@ async function lightModelText(
 		]);
 	} finally {
 		clearTimeout(timer);
+		signal?.removeEventListener("abort", abort);
 	}
+	signal?.throwIfAborted();
 	const last = agent.state.messages.findLast((m) => m.role === "assistant");
 	if (last?.stopReason === "error") throw new Error(last.errorMessage || "The visual-aid model returned an error.");
 	return last && Array.isArray(last.content)
@@ -700,7 +727,7 @@ const visualAidJobs = new Map<string, Promise<VisualAidResponse>>();
  *  fallback is not kept; an empty search is kept briefly and can be retried later. */
 export function cachedVisualAid(req: VisualAidRequest, opts?: IllustrateRuntimeOptions): Promise<VisualAidResponse> {
 	const key = createHash("sha256")
-		.update(JSON.stringify([req.kind === "search" ? "science-search-v2" : req.kind, req.locale, Boolean(req.isUnansweredQuestion), req.text]))
+		.update(JSON.stringify([req.kind === "search" ? "science-search-v3" : req.kind, req.locale, Boolean(req.isUnansweredQuestion), req.text]))
 		.digest("hex")
 		.slice(0, 32);
 	const dir = path.join(opts?.illustrationsDir ?? PATHS.illustrations, "aids");
@@ -727,6 +754,88 @@ export function cachedVisualAid(req: VisualAidRequest, opts?: IllustrateRuntimeO
 	return job;
 }
 
+function savePreparedFigure(asset: FigureFallbackAsset, dir: string): IllustrateItem {
+	const { bytes, caption, sourceLabel } = asset;
+	const id = "prepared_" + createHash("sha256").update(bytes).update(caption).update(sourceLabel).digest("hex").slice(0, 24);
+	if (!existsSync(path.join(dir, id + ".json"))) {
+		writeAtomic(path.join(dir, id + ".png"), bytes);
+		const meta: StoredIllustrationMeta = {
+			id, ext: "png", mimeType: "image/png", caption, prompt: "", modelUsed: "", sourceLabel,
+			createdAt: new Date().toISOString(),
+		};
+		writeAtomic(path.join(dir, id + ".json"), JSON.stringify(meta));
+	}
+	return { id, imageUrl: "/api/illustrate/" + id, caption, sourceLabel, mode: "generate" };
+}
+
+async function lessonScienceAid(
+	text: string,
+	locale: "zh-CN" | "en",
+	isUnanswered: boolean,
+	opts?: IllustrateRuntimeOptions,
+): Promise<VisualAidResponse> {
+	const abort = new AbortController();
+	const signal = opts?.signal ? AbortSignal.any([opts.signal, abort.signal]) : abort.signal;
+	let deadline: ReturnType<typeof setDeadline> | number | undefined;
+	const budget = new Promise<undefined>((resolve) => {
+		deadline = setDeadline(() => resolve(undefined), LESSON_SEARCH_BUDGET_MS - 2_000);
+	});
+	const jobOptions = { ...opts, signal };
+	const zh = locale === "zh-CN";
+	const dir = opts?.illustrationsDir ?? PATHS.illustrations;
+	const caption = zh ? "科学参考配图" : "Scientific reference figure";
+	const grounded = groundedScienceSchematic(text, locale);
+	const known = knownScienceFallback(text, locale, isUnanswered);
+	const original = inlineScienceDiagram(text);
+
+	let local: FigureFallbackAsset | undefined;
+	let raster: IllustrateItem | undefined;
+	let schematic: FigureFallbackAsset | undefined;
+	const shortText = text.replace(/\x60{3}[\s\S]*?\x60{3}/g, "").trim().slice(0, 4_000);
+	const plan = planScienceSearch(shortText, locale, jobOptions, true);
+	const indexed = lessonSearchTerms(shortText);
+	const found = findScienceFigures(shortText, () => indexed ? Promise.resolve(indexed) : plan, caption, isUnanswered, jobOptions, true).catch(() => undefined);
+
+	const prepare = async (value: ScienceFallback) => {
+		local = await renderScienceFallback(value, locale);
+	};
+	const localJob = (known ? prepare(known) : original ? renderQuestionDiagram(original, locale).then((asset) => { local = asset; }) : undefined)
+		?.catch(() => undefined);
+	const plannedJob = plan.then(async ({ fallback }) => {
+		if (fallback) {
+			schematic = renderScienceSchematic(fallback, locale);
+			if (!localJob && (fallback.plot || fallback.chem)) await prepare(fallback);
+		}
+	}).catch(() => undefined);
+	const imageJob = !known && !original ? generateEducationalImage({
+		prompt: [
+			"Make one scientifically accurate educational illustration for the question. Show what changes or what should be compared. Show only the relevant physical objects, causal relation, or bookkeeping operation. Use very few labels.",
+			spoilerRule(isUnanswered),
+			isUnanswered ? "Keep requested result cells visibly blank. Do not draw the requested final asset, liability, or equity signs or amounts. Do not print any solution." : "",
+			zh ? "Use Simplified Chinese for essential labels." : "Label in English.",
+			(isUnanswered ? shortText.replace(/\$[^$]*\$/g, "[given value or formula]") : shortText).slice(0, 2_200),
+		].join("\n"),
+		caption: zh ? "本题的概念示意。" : "Conceptual illustration for this question.",
+		model: PRIMARY_ILLUSTRATE_MODEL,
+	}, jobOptions).then((item) => {
+		if (!signal.aborted) raster = { ...item, sourceLabel: zh ? "AI 示意 · " + item.sourceLabel : "AI illustration · " + item.sourceLabel };
+	}).catch(() => undefined) : undefined;
+
+	try {
+		const result = await Promise.race([found, budget]);
+		if (result?.items.length && !(known?.plot && local)) return { ok: true, kind: "search", ...result };
+		if (!local && !raster) {
+			await Promise.race([Promise.allSettled([localJob, plannedJob, imageJob]), budget]);
+		}
+		const available = local ?? schematic ?? (grounded && renderScienceSchematic(grounded, locale, false)) ?? renderQuestionSetup(shortText || text, locale);
+		const item = local ? savePreparedFigure(local, dir) : raster ?? (available && savePreparedFigure(available, dir));
+		if (!item) throw new Error(zh ? "配图生成超时，请重试。" : "The figure did not finish in time. Try again.");
+		return { ok: true, kind: "search", items: [item], fallbackUsed: true, queryUsed: result?.queryUsed };
+	} finally {
+		clearDeadline(deadline);
+		abort.abort();
+	}
+}
 export async function generateVisualAid(
 	req: VisualAidRequest,
 	opts?: IllustrateRuntimeOptions,
@@ -747,13 +856,9 @@ export async function generateVisualAid(
 		return { ok: true, kind: "image", items: [item] };
 	}
 
-	const caption = req.locale === "zh-CN" ? "科学参考配图" : "Scientific reference figure";
-	const result = await findScienceFigures(
-		text, () => planScienceSearch(text, req.locale, opts),
-		caption, isUnanswered, opts,
-	);
-	return { ok: true, kind: "search", ...result };
+	return lessonScienceAid(text, req.locale, isUnanswered, opts);
 }
+
 export function illustrationAssetResponse(
 	id: string,
 	opts?: Pick<IllustrateRuntimeOptions, "illustrationsDir">,
