@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
 import React, { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
+import { createCanvas } from "@napi-rs/canvas";
 
 import { PATHS } from "../config.ts";
 import type { ArtifactPartProps, IllustrateItem } from "../src/core";
 import { createIllustrateTool } from "../src/agent/tools/illustrate.ts";
 import {
+	cachedVisualAid,
+	illustrationAssetResponse,
 	generateEducationalImage,
 	generateVisualAid,
 	illustrateResponse,
@@ -135,68 +138,135 @@ describe("Server: Magpie Image Generation, Fallback, & Asset Route", () => {
 	});
 });
 
-describe("Server: Wikimedia Commons Scientific Figure Search & Visual-Aid Endpoint", () => {
-	it("queries Wikimedia Commons with User-Agent, filters allowed image MIMEs, and preserves attributionUrl", async () => {
-		let requestedUrl = "";
-		let userAgent = "";
-		const mockFetch: typeof fetch = async (input, init) => {
-			requestedUrl = String(input);
-			const headers = new Headers(init?.headers);
-			userAgent = headers.get("User-Agent") ?? "";
-			return Response.json({
-				query: {
-					pages: {
-						"101": {
-							pageid: 101,
-							index: 1,
-							title: "File:Epoxide_ring_opening.svg",
-							imageinfo: [
-								{
-									url: "https://upload.wikimedia.org/wikipedia/commons/1/11/Epoxide_ring_opening.svg",
-									thumburl: "https://upload.wikimedia.org/wikipedia/commons/thumb/1/11/Epoxide_ring_opening.svg/960px-Epoxide_ring_opening.svg.png",
-									descriptionurl: "https://commons.wikimedia.org/wiki/File:Epoxide_ring_opening.svg",
-									mime: "image/svg+xml",
-								},
-							],
-						},
-						"102": {
-							pageid: 102,
-							index: 2,
-							title: "File:Lecture_slides.pdf",
-							imageinfo: [
-								{
-									url: "https://upload.wikimedia.org/wikipedia/commons/2/22/Lecture_slides.pdf",
-									descriptionurl: "https://commons.wikimedia.org/wiki/File:Lecture_slides.pdf",
-									mime: "application/pdf",
-								},
-							],
-						},
-					},
+describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", () => {
+	it("ranks Commons, Wikipedia and open-access paper figures, then only serves selected images locally", async () => {
+		const requests: URL[] = [];
+		const downloads: string[] = [];
+		const searchPng = createCanvas(640, 480).toBuffer("image/png");
+		let visualCalls = 0;
+		const file = (pageid: number, title: string, mime = "image/png") => {
+			const url = "https://upload.wikimedia.org/" + title;
+			return { pageid, title: "File:" + title, imageinfo: [{
+				url, thumburl: url + "?thumb=1", mime,
+				descriptionurl: "https://commons.wikimedia.org/wiki/File:" + title,
+				extmetadata: {
+					ImageDescription: { value: "<p>Epoxide ring opening reaction</p>" },
+					Categories: { value: "Mechanisms|Epoxides" },
+					Artist: { value: "Example author" },
+					LicenseShortName: { value: "CC BY-SA 4.0" },
 				},
-			});
+			}] };
+		};
+		const mockFetch: typeof fetch = async (input, init) => {
+			const url = new URL(String(input));
+			requests.push(url);
+			assert.match(new Headers(init?.headers).get("User-Agent") ?? "", /^Praxis\//);
+			if (url.hostname === "commons.wikimedia.org") {
+				return Response.json({ query: { pages: [file(101, "Epoxide_ring_opening.png"), file(102, "Lecture_slides.pdf", "application/pdf")] } });
+			}
+			if (url.hostname === "zh.wikipedia.org") return Response.json({ query: { pages: [] } });
+			if (url.hostname === "en.wikipedia.org") {
+				if (url.pathname.includes("/media-list/")) return Response.json({ items: [{
+					type: "image", title: "File:Epoxide_article_diagram.png", showInGallery: true,
+					caption: { text: "Epoxide is a three-membered cyclic ether" },
+				}] });
+				const pages = url.searchParams.has("titles")
+					? [file(-1, "Epoxide_article_diagram.png")]
+					: [{ pageid: 412, title: "Epoxide" }];
+				return Response.json({ query: { pages } });
+			}
+			if (url.pathname.endsWith("/search")) {
+				assert.equal(url.searchParams.get("query"), 'CAPTION:"epoxide ring opening" AND OPEN_ACCESS:y');
+				return Response.json({ resultList: { result: [{ pmcid: "PMC123", title: "Ring opening in practice" }] } });
+			}
+			if (url.pathname.endsWith("/PMC123.1.xml")) return new Response(
+				'<article xmlns:xlink="http://www.w3.org/1999/xlink"><front><article-meta><permissions>' +
+				'<license xlink:href="https://creativecommons.org/licenses/by/4.0/"/></permissions></article-meta></front>' +
+				'<body><fig id="f1"><label>Figure 1</label><caption><p>Epoxide ring opening</p></caption>' +
+				'<graphic xlink:href="paper-f1.png"/></fig><fig id="f2"><label>Figure 2</label>' +
+				'<caption><p>Control solvent blank</p></caption><graphic xlink:href="paper-f2.png"/></fig></body></article>',
+			);
+			if (url.searchParams.has("list-type")) return new Response(
+				"<ListBucketResult><Contents><Key>PMC123.1/paper-f1.png</Key></Contents>" +
+				"<Contents><Key>PMC123.1/PMC123.1.xml</Key></Contents></ListBucketResult>",
+			);
+			if (url.hostname === "export.arxiv.org") return new Response(
+				'<feed><entry><id>https://arxiv.org/abs/2501.01234v1</id><title>Epoxide reaction study</title>' +
+				'<author><name>Example researcher</name></author></entry></feed>',
+			);
+			if (url.hostname === "arxiv.org" && url.pathname === "/html/2501.01234v1") return new Response(
+				'<html><figure id="f3"><figcaption>Epoxide ring opening</figcaption>' +
+				'<img src="2501.01234v1/diagram.png" width="640" height="480" /></figure></html>',
+			);
+			if (url.hostname === "oaipmh.arxiv.org") return new Response(
+				"<record><license>https://creativecommons.org/licenses/by/4.0/</license></record>",
+			);
+			downloads.push(url.hostname);
+			return new Response(new Uint8Array(searchPng), { headers: { "Content-Type": "image/png" } });
 		};
 
-		const results = await searchEducationalFigures(
-			{
-				query: "epoxide ring opening",
-				caption: "环氧基开环参考图",
+		const results = await searchEducationalFigures({ query: "epoxide ring opening", caption: "环氧基开环参考图" }, {
+			fetchImpl: mockFetch,
+			diagramModelRunner: async ({ userPrompt, image }) => {
+				if (!image) return JSON.stringify({
+					coreEntity: "epoxide", mechanismOrContext: "ring opening reaction", queryType: "mechanism", queries: ["epoxide ring opening"],
+				});
+				visualCalls += 1;
+				assert.equal(image.mimeType, "image/png");
+				const bytes = Buffer.from(image.data, "base64");
+				assert.equal(bytes.readUInt32BE(16), 1200);
+				assert.equal(bytes.readUInt32BE(20), 800);
+				assert.match(userPrompt, /three-membered cyclic ether/);
+				assert.match(userPrompt, /Figure 1 · Ring opening in practice/);
+				assert.doesNotMatch(userPrompt, /Control solvent blank|Lecture slides/);
+				const testScores: Record<string, number[]> = {
+					"Europe PMC": [40, 25, 20, 15],
+					"Wikimedia Commons": [38, 25, 20, 9],
+					"维基百科（英文）": [24, 19, 16, 10],
+					arXiv: [39, 25, 0, 12],
+				};
+				const payload = JSON.parse(userPrompt) as { figures: { id: number; source: string }[] };
+				assert.equal(payload.figures.length, 4);
+				return JSON.stringify({ scores: payload.figures.map(({ id, source }) => {
+					const [accuracy, fit, clarity, sourceScore] = testScores[source]!;
+					return { id, accuracy, fit, clarity, source: sourceScore };
+				}) });
 			},
-			{ fetchImpl: mockFetch },
-		);
+		});
 
-		assert.match(requestedUrl, /commons\.wikimedia\.org\/w\/api\.php/);
-		assert.match(requestedUrl, /gsrnamespace=6&gsrlimit=4/);
-		assert.equal(userAgent, "LearnHarness/1.0 (Educational Local App)");
-		assert.equal(results.length, 1, "PDF result must be filtered out");
-		assert.equal(
-			results[0]!.imageUrl,
-			"https://upload.wikimedia.org/wikipedia/commons/thumb/1/11/Epoxide_ring_opening.svg/960px-Epoxide_ring_opening.svg.png",
-		);
-		assert.equal(results[0]!.sourceLabel, "Wikimedia Commons");
-		assert.equal(results[0]!.attributionUrl, "https://commons.wikimedia.org/wiki/File:Epoxide_ring_opening.svg");
-		assert.match(results[0]!.caption, /Epoxide ring opening/i);
+		const commons = requests.find((url) => url.hostname === "commons.wikimedia.org");
+		assert.equal(commons?.searchParams.get("gsrnamespace"), "6");
+		assert.equal(commons?.searchParams.get("gsrlimit"), "10");
+		assert.deepEqual(results.map(({ sourceLabel }) => sourceLabel), ["Europe PMC", "Wikimedia Commons"]);
+		assert.equal(downloads.length, 4);
+		assert.equal(visualCalls, 1);
+		assert.equal(results[1]!.imageUrl, "/api/illustrate/wiki_101");
+		assert.equal(results[1]!.attributionUrl, "https://commons.wikimedia.org/wiki/File:Epoxide_ring_opening.png");
+		assert.match(results[1]!.caption, /Epoxide ring opening/i);
+		for (const item of results) {
+			const asset = illustrationAssetResponse(item.id);
+			assert.equal(asset.status, 200);
+			assert.deepEqual(Buffer.from(await asset.arrayBuffer()), searchPng);
+		}
+		const meta = JSON.parse(readFileSync(path.join(PATHS.illustrations, "wiki_101.json"), "utf8"));
+		assert.equal(meta.author, "Example author");
+		assert.equal(meta.license, "CC BY-SA 4.0");
 	});
 
+	it("caches an empty science search and records it once", async () => {
+		let planned = 0;
+		const req = { kind: "search", text: "Derive the unrelated fixture equation.", locale: "en" } as const;
+		const opts = { diagramModelRunner: async () => {
+			planned += 1;
+			return JSON.stringify({ coreEntity: "equation", mechanismOrContext: "fixture", queryType: "mechanism", queries: [] });
+		} };
+		const first = await cachedVisualAid(req, opts);
+		assert.deepEqual(first.items, []);
+		assert.deepEqual(await cachedVisualAid(req, opts), first);
+		assert.equal(planned, 1);
+		const events = readFileSync(path.join(PATHS.illustrations, "search-log.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.equal(events.filter((row) => row.question === req.text).length, 1);
+	});
 	it("keeps the unanswered-question spoiler rule, sanitizes SVG, and fails instead of drawing a template", async () => {
 		let capturedSystemPrompt = "";
 		const llmDiagram = await generateVisualAid(

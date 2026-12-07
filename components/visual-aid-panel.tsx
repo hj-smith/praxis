@@ -153,7 +153,7 @@ const copy = {
 		hide: "Hide visual",
 		failed: "This one did not come out well.",
 		retry: "Try again",
-		noFigures: "No suitable reference figure was found for this question.",
+		noFigures: "No suitable reference figure was found. Try AI Figure or Schematic.",
 	},
 	"zh-CN": {
 		groupLabel: "可视化辅助",
@@ -167,7 +167,7 @@ const copy = {
 		hide: "收起图示",
 		failed: "这次没画好。",
 		retry: "重试",
-		noFigures: "没有找到适合这道题的科学配图。",
+		noFigures: "没找到贴题的真实配图，可以试试「AI 生成配图」或「原理示意图」。",
 	},
 } as const;
 
