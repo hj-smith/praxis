@@ -1012,7 +1012,7 @@ export function GraphView({
 	const returnContext = useRef<ReturnType<typeof readGraphReturn>>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [liveSnapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
-	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at" | "selfKnownIds" | "latestFileSourceId" | "nodePins" | "activity" | "aliases"> | null>(null);
+	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at" | "selfKnownIds" | "latestFileSourceId" | "fileSourceNames" | "nodePins" | "activity" | "aliases"> | null>(null);
 	const [historyRequested, setHistoryRequested] = useState(false);
 	const [historyData, setHistoryData] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
@@ -1145,14 +1145,15 @@ export function GraphView({
 	routeVisualRef.current = routeVisual;
 	const recommendedStop = stop && stationIds.has(stop) ? stop : nextStop ?? undefined;
 	const latestSourceId = overview?.latestFileSourceId;
+	const fileSourceNames = overview?.fileSourceNames;
 	const latestSourcePath = latestSourceId ? snapshot?.fileSources[latestSourceId] : undefined;
 	const nextStepInput = useMemo(() => ({
 		nodes: historyGraph.nodes, chains: historyGraph.chains, states: learnStates, memories, known: knownIds,
 		nextStation: recommendedStop,
 		recentSource: latestSourceId && latestSourcePath ? {
-			name: filePathLabel(latestSourcePath), ids: new Set(nodesBySource.get(latestSourceId)?.map(({ id }) => id)),
+			name: fileSourceNames?.[latestSourceId] ?? filePathLabel(latestSourcePath), ids: new Set(nodesBySource.get(latestSourceId)?.map(({ id }) => id)),
 		} : undefined,
-	}), [historyGraph, learnStates, memories, knownIds, recommendedStop, latestSourceId, latestSourcePath, nodesBySource]);
+	}), [historyGraph, learnStates, memories, knownIds, recommendedStop, latestSourceId, latestSourcePath, fileSourceNames, nodesBySource]);
 	const largeGraph = nextStepInput.nodes.length >= 1200;
 	const [backgroundSteps, setBackgroundSteps] = useState<GraphNextStepsReply["steps"]>([]);
 	useEffect(() => {
@@ -1208,7 +1209,7 @@ export function GraphView({
 		: [], [snapshot]);
 	const sources = snapshot ? [
 		...Object.entries(snapshot.sessions).map(([id, label]) => ({ id, label })),
-	...Object.entries(snapshot.fileSources).map(([id, filePath]) => ({ id, label: filePathLabel(filePath), file: true })),
+	...Object.entries(snapshot.fileSources).map(([id, filePath]) => ({ id, label: fileSourceNames?.[id] ?? filePathLabel(filePath), file: true })),
 	] : [];
 	useEffect(() => {
 		const timer = setInterval(() => setPresent(Date.now()), 60_000);
@@ -1378,7 +1379,7 @@ export function GraphView({
 			.then((data) => {
 				if (!request.signal.aborted) {
 					setPresent(data.at);
-					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds, nodePins: data.nodePins, latestFileSourceId: data.latestFileSourceId, activity: data.activity, aliases: data.aliases });
+					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds, nodePins: data.nodePins, latestFileSourceId: data.latestFileSourceId, fileSourceNames: data.fileSourceNames, activity: data.activity, aliases: data.aliases });
 					setSnapshot(unpackGraphOverview(data));
 				}
 			})
@@ -1790,7 +1791,7 @@ export function GraphView({
 		if (!snapshot) return [];
 		const positions = layoutPositions;
 		if (!positions) return [];
-		const labels = new Map(Object.entries(snapshot.fileSources).map(([id, path]) => [id, filePathLabel(path)]));
+		const labels = new Map(Object.entries(snapshot.fileSources).map(([id, path]) => [id, fileSourceNames?.[id] ?? filePathLabel(path)]));
 		return summarizeGraphRegions(historyGraph.nodes.map((node) => {
 			const ids = filters.source ? [filters.source] : snapshot.nodeSessions[node.id] ?? [];
 			const file = ids.find((id) => labels.has(id));
@@ -1799,7 +1800,7 @@ export function GraphView({
 				: session ? { id: session, label: snapshot.sessions[session]! } : undefined;
 			return { id: node.id, label: node.name, x: 0, y: 0, ...positions.get(node.id), source };
 		}), snapshot.clusters, learnStates, visibleIds, t("terrain.otherRegion"));
-	}, [layoutPositions, regionLayout, snapshot, historyGraph, filters.source, learnStates, visibleIds, t]);
+	}, [layoutPositions, regionLayout, snapshot, historyGraph, filters.source, learnStates, visibleIds, fileSourceNames, t]);
 
 	useEffect(() => {
 		const direct = perspective || chainSelectOpen || (overviewMode === "auto" && (selectedId || normalizedQuery || routeVisual));
@@ -2468,13 +2469,13 @@ export function GraphView({
 										<div key={sourceId} className="flex flex-wrap items-center gap-1.5">
 											<FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
 											<Link href={sourceStudyHref(sourceId)} className="min-w-[6rem] flex-1 break-all px-1 py-1.5 text-sm hover:underline">
-												{filePathLabel(snapshot.fileSources[sourceId]!)}
+												{fileSourceNames?.[sourceId] ?? filePathLabel(snapshot.fileSources[sourceId]!)}
 											</Link>
 											{selectedDetail.readableSourceIds?.includes(sourceId) && <Link
 												href={`/read?filePath=${encodeURIComponent(snapshot.fileSources[sourceId]!)}`}
 												className="inline-flex min-h-11 items-center rounded-md border px-2 text-xs hover:bg-accent">{t("graph.learn.original")}</Link>}
 											{!viewingHistory && <>
-												<SourceLearningAction source={{ id: sourceId, name: filePathLabel(snapshot.fileSources[sourceId]!) }} />
+												<SourceLearningAction source={{ id: sourceId, name: fileSourceNames?.[sourceId] ?? filePathLabel(snapshot.fileSources[sourceId]!) }} />
 												<button type="button" className={routeButton} onClick={() => openConclusionMap(sourceId)}>{t("graph.route.showConclusions")}</button>
 											</>}
 										</div>

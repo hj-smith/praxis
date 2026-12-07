@@ -219,3 +219,31 @@ it("accepts long node IDs and user questions at the route boundary", async () =>
 	const input = { action: "ask", nodeId: "node-".repeat(60), question: "请再解释".repeat(600) };
 	assert.deepEqual(graphLightInput.parse(input), input);
 });
+
+it("uses the library name, HTML title, first h1 and filename in that order across source study and graph views", async () => {
+	const file = join(fixture, "Theory report v1.10 (3).html");
+	const sourceId = "src_readable_name";
+	const libraries = join(fixture, "recall", "libraries.json");
+	mkdirSync(join(fixture, "recall"), { recursive: true });
+	writeFileSync(file, "<html><head><title>Thermal &amp; optical study</title></head><body><h1>First chapter</h1></body></html>");
+	graphStore.upsertSource({ id: sourceId, filePath: file, importedAt: "2026-12-07T00:00:00.000Z" });
+	addNode("n_readable_name", sourceId);
+	const { sourceDisplayName } = await import("../src/server/source-name.ts");
+	assert.equal(sourceDisplayName(file), "Thermal & optical study");
+	const headingOnly = join(fixture, "heading (2).htm");
+	writeFileSync(headingOnly, "<html><head><title> </title></head><body><svg><title>Figure name</title></svg><h1>Report <em>heading</em></h1><h1>Later chapter</h1></body></html>");
+	assert.equal(sourceDisplayName(headingOnly), "Report heading");
+	assert.equal(sourceDisplayName("Theory report v1.10 (3).html"), "Theory report v1.10");
+
+	writeFileSync(libraries, JSON.stringify({ roots: [{ id: "renamed", path: file, displayName: "Materials theory", files: [] }] }));
+	const { GET } = await import("../app/api/sources/[sourceId]/study/route.ts");
+	const { graphOverview } = await import("../src/server/graph.ts");
+	const study = await GET(new Request(endpoint + "/sources/" + sourceId + "/study"), { params: Promise.resolve({ sourceId }) });
+	assert.equal(study.status, 200);
+	assert.equal((await study.json()).name, "Materials theory");
+	assert.equal((await read("?source=" + sourceId)).name, "Materials theory");
+	assert.deepEqual((await read()).sources.find(({ id }: { id: string }) => id === sourceId), { id: sourceId, name: "Materials theory" });
+	const graph = graphOverview();
+	assert.equal(graph.fileSourceNames?.[sourceId], "Materials theory");
+	assert.equal(graph.fileSources[sourceId], file);
+});

@@ -1,8 +1,6 @@
 import type { GraphContextPick } from "../core/native-messages.ts";
 import { computeConclusionMap, computeGraphRoute } from "../core/graph-route.ts";
 import { computeNodeLearnStates, taughtNodeIds, type NodeLearnMemory } from "../core/graph-terrain.ts";
-import { filePathLabel } from "../core/file-paths.ts";
-import { placementOf } from "../core/source-organization.ts";
 import {
 	chapterBlindSpots, emptyStudyCounts, SOURCE_LESSON_POINTS, SOURCE_STUDY_MASTERY, sourceStudyChapters,
 	sourceStudyStatus, studyAnswerCorrect, suggestSourceStudy,
@@ -14,6 +12,7 @@ import { graphNotes } from "./graph-notes.ts";
 import { readGraphSourceText } from "./graph-source.ts";
 import { reviewEvidence, scheduledEvidence } from "./review-evidence.ts";
 import { stores } from "./stores.ts";
+import { sourceDisplayName } from "./source-name.ts";
 
 const pick = ({ id, name, statement }: GraphContextPick) => ({ id, name, statement });
 
@@ -103,7 +102,7 @@ export async function graphSourceStudy(sourceId: string, at = Date.now()) {
 	});
 	const totals = summary(matching);
 	return {
-		id: sourceId, name: placementOf(stores.sourceOrganizationStore.read(), sourceId)?.name ?? filePathLabel(source.filePath),
+		id: sourceId, name: sourceDisplayName(source.filePath),
 		...totals, conclusionCount: conclusions.size, stuck: totals.counts.stuck, chapters,
 		continue: suggestSourceStudy(chapters.map((chapter, i) => ({ ...chapter,
 			blindSpotNodeIds: chapterBlindSpots(chapter.conclusionNodeIds, groups[i]!.nodes.map(({ id }) => id), premises,

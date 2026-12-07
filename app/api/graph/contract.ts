@@ -19,6 +19,7 @@ export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdg
 	selfKnownIds?: string[];
 	nodePins?: Record<string, GraphPin[]>;
 	latestFileSourceId?: string;
+	fileSourceNames?: Record<string, string>;
 	activity?: Record<string, number>;
 	aliases?: Record<string, string>;
 }

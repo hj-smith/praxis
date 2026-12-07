@@ -19,6 +19,7 @@ import { listChatsWithRecords } from "../store/chats.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { reviewView } from "./review.ts";
 import { effectiveSettings, stores } from "./stores.ts";
+import { sourceDisplayName, sourceDisplayNames } from "./source-name.ts";
 
 const RECENT_COUNT = 3;
 const PREREQUISITE_COUNT = 5;
@@ -73,7 +74,7 @@ export function graphSourceLesson(id: string) {
 		a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
 	return {
 		id,
-		name: filePathLabel(source.filePath),
+		name: sourceDisplayName(source.filePath),
 		total: matching.length,
 		propositions: matching.slice(0, SOURCE_LESSON_POINTS).map(pick),
 		attachment: sourceAttachment(source.filePath),
@@ -86,7 +87,7 @@ export function recentGraphSources() {
 		node.provenance.map(({ chatId }) => chatId)));
 	const sources = stores.graphStore.readSources().filter(({ id }) => sourcesWithNodes.has(id))
 		.sort((a, b) => b.importedAt.localeCompare(a.importedAt) || a.id.localeCompare(b.id));
-	return sources.slice(0, RECENT_COUNT).map(({ id, filePath }) => ({ id, name: filePathLabel(filePath) }));
+	return Object.entries(sourceDisplayNames(sources.slice(0, RECENT_COUNT))).map(([id, name]) => ({ id, name }));
 }
 
 export const graphLightInput = z.discriminatedUnion("action", [

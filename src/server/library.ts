@@ -5,7 +5,7 @@ import path from "node:path";
 import { PATHS } from "../../config.ts";
 import type { LibraryFile, LibraryRoot } from "../core/recall.ts";
 import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
-import { resolvePolicy, type FileAccessPolicy } from "../agent/tools/file-access.ts";
+import { comparisonPath, resolvePolicy, type FileAccessPolicy } from "../agent/tools/file-access.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 
 export interface LibraryIndexSummary {
@@ -79,6 +79,13 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 	function enqueue(task: () => Promise<void>): Promise<void> {
 		queue = queue.then(task, task);
 		return queue;
+	}
+
+	function readDisplayNames(): Map<string, string> {
+		return new Map(read().flatMap(({ path: rootPath, displayName }) => {
+			const name = displayName?.trim();
+			return name ? [[comparisonPath(rootPath), name]] : [];
+		}));
 	}
 
 	function readSources(): Array<{ id: string; filePath: string; contentFp: string }> {
@@ -309,13 +316,14 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 	}
 
 	return {
-		list, add, scan, remove, readLibrarySources: readSources, exclusions, settled: () => { open(); return queue; },
+		list, add, scan, remove, readLibrarySources: readSources, readDisplayNames, exclusions, settled: () => { open(); return queue; },
 		response, addResponse, renameResponse, scanResponse, removeResponse,
 	};
 }
 
 const service = createLibraryService();
 export const readLibrarySources = service.readLibrarySources;
+export const readLibraryDisplayNames = service.readDisplayNames;
 export const libraryExclusions = service.exclusions;
 export const libraryResponse = service.response;
 export async function settledLibraryResponse(): Promise<Response> {

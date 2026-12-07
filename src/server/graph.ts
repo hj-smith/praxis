@@ -16,7 +16,7 @@ import { deriveEpistemicMap } from "../core/graph-mutations.ts";
 import { graphAliases } from "../core/graph-refactor.ts";
 import { graphActivity } from "../core/graph-views.ts";
 import { formatChainLine } from "../core/chains.ts";
-import { sourceFileLabel } from "../core/source-label.ts";
+import { sourceDisplayNames } from "./source-name.ts";
 import {
 	deleteNodeTraces,
 	type NodeDeletionStats,
@@ -33,7 +33,7 @@ import { callCost } from "./pricing.ts";
  * reflects whatever the pipeline has merged so far.
  */
 export function graphView(): TerrainGraphSnapshot {
-	return graphSnapshot(stores, sourceNames());
+	return graphSnapshot(stores, { ...sourceDisplayNames(stores.graphStore.readSources()), ...sourceNames() });
 }
 
 function sourceNames(): Record<string, string> {
@@ -91,11 +91,12 @@ export function graphOverview(): GraphOverview {
 	const graph = getGraph(stores.graphStore);
 	const { nodes, ...geometry } = deriveView(graph);
 	const { sessions, fileSources, records, listed, sources } = graphSources(nodes);
+	const fileSourceNames = sourceDisplayNames(sources.filter(({ id }) => Object.hasOwn(fileSources, id)));
 	const clusters = birthSessionPartition(graph.nodes)
 		.filter(({ members }) => members.length >= MIN_CLUSTER_SIZE)
 		.map(({ id, members }) => {
 			const file = fileSources[id];
-			return { id, members, label: sessions[id] ?? (file === undefined ? null : names[id] ?? sourceFileLabel(file)) };
+			return { id, members, label: sessions[id] ?? (file === undefined ? null : names[id] ?? fileSourceNames[id] ?? null) };
 		});
 	attachImpToCommunities(clusters, graph.nodes, graph.chains);
 	const terrain = graphTerrain([...records.values()], graph.nodes);
@@ -117,7 +118,7 @@ export function graphOverview(): GraphOverview {
 	return {
 		...geometry, nodes: nodes.map(graphNodeOutline),
 		chains: graph.chains.map((chain) => ({ ...chain, provenance: [] })),
-		sessions, fileSources, clusters, at, memories, learningStates, terrainSessions: terrain.sessions, selfKnownIds, nodePins: graphNotes.pins(),
+		sessions, fileSources, fileSourceNames, clusters, at, memories, learningStates, terrainSessions: terrain.sessions, selfKnownIds, nodePins: graphNotes.pins(),
 		activity: graphActivity(graph.nodes, terrain, at),
 		...(aliases.size > 0 && { aliases: Object.fromEntries(aliases) }),
 		latestFileSourceId: sources.filter(({ id }) => Object.hasOwn(fileSources, id))
