@@ -3,6 +3,8 @@ import type { Usage } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type, type Static, type TSchema } from "typebox";
 import { toToolResult } from "../tool-execute.ts";
+import { ANTIGRAVITY_INPUT_BUDGET, antigravityPrompt } from "../antigravity/input.ts";
+import { ANTIGRAVITY_PROVIDER } from "../../core/contracts/antigravity.ts";
 import type { ModelRole } from "../../../config.ts";
 import {
 	FACTORY_SETTINGS,
@@ -641,7 +643,7 @@ function runAuditor(
 	engine: PiEngine | undefined,
 	sourceId: string,
 	prompt: string,
-	language: NonNullable<GraphSettings["propositionLanguage"]>,
+	systemPrompt: string,
 	signal: AbortSignal | undefined,
 	onStep: (usage: Usage, model: string, step: number, finishReason: string, tools: string) => void,
 	tools: Record<string, AgentTool<any>>,
@@ -654,7 +656,7 @@ function runAuditor(
 		toolDescription: "Submit the identity verdicts ONLY (links) — never the propositions themselves.",
 		parameters: auditSchema,
 		fill: fillAudit,
-		systemPrompt: `${AUDITOR_INSTRUCTIONS}\n\n${propositionLanguageInstruction(language)} Match equivalent propositions across languages without translating or rewriting existing graph records.`,
+		systemPrompt,
 		prompt,
 		engine,
 		signal,
@@ -1031,32 +1033,36 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		// projection omits messageId (2026-10-13): the auditor is
 		// IDENTITY-only and never sees the passages, so anchors are useless
 		// to it — they add cognitive load, not signal.
-		const review = prepareAuditorReview({ chatStore, graphStore }, findings.propositions, sourceId);
-		const auditResult = await runAuditor(
-			stageEngine("auditor", deps.auditor),
-			sourceId,
-			`Review these proposed findings against the supplied existing records. matches points from finding ids to candidateIds; candidates contains those records:\n\n` +
-				`${JSON.stringify(
-					{
-						propositions: findings.propositions.map((p) => ({
-							id: p.id,
-							name: p.name,
-							statement: p.statement,
-							aliases: p.aliases,
-						})),
-						...review.initialCandidates,
-					},
-					null,
-					2,
-			)}`,
-			deps.getPropositionLanguage?.() ?? FACTORY_SETTINGS.graph.propositionLanguage,
-			signal,
-			(usage, model, step, finishReason, tools) => {
+		const engine = stageEngine("auditor", deps.auditor);
+		const language = deps.getPropositionLanguage?.() ?? FACTORY_SETTINGS.graph.propositionLanguage;
+		const systemPrompt = `${AUDITOR_INSTRUCTIONS}\n\n${propositionLanguageInstruction(language)} Match equivalent propositions across languages without translating or rewriting existing graph records.`;
+		const byId = new Map<string, Pick<SessionFindings["propositions"][number], "id" | "name" | "statement" | "aliases">>();
+		for (const { id, name, statement, aliases } of findings.propositions) {
+			if (!byId.has(id)) byId.set(id, { id, name, statement, aliases });
+		}
+		const propositions = [...byId.values()];
+		const antigravity = engine?.model.provider === ANTIGRAVITY_PROVIDER;
+		let step = 0;
+
+		async function reviewBatch(batch: typeof propositions): Promise<AuditVerdicts["links"]> {
+			signal?.throwIfAborted();
+			const review = prepareAuditorReview({ chatStore, graphStore }, batch, sourceId);
+			const prompt = "Review these proposed findings against the supplied existing records. matches points from finding ids to candidateIds; candidates contains those records:\n\n"
+				+ JSON.stringify({ propositions: batch, ...review.initialCandidates }, null, antigravity ? undefined : 2);
+			// Keep all ranked records for a finding together. The graph merge
+			// still runs once, after every audit batch has returned a verdict.
+			if (antigravity && batch.length > 1 && Buffer.byteLength(antigravityPrompt(systemPrompt, prompt), "utf8") > ANTIGRAVITY_INPUT_BUDGET) {
+				const middle = Math.floor(batch.length / 2);
+				return [...await reviewBatch(batch.slice(0, middle)), ...await reviewBatch(batch.slice(middle))];
+			}
+			const result = await runAuditor(engine, sourceId, prompt, systemPrompt, signal, (usage, model, _step, finishReason, tools) => {
 				recordStep(jobKey, "auditor", callUsage(usage), model);
-				console.info(`[extraction] auditor step ${step}: ${finishReason}, tools: ${tools}`);
-			},
-			review.tools,
-		);
+				console.info(`[extraction] auditor step ${++step}: ${finishReason}, tools: ${tools}`);
+			}, review.tools);
+			const ids = new Set(batch.map(({ id }) => id));
+			return result.links.filter(({ id }) => ids.has(id));
+		}
+		const auditResult = { links: await reviewBatch(propositions) };
 		console.info(
 			`[extraction ${jobKey}] audit: ${findings.propositions.length} propositions through, ` +
 				`${auditResult.links.length} linked to existing nodes`,
