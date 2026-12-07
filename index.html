@@ -900,7 +900,7 @@
      1. CHAPTERS & TIMELINE (11 Chapters, ~133s; Hook includes AI Illusion Trap; Climax = 24s!)
      ===================================================================== */
   const CHAPTERS = [
-    { name: '开场', dur: 20.8, cap: '', sub: '' },
+    { name: '开场', dur: 26.6, cap: '', sub: '' },
     { name: '真会', dur: 9.5,  cap: '进度条只说真话', sub: '看过划过不算数，亲手答对才着色点亮，答错当场归零' },
     { name: '星图', dur: 11.5, cap: '任何资料，几分钟长成一片知识图谱', sub: '书、PDF、网页、视频、笔记照片，通通拆成会亮的推理网络' },
     { name: '摸底', dur: 9.5,  cap: '先摸底，只讲你不会的', sub: '熟的直接跳过，省下大把时间，精准标出真正盲区' },
@@ -950,10 +950,10 @@
   ];
 
   const MONTAGE = [
-    { tag: '熟悉错觉', text: '收藏夹里躺着几百篇，再也没打开', t0: 15.15, t1: 15.92 },
-    { tag: '熟悉错觉', text: '2 倍速刷完一整门网课', t0: 15.88, t1: 16.62 },
-    { tag: '熟悉错觉', text: '划满五颜六色荧光笔的教材', t0: 16.58, t1: 17.32 },
-    { tag: '熟悉错觉', text: '刷了一晚上的科普短视频', t0: 17.28, t1: 18.05 }
+    { tag: '熟悉错觉', text: '收藏夹里几百篇，再没打开过', t0: 17.15, t1: 18.6 },
+    { tag: '熟悉错觉', text: '2 倍速刷完一整门网课', t0: 18.55, t1: 20.0 },
+    { tag: '熟悉错觉', text: '划满五颜六色荧光笔的教材', t0: 19.95, t1: 21.4 },
+    { tag: '熟悉错觉', text: '刷了一晚上的科普短视频', t0: 21.35, t1: 22.8 }
   ];
 
   const AI_LONG_REPLY = [
@@ -2521,16 +2521,16 @@
     });
 
     // AI Illusion-of-Knowing Chat Trap (8.06s - 12.15s)
-    if (ci === 0 && lt >= 8.05 && lt <= 15.2) {
-      const p = seg(lt, 8.06, 15.15);
+    if (ci === 0 && lt >= 8.05 && lt <= 17.2) {
+      const p = seg(lt, 8.06, 17.15);
       const fin = easeOutCubic(clamp(p / 0.12));
-      const fout = 1 - easeInOutCubic(clamp((p - 0.90) / 0.10));
+      const fout = 1 - easeInOutCubic(clamp((p - 0.94) / 0.06));
       aiTrapEl.style.opacity = (fin * fout).toFixed(3);
       aiTrapEl.style.transform = `translateY(${((1 - fin) * 24).toFixed(1)}px)`;
 
-      if (p < 0.78) {
+      if (p < 0.62) {
         // Fast impressive streaming answer -> comfortable nodding
-        const k = clamp(p / 0.70);
+        const k = clamp(p / 0.55);
         const chars = Math.floor((0.45 * k + 0.55 * k * k) * AI_REPLY_CHARS);
         aiStreamEl.innerHTML = aiReplyHtml(chars) + (k < 1 ? '<span class="cur"></span>' : '');
         aiStreamEl.scrollTop = aiStreamEl.scrollHeight;
@@ -2561,9 +2561,9 @@
     });
 
     // Final Hook Twist (15.05s - 17.8s)
-    if (ci === 0 && lt >= 18.0) {
-      const fin = easeOutCubic(seg(lt, 18.05, 18.75));
-      const fout = 1 - easeInOutCubic(seg(lt, 20.25, 20.8));
+    if (ci === 0 && lt >= 22.7) {
+      const fin = easeOutCubic(seg(lt, 22.75, 23.45));
+      const fout = 1 - easeInOutCubic(seg(lt, 26.0, 26.6));
       twistEl.style.opacity = (fin * fout).toFixed(3);
       twistEl.style.transform = `scale(${(0.95 + fin * 0.05).toFixed(4)})`;
     } else twistEl.style.opacity = '0';
