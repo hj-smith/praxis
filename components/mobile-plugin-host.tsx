@@ -38,7 +38,7 @@ function pluginPathname() {
 }
 const host: PluginHost = {
 	fetch: (input, init) => fetch(pluginUrl(String(input)), init),
-	importModule: path => importPluginModule(pluginUrl(path), `${prefix()}/plugin-loader.js`),
+	importModule: path => importPluginModule(pluginUrl(path), `${prefix()}/plugin-loader.js?v=3`),
 	pathname: pluginPathname,
 	navigate: path => window.dispatchEvent(new CustomEvent("praxis-plugin-navigation", { detail: path })),
 	style: (path, onError) => {
