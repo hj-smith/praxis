@@ -1,7 +1,9 @@
-import type { GraphChain, GraphNode, Position } from "./contracts.ts";
-import { incrementalLayout, LINK_DISTANCE } from "./layout.ts";
+import type { GraphChain, GraphNode, GraphRegionsPayload, NotesSource, Position } from "./contracts.ts";
+import { hierarchicalRegionLayout, incrementalLayout, LINK_DISTANCE } from "./layout.ts";
+import { buildGraphRegions, regionHierarchyForLayout } from "./graph-regions.ts";
 import { attachImpToCommunities, birthSessionPartition } from "./session-clusters.ts";
 import { deriveView, getGraph } from "./graph.ts";
+import type { SourceOrganization } from "./source-organization.ts";
 
 /**
  * The merge-time settle: recompute the resting layout from the CURRENT
@@ -28,29 +30,80 @@ export function settleGraphLayout(graphStore: {
 	readChains(): GraphChain[];
 	readPositions(): Record<string, Position>;
 	writePositions(positions: Record<string, Position>): void;
+	readSources?(): NotesSource[];
 }): void {
 	const graph = getGraph(graphStore);
 	if (graph.nodes.length === 0) return;
 	const view = deriveView(graph);
 	const previous = new Map(Object.entries(graphStore.readPositions()));
-	// The cluster partition for the centroid pull: the SAME birth-session
-	// partition the snapshot renders (derived from provenance on read —
-	// core/session-clusters.ts, wave 7) — one cluster concept everywhere.
-	// PROPOSITIONS ONLY (owner, 2026-09-30): implication nodes never
-	// partition; the stored world clusters, its image follows.
-	const communities = birthSessionPartition(graph.nodes);
-	// The SAME imp-node assignment the snapshot renders (majority among
-	// premises' births — core/session-clusters.ts): the resting ledger and
-	// the live sim must agree on where bundles belong, or the first live
-	// tick would fight the settle. Unfiltered here (settle pulls every
-	// community, hulls are a canvas-only concern).
-	attachImpToCommunities(communities, graph.nodes, graph.chains);
+	const fileSources: Record<string, string> = {};
+	for (const src of graphStore.readSources?.() ?? []) fileSources[src.id] = src.filePath;
+	const regions = buildGraphRegions({
+		propositions: graph.nodes,
+		chains: graph.chains,
+		logicalEdges: view.logicalEdges,
+		sessions: {},
+		fileSources,
+	});
+	// Cold bootstrap: lay out cleanly using the two-tier continent -> plate hierarchy.
+	if (previous.size === 0 && regions.continents.length > 0) {
+		const next = hierarchicalRegionLayout(view.nodes, view.edges, regionHierarchyForLayout(regions), {
+			logicalEdges: view.logicalEdges,
+			impLinks: view.impLinks,
+		});
+		graphStore.writePositions(Object.fromEntries(next));
+		return;
+	}
+	// Incremental settle: keep existing coordinates steady and place newly added nodes/plates cleanly.
+	const communities = regions.plates.length > 0
+		? regions.plates.map((plate) => ({ members: plate.members, continentId: plate.continentId }))
+		: (() => {
+			const legacy = birthSessionPartition(graph.nodes);
+			attachImpToCommunities(legacy, graph.nodes, graph.chains);
+			return legacy;
+		})();
 	const next = incrementalLayout(view.nodes, view.edges, previous, {
 		clusters: communities,
 		logicalEdges: view.logicalEdges,
 		impLinks: view.impLinks,
 	});
 	graphStore.writePositions(Object.fromEntries(next));
+}
+
+/** One-shot upgrade settle: reorganize positions cleanly by three-layer regions
+ *  (continents -> plates -> sources) without touching any proposition or chain. */
+export function reorganizeRegionLayout(
+	graphStore: {
+		readNodes(): GraphNode[];
+		readChains(): GraphChain[];
+		readSources?(): NotesSource[];
+	},
+	options?: {
+		sessions?: Readonly<Record<string, string>>;
+		fileSourceNames?: Readonly<Record<string, string>>;
+		organization?: SourceOrganization;
+		regions?: GraphRegionsPayload;
+	},
+): { positions: Record<string, Position>; regions: GraphRegionsPayload } {
+	const graph = getGraph(graphStore);
+	const view = deriveView(graph);
+	const fileSources: Record<string, string> = {};
+	for (const src of graphStore.readSources?.() ?? []) fileSources[src.id] = src.filePath;
+	const regions = options?.regions ?? buildGraphRegions({
+		propositions: graph.nodes,
+		chains: graph.chains,
+		logicalEdges: view.logicalEdges,
+		sessions: options?.sessions ?? {},
+		fileSources,
+		fileSourceNames: options?.fileSourceNames,
+		organization: options?.organization,
+	});
+	if (view.nodes.length === 0) return { positions: {}, regions };
+	const next = hierarchicalRegionLayout(view.nodes, view.edges, regionHierarchyForLayout(regions), {
+		logicalEdges: view.logicalEdges,
+		impLinks: view.impLinks,
+	});
+	return { positions: Object.fromEntries(next), regions };
 }
 
 /** Repair the legacy rim scatter only where a disconnected source is both

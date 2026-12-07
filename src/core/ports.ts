@@ -17,6 +17,7 @@ import type {
 	ImageSnapshot,
 	ChatSettings,
 	ChatSummary,
+	GraphAnalogyBridge,
 	GraphChain,
 	GraphNode,
 	JobKind,
@@ -166,6 +167,14 @@ export interface GraphStore {
 	readPositions(): Record<string, Position>;
 	/** Replace the whole ledger (the settle is a full-graph computation). */
 	writePositions(positions: Record<string, Position>): void;
+
+	/** Optional cached model-generated names for continents/plates (regions.json). */
+	readRegionLabels?(): import("./graph-regions.ts").RegionLabelCache | null;
+	writeRegionLabels?(cache: import("./graph-regions.ts").RegionLabelCache): void;
+
+	/** Optional cross-continent structural analogy bridges (analogies.json). */
+	readAnalogies?(): GraphAnalogyBridge[];
+	writeAnalogies?(analogies: GraphAnalogyBridge[]): void;
 
 	/** THE DESTRUCTIVE SEAM (session-deletion wave 6, owner 2026-09-22 —
 	 *  the first non-append operation on these ledgers): atomically

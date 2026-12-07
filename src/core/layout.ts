@@ -135,7 +135,7 @@ export interface SimOptions {
 	 *  maintained position). Strength 0 or absent = force off.
 	 *  Callers supply the partition (Louvain output shape). */
 	clusterPull?: {
-		clusters: ReadonlyArray<{ members: ReadonlyArray<string> }>;
+		clusters: ReadonlyArray<{ members: ReadonlyArray<string>; continentId?: string }>;
 		strength: number;
 	};
 }
@@ -187,6 +187,8 @@ export const INCREMENTAL_GRAVITY = 0.12;
  *  still the edge network's). */
 export const CLUSTER_PULL_STRENGTH = 0.15;
 const REGION_GAP = LINK_DISTANCE * 3;
+export const PLATE_GAP = LINK_DISTANCE * 3;
+export const CONTINENT_GAP = LINK_DISTANCE * 8;
 
 /**
  * The one force set. Returns a STOPPED simulation — callers drive it
@@ -210,13 +212,19 @@ export function createGraphSimulation(
 	const linkDistance = options.linkDistance ?? LINK_DISTANCE;
 	const cp = options.clusterPull;
 	const clusterIdx = new Map<string, number>();
+	const clusterContinent: Array<string | undefined> = [];
 	cp?.clusters.forEach((cluster, i) => {
+		clusterContinent.push(cluster.continentId);
 		for (const id of cluster.members) clusterIdx.set(id, i);
 	});
-	const crossesRegion = (link: SimLink): boolean => {
+	const linkCrossKind = (link: SimLink): 0 | 1 | 2 => {
 		const from = clusterIdx.get(impLinkId(link.source));
 		const to = clusterIdx.get(impLinkId(link.target));
-		return from !== undefined && to !== undefined && from !== to;
+		if (from === undefined || to === undefined || from === to) return 0;
+		const ca = clusterContinent[from];
+		const cb = clusterContinent[to];
+		if (ca !== undefined && cb !== undefined && ca !== cb) return 2;
+		return 1;
 	};
 
 	const sim = forceSimulation<LayoutNode, SimLink>(nodes)
@@ -231,16 +239,22 @@ export function createGraphSimulation(
 				// string form pre-init, the node ref after) gets HALF the
 				// base distance, default or user-tuned alike.
 				.distance(
-					(l) =>
-						crossesRegion(l) ? linkDistance * 3 :
-						impLinkId(l.source).startsWith(IMP_ID_PREFIX) || impLinkId(l.target).startsWith(IMP_ID_PREFIX)
+					(l) => {
+						const cross = linkCrossKind(l);
+						if (cross === 2) return linkDistance * 6;
+						if (cross === 1) return linkDistance * 3;
+						return impLinkId(l.source).startsWith(IMP_ID_PREFIX) || impLinkId(l.target).startsWith(IMP_ID_PREFIX)
 							? linkDistance / 2
-							: linkDistance,
+							: linkDistance;
+					},
 				)
 				.strength(
-					(l) =>
-						(linkStrength * (crossesRegion(l) ? 0.1 : 1)) /
-						Math.min(degree.get((l.source as LayoutNode).id) ?? 1, degree.get((l.target as LayoutNode).id) ?? 1),
+					(l) => {
+						const cross = linkCrossKind(l);
+						const crossFactor = cross === 2 ? 0.05 : cross === 1 ? 0.12 : 1;
+						return (linkStrength * crossFactor) /
+							Math.min(degree.get((l.source as LayoutNode).id) ?? 1, degree.get((l.target as LayoutNode).id) ?? 1);
+					},
 				),
 		)
 		.force("charge", forceManyBody<LayoutNode>().strength(options.chargeStrength ?? CHARGE_STRENGTH))
@@ -423,8 +437,11 @@ export function createGraphSimulation(
 					for (let j = i + 1; j < k; j++) {
 						const b = bounds[j]!;
 						if (b.minX === Infinity) continue;
-						const x = Math.min(a.maxX - b.minX, b.maxX - a.minX) + REGION_GAP;
-						const y = Math.min(a.maxY - b.minY, b.maxY - a.minY) + REGION_GAP;
+						const ca = clusterContinent[i];
+						const cb = clusterContinent[j];
+						const gap = ca !== undefined && cb !== undefined && ca !== cb ? CONTINENT_GAP : REGION_GAP;
+						const x = Math.min(a.maxX - b.minX, b.maxX - a.minX) + gap;
+						const y = Math.min(a.maxY - b.minY, b.maxY - a.minY) + gap;
 						if (x <= 0 || y <= 0) continue;
 						const axis = x <= y ? dx : dy;
 						const direction = (axis === dx ? a.minX + a.maxX <= b.minX + b.maxX : a.minY + a.maxY <= b.minY + b.maxY) ? 1 : -1;
@@ -504,7 +521,7 @@ export interface IncrementalLayoutOptions {
 	/** Cluster partition (Louvain output shape). Supplied by callers so
 	 *  this module stays louvain-free (the browser bundle must not carry
 	 *  embedding ledger; absent = no cluster pull. */
-	clusters?: ReadonlyArray<{ members: ReadonlyArray<string> }>;
+	clusters?: ReadonlyArray<{ members: ReadonlyArray<string>; continentId?: string }>;
 	/** Cluster centroid pull strength (default CLUSTER_PULL_STRENGTH). */
 	clusterPullStrength?: number;
 	/** Inference-depth anchoring (see DepthAnchor). `center` defaults to
@@ -868,4 +885,259 @@ export function incrementalLayout(
 	const out = new Map<string, Position>();
 	for (const n of simNodes) out.set(n.id, { x: n.x ?? 0, y: n.y ?? 0 });
 	return out;
+}
+
+export interface HierarchicalLayoutContinent {
+	id: string;
+	plates: ReadonlyArray<{ id: string; members: ReadonlyArray<string> }>;
+}
+
+interface PlacedBox {
+	id: string;
+	bounds: Bounds;
+	cx: number;
+	cy: number;
+	positions: Map<string, Position>;
+}
+
+function boxesOverlapWithGap(a: Bounds, b: Bounds, gap: number): boolean {
+	return a.minX < b.maxX + gap && a.maxX + gap > b.minX && a.minY < b.maxY + gap && a.maxY + gap > b.minY;
+}
+
+function shiftBounds(b: Bounds, dx: number, dy: number): Bounds {
+	return { minX: b.minX + dx, maxX: b.maxX + dx, minY: b.minY + dy, maxY: b.maxY + dy };
+}
+
+function centerPositions(positions: ReadonlyMap<string, Position>): { positions: Map<string, Position>; bounds: Bounds } {
+	const raw = positionBounds(positions.values());
+	if (raw.minX === Infinity) return { positions: new Map(), bounds: raw };
+	const cx = (raw.minX + raw.maxX) / 2;
+	const cy = (raw.minY + raw.maxY) / 2;
+	const centered = new Map<string, Position>();
+	for (const [id, p] of positions) centered.set(id, { x: p.x - cx, y: p.y - cy });
+	return { positions: centered, bounds: shiftBounds(raw, -cx, -cy) };
+}
+
+/** Pack local boxes around a preferred anchor with guaranteed minimum gap and zero overlap. */
+function packBoxes(
+	items: ReadonlyArray<{ id: string; positions: Map<string, Position>; bounds: Bounds }>,
+	gap: number,
+	aspectX: number,
+	affinity: (a: string, b: string) => number,
+): PlacedBox[] {
+	const placed: PlacedBox[] = [];
+	for (const item of items) {
+		if (item.bounds.minX === Infinity) continue;
+		if (placed.length === 0) {
+			placed.push({ id: item.id, bounds: item.bounds, cx: 0, cy: 0, positions: new Map(item.positions) });
+			continue;
+		}
+		// Compute weighted preference center from affinity to already-placed boxes
+		let prefX = 0;
+		let prefY = 0;
+		let weightSum = 0;
+		for (const existing of placed) {
+			const w = affinity(item.id, existing.id);
+			if (w > 0) {
+				prefX += existing.cx * w;
+				prefY += existing.cy * w;
+				weightSum += w;
+			}
+		}
+		if (weightSum > 0) {
+			prefX /= weightSum;
+			prefY /= weightSum;
+		}
+		const halfW = (item.bounds.maxX - item.bounds.minX) / 2;
+		const halfH = (item.bounds.maxY - item.bounds.minY) / 2;
+		const baseAngle = seededRandom(item.id)() * Math.PI * 2;
+		const stepR = Math.max(24, gap * 0.35);
+		let chosenX = prefX;
+		let chosenY = prefY;
+		let found = false;
+		for (let ring = 1; ring <= 140 && !found; ring++) {
+			const r = ring * stepR;
+			const samples = Math.min(36, 12 + Math.floor(ring / 3) * 4);
+			let bestDist = Infinity;
+			let bestX = 0;
+			let bestY = 0;
+			for (let s = 0; s < samples; s++) {
+				const angle = baseAngle + (s / samples) * Math.PI * 2;
+				const tx = prefX + Math.cos(angle) * r * aspectX;
+				const ty = prefY + Math.sin(angle) * r;
+				const cand: Bounds = { minX: tx - halfW, maxX: tx + halfW, minY: ty - halfH, maxY: ty + halfH };
+				if (placed.some((p) => boxesOverlapWithGap(cand, p.bounds, gap))) continue;
+				const d = Math.hypot((tx - prefX) / aspectX, ty - prefY);
+				if (d < bestDist) {
+					bestDist = d;
+					bestX = tx;
+					bestY = ty;
+					found = true;
+				}
+			}
+			if (found) {
+				chosenX = bestX;
+				chosenY = bestY;
+			}
+		}
+		if (!found) {
+			const env = positionBounds(placed.flatMap((p) => [{ x: p.bounds.minX, y: p.bounds.minY }, { x: p.bounds.maxX, y: p.bounds.maxY }]));
+			chosenX = env.maxX + gap + halfW;
+			chosenY = (env.minY + env.maxY) / 2;
+		}
+		const shifted = new Map<string, Position>();
+		for (const [id, p] of item.positions) shifted.set(id, { x: p.x + chosenX, y: p.y + chosenY });
+		placed.push({
+			id: item.id,
+			bounds: shiftBounds(item.bounds, chosenX, chosenY),
+			cx: chosenX,
+			cy: chosenY,
+			positions: shifted,
+		});
+	}
+	return placed;
+}
+
+/**
+ * Two-tier hierarchical layout (Continents -> Plates):
+ * 1. Each plate settles compactly in local coordinates with its own edges;
+ * 2. Plates inside the same continent pack cleanly with PLATE_GAP separation
+ *    (keeping large sources' internal topic plates visually distinct);
+ * 3. Continents pack cleanly with CONTINENT_GAP separation (wide-screen friendly).
+ */
+export function hierarchicalRegionLayout(
+	nodes: ReadonlyArray<Pick<GraphNode, "id">>,
+	edges: ReadonlyArray<LayoutEdge>,
+	hierarchy: ReadonlyArray<HierarchicalLayoutContinent>,
+	options: Pick<IncrementalLayoutOptions, "logicalEdges" | "impLinks"> = {},
+): Map<string, Position> {
+	if (nodes.length === 0) return new Map();
+	const nodeById = new Map(nodes.map((n) => [n.id, n]));
+	const plateOf = new Map<string, string>();
+	for (const cont of hierarchy) {
+		for (const plate of cont.plates) {
+			for (const id of plate.members) if (nodeById.has(id)) plateOf.set(id, plate.id);
+		}
+	}
+
+	// Count cross-plate edges for packing affinity inside each continent
+	const plateEdges = new Map<string, number>();
+	const edgeKey = (a: string, b: string) => (a < b ? `${a}\0${b}` : `${b}\0${a}`);
+	for (const edge of options.logicalEdges ?? edges) {
+		const pa = plateOf.get(edge.from);
+		const pb = plateOf.get(edge.to);
+		if (pa && pb && pa !== pb) {
+			const k = edgeKey(pa, pb);
+			plateEdges.set(k, (plateEdges.get(k) ?? 0) + 1);
+		}
+	}
+
+	const continentBoxes: Array<{ id: string; positions: Map<string, Position>; bounds: Bounds }> = [];
+	const assigned = new Set<string>();
+
+	for (const cont of hierarchy) {
+		const localPlates: Array<{ id: string; positions: Map<string, Position>; bounds: Bounds; count: number }> = [];
+		for (const plate of cont.plates) {
+			const plateNodes = plate.members.flatMap((id) => {
+				const n = nodeById.get(id);
+				return n && !assigned.has(id) ? [n] : [];
+			});
+			if (plateNodes.length === 0) continue;
+			const plateSet = new Set(plateNodes.map((n) => n.id));
+			for (const id of plateSet) assigned.add(id);
+			const internalEdges = edges.filter((e) => plateSet.has(e.from) && plateSet.has(e.to));
+			const internalLogical = (options.logicalEdges ?? edges).filter((e) => plateSet.has(e.from) && plateSet.has(e.to));
+
+			// Separate connected nodes from pure isolated nodes inside this plate so orphans orbit cleanly on the plate rim
+			const connected = new Set<string>();
+			for (const e of internalEdges) {
+				connected.add(e.from);
+				connected.add(e.to);
+			}
+			const connNodes = plateNodes.filter((n) => connected.has(n.id));
+			const orphanNodes = plateNodes.filter((n) => !connected.has(n.id));
+
+			const localPos = new Map<string, Position>();
+			if (connNodes.length > 0) {
+				const settled = incrementalLayout(connNodes, internalEdges, new Map(), {
+					logicalEdges: internalLogical,
+					gravityStrength: 0.28,
+					ticks: Math.min(260, Math.max(120, 100 + connNodes.length)),
+				});
+				for (const [id, p] of settled) localPos.set(id, p);
+			}
+			if (orphanNodes.length > 0) {
+				const connBounds = positionBounds(localPos.values());
+				const cx = connBounds.minX === Infinity ? 0 : (connBounds.minX + connBounds.maxX) / 2;
+				const cy = connBounds.minY === Infinity ? 0 : (connBounds.minY + connBounds.maxY) / 2;
+				const baseR = connBounds.minX === Infinity
+					? 0
+					: Math.hypot((connBounds.maxX - connBounds.minX) / 2, (connBounds.maxY - connBounds.minY) / 2) + LINK_DISTANCE * 0.9;
+				// Place orphans in compact phyllotaxis rings around the connected core (or center if all orphans)
+				const golden = 2.399963229728653;
+				const spacing = LINK_DISTANCE * 0.72;
+				orphanNodes.sort((a, b) => (a.id < b.id ? -1 : 1));
+				orphanNodes.forEach((node, idx) => {
+					const r = baseR > 0
+						? baseR + spacing * 0.55 * Math.sqrt(idx + 1)
+						: spacing * 0.75 * Math.sqrt(idx + 1);
+					const theta = idx * golden + seededRandom(plate.id)() * Math.PI * 2;
+					localPos.set(node.id, { x: cx + Math.cos(theta) * r, y: cy + Math.sin(theta) * r });
+				});
+			}
+
+			const { positions, bounds } = centerPositions(localPos);
+			localPlates.push({ id: plate.id, positions, bounds, count: plateNodes.length });
+		}
+		if (localPlates.length === 0) continue;
+		localPlates.sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : 1));
+		const packedPlates = packBoxes(localPlates, PLATE_GAP, 1.15, (a, b) => plateEdges.get(edgeKey(a, b)) ?? 0);
+		const contPositions = new Map<string, Position>();
+		for (const p of packedPlates) {
+			for (const [id, pt] of p.positions) contPositions.set(id, pt);
+		}
+		const centeredCont = centerPositions(contPositions);
+		continentBoxes.push({ id: cont.id, ...centeredCont });
+	}
+
+	// Pack continents with wide CONTINENT_GAP separation (horizontal bias for landscape screens)
+	const packedContinents = packBoxes(continentBoxes, CONTINENT_GAP, 1.45, () => 0);
+	const result = new Map<string, Position>();
+	for (const c of packedContinents) {
+		for (const [id, pt] of c.positions) result.set(id, pt);
+	}
+
+	// Reposition cross-plate implication junctions to the midpoint of their connected propositions
+	// so cross-plate reasoning arrows flow cleanly between plates without detours.
+	if (options.impLinks?.length) {
+		for (const link of options.impLinks) {
+			const endpointIds = [...link.premises, link.conclusion];
+			const distinctPlates = new Set(endpointIds.map((id) => plateOf.get(id)).filter((p): p is string => Boolean(p)));
+			if (distinctPlates.size < 2) continue;
+			let sx = 0;
+			let sy = 0;
+			let count = 0;
+			for (const id of endpointIds) {
+				const pt = result.get(id);
+				if (pt) {
+					sx += pt.x;
+					sy += pt.y;
+					count++;
+				}
+			}
+			if (count > 0) result.set(link.id, { x: sx / count, y: sy / count });
+		}
+	}
+
+	// Place any unassigned nodes safely outside
+	const stray = nodes.filter((n) => !result.has(n.id));
+	if (stray.length > 0) {
+		const env = positionBounds(result.values());
+		const startX = env.minX === Infinity ? 0 : env.maxX + CONTINENT_GAP;
+		const startY = env.minY === Infinity ? 0 : (env.minY + env.maxY) / 2;
+		stray.forEach((n, i) => {
+			result.set(n.id, { x: startX + (i % 6) * LINK_DISTANCE, y: startY + Math.floor(i / 6) * LINK_DISTANCE });
+		});
+	}
+	return result;
 }

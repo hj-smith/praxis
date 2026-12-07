@@ -10,6 +10,14 @@ export * from "./mobile-plugin-session.ts";
 export * from "./chats.ts";
 export { listChatsWithUnreadable } from "../store/chats.ts";
 export * from "./graph.ts";
+export {
+	addAnalogyBridge,
+	deleteAnalogyBridge,
+	deriveGraphRegions,
+	discoverCrossContinentAnalogies,
+	listGraphAnalogies,
+	nameGraphRegionsNow,
+} from "./graph-regions.ts";
 export { refactorGraph, undoGraphRefactor } from "../store/graph.ts";
 export { graphLearningCompletion, graphLightAction, graphLightInput, graphSourceLesson, nodeLesson, recentGraphSources } from "./graph-learning.ts";
 export { storeFileErrorResponse } from "../store/read-file.ts";

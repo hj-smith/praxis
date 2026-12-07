@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { GraphAnalogyBridge, GraphChain, GraphNode } from "../src/core/contracts.ts";
+import { deriveView, getGraph, mergeFindings } from "../src/core/graph.ts";
+import {
+	buildGraphRegions,
+	continentByNodeId,
+	filterValidAnalogies,
+	LARGE_SOURCE_THRESHOLD,
+	regionHierarchyForLayout,
+} from "../src/core/graph-regions.ts";
+import { CONTINENT_GAP, hierarchicalRegionLayout, PLATE_GAP } from "../src/core/layout.ts";
+import { reorganizeRegionLayout } from "../src/core/layout-settle.ts";
+import type { GraphStore } from "../src/core/ports.ts";
+
+function makeNode(id: string, name: string, statement: string, sourceId: string): GraphNode {
+	return {
+		id,
+		name,
+		statement,
+		aliases: [],
+		createdAt: "2026-12-08T00:00:00.000Z",
+		provenance: [{ chatId: sourceId, messageId: "" }],
+	};
+}
+
+test("data-driven continents separate unrelated disciplines and group shared-vocabulary sources without hardcoded lists", () => {
+	// Two arbitrary synthetic domains (astronomy vs baroque music) — zero overlap with any real project
+	const astroA: GraphNode[] = [
+		makeNode("a1", "恒星核聚变速率", "主序星核心氢聚变光度由中心温度与质子链截面共同决定", "src_astro_1"),
+		makeNode("a2", "赫罗图主序带", "主序星表面有效温度与绝对星等满足质量光度标度律", "src_astro_1"),
+		makeNode("a3", "流体静力学平衡", "恒星辐射压与热压梯度抵消自引力维持球对称稳定", "src_astro_1"),
+		makeNode("a4", "红巨星壳层燃烧", "核心氢耗尽后氦核收缩引发外层氢壳层膨胀降温", "src_astro_1"),
+	];
+	const astroB: GraphNode[] = [
+		makeNode("b1", "光谱型与表面温度", "恒星表面有效温度决定巴尔末吸收线强度并在赫罗图定位", "chat_astro_2"),
+		makeNode("b2", "质子链核聚变光度", "主序星核心温度升高使氢聚变光度按高次幂迅速增长", "chat_astro_2"),
+		makeNode("b3", "星等与辐射压平衡", "大质量主序星绝对星等极高且辐射压在流体静力学平衡占主导", "chat_astro_2"),
+	];
+	const music: GraphNode[] = [
+		makeNode("m1", "对位法声部独立", "复调赋格各声部在节拍与旋律轮廓上保持相互独立", "chat_music_1"),
+		makeNode("m2", "属七和弦解决", "导音上行半音至主音且七音下行级进形成完满终止", "chat_music_1"),
+		makeNode("m3", "五度圈转调路径", "调号沿纯五度增减升降号实现近关系调平稳过渡", "chat_music_1"),
+		makeNode("m4", "赋格答题守调变化", "属调答题在主音与属音跳进处做守调修正维持调性中心", "chat_music_1"),
+	];
+	const nodes = [...astroA, ...astroB, ...music];
+	const chains: GraphChain[] = [
+		{ id: "arg_1", premises: ["a1", "a3"], conclusion: "a2", provenance: [{ chatId: "src_astro_1", messageId: "" }], createdAt: "2026-12-08T00:00:00.000Z" },
+		{ id: "arg_2", premises: ["m2"], conclusion: "m3", provenance: [{ chatId: "chat_music_1", messageId: "" }], createdAt: "2026-12-08T00:00:00.000Z" },
+	];
+	const view = deriveView({ nodes, chains });
+	const regions = buildGraphRegions({
+		propositions: nodes,
+		chains,
+		logicalEdges: view.logicalEdges,
+		sessions: { chat_astro_2: "恒星光谱课", chat_music_1: "巴洛克对位法" },
+		fileSources: { src_astro_1: "/notes/stellar-evolution.md" },
+	});
+
+	assert.equal(regions.continents.length, 2, "expected 2 automatically discovered continents");
+	const contOf = continentByNodeId(regions);
+	assert.equal(contOf.get("a1")?.id, contOf.get("b1")?.id, "related astronomy sources should share a continent");
+	assert.notEqual(contOf.get("a1")?.id, contOf.get("m1")?.id, "music should be in a separate continent");
+	assert.equal(regions.sources.length, 3, "source view preserves all 3 birth sources");
+});
+
+test("large source subdivides into 4..8 readable plates with orphans attached and zero layout overlap", () => {
+	// Build a large synthetic source with 4 distinct topical clusters + isolated propositions
+	const topicVocabs = [
+		["卷积", "特征图", "步幅", "感受野", "池化", "滤波器"],
+		["梯度", "反向传播", "动量", "学习率", "海森矩阵", "鞍点"],
+		["注意力", "查询向量", "键值矩阵", "位置编码", "多头", "掩码"],
+		["量化", "剪枝", "蒸馏", "稀疏张量", "低秩", "推理延迟"],
+	];
+	const nodes: GraphNode[] = [];
+	const chains: GraphChain[] = [];
+	const perGroup = 18; // 72 nodes > LARGE_SOURCE_THRESHOLD (45)
+	assert.ok(perGroup * topicVocabs.length > LARGE_SOURCE_THRESHOLD);
+	for (let g = 0; g < topicVocabs.length; g++) {
+		const vocab = topicVocabs[g]!;
+		for (let i = 0; i < perGroup; i++) {
+			const id = `n_g${g}_${i}`;
+			const w1 = vocab[i % vocab.length]!;
+			const w2 = vocab[(i + 1) % vocab.length]!;
+			const w3 = vocab[(i + 2) % vocab.length]!;
+			nodes.push(makeNode(id, `${w1}${w2}原理${i}`, `关于${w1}与${w2}协同优化${w3}的推导命题${i}`, "src_big"));
+			// Keep first 12 nodes connected in a local chain; last 6 are pure orphans
+			if (i > 0 && i < 12) {
+				chains.push({
+					id: `arg_g${g}_${i}`,
+					premises: [`n_g${g}_${i - 1}`],
+					conclusion: id,
+					provenance: [{ chatId: "src_big", messageId: "" }],
+					createdAt: "2026-12-08T00:00:00.000Z",
+				});
+			}
+		}
+	}
+	// Add a cross-plate multi-premise chain whose two premises sit in different groups (tie vote)
+	// so we verify every arg_ junction is still assigned to a real plate and never stranded outside.
+	chains.push({
+		id: "arg_cross_tie",
+		premises: ["n_g0_1", "n_g1_1"],
+		conclusion: "n_g2_1",
+		provenance: [{ chatId: "src_big", messageId: "" }],
+		createdAt: "2026-12-08T00:00:00.000Z",
+	});
+	// Add a second unrelated continent
+	const otherNodes = [
+		makeNode("o1", "珊瑚礁钙化", "海水碳酸钙饱和度决定造礁珊瑚骨骼沉积速率", "chat_marine"),
+		makeNode("o2", "虫黄藻共生", "海洋热浪导致珊瑚排出共生虫黄藻引发白化", "chat_marine"),
+		makeNode("o3", "海洋酸化", "大气二氧化碳溶入表层海水降低碳酸根浓度", "chat_marine"),
+	];
+	const allNodes = [...nodes, ...otherNodes];
+	const allChains = [
+		...chains,
+		{ id: "arg_o1", premises: ["o3"], conclusion: "o1", provenance: [{ chatId: "chat_marine", messageId: "" }], createdAt: "2026-12-08T00:00:00.000Z" },
+	];
+	const view = deriveView({ nodes: allNodes, chains: allChains });
+	const regions = buildGraphRegions({
+		propositions: allNodes,
+		chains: allChains,
+		logicalEdges: view.logicalEdges,
+		sessions: { chat_marine: "珊瑚礁生态" },
+		fileSources: { src_big: "/notes/handbook.md" },
+	});
+
+	assert.equal(regions.continents.length, 2);
+	const bigPlates = regions.plates.filter((p) => p.sourceId === "src_big");
+	assert.ok(bigPlates.length >= 4 && bigPlates.length <= 8, `expected 4..8 plates, got ${bigPlates.length}`);
+	assert.ok(bigPlates.every((p) => p.subdivided === true && p.label.length > 0));
+	// Every proposition from src_big (including all 24 orphans) AND cross-plate arg_ tie junction must be placed in a plate
+	const assignedBig = bigPlates.flatMap((p) => p.members.filter((id) => !id.startsWith("arg_")));
+	assert.equal(new Set(assignedBig).size, nodes.length);
+	const allPlateMembers = new Set(regions.plates.flatMap((p) => p.members));
+	assert.ok(allPlateMembers.has("arg_cross_tie"), "cross-plate tied arg_ junction must be assigned to a plate");
+
+	// Hierarchical layout keeps all plates disjoint and separates continents by >= CONTINENT_GAP
+	const positions = hierarchicalRegionLayout(view.nodes, view.edges, regionHierarchyForLayout(regions), {
+		logicalEdges: view.logicalEdges,
+		impLinks: view.impLinks,
+	});
+	const bbox = (ids: readonly string[]) => {
+		let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+		for (const id of ids) {
+			if (id.startsWith("arg_")) continue;
+			const pt = positions.get(id)!;
+			minX = Math.min(minX, pt.x); maxX = Math.max(maxX, pt.x);
+			minY = Math.min(minY, pt.y); maxY = Math.max(maxY, pt.y);
+		}
+		return { minX, maxX, minY, maxY };
+	};
+	for (let i = 0; i < regions.plates.length; i++) {
+		const a = bbox(regions.plates[i]!.members);
+		for (let j = i + 1; j < regions.plates.length; j++) {
+			const b = bbox(regions.plates[j]!.members);
+			const overlap = a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY;
+			assert.equal(overlap, false, `plates ${regions.plates[i]!.id} and ${regions.plates[j]!.id} must not overlap`);
+		}
+	}
+	const c0 = bbox(regions.continents[0]!.members);
+	const c1 = bbox(regions.continents[1]!.members);
+	const dx = Math.max(0, c0.minX - c1.maxX, c1.minX - c0.maxX);
+	const dy = Math.max(0, c0.minY - c1.maxY, c1.minY - c0.maxY);
+	assert.ok(Math.hypot(dx, dy) >= CONTINENT_GAP - 1, `continent gap ${Math.hypot(dx, dy)} should be >= ${CONTINENT_GAP}`);
+	assert.ok(PLATE_GAP > 0);
+	const crossPos = positions.get("arg_cross_tie")!;
+	assert.ok(crossPos.x >= c0.minX - 50 && crossPos.x <= c0.maxX + 50, "cross-plate arg_ must stay inside its continent");
+});
+
+test("analogy bridges only connect different continents, never alter chains, and persist from audit verdicts", () => {
+	const storedNodes: GraphNode[] = [
+		makeNode("n_bio", "种群逻辑斯蒂增长", "有限资源环境下种群增速随接近承载力线性下降", "src_bio"),
+		makeNode("n_bio2", "环境承载力上限", "资源供给与种内竞争决定生态位最大平衡种群规模", "src_bio"),
+		makeNode("n_mkt", "市场渗透S曲线", "新产品采用速率受未采纳人群规模与口碑传染共同制约", "chat_mkt"),
+	];
+	const storedChains: GraphChain[] = [
+		{ id: "arg_bio", premises: ["n_bio2"], conclusion: "n_bio", provenance: [{ chatId: "src_bio", messageId: "" }], createdAt: "2026-12-08T00:00:00.000Z" },
+	];
+	let storedAnalogies: GraphAnalogyBridge[] = [];
+	const graphStore: GraphStore = {
+		appendNode: (n) => { storedNodes.push(n); },
+		readNodes: () => [...storedNodes],
+		appendChain: (c) => { storedChains.push(c); },
+		readChains: () => [...storedChains],
+		appendCheckpoint: () => {},
+		readCheckpoints: () => [],
+		appendCoverage: () => {},
+		readCoverage: () => [],
+		upsertSource: () => {},
+		readSources: () => [{ id: "src_bio", filePath: "/bio.md", importedAt: "2026-12-08T00:00:00.000Z" }],
+		deleteSources: () => 0,
+		appendSourceUsage: () => {},
+		readPositions: () => ({}),
+		writePositions: () => {},
+		readAnalogies: () => [...storedAnalogies],
+		writeAnalogies: (next) => { storedAnalogies = [...next]; },
+		rewriteLedgers: () => {},
+	};
+
+	const chainCountBefore = storedChains.length;
+	mergeFindings(
+		"chat_mkt",
+		{
+			propositions: [
+				{ id: "p1", name: "市场饱和上限", statement: "潜在客户总量限定产品累计采纳规模的渐近上界", aliases: [] },
+			],
+			chains: [],
+		},
+		{
+			links: [],
+			analogies: [
+				{
+					from: "p1",
+					to: "n_bio2",
+					title: "市场饱和上限 ↔ 环境承载力上限",
+					mapping: "两者均扮演逻辑斯蒂微分方程中的渐近上界 K，约束净增长率在接近上限时趋零。",
+					evidence: "市场渗透 S 曲线 dN/dt = rN(1-N/K) 与种群逻辑斯蒂增长方程具有完全相同的二阶非线性阻尼结构。",
+				},
+			],
+		},
+		{ chatStore: { getChat: () => null, listChats: () => [] } as never, graphStore },
+		{ foldedAt: "2026-12-08T00:00:00.000Z" },
+	);
+
+	// Chains ledger untouched — analogy bridge carries zero reasoning/layout spring coupling
+	assert.equal(storedChains.length, chainCountBefore);
+	assert.equal(storedAnalogies.length, 1);
+	assert.equal(storedAnalogies[0]!.source, "audit");
+
+	const graph = getGraph(graphStore);
+	const view = deriveView(graph);
+	const regions = buildGraphRegions({
+		propositions: graph.nodes,
+		chains: graph.chains,
+		logicalEdges: view.logicalEdges,
+		sessions: { chat_mkt: "市场扩散" },
+		fileSources: { src_bio: "/bio.md" },
+	});
+	// Same-continent bridge must be filtered out; cross-continent bridge survives
+	const valid = filterValidAnalogies(
+		[
+			...storedAnalogies,
+			{
+				id: "br_same",
+				from: "n_bio",
+				to: "n_bio2",
+				title: "同大陆无效桥",
+				mapping: "同一大陆内",
+				evidence: "应被过滤",
+				source: "user",
+				createdAt: "2026-12-08T00:00:00.000Z",
+			},
+		],
+		new Set(graph.nodes.map((n) => n.id)),
+		regions,
+	);
+	assert.equal(valid.length, 1);
+	assert.notEqual(valid[0]!.fromContinentId, valid[0]!.toContinentId);
+
+	// Reorganize layout does not alter nodes or chains
+	const { positions } = reorganizeRegionLayout(graphStore);
+	assert.equal(Object.keys(positions).length, view.nodes.length);
+	assert.equal(storedChains.length, chainCountBefore);
+});

@@ -9,7 +9,7 @@ import type { GraphSourceAnchor } from "@/src/core";
 export type GraphNodeOutline = Pick<GraphNode, "id" | "name" | "createdAt"> & { sourceIds: string[] };
 type GraphMemory = NodeLearnMemory & { band: TerrainMemoryBand };
 
-export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdges" | "impLinks" | "chains" | "sessions" | "fileSources" | "clusters" | "positions"> {
+export interface GraphOverview extends Pick<GraphSnapshot, "edges" | "logicalEdges" | "impLinks" | "chains" | "sessions" | "fileSources" | "clusters" | "regions" | "analogies" | "positions"> {
 	nodes: GraphNodeOutline[];
 	at: number;
 	memories: Record<string, GraphMemory>;

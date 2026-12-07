@@ -2,7 +2,7 @@ import { graphNotes } from "./graph-notes.ts";
 import * as fs from "node:fs";
 import { graphLearningStore } from "../store/graph-learning.ts";
 import { readableGraphSources, previousGraphLesson } from "./graph-learning.ts";
-import { LEDGER_FILES, POSITIONS_FILE } from "../../config.ts";
+import { ANALOGIES_FILE, LEDGER_FILES, POSITIONS_FILE, REGIONS_FILE } from "../../config.ts";
 import type { GraphHistoryView, GraphNodeDetail, GraphNodeOutline, GraphOverview } from "../../app/api/graph/contract.ts";
 import { computeNodeLearnStates, createTerrainHistory, filterGraphAtTime, memoryAtTime, memoryBand, taughtNodeIds, type TerrainGraphSnapshot } from "../core/graph-terrain.ts";
 import type { GraphCostSummary } from "../core/cost-summary.ts";
@@ -23,6 +23,7 @@ import {
 } from "../core/graph-deletion.ts";
 import { listGraphTrash, purgeGraphTrash, restoreGraphTrash } from "../core/graph-trash.ts";
 import { readNotebook } from "./language-notebook.ts";
+import { deriveGraphRegions, listGraphAnalogies } from "./graph-regions.ts";
 import { stores } from "./stores.ts";
 import { callCost } from "./pricing.ts";
 
@@ -33,7 +34,18 @@ import { callCost } from "./pricing.ts";
  * reflects whatever the pipeline has merged so far.
  */
 export function graphView(): TerrainGraphSnapshot {
-	return graphSnapshot(stores, { ...sourceDisplayNames(stores.graphStore.readSources()), ...sourceNames() });
+	const fileSourceNames = { ...sourceDisplayNames(stores.graphStore.readSources()), ...sourceNames() };
+	const snapshot = graphSnapshot(stores, fileSourceNames);
+	const regions = deriveGraphRegions(
+		{ nodes: snapshot.propositions, chains: snapshot.chains },
+		snapshot.logicalEdges,
+		snapshot.sessions,
+		snapshot.fileSources,
+		fileSourceNames,
+		{ triggerBackgroundNaming: true },
+	);
+	const analogies = listGraphAnalogies(snapshot.propositions, regions);
+	return { ...snapshot, regions, analogies };
 }
 
 function sourceNames(): Record<string, string> {
@@ -115,10 +127,19 @@ export function graphOverview(): GraphOverview {
 		new Set([...taughtNodeIds(graph.nodes, terrain.sessions, at), ...selfKnownIds]), at);
 	const learningStates = Object.fromEntries([...states].map(([id, { brightness, dueRing, masteredGold, mastery }]) =>
 		[id, { brightness, dueRing, masteredGold, mastery }]));
+	const regions = deriveGraphRegions(
+		graph,
+		geometry.logicalEdges,
+		sessions,
+		fileSources,
+		fileSourceNames,
+		{ triggerBackgroundNaming: true },
+	);
+	const analogies = listGraphAnalogies(graph.nodes, regions);
 	return {
 		...geometry, nodes: nodes.map(graphNodeOutline),
 		chains: graph.chains.map((chain) => ({ ...chain, provenance: [] })),
-		sessions, fileSources, fileSourceNames, clusters, at, memories, learningStates, terrainSessions: terrain.sessions, selfKnownIds, nodePins: graphNotes.pins(),
+		sessions, fileSources, fileSourceNames, clusters, regions, analogies, at, memories, learningStates, terrainSessions: terrain.sessions, selfKnownIds, nodePins: graphNotes.pins(),
 		activity: graphActivity(graph.nodes, terrain, at),
 		...(aliases.size > 0 && { aliases: Object.fromEntries(aliases) }),
 		latestFileSourceId: sources.filter(({ id }) => Object.hasOwn(fileSources, id))
@@ -263,6 +284,8 @@ export function graphRevision(): number {
 		LEDGER_FILES.mutations,
 		LEDGER_FILES.epistemic,
 		POSITIONS_FILE,
+		REGIONS_FILE,
+		ANALOGIES_FILE,
 	]) {
 		try {
 			revision = Math.max(revision, fs.statSync(file).mtimeMs);

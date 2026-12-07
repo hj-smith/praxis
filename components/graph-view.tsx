@@ -1,6 +1,19 @@
 "use client";
 import { GraphPathTree, GraphRefactor, GraphViewModes, GraphViewSelect, GraphWalkButton } from "./graph-refactor";
-import { footprintIds, graphActivity, graphLevels, graphModeIds, type Footprint, type GraphMode } from "@/src/core";
+import { AnalogyBridgeCard, EMPTY_REGION_FILTER, GraphRegionSidebar, type RegionFilterState } from "./graph-region-sidebar";
+import {
+	continentByNodeId,
+	footprintIds,
+	graphActivity,
+	graphLevels,
+	graphModeIds,
+	type Footprint,
+	type GraphAnalogyBridge,
+	type GraphContinent,
+	type GraphMode,
+	type GraphPlate,
+	type GraphRegionMode,
+} from "@/src/core";
 import { graphChatHref, readGraphReturn } from "@/lib/graph-journey";
 import { sourceStudyHref } from "@/src/core/source-study";
 import { useT, englishT, type T } from "@/lib/i18n";
@@ -225,7 +238,7 @@ function unpackGraphNode({ id, name, createdAt, sourceIds }: GraphOverview["node
 	return { id, name, createdAt, statement: "", aliases: [], provenance: sourceIds.map((chatId) => ({ chatId, messageId: "" })) };
 }
 
-function unpackGraphOverview({ nodes: outlines, terrainSessions, chains, edges, logicalEdges, impLinks, clusters, sessions, fileSources, positions }: GraphOverview): TerrainGraphSnapshot {
+function unpackGraphOverview({ nodes: outlines, terrainSessions, chains, edges, logicalEdges, impLinks, clusters, regions, analogies, sessions, fileSources, positions }: GraphOverview): TerrainGraphSnapshot {
 	const nodes = outlines.map(unpackGraphNode);
 	const junctionIds = new Set(impLinks.map(({ id }) => id));
 	const nodeSessions: GraphSnapshot["nodeSessions"] = {};
@@ -233,7 +246,7 @@ function unpackGraphOverview({ nodes: outlines, terrainSessions, chains, edges, 
 		const available = sourceIds.filter((source) => Object.hasOwn(sessions, source) || Object.hasOwn(fileSources, source));
 		if (available.length > 0) nodeSessions[id] = available;
 	}
-	return { nodes, propositions: nodes.filter(({ id }) => !junctionIds.has(id)), chains, edges, logicalEdges, impLinks, clusters, sessions, fileSources, positions, nodeSessions,
+	return { nodes, propositions: nodes.filter(({ id }) => !junctionIds.has(id)), chains, edges, logicalEdges, impLinks, clusters, regions, analogies, sessions, fileSources, positions, nodeSessions,
 		terrain: { events: [], sessions: terrainSessions } };
 }
 
@@ -1027,9 +1040,15 @@ export function GraphView({
 	const [hovered, setHovered] = useState<{ id: string; x: number; y: number } | null>(null);
 	const [terrain, setTerrain] = useState(true);
 	const [memoryWeakness, setMemoryWeakness] = useState(false);
-	const [overviewMode, setOverviewMode] = useState<GraphOverviewMode>("auto");
+	const [overviewMode, setOverviewMode] = useState<GraphOverviewMode>("nodes");
 	const [showRegions, setShowRegions] = useState(false);
 	const [regionLayout, setRegionLayout] = useState(0);
+	const [regionView, setRegionView] = useState<GraphRegionMode>("hierarchy");
+	const [regionFilter, setRegionFilter] = useState<RegionFilterState>(EMPTY_REGION_FILTER);
+	const [showAnalogies, setShowAnalogies] = useState(true);
+	const [selectedAnalogy, setSelectedAnalogy] = useState<GraphAnalogyBridge | null>(null);
+	const [discoveringAnalogies, setDiscoveringAnalogies] = useState(false);
+	const [renamingRegions, setRenamingRegions] = useState(false);
 	const [perspective, setPerspective] = useState(false);
 	const [highlightedEvent, setHighlightedEvent] = useState<GraphHistoryEvent | null>(null);
 	const [present, setPresent] = useState(() => Date.now());
@@ -1332,10 +1351,28 @@ export function GraphView({
 	}), [organization, snapshot, folderSelection, listedFolders]);
 	// The id set that survives the current search — consumed by the
 	// visibility feed and the "no matches" hint.
+	const regionVisibleIds = useMemo(() => {
+		const reg = snapshot?.regions;
+		if (!reg) return null;
+		if (regionFilter.plateId) {
+			const plate = reg.plates.find((p) => p.id === regionFilter.plateId);
+			return plate ? new Set(plate.members) : null;
+		}
+		if (regionFilter.continentId) {
+			const cont = reg.continents.find((c) => c.id === regionFilter.continentId);
+			return cont ? new Set(cont.members) : null;
+		}
+		if (regionFilter.sourceId) {
+			const src = reg.sources.find((s) => s.id === regionFilter.sourceId);
+			return src ? new Set(src.members) : null;
+		}
+		return null;
+	}, [snapshot?.regions, regionFilter]);
 	const visibleIds = useMemo(() => {
 		const set = new Set<string>();
 		for (const node of historyGraph.nodes) {
 			if ((modeIds && !modeIds.has(node.id)) || (recentIds && !recentIds.has(node.id))) continue;
+			if (regionVisibleIds !== null && !regionVisibleIds.has(node.id)) continue;
 			const language = nodeLanguages.get(node.id)!;
 			const languageMatches = filters.language === "" || (filters.language === "language" ? language.length > 0
 				: filters.language === "knowledge" ? language.length === 0 : language.includes(filters.language));
@@ -1351,7 +1388,7 @@ export function GraphView({
 			if (chain.premises.every((id) => set.has(id)) && set.has(chain.conclusion)) set.add(chain.id);
 		}
 		return set;
-	}, [historyGraph, normalizedQuery, matchingIds, filters, nodeLanguages, memories, nodeMemoryBand, at, folderVisibleIds, modeIds, recentIds]);
+	}, [historyGraph, normalizedQuery, matchingIds, filters, nodeLanguages, memories, nodeMemoryBand, at, folderVisibleIds, regionVisibleIds, modeIds, recentIds]);
 	const visibleCount = historyGraph.nodes.filter((node) => visibleIds.has(node.id)).length;
 
 	// Fetch the derived graph. Re-runs when a background pipeline run
@@ -1685,6 +1722,7 @@ export function GraphView({
 					const snap = snapshotRef.current;
 					const node = snap?.nodes.find((n) => n.id === nodeId);
 					if (!snap || !node) return;
+					setSelectedAnalogy(null);
 					setSelected({
 						node,
 						sourceIds: snap.nodeSessions[node.id] ?? [],
@@ -1694,7 +1732,14 @@ export function GraphView({
 						setNextChoice(0);
 					}
 				},
-				onStageClick: () => setCtxNode(null),
+				onSelectAnalogy: (bridge) => {
+					setSelected(null);
+					setSelectedAnalogy(bridge);
+				},
+				onStageClick: () => {
+					setCtxNode(null);
+					setSelectedAnalogy(null);
+				},
 				// Right-click → the node context menu (node interlude). Null
 				// (empty stage) closes a stale menu; a pick opens one anchored
 				// at the pointer. The name comes from the snapshot — what the
@@ -1772,6 +1817,10 @@ export function GraphView({
 			logicalEdges: snapshot.logicalEdges.map((e) => ({ from: e.from, to: e.to })),
 			impLinks: snapshot.impLinks,
 			clusters: snapshot.clusters.map((c) => ({ id: c.id, label: c.label, members: c.members })),
+			continents: snapshot.regions?.continents,
+			plates: snapshot.regions?.plates,
+			sourceRegions: snapshot.regions?.sources,
+			analogyBridges: snapshot.analogies ?? [],
 			colors: {
 				node: tokenHex(NODE_COLOR_TOKEN),
 				warning: tokenHex("--lh-warning"),
@@ -1904,6 +1953,14 @@ export function GraphView({
 		renderer.setEdges(temporalEdges);
 	}, [snapshot, historyGraph, temporalEdges, elevations, learnStates, memories, isEmpty, recentIds]);
 
+	useEffect(() => {
+		rendererRef.current?.setRegionView(regionView);
+	}, [regionView, isEmpty]);
+
+	useEffect(() => {
+		rendererRef.current?.setAnalogyDisplay(showAnalogies, selectedAnalogy?.id ?? null);
+	}, [showAnalogies, selectedAnalogy?.id, isEmpty]);
+
 	// Feed #4 — region tuning. `isEmpty` in the deps (same as Feed #2):
 	// the settings fetch resolves BEFORE the snapshot creates the renderer,
 	// so the load-time run hits a null renderer and would never re-fire —
@@ -1938,6 +1995,7 @@ export function GraphView({
 	const jumpToNeighbor = (id: string) => {
 		const node = routeNodesById.get(id);
 		if (!node || !snapshot) return;
+		setSelectedAnalogy(null);
 		setSelected({ node, sourceIds: snapshot.nodeSessions[id] ?? [] });
 		if (perspective) setPerspective(false);
 		if (routeVisual?.nodes.has(id)) {
@@ -1949,6 +2007,99 @@ export function GraphView({
 		const mobile = window.matchMedia?.("(max-width: 639px)").matches;
 		rendererRef.current?.focusNode(id, mobile ? 0 : Math.min(376, (containerRef.current?.clientWidth ?? 0) * 0.42) + 12, mobile ? 200 : 0);
 	};
+
+	const boundsOfMembers = useCallback((members: readonly string[]) => {
+		const pos = posRef.current;
+		if (!pos) return null;
+		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+		for (const id of members) {
+			const pt = pos.get(id);
+			if (!pt) continue;
+			if (pt.x < minX) minX = pt.x;
+			if (pt.x > maxX) maxX = pt.x;
+			if (pt.y < minY) minY = pt.y;
+			if (pt.y > maxY) maxY = pt.y;
+		}
+		return minX <= maxX ? { minX, maxX, minY, maxY } : null;
+	}, []);
+
+	const focusContinent = useCallback((cont: GraphContinent) => {
+		const bounds = boundsOfMembers(cont.members);
+		if (bounds) rendererRef.current?.focusBounds(bounds, { pad: 96 });
+	}, [boundsOfMembers]);
+
+	const focusPlate = useCallback((plate: GraphPlate) => {
+		const bounds = boundsOfMembers(plate.members);
+		if (bounds) rendererRef.current?.focusBounds(bounds, { minZoomRatio: 2.0, pad: 80 });
+	}, [boundsOfMembers]);
+
+	const focusSourceRegion = useCallback((sourceId: string) => {
+		const src = snapshot?.regions?.sources.find((s) => s.id === sourceId);
+		const bounds = src ? boundsOfMembers(src.members) : null;
+		if (bounds) rendererRef.current?.focusBounds(bounds, { pad: 88 });
+	}, [snapshot?.regions?.sources, boundsOfMembers]);
+
+	const focusAnalogyBridge = useCallback((bridge: GraphAnalogyBridge) => {
+		setSelected(null);
+		setSelectedAnalogy(bridge);
+		setShowAnalogies(true);
+		const bounds = boundsOfMembers([bridge.from, bridge.to]);
+		if (bounds) rendererRef.current?.focusBounds(bounds, { pad: 150 });
+	}, [boundsOfMembers]);
+
+	const discoverAnalogiesNow = useCallback(async () => {
+		if (discoveringAnalogies) return;
+		setDiscoveringAnalogies(true);
+		try {
+			const res = await fetch("/api/graph/analogies", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ action: "discover", save: true }),
+			});
+			if (res.ok) setRefreshTick((tick) => tick + 1);
+		} catch (err) {
+			console.error("[graph] discover analogies failed:", err);
+		} finally {
+			setDiscoveringAnalogies(false);
+		}
+	}, [discoveringAnalogies]);
+
+	const renameRegionsNow = useCallback(async () => {
+		if (renamingRegions) return;
+		setRenamingRegions(true);
+		try {
+			const res = await fetch("/api/graph/analogies", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ action: "rename-regions" }),
+			});
+			if (res.ok) setRefreshTick((tick) => tick + 1);
+		} catch (err) {
+			console.error("[graph] rename regions failed:", err);
+		} finally {
+			setRenamingRegions(false);
+		}
+	}, [renamingRegions]);
+
+	const removeAnalogyBridge = useCallback(async (id: string) => {
+		try {
+			const res = await fetch(`/api/graph/analogies?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+			if (res.ok) {
+				setSelectedAnalogy((cur) => (cur?.id === id ? null : cur));
+				setRefreshTick((tick) => tick + 1);
+			}
+		} catch (err) {
+			console.error("[graph] delete analogy failed:", err);
+		}
+	}, []);
+
+	const nodeNameById = useMemo(() => new Map((snapshot?.propositions ?? []).map((n) => [n.id, n.name])), [snapshot?.propositions]);
+	const continentById = useMemo(() => new Map((snapshot?.regions?.continents ?? []).map((c) => [c.id, c])), [snapshot?.regions?.continents]);
+	const nodeContinentMap = useMemo(() => continentByNodeId(snapshot?.regions), [snapshot?.regions]);
+	const selectedNodeAnalogies = useMemo(() => {
+		if (!selectedId || !snapshot?.analogies?.length) return [];
+		return snapshot.analogies.filter((b) => b.from === selectedId || b.to === selectedId);
+	}, [selectedId, snapshot?.analogies]);
 
 	const changeKnown = async (id: string) => {
 		if (pendingKnown.has(id)) return;
@@ -2085,6 +2236,46 @@ export function GraphView({
 					<canvas ref={canvasRef} className="relative block h-full w-full touch-none transition-opacity duration-150 motion-reduce:transition-none" data-testid="graph-stage"
 						style={perspective ? { visibility: "hidden", pointerEvents: "none" } : undefined}
 						aria-hidden={perspective || undefined} aria-label={t("graph.knowledge.graph")} />
+					{!perspective && !showRegions && !viewingHistory && !selectedId && snapshot?.regions && snapshot.regions.continents.length > 0 && (
+						<GraphRegionSidebar
+							regions={snapshot.regions}
+							analogies={snapshot.analogies ?? []}
+							regionView={regionView}
+							onRegionView={setRegionView}
+							regionFilter={regionFilter}
+							onRegionFilter={setRegionFilter}
+							showAnalogies={showAnalogies}
+							onShowAnalogies={setShowAnalogies}
+							selectedAnalogyId={selectedAnalogy?.id ?? null}
+							onSelectAnalogy={focusAnalogyBridge}
+							onFocusContinent={focusContinent}
+							onFocusPlate={focusPlate}
+							onFocusSource={focusSourceRegion}
+							onDiscoverAnalogies={() => void discoverAnalogiesNow()}
+							discoveringAnalogies={discoveringAnalogies}
+							onRenameRegions={() => void renameRegionsNow()}
+							renamingRegions={renamingRegions}
+							nodeNameById={nodeNameById}
+						/>
+					)}
+					{selectedAnalogy && !perspective && !showRegions && (
+						<AnalogyBridgeCard
+							bridge={selectedAnalogy}
+							fromNode={routeNodesById.get(selectedAnalogy.from)}
+							toNode={routeNodesById.get(selectedAnalogy.to)}
+							fromContinent={
+								(selectedAnalogy.fromContinentId ? continentById.get(selectedAnalogy.fromContinentId) : undefined)
+								?? nodeContinentMap.get(selectedAnalogy.from)
+							}
+							toContinent={
+								(selectedAnalogy.toContinentId ? continentById.get(selectedAnalogy.toContinentId) : undefined)
+								?? nodeContinentMap.get(selectedAnalogy.to)
+							}
+							onJumpNode={jumpToNeighbor}
+							onDelete={!viewingHistory ? (id) => void removeAnalogyBridge(id) : undefined}
+							onClose={() => setSelectedAnalogy(null)}
+						/>
+					)}
 					{!perspective && <div className={`lh-graph-regions lh-no-drag pointer-events-none absolute inset-x-4 top-2 bottom-2 flex items-center transition-opacity duration-150 motion-reduce:transition-none md:top-16 md:bottom-48 md:z-[9] ${showMobileRegions ? "" : "max-md:hidden"} ${showRegions ? "opacity-100" : "opacity-0"}`}
 						inert={!showRegions} aria-hidden={!showRegions}>
 						<div role="region" aria-label={t("terrain.regionOverview")} data-testid="graph-region-overview"
@@ -2427,6 +2618,31 @@ export function GraphView({
 							{t("terrain.remembered", { n: Math.round(memories.get(selected.node.id)!.retrievability! * 100) })}
 						</span>}
 					</div>
+					{selectedNodeAnalogies.length > 0 && (
+						<section aria-label={t("terrain.analogies")} className="space-y-1.5" data-testid="node-analogy-bridges">
+							<h3 className="text-xs font-medium text-amber-600 dark:text-amber-400">{t("terrain.analogies")}</h3>
+							{selectedNodeAnalogies.map((bridge) => {
+								const otherId = bridge.from === selected.node.id ? bridge.to : bridge.from;
+								const otherCont = nodeContinentMap.get(otherId);
+								return (
+									<div key={bridge.id} className="space-y-1 rounded-lg border border-dashed border-amber-500/45 bg-amber-500/5 p-2 text-xs">
+										<div className="flex items-center justify-between gap-2">
+											<span className="font-medium text-foreground">⟡ {bridge.title}</span>
+											<button
+												type="button"
+												onClick={() => focusAnalogyBridge(bridge)}
+												className="shrink-0 text-[11px] text-primary hover:underline"
+											>
+												{nodeNameById.get(otherId) ?? otherId}
+											</button>
+										</div>
+										{otherCont && <div className="text-[10px] text-muted-foreground">{otherCont.label}</div>}
+										<p className="text-[11px] leading-relaxed text-muted-foreground">{bridge.mapping}</p>
+									</div>
+								);
+							})}
+						</section>
+					)}
 					{neighbors && ([
 						["graph.learn.premises", neighbors.premises],
 						["graph.learn.conclusions", neighbors.conclusions],

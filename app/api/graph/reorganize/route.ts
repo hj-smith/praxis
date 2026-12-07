@@ -1,11 +1,18 @@
 import { graphProposals, validateGraphProposals } from "@/src/core";
-import { graphChainTable, graphLearningCompletion } from "@/src/server";
+import { discoverCrossContinentAnalogies, graphChainTable, graphLearningCompletion } from "@/src/server";
 
 export async function POST(req: Request) {
 	const zh = new URL(req.url).searchParams.get("locale") !== "en";
 	const { propositions, chains } = graphChainTable();
 	const candidates = graphProposals(propositions, chains, zh);
-	if (!candidates.length) return Response.json({ proposals: [], method: "structure" });
+	const analogyPromise = discoverCrossContinentAnalogies(
+		AbortSignal.any([req.signal, AbortSignal.timeout(25_000)]),
+		{ zh, save: false },
+	).then((r) => r.bridges).catch(() => []);
+
+	if (!candidates.length) {
+		return Response.json({ proposals: [], analogyProposals: await analogyPromise, method: "structure" });
+	}
 	const ids = new Set(candidates.flatMap(({ from, to }) => [from, to]));
 	const nodes = propositions.filter(({ id }) => ids.has(id)).map(({ id, name, statement }) => ({ id, name, statement }));
 	try {
@@ -15,9 +22,11 @@ export async function POST(req: Request) {
 		);
 		const parsed: unknown = JSON.parse(response.replace(/^```(?:json)?\s*|\s*```$/gi, ""));
 		const proposals = validateGraphProposals(parsed, candidates);
-		if (proposals.length || (Array.isArray(parsed) && !parsed.length)) return Response.json({ proposals, method: "model" });
+		if (proposals.length || (Array.isArray(parsed) && !parsed.length)) {
+			return Response.json({ proposals, analogyProposals: await analogyPromise, method: "model" });
+		}
 	} catch {
 		// The graph-derived suggestions also work with local or unconfigured models.
 	}
-	return Response.json({ proposals: candidates, method: "structure" });
+	return Response.json({ proposals: candidates, analogyProposals: await analogyPromise, method: "structure" });
 }

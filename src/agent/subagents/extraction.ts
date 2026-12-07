@@ -261,6 +261,18 @@ const auditSchema = Type.Object({
 		}),
 		{ description: "Identity verdicts — which findings propositions ARE existing graph nodes. A proposition absent from here = create a new node. Pass [] when none — never omit the field." },
 	),
+	analogies: Type.Optional(
+		Type.Array(
+			Type.Object({
+				from: Type.String({ description: 'The finding proposition id ("p1", …).' }),
+				to: Type.String({ description: "Existing graph node id from a DIFFERENT discipline/subject that shares a genuine structural isomorphism (never linkTo equivalent)." }),
+				title: Type.String({ description: "Short analogy bridge title (e.g., 'Exponential Decay ↔ Continuous Discounting')." }),
+				mapping: Type.String({ description: "Exact relational or mathematical structure shared by both propositions." }),
+				evidence: Type.String({ description: "Concrete mechanism/equation evidence proving structural isomorphism rather than surface keyword overlap." }),
+			}),
+			{ description: "Optional cross-domain structural analogy bridges (NOT identity links, NOT keyword overlap). Omit or pass [] unless a genuine structural isomorphism with clear evidence exists." },
+		),
+	),
 });
 
 // The notes front door's wire shape is the session shape MINUS the
@@ -370,6 +382,7 @@ const asSessionFindings = (
 function fillAudit(raw: Static<typeof auditSchema>): AuditVerdicts {
 	return {
 		links: raw.links,
+		...(raw.analogies?.length ? { analogies: raw.analogies } : {}),
 	};
 }
 
@@ -623,7 +636,9 @@ explanations of that same knowledge point. Otherwise leave the finding new. Shar
 sourceId identifies the finding's source. Candidate sessions refer to sources, which supplies their readable
 titles, folders, and inferred topic keywords. Across different subjects or sources, keep findings independent
 unless the statements assert the same proposition under the same definitions and conditions. Similar terminology,
-equations with different meanings, and analogies are evidence for independent propositions.
+equations with different meanings, and analogies are evidence for independent propositions. Only if two propositions
+from clearly different subjects share a genuine mathematical or causal structural isomorphism (not keyword overlap),
+you may optionally record it in analogies with a clear mapping and concrete evidence — never merge it in links.
 
 A record's statement AND its matched aliases are accepted knowledge already in the graph. Use either as evidence
 of what it represents; its name is just a label. If an accepted alias already states the incoming knowledge point,
@@ -1050,7 +1065,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		const antigravity = engine?.model.provider === ANTIGRAVITY_PROVIDER;
 		let step = 0;
 
-		async function reviewBatch(batch: typeof propositions): Promise<AuditVerdicts["links"]> {
+		async function reviewBatch(batch: typeof propositions): Promise<AuditVerdicts> {
 			signal?.throwIfAborted();
 			const review = prepareAuditorReview({ chatStore, graphStore, sourceOrganizationStore: deps.sourceOrganizationStore }, batch, sourceId);
 			const prompt = "Review these proposed findings against the supplied existing records. matches points from finding ids to candidateIds; candidates contains those records:\n\n"
@@ -1059,16 +1074,23 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			// still runs once, after every audit batch has returned a verdict.
 			if (antigravity && batch.length > 1 && Buffer.byteLength(antigravityPrompt(systemPrompt, prompt), "utf8") > ANTIGRAVITY_INPUT_BUDGET) {
 				const middle = Math.floor(batch.length / 2);
-				return [...await reviewBatch(batch.slice(0, middle)), ...await reviewBatch(batch.slice(middle))];
+				const left = await reviewBatch(batch.slice(0, middle));
+				const right = await reviewBatch(batch.slice(middle));
+				const analogies = [...(left.analogies ?? []), ...(right.analogies ?? [])];
+				return { links: [...left.links, ...right.links], ...(analogies.length ? { analogies } : {}) };
 			}
 			const result = await runAuditor(engine, sourceId, prompt, systemPrompt, signal, (usage, model, _step, finishReason, tools) => {
 				recordStep(jobKey, "auditor", callUsage(usage), model);
 				console.info(`[extraction] auditor step ${++step}: ${finishReason}, tools: ${tools}`);
 			}, review.tools);
 			const ids = new Set(batch.map(({ id }) => id));
-			return result.links.filter(({ id }) => ids.has(id));
+			const analogies = result.analogies?.filter(({ from }) => ids.has(from));
+			return {
+				links: result.links.filter(({ id }) => ids.has(id)),
+				...(analogies?.length ? { analogies } : {}),
+			};
 		}
-		const auditResult = { links: await reviewBatch(propositions) };
+		const auditResult = await reviewBatch(propositions);
 		console.info(
 			`[extraction ${jobKey}] audit: ${findings.propositions.length} propositions through, ` +
 				`${auditResult.links.length} linked to existing nodes`,

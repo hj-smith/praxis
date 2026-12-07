@@ -65,6 +65,7 @@ import type {
 } from "./contracts.ts";
 import { MIN_CLUSTER_SIZE } from "./clusters.ts";
 import { formatChainLine } from "./chains.ts";
+import { filterValidAnalogies } from "./graph-regions.ts";
 import { attachImpToCommunities, birthSessionOf, birthSessionPartition } from "./session-clusters.ts";
 import { sourceFileLabel } from "./source-label.ts";
 import type { ChatStore, GraphStore } from "./ports.ts";
@@ -274,6 +275,31 @@ export function mergeFindings(
 		stats.chains!++;
 	};
 	for (const chain of findings.chains) emitChain(chain); // the extractor's chains — the one chain source (digest-aware, owner 2026-09-30)
+
+	if (verdicts.analogies?.length && ledgers.readAnalogies && ledgers.writeAnalogies) {
+		const liveIds = new Set([...existingIds, ...mapping.values()]);
+		const existingBridges = ledgers.readAnalogies();
+		const incomingBridges = verdicts.analogies.flatMap((item, idx) => {
+			const from = mapping.get(item.from) ?? (liveIds.has(item.from) ? item.from : undefined);
+			const to = mapping.get(item.to) ?? (liveIds.has(item.to) ? item.to : undefined);
+			if (!from || !to || from === to) return [];
+			if (!item.title?.trim() || !item.mapping?.trim() || !item.evidence?.trim()) return [];
+			return [{
+				id: `br_aud_${now.replace(/\D/g, "").slice(0, 14)}_${idx}`,
+				from,
+				to,
+				title: item.title.trim(),
+				mapping: item.mapping.trim(),
+				evidence: item.evidence.trim(),
+				source: "audit" as const,
+				createdAt: now,
+			}];
+		});
+		if (incomingBridges.length > 0) {
+			const merged = filterValidAnalogies([...existingBridges, ...incomingBridges], liveIds);
+			if (merged.length !== existingBridges.length) ledgers.writeAnalogies(merged);
+		}
+	}
 
 	if (addedNodeIds.length > 0 || linkedNodeIds.length > 0 || addedChainIds.length > 0) {
 		ledgers.appendMutation?.({

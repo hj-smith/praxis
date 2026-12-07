@@ -264,8 +264,77 @@ export interface IdentityLink {
  *  the auditor never mints edges; the graph connects across sources
  *  solely through identified equivalences). No drop channel — the
  *  auditor never rejects; the extractor is fully trusted (2026-09-27). */
+/** Proposed cross-domain structural analogy emitted during audit (never merged into chains). */
+export interface AuditedAnalogy {
+	/** Proposed local id ("p1", …) or existing graph node id. */
+	from: string;
+	/** Existing graph node id from a different domain/source. */
+	to: string;
+	title: string;
+	mapping: string;
+	evidence: string;
+}
+
 export interface AuditVerdicts {
 	links: IdentityLink[];
+	analogies?: AuditedAnalogy[];
+}
+
+/** Three-layer orthogonal graph partition: Continent -> Plate -> Source. */
+export type GraphRegionMode = "hierarchy" | "source";
+
+export interface GraphContinent {
+	id: string;
+	label: string;
+	sourceIds: string[];
+	plateIds: string[];
+	members: string[];
+	topics: string[];
+	hue: number;
+	namedBy?: "folder" | "model" | "auto";
+}
+
+export interface GraphPlate {
+	id: string;
+	continentId: string;
+	sourceId: string;
+	label: string;
+	members: string[];
+	topics: string[];
+	hue: number;
+	subdivided?: boolean;
+	namedBy?: "source" | "model" | "auto";
+}
+
+export interface GraphSourceRegion {
+	id: string;
+	continentId: string;
+	label: string;
+	kind: "chat" | "file";
+	members: string[];
+	hue: number;
+}
+
+export interface GraphRegionsPayload {
+	version: number;
+	fingerprint: string;
+	continents: GraphContinent[];
+	plates: GraphPlate[];
+	sources: GraphSourceRegion[];
+}
+
+/** Cross-continent structural analogy bridge — rendered dashed with zero spring force. */
+export interface GraphAnalogyBridge {
+	id: string;
+	from: string;
+	to: string;
+	fromContinentId?: string;
+	toContinentId?: string;
+	title: string;
+	mapping: string;
+	evidence: string;
+	source: "model" | "audit" | "reorganize" | "user";
+	createdAt: string;
 }
 
 /** Rendered cluster in a graph snapshot. Members are proposition node IDs;
@@ -319,6 +388,10 @@ export interface GraphSnapshot {
 	 * nodes are never partitioned. Purely provenance-derived — never
 	 * depends on layout. */
 	clusters: Cluster[];
+	/** Three-layer orthogonal partition (continents -> plates -> sources), derived automatically from data. */
+	regions?: GraphRegionsPayload;
+	/** Cross-continent structural analogy bridges (zero layout spring force). */
+	analogies?: GraphAnalogyBridge[];
 	/** Resting layout positions per node id, when a positions ledger
 	 *  exists (core/layout.ts settle writes it). Absent on a fresh graph —
 	 *  the view then falls back to its own one-shot forceAtlas2 pass. */

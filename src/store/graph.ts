@@ -34,11 +34,12 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { LEDGER_FILES, POSITIONS_FILE, SOURCES_FILE } from "../../config.ts";
+import { ANALOGIES_FILE, LEDGER_FILES, POSITIONS_FILE, REGIONS_FILE, SOURCES_FILE } from "../../config.ts";
 import { assertGraphFormat, ensureGraphFormat } from "./graph-format.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 import { readJsonIfExists, readTextIfExists, StoreFileError } from "./read-file.ts";
 import type {
+	GraphAnalogyBridge,
 	GraphChain,
 	GraphNode,
 	ExtractionRunUsage,
@@ -48,8 +49,9 @@ import type {
 	CoverageEntry,
 	SessionCheckpoint,
 } from "../core/contracts.ts";
+import type { RegionLabelCache } from "../core/graph-regions.ts";
 import type { GraphStore } from "../core/ports.ts";
-import { repairLegacyRegionLayout } from "../core/layout-settle.ts";
+import { reorganizeRegionLayout } from "../core/layout-settle.ts";
 import { applyRowChanges, graphRowChanges, prepareGraphUndo, prepareRefactor, type GraphEdit } from "../core/graph-refactor.ts";
 import {
 	isGraphMutationRecord,
@@ -295,6 +297,20 @@ export const graphStore: GraphStore = {
 		writePositionMap(positions);
 	},
 
+	readRegionLabels(): RegionLabelCache | null {
+		return readRegionLabelCache();
+	},
+	writeRegionLabels(cache: RegionLabelCache): void {
+		writeRegionLabelCache(cache);
+	},
+
+	readAnalogies(): GraphAnalogyBridge[] {
+		return readAnalogyList();
+	},
+	writeAnalogies(analogies: GraphAnalogyBridge[]): void {
+		writeAnalogyList(analogies);
+	},
+
 	/** THE DESTRUCTIVE SEAM (wave 6 session deletion): atomic full-content
 	 *  replacement per provided ledger (atomic-write.ts: crashes mid-write
 	 *  leave the original ledger and orphan .tmp-* files, never torn
@@ -363,7 +379,7 @@ interface CachedPositions {
 	positions: Record<string, Position>;
 }
 let positionsCache: CachedPositions | undefined;
-const REGION_LAYOUT_VERSION = 1;
+const REGION_LAYOUT_VERSION = 3;
 
 function readPositionMap(): Record<string, Position> {
 	let stat: fs.Stats;
@@ -387,10 +403,12 @@ function readPositionMap(): Record<string, Position> {
 	for (const [id, value] of Object.entries(parsed.positions)) {
 		if (isPosition(value)) out[id] = { x: value.x, y: value.y };
 	}
-	if (parsed.layoutVersion === undefined && Object.keys(out).length) {
-		const repaired = repairLegacyRegionLayout(graphStore, out);
-		writePositionMap(repaired);
-		return repaired;
+	const version = typeof parsed.layoutVersion === "number" ? parsed.layoutVersion : 0;
+	if (version < REGION_LAYOUT_VERSION && Object.keys(out).length) {
+		const { positions: reorganized } = reorganizeRegionLayout(graphStore);
+		const merged = { ...out, ...reorganized };
+		writePositionMap(merged);
+		return merged;
 	}
 	positionsCache = { mtimeMs: stat.mtimeMs, size: stat.size, positions: out };
 	return { ...out };
@@ -400,6 +418,77 @@ function writePositionMap(positions: Record<string, Position>): void {
 	fs.mkdirSync(path.dirname(POSITIONS_FILE), { recursive: true });
 	writeFileAtomicSync(POSITIONS_FILE, JSON.stringify({ positions, layoutVersion: REGION_LAYOUT_VERSION, updatedAt: new Date().toISOString() }, null, "\t"));
 	positionsCache = undefined;
+}
+
+let regionsCache: { mtimeMs: number; size: number; data: RegionLabelCache } | undefined;
+
+function readRegionLabelCache(): RegionLabelCache | null {
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(REGIONS_FILE);
+	} catch (error) {
+		regionsCache = undefined;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		return null;
+	}
+	if (regionsCache && regionsCache.mtimeMs === stat.mtimeMs && regionsCache.size === stat.size) {
+		return structuredClone(regionsCache.data);
+	}
+	const parsed = readJsonIfExists(REGIONS_FILE);
+	if (!isRecord(parsed)) return null;
+	const data: RegionLabelCache = {
+		version: typeof parsed.version === "number" ? parsed.version : 1,
+		fingerprint: typeof parsed.fingerprint === "string" ? parsed.fingerprint : undefined,
+		continents: isRecord(parsed.continents) ? parsed.continents as RegionLabelCache["continents"] : {},
+		plates: isRecord(parsed.plates) ? parsed.plates as RegionLabelCache["plates"] : {},
+		updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined,
+	};
+	regionsCache = { mtimeMs: stat.mtimeMs, size: stat.size, data };
+	return structuredClone(data);
+}
+
+function writeRegionLabelCache(cache: RegionLabelCache): void {
+	fs.mkdirSync(path.dirname(REGIONS_FILE), { recursive: true });
+	writeFileAtomicSync(REGIONS_FILE, JSON.stringify({ ...cache, updatedAt: new Date().toISOString() }, null, "\t"), { allowInPlaceFallback: true });
+	regionsCache = undefined;
+}
+
+const isAnalogyBridge = (v: unknown): v is GraphAnalogyBridge =>
+	isRecord(v) &&
+	isString(v.id) &&
+	isString(v.from) &&
+	isString(v.to) &&
+	isString(v.title) &&
+	isString(v.mapping) &&
+	isString(v.evidence) &&
+	isString(v.source) &&
+	isString(v.createdAt);
+
+let analogiesCache: { mtimeMs: number; size: number; data: GraphAnalogyBridge[] } | undefined;
+
+function readAnalogyList(): GraphAnalogyBridge[] {
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(ANALOGIES_FILE);
+	} catch (error) {
+		analogiesCache = undefined;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		return [];
+	}
+	if (analogiesCache && analogiesCache.mtimeMs === stat.mtimeMs && analogiesCache.size === stat.size) {
+		return structuredClone(analogiesCache.data);
+	}
+	const parsed = readJsonIfExists(ANALOGIES_FILE);
+	if (!isRecord(parsed) || !Array.isArray(parsed.bridges)) return [];
+	const data = parsed.bridges.filter(isAnalogyBridge);
+	analogiesCache = { mtimeMs: stat.mtimeMs, size: stat.size, data };
+	return structuredClone(data);
+}
+
+function writeAnalogyList(analogies: GraphAnalogyBridge[]): void {
+	fs.mkdirSync(path.dirname(ANALOGIES_FILE), { recursive: true });
+	writeFileAtomicSync(ANALOGIES_FILE, JSON.stringify({ version: 1, bridges: analogies, updatedAt: new Date().toISOString() }, null, "\t"), { allowInPlaceFallback: true });
+	analogiesCache = undefined;
 }
 
 const isPosition = (v: unknown): v is Position =>

@@ -61,7 +61,12 @@ import {
 	graphSegmentBox,
 	GRAPH_LABEL_BUDGET,
 	placeGraphLabels,
+	type GraphAnalogyBridge,
 	type GraphBox,
+	type GraphContinent,
+	type GraphPlate,
+	type GraphRegionMode,
+	type GraphSourceRegion,
 	DEFAULT_PHYSICS_TUNING,
 	DEFAULT_REGION_TUNING,
 	sanitizePhysicsTuning,
@@ -167,6 +172,10 @@ export interface CanvasData {
 	 *  the premises/conclusion midpoint (owner, 2026-09-30). */
 	impLinks?: ReadonlyArray<{ id: string; premises: ReadonlyArray<string>; conclusion: string }>;
 	clusters: CanvasCluster[];
+	continents?: GraphContinent[];
+	plates?: GraphPlate[];
+	sourceRegions?: GraphSourceRegion[];
+	analogyBridges?: GraphAnalogyBridge[];
 	colors: CanvasColors;
 	/** Body font family (labels must match the app typography). */
 	fontFamily: string;
@@ -250,6 +259,7 @@ export interface RendererCallbacks {
 	 *  (the caller PUTs it to the positions ledger). */
 	onCommit: (positions: Record<string, Position>) => void;
 	onHover?: (nodeId: string | null, screenPos: Pt) => void;
+	onSelectAnalogy?: (bridge: GraphAnalogyBridge, screenPos: Pt) => void;
 }
 
 // ─── Constants (ported verbatim from the sigma view) ────────────────────────
@@ -754,6 +764,12 @@ export class GraphCanvasRenderer {
 	private regionRect: { minX: number; minY: number; w: number; h: number } | null = null;
 	/** Region labels: cluster centroid + hue, computed at splat build. */
 	private regionMeta: { id: string; label: string | null; lines: string[] | null; cx: number; cy: number; hue: number }[] = [];
+	private regionView: GraphRegionMode = "hierarchy";
+	private continentMeta: { id: string; label: string; cx: number; cy: number; bounds: GraphBox; hue: number; count: number; plateCount: number }[] = [];
+	private plateMeta: { id: string; continentId: string; label: string; cx: number; cy: number; bounds: GraphBox; hue: number; count: number }[] = [];
+	private showAnalogies = true;
+	private selectedAnalogyId: string | null = null;
+	private hoverAnalogyId: string | null = null;
 	private regionTuning: RegionTuning = DEFAULT_REGION_TUNING;
 	private physicsTuning: PhysicsTuning = DEFAULT_PHYSICS_TUNING;
 	/** Gravity center for the live sim (graph bbox centroid at setData). */
@@ -953,6 +969,34 @@ export class GraphCanvasRenderer {
 			this.regionRect = null;
 		}
 		this.markDirty();
+	}
+
+	setRegionView(mode: GraphRegionMode): void {
+		if (this.regionView === mode) return;
+		this.regionView = mode;
+		this.regionBuiltVersion = -2;
+		this.markDirty();
+	}
+
+	setAnalogyDisplay(show: boolean, selectedId: string | null): void {
+		if (this.showAnalogies === show && this.selectedAnalogyId === selectedId) return;
+		this.showAnalogies = show;
+		this.selectedAnalogyId = selectedId;
+		this.markDirty();
+	}
+
+	focusBounds(bounds: GraphBox, options?: { minZoomRatio?: number; pad?: number }): void {
+		const { viewW: width, viewH: height } = this;
+		if (width < 10 || height < 10) return;
+		const pad = options?.pad ?? 88;
+		const fitted = fitTransform(bounds, width, height, pad);
+		const minK = options?.minZoomRatio ? this.kFit * options.minZoomRatio : fitted.k;
+		const k = Math.min(40, Math.max(fitted.k, minK));
+		this.focusCamera(
+			width / 2 - ((bounds.minX + bounds.maxX) / 2) * k,
+			height / 2 - ((bounds.minY + bounds.maxY) / 2) * k,
+			k,
+		);
 	}
 
 	/** Applying starting settings keeps the saved view fixed. A user's later
@@ -1281,7 +1325,13 @@ export class GraphCanvasRenderer {
 			this.setHover(node?.id ?? null);
 			this.callbacks.onHover?.(node?.id ?? null, pos);
 		}
-		this.canvas.style.cursor = node ? "pointer" : "";
+		const bridge = node ? null : this.pickAnalogyAt(pos.x, pos.y);
+		const nextBridgeId = bridge?.id ?? null;
+		if (nextBridgeId !== this.hoverAnalogyId) {
+			this.hoverAnalogyId = nextBridgeId;
+			this.markDirty();
+		}
+		this.canvas.style.cursor = node || bridge ? "pointer" : "";
 	};
 
 	private onPointerDown = (e: PointerEvent) => {
@@ -1337,8 +1387,16 @@ export class GraphCanvasRenderer {
 		this.downPos = null;
 		if (moved > CLICK_SLOP) return; // that was a drag (pan), not a click
 		const node = this.pickAt(pos.x, pos.y);
-		if (node) this.callbacks.onSelect(node.id, pos);
-		else this.callbacks.onStageClick();
+		if (node) {
+			this.callbacks.onSelect(node.id, pos);
+			return;
+		}
+		const bridge = this.pickAnalogyAt(pos.x, pos.y);
+		if (bridge) {
+			this.callbacks.onSelectAnalogy?.(bridge, pos);
+			return;
+		}
+		this.callbacks.onStageClick();
 	};
 
 	private onPointerCancel = () => {
@@ -1402,6 +1460,60 @@ export class GraphCanvasRenderer {
 			}
 		});
 		return nearest?.node ?? null;
+	}
+
+	private analogyCurveOf(bridge: GraphAnalogyBridge): { a: Pt; b: Pt; ctrl: Pt; mid: Pt } | null {
+		const na = this.nodeById.get(bridge.from);
+		const nb = this.nodeById.get(bridge.to);
+		if (!na || !nb || !this.isVisible(na.id) || !this.isVisible(nb.id)) return null;
+		const a = this.projected(na);
+		const b = this.projected(nb);
+		const dx = b.x - a.x;
+		const dy = b.y - a.y;
+		const dist = Math.hypot(dx, dy);
+		if (dist < 1e-3) return null;
+		// Deterministic bow perpendicular to segment so parallel bridges separate gently
+		const sign = (bridge.id.charCodeAt(bridge.id.length - 1) ?? 0) % 2 === 0 ? 1 : -1;
+		const bow = Math.min(280, Math.max(54, dist * 0.16)) * sign;
+		const nx = -dy / dist;
+		const ny = dx / dist;
+		const ctrl = { x: (a.x + b.x) / 2 + nx * bow, y: (a.y + b.y) / 2 + ny * bow };
+		const mid = {
+			x: 0.25 * a.x + 0.5 * ctrl.x + 0.25 * b.x,
+			y: 0.25 * a.y + 0.5 * ctrl.y + 0.25 * b.y,
+		};
+		return { a, b, ctrl, mid };
+	}
+
+	private pickAnalogyAt(px: number, py: number): GraphAnalogyBridge | null {
+		if (this.overview.shown || !this.showAnalogies || !this.data?.analogyBridges?.length) return null;
+		const { x: tx, y: ty, k } = this.transform;
+		const wx = (px - tx) / k;
+		const wy = (py - ty) / k;
+		const hitCurveDist = 11 / k;
+		const hitBadgeW = 76 / k;
+		const hitBadgeH = 16 / k;
+		let best: GraphAnalogyBridge | null = null;
+		let bestDist = Infinity;
+		for (const bridge of this.data.analogyBridges) {
+			const curve = this.analogyCurveOf(bridge);
+			if (!curve) continue;
+			if (Math.abs(wx - curve.mid.x) <= hitBadgeW && Math.abs(wy - curve.mid.y) <= hitBadgeH) {
+				return bridge;
+			}
+			for (let s = 1; s < 16; s++) {
+				const t = s / 16;
+				const mt = 1 - t;
+				const qx = mt * mt * curve.a.x + 2 * mt * t * curve.ctrl.x + t * t * curve.b.x;
+				const qy = mt * mt * curve.a.y + 2 * mt * t * curve.ctrl.y + t * t * curve.b.y;
+				const d = Math.hypot(wx - qx, wy - qy);
+				if (d <= hitCurveDist && d < bestDist) {
+					bestDist = d;
+					best = bridge;
+				}
+			}
+		}
+		return best;
 	}
 
 	private setHover(nodeId: string | null): void {
@@ -1930,10 +2042,13 @@ export class GraphCanvasRenderer {
 			this.sim = null;
 			return;
 		}
+		const simClusters = data.plates?.length
+			? data.plates.map((p) => ({ members: p.members, continentId: p.continentId }))
+			: data.clusters;
 		this.sim = createGraphSimulation(data.nodes, data.edges, liveGraphOptions(this.physicsTuning, this.simCenter, {
 			logicalEdges: data.logicalEdges,
 			impLinks: data.impLinks,
-		}, data.clusters));
+		}, simClusters));
 		this.sim.alpha(SIM_SETTLE_ALPHA);
 	}
 
@@ -1944,23 +2059,94 @@ export class GraphCanvasRenderer {
 	 *  120fps is invisible). Positions come straight from data.nodes. */
 	private buildRegions(): void {
 		const data = this.data;
-		if (!data || data.clusters.length === 0) {
+		if (!data) {
 			this.regionCanvas = null;
 			this.regionRect = null;
 			this.regionMeta = [];
+			this.continentMeta = [];
+			this.plateMeta = [];
 			return;
 		}
 		const visible = this.visible;
 		const isVisible = (id: string): boolean => !visible || visible.has(id);
 
-		const tuning = this.regionTuning;
-		// Dilation is WORLD units (the 2026-09-15 pivot) — the region stroke
-		// half-width comes straight from the setting, no kFit.
+		// Compute continent & plate bounds/centroids for semantic zoom boundaries & labels
+		const computeMeta = (members: readonly string[]) => {
+			let count = 0;
+			let sumX = 0;
+			let sumY = 0;
+			let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+			for (const id of members) {
+				if (isImpNodeId(id) || !isVisible(id)) continue;
+				const n = this.nodeById.get(id);
+				if (!n) continue;
+				count++;
+				sumX += n.x;
+				sumY += n.y;
+				if (n.x < minX) minX = n.x;
+				if (n.x > maxX) maxX = n.x;
+				if (n.y < minY) minY = n.y;
+				if (n.y > maxY) maxY = n.y;
+			}
+			if (count === 0 || minX > maxX) return null;
+			return {
+				count,
+				cx: sumX / count,
+				cy: sumY / count,
+				bounds: { minX, maxX, minY, maxY },
+			};
+		};
 
-		// World rect over VISIBLE cluster members (regions cover members
-		// and their intra-cluster edges — nothing else).
+		this.continentMeta = [];
+		for (const cont of data.continents ?? []) {
+			const m = computeMeta(cont.members);
+			if (!m) continue;
+			this.continentMeta.push({
+				id: cont.id,
+				label: cont.label,
+				cx: m.cx,
+				cy: m.cy,
+				bounds: m.bounds,
+				hue: cont.hue,
+				count: m.count,
+				plateCount: cont.plateIds.length,
+			});
+		}
+
+		this.plateMeta = [];
+		for (const plate of data.plates ?? []) {
+			const m = computeMeta(plate.members);
+			if (!m) continue;
+			this.plateMeta.push({
+				id: plate.id,
+				continentId: plate.continentId,
+				label: plate.label,
+				cx: m.cx,
+				cy: m.cy,
+				bounds: m.bounds,
+				hue: plate.hue,
+				count: m.count,
+			});
+		}
+
+		const activeGroups: Array<{ id: string; label: string | null; members: string[]; hue: number }> =
+			this.regionView === "hierarchy" && data.plates?.length
+				? data.plates.map((p) => ({ id: p.id, label: p.label, members: p.members, hue: p.hue }))
+				: this.regionView === "source" && data.sourceRegions?.length
+					? data.sourceRegions.map((s) => ({ id: s.id, label: s.label, members: s.members, hue: s.hue }))
+					: data.clusters.map((c) => ({ id: c.id, label: c.label, members: c.members, hue: clusterHue(c.id) }));
+
+		if (activeGroups.length === 0) {
+			this.regionCanvas = null;
+			this.regionRect = null;
+			this.regionMeta = [];
+			return;
+		}
+
+		const tuning = this.regionTuning;
+		// World rect over VISIBLE active group members
 		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-		for (const c of data.clusters) {
+		for (const c of activeGroups) {
 			for (const id of c.members) {
 				if (!isVisible(id)) continue;
 				const n = this.nodeById.get(id);
@@ -1978,17 +2164,14 @@ export class GraphCanvasRenderer {
 			return;
 		}
 
-		// Which cluster is a node in (for intra-cluster edges)?
+		// Which active group is a node in (for intra-group edges)?
 		const clusterOf = new Map<string, number>();
-		data.clusters.forEach((c, i) => {
+		activeGroups.forEach((c, i) => {
 			for (const id of c.members) clusterOf.set(id, i);
 		});
 
-		// Label anchors ALWAYS compute (cheap — a centroid pass, no canvas):
-		// cluster labels follow their own `clusterLabels` setting and must
-		// survive the region paint being turned off.
 		this.regionMeta = [];
-		data.clusters.forEach((cluster) => {
+		activeGroups.forEach((cluster) => {
 			let members = 0;
 			let sumX = 0;
 			let sumY = 0;
@@ -2006,17 +2189,12 @@ export class GraphCanvasRenderer {
 					label: cluster.label || null,
 					cx: sumX / members,
 					cy: sumY / members,
-					hue: clusterHue(cluster.id),
+					hue: cluster.hue,
 					lines: null,
 				});
 			}
 		});
 
-		// Wrap the region labels ONCE per geometry build, at their
-		// SCREEN-fixed size (viewer-relative labels — this px size is what
-		// lands on screen at any zoom, so the wrap never goes stale mid-
-		// camera-move). Session names are short; file paths are not (wave
-		// 7) — the cap + ellipsis keeps the footprint bounded.
 		const settings = this.settings;
 		if (settings) {
 			const ctx = this.ctx;
@@ -2030,9 +2208,6 @@ export class GraphCanvasRenderer {
 			ctx.font = prevFont;
 		}
 
-		// THE off switch (user 2026-09-15): compute is skipped, not just
-		// paint hidden — no splat, no blur, no readback, no bitmap, no
-		// blit. Everything below this return is the bitmap path.
 		if (!tuning.enabled || this.terrainEnabled) {
 			this.regionCanvas = null;
 			this.regionRect = null;
@@ -2097,8 +2272,8 @@ export class GraphCanvasRenderer {
 			if (entries) entries.push(edge);
 			else clusterEdges.set(cluster, [edge]);
 		}
-		data.clusters.forEach((cluster, ci) => {
-			const hue = clusterHue(cluster.id);
+		activeGroups.forEach((cluster, ci) => {
+			const hue = cluster.hue;
 			// Full-opacity strokes: alpha is applied ONCE at the very end
 			// (dilate at 1 → blur → scale by edgeAlpha). Baking per-stroke
 			// alpha in here made source-over stacking ACCUMULATE it — an
@@ -2318,6 +2493,9 @@ export class GraphCanvasRenderer {
 			ground.imageSmoothingEnabled = true;
 			ground.drawImage(this.regionCanvas, minX, minY, w, h);
 		}
+		if (!this.perspective && !showOverview && this.regionTuning.enabled) {
+			this.paintRegionEnvelopes(ground, k, ratio, data);
+		}
 		if (showOverview) {
 			performance.measure("terrain:frame", "terrain:frame-start");
 			performance.clearMarks("terrain:frame-start");
@@ -2501,6 +2679,10 @@ export class GraphCanvasRenderer {
 			ctx.restore();
 		}
 
+		if (this.showAnalogies && data.analogyBridges?.length && !this.perspective) {
+			this.paintAnalogyBridges(ctx, k, data);
+		}
+
 		// 7. Hover glow (topmost): halo in the node's color + the brightened
 		// name, both on the SAME fade factor. World units like everything
 		// else. Shows even when labels are zoomed out (hover is its own
@@ -2532,31 +2714,301 @@ export class GraphCanvasRenderer {
 		// Wave 7: labels are session names / file paths — pre-wrapped at
 		// the geometry build (cap + ellipsis), drawn centered on the
 		// centroid line by line.
-		if (settings.clusterLabels && regionAlpha > 0.01) {
-			ctx.save();
-			ctx.globalAlpha = regionAlpha;
-			ctx.font = `${LABEL_WEIGHT} ${settings.clusterLabelSize / k}px ${data.fontFamily}`;
-			ctx.textAlign = "center";
-			ctx.textBaseline = "middle";
-			// Screen px ÷ k = world units — the lines stay evenly spaced
-			// at a constant on-screen pitch at any zoom.
-			const lineH = (settings.clusterLabelSize * REGION_LABEL_LINE_HEIGHT) / k;
-			for (const rm of this.regionMeta) {
-				const p = projectTerrainPoint({ x: rm.cx, y: rm.cy, elevation: 0 }, this.projection);
-				if (!rm.lines || p.x < view.minX || p.x > view.maxX || p.y < view.minY || p.y > view.maxY) continue;
-				ctx.fillStyle = `hsla(${rm.hue}, 55%, ${data.colors.clusterLightness.label}%, 0.85)`;
-				const firstOffset = (-(rm.lines.length - 1) / 2) * lineH;
-				for (let i = 0; i < rm.lines.length; i++) {
-					const half = ctx.measureText(rm.lines[i]!).width / 2;
-					const narrow = this.canvas.clientWidth < 640;
-					const x = narrow ? Math.max((8 - tx) / k + half, Math.min(p.x, (this.canvas.clientWidth - 8 - tx) / k - half)) : p.x;
-					ctx.fillText(rm.lines[i]!, x, p.y + firstOffset + i * lineH);
+		if (settings.clusterLabels) {
+			if (this.regionView === "hierarchy" && (this.continentMeta.length > 0 || this.plateMeta.length > 0)) {
+				this.paintHierarchyLabels(ctx, k, tx, ratio, settings, data, view);
+			} else if (regionAlpha > 0.01) {
+				ctx.save();
+				ctx.globalAlpha = regionAlpha;
+				ctx.font = `${LABEL_WEIGHT} ${settings.clusterLabelSize / k}px ${data.fontFamily}`;
+				ctx.textAlign = "center";
+				ctx.textBaseline = "middle";
+				const lineH = (settings.clusterLabelSize * REGION_LABEL_LINE_HEIGHT) / k;
+				for (const rm of this.regionMeta) {
+					const p = projectTerrainPoint({ x: rm.cx, y: rm.cy, elevation: 0 }, this.projection);
+					if (!rm.lines || p.x < view.minX || p.x > view.maxX || p.y < view.minY || p.y > view.maxY) continue;
+					ctx.fillStyle = `hsla(${rm.hue}, 55%, ${data.colors.clusterLightness.label}%, 0.88)`;
+					const firstOffset = (-(rm.lines.length - 1) / 2) * lineH;
+					for (let i = 0; i < rm.lines.length; i++) {
+						const half = ctx.measureText(rm.lines[i]!).width / 2;
+						const narrow = this.canvas.clientWidth < 640;
+						const x = narrow ? Math.max((8 - tx) / k + half, Math.min(p.x, (this.canvas.clientWidth - 8 - tx) / k - half)) : p.x;
+						ctx.fillText(rm.lines[i]!, x, p.y + firstOffset + i * lineH);
+					}
 				}
+				ctx.restore();
 			}
-			ctx.restore();
 		}
 		this.paintLabels(dpr, nodeAlpha);
 		performance.measure("terrain:frame", "terrain:frame-start");
 		performance.clearMarks("terrain:frame-start");
+	}
+
+	private drawRoundedWorldBox(ctx: CanvasRenderingContext2D, box: GraphBox, pad: number, radius: number): void {
+		const x = box.minX - pad;
+		const y = box.minY - pad;
+		const w = box.maxX - box.minX + pad * 2;
+		const h = box.maxY - box.minY + pad * 2;
+		const r = Math.min(radius, w / 2, h / 2);
+		ctx.beginPath();
+		ctx.moveTo(x + r, y);
+		ctx.arcTo(x + w, y, x + w, y + h, r);
+		ctx.arcTo(x + w, y + h, x, y + h, r);
+		ctx.arcTo(x, y + h, x, y, r);
+		ctx.arcTo(x, y, x + w, y, r);
+		ctx.closePath();
+	}
+
+	/** Draw crisp, subtle continent/plate/source envelopes so the three-layer partition
+	 *  is immediately legible at overview (continents) and zoomed-in (plates) even with terrain on. */
+	private paintRegionEnvelopes(ground: CanvasRenderingContext2D, k: number, ratio: number, data: CanvasData): void {
+		const dark = data.colors.dark === true;
+		const zoomScale = ratio > 1e-6 ? 1 / ratio : 1;
+		ground.save();
+		if (this.regionView === "hierarchy" && this.continentMeta.length > 0) {
+			const contStrokeAlpha = clamp01(1 - (zoomScale - 1.55) / 0.75);
+			const plateVis = clamp01((zoomScale - 1.15) / 0.55);
+			// Soft continent territory envelopes (stronger at far zoom)
+			for (const cont of this.continentMeta) {
+				const pad = Math.max(56, LINK_DISTANCE * 1.6);
+				const radius = Math.max(48, pad * 0.9);
+				this.drawRoundedWorldBox(ground, cont.bounds, pad, radius);
+				ground.fillStyle = `hsla(${cont.hue}, ${dark ? 48 : 56}%, ${dark ? 54 : 52}%, ${dark ? 0.075 : 0.06})`;
+				ground.fill();
+				if (contStrokeAlpha > 0.02) {
+					ground.strokeStyle = `hsla(${cont.hue}, ${dark ? 62 : 58}%, ${dark ? 66 : 42}%, ${(dark ? 0.42 : 0.34) * contStrokeAlpha})`;
+					ground.lineWidth = 2.0 / k;
+					ground.setLineDash([8 / k, 6 / k]);
+					ground.stroke();
+					ground.setLineDash([]);
+				}
+			}
+			// Plate envelopes inside continents (fade in clearly as you zoom in, subtle hint at far zoom)
+			if (this.plateMeta.length > 0) {
+				const plateFillAlpha = (dark ? 0.095 : 0.075) * (0.35 + 0.65 * plateVis);
+				const plateStrokeAlpha = (dark ? 0.46 : 0.38) * (0.28 + 0.72 * plateVis);
+				for (const plate of this.plateMeta) {
+					const pad = Math.max(26, LINK_DISTANCE * 0.75);
+					this.drawRoundedWorldBox(ground, plate.bounds, pad, Math.max(22, pad * 0.85));
+					ground.fillStyle = `hsla(${plate.hue}, ${dark ? 58 : 62}%, ${dark ? 56 : 48}%, ${plateFillAlpha})`;
+					ground.fill();
+					ground.strokeStyle = `hsla(${plate.hue}, ${dark ? 66 : 60}%, ${dark ? 68 : 40}%, ${plateStrokeAlpha})`;
+					ground.lineWidth = 1.25 / k;
+					ground.stroke();
+				}
+			}
+		} else if (this.regionView === "source" && data.sourceRegions?.length) {
+			for (const src of data.sourceRegions) {
+				let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+				for (const id of src.members) {
+					if (!this.isVisible(id)) continue;
+					const n = this.nodeById.get(id);
+					if (!n) continue;
+					if (n.x < minX) minX = n.x;
+					if (n.x > maxX) maxX = n.x;
+					if (n.y < minY) minY = n.y;
+					if (n.y > maxY) maxY = n.y;
+				}
+				if (minX > maxX) continue;
+				const pad = Math.max(30, LINK_DISTANCE * 0.9);
+				this.drawRoundedWorldBox(ground, { minX, maxX, minY, maxY }, pad, 28);
+				ground.fillStyle = `hsla(${src.hue}, ${dark ? 54 : 58}%, ${dark ? 55 : 50}%, ${dark ? 0.08 : 0.065})`;
+				ground.fill();
+				ground.strokeStyle = `hsla(${src.hue}, ${dark ? 65 : 60}%, ${dark ? 68 : 42}%, ${dark ? 0.42 : 0.34})`;
+				ground.lineWidth = 1.4 / k;
+				ground.stroke();
+			}
+		}
+		ground.restore();
+	}
+
+	/** Draw semantic-zoom pill labels: far zoom shows Continents, near zoom shows Plates. */
+	private paintHierarchyLabels(
+		ctx: CanvasRenderingContext2D,
+		k: number,
+		tx: number,
+		ratio: number,
+		settings: GraphRenderSettings,
+		data: CanvasData,
+		view: GraphBox,
+	): void {
+		const zoomScale = ratio > 1e-6 ? 1 / ratio : 1;
+		const dark = data.colors.dark === true;
+		// Far zoom (zoomScale < 1.55) => Continents dominate; Near zoom (zoomScale >= 1.4) => Plates dominate.
+		const contAlpha = clamp01(1 - (zoomScale - 1.45) / 0.45);
+		const plateAlpha = clamp01((zoomScale - 1.35) / 0.45) * clamp01(1 - (zoomScale - 5.2) / 2.2);
+
+		const drawPill = (
+			cx: number,
+			cy: number,
+			title: string,
+			subtitle: string | null,
+			hue: number,
+			fontPx: number,
+			alpha: number,
+			bold: boolean,
+		) => {
+			if (alpha <= 0.02) return;
+			const p = projectTerrainPoint({ x: cx, y: cy, elevation: 0 }, this.projection);
+			if (p.x < view.minX - 200 / k || p.x > view.maxX + 200 / k || p.y < view.minY - 120 / k || p.y > view.maxY + 120 / k) return;
+			ctx.save();
+			ctx.globalAlpha = alpha;
+			const mainFont = `${bold ? 700 : 600} ${fontPx / k}px ${data.fontFamily}`;
+			const subFont = `500 ${Math.max(10, fontPx - 3) / k}px ${data.fontFamily}`;
+			ctx.font = mainFont;
+			const mainW = ctx.measureText(title).width;
+			let subW = 0;
+			if (subtitle) {
+				ctx.font = subFont;
+				subW = ctx.measureText(subtitle).width;
+			}
+			const padX = 12 / k;
+			const padY = 6 / k;
+			const dotGap = 11 / k;
+			const boxW = Math.max(mainW + dotGap, subW) + padX * 2;
+			const boxH = (subtitle ? fontPx * 2.15 : fontPx * 1.35) / k + padY * 2;
+			const narrow = this.canvas.clientWidth < 640;
+			const drawX = narrow
+				? Math.max((8 - tx) / k + boxW / 2, Math.min(p.x, (this.canvas.clientWidth - 8 - tx) / k - boxW / 2))
+				: p.x;
+			const left = drawX - boxW / 2;
+			const top = p.y - boxH / 2;
+			const rad = Math.min(12 / k, boxH / 2);
+
+			ctx.beginPath();
+			ctx.moveTo(left + rad, top);
+			ctx.arcTo(left + boxW, top, left + boxW, top + boxH, rad);
+			ctx.arcTo(left + boxW, top + boxH, left, top + boxH, rad);
+			ctx.arcTo(left, top + boxH, left, top, rad);
+			ctx.arcTo(left, top, left + boxW, top, rad);
+			ctx.closePath();
+			ctx.fillStyle = dark ? "rgba(18, 22, 24, 0.84)" : "rgba(255, 255, 255, 0.88)";
+			ctx.fill();
+			ctx.strokeStyle = `hsla(${hue}, 65%, ${dark ? 66 : 42}%, 0.65)`;
+			ctx.lineWidth = (bold ? 1.5 : 1.15) / k;
+			ctx.stroke();
+
+			const mainY = subtitle ? top + padY + (fontPx * 0.62) / k : p.y;
+			// Color indicator dot
+			ctx.beginPath();
+			ctx.arc(drawX - mainW / 2 - 4 / k, mainY, (bold ? 4 : 3) / k, 0, Math.PI * 2);
+			ctx.fillStyle = `hsl(${hue}, 72%, ${dark ? 64 : 46}%)`;
+			ctx.fill();
+
+			ctx.textAlign = "center";
+			ctx.textBaseline = "middle";
+			ctx.font = mainFont;
+			ctx.fillStyle = dark ? `hsla(${hue}, 60%, 86%, 0.96)` : `hsla(${hue}, 55%, 24%, 0.95)`;
+			ctx.fillText(title, drawX + 4 / k, mainY);
+
+			if (subtitle) {
+				ctx.font = subFont;
+				ctx.fillStyle = dark ? "rgba(205, 214, 212, 0.78)" : "rgba(75, 86, 82, 0.82)";
+				ctx.fillText(subtitle, drawX, top + boxH - padY - (Math.max(10, fontPx - 3) * 0.55) / k);
+			}
+			ctx.restore();
+		};
+
+		if (contAlpha > 0.02) {
+			const contFont = Math.max(14, Math.min(20, settings.clusterLabelSize + 2));
+			for (const cont of this.continentMeta) {
+				// Anchor continent title near upper-center of its envelope so it never buries central nodes
+				const anchorY = cont.bounds.minY - Math.max(36, LINK_DISTANCE * 1.15);
+				const sub = cont.plateCount > 1 ? `${cont.plateCount} 板块 · ${cont.count} 知识点` : `${cont.count} 知识点`;
+				drawPill(cont.cx, anchorY, cont.label, sub, cont.hue, contFont, contAlpha, true);
+			}
+		}
+
+		if (plateAlpha > 0.02) {
+			const plateFont = Math.max(12, Math.min(16, settings.clusterLabelSize));
+			for (const plate of this.plateMeta) {
+				const anchorY = plate.bounds.minY - Math.max(18, LINK_DISTANCE * 0.55);
+				const sub = `${plate.count} 点`;
+				drawPill(plate.cx, anchorY, plate.label, sub, plate.hue, plateFont, plateAlpha, false);
+			}
+		}
+	}
+
+	/** Draw cross-continent structural analogy bridges as curved dashed arcs with midpoint pill badges. */
+	private paintAnalogyBridges(ctx: CanvasRenderingContext2D, k: number, data: CanvasData): void {
+		const bridges = data.analogyBridges;
+		if (!bridges?.length) return;
+		const dark = data.colors.dark === true;
+		ctx.save();
+		for (const bridge of bridges) {
+			const curve = this.analogyCurveOf(bridge);
+			if (!curve) continue;
+			const active = bridge.id === this.selectedAnalogyId || bridge.id === this.hoverAnalogyId;
+			const strokeColor = dark
+				? (active ? "rgba(251, 191, 36, 0.96)" : "rgba(56, 189, 248, 0.78)")
+				: (active ? "rgba(217, 119, 6, 0.96)" : "rgba(14, 116, 144, 0.78)");
+			// Curved dashed bridge arc
+			ctx.beginPath();
+			ctx.moveTo(curve.a.x, curve.a.y);
+			ctx.quadraticCurveTo(curve.ctrl.x, curve.ctrl.y, curve.b.x, curve.b.y);
+			ctx.strokeStyle = strokeColor;
+			ctx.lineWidth = (active ? 2.6 : 1.75) / k;
+			ctx.setLineDash([8 / k, 5 / k]);
+			ctx.stroke();
+			ctx.setLineDash([]);
+
+			// Subtle halos at both endpoints
+			for (const end of [curve.a, curve.b]) {
+				ctx.beginPath();
+				ctx.arc(end.x, end.y, (active ? 7 : 5) / k, 0, Math.PI * 2);
+				ctx.strokeStyle = strokeColor;
+				ctx.lineWidth = (active ? 1.8 : 1.2) / k;
+				ctx.stroke();
+			}
+
+			// Midpoint marker: compact diamond badge at rest to prevent multi-bridge occlusion;
+			// full title pill expands on hover or selection.
+			if (active) {
+				const label = bridge.title.length > 22 ? `${bridge.title.slice(0, 21)}…` : bridge.title;
+				const fontPx = 12;
+				ctx.font = `600 ${fontPx / k}px ${data.fontFamily}`;
+				const textW = ctx.measureText(`⟡ ${label}`).width;
+				const padX = 10 / k;
+				const padY = 4.5 / k;
+				const boxW = textW + padX * 2;
+				const boxH = (fontPx * 1.35) / k + padY * 2;
+				const left = curve.mid.x - boxW / 2;
+				const top = curve.mid.y - boxH / 2;
+				const rad = boxH / 2;
+				ctx.beginPath();
+				ctx.moveTo(left + rad, top);
+				ctx.arcTo(left + boxW, top, left + boxW, top + boxH, rad);
+				ctx.arcTo(left + boxW, top + boxH, left, top + boxH, rad);
+				ctx.arcTo(left, top + boxH, left, top, rad);
+				ctx.arcTo(left, top, left + boxW, top, rad);
+				ctx.closePath();
+				ctx.fillStyle = dark ? "rgba(46, 34, 12, 0.95)" : "rgba(254, 243, 199, 0.96)";
+				ctx.fill();
+				ctx.strokeStyle = strokeColor;
+				ctx.lineWidth = 1.6 / k;
+				ctx.stroke();
+
+				ctx.textAlign = "center";
+				ctx.textBaseline = "middle";
+				ctx.fillStyle = dark ? "#fde68a" : "#92400e";
+				ctx.fillText(`⟡ ${label}`, curve.mid.x, curve.mid.y);
+			} else {
+				const r = 9.5 / k;
+				ctx.beginPath();
+				ctx.arc(curve.mid.x, curve.mid.y, r, 0, Math.PI * 2);
+				ctx.fillStyle = dark ? "rgba(12, 34, 44, 0.9)" : "rgba(236, 254, 255, 0.94)";
+				ctx.fill();
+				ctx.strokeStyle = strokeColor;
+				ctx.lineWidth = 1.2 / k;
+				ctx.stroke();
+
+				ctx.font = `600 ${11 / k}px ${data.fontFamily}`;
+				ctx.textAlign = "center";
+				ctx.textBaseline = "middle";
+				ctx.fillStyle = dark ? "#bae6fd" : "#155e75";
+				ctx.fillText("⟡", curve.mid.x, curve.mid.y);
+			}
+		}
+		ctx.restore();
 	}
 }

@@ -95,6 +95,10 @@ export const SOURCE_ORGANIZATION_FILE = path.join(/* turbopackIgnore: true */ PA
  *  {x,y} resting positions from the incremental settle (core/layout.ts).
  *  Carries an updatedAt stamp for future live-physics conflict handling. */
 export const POSITIONS_FILE = path.join(/* turbopackIgnore: true */ PATHS.graph, "positions.json");
+/** Cached three-layer region partition names & metadata (rebuildable). */
+export const REGIONS_FILE = path.join(/* turbopackIgnore: true */ PATHS.graph, "regions.json");
+/** Cross-continent structural analogy bridges (separate from reasoning chains; zero layout spring force). */
+export const ANALOGIES_FILE = path.join(/* turbopackIgnore: true */ PATHS.graph, "analogies.json");
 
 /**
  * Graph render settings (the settings-panel controls): one small JSON blob,
