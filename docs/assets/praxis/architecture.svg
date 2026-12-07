@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" font-family="'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#5b665b"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#942392"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect width="960" height="540" rx="14" fill="#f6f7f1" stroke="#dce1d6" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="40" font-size="18" font-weight="700" fill="#1f2a1f">Praxis 总体分层架构</text>
+  <text x="230" y="40" font-size="12.5" fill="#5b665b">本地优先 · 服务端统筹 · 公开协议多端融合</text>
+
+  <!-- Layer 1: Multi-Platform Clients -->
+  <rect x="36" y="60" width="888" height="84" rx="10" fill="#ffffff" stroke="#c8d1c2" stroke-width="1.5"/>
+  <rect x="36" y="60" width="8" height="84" rx="4" fill="#942392"/>
+  <text x="60" y="84" font-size="13" font-weight="700" fill="#942392">① 多端界面与壳层</text>
+  <text x="195" y="84" font-size="11.5" fill="#5b665b">统一体验，无业务真相冲突</text>
+
+  <rect x="60" y="96" width="200" height="36" rx="7" fill="#f6f7f1" stroke="#d5ddd0"/>
+  <text x="160" y="119" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1f2a1f">Windows 桌面完整版 (Electron)</text>
+
+  <rect x="276" y="96" width="180" height="36" rx="7" fill="#f6f7f1" stroke="#d5ddd0"/>
+  <text x="366" y="119" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1f2a1f">网页版 (WebGL2 图谱)</text>
+
+  <rect x="472" y="96" width="210" height="36" rx="7" fill="#f9f1f9" stroke="#d8a8d8"/>
+  <text x="577" y="119" text-anchor="middle" font-size="12.5" font-weight="600" fill="#942392">iPhone / 安卓原生 App (Skia)</text>
+
+  <rect x="698" y="96" width="210" height="36" rx="7" fill="#f6f7f1" stroke="#d5ddd0"/>
+  <text x="803" y="119" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1f2a1f">内置插件 (闪卡/编程/画板/富块)</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="250" y1="144" x2="250" y2="168" stroke="#5b665b" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="577" y1="144" x2="577" y2="168" stroke="#942392" stroke-width="1.5" marker-end="url(#arrow-purple)"/>
+  <text x="588" y="160" font-size="11" fill="#942392">Praxis 设备互联协议 (6 位配对码 / 设备令牌白名单)</text>
+
+  <!-- Layer 2: Server Orchestration -->
+  <rect x="36" y="170" width="888" height="78" rx="10" fill="#ffffff" stroke="#c8d1c2" stroke-width="1.5"/>
+  <rect x="36" y="170" width="8" height="78" rx="4" fill="#42692b"/>
+  <text x="60" y="194" font-size="13" font-weight="700" fill="#42692b">② 服务端编排层 (Next.js Runtime)</text>
+  <text x="295" y="194" font-size="11.5" fill="#5b665b">回合与网络解耦，断线重连不丢课</text>
+
+  <rect x="60" y="205" width="196" height="32" rx="6" fill="#f3f7f0" stroke="#c9dac0"/>
+  <text x="158" y="225" text-anchor="middle" font-size="12" fill="#1f2a1f">写盘先行 &amp; 流式事件回放</text>
+
+  <rect x="270" y="205" width="196" height="32" rx="6" fill="#f3f7f0" stroke="#c9dac0"/>
+  <text x="368" y="225" text-anchor="middle" font-size="12" fill="#1f2a1f">非阻塞旁问子线程注入</text>
+
+  <rect x="480" y="205" width="206" height="32" rx="6" fill="#f3f7f0" stroke="#c9dac0"/>
+  <text x="583" y="225" text-anchor="middle" font-size="12" fill="#1f2a1f">后台并发池 &amp; 图谱抽取流水线</text>
+
+  <rect x="700" y="205" width="208" height="32" rx="6" fill="#f3f7f0" stroke="#c9dac0"/>
+  <text x="804" y="225" text-anchor="middle" font-size="12" fill="#1f2a1f">四层科学配图与预取缓存</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="250" y1="248" x2="250" y2="272" stroke="#5b665b" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="680" y1="248" x2="680" y2="272" stroke="#5b665b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Layer 3: Agents, Models & Speech -->
+  <rect x="36" y="274" width="432" height="90" rx="10" fill="#ffffff" stroke="#c8d1c2" stroke-width="1.5"/>
+  <rect x="36" y="274" width="8" height="90" rx="4" fill="#b36b0a"/>
+  <text x="60" y="298" font-size="13" font-weight="700" fill="#b36b0a">③ 智能体与教学工具</text>
+  <text x="60" y="320" font-size="12" fill="#1f2a1f">• 摸底 / 讲课 / 练习三阶段协同，防剧透随堂题占位</text>
+  <text x="60" y="340" font-size="12" fill="#1f2a1f">• 资料原图直出 (L0) · 权威搜图 (L0.5) · 程序绘图 (L1) · 概念图 (L2)</text>
+  <text x="60" y="357" font-size="11.5" fill="#5b665b">• 长输入字节感知压缩与 32 KB 精简同源摘要</text>
+
+  <rect x="484" y="274" width="440" height="90" rx="10" fill="#ffffff" stroke="#c8d1c2" stroke-width="1.5"/>
+  <rect x="484" y="274" width="8" height="90" rx="4" fill="#b36b0a"/>
+  <text x="508" y="298" font-size="13" font-weight="700" fill="#b36b0a">④ 多通道模型路由与双轨语音</text>
+  <text x="508" y="320" font-size="12" fill="#1f2a1f">• 自带 API 密钥 · Antigravity / Claude Code CLI · Magpie 等网关</text>
+  <text x="508" y="340" font-size="12" fill="#1f2a1f">• 按用途分槽 + 限流 / 超长自动无感切备用模型</text>
+  <text x="508" y="357" font-size="11.5" fill="#5b665b">• 纯 CPU 本地 SenseVoice 亚秒听写 + 多模态外语原声直听</text>
+
+  <!-- Connector 3 -> 4 -->
+  <line x1="250" y1="364" x2="250" y2="388" stroke="#5b665b" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="680" y1="364" x2="680" y2="388" stroke="#5b665b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Layer 4: Pure Logic Core & Local Storage -->
+  <rect x="36" y="390" width="432" height="122" rx="10" fill="#ffffff" stroke="#c8d1c2" stroke-width="1.5"/>
+  <rect x="36" y="390" width="8" height="122" rx="4" fill="#2c5e7a"/>
+  <text x="60" y="414" font-size="13" font-weight="700" fill="#2c5e7a">⑤ 纯逻辑算法核心（跨端同口径）</text>
+  <text x="60" y="438" font-size="12" fill="#1f2a1f">• FSRS-6 记忆衰减引擎（稳定度 S / 难度 D / 可提取度 R）</text>
+  <text x="60" y="458" font-size="12" fill="#1f2a1f">• 零泡沫五档掌握度（稳了 / 刚懂 / 卡壳 / 讲过 / 没学）</text>
+  <text x="60" y="478" font-size="12" fill="#1f2a1f">• 命题拓扑排序、前置路线裁剪与等高线地形场</text>
+  <text x="60" y="498" font-size="12" fill="#1f2a1f">• 无 eval 数学表达式解析器与 SMILES 化学结构渲染</text>
+
+  <rect x="484" y="390" width="440" height="122" rx="10" fill="#ffffff" stroke="#c8d1c2" stroke-width="1.5"/>
+  <rect x="484" y="390" width="8" height="122" rx="4" fill="#2c5e7a"/>
+  <text x="508" y="414" font-size="13" font-weight="700" fill="#2c5e7a">⑥ 本机可读文件存储（你的密钥，你的数据）</text>
+  <text x="508" y="438" font-size="12" fill="#1f2a1f">• 会话与复习账本 (JSON) · 知识图谱与变更日志 (JSONL)</text>
+  <text x="508" y="458" font-size="12" fill="#1f2a1f">• 资料原文、原图目录与科学配图本地缓存</text>
+  <text x="508" y="478" font-size="12" fill="#1f2a1f">• 独立回收站与原子写入，单文件损坏不连累全局</text>
+  <text x="508" y="498" font-size="12" fill="#1f2a1f">• 凭据与学习数据严格隔离，密钥永不离开本机</text>
+</svg>
