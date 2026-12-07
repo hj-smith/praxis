@@ -128,7 +128,7 @@ describe("Server: Magpie Image Generation, Fallback, & Asset Route", () => {
 				prompt: " Carnot cycle PV diagram ",
 				caption: "Carnot cycle pressure-volume schematic",
 			},
-			{ fetchImpl: mockFetch },
+			{ fetchImpl: mockFetch, magpieBaseUrl: "http://127.0.0.1:39117/v1" },
 		);
 
 		assert.deepEqual(modelsTried, ["codex/gpt-image-2", "ai-studio/gemini-3.1-flash-image"]);
@@ -311,6 +311,7 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 			{ action: "visual-aid", kind: "image", text: "Sketch the electric field between two parallel plates.", locale: "en", isUnansweredQuestion: true },
 			{
 				diagramModelRunner: async () => plan,
+				magpieBaseUrl: "http://127.0.0.1:39117/v1",
 				fetchImpl: async (_url, init) => {
 					prompts.push(String(init?.body ?? ""));
 					return Response.json({ model: "codex/gpt-image-2", data: [{ b64_json: TINY_PNG_B64, mime_type: "image/png" }] });

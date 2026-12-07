@@ -2,11 +2,14 @@ import type { ResearchPage } from "../core/learning-card.ts";
 import { researchUrl } from "./research-fetch.ts";
 
 export const DEFAULT_WEB_RESEARCH_MODEL = "grok/grok-4.7@500k";
+export function webResearchGateway(env: Readonly<Record<string, string | undefined>>) {
+	return env.LH_RESEARCH_GATEWAY_URL ?? process.env.LH_DEFAULT_GATEWAY_URL ?? "";
+}
 
 /** Magpie executes web_search itself; no search API credentials or client tools. */
 export async function gatewayWebResearch(topic: string, env: Readonly<Record<string, string | undefined>> = process.env) {
 	const model = env.LH_WEB_RESEARCH_MODEL ?? DEFAULT_WEB_RESEARCH_MODEL;
-	const base = env.LH_RESEARCH_GATEWAY_URL ?? "http://127.0.0.1:3425/v1";
+	const base = webResearchGateway(env);
 	const response = await fetch(`${base.replace(/\/$/, "")}/responses`, {
 		method: "POST", headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ model, tools: [{ type: "web_search" }], max_tool_calls: 4, max_output_tokens: 3500,

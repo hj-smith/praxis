@@ -2,10 +2,16 @@ import { readFileSync } from "node:fs";
 import type { NextConfig } from "next";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string; homepage: string };
+const publicDesktopBuild = process.env.LH_PUBLIC_DESKTOP_BUILD === "1";
 
 const nextConfig: NextConfig = {
 	// Public build metadata only; no new runtime Electron version API.
-	env: { LH_VERSION: pkg.version, LH_HOMEPAGE: pkg.homepage },
+	env: {
+		LH_VERSION: pkg.version,
+		LH_HOMEPAGE: pkg.homepage,
+		LH_PUBLIC_DESKTOP_BUILD: publicDesktopBuild ? "1" : "",
+		LH_DEFAULT_GATEWAY_URL: publicDesktopBuild ? "" : "http://127.0.0.1:3425/v1",
+	},
 	// Next requires a numeric proxy buffer size and defaults to truncating at
 	// 10 MiB. Use the largest exact byte count so it doesn't cap uploads.
 	experimental: { proxyClientMaxBodySize: Number.MAX_SAFE_INTEGER },

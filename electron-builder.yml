@@ -167,7 +167,7 @@ nsis:
   oneClick: true
   perMachine: false
   # The thin client already owns the Praxis shortcuts.
-  shortcutName: "Praxis (Standalone)"
+  shortcutName: "Praxis 完整版"
 linux:
   icon: build/icon.png
   target:

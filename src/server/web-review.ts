@@ -1,4 +1,4 @@
-import { purposeDefault } from "./model-service-runtime.ts";
+import { desktopAuxiliaryModel, purposeDefault } from "./model-service-runtime.ts";
 import { z } from "zod";
 import { companionReviewStore } from "../store/companion-review.ts";
 import { normalizeContext } from "@earendil-works/pi-ai";
@@ -29,7 +29,8 @@ export async function gradeWebReview(request: Request) {
     const item = companionReviewStore.resolve(queue_token, item_id);
     await import("./stores.ts");
     const { piModels, piEngineForSpec } = await import("../agent/models.ts");
-    const preferred = purposeDefault("review");
+    const preferred = purposeDefault("review") ?? (process.env.LH_PUBLIC_DESKTOP_BUILD === "1" ? desktopAuxiliaryModel() : undefined);
+    if (!preferred && process.env.LH_PUBLIC_DESKTOP_BUILD === "1") throw new Error("请在设置 → 模型服务中选择复习判分模型。");
     const models = piModels(),
       id = preferred?.id ?? "auto/deepseek-v4.1-flash";
     const providers = models
