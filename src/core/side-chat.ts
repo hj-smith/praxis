@@ -101,7 +101,7 @@ export function sideSegmentId(messages: readonly LhMessage[], sourceMessageId?: 
 }
 
 /** Collect all user-facing assistant prose across every message belonging to
- * `segmentId`, bounded to `SIDE_SEGMENT_MAX_CHARS`. Falls back to the placeholder
+ * `segmentId`. Falls back to the placeholder
  * only when the entire segment contains no visible prose. */
 export function sideSegmentProse(
 	messages: readonly LhMessage[],
@@ -117,7 +117,7 @@ export function sideSegmentProse(
 			if (trimmed) chunks.push(trimmed);
 		}
 	}
-	return chunks.join("\n\n").slice(0, SIDE_SEGMENT_MAX_CHARS) || "This teaching segment and its associated question.";
+	return chunks.join("\n\n") || "This teaching segment and its associated question.";
 }
 
 /** Native answer results do not break the continuous assistant view group.
@@ -249,7 +249,6 @@ function clipExact(text: string, max: number): string {
 }
 
 const SHOW_IMAGE_TOOL = "show_image";
-const SIDE_SEGMENT_MAX_CHARS = 4_000;
 const VISUAL_BLOCK_MAX_CHARS = 1_200;
 const PRIOR_SIDE_MAX_EXCHANGES = 4;
 const PRIOR_SIDE_MAX_CHARS = 1_500;

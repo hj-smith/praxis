@@ -315,7 +315,7 @@ describe("side lesson document", () => {
 
 		// Long segment prose caps at 4,000 characters.
 		const longMsg = assistant([text("a".repeat(5_000))]);
-		assert.equal(sideSegmentProse([longMsg], longMsg.id).length, 4_000);
+		assert.equal(sideSegmentProse([longMsg], longMsg.id), "a".repeat(5_000));
 	});
 
 	it("includes basename-only show_image lines and guards empty basenames and paths", () => {
