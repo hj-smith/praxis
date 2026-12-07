@@ -2,16 +2,16 @@ import { z } from "zod";
 import { compileMathExpression, MathExpressionError } from "../core/micro-lab.ts";
 import { BUILTIN_THEMES, PRAXIS_LIGHT_THEME_ID, PRAXIS_DARK_THEME_ID } from "../core/themes.ts";
 
-const axisLabel = z.string().trim().min(1).max(80);
+const axisLabel = z.string().trim().min(1);
 const plotSpec = z.object({
 	x: z.object({ label: axisLabel, min: z.number(), max: z.number() }).refine(({ min, max }) => min < max && Number.isFinite(max - min)),
 	y: z.object({ label: axisLabel, log: z.boolean().optional() }),
 	series: z.array(z.object({
-		label: z.string().trim().min(1).max(36),
-		expr: z.string().min(1).max(400),
+		label: z.string().trim().min(1),
+		expr: z.string().min(1),
 		params: z.record(z.string(), z.number()).optional(),
-	})).min(1).max(6),
-	marks: z.array(z.object({ x: z.number(), label: z.string().trim().min(1).max(28) })).max(8).optional(),
+	})).min(1),
+	marks: z.array(z.object({ x: z.number(), label: z.string().trim().min(1) })).optional(),
 });
 
 export type PlotSpec = z.infer<typeof plotSpec>;
@@ -121,8 +121,8 @@ export function renderPlotSvg(spec: PlotSpec, { dark = false, compact = false } 
 		out.push(line(mark.x, top, mark.x, bottom, colors.textMuted, "4 4"), label(mark.center, 18 + mark.row * 19, mark.label));
 	}
 	for (const [i, item] of series.entries()) {
-		const color = inks[i]!;
-		const dash = styles[i];
+		const color = inks[i % inks.length]!;
+		const dash = styles[i % styles.length];
 		let pen = false;
 		const curve = item.points.map(({ x, y }) => {
 			if (y === undefined) { pen = false; return ""; }
