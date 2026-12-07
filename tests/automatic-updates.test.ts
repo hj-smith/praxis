@@ -239,7 +239,7 @@ describe("status observation never controls the updater", () => {
 	});
 });
 
-it("packaged Praxis boots and opens another window without starting the updater or fetching announcements", async () => {
+it("packaged Praxis checks for updates after boot and exposes manual updates to its windows", async () => {
 	const url = "http://127.0.0.1:9000";
 	const windows: FakeWindow[] = [];
 	const handles = new Map<string, (event: unknown) => unknown>();
@@ -302,7 +302,7 @@ it("packaged Praxis boots and opens another window without starting the updater 
 		assert.equal(win.options.minWidth, undefined);
 		assert.equal(win.options.minHeight, undefined);
 		const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
-		assert.equal((handles.get("lh:update:get")!(event) as { status: string }).status, "disabled");
+		assert.equal((handles.get("lh:update:get")!(event) as { status: string }).status, "idle");
 		assert.equal(handles.get("lh:startup-message:take")!(event), null);
 		assert.equal(handles.get("lh:startup-message:dismiss")!(event), false);
 		for (const permission of ["clipboard-read", "notifications"]) {
@@ -311,11 +311,13 @@ it("packaged Praxis boots and opens another window without starting the updater 
 			requestPermission(win.webContents, permission, result => assert.equal(result, true), { requestingUrl: url });
 		}
 	}
-	assert.deepEqual(requests, []);
-	assert.equal(modules.includes("electron-updater"), false);
-	assert.deepEqual(intervals, []);
-	assert.equal(listeners.has("lh:update-install"), false);
-	assert.equal(handles.has("lh:update:check"), false);
+	assert.deepEqual(requests, ["updater"]);
+	assert.equal(modules.includes("electron-updater"), true);
+	assert.deepEqual(intervals, [24 * 60 * 60 * 1000]);
+	assert.equal(listeners.has("lh:update-install"), true);
+	const sender = windows[0]!.webContents;
+	handles.get("lh:update:check")!({ sender, senderFrame: sender.mainFrame });
+	assert.deepEqual(requests, ["updater", "updater"]);
 	assert.doesNotMatch(JSON.stringify(menu), /Check for Updates/);
 	assert.equal(writes.some(file => file.endsWith("main.log")), false);
 

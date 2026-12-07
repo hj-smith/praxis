@@ -746,11 +746,18 @@ async function main() {
 	session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) => fromOwnOrigin(origin, permission));
 	installMenu();
 
-	// Keep the upstream renderer's snapshot calls available with no upstream services.
 	const fromApp = event => trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) && trustedSender(event, ownedOrigin, BrowserWindow);
+	setupAutoUpdater();
 	ipcMain.handle("lh:update:get", (event) => {
 		if (!fromApp(event)) throw new Error("Untrusted desktop request.");
-		return { status: "disabled", version: null, revision: 0 };
+		return updateState;
+	});
+	ipcMain.handle("lh:update:check", (event) => {
+		if (!fromApp(event)) throw new Error("Untrusted desktop request.");
+		checkForUpdates({ manual: true });
+	});
+	ipcMain.on("lh:update-install", (event) => {
+		if (fromApp(event)) installUpdateNow();
 	});
 	ipcMain.handle("lh:startup-message:take", (event) => {
 		if (!fromApp(event)) throw new Error("Untrusted desktop request.");
@@ -796,5 +803,9 @@ async function main() {
 	});
 	createWindow(url);
 	log(`window open: ${url}`);
+	if (autoUpdater) {
+		checkForUpdates();
+		setInterval(checkForUpdates, UPDATE_CHECK_INTERVAL_MS);
+	}
 	return reopenWindow;
 }
