@@ -11,6 +11,8 @@ import {
  serviceLevels,
 } from "../core/model-services.ts";
 import { normalizeBaseUrl, type CustomModel } from "../core/settings.ts";
+import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
+import { resolveSlot } from "../core/settings-resolution.ts";
 export const serviceKeyName = (id: string) =>
   `LH_SERVICE_${id.replace(/[^a-zA-Z0-9]/g, "_")}`;
 export const currentServicePolicy = (provider: string, id: string) =>
@@ -154,4 +156,17 @@ export function purposeDefault(
   purpose: keyof import("../core/model-services.ts").ModelServices["defaults"],
 ) {
   return readModelServices(readSettings()).defaults[purpose];
+}
+
+export function desktopAuxiliaryModel() {
+  const slots = readSettings()?.models;
+  return [resolveSlot(slots?.cheap), resolveSlot(slots?.strong)]
+    .find((spec) => spec && !isExternalCliProvider(spec.provider)) ?? undefined;
+}
+
+export function translationModel() {
+  const spec = purposeDefault("translation") ?? (process.env.LH_PUBLIC_DESKTOP_BUILD === "1"
+    ? desktopAuxiliaryModel() : { provider: "custom", id: "auto/deepseek-v4.1-flash", thinkingLevel: "minimal" as const });
+  if (!spec) throw new Error("请在设置 → 模型服务中选择翻译模型。");
+  return spec;
 }

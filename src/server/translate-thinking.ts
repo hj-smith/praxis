@@ -2,7 +2,7 @@ import { translationChunks } from "../core/translation-chunks.ts";
 import "./keys.ts";
 import { createHash } from "node:crypto";
 import { Agent } from "@earendil-works/pi-agent-core";
-import { purposeDefault } from "./model-service-runtime.ts";
+import { translationModel } from "./model-service-runtime.ts";
 import { APP_IDENTITY, piEngineForSpec } from "../agent/models.ts";
 import "./stores.ts";
 
@@ -27,9 +27,7 @@ async function translateChunk(
 	const hit = translationCache.get(key);
 	if (hit !== undefined) return { translated: hit, cached: true };
 
-	const spec = purposeDefault("translation") ?? {
-		provider: "custom", id: "auto/deepseek-v4.1-flash", thinkingLevel: "minimal" as const,
-	};
+	const spec = translationModel();
 	const engine = piEngineForSpec(spec, false);
 	const targetLabel = input.targetLocale === "zh-CN" ? "Simplified Chinese (简体中文)" : "English";
 	const systemPrompt = [

@@ -15,7 +15,7 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import { PATHS } from "../../config.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { readJsonIfExists, StoreFileError } from "../store/read-file.ts";
-import { purposeDefault } from "./model-service-runtime.ts";
+import { translationModel } from "./model-service-runtime.ts";
 import { APP_IDENTITY, piEngineForSpec } from "../agent/models.ts";
 
 export interface GlossaryTerm { source: string; target: string; note?: string; trashedAt?: string }
@@ -68,7 +68,7 @@ function cached<T>(key: unknown, make: () => Promise<T>): Promise<{ value: T; ca
 }
 
 async function runModel(systemPrompt: string, content: string, timeoutMs = 60_000): Promise<string> {
-	const spec = purposeDefault("translation") ?? { provider: "custom", id: "auto/deepseek-v4.1-flash", thinkingLevel: "minimal" as const };
+	const spec = translationModel();
 	const engine = piEngineForSpec(spec, false);
 	const agent = new Agent({
 		identity: APP_IDENTITY,

@@ -28,6 +28,10 @@ export interface SpeechProxyOptions {
 function speechFailure(error: unknown): Response {
 	const reason = error instanceof Error ? error.message : String(error);
 	const cause = error instanceof Error && error.cause instanceof Error ? error.cause.message : undefined;
+	if (process.env.LH_PUBLIC_DESKTOP_BUILD === "1") {
+		return Response.json({ error: "语音暂时不可用。可以改用键盘输入，或启动自己的本地语音服务。", code: "speech_unavailable" },
+			{ status: 503, headers: { "Cache-Control": "no-store" } });
+	}
 	return Response.json({ error: cause ? `${reason}: ${cause}` : reason, code: "speech_unavailable" },
 		{ status: 503, headers: { "Cache-Control": "no-store" } });
 }

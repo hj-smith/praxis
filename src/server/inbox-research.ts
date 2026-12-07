@@ -7,7 +7,7 @@ import { createResearchFetcher, PAGE_CHARS, researchUrl, truncateResearchText } 
 import type { PiEngine } from "../agent/models.ts";
 import type { EffectiveSettings } from "../core/settings-resolution.ts";
 import { normalizeContext } from "@earendil-works/pi-ai";
-import { gatewayWebResearch } from "./inbox-web-research.ts";
+import { gatewayWebResearch, webResearchGateway } from "./inbox-web-research.ts";
 import { searchProvider } from "./search.ts";
 import { storeFileErrorResponse } from "../store/read-file.ts";
 import { authStore } from "../store/auth.ts";
@@ -193,7 +193,7 @@ async function initializedResearcher() {
 	if (worker) return worker;
 	worker = createInboxResearch({ cards, snapshot: () => ({ clusters: captureStore.readOrganization().clusters, inbox: captureStore.readPriorities().inbox }), model: gatewayModel,
 		search: async query => (await searchProvider()?.search(query, 5) ?? []).map(hit => hit.url),
-		research: async (query: string) => (await gatewayWebResearch(query)).pages,
+		research: webResearchGateway(process.env) ? async (query: string) => (await gatewayWebResearch(query)).pages : undefined,
 	});
 	return worker;
 }

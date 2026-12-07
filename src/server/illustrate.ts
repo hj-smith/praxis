@@ -17,7 +17,6 @@ import { readModelServices } from "../core/model-services.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { stores } from "./stores.ts";
 
-export const DEFAULT_MAGPIE_BASE_URL = "http://127.0.0.1:3425/v1";
 export const PRIMARY_ILLUSTRATE_MODEL = "codex/gpt-image-2" as const;
 /** Plans and draws the 图示 when Settings → model services leaves 图示 unset. */
 const VISUAL_DEFAULT_MODEL = "group/smart-split";
@@ -89,7 +88,7 @@ interface MagpieImagesResponse {
 }
 
 export function resolveMagpieBaseUrl(override?: string): string {
-	const raw = (override ?? process.env.LH_MAGPIE_BASE_URL ?? DEFAULT_MAGPIE_BASE_URL).trim();
+	const raw = (override ?? process.env.LH_MAGPIE_BASE_URL ?? process.env.LH_DEFAULT_GATEWAY_URL ?? "").trim();
 	return raw.replace(/\/+$/, "");
 }
 
@@ -280,6 +279,7 @@ export async function generateEducationalImage(
 ): Promise<IllustrateItem> {
 	const fetchFn = opts?.fetchImpl ?? globalThis.fetch;
 	const magpieBaseUrl = resolveMagpieBaseUrl(opts?.magpieBaseUrl);
+	if (!magpieBaseUrl) throw new Error("尚未配置图片生成服务。可以先使用图示或搜索参考图。");
 	const illustrationsDir = opts?.illustrationsDir ?? PATHS.illustrations;
 	const timeoutMs = opts?.timeoutMs ?? IMAGE_GENERATION_TIMEOUT_MS;
 	const requestedModel = input.model ?? PRIMARY_ILLUSTRATE_MODEL;
@@ -528,7 +528,8 @@ async function lightModelText(
 	const cheap = resolveSlot(settings?.models?.cheap);
 	const chosen = readModelServices(settings).defaults.visual;
 	// The owner's 图示 choice in Settings → model services; unset, the Magpie smart route.
-	const smart = piModels().getModel("custom", VISUAL_DEFAULT_MODEL) ? { provider: "custom", id: VISUAL_DEFAULT_MODEL, thinkingLevel: "medium" as const } : null;
+	const smart = process.env.LH_PUBLIC_DESKTOP_BUILD !== "1" && piModels().getModel("custom", VISUAL_DEFAULT_MODEL)
+		? { provider: "custom", id: VISUAL_DEFAULT_MODEL, thinkingLevel: "medium" as const } : null;
 	const spec =
 		(chosen && !isExternalCliProvider(chosen.provider) ? chosen : null) ??
 		smart ??
