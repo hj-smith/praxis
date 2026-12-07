@@ -6,7 +6,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
 import { getGraph, graphSessionIndex, graphSessionPropositions } from "../../core/graph.ts";
 import type { ChatStore, GraphStore } from "../../core/ports.ts";
-import { createPropositionCandidateSearch, propositionCandidateBatch, type CandidateBatch, type CandidateProposition, type CandidateRequest } from "../../core/proposition-candidates.ts";
+import { CANDIDATE_PAGE_SIZE, createPropositionCandidateSearch, propositionCandidateBatch, type CandidateBatch, type CandidateProposition, type CandidateRequest } from "../../core/proposition-candidates.ts";
 
 /**
  * THE PROBER'S GRAPH TOOLS (wave 7, owner-locked 2026-09-23): context
@@ -99,7 +99,7 @@ export function proberGraphTools(ctx: GraphToolContext): Record<string, AgentToo
  * versions, deliberately different from the prober's:
  *
  *   find_candidates   batched, ranked lexical lookup using the proposed
- *                     findings themselves; five candidates per finding,
+ *                     findings themselves; a page of candidates per finding,
  *                     explicit pagination, full statements and matched
  *                     aliases, deduplicated within the returned batch.
  *   list_sessions     the birth-session index, no timestamps.
@@ -124,7 +124,7 @@ interface CandidateLookup {
  * audit's immutable queries. A new search cannot accidentally inherit an old
  * offset. Tokens are opaque, per-audit and stable when a request is repeated;
  * none of this suppresses previously returned records. */
-export function prepareAuditorReview(ctx: GraphToolContext, propositions: readonly CandidateProposition[] = []): {
+export function prepareAuditorReview(ctx: GraphToolContext, propositions: readonly CandidateProposition[] = [], sourceId?: string): {
 	initialCandidates: AuditorCandidateBatch;
 	tools: Record<string, AgentTool<any>>;
 } {
@@ -149,7 +149,7 @@ export function prepareAuditorReview(ctx: GraphToolContext, propositions: readon
 			if (!query || query.id !== request.id) throw new Error("Unknown cursor for this finding and audit. Start a fresh lookup without cursor.");
 			return query;
 		});
-		search ??= createPropositionCandidateSearch(getGraph(deps.graphStore).nodes);
+		search ??= createPropositionCandidateSearch(getGraph(deps.graphStore).nodes, sourceId);
 		const batch = propositionCandidateBatch(search, propositions, queries);
 		return {
 			matches: batch.matches.map((match, index) => {
@@ -174,7 +174,7 @@ export function prepareAuditorReview(ctx: GraphToolContext, propositions: readon
 			description:
 				"Find existing proposition candidates for a batch of proposed ids, using their full text and optional hints. " +
 				"Ranks word overlap across names, statements and aliases, not exact phrases or glob patterns. " +
-				"The first page is already in your input. A new search returns five ranked candidates; nextCursor continues that exact query. " +
+				`The first page is already in your input. A new search returns up to ${CANDIDATE_PAGE_SIZE} ranked candidates; nextCursor continues that exact query. ` +
 				"Each candidate's full statement and relevant matched aliases appear once in candidates; matches lists its ids per finding. " +
 				"An unmatched finding can remain new; a continuation is an option, not a requirement to keep searching. " +
 				"There is no cross-call suppression: repeating a request returns its full page again.",

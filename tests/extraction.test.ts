@@ -2202,6 +2202,29 @@ describe("digest-aware serialized extraction (the extractor is the assembler)", 
 		assert.doesNotMatch(digest, /DERIVATIONS ALREADY RECORDED/, "no same-source chains → no chain block");
 	});
 
+	it("budgets the ranked digest in UTF-8 and keeps only chains whose endpoints survive", () => {
+		const ledgers = memoryLedgers();
+		for (let i = 0; i < 50; i++) {
+			ledgers.appendNode({
+				id: `n_${i}`, name: i === 0 ? "水钟" : "普通节点",
+				statement: i === 0 ? "水头与出流速度相关。" : (i < 20 ? "水头" : "") + "内容".repeat(320),
+				aliases: [], createdAt: "2026-01-01T00:00:00Z", provenance: [{ chatId: "src_1", messageId: "" }],
+			});
+		}
+		for (const [i, conclusion] of [48, 49, 21].entries()) {
+			ledgers.appendChain({
+				id: `arg_${i}`, premises: ["n_0"], conclusion: `n_${conclusion}`,
+				createdAt: "2026-01-01T00:00:00Z", provenance: [{ chatId: "src_1", messageId: "" }],
+			});
+		}
+		const digest = sourceDigest(getGraph(ledgers), "src_1", "水钟的水头与出流速度有什么关系？");
+		assert.ok(Buffer.byteLength(digest, "utf8") <= 32_000);
+		assert.match(digest, /n_0 \| 水钟 \| 水头与出流速度相关/u);
+		assert.match(digest, /n_0 ⇒ n_49/u);
+		assert.doesNotMatch(digest, /n_0 ⇒ n_21\]/u);
+		assert.match(digest, /其余 \d+ 条略$/u);
+	});
+
 	it("the production extractor and auditor both pass their former default turn caps", async () => {
 		const ledgers = memoryLedgers(); let extractionCalls = 0, auditCalls = 0;
 		const findings = { propositions: [{ id: "p1", name: "Evaporation", statement: "Liquid changes into vapor.", aliases: [] }], chains: [] };
@@ -2335,9 +2358,10 @@ describe("digest-aware serialized extraction (the extractor is the assembler)", 
 		});
 		const stats = await pipeline.runExtraction(chatId);
 
-		// The extractor's view LED with the digest (existing id verbatim).
+		// The passage leads; existing graph ids still ride verbatim.
 		assert.match(views[0]!, /THE GRAPH SO FAR/);
 		assert.match(views[0]!, /n_a \| Self-ownership/);
+	assert.ok(views[0]!.indexOf("TEACHER [a1]") < views[0]!.indexOf("THE GRAPH SO FAR"));
 
 		// Mixed namespace resolved: n_a passes through verbatim; p1/p1b
 		// resolve through the job-local map.

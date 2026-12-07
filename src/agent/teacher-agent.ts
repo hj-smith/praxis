@@ -271,7 +271,9 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			tools: contributions ? [...builtinTools, ...contributions.tools, ...(questionLedger?.tools ?? []), ...problemTools] : builtinTools,
 			messages: opts.messages ?? [],
 		},
-		streamFn: engine.streamFn,
+		streamFn: (model, context, options) => engine.streamFn(model, context, model.provider === "antigravity"
+			? { ...options, metadata: { ...options?.metadata, praxisPurpose: kind } }
+			: options),
 		...(questionLedger ? {
 			beforeToolCall: async (context: import("@earendil-works/pi-agent-core").BeforeToolCallContext) => {
 				questionLedger.validatedCall(context);

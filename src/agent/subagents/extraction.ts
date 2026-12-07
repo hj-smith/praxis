@@ -25,6 +25,7 @@ import type {
 } from "../../core/contracts.ts";
 import { getGraph, mergeFindings, type DerivedGraph, type EmissionStats, type GraphDeps } from "../../core/graph.ts";
 import type { GraphStore } from "../../core/ports.ts";
+import { CANDIDATE_PAGE_SIZE, createPropositionCandidateSearch } from "../../core/proposition-candidates.ts";
 import { emit } from "../../core/events.ts";
 import { settleGraphLayout } from "../../core/layout-settle.ts";
 import { batchRuns, coverageOf, messageViewLines } from "../../core/coverage.ts";
@@ -469,22 +470,51 @@ expanding the note into a full treatment of the subject. Personal notes and impo
 // yet (the first stretch runs bare). Ids ride VERBATIM — that is what
 // the extractor references in its chains (the merger's mixed-namespace
 // resolution passes them through).
-export function sourceDigest(graph: DerivedGraph, sourceId: string): string {
+export function sourceDigest(graph: DerivedGraph, sourceId: string, passage = ""): string {
 	const nameOf = new Map(graph.nodes.map((n) => [n.id, n.name]));
 	const ours = graph.nodes.filter((n) => n.provenance.some((pt) => pt.chatId === sourceId));
 	const ourChains = graph.chains.filter((c) => c.provenance.some((pt) => pt.chatId === sourceId));
 	if (ours.length === 0 && ourChains.length === 0) return "";
-	const lines: string[] = [];
-	lines.push("THE GRAPH SO FAR — everything already extracted from this source (reference these ids verbatim):");
-	for (const n of ours) lines.push(`  ${n.id} | ${n.name} | ${n.statement.replace(/\s+/g, " ")}`);
-	if (ourChains.length > 0) {
-		lines.push("DERIVATIONS ALREADY RECORDED (build on these; do not re-derive them):");
-		for (const c of ourChains) {
-			const names = c.premises.map((p) => nameOf.get(p) ?? p).join(" ∧ ");
-			lines.push(`  [${c.premises.join(" + ")} ⇒ ${c.conclusion}]  ${names} ⇒ ${nameOf.get(c.conclusion) ?? c.conclusion}`);
+	const related = createPropositionCandidateSearch(ours)({ id: "", name: "", statement: passage, aliases: [] })
+		.slice(0, 40).map(({ node }) => node);
+	const references = new Map<string, number>();
+	for (const chain of ourChains) {
+		for (const id of new Set([...chain.premises, chain.conclusion])) {
+			references.set(id, (references.get(id) ?? 0) + 1);
 		}
 	}
-	return lines.join("\n");
+	const relatedIds = new Set(related.map((node) => node.id));
+	const recent = [...ours].reverse().sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+		.slice(0, 15).filter((node) => !relatedIds.has(node.id));
+	const detailedIds = new Set([...relatedIds, ...recent.map((node) => node.id)]);
+	const skeleton = ours.filter((node) => !detailedIds.has(node.id) && (references.get(node.id) ?? 0) >= 2)
+		.sort((a, b) => references.get(b.id)! - references.get(a.id)!).slice(0, 25);
+	const render = () => {
+		const detailed = [...related, ...recent];
+		const ids = new Set([...detailed, ...skeleton].map((node) => node.id));
+		const chains = ourChains.filter((chain) => ids.has(chain.conclusion) && chain.premises.every((id) => ids.has(id)));
+		const lines = [
+			"THE GRAPH SO FAR — selected existing knowledge from this source (reference these ids verbatim):",
+			...detailed.map((node) => `  ${node.id} | ${node.name} | ${node.statement.replace(/\s+/g, " ")}`),
+			...skeleton.map((node) => `  ${node.id} | ${node.name}`),
+		];
+		if (chains.length > 0) {
+			lines.push("DERIVATIONS ALREADY RECORDED (build on these; do not re-derive them):");
+			for (const chain of chains) {
+				const names = chain.premises.map((id) => nameOf.get(id) ?? id).join(" ∧ ");
+				lines.push(`  [${chain.premises.join(" + ")} ⇒ ${chain.conclusion}]  ${names} ⇒ ${nameOf.get(chain.conclusion) ?? chain.conclusion}`);
+			}
+		}
+		const omitted = ours.length - ids.size + ourChains.length - chains.length;
+		if (omitted > 0) lines.push(`其余 ${omitted} 条略`);
+		return lines.join("\n");
+	};
+	let digest = render();
+	while (Buffer.byteLength(digest, "utf8") > 32_000) {
+		skeleton.pop() ?? related.pop() ?? recent.pop();
+		digest = render();
+	}
+	return digest;
 }
 
 /** The extractor over ONE session transcript (the chat front door).
@@ -511,7 +541,8 @@ export function languageExtractionInstruction(language: LanguageContext): string
 function runExtractor(
 	engine: PiEngine | undefined,
 	sourceId: string,
-	prompt: string,
+	view: string,
+	digest: string,
 	existingIds: ReadonlySet<string>,
 	batchIds: ReadonlySet<string>,
 	language: NonNullable<GraphSettings["propositionLanguage"]>,
@@ -534,8 +565,8 @@ function runExtractor(
 		fill: fillFindings,
 		validate: (value) => validateSessionAnchors(value, batchIds) ?? validateFindingsChains(value, existingIds),
 		systemPrompt: EXTRACTOR_INSTRUCTIONS,
-		prompt: `${prompt}\n\n${sessionLanguage === undefined
-			? propositionLanguageInstruction(language) : languageExtractionInstruction(sessionLanguage)}`,
+		prompt: [view, sessionLanguage === undefined
+			? propositionLanguageInstruction(language) : languageExtractionInstruction(sessionLanguage), digest].filter(Boolean).join("\n\n"),
 		engine,
 		signal,
 		onStep,
@@ -550,7 +581,8 @@ function runExtractor(
 function runNotesExtractor(
 	engine: PiEngine | undefined,
 	sourceId: string,
-	prompt: string,
+	view: string,
+	digest: string,
 	existingIds: ReadonlySet<string>,
 	language: NonNullable<GraphSettings["propositionLanguage"]>,
 	signal: AbortSignal | undefined,
@@ -566,7 +598,7 @@ function runNotesExtractor(
 		fill: fillNotesFindings,
 		validate: (value) => validateFindingsChains(value, existingIds),
 		systemPrompt: NOTES_EXTRACTOR_INSTRUCTIONS,
-		prompt: `${prompt}\n\n${propositionLanguageInstruction(language)}`,
+		prompt: [view, propositionLanguageInstruction(language), digest].filter(Boolean).join("\n\n"),
 		engine,
 		signal,
 		onStep,
@@ -581,7 +613,7 @@ const AUDITOR_INSTRUCTIONS = `You reconcile newly extracted knowledge with exist
 already read the source and supplied its findings. Your task is to identify useful matches, not verify the source.
 
 REVIEW THE PROVIDED RECORDS:
-Your input already contains five ranked candidates per finding (or fewer when fewer exist). matches associates
+Your input already contains up to ${CANDIDATE_PAGE_SIZE} ranked candidates per finding. matches associates
 finding ids with candidateIds; candidates contains each record once. For each finding, decide whether its main
 knowledge point is already represented by one of these records. Link useful paraphrases, compressions and different
 explanations of that same knowledge point. Otherwise leave the finding new. Shared subject matter alone is not a match.
@@ -957,8 +989,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		// every earlier batch (cross-source runs stay parallel — the
 		// digest is source-scoped, so only SAME-source order matters).
 		const graph = getGraph(graphStore);
-		const digest = sourceDigest(graph, sourceId);
-		const prompt = digest === "" ? view : `${digest}\n\n${view}`;
+		const digest = sourceDigest(graph, sourceId, view);
 		console.info(
 			`[extraction ${jobKey}] extractor starting (${view.split("\n").length} markdown lines` +
 				`${digest === "" ? "" : `, digest ${digest.split("\n").length} lines`})`,
@@ -968,7 +999,8 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		const findings = await runExtractor(
 			stageEngine("extractor", deps.extractor),
 			sourceId,
-			prompt,
+			view,
+			digest,
 			new Set(graph.nodes.map((n) => n.id)),
 			batchIds,
 			deps.getPropositionLanguage?.() ?? FACTORY_SETTINGS.graph.propositionLanguage,
@@ -999,7 +1031,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		// projection omits messageId (2026-10-13): the auditor is
 		// IDENTITY-only and never sees the passages, so anchors are useless
 		// to it — they add cognitive load, not signal.
-		const review = prepareAuditorReview({ chatStore, graphStore }, findings.propositions);
+		const review = prepareAuditorReview({ chatStore, graphStore }, findings.propositions, sourceId);
 		const auditResult = await runAuditor(
 			stageEngine("auditor", deps.auditor),
 			sourceId,
@@ -1302,8 +1334,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		// Same digest law as the chat door (owner, 2026-09-30 evening): the
 		// chunk extractor continues its own source, ids verbatim.
 		const graph = getGraph(graphStore);
-		const digest = sourceDigest(graph, input.id);
-		const prompt = digest === "" ? view : `${digest}\n\n${view}`;
+		const digest = sourceDigest(graph, input.id, input.text);
 		console.info(
 			`[extraction ${jobKey}] notes extractor starting (${view.split("\n").length} source lines` +
 				`${digest === "" ? "" : `, digest ${digest.split("\n").length} lines`})`,
@@ -1312,7 +1343,8 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		const findings = await runNotesExtractor(
 			stageEngine("extractor", deps.extractor),
 			input.id,
-			prompt,
+			view,
+			digest,
 			new Set(graph.nodes.map((n) => n.id)),
 			deps.getPropositionLanguage?.() ?? FACTORY_SETTINGS.graph.propositionLanguage,
 			signal,

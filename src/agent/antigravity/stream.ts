@@ -21,6 +21,7 @@ import { parseAntigravityLine, type AntigravityUsage } from "./cli-events.ts";
 import { getAntigravityBinary, needsAntigravityLogin } from "./installation.ts";
 import { stopProcessTree } from "./process-tree.ts";
 import { antigravityModelArg } from "./provider.ts";
+import { ANTIGRAVITY_INPUT_BUDGET, ANTIGRAVITY_INPUT_TOO_LONG, antigravityPrompt, logAntigravityInput } from "./input.ts";
 
 const ABORTED = "Request was aborted";
 const FAILED = "Antigravity CLI failed to complete the request.";
@@ -122,12 +123,7 @@ type Input = ReturnType<typeof toClaudeInput>;
 
 function promptFor(input: Input): string {
 	const history = input.userContent.map((part) => part.type === "text" ? part.text : "[Image available only through compatible Praxis attachment tools.]").join("\n");
-	return [
-		"You are running a Praxis learning session. Use the Praxis instructions and conversation below.",
-		"Do not read global collaboration manuals, workspace instructions, or other local files. Use the learnharness MCP tools for Praxis actions, attachments and learner questions.",
-		"[Praxis instructions]", input.systemPrompt,
-		"[Praxis conversation]", history,
-	].join("\n\n");
+	return antigravityPrompt(input.systemPrompt, history);
 }
 
 type Held = {
@@ -140,7 +136,7 @@ type Held = {
 export function createAntigravityStream(run: RunAntigravity = runAntigravity): StreamFunction<Api, SimpleStreamOptions> {
 	const waiting = new Map<string, Held>();
 
-	async function start(initialTurn: Turn, model: string, input: Input, options?: SimpleStreamOptions): Promise<void> {
+	async function start(initialTurn: Turn, model: string, input: Input, prompt: string, options?: SimpleStreamOptions): Promise<void> {
 		const cwd = await mkdtemp(join(tmpdir(), "praxis-agy-"));
 		let bridge: ToolBridge | undefined;
 		let child: ChildProcessWithoutNullStreams | null = null;
@@ -259,7 +255,7 @@ export function createAntigravityStream(run: RunAntigravity = runAntigravity): S
 				dispose(false);
 			});
 			setSignal(options?.signal);
-			if (!closing) child.stdin.end(JSON.stringify({ event: "user", message: { content: promptFor(input) } }) + "\n");
+			if (!closing) child.stdin.end(JSON.stringify({ event: "user", message: { content: prompt } }) + "\n");
 		} catch (error) {
 			turn?.fail(options?.signal?.aborted ? ABORTED : error instanceof Error ? error.message : String(error), options?.signal?.aborted ? "aborted" : "error");
 			dispose(true);
@@ -284,7 +280,12 @@ export function createAntigravityStream(run: RunAntigravity = runAntigravity): S
 			&& isDeepStrictEqual(results.map(({ toolCallId }) => toolCallId).sort(), [...ids].sort())) {
 			held.attach(turn, results, options?.signal);
 		} else {
-			void start(turn, modelArg, toClaudeInput(context.messages), options).catch(error => turn.fail(error instanceof Error ? error.message : String(error)));
+			const input = toClaudeInput(context.messages);
+			const prompt = promptFor(input);
+			const purpose = options?.metadata?.praxisPurpose;
+			const bytes = logAntigravityInput(typeof purpose === "string" ? purpose : "model-call", modelArg, prompt);
+			if (bytes > ANTIGRAVITY_INPUT_BUDGET) turn.fail(ANTIGRAVITY_INPUT_TOO_LONG);
+			else void start(turn, modelArg, input, prompt, options).catch(error => turn.fail(error instanceof Error ? error.message : String(error)));
 		}
 		return turn.stream;
 	};

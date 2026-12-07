@@ -113,7 +113,8 @@ async function completeTranscript(spec: ResolvedModelSpec, context: ReturnType<t
 	if (!piModels().getModel(spec.provider, spec.id)) throw new Error("model_unavailable");
 	const primary = piEngineForSpec(spec);
 	const engine = coaching ? withQuotaBackup(primary, quotaBackupEngine).engine : primary;
-	const response = await engine.streamFn(engine.model, context, { maxTokens: 4096, signal }).result();
+	const metadata = spec.provider === "antigravity" ? { praxisPurpose: coaching ? "speech-coach" : "speech-tidy" } : undefined;
+	const response = await engine.streamFn(engine.model, context, { maxTokens: 4096, signal, metadata }).result();
 	if (response.stopReason !== "stop") throw new Error(response.errorMessage ?? response.stopReason);
 	coaching?.(response as typeof response & { modelFallback?: string });
 	return response.content.filter((block) => block.type === "text").map((block) => block.text).join("");

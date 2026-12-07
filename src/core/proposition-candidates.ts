@@ -1,4 +1,5 @@
 import type { GraphNode } from "./contracts/graph.ts";
+import { tokenize } from "./recall.ts";
 
 /** Retrieval only: scores rank lexical candidates, never decide identity. */
 export interface CandidateProposition {
@@ -32,7 +33,7 @@ export interface CandidateBatch {
 	}>;
 }
 
-export const CANDIDATE_PAGE_SIZE = 5;
+export const CANDIDATE_PAGE_SIZE = 8;
 
 // Keep negation and domain vocabulary. These are only common English function
 // words; Unicode words (including mathematical symbols expressed as letters)
@@ -45,8 +46,7 @@ const STOP_WORDS = new Set((
 ).split(" "));
 
 function words(text: string): string[] {
-	return (text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
-		.filter((word) => !STOP_WORDS.has(word));
+	return tokenize(text).filter((word) => !STOP_WORDS.has(word));
 }
 
 interface TextIndex {
@@ -72,9 +72,10 @@ function indexText(text: string, alias?: string): TextIndex {
  * they never replace it. There is no network, embedding model, persistent cache,
  * equivalence threshold, or cross-call "already seen" filtering.
  */
-export function createPropositionCandidateSearch(nodes: readonly GraphNode[]) {
+export function createPropositionCandidateSearch(nodes: readonly GraphNode[], sourceId?: string) {
 	const indexed = nodes.map((node) => ({
 		node,
+		sourceWeight: sourceId !== undefined && node.provenance.some((point) => point.chatId === sourceId) ? 1.15 : 1,
 		texts: [
 			indexText(`${node.name} ${node.statement}`),
 			...[...new Set(node.aliases)].filter((alias) => alias !== node.statement)
@@ -98,7 +99,7 @@ export function createPropositionCandidateSearch(nodes: readonly GraphNode[]) {
 	return (proposition: CandidateProposition, hints: readonly string[] = []) => {
 		const query = new Set(words([proposition.name, proposition.statement, ...proposition.aliases, ...hints].join(" ")));
 		const hits: Array<{ node: GraphNode; score: number; matchedAlias?: string }> = [];
-		for (const { node, texts } of indexed) {
+		for (const { node, sourceWeight, texts } of indexed) {
 			let bestScore = 0;
 			let matchedAlias: string | undefined;
 			for (const text of texts) {
@@ -117,7 +118,7 @@ export function createPropositionCandidateSearch(nodes: readonly GraphNode[]) {
 					matchedAlias = text.alias && words(text.alias).some((term) => query.has(term)) ? text.alias : undefined;
 				}
 			}
-			if (bestScore > 0) hits.push({ node, score: bestScore, matchedAlias });
+			if (bestScore > 0) hits.push({ node, score: bestScore * sourceWeight, matchedAlias });
 		}
 		return hits.sort((a, b) => b.score - a.score || (a.node.id < b.node.id ? -1 : a.node.id > b.node.id ? 1 : 0));
 	};

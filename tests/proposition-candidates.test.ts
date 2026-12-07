@@ -67,19 +67,27 @@ describe("proposition candidate retrieval", () => {
 		assert.deepEqual(out.candidates[0]!.matchedAliases, ["Amber canoe", "Violet kayak"]);
 	});
 
-	it("returns five initially and exposes deterministic, non-overlapping additional pages", () => {
-		const nodes = Array.from({ length: 12 }, (_, i) => node(`n${String(i).padStart(2, "0")}`, "Amber", "Canoe"));
+	it("returns eight initially and exposes deterministic, non-overlapping additional pages", () => {
+		const nodes = Array.from({ length: 18 }, (_, i) => node(`n${String(i).padStart(2, "0")}`, "Amber", "Canoe"));
 		const search = createPropositionCandidateSearch(nodes);
 		const proposed = [proposition("p", "amber")];
 		const first = propositionCandidateBatch(search, proposed, [{ id: "p" }]);
-		assert.equal(CANDIDATE_PAGE_SIZE, 5);
-		assert.deepEqual(first.matches[0], { propositionId: "p", candidateIds: ["n00", "n01", "n02", "n03", "n04"], offset: 0, totalCandidates: 12, hasMore: true, nextOffset: 5 });
+		assert.equal(CANDIDATE_PAGE_SIZE, 8);
+		assert.deepEqual(first.matches[0], { propositionId: "p", candidateIds: ["n00", "n01", "n02", "n03", "n04", "n05", "n06", "n07"], offset: 0, totalCandidates: 18, hasMore: true, nextOffset: 8 });
 		const second = propositionCandidateBatch(search, proposed, [{ id: "p", offset: first.matches[0]!.nextOffset! }]);
-		assert.deepEqual(second.matches[0]!.candidateIds, ["n05", "n06", "n07", "n08", "n09"]);
+		assert.deepEqual(second.matches[0]!.candidateIds, ["n08", "n09", "n10", "n11", "n12", "n13", "n14", "n15"]);
 		const third = propositionCandidateBatch(search, proposed, [{ id: "p", offset: second.matches[0]!.nextOffset! }]);
-		assert.deepEqual(third.matches[0]!.candidateIds, ["n10", "n11"]);
+		assert.deepEqual(third.matches[0]!.candidateIds, ["n16", "n17"]);
 		assert.equal(third.matches[0]!.hasMore, false);
 		assert.equal(third.matches[0]!.nextOffset, null);
+	});
+
+	it("matches overlapping Chinese terms and gives the same source a 15 percent bonus", () => {
+		const same = node("z", "隧穿", "低温下需考虑量子隧穿修正。");
+		const other = { ...same, id: "a", provenance: [{ chatId: "other", messageId: "" }] };
+		const hits = createPropositionCandidateSearch([other, same], "source")(proposition("p", "低温反应速率的隧穿修正"));
+		assert.deepEqual(hits.map(({ node }) => node.id), ["z", "a"]);
+		assert.equal(hits[0]!.score, hits[1]!.score * 1.15);
 	});
 
 	it("repeating a request never silently suppresses previously shown candidates", () => {

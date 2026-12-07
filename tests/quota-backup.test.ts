@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createAssistantMessageEventStream, normalizeContext, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { PiEngine } from "../src/agent/models.ts";
 import { isModelQuotaError, withQuotaBackup } from "../src/agent/quota-backup.ts";
+import { ANTIGRAVITY_INPUT_TOO_LONG } from "../src/agent/antigravity/input.ts";
 
 const context = normalizeContext({ messages: [{ role: "user", content: "同一轮的输入", timestamp: 1 }] });
 
@@ -60,4 +61,18 @@ test("a non-quota failure does not retry and a failed backup ends the turn", asy
 		assert.equal(calls.length, count);
 	}
 	assert.ok(!isModelQuotaError("Invalid model alias ending in 429"));
+});
+
+test("input overflow reuses the unchanged context and attaches the long-content notice", async () => {
+	const calls: unknown[] = [];
+	const primary = scripted("Antigravity", ANTIGRAVITY_INPUT_TOO_LONG, calls);
+	const backup = scripted("Grok", undefined, calls);
+	const { engine } = withQuotaBackup(primary, async () => backup, { onlyLongInput: true });
+	const result = await engine.streamFn(engine.model, context, { apiKey: "primary-only" }).result();
+	assert.equal(result.model, "Grok");
+	assert.equal((result as AssistantMessage & { modelFallback?: string }).modelFallback, "内容较长，本轮改用备用模型");
+	assert.deepEqual(calls, [
+		{ id: "Antigravity", request: context, apiKey: "primary-only" },
+		{ id: "Grok", request: context, apiKey: undefined },
+	]);
 });

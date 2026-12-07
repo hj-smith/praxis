@@ -219,7 +219,7 @@ describe("auditor graph tools", () => {
 	});
 
 	it("continuations retain their exact query; fresh hints always start at the first page", async () => {
-		const graph = [...Array.from({ length: 7 }, (_, i) => ({ ...node(`n${i}`, "Amber", [pt("c1")]), statement: "Amber canoe", aliases: [] })),
+		const graph = [...Array.from({ length: 10 }, (_, i) => ({ ...node(`n${i}`, "Amber", [pt("c1")]), statement: "Amber canoe", aliases: [] })),
 			{ ...node("violet", "Other", [pt("c1")]), statement: "Violet kayak", aliases: [] }];
 		const findings = [{ id: "p", name: "Amber", statement: "Amber canoe", aliases: [] }];
 		const review = prepareAuditorReview(fakeStores(graph), findings);
@@ -227,7 +227,7 @@ describe("auditor graph tools", () => {
 		assert.ok(cursor);
 		const tool = review.tools.find_candidates!;
 		const next = (await tool.execute!("next", { propositions: [{ id: "p", cursor }] })).details as AuditorCandidateBatch;
-		assert.deepEqual(next.matches[0]!.candidateIds, ["n5", "n6"]);
+		assert.deepEqual(next.matches[0]!.candidateIds, ["n8", "n9"]);
 		assert.equal(next.matches[0]!.nextCursor, null);
 		await assert.rejects(tool.execute!("mixed", { propositions: [{ id: "p", cursor, hints: ["violet kayak"] }] }), /Omit hints/);
 		const fresh = (await tool.execute!("fresh", { propositions: [{ id: "p", hints: ["violet kayak"] }] })).details as AuditorCandidateBatch;
@@ -239,7 +239,7 @@ describe("auditor graph tools", () => {
 	});
 
 	it("a continuation cannot be used for another finding", async () => {
-		const graph = Array.from({ length: 6 }, (_, i) => ({ ...node(`n${i}`, "Amber", [pt("c1")]), statement: "Amber canoe", aliases: [] }));
+		const graph = Array.from({ length: 9 }, (_, i) => ({ ...node(`n${i}`, "Amber", [pt("c1")]), statement: "Amber canoe", aliases: [] }));
 		const review = prepareAuditorReview(fakeStores(graph), [
 			{ id: "p1", name: "Amber", statement: "Amber canoe", aliases: [] },
 			{ id: "p2", name: "Amber", statement: "Amber canoe", aliases: [] },

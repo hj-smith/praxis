@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { parseAntigravityLine } from "../agent/antigravity/cli-events.ts";
+import { logAntigravityInput } from "../agent/antigravity/input.ts";
 import { getAntigravityBinary, needsAntigravityLogin } from "../agent/antigravity/installation.ts";
 import { stopProcessTree } from "../agent/antigravity/process-tree.ts";
 import { externalCliEnv } from "../core/auth-env.ts";
@@ -173,8 +174,10 @@ export function createAntigravitySpeechWorker({
 							&& step.tool_info?.parameters?.Path?.replaceAll("\\", "/") === path) reads++;
 					}
 				});
+				const prompt = speechPrompt(path, input);
+				logAntigravityInput("speech-audio", current.model, prompt);
 				child.stdin.write(JSON.stringify({
-					event: "user", message: { role: "user", content: [{ type: "text", text: speechPrompt(path, input) }] },
+					event: "user", message: { role: "user", content: [{ type: "text", text: prompt }] },
 				}) + "\n", (error) => { if (error) reject(cliFailure("")); });
 				const release = () => {
 					signal.removeEventListener("abort", abort);

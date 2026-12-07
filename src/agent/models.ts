@@ -24,6 +24,8 @@ import { createClaudeCodeProvider } from "./claude-code/provider.ts";
 import { streamClaudeCode } from "./claude-code/stream.ts";
 import { nativeSubscriptionId, nativeSubscriptionModel } from "./subscription-bridge.ts";
 import { nativeSubscriptionStream } from "./subscription-stream.ts";
+import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
+import { withQuotaBackup } from "./quota-backup.ts";
 
 /** App identity is immutable and shared by Models and every native Agent.
  * Agent's default Pi attribution otherwise overrides the Models identity. */
@@ -83,6 +85,7 @@ let collection: ReturnType<typeof createModels> | undefined;
 interface ProviderSource {
 	sync(models: MutableModels): void;
 	isCustom(id: string): boolean;
+	longInputBackup?(primary: PiEngine): Promise<PiEngine | undefined>;
  modelPolicy?(provider: string, id: string): { available: boolean; temperature?: number; maxTokens?: number; tools?: boolean; image?: boolean; thinkingLevel?: ThinkingLevel };
 }
 let providerSource: ProviderSource | undefined;
@@ -200,7 +203,7 @@ export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (
 		: defaultThinkingLevel(model);
 	// A lesson's agent loop can stay alive through many tool calls. Remember
 	// only that this is a custom route, never its configuration for that run.
-	return {
+	const primary: PiEngine = {
 		model,
 		level,
 		// The agent loop forwards state.thinkingLevel as `reasoning` (undefined
@@ -243,6 +246,9 @@ export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (
 			return stream(wireModel, policy?.tools === false ? { ...context, tools: undefined } : context, requestOptions);
 		},
 	};
+	return spec.provider === ANTIGRAVITY_PROVIDER && providerSource?.longInputBackup
+		? withQuotaBackup(primary, (engine) => providerSource?.longInputBackup?.(engine), { onlyLongInput: true }).engine
+		: primary;
 }
 
 /** The LEGACY role entry point — BYOK made it an honest THROWER (owner,

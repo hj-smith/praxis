@@ -12,6 +12,7 @@ import {
 } from "../src/agent/antigravity/installation.ts";
 import { ANTIGRAVITY_MODELS, antigravityModelArg } from "../src/agent/antigravity/provider.ts";
 import { createAntigravityStream } from "../src/agent/antigravity/stream.ts";
+import { ANTIGRAVITY_INPUT_TOO_LONG, antigravityPrompt } from "../src/agent/antigravity/input.ts";
 
 const model = ANTIGRAVITY_MODELS.find((entry) => entry.id === "gemini-4-hydrogen")!;
 const user: Message = { role: "user", content: "Explain speed", timestamp: 0 };
@@ -101,6 +102,20 @@ test("turn reports no installation and distinguishes a signed-out CLI", async ()
 	], { cwd }))(model, context).result();
 	assert.equal(signedOut.stopReason, "error");
 	assert.match(signedOut.errorMessage ?? "", /not signed in/);
+});
+
+test("logs oversized UTF-8 input before starting the CLI", async (t) => {
+	const content = "尺".repeat(61_000);
+	const stream = createAntigravityStream(() => assert.fail("the oversized prompt must not launch agy"));
+	const warn = t.mock.method(console, "warn", () => {});
+	const result = await stream(model, normalizeContext({
+		messages: [{ ...user, content }],
+	}), { metadata: { praxisPurpose: "teacher" } }).result();
+	assert.equal(result.errorMessage, ANTIGRAVITY_INPUT_TOO_LONG);
+	const bytes = Buffer.byteLength(antigravityPrompt("", content), "utf8");
+	assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[
+		`[antigravity] input purpose=teacher model=gemini-4-hydrogen-medium bytes=${bytes} exceeds 175000 bytes`,
+	]]);
 });
 
 test("aborting a running CLI closes it and removes its workspace", { timeout: 10_000 }, async () => {

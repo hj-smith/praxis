@@ -84,6 +84,7 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 		},
 		streamFn: (model, context, options) => engine.streamFn(model, context, {
 			...options,
+			...(model.provider === "antigravity" ? { metadata: { ...options?.metadata, praxisPurpose: opts.role ?? "plugin-worker" } } : {}),
 			signal: options?.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal,
 		}),
 		prepareRequest: async () => {
