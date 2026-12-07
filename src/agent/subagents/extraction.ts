@@ -1449,7 +1449,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			try {
 				const importedAt = new Date().toISOString();
 				graphStore.upsertSource({ id, filePath: input.filePath, importedAt });
-				const markdown = await deps.indexNotesSource?.(id, input.filePath, input.text);
+				const markdown = deps.indexNotesSource ? await deps.indexNotesSource(id, input.filePath, input.text) : undefined;
 				return await runNotesExtraction({ id, ...input, text: markdown ?? input.text, importedAt });
 			} catch (err) {
 				if (err instanceof NotesImportError || err instanceof ModelsNotConfiguredError || err instanceof ProviderKeyMissingError) throw err;
