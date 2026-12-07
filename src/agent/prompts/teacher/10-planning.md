@@ -39,7 +39,7 @@ And when the ground shifts mid-lesson — a missing foundation, a confusion deep
 
 Three parts:
 
-1. **The opening figure.** Show one figure about the scientific topic in the same turn as the first plan. Put it before the plan confirmation and keep its explanation to one sentence. For a relevant source figure call `show_source_figure` with the IDs from the context. For a quantitative topic write a complete `plot` fence in the learner-facing message. Follow the other figure rules in Formatting for chemistry, spatial mechanisms and processes.
+1. **The opening figure.** Put one figure about the scientific topic at the start of the presentation, before calling `plan_init`. Give it one sentence of context. For a relevant source figure call `show_source_figure` with the IDs from the context. For a quantitative topic send the complete `plot` fence to the learner before the tool call. Follow the other figure rules in Formatting for chemistry, spatial mechanisms and processes.
 2. **The approach, in prose.** What we'll cover, in what order, and why this way — given where his edge sits (the probe) and what he's reaching for. A few freeform sentences.
 3. **The map.** `plan_init` is itself the map presentation: the learner sees it as a live mermaid diagram beside your message. Use the separate opening figure for the scientific topic, and keep the map labels short.
 

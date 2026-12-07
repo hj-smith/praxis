@@ -29,7 +29,7 @@ test("Eyring reference points are evaluated at exact x on a true logarithmic y s
 			label: "25 ℃", expr: "ln(2)*h/(kB*T)*exp(x/(R*T))/86400",
 			params: { T: 298.15, R: 0.00198720425864, h: 6.62607015e-34, kB: 1.380649e-23 },
 		}],
-		marks: [{ x: 20, label: "20 kcal/mol" }, { x: 25, label: "25 kcal/mol" }],
+		marks: [{ x: 20, label: "20 kcal/mol · 约 51 s" }, { x: 25, label: "25 kcal/mol · 约 2.7 天" }],
 	};
 	const [low, high] = evaluatePlot(spec)[0]!.marks;
 	assert.equal((low!.y! * 86400).toFixed(2), "51.01");
@@ -38,4 +38,6 @@ test("Eyring reference points are evaluated at exact x on a true logarithmic y s
 	assert.match(svg, /10[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+<\/text>/u);
 	assert.match(svg, /data-x="25" data-y="2\.7300/);
 	assert.match(svg, /viewBox="0 0 420 /);
+	assert.match(svg, /y="18" text-anchor="middle">20 kcal\/mol · 约 51 s/);
+	assert.match(svg, /y="37" text-anchor="middle">25 kcal\/mol · 约 2\.7 天/);
 });

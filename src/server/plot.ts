@@ -78,10 +78,22 @@ export function renderPlotSvg(spec: PlotSpec, { dark = false, compact = false } 
 	const yMax = Math.min(Number.MAX_VALUE, rawMax + pad);
 	const marks = series[0]!.marks;
 	const width = compact ? 420 : 580;
-	const left = 83, right = width - 19, top = marks.length ? 34 : 18, bottom = compact ? 236 : 268;
+	const left = 83, right = width - 19;
+	const px = (x: number) => left + (x - spec.x.min) / (spec.x.max - spec.x.min) * (right - left);
+	const rowEnds: number[] = [];
+	const markLabels = [...marks].sort((a, b) => a.x - b.x).map((mark) => {
+		const x = px(mark.x);
+		const halfWidth = [...mark.label].reduce((sum, char) => sum + (/[^\u0000-\u00ff]/u.test(char) ? 13 : 8), 0) / 2;
+		const center = Math.max(10 + halfWidth, Math.min(width - 10 - halfWidth, x));
+		const openRow = rowEnds.findIndex((end) => center - halfWidth >= end + 8);
+		const row = openRow === -1 ? rowEnds.length : openRow;
+		rowEnds[row] = center + halfWidth;
+		return { x, center, row, label: mark.label };
+	});
+	const top = rowEnds.length ? 15 + 19 * rowEnds.length : 18;
+	const bottom = top + (compact ? 202 : 234);
 	const legendRows = Math.ceil(series.length / 2);
 	const height = bottom + 64 + legendRows * 23;
-	const px = (x: number) => left + (x - spec.x.min) / (spec.x.max - spec.x.min) * (right - left);
 	const py = (y: number) => bottom - ((y / 2 - yMin / 2) / (yMax / 2 - yMin / 2)) * (bottom - top);
 	const { colors, vars } = BUILTIN_THEMES.find((theme) => theme.id === (dark ? PRAXIS_DARK_THEME_ID : PRAXIS_LIGHT_THEME_ID))!;
 	const inks = [colors.accent, vars?.["--ring"] ?? colors.text, colors.success, colors.warning, colors.error, colors.text];
@@ -105,11 +117,8 @@ export function renderPlotSvg(spec: PlotSpec, { dark = false, compact = false } 
 		out.push(line(x, top, x, bottom, colors.border), label(x, bottom + 18, tick));
 	}
 	out.push(line(left, top, left, bottom, colors.textMuted), line(left, bottom, right, bottom, colors.textMuted));
-	for (const mark of marks) {
-		const x = px(mark.x);
-		const textX = Math.min(right - 2, Math.max(left + 2, x));
-		const anchor = x - left < 70 ? "start" : right - x < 70 ? "end" : "middle";
-		out.push(line(x, top, x, bottom, colors.textMuted, "4 4"), label(textX, top - 8, mark.label, anchor));
+	for (const mark of markLabels) {
+		out.push(line(mark.x, top, mark.x, bottom, colors.textMuted, "4 4"), label(mark.center, 18 + mark.row * 19, mark.label));
 	}
 	for (const [i, item] of series.entries()) {
 		const color = inks[i]!;
