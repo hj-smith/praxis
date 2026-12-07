@@ -153,6 +153,9 @@ let chatgpt = null;
 let chatgptChild = null;
 let subscriptions = null;
 let subscriptionChild = null;
+let remoteAccessChild = null;
+let remoteAccessServer = null;
+let remoteAccessState = { enabled: false, port: 3456, listening: false, error: null };
 // Per-launch request capability, never OAuth tokens and never renderer state.
 let desktopAPISecret = null;
 const trustedAppWindows = new Set();
@@ -193,6 +196,88 @@ function log(line) {
 	console.log(`[lh ${new Date().toISOString()}] ${line}`);
 }
 
+function readRemoteAccessSetting() {
+	try {
+		const settings = JSON.parse(fs.readFileSync(path.join(DATA_DIR(), "settings.json"), "utf8"));
+		const cfg = settings?.remoteAccess;
+		const port = typeof cfg?.port === "number" && Number.isInteger(cfg.port) && cfg.port >= 1024 && cfg.port <= 65535
+			? cfg.port : 3456;
+		return { enabled: cfg?.enabled === true, port };
+	} catch {
+		return { enabled: false, port: 3456 };
+	}
+}
+
+function stopRemoteAccessProxy() {
+	const current = remoteAccessServer;
+	remoteAccessServer = null;
+	if (!current) return Promise.resolve();
+	return new Promise((resolve) => {
+		try { current.closeAllConnections?.(); } catch { /* ignore */ }
+		current.close(() => resolve());
+	});
+}
+
+async function applyRemoteAccessProxy(internalPort, options = {}) {
+	const enabled = options.enabled === true;
+	const port = typeof options.port === "number" && Number.isInteger(options.port) && options.port >= 1024 && options.port <= 65535
+		? options.port : 3456;
+	await stopRemoteAccessProxy();
+	if (!enabled || typeof http.createServer !== "function") {
+		remoteAccessState = { enabled: false, port, listening: false, error: null };
+		return { ...remoteAccessState };
+	}
+	return new Promise((resolve) => {
+		const srv = http.createServer((req, res) => {
+			const headers = { ...req.headers };
+			delete headers["x-learnharness-desktop"];
+			const upstream = http.request({
+				hostname: "127.0.0.1",
+				port: Number(internalPort),
+				path: req.url,
+				method: req.method,
+				headers,
+			}, (upRes) => {
+				res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+				upRes.pipe(res);
+			});
+			upstream.on("error", (err) => {
+				if (!res.headersSent) res.writeHead(502, { "Content-Type": "application/json" });
+				res.end(JSON.stringify({ error: err.message }));
+			});
+			req.pipe(upstream);
+		});
+		srv.once("error", (err) => {
+			if (remoteAccessServer === srv) remoteAccessServer = null;
+			remoteAccessState = { enabled: true, port, listening: false, error: err?.message ?? String(err) };
+			resolve({ ...remoteAccessState });
+		});
+		srv.listen(port, "0.0.0.0", () => {
+			remoteAccessServer = srv;
+			remoteAccessState = { enabled: true, port, listening: true, error: null };
+			log(`remote access listening on 0.0.0.0:${port}`);
+			resolve({ ...remoteAccessState });
+		});
+	});
+}
+
+function attachRemoteAccessChild(child, internalPort) {
+	if (typeof child.on !== "function") return null;
+	const listener = async (message) => {
+		if (!message || message.channel !== "lh:remote-access" || typeof message.id !== "string") return;
+		try {
+			const value = message.op === "apply"
+				? await applyRemoteAccessProxy(internalPort, message)
+				: { ...remoteAccessState };
+			if (child.connected) child.send({ channel: "lh:remote-access", id: message.id, ok: true, value });
+		} catch (err) {
+			if (child.connected) child.send({ channel: "lh:remote-access", id: message.id, ok: false, error: err?.message ?? String(err) });
+		}
+	};
+	child.on("message", listener);
+	return { dispose: () => child.removeListener("message", listener) };
+}
+
 function startServer(port) {
 	return new Promise((resolve, reject) => {
 		const child = spawn(
@@ -224,6 +309,7 @@ function startServer(port) {
 		serverProcess = child;
 		chatgptChild = attachChatGPTChild(child, chatgpt);
 		subscriptionChild = attachSubscriptionChild(child, subscriptions);
+		remoteAccessChild = attachRemoteAccessChild(child, port);
 		const fwd = (buf) => buf.toString().trimEnd().split("\n").forEach((l) => l && log(`server: ${l}`));
 		child.stdout.on("data", fwd);
 		child.stderr.on("data", fwd);
@@ -234,6 +320,8 @@ function startServer(port) {
 			chatgptChild = null;
 			subscriptionChild?.dispose();
 			subscriptionChild = null;
+			remoteAccessChild?.dispose();
+			remoteAccessChild = null;
 			chatgpt?.close();
 			subscriptions?.close();
 		});
@@ -273,6 +361,7 @@ function writeRuntimeFile(url, secret) {
 }
 
 function killServer() {
+	void stopRemoteAccessProxy();
 	chatgpt?.close();
 	subscriptions?.close();
 	try { if (runtimePublished) fs.rmSync(RUNTIME_FILE(), { force: true }); } catch { /* already gone */ }
@@ -687,6 +776,10 @@ async function main() {
 		await startServer(new URL(url).port);
 		await waitUntilUp(url);
 		log(`server up: ${url}`);
+		const remoteCfg = readRemoteAccessSetting();
+		if (remoteCfg.enabled) {
+			await applyRemoteAccessProxy(new URL(url).port, remoteCfg);
+		}
 		writeRuntimeFile(url, desktopAPISecret);
 	} else {
 		log(`dev mode: ${devUrl} — waiting for server`);

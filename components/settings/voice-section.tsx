@@ -79,9 +79,35 @@ async function playBlob(blob: Blob): Promise<void> {
 
 // ─── 1. service ──────────────────────────────────────────────────────────────
 
-function ServiceGroup({ health, refresh }: { health: Health | null | "down"; refresh: () => void }) {
+interface SpeechSetupState {
+	installed: boolean;
+	running: boolean;
+	enabled: boolean;
+	phase: "idle" | "downloading" | "extracting" | "starting" | "ready" | "error";
+	downloadedBytes: number;
+	totalBytes: number | null;
+	error: string | null;
+	installDir: string;
+	speechUrl: string;
+	estimatedMb: number;
+	engines: string[];
+}
+
+function formatMb(bytes: number): string {
+	return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+function ServiceGroup({
+	health,
+	setup,
+	refresh,
+}: {
+	health: Health | null | "down";
+	setup: SpeechSetupState | null;
+	refresh: () => void;
+}) {
 	const t = useT();
-	const [busy, setBusy] = useState<"load" | "unload" | null>(null);
+	const [busy, setBusy] = useState<"load" | "unload" | "install" | "start" | "stop" | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const vox = health && health !== "down" ? health.status?.tts?.voxcpm2 : undefined;
 	const free = health && health !== "down" ? health.device?.vramFreeMb ?? 0 : 0;
@@ -98,14 +124,112 @@ function ServiceGroup({ health, refresh }: { health: Health | null | "down"; ref
 			setBusy(null);
 		}
 	};
+	const manageSpeech = async (action: "install" | "start" | "stop") => {
+		setBusy(action);
+		setError(null);
+		try {
+			const response = await fetch("/api/speech/setup", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ action }),
+			});
+			const body = (await response.json().catch(() => null)) as SpeechSetupState | { error?: string } | null;
+			if (!response.ok) throw new Error((body && "error" in body && body.error) || `HTTP ${response.status}`);
+			if (body && "error" in body && body.error) setError(body.error);
+			refresh();
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setBusy(null);
+		}
+	};
+	const installing = busy === "install" || setup?.phase === "downloading" || setup?.phase === "extracting" || setup?.phase === "starting";
+	const progressText = setup?.phase === "downloading"
+		? (setup.totalBytes
+			? `正在下载 SenseVoice（${formatMb(setup.downloadedBytes)} / ${formatMb(setup.totalBytes)} MB）…`
+			: `正在下载 SenseVoice（已下载 ${formatMb(setup.downloadedBytes)} MB）…`)
+		: setup?.phase === "extracting"
+			? "正在解压到本地语音目录…"
+			: setup?.phase === "starting"
+				? "正在启动本地语音服务…"
+				: null;
+
 	return (
 		<SettingsGroup label={t("voice.service")} testid="voice-service">
 			<SettingsRow label={t("voice.service")}>
 				<span className={cn("text-sm", health === "down" ? "text-destructive" : "text-muted-foreground")}>
-					{health === null ? t("voice.service.checking") : health === "down" ? "—" : t("voice.service.running")}
+					{health === null ? t("voice.service.checking")
+						: health === "down" ? "未运行"
+							: setup?.engines?.includes("sensevoice") ? "运行中（SenseVoice）" : t("voice.service.running")}
 				</span>
 			</SettingsRow>
-			{health === "down" && <p className="text-sm text-muted-foreground">{t("voice.service.down")}</p>}
+			{health === "down" && (
+				<div className="space-y-2 rounded-md border border-border/70 bg-muted/30 p-3">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<div className="min-w-0 flex-1 space-y-1">
+							<p className="text-xs font-medium text-foreground">
+								{setup?.installed ? "本地语音服务已安装但未启动" : "一键安装本地语音识别（SenseVoice）"}
+							</p>
+							<p className="text-xs text-muted-foreground">
+								{setup?.installed
+									? `目录：${setup.installDir}`
+									: `下载便携 SenseVoice 离线识别服务（约 ${setup?.estimatedMb ?? 218} MB），自动解压到 ${setup?.installDir ?? "%APPDATA%\\Praxis\\speech"} 并启动。`}
+							</p>
+						</div>
+						{setup?.installed ? (
+							<button
+								type="button"
+								className={PRIMARY}
+								disabled={busy !== null || installing}
+								data-testid="speech-start-btn"
+								onClick={() => void manageSpeech("start")}
+							>
+								{busy === "start" ? "启动中…" : "启动本地语音识别"}
+							</button>
+						) : (
+							<button
+								type="button"
+								className={PRIMARY}
+								disabled={busy !== null || installing}
+								data-testid="speech-install-btn"
+								onClick={() => void manageSpeech("install")}
+							>
+								{installing ? "安装中…" : "下载并启用本地语音识别"}
+							</button>
+						)}
+					</div>
+					{progressText && (
+						<div className="space-y-1">
+							<p role="status" className="text-xs text-foreground">{progressText}</p>
+							{setup?.phase === "downloading" && setup.totalBytes && (
+								<div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
+									<div
+										className="h-full bg-primary transition-all"
+										style={{ width: `${Math.min(100, Math.round((setup.downloadedBytes / setup.totalBytes) * 100))}%` }}
+									/>
+								</div>
+							)}
+						</div>
+					)}
+					<p className="text-xs text-muted-foreground">
+						不安装也能使用：讲课朗读可用微软在线/系统语音，回答支持浏览器语音听写或键盘输入。
+					</p>
+				</div>
+			)}
+			{health !== "down" && health !== null && setup?.installed && (
+				<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+					<span>SenseVoice 本地语音目录：{setup.installDir}</span>
+					<button
+						type="button"
+						className={BUTTON}
+						disabled={busy !== null}
+						data-testid="speech-stop-btn"
+						onClick={() => void manageSpeech("stop")}
+					>
+						停止本地服务
+					</button>
+				</div>
+			)}
 			{vox && (
 				<SettingsRow
 					label={t("voice.vox")}
@@ -125,7 +249,7 @@ function ServiceGroup({ health, refresh }: { health: Health | null | "down"; ref
 				</SettingsRow>
 			)}
 			{vox && !vox.loaded && <p className="text-xs text-muted-foreground">{t("voice.vox.hint")}</p>}
-			{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+			{(error || setup?.error) && <p role="alert" className="text-sm text-destructive">{error || setup?.error}</p>}
 		</SettingsGroup>
 	);
 }
@@ -577,23 +701,28 @@ function VoicesGroup({ voices, refresh }: { voices: SpeechVoice[]; refresh: () =
 
 export function VoiceSection() {
 	const [health, setHealth] = useState<Health | null | "down">(null);
+	const [setup, setSetup] = useState<SpeechSetupState | null>(null);
 	const [voices, setVoices] = useState<SpeechVoice[]>([]);
 	const refresh = useCallback(() => {
 		void fetch("/api/speech/health", { cache: "no-store" })
 			.then(async (response) => setHealth(response.ok ? ((await response.json()) as Health) : "down"))
 			.catch(() => setHealth("down"));
+		void fetch("/api/speech/setup", { cache: "no-store" })
+			.then(async (response) => setSetup(response.ok ? ((await response.json()) as SpeechSetupState) : null))
+			.catch(() => setSetup(null));
 		void fetch("/api/speech/voices", { cache: "no-store" })
 			.then(async (response) => setVoices(response.ok ? ((await response.json()) as SpeechVoice[]) : []))
 			.catch(() => setVoices([]));
 	}, []);
 	useEffect(() => {
 		refresh();
-		const timer = setInterval(refresh, 15_000);
+		const activeInstall = setup?.phase === "downloading" || setup?.phase === "extracting" || setup?.phase === "starting";
+		const timer = setInterval(refresh, activeInstall ? 600 : 15_000);
 		return () => clearInterval(timer);
-	}, [refresh]);
+	}, [refresh, setup?.phase]);
 	return (
 		<div data-testid="voice-section">
-			<ServiceGroup health={health} refresh={refresh} />
+			<ServiceGroup health={health} setup={setup} refresh={refresh} />
 			<DevicesGroup />
 			<VoicesGroup voices={voices} refresh={refresh} />
 		</div>

@@ -312,7 +312,7 @@ export interface DictationDestination {
 
 export type Dictation = {
 	phase: DictationPhase;
-	engine?: "deepgram" | "local";
+	engine?: "deepgram" | "local" | "browser";
 	/** One shared recorder; an explicit side destination never claims the main input. */
 	destinationId: string;
 	blocked?: boolean;
@@ -356,6 +356,25 @@ export type Dictation = {
  * Explicit plugin controllers never claim the primary target or finisher;
  * their asynchronous transcript delivery is part of finishing.
  */
+interface BrowserSpeechRecognition {
+	lang: string;
+	continuous: boolean;
+	interimResults: boolean;
+	onresult: ((event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; [index: number]: { transcript: string } }> }) => void) | null;
+	onerror: ((event: { error: string }) => void) | null;
+	onend: (() => void) | null;
+	start(): void;
+	stop(): void;
+	abort(): void;
+}
+type BrowserSpeechCtor = new () => BrowserSpeechRecognition;
+
+function browserSpeechCtor(): BrowserSpeechCtor | null {
+	if (typeof window === "undefined") return null;
+	const win = window as unknown as { SpeechRecognition?: BrowserSpeechCtor; webkitSpeechRecognition?: BrowserSpeechCtor };
+	return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
 export function useDictation({ append, destination = "primary", disabled = false }: {
 	append: (text: string) => void;
 	/** Explicit destinations never register or consult the core primary target. */
@@ -363,8 +382,9 @@ export function useDictation({ append, destination = "primary", disabled = false
 	disabled?: boolean;
 }): Dictation {
 	const t = useT();
-	const [engine, setEngine] = useState<"deepgram" | "local">();
-	const engineRef = useRef<"deepgram" | "local">("deepgram");
+	const [engine, setEngine] = useState<"deepgram" | "local" | "browser">();
+	const engineRef = useRef<"deepgram" | "local" | "browser">("deepgram");
+	const browserRecRef = useRef<BrowserSpeechRecognition | null>(null);
 	const { record, stopRecording, cancelRecording, isStartingRecording } = useSpeech();
 	const primary = destination === "primary";
 	const owner = useRef(Symbol("dictation")).current;
@@ -456,6 +476,11 @@ export function useDictation({ append, destination = "primary", disabled = false
 		workletRef.current?.disconnect();
 		workletRef.current = null;
 		// The AudioContext is app-lifetime (mitigation C) — nodes die, it stays.
+		const browserRec = browserRecRef.current;
+		browserRecRef.current = null;
+		if (browserRec) {
+			try { browserRec.abort(); } catch {}
+		}
 		const ws = wsRef.current;
 		wsRef.current = null;
 		if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -631,7 +656,47 @@ export function useDictation({ append, destination = "primary", disabled = false
 					});
 				}
 			} catch (cause) {
-				if (gen === genRef.current && !isSpeechCancelled(cause)) setError(t("lang.dictationUnavailable"));
+				const SpeechCtor = !isSpeechCancelled(cause) ? browserSpeechCtor() : null;
+				if (gen === genRef.current && SpeechCtor) {
+					try {
+						engineRef.current = "browser";
+						setEngine("browser");
+						const rec = new SpeechCtor();
+						browserRecRef.current = rec;
+						rec.lang = language === "multi" ? "zh-CN" : language;
+						rec.continuous = true;
+						rec.interimResults = false;
+						await new Promise<void>((resolve, reject) => {
+							let settled = false;
+							const finishBrowser = (err?: Error) => {
+								if (settled) return;
+								settled = true;
+								if (browserRecRef.current === rec) browserRecRef.current = null;
+								if (err) reject(err);
+								else resolve();
+							};
+							rec.onresult = (event) => {
+								if (gen !== genRef.current) return;
+								for (let i = event.resultIndex; i < event.results.length; i++) {
+									const item = event.results[i];
+									const text = item?.[0]?.transcript?.trim();
+									if (item?.isFinal && text) bufferRef.current.push(text);
+								}
+							};
+							rec.onerror = (event) => {
+								finishBrowser(event.error === "aborted" ? undefined : new Error(event.error));
+							};
+							rec.onend = () => finishBrowser();
+							setPhase("recording");
+							rec.start();
+						});
+						return;
+					} catch {
+						if (gen === genRef.current) setError(t("lang.dictationUnavailable"));
+					}
+				} else if (gen === genRef.current && !isSpeechCancelled(cause)) {
+					setError(t("lang.dictationUnavailable"));
+				}
 			} finally {
 				if (gen === genRef.current) cleanup();
 			}
@@ -704,6 +769,10 @@ export function useDictation({ append, destination = "primary", disabled = false
 		setPhase("stopping");
 		if (engineRef.current === "local") {
 			stopRecording();
+			return;
+		}
+		if (engineRef.current === "browser") {
+			browserRecRef.current?.stop();
 			return;
 		}
 
@@ -788,8 +857,12 @@ export function useDictation({ append, destination = "primary", disabled = false
 			try {
 				const health = await fetch("/api/speech/health");
 				if (health.ok) setEngine("local");
+				else if (browserSpeechCtor()) setEngine("browser");
 				else setError(t("lang.dictationUnavailable"));
-			} catch { setError(t("lang.dictationUnavailable")); }
+			} catch {
+				if (browserSpeechCtor()) setEngine("browser");
+				else setError(t("lang.dictationUnavailable"));
+			}
 		});
 		return () => {
 			// Navigation cancels capture: invalidate every pending await before

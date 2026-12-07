@@ -21,8 +21,9 @@ import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import { CUSTOM_AUTH_BINDING } from "../core/custom-provider-auth.ts";
 import { authEnvRecord } from "../core/auth-env.ts";
 
+export const IMAGE_API_KEY_ENV = "LH_IMAGE_API_KEY";
 const providerEnvVars = new Set([...AUTH_PROVIDER_ENV_VARS, CUSTOM_PROVIDER.envVar]);
-const managedEnvVars = [...AUTH_KEYS.map((key) => key.id), ...providerEnvVars];
+const managedEnvVars = [...AUTH_KEYS.map((key) => key.id), IMAGE_API_KEY_ENV, ...providerEnvVars];
 
 type AuthBoot = ReturnType<typeof authEnvRecord> & { realEnvValues?: Map<string, string> };
 function boot() {
@@ -34,7 +35,7 @@ function boot() {
 /** Existing ordinary file entries are editable even without catalog metadata. */
 export function isWritableAuthKey(id: string): boolean {
 	return id !== CUSTOM_AUTH_BINDING && id !== CUSTOM_PROVIDER.envVar &&
-		(isKnownAuthKey(id) || isProviderEnvVar(id) || Object.hasOwn(readAuthVars(), id));
+		(id === IMAGE_API_KEY_ENV || isKnownAuthKey(id) || isProviderEnvVar(id) || Object.hasOwn(readAuthVars(), id));
 }
 
 export function providerKeyList() {

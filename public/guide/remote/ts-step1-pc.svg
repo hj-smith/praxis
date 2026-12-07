@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 170" fill="none">
+  <rect width="360" height="170" rx="10" fill="#F8FAF8" stroke="#D9E2D9"/>
+  <rect x="0" y="0" width="360" height="34" rx="10" fill="#EEF3EE"/>
+  <rect x="0" y="24" width="360" height="10" fill="#EEF3EE"/>
+  <circle cx="16" cy="17" r="4" fill="#942392"/>
+  <text x="28" y="21" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#1F2A1F">1. 电脑安装并登录 Tailscale</text>
+  <text x="344" y="21" text-anchor="end" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="10" fill="#53614F">tailscale.com/download</text>
+  
+    <rect x="20" y="48" width="320" height="106" rx="8" fill="#FFFFFF" stroke="#D9E2D9"/>
+    <circle cx="44" cy="74" r="14" fill="#1F2A1F"/>
+    <circle cx="40" cy="70" r="2" fill="#FFFFFF"/><circle cx="48" cy="70" r="2" fill="#FFFFFF"/>
+    <circle cx="40" cy="78" r="2" fill="#94A3B8"/><circle cx="48" cy="78" r="2" fill="#FFFFFF"/>
+    <text x="68" y="72" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1F2A1F">Tailscale · 已连接 (Connected)</text>
+    <text x="68" y="88" font-family="monospace" font-size="10.5" fill="#1F7A4C">100.108.61.44 · desktop.tailxxx.ts.net</text>
+    <text x="32" y="116" font-family="system-ui, sans-serif" font-size="10.5" fill="#53614F">1. 官网下载安装 Tailscale Windows 客户端</text>
+    <text x="32" y="134" font-family="system-ui, sans-serif" font-size="10.5" fill="#53614F">2. 右下角托盘点 Sign in 登录（记住使用的账号）</text>
+  
+</svg>

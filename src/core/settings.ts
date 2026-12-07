@@ -363,6 +363,30 @@ export interface DictationSettings {
 	language?: DictationLanguage;
 }
 
+export const IMAGE_SOURCE_MODES = ["auto", "openai", "custom", "antigravity", "env"] as const;
+export type ImageSourceMode = (typeof IMAGE_SOURCE_MODES)[number];
+
+/** AI illustration image-generation preferences (API key lives in auth store). */
+export interface IllustrateSettings {
+	source?: ImageSourceMode;
+	baseUrl?: string;
+	model?: string;
+}
+
+export const DEFAULT_REMOTE_ACCESS_PORT = 3456;
+export const REMOTE_ACCESS_PORT_RANGE = [1024, 65535] as const;
+
+/** Desktop LAN / Tailscale listener settings for mobile companion pairing. */
+export interface RemoteAccessSettings {
+	enabled?: boolean;
+	port?: number;
+}
+
+/** Local SenseVoice speech service management preference. */
+export interface SpeechSettings {
+	enabled?: boolean;
+}
+
 /** Agent settings — everything about the non-conversation machinery. */
 export interface AgentSettings {
 	/** Retained for settings shared with older builds. */
@@ -524,6 +548,9 @@ export interface UserSettings {
 	/** Explicit app-wide opt-in; absent/invalid is off, including older records. */
 	claudeCode?: { enabled?: boolean };
 	antigravity?: { enabled?: boolean };
+	illustrate?: IllustrateSettings;
+	remoteAccess?: RemoteAccessSettings;
+	speech?: SpeechSettings;
 	agent?: AgentSettings;
 	/** The strong/cheap/vision model slots (model slots wave, 2026-09-20). */
 	models?: ModelsSettings;
@@ -882,6 +909,32 @@ function sanitizeGraph(raw: Record<string, unknown>): GraphSettings {
 	return out;
 }
 
+function sanitizeIllustrate(raw: Record<string, unknown>): IllustrateSettings {
+	const out: IllustrateSettings = {};
+	if (typeof raw.source === "string" && (IMAGE_SOURCE_MODES as readonly string[]).includes(raw.source)) {
+		out.source = raw.source as ImageSourceMode;
+	}
+	if (typeof raw.baseUrl === "string") {
+		const normalized = normalizeBaseUrl(raw.baseUrl);
+		if (normalized) out.baseUrl = normalized;
+	}
+	if (typeof raw.model === "string" && raw.model.trim()) {
+		out.model = raw.model.trim();
+	}
+	return out;
+}
+
+function sanitizeRemoteAccess(raw: Record<string, unknown>): RemoteAccessSettings {
+	const out: RemoteAccessSettings = {};
+	const enabled = boolOrDrop(raw.enabled);
+	if (enabled !== undefined) out.enabled = enabled;
+	if (typeof raw.port === "number" && Number.isInteger(raw.port)
+		&& raw.port >= REMOTE_ACCESS_PORT_RANGE[0] && raw.port <= REMOTE_ACCESS_PORT_RANGE[1]) {
+		out.port = raw.port;
+	}
+	return out;
+}
+
 function sanitizeCompaction(raw: Record<string, unknown>): CompactionSettings {
 	const out: CompactionSettings = {};
 	const includeReasoning = boolOrDrop(raw.includeReasoning);
@@ -915,12 +968,18 @@ export function sanitizeUserSettings(raw: unknown): UserSettings | null {
 			? { language: (raw as DictationSettings).language }
 			: {};
 	}
-	for (const key of ["claudeCode", "antigravity"] as const) {
+	for (const key of ["claudeCode", "antigravity", "speech"] as const) {
 		const raw = r[key];
 		if (raw === undefined) continue;
 		out[key] = raw !== null && typeof raw === "object" && !Array.isArray(raw)
 			&& typeof (raw as Record<string, unknown>).enabled === "boolean"
 			? { enabled: (raw as { enabled: boolean }).enabled } : {};
+	}
+	if (r.illustrate !== null && typeof r.illustrate === "object" && !Array.isArray(r.illustrate)) {
+		out.illustrate = sanitizeIllustrate(r.illustrate as Record<string, unknown>);
+	}
+	if (r.remoteAccess !== null && typeof r.remoteAccess === "object" && !Array.isArray(r.remoteAccess)) {
+		out.remoteAccess = sanitizeRemoteAccess(r.remoteAccess as Record<string, unknown>);
 	}
 	if (r.agent !== null && typeof r.agent === "object" && !Array.isArray(r.agent)) {
 		out.agent = sanitizeAgent(r.agent as Record<string, unknown>);

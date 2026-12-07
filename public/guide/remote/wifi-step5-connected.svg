@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 170" fill="none">
+  <rect width="360" height="170" rx="10" fill="#F8FAF8" stroke="#D9E2D9"/>
+  <rect x="0" y="0" width="360" height="34" rx="10" fill="#EEF3EE"/>
+  <rect x="0" y="24" width="360" height="10" fill="#EEF3EE"/>
+  <circle cx="16" cy="17" r="4" fill="#942392"/>
+  <text x="28" y="21" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#1F2A1F">5. 确认连接成功</text>
+  <text x="344" y="21" text-anchor="end" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="10" fill="#53614F">课程与图谱同步</text>
+  
+    <rect x="20" y="52" width="320" height="100" rx="8" fill="#FFFFFF" stroke="#D9E2D9"/>
+    <rect x="34" y="66" width="108" height="22" rx="11" fill="#E6F4EC" stroke="#8CC8A4"/>
+    <circle cx="46" cy="77" r="4" fill="#1F7A4C"/>
+    <text x="55" y="81" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#1F7A4C">电脑已连接</text>
+    <text x="34" y="108" font-family="system-ui, sans-serif" font-size="11" fill="#1F2A1F">· 桌面端「已配对设备」出现手机名称</text>
+    <text x="34" y="126" font-family="system-ui, sans-serif" font-size="11" fill="#1F2A1F">· 手机端切回「今天 / 图谱」拉取电脑课程</text>
+    <text x="34" y="143" font-family="system-ui, sans-serif" font-size="10" fill="#53614F">连不上先查：同一 Wi-Fi、端口 3456、Windows 防火墙放行</text>
+  
+</svg>

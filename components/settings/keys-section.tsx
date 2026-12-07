@@ -20,6 +20,8 @@ import { SettingsGroup } from "./controls.tsx";
 import { SubscriptionConnections } from "./subscription-connections.tsx";
 import { AntigravityInstallationStatus } from "./antigravity-status.tsx";
 import { ClaudeCodeInstallationStatus } from "./claude-code-status.tsx";
+import { ExternalCliGuide } from "./external-cli-guide.tsx";
+import { IllustrateSettingsSection } from "./illustrate-settings.tsx";
 import { ProviderMenuList } from "./model-menu.tsx";
 import { useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
@@ -109,7 +111,7 @@ export function classifyKeys(
 		// The custom endpoint's key has its OWN home (the Custom endpoint
 		// section), so it never shows here — not as a provider row, not as an
 		// "other stored variable".
-		if (s.id === CUSTOM_PROVIDER.envVar) continue;
+		if (s.id === CUSTOM_PROVIDER.envVar || s.id === "LH_IMAGE_API_KEY") continue;
 		if (providerEnv.has(s.id) || (!s.info && providers === undefined)) providerRows.push(s);
 		else if (!s.info) unknownRows.push(s);
 		// (pre-interlude catalogs: a curated-but-unclassified status still
@@ -438,6 +440,7 @@ export function KeysSection({
 		<div ref={editorScopeRef} className="contents">
 			{readError && <p role="alert" className="px-6 py-2 text-xs text-error">{readError}</p>}
 			<ModelServicesPanel />
+			<IllustrateSettingsSection />
 			{loading && <p className="px-6 py-5 text-xs text-muted-foreground/70">{t("settings.loadingKeys")}</p>}
 			{providerRows.length + unknownRows.length > 0 && <SettingsGroup label={t("settings.modelKeys")} testid="group-provider-keys">
 				{providerRows.map(status => keyRow(status, `key-${status.id.toLowerCase()}`))}
@@ -451,6 +454,7 @@ export function KeysSection({
 			</SettingsGroup>
 
 			<SettingsGroup label={t("settings.externalCLI")} testid="group-external-cli">
+				<ExternalCliGuide />
 				<ClaudeCodeInstallationStatus />
 				<AntigravityInstallationStatus />
 			</SettingsGroup>

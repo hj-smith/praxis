@@ -2,6 +2,8 @@ import { isForeignSpokenLang } from "../core/contracts/language.ts";
 import { analyzeAntigravityAudio, DirectAudioError } from "./antigravity-speech.ts";
 import { antigravityAvailable } from "./antigravity-config.ts";
 import { edgeVoices, synthesizeEdge } from "./edge-tts.ts";
+import { maybeAutoEnableAntigravitySpeech } from "./external-cli.ts";
+import { ensureManagedSpeechRunning } from "./speech-runtime.ts";
 import type { coachRecognizedSpeech, improveTranscript } from "./speech-transcript.ts";
 
 const SPOKEN_TIDY_TIMEOUT_MS = 2_000;
@@ -99,7 +101,12 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 					form.delete("hotwords");
 					form.delete("enhance");
 					form.delete("context");
-					const direct = localAnalysis ? undefined : options.analyzeDirectAudio ?? (antigravityAvailable() ? analyzeAntigravityAudio : undefined);
+					let direct = localAnalysis ? undefined : options.analyzeDirectAudio ?? (antigravityAvailable() ? analyzeAntigravityAudio : undefined);
+					if (!direct && !localAnalysis && !options.analyzeDirectAudio) {
+						if (await maybeAutoEnableAntigravitySpeech()) {
+							direct = analyzeAntigravityAudio;
+						}
+					}
 					if (direct) {
 						const audio = form.get("audio");
 						const headers = { "Cache-Control": "no-store" };
@@ -148,6 +155,9 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 				body = form;
 				headers.delete("Content-Type");
 			} else body = method === "POST" ? await request.arrayBuffer() : undefined;
+			if (!options.url && !options.fetch && (endpoint === "health" || endpoint === "stt" || endpoint === "analyze")) {
+				await ensureManagedSpeechRunning();
+			}
 			const base = options.url ?? process.env.LH_SPEECH_URL ?? "http://127.0.0.1:8765";
 			const url = new URL(`${base.replace(/\/$/, "")}/${endpoint}`);
 			url.search = new URL(request.url).search;

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 170" fill="none">
+  <rect width="360" height="170" rx="10" fill="#F8FAF8" stroke="#D9E2D9"/>
+  <rect x="0" y="0" width="360" height="34" rx="10" fill="#EEF3EE"/>
+  <rect x="0" y="24" width="360" height="10" fill="#EEF3EE"/>
+  <circle cx="16" cy="17" r="4" fill="#942392"/>
+  <text x="28" y="21" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#1F2A1F">方式 A：Tailscale Funnel（零域名）</text>
+  <text x="344" y="21" text-anchor="end" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="10" fill="#53614F">自动生成 HTTPS 域名</text>
+  
+    <rect x="20" y="48" width="320" height="106" rx="8" fill="#1F2A1F"/>
+    <text x="32" y="70" font-family="monospace" font-size="11" fill="#8CC8A4">$ tailscale funnel --bg 3456</text>
+    <text x="32" y="92" font-family="monospace" font-size="10.5" fill="#FFFFFF">Available on the internet:</text>
+    <text x="32" y="110" font-family="monospace" font-size="11" fill="#F8EAF7">https://my-pc.tailxxx.ts.net/</text>
+    <text x="32" y="134" font-family="system-ui, sans-serif" font-size="10" fill="#D9E2D9">优点：免买域名、自动 HTTPS 证书；需设备配对码才能访问 API</text>
+  
+</svg>

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 170" fill="none">
+  <rect width="360" height="170" rx="10" fill="#F8FAF8" stroke="#D9E2D9"/>
+  <rect x="0" y="0" width="360" height="34" rx="10" fill="#EEF3EE"/>
+  <rect x="0" y="24" width="360" height="10" fill="#EEF3EE"/>
+  <circle cx="16" cy="17" r="4" fill="#942392"/>
+  <text x="28" y="21" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#1F2A1F">方式 B：Cloudflare Tunnel（自有域名）</text>
+  <text x="344" y="21" text-anchor="end" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="10" fill="#53614F">cloudflared 隧道</text>
+  
+    <rect x="18" y="54" width="90" height="54" rx="6" fill="#FFFFFF" stroke="#D9E2D9"/>
+    <text x="63" y="78" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="#1F2A1F">手机 App</text>
+    <text x="63" y="94" text-anchor="middle" font-family="monospace" font-size="8.5" fill="#53614F">praxis.你的域名</text>
+    <path d="M112 81h28" stroke="#942392" stroke-width="1.8" stroke-dasharray="3 2"/>
+    <rect x="144" y="54" width="84" height="54" rx="6" fill="#FFF7ED" stroke="#FDBA74"/>
+    <text x="186" y="78" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="#C2410C">Cloudflare</text>
+    <text x="186" y="94" text-anchor="middle" font-family="system-ui, sans-serif" font-size="9" fill="#C2410C">HTTPS 边缘隧道</text>
+    <path d="M232 81h24" stroke="#1F7A4C" stroke-width="1.8"/>
+    <rect x="260" y="54" width="82" height="54" rx="6" fill="#FFFFFF" stroke="#D9E2D9"/>
+    <text x="301" y="78" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="#1F2A1F">本机 Praxis</text>
+    <text x="301" y="94" text-anchor="middle" font-family="monospace" font-size="8.5" fill="#1F7A4C">127.0.0.1:3456</text>
+    <text x="18" y="132" font-family="system-ui, sans-serif" font-size="9.5" fill="#53614F">无需开路由器端口；配对码鉴权依然生效，他人无码无法调取数据</text>
+  
+</svg>

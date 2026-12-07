@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 170" fill="none">
+  <rect width="360" height="170" rx="10" fill="#F8FAF8" stroke="#D9E2D9"/>
+  <rect x="0" y="0" width="360" height="34" rx="10" fill="#EEF3EE"/>
+  <rect x="0" y="24" width="360" height="10" fill="#EEF3EE"/>
+  <circle cx="16" cy="17" r="4" fill="#942392"/>
+  <text x="28" y="21" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#1F2A1F">2. Windows 防火墙放行</text>
+  <text x="344" y="21" text-anchor="end" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="10" fill="#53614F">首次开启时</text>
+  
+    <rect x="44" y="44" width="272" height="114" rx="8" fill="#FFFFFF" stroke="#9AA5B1" stroke-width="1.2"/>
+    <text x="58" y="64" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1F2A1F">Windows 安全中心警报</text>
+    <text x="58" y="81" font-family="system-ui, sans-serif" font-size="10" fill="#53614F">Windows Defender 防火墙已阻止 Praxis 部分功能</text>
+    <rect x="58" y="92" width="12" height="12" rx="2" fill="#1F7A4C"/>
+    <path d="M61 98l2 2 4-4" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="76" y="102" font-family="system-ui, sans-serif" font-size="10" fill="#1F2A1F">专用网络（家庭或工作 Wi-Fi）</text>
+    <rect x="224" y="124" width="78" height="24" rx="5" fill="#1F7A4C"/>
+    <text x="263" y="140" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF">允许访问</text>
+  
+</svg>

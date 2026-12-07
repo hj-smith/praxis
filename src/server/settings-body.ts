@@ -23,11 +23,15 @@ import type {
 	GeneralSettings,
 	DictationSettings,
 	GraphSettings,
+	IllustrateSettings,
+	ImageSourceMode,
 	ModelsSettings,
 	ModelSlot,
+	RemoteAccessSettings,
 	RoleModelOverride,
+	SpeechSettings,
 } from "../core/settings.ts";
-import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, HEADING_WEIGHT_RANGE, MODEL_PICK_SLOTS, parseFileAccessPreferences, PROSE_FONT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE } from "../core/settings.ts";
+import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, HEADING_WEIGHT_RANGE, IMAGE_SOURCE_MODES, MODEL_PICK_SLOTS, normalizeBaseUrl, parseFileAccessPreferences, PROSE_FONT_RANGE, REMOTE_ACCESS_PORT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE } from "../core/settings.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
@@ -461,6 +465,50 @@ export function parseCustomModelOverridesBody(
 	return { ok: true, settings: out };
 }
 
+export function parseIllustrateSettingsBody(body: unknown): SettingsBodyResult<IllustrateSettings> {
+	const raw = asRecord(body);
+	if (!raw) return { ok: false, error: "Invalid JSON body" };
+	const settings: IllustrateSettings = {};
+	if (raw.source !== undefined) {
+		if (typeof raw.source !== "string" || !(IMAGE_SOURCE_MODES as readonly string[]).includes(raw.source)) {
+			return { ok: false, error: `source must be one of ${IMAGE_SOURCE_MODES.join(", ")}` };
+		}
+		settings.source = raw.source as ImageSourceMode;
+	}
+	if (raw.baseUrl !== undefined) {
+		if (typeof raw.baseUrl !== "string") return { ok: false, error: "baseUrl must be a string" };
+		const trimmed = raw.baseUrl.trim();
+		if (trimmed) {
+			const normalized = normalizeBaseUrl(trimmed);
+			if (!normalized) return { ok: false, error: "baseUrl must be a valid http or https URL" };
+			settings.baseUrl = normalized;
+		}
+	}
+	if (raw.model !== undefined) {
+		if (typeof raw.model !== "string") return { ok: false, error: "model must be a string" };
+		if (raw.model.trim()) settings.model = raw.model.trim();
+	}
+	return { ok: true, settings };
+}
+
+export function parseRemoteAccessSettingsBody(body: unknown): SettingsBodyResult<RemoteAccessSettings> {
+	const raw = asRecord(body);
+	if (!raw) return { ok: false, error: "Invalid JSON body" };
+	const settings: RemoteAccessSettings = {};
+	if (raw.enabled !== undefined) {
+		if (typeof raw.enabled !== "boolean") return { ok: false, error: "enabled must be true or false" };
+		settings.enabled = raw.enabled;
+	}
+	if (raw.port !== undefined) {
+		if (typeof raw.port !== "number" || !Number.isInteger(raw.port)
+			|| raw.port < REMOTE_ACCESS_PORT_RANGE[0] || raw.port > REMOTE_ACCESS_PORT_RANGE[1]) {
+			return { ok: false, error: `port must be an integer between ${REMOTE_ACCESS_PORT_RANGE[0]} and ${REMOTE_ACCESS_PORT_RANGE[1]}` };
+		}
+		settings.port = raw.port;
+	}
+	return { ok: true, settings };
+}
+
 /** The section→parser map for PUT /api/settings/[section]. The custom endpoint
  *  is NOT a section — it connects via POST /api/custom-provider. */
 export const SETTINGS_SECTIONS = {
@@ -473,6 +521,9 @@ export const SETTINGS_SECTIONS = {
 	dictation: parseDictationSettingsBody,
 	claudeCode: parseClaudeCodeSettingsBody,
 	antigravity: parseClaudeCodeSettingsBody,
+	speech: parseClaudeCodeSettingsBody,
+	illustrate: parseIllustrateSettingsBody,
+	remoteAccess: parseRemoteAccessSettingsBody,
 } as const;
 
 export type SettingsSectionName = keyof typeof SETTINGS_SECTIONS;

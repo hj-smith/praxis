@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 170" fill="none">
+  <rect width="360" height="170" rx="10" fill="#F8FAF8" stroke="#D9E2D9"/>
+  <rect x="0" y="0" width="360" height="34" rx="10" fill="#EEF3EE"/>
+  <rect x="0" y="24" width="360" height="10" fill="#EEF3EE"/>
+  <circle cx="16" cy="17" r="4" fill="#942392"/>
+  <text x="28" y="21" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#1F2A1F">3. 在 Praxis 选 Tailscale 地址配对</text>
+  <text x="344" y="21" text-anchor="end" font-family="system-ui, -apple-system, 'Microsoft YaHei', sans-serif" font-size="10" fill="#53614F">100.x 或 MagicDNS</text>
+  
+    <rect x="20" y="48" width="320" height="106" rx="8" fill="#FFFFFF" stroke="#D9E2D9"/>
+    <rect x="34" y="60" width="292" height="24" rx="5" fill="#F8EAF7" stroke="#942392"/>
+    <text x="44" y="76" font-family="monospace" font-size="10.5" fill="#942392">http://100.108.61.44:3456  (已选中)</text>
+    <rect x="34" y="90" width="292" height="24" rx="5" fill="#F8FAF8" stroke="#D9E2D9"/>
+    <text x="44" y="106" font-family="monospace" font-size="10.5" fill="#1F2A1F">http://my-pc.tailxxx.ts.net:3456</text>
+    <text x="34" y="136" font-family="system-ui, sans-serif" font-size="10" fill="#53614F">手机打开「电脑地址与配对配置」输入该地址 + 6 位配对码</text>
+  
+</svg>

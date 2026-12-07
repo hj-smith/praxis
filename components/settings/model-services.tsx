@@ -12,6 +12,7 @@ import {
   type ModelCatalogEntry,
 } from "@/src/core";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
+import { GatewayGuide } from "./gateway-guide";
 type Provider = Omit<ModelService, "models"> & { models: (ServiceModel & { offline?: boolean })[]; keyPresent?: boolean; keySource?: string; keyNeedsReentry?: boolean };
 type View = { authError?: string } & {
   providers: Provider[];
@@ -198,6 +199,10 @@ export function ModelServicesPanel() {
           {t("services.add")}
         </button>
       </div>
+      <GatewayGuide
+        onConnected={() => { void load(); }}
+        onAddManual={() => choose({ ...blank, type: "openai", authMode: "apiKey" })}
+      />
       <div className="grid min-w-0 gap-4 md:grid-cols-[11rem_minmax(0,1fr)]">
         <nav
           className="flex gap-1 overflow-x-auto md:flex-col"

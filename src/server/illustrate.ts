@@ -7,7 +7,10 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { PATHS } from "../../config.ts";
 import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
 import { resolveSlot } from "../core/settings-resolution.ts";
-import type { UserSettings } from "../core/settings.ts";
+import type { ImageSourceMode, UserSettings } from "../core/settings.ts";
+import { inspectAntigravityInstallation } from "../agent/antigravity/installation.ts";
+import { antigravityAvailable } from "./antigravity-config.ts";
+import { IMAGE_API_KEY_ENV, keyStatuses, keyValue } from "./keys.ts";
 import {
 	sanitizeInlineSvg,
 	type IllustrateInput,
@@ -96,9 +99,55 @@ interface MagpieImagesResponse {
 	error?: { message?: string } | string;
 }
 
+export const OPENAI_IMAGES_BASE_URL = "https://api.openai.com/v1";
+export const OPENAI_DEFAULT_IMAGE_MODEL = "gpt-image-1";
+
 export function resolveMagpieBaseUrl(override?: string): string {
 	const raw = (override ?? process.env.LH_MAGPIE_BASE_URL ?? process.env.LH_DEFAULT_GATEWAY_URL ?? "").trim();
 	return raw.replace(/\/+$/, "");
+}
+
+function isAntigravityImageModel(id: string): boolean {
+	return /image|imagen|banana/i.test(id);
+}
+
+export interface IllustrateConfigSnapshot {
+	source: ImageSourceMode;
+	baseUrl: string;
+	model: string;
+	customKeyPresent: boolean;
+	customKeyMasked: string | null;
+	openaiKeyPresent: boolean;
+	envConfigured: boolean;
+	envBaseUrl: string;
+	antigravityAvailable: boolean;
+	antigravityImageModels: { id: string; label: string }[];
+}
+
+export async function getIllustrateConfig(): Promise<IllustrateConfigSnapshot> {
+	const settings = stores.settingsStore.readSettings();
+	const cfg = settings?.illustrate;
+	const statuses = keyStatuses();
+	const customKey = statuses.find((s) => s.id === IMAGE_API_KEY_ENV);
+	const openaiKeyPresent = Boolean(keyValue("OPENAI_API_KEY")?.trim());
+	const envBaseUrl = resolveMagpieBaseUrl();
+	const agyEnabled = antigravityAvailable();
+	const agyStatus = agyEnabled ? await inspectAntigravityInstallation() : { state: "not-found" as const };
+	const agyImageModels = agyStatus.state === "ready"
+		? agyStatus.models.filter((m) => isAntigravityImageModel(m.id))
+		: [];
+	return {
+		source: cfg?.source ?? "auto",
+		baseUrl: cfg?.baseUrl ?? "",
+		model: cfg?.model ?? "",
+		customKeyPresent: Boolean(customKey?.present),
+		customKeyMasked: customKey?.masked ?? null,
+		openaiKeyPresent,
+		envConfigured: Boolean(envBaseUrl),
+		envBaseUrl,
+		antigravityAvailable: agyEnabled,
+		antigravityImageModels: agyImageModels,
+	};
 }
 
 export function formatIllustrationModelBadge(modelId: string): string {
@@ -195,6 +244,7 @@ async function callSingleMagpieModel(args: {
 	model: string;
 	prompt: string;
 	magpieBaseUrl: string;
+	apiKey?: string;
 	fetchFn: typeof fetch;
 	timeoutMs: number;
 	signal?: AbortSignal;
@@ -203,7 +253,7 @@ async function callSingleMagpieModel(args: {
 	const headers: Record<string, string> = {
 		"Content-Type": "application/json",
 	};
-	const apiKey = process.env.LH_MAGPIE_API_KEY?.trim();
+	const apiKey = (args.apiKey ?? process.env.LH_MAGPIE_API_KEY)?.trim();
 	if (apiKey) {
 		headers.Authorization = `Bearer ${apiKey}`;
 	}
@@ -287,16 +337,69 @@ export async function generateEducationalImage(
 	opts?: IllustrateRuntimeOptions,
 ): Promise<IllustrateItem> {
 	const fetchFn = opts?.fetchImpl ?? globalThis.fetch;
-	const magpieBaseUrl = resolveMagpieBaseUrl(opts?.magpieBaseUrl);
-	if (!magpieBaseUrl) throw new Error("尚未配置图片生成服务。可以先使用图示或搜索参考图。");
+	const settings = opts?.readSettings ? opts.readSettings() : stores.settingsStore.readSettings();
+	const cfg = settings?.illustrate;
+	const explicitOverride = opts?.magpieBaseUrl !== undefined;
+	const source: ImageSourceMode = explicitOverride ? "env" : (cfg?.source ?? "auto");
+	const envBaseUrl = resolveMagpieBaseUrl(opts?.magpieBaseUrl);
+	const customBaseUrl = cfg?.baseUrl?.trim().replace(/\/+$/, "") ?? "";
+	const customApiKey = keyValue(IMAGE_API_KEY_ENV)?.trim();
+	const openaiApiKey = keyValue("OPENAI_API_KEY")?.trim();
+
+	let targetBaseUrl = "";
+	let targetApiKey: string | undefined;
+	let candidateModels: readonly string[] = [];
+
+	if (source === "env") {
+		if (!envBaseUrl) throw new Error("未检测到环境变量 LH_MAGPIE_BASE_URL。请在设置中切换其他 AI 配图来源，或先配置环境变量。");
+		targetBaseUrl = envBaseUrl;
+		targetApiKey = process.env.LH_MAGPIE_API_KEY?.trim();
+		const requested = input.model ?? PRIMARY_ILLUSTRATE_MODEL;
+		candidateModels = requested === PRIMARY_ILLUSTRATE_MODEL
+			? [PRIMARY_ILLUSTRATE_MODEL, FALLBACK_ILLUSTRATE_MODEL]
+			: [requested];
+	} else if (source === "openai") {
+		if (!openaiApiKey) throw new Error("尚未填写 OpenAI API 密钥。请先在「设置 → 服务商」中添加 OpenAI 密钥。");
+		targetBaseUrl = OPENAI_IMAGES_BASE_URL;
+		targetApiKey = openaiApiKey;
+		candidateModels = [cfg?.model?.trim() || OPENAI_DEFAULT_IMAGE_MODEL];
+	} else if (source === "custom") {
+		if (!customBaseUrl) throw new Error("尚未填写自定义图片接口地址。请在「设置 → AI 配图」中填写 Base URL。");
+		targetBaseUrl = customBaseUrl;
+		targetApiKey = customApiKey;
+		candidateModels = [cfg?.model?.trim() || OPENAI_DEFAULT_IMAGE_MODEL];
+	} else if (source === "antigravity") {
+		if (!antigravityAvailable()) throw new Error("Antigravity 尚未启用或未登录，无法使用其图片模型。");
+		const status = await inspectAntigravityInstallation();
+		const imageModels = status.state === "ready" ? status.models.filter((m) => isAntigravityImageModel(m.id)) : [];
+		if (imageModels.length === 0) {
+			throw new Error("当前 Antigravity CLI 未开放图片生成模型，请在设置中改用 OpenAI 密钥或自定义图片接口。");
+		}
+		throw new Error("当前 Antigravity CLI 仅支持对话与音频直听，请在设置中选择 OpenAI 或自定义图片接口生成配图。");
+	} else {
+		// auto: env (or explicit test override) → custom endpoint → OpenAI key
+		if (envBaseUrl) {
+			targetBaseUrl = envBaseUrl;
+			targetApiKey = process.env.LH_MAGPIE_API_KEY?.trim();
+			const requested = input.model ?? PRIMARY_ILLUSTRATE_MODEL;
+			candidateModels = requested === PRIMARY_ILLUSTRATE_MODEL
+				? [PRIMARY_ILLUSTRATE_MODEL, FALLBACK_ILLUSTRATE_MODEL]
+				: [requested];
+		} else if (customBaseUrl) {
+			targetBaseUrl = customBaseUrl;
+			targetApiKey = customApiKey;
+			candidateModels = [cfg?.model?.trim() || OPENAI_DEFAULT_IMAGE_MODEL];
+		} else if (openaiApiKey) {
+			targetBaseUrl = OPENAI_IMAGES_BASE_URL;
+			targetApiKey = openaiApiKey;
+			candidateModels = [cfg?.model?.trim() || OPENAI_DEFAULT_IMAGE_MODEL];
+		} else {
+			throw new Error("尚未配置 AI 配图服务。请在「设置 → 模型服务 → AI 配图」中填写 OpenAI 密钥或自定义图片接口。");
+		}
+	}
+
 	const illustrationsDir = opts?.illustrationsDir ?? PATHS.illustrations;
 	const timeoutMs = opts?.timeoutMs ?? IMAGE_GENERATION_TIMEOUT_MS;
-	const requestedModel = input.model ?? PRIMARY_ILLUSTRATE_MODEL;
-
-	const candidateModels =
-		requestedModel === PRIMARY_ILLUSTRATE_MODEL
-			? ([PRIMARY_ILLUSTRATE_MODEL, FALLBACK_ILLUSTRATE_MODEL] as const)
-			: ([requestedModel] as const);
 
 	const errors: string[] = [];
 	let generated: { bytes: Buffer; mimeHint?: string; modelUsed: string } | null = null;
@@ -309,7 +412,8 @@ export async function generateEducationalImage(
 			generated = await callSingleMagpieModel({
 				model: candidate,
 				prompt: input.prompt,
-				magpieBaseUrl,
+				magpieBaseUrl: targetBaseUrl,
+				apiKey: targetApiKey,
 				fetchFn,
 				timeoutMs,
 				signal: opts?.signal,

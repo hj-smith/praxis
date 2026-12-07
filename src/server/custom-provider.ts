@@ -282,7 +282,7 @@ const META_CONTEXT_KEYS = ["n_ctx"] as const;
 
 /** Pull models from a list response (objects with `id` or bare strings), each
  *  with detected image + token limits. Null if the shape is unrecognized. */
-function extractModels(body: unknown): CustomModel[] | null {
+export function extractModels(body: unknown): CustomModel[] | null {
 	const rows = modelRows(body);
 	if (rows === null) return null;
 	if (rows.length > 10_000) throw new CustomBodyLimitError("Model list exceeds 10000 entries");
