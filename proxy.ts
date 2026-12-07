@@ -26,9 +26,12 @@ export function proxy(request: NextRequest) {
 		if (allowedMethod && allowed) {
 			const headers = new Headers(request.headers);
 			const locale = host ? request.nextUrl.searchParams.get("locale") : null;
+			const theme = host ? request.nextUrl.searchParams.get("theme") : null;
 			headers.set("x-praxis-plugin-host", host ? "1" : "0");
 			headers.delete("x-praxis-plugin-locale");
+			headers.delete("x-praxis-plugin-theme");
 			if (locale === "en" || locale === "zh-CN") headers.set("x-praxis-plugin-locale", locale);
+			if (theme === "dark" || theme === "light") headers.set("x-praxis-plugin-theme", theme);
 			const response = NextResponse.next({ request: { headers } });
 			if (host && device && !browser) response.headers.set("set-cookie", pluginDeviceCookie(request, device));
 			return response;

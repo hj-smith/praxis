@@ -1,3 +1,4 @@
 // Deliberately served as a native browser module, outside the Next bundle.
 // Plugins are trusted local code, not sandboxed modules.
-window.__lhImportPlugin = (url) => import(url);
+const base = new URL(".", import.meta.url);
+window.__lhImportPlugin = (url) => (typeof url === "string" && url.startsWith("/") && !url.startsWith("//") && !url.startsWith(base.pathname) ? import(new URL(url.slice(1), base).href) : import(url));

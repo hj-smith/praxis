@@ -113,8 +113,9 @@ describe("proxy", () => {
 		withEnv(browserEnv, () => {
 			const base = "http://localhost:3000/api/praxis-plugin";
 			assert.equal(proxy(new NextRequest(`${base}/start?chat=class`)).status, 403);
-			const host = proxy(new NextRequest(`${base}/host?chat=class`));
+			const host = proxy(new NextRequest(`${base}/host?chat=class&theme=dark`));
 			assert.equal(host.headers.get("x-middleware-request-x-praxis-plugin-host"), "1");
+			assert.equal(host.headers.get("x-middleware-request-x-praxis-plugin-theme"), "dark");
 			assert.equal(host.headers.get("set-cookie"), null);
 			const local = proxy(new NextRequest(`${base}/drawing-pad/call`, { method: "POST", headers: { origin: "http://localhost:3000", "sec-fetch-site": "same-origin" } }));
 			assert.equal(local.headers.get("x-middleware-next"), "1");

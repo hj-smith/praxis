@@ -7,7 +7,7 @@
  * first, so this never bakes into a prerender).
  */
 
-import { activeThemeVars, isBuiltinThemeId, modeThemeId, resolveTheme, type AppearanceSettings, type Theme } from "../core";
+import { activeThemeVars, isBuiltinThemeId, modeThemeId, PRAXIS_DARK_THEME_ID, PRAXIS_LIGHT_THEME_ID, resolveTheme, type AppearanceSettings, type Theme, type ThemeMode } from "../core";
 import { themeStore } from "../store/themes.ts";
 import { readSettings } from "../store/settings.ts";
 import { StoreFileError } from "../store/read-file.ts";
@@ -30,12 +30,16 @@ function displayOnly<T>(read: () => T, unreadable: T): T {
 	}
 }
 
-export function readThemeBoot(): ThemeBoot {
+export function readThemeBoot(forcedMode?: ThemeMode): ThemeBoot {
 	// First paint only: a broken settings or theme file shows the factory
 	// look here and its reason in Settings; nothing is written back.
 	const appearance = displayOnly(() => readSettings()?.appearance, undefined);
 	const id = modeThemeId(appearance);
 	const custom = id && !isBuiltinThemeId(id) ? displayOnly(() => themeStore.readTheme(id), null) : null;
-	const theme = resolveTheme(id, custom ? [custom] : [], appearance);
-	return { appearance, theme, vars: activeThemeVars(theme, appearance) };
+	const resolved = resolveTheme(id, custom ? [custom] : [], appearance);
+	if (forcedMode && resolved.mode !== forcedMode) {
+		const matched = resolveTheme(forcedMode === "light" ? PRAXIS_LIGHT_THEME_ID : PRAXIS_DARK_THEME_ID, [], appearance);
+		return { appearance, theme: matched, vars: activeThemeVars(matched, undefined) };
+	}
+	return { appearance, theme: resolved, vars: activeThemeVars(resolved, appearance) };
 }

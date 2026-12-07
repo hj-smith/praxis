@@ -49,28 +49,58 @@ const host: PluginHost = {
 	},
 };
 
-export function MobilePluginWorkspace({ pluginId, viewId, settings, codeBlock }: { pluginId?: string; viewId?: string; settings: boolean; codeBlock: boolean }) {
+export function MobilePluginWorkspace({ pluginId, viewId, settings, codeBlock, inline = false }: { pluginId?: string; viewId?: string; settings: boolean; codeBlock: boolean; inline?: boolean }) {
 	return <InteractionLayersProvider><SessionPluginsProvider host={host}>
-		{codeBlock ? <WorkspaceCodeBlock /> : <Workspace pluginId={pluginId} viewId={viewId} settings={settings} />}
+		{codeBlock ? <WorkspaceCodeBlock inline={inline} /> : <Workspace pluginId={pluginId} viewId={viewId} settings={settings} />}
 	</SessionPluginsProvider></InteractionLayersProvider>;
 }
 
-function WorkspaceCodeBlock() {
+function WorkspaceCodeBlock({ inline }: { inline: boolean }) {
 	const { locale } = useI18n();
 	const en = locale === "en";
 	const { snapshot } = usePlugins();
-	const [block, setBlock] = useState<{ language: string; source: string }>();
+	const wrapRef = useRef<HTMLElement>(null);
+	const [block, setBlock] = useState<{ language: string; source: string } | undefined>(() =>
+		typeof window === "undefined" ? undefined : (window as Window & { __praxisMobileCode?: { language: string; source: string } }).__praxisMobileCode);
 	useEffect(() => {
-		const receive = (event: Event) => setBlock((event as CustomEvent<{ language: string; source: string }>).detail);
-		const close = (event: KeyboardEvent) => { if (event.key === "Escape") notify({ type: "close" }); };
+		const w = window as Window & { __praxisMobileCode?: { language: string; source: string } };
+		if (w.__praxisMobileCode) setBlock(w.__praxisMobileCode);
+		const receive = (event: Event) => {
+			const detail = (event as CustomEvent<{ language: string; source: string }>).detail;
+			w.__praxisMobileCode = detail;
+			setBlock(detail);
+		};
+		const close = (event: KeyboardEvent) => { if (!inline && event.key === "Escape") notify({ type: "close" }); };
 		window.addEventListener("praxis-mobile-code", receive);
 		window.addEventListener("keydown", close);
 		notify({ type: "block-ready" });
 		return () => { window.removeEventListener("praxis-mobile-code", receive); window.removeEventListener("keydown", close); };
-	}, []);
-	return <main className="min-h-dvh bg-background p-4 text-foreground">
-		{snapshot.loading || !block ? <p role="status">{en ? "Preparing plugin preview…" : "正在准备插件图块"}</p> : <PluginCodeBlock {...block} meta="" incomplete={false}
-			fallback={<><p className="mb-3 text-sm text-muted-foreground">{en ? "Preview is unavailable. The source is shown below." : "这类图块当前不可渲染，可查看原文。"}</p><pre className="overflow-x-auto text-sm">{block.source}</pre></>} />}
+	}, [inline]);
+	useEffect(() => {
+		const el = wrapRef.current;
+		if (!el || snapshot.loading || !block) return;
+		const registered = snapshot.codeBlocks.some(entry => entry.renderer.language === block.language);
+		let lastKey = "";
+		const measure = () => {
+			const settled = !registered || Boolean(el.querySelector(".rich-code-blocks--rendered, [role='alert']"));
+			const h = Math.max(Math.ceil(el.getBoundingClientRect().height), el.scrollHeight);
+			const key = `${h}:${settled ? 1 : 0}`;
+			if (h > 0 && key !== lastKey) {
+				lastKey = key;
+				notify({ type: "block-size", height: h, settled });
+			}
+		};
+		measure();
+		const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : undefined;
+		ro?.observe(el);
+		const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(measure) : undefined;
+		mo?.observe(el, { childList: true, subtree: true, attributes: true });
+		void document.fonts?.ready.then(measure);
+		return () => { ro?.disconnect(); mo?.disconnect(); };
+	}, [block, snapshot.codeBlocks, snapshot.loading]);
+	return <main ref={wrapRef} className={inline ? "bg-background text-foreground" : "min-h-dvh bg-background p-4 text-foreground"}>
+		{snapshot.loading || !block ? <p role="status" className={inline ? "p-3 text-xs text-muted-foreground" : undefined}>{en ? "Preparing plugin preview…" : "正在准备插件图块"}</p> : <PluginCodeBlock {...block} meta="" incomplete={false}
+			fallback={<div className={inline ? "p-3" : undefined}><p className="mb-3 text-sm text-muted-foreground">{en ? "Preview is unavailable. The source is shown below." : "这类图块当前不可渲染，可查看原文。"}</p><pre className="overflow-x-auto text-sm">{block.source}</pre></div>} />}
 	</main>;
 }
 

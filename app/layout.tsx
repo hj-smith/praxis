@@ -34,11 +34,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// record and the theme files are per-machine disk state — without it a
 	// prerendered route (settings) would bake the BUILD machine's record.
 	await connection();
-	const { appearance, theme, vars } = readThemeBoot();
 	const requestHeaders = await headers();
 	const acceptLanguage = requestHeaders.get("accept-language") ?? "en";
 	const pluginHost = requestHeaders.get("x-praxis-plugin-host") === "1";
 	const pluginLocale = pluginHost ? requestHeaders.get("x-praxis-plugin-locale") : null;
+	const pluginTheme = pluginHost ? requestHeaders.get("x-praxis-plugin-theme") : null;
+	const { appearance, theme, vars } = readThemeBoot(pluginTheme === "dark" || pluginTheme === "light" ? pluginTheme : undefined);
 	const locale = pluginLocale === "en" || pluginLocale === "zh-CN"
 		? pluginLocale
 		: resolveLocale(appearance?.language ?? "auto", acceptLanguage.split(",")[0]!.split(";")[0]!.trim());
