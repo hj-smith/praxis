@@ -3,16 +3,13 @@
  *
  * One engine owns the equilibrium: the merge-time incremental settle AND
  * the live drag physics run the SAME force set (links as springs, charge
- * repulsion, weak gravity), so the positions ledger and the transient
- * simulation agree on what "resting" means. (FA2 was replaced after a
- * research round: it has no annealing/pinning/settle model and mixing it
- * with a different live engine visibly re-flows the graph on every drag.)
+ * repulsion, weak gravity). A merge settles the regions that gained nodes
+ * in their local frame. The live view also separates adjacent regions.
  *
  * Layout EVOLVES instead of reshuffling (Option A): each settle warm-starts
  * from the positions ledger and spring-ties every previously-positioned
- * node toward its anchor (a per-node anchor force). New nodes seed near
- * their positioned neighbors; orphans seed on the rim OUTSIDE the core and
- * are anchored there, so they read as "not yet connected knowledge".
+ * node in a growing region toward its anchor. New connected nodes seed
+ * near their positioned neighbors, and orphans seed on their region's rim.
  *
  * Design constraints (kept deliberately, for live physics):
  *  - PURE: no fs, no server types — this module runs server-side (the
@@ -189,6 +186,7 @@ export const INCREMENTAL_GRAVITY = 0.12;
  *  compact enough to read as blobs, weak enough that cluster shape is
  *  still the edge network's). */
 export const CLUSTER_PULL_STRENGTH = 0.15;
+const REGION_GAP = LINK_DISTANCE * 3;
 
 /**
  * The one force set. Returns a STOPPED simulation — callers drive it
@@ -210,6 +208,16 @@ export function createGraphSimulation(
 	}
 	const linkStrength = options.linkStrength ?? 1;
 	const linkDistance = options.linkDistance ?? LINK_DISTANCE;
+	const cp = options.clusterPull;
+	const clusterIdx = new Map<string, number>();
+	cp?.clusters.forEach((cluster, i) => {
+		for (const id of cluster.members) clusterIdx.set(id, i);
+	});
+	const crossesRegion = (link: SimLink): boolean => {
+		const from = clusterIdx.get(impLinkId(link.source));
+		const to = clusterIdx.get(impLinkId(link.target));
+		return from !== undefined && to !== undefined && from !== to;
+	};
 
 	const sim = forceSimulation<LayoutNode, SimLink>(nodes)
 		.force(
@@ -224,13 +232,14 @@ export function createGraphSimulation(
 				// base distance, default or user-tuned alike.
 				.distance(
 					(l) =>
+						crossesRegion(l) ? linkDistance * 3 :
 						impLinkId(l.source).startsWith(IMP_ID_PREFIX) || impLinkId(l.target).startsWith(IMP_ID_PREFIX)
 							? linkDistance / 2
 							: linkDistance,
 				)
 				.strength(
 					(l) =>
-						(linkStrength * 1) /
+						(linkStrength * (crossesRegion(l) ? 0.1 : 1)) /
 						Math.min(degree.get((l.source as LayoutNode).id) ?? 1, degree.get((l.target as LayoutNode).id) ?? 1),
 				),
 		)
@@ -338,12 +347,7 @@ export function createGraphSimulation(
 	// Cluster centroid pull: the membership index is resolved ONCE (nodes
 	// don't change clusters mid-sim); each tick is two allocation-free
 	// O(n) passes (sum, then pull). Singletons (<2 members) skip themselves.
-	const cp = options.clusterPull;
 	if (cp && cp.strength > 0 && cp.clusters.length > 0) {
-		const clusterIdx = new Map<string, number>();
-		cp.clusters.forEach((c, i) => {
-			for (const id of c.members) clusterIdx.set(id, i);
-		});
 		const nodeCluster = nodes.map((n) => clusterIdx.get(n.id) ?? -1);
 		const k = cp.clusters.length;
 		const sumX = new Float64Array(k);
@@ -399,6 +403,44 @@ export function createGraphSimulation(
 				}
 			}
 		});
+		if (mode === "off" && k > 1) {
+			// Resolve contact between envelopes as a common velocity for each
+			// region. This translates a region without stretching its internal edges.
+			const bounds = Array.from({ length: k }, emptyBounds);
+			const dx = new Float64Array(k);
+			const dy = new Float64Array(k);
+			sim.force("regionSeparation", (alpha: number) => {
+				for (const box of bounds) resetBounds(box);
+				dx.fill(0);
+				dy.fill(0);
+				for (const node of nodes) {
+					const index = clusterIdx.get(node.id);
+					if (index !== undefined) extendBounds(bounds[index]!, node.x!, node.y!);
+				}
+				for (let i = 0; i < k; i++) {
+					const a = bounds[i]!;
+					if (a.minX === Infinity) continue;
+					for (let j = i + 1; j < k; j++) {
+						const b = bounds[j]!;
+						if (b.minX === Infinity) continue;
+						const x = Math.min(a.maxX - b.minX, b.maxX - a.minX) + REGION_GAP;
+						const y = Math.min(a.maxY - b.minY, b.maxY - a.minY) + REGION_GAP;
+						if (x <= 0 || y <= 0) continue;
+						const axis = x <= y ? dx : dy;
+						const direction = (axis === dx ? a.minX + a.maxX <= b.minX + b.maxX : a.minY + a.maxY <= b.minY + b.maxY) ? 1 : -1;
+						const impulse = direction * Math.min(x, y) * strength * alpha;
+						axis[i] = axis[i]! - impulse;
+						axis[j] = axis[j]! + impulse;
+					}
+				}
+				for (const node of nodes) {
+					const index = clusterIdx.get(node.id);
+					if (index === undefined) continue;
+					node.vx = node.vx! + dx[index]!;
+					node.vy = node.vy! + dy[index]!;
+				}
+			});
+		}
 	}
 
 	// ── Inference-depth anchoring ────────────────────────────────────────
@@ -474,6 +516,111 @@ export interface IncrementalLayoutOptions {
 	impLinks?: ReadonlyArray<ImpLink>;
 	/** Opening a view fixes existing positions and only places new nodes. */
 	placeMissingOnly?: boolean;
+}
+
+interface Bounds { minX: number; maxX: number; minY: number; maxY: number }
+
+function emptyBounds(): Bounds {
+	return { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+}
+
+function resetBounds(bounds: Bounds): void {
+	bounds.minX = bounds.minY = Infinity;
+	bounds.maxX = bounds.maxY = -Infinity;
+}
+
+function extendBounds(bounds: Bounds, x: number, y: number): void {
+	bounds.minX = Math.min(bounds.minX, x);
+	bounds.maxX = Math.max(bounds.maxX, x);
+	bounds.minY = Math.min(bounds.minY, y);
+	bounds.maxY = Math.max(bounds.maxY, y);
+}
+
+function positionBounds(positions: Iterable<Position>): Bounds {
+	const bounds = emptyBounds();
+	for (const { x, y } of positions) extendBounds(bounds, x, y);
+	return bounds;
+}
+
+/** Fit a newly settled region against the nearest side of the occupied envelope. */
+function packRegion(local: ReadonlyMap<string, Position>, occupied: ReadonlyMap<string, Position>, preference?: Position): Map<string, Position> {
+	if (!occupied.size) return new Map(local);
+	const a = positionBounds(occupied.values());
+	const b = positionBounds(local.values());
+	const cx = (b.minX + b.maxX) / 2;
+	const cy = (b.minY + b.maxY) / 2;
+	const target = preference ?? { x: (a.minX + a.maxX) / 2, y: (a.minY + a.maxY) / 2 };
+	const shifts = [
+		{ x: a.maxX + REGION_GAP - b.minX, y: target.y - cy },
+		{ x: a.minX - REGION_GAP - b.maxX, y: target.y - cy },
+		{ x: target.x - cx, y: a.maxY + REGION_GAP - b.minY },
+		{ x: target.x - cx, y: a.minY - REGION_GAP - b.maxY },
+	];
+	const distance = ({ x, y }: Position) => Math.hypot(cx + x - target.x, cy + y - target.y);
+	const shift = shifts.reduce((best, next) => distance(next) < distance(best) ? next : best);
+	return new Map(Array.from(local, ([id, { x, y }]) => [id, { x: x + shift.x, y: y + shift.y }]));
+}
+
+interface LayoutRegion {
+	nodes: Array<Pick<GraphNode, "id">>;
+	edges: LayoutEdge[];
+	logical: LayoutEdge[];
+	external: Set<string>;
+}
+
+/** Settle only regions that received nodes. Existing regions are the occupied frame. */
+function settleRegions(
+	nodes: ReadonlyArray<Pick<GraphNode, "id">>, edges: ReadonlyArray<LayoutEdge>,
+	previous: ReadonlyMap<string, Position>, options: IncrementalLayoutOptions,
+): Map<string, Position> {
+	const clusters = options.clusters!;
+	const groups = Array.from({ length: clusters.length + 1 }, (): LayoutRegion => ({
+		nodes: [], edges: [], logical: [], external: new Set(),
+	}));
+	const membership = new Map<string, number>();
+	clusters.forEach(({ members }, index) => members.forEach((id) => membership.set(id, index)));
+	for (const node of nodes) {
+		const index = membership.get(node.id) ?? groups.length - 1;
+		membership.set(node.id, index);
+		groups[index]!.nodes.push(node);
+	}
+	for (const edge of edges) {
+		const index = membership.get(edge.from);
+		if (index !== undefined && index === membership.get(edge.to)) groups[index]!.edges.push(edge);
+	}
+	for (const edge of options.logicalEdges ?? edges) {
+		const from = membership.get(edge.from);
+		const to = membership.get(edge.to);
+		if (from === undefined || to === undefined) continue;
+		if (from === to) groups[from]!.logical.push(edge);
+		else {
+			groups[from]!.external.add(edge.to);
+			groups[to]!.external.add(edge.from);
+		}
+	}
+	const result = new Map<string, Position>();
+	for (const { id } of nodes) {
+		const point = previous.get(id);
+		if (point) result.set(id, point);
+	}
+	const pending = groups.filter(({ nodes }) => nodes.some(({ id }) => !previous.has(id)))
+		.map((group) => ({ group, warm: group.nodes.some(({ id }) => previous.has(id)) }));
+	// Warm groups first, so cold packing sees the entire updated occupied envelope.
+	pending.sort((a, b) => Number(b.warm) - Number(a.warm));
+	for (const { group, warm } of pending) {
+		const local = incrementalLayout(group.nodes, group.edges, previous, {
+			...options, clusters: undefined, logicalEdges: group.logical,
+			gravityStrength: options.gravityStrength ?? (INCREMENTAL_GRAVITY + (options.clusterPullStrength ?? CLUSTER_PULL_STRENGTH)),
+		});
+		const near = [...group.external].flatMap((id) => result.get(id) ?? []);
+		const preference = near.length ? {
+			x: near.reduce((sum, p) => sum + p.x, 0) / near.length,
+			y: near.reduce((sum, p) => sum + p.y, 0) / near.length,
+		} : undefined;
+		const placed = warm ? local : packRegion(local, result, preference);
+		for (const [id, point] of placed) result.set(id, point);
+	}
+	return result;
 }
 
 function placeMissingPositions(
@@ -564,6 +711,9 @@ export function incrementalLayout(
 	options: IncrementalLayoutOptions = {},
 ): Map<string, Position> {
 	if (options.placeMissingOnly) return placeMissingPositions(nodes, edges, previous);
+	if (options.clusters?.length && (!options.depthAnchor || options.depthAnchor.mode === "off")) {
+		return settleRegions(nodes, edges, previous, options);
+	}
 	const retention = options.anchorRetention ?? ANCHOR_RETENTION;
 
 	// Anchors: the warm-start set (the previous rest state).
@@ -602,7 +752,7 @@ export function incrementalLayout(
 		cx /= anchors.size;
 		cy /= anchors.size;
 	}
-	const coreRadius = hasCore ? Math.max(maxX - minX, maxY - minY) / 2 : 1;
+	const coreRadius = hasCore ? Math.hypot(Math.max(maxX - cx, cx - minX), Math.max(maxY - cy, cy - minY)) : 1;
 
 	// Adjacency for neighbor seeding (undirected: edges include assertions).
 	const adjacency = new Map<string, string[]>();
@@ -612,75 +762,49 @@ export function incrementalLayout(
 		if (!list) adjacency.set(a, (list = []));
 		list.push(b);
 	};
-	for (const e of edges) {
+	for (const e of options.logicalEdges ?? edges) {
 		linkTo(e.from, e.to);
 		linkTo(e.to, e.from);
 	}
-
-	// The rim radius derives from the CONNECTED core's mean radius — orphans
-	// never inflate it (a max-span-based radius feeds back: each batch's
-	// rim pushes the next batch's rim farther out, and the layout runs
-	// away). 1.7x matches the density the FA2-era settle produced
-	// (orphan mean r ~338 vs connected ~194).
-	let rimRadius = 0;
-	let connectedAnchored = 0;
-	for (const [id, a] of anchors) {
-		if ((adjacency.get(id)?.length ?? 0) === 0) continue;
-		connectedAnchored++;
-		rimRadius += Math.hypot(a.x - cx, a.y - cy);
+	if (options.logicalEdges) for (const { from, to } of edges) {
+		if (from.startsWith(IMP_ID_PREFIX)) linkTo(from, to);
+		if (to.startsWith(IMP_ID_PREFIX)) linkTo(to, from);
 	}
-	if (connectedAnchored > 0) rimRadius = (rimRadius / connectedAnchored) * 1.7;
-	else if (hasCore) rimRadius = coreRadius * 1.15; // no connected anchors yet: bbox fallback
-	rimRadius += 4;
+	const positioned = new Map(anchors);
+	const dependents = new Map<string, string[]>();
+	for (const [id, neighbors] of adjacency) for (const neighbor of neighbors) {
+		const waiting = dependents.get(neighbor) ?? [];
+		waiting.push(id);
+		dependents.set(neighbor, waiting);
+	}
+	const queued = [...anchors.keys()];
+	for (let i = 0; i < queued.length; i++) {
+		for (const id of dependents.get(queued[i]!) ?? []) {
+			if (positioned.has(id)) continue;
+			const near = adjacency.get(id)!.flatMap((neighbor) => positioned.get(neighbor) ?? []);
+			const rand = seededRandom(id);
+			positioned.set(id, {
+				x: near.reduce((sum, p) => sum + p.x, 0) / near.length + (rand() - 0.5) * LINK_DISTANCE,
+				y: near.reduce((sum, p) => sum + p.y, 0) / near.length + (rand() - 0.5) * LINK_DISTANCE,
+			});
+			queued.push(id);
+		}
+	}
 
-	// Seed every node.
+	// Seeds for new connected nodes are free to settle. Only an orphan on
+	// its own region's rim has an intended rest position before simulation.
 	const simNodes: LayoutNode[] = nodes.map((node) => {
 		const rand = seededRandom(node.id);
-		const anchor = anchors.get(node.id);
-		let x: number;
-		let y: number;
-		if (anchor) {
-			// Warm start: resume from the previous rest position.
-			x = anchor.x;
-			y = anchor.y;
-		} else {
-			// New node: seed near its positioned neighbors (the cluster it
-			// arrived with), else on the rim outside the core, else scatter.
-			let sx = 0;
-			let sy = 0;
-			let found = 0;
-			for (const nbr of adjacency.get(node.id) ?? []) {
-				const na = anchors.get(nbr);
-				if (na) {
-					sx += na.x;
-					sy += na.y;
-					found++;
-				}
-			}
-			if (found > 0) {
-				x = sx / found + (rand() - 0.5) * 8;
-				y = sy / found + (rand() - 0.5) * 8;
-			} else if (hasCore) {
-				const angle = rand() * Math.PI * 2;
-				const radius = rimRadius + rand() * 8;
-				x = cx + Math.cos(angle) * radius;
-				y = cy + Math.sin(angle) * radius;
-				// An orphan's intended rest spot IS the rim seed: anchor it
-				// there so gravity cannot sink it into the core. (A later
-				// batch linking it to the graph pulls it in naturally —
-				// but then it also has a previous position, and its anchor
-				// becomes that previous position, exactly like any node.)
-				anchors.set(node.id, { x, y });
-			} else {
-				// Bootstrap: the classic seeded scatter.
-				x = (rand() - 0.5) * 100;
-				y = (rand() - 0.5) * 100;
-			}
+		const seed = positioned.get(node.id);
+		if (seed) return { id: node.id, ...seed };
+		if (hasCore && !adjacency.has(node.id)) {
+			const angle = rand() * Math.PI * 2;
+			const radius = coreRadius + LINK_DISTANCE;
+			const point = { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius };
+			anchors.set(node.id, point);
+			return { id: node.id, ...point };
 		}
-		// d3 is fine with coincident seeds (no division), but nudge exact
-		// overlaps of a brand-new node onto its only neighbor anyway.
-		if (x === 0 && y === 0) x = 0.5;
-		return { id: node.id, x, y };
+		return { id: node.id, x: cx + (rand() - 0.5) * 100, y: cy + (rand() - 0.5) * 100 };
 	});
 
 	const sim = createGraphSimulation(simNodes, edges, {

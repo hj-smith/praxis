@@ -49,6 +49,7 @@ import type {
 	SessionCheckpoint,
 } from "../core/contracts.ts";
 import type { GraphStore } from "../core/ports.ts";
+import { repairLegacyRegionLayout } from "../core/layout-settle.ts";
 import { applyRowChanges, graphRowChanges, prepareGraphUndo, prepareRefactor, type GraphEdit } from "../core/graph-refactor.ts";
 import {
 	isGraphMutationRecord,
@@ -351,7 +352,7 @@ export function undoGraphRefactor(id?: string) {
 	return { mutationId: result.mutation.id, focus: result.focus };
 }
 
-/** positions.json — { positions, updatedAt }. Read-modify-write, NOT
+/** positions.json — { positions, layoutVersion, updatedAt }. Read-modify-write, NOT
  *  append-only: the settle is a full-graph computation, so it replaces the
  *  whole map. The updatedAt stamp exists for future live-physics conflict
  *  handling (a browser commit must be able to detect "the graph changed
@@ -362,6 +363,7 @@ interface CachedPositions {
 	positions: Record<string, Position>;
 }
 let positionsCache: CachedPositions | undefined;
+const REGION_LAYOUT_VERSION = 1;
 
 function readPositionMap(): Record<string, Position> {
 	let stat: fs.Stats;
@@ -385,13 +387,18 @@ function readPositionMap(): Record<string, Position> {
 	for (const [id, value] of Object.entries(parsed.positions)) {
 		if (isPosition(value)) out[id] = { x: value.x, y: value.y };
 	}
+	if (parsed.layoutVersion === undefined && Object.keys(out).length) {
+		const repaired = repairLegacyRegionLayout(graphStore, out);
+		writePositionMap(repaired);
+		return repaired;
+	}
 	positionsCache = { mtimeMs: stat.mtimeMs, size: stat.size, positions: out };
 	return { ...out };
 }
 
 function writePositionMap(positions: Record<string, Position>): void {
 	fs.mkdirSync(path.dirname(POSITIONS_FILE), { recursive: true });
-	writeFileAtomicSync(POSITIONS_FILE, JSON.stringify({ positions, updatedAt: new Date().toISOString() }, null, "\t"));
+	writeFileAtomicSync(POSITIONS_FILE, JSON.stringify({ positions, layoutVersion: REGION_LAYOUT_VERSION, updatedAt: new Date().toISOString() }, null, "\t"));
 	positionsCache = undefined;
 }
 

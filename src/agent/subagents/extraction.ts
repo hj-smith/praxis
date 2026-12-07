@@ -26,7 +26,7 @@ import type {
 	SessionFindings,
 } from "../../core/contracts.ts";
 import { getGraph, mergeFindings, type DerivedGraph, type EmissionStats, type GraphDeps } from "../../core/graph.ts";
-import type { GraphStore } from "../../core/ports.ts";
+import type { GraphStore, SourceOrganizationStore } from "../../core/ports.ts";
 import { CANDIDATE_PAGE_SIZE, createPropositionCandidateSearch } from "../../core/proposition-candidates.ts";
 import { emit } from "../../core/events.ts";
 import { settleGraphLayout } from "../../core/layout-settle.ts";
@@ -620,6 +620,11 @@ finding ids with candidateIds; candidates contains each record once. For each fi
 knowledge point is already represented by one of these records. Link useful paraphrases, compressions and different
 explanations of that same knowledge point. Otherwise leave the finding new. Shared subject matter alone is not a match.
 
+sourceId identifies the finding's source. Candidate sessions refer to sources, which supplies their readable
+titles and any known domains. Across different domains, keep findings independent unless the statements
+assert the same proposition under the same definitions and conditions. Similar terminology, equations
+with different meanings, and analogies are evidence for independent propositions.
+
 A record's statement AND its matched aliases are accepted knowledge already in the graph. Use either as evidence
 of what it represents; its name is just a label. If an accepted alias already states the incoming knowledge point,
 recognize that match rather than reconsidering why the alias was grouped there. You are not redesigning earlier
@@ -791,6 +796,7 @@ export interface ExtractionModels {
 }
 
 export interface ExtractionPipelineDeps extends GraphDeps, ExtractionModels {
+	sourceOrganizationStore?: SourceOrganizationStore;
 	indexNotesSource?: (id: string, filePath: string, text: string) => Promise<string | void>;
 	getPropositionLanguage?: () => NonNullable<GraphSettings["propositionLanguage"]>;
 	/** The chunk budget — the transcript-token share of the extractor's
@@ -1046,7 +1052,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 
 		async function reviewBatch(batch: typeof propositions): Promise<AuditVerdicts["links"]> {
 			signal?.throwIfAborted();
-			const review = prepareAuditorReview({ chatStore, graphStore }, batch, sourceId);
+			const review = prepareAuditorReview({ chatStore, graphStore, sourceOrganizationStore: deps.sourceOrganizationStore }, batch, sourceId);
 			const prompt = "Review these proposed findings against the supplied existing records. matches points from finding ids to candidateIds; candidates contains those records:\n\n"
 				+ JSON.stringify({ propositions: batch, ...review.initialCandidates }, null, antigravity ? undefined : 2);
 			// Keep all ranked records for a finding together. The graph merge

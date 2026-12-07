@@ -2110,19 +2110,23 @@ export class GraphCanvasRenderer {
 			rctx.beginPath();
 			// Endpoints actually covered by a stroke's round caps.
 			const touched = new Set<string>();
-			for (const e of clusterEdges.get(ci) ?? []) {
+			const segments = (clusterEdges.get(ci) ?? []).flatMap(({ from, to }) => {
+				const a = this.nodeById.get(from);
+				const b = this.nodeById.get(to);
+				return a && b ? [{ a, b, length: Math.hypot(a.x - b.x, a.y - b.y) }] : [];
+			});
+			const lengths = segments.map(({ length }) => length).sort((a, b) => a - b);
+			const maxStroke = lengths.length >= 3 ? 3 * lengths[Math.floor(lengths.length / 2)]! : Infinity;
+			for (const { a, b, length } of segments) {
 				// Search filter: stroke only fully-visible edges. Invisible-node
 				// segments still stroked into the (visible-only) bitmap cut
 				// diagonal hue streaks across other clusters' regions (user-
 				// reported 2026-09-14) — rect, discs, and anchors already filter.
-				if (!isVisible(e.from) || !isVisible(e.to)) continue;
-				const a = this.nodeById.get(e.from);
-				const b = this.nodeById.get(e.to);
-				if (!a || !b) continue;
+				if (length > maxStroke || !isVisible(a.id) || !isVisible(b.id)) continue;
 				rctx.moveTo((a.x - minX) / cell, (a.y - minY) / cell);
 				rctx.lineTo((b.x - minX) / cell, (b.y - minY) / cell);
-				touched.add(e.from);
-				touched.add(e.to);
+				touched.add(a.id);
+				touched.add(b.id);
 			}
 			rctx.stroke();
 

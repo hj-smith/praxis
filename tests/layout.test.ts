@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createGraphSimulation, incrementalLayout, inferenceDepths } from "../src/core/layout.ts";
-import { settleGraphLayout } from "../src/core/layout-settle.ts";
+import { repairLegacyRegionLayout, settleGraphLayout } from "../src/core/layout-settle.ts";
 import type { GraphChain, GraphNode, Position } from "../src/core/contracts.ts";
 
 const node = (id: string): GraphNode => ({
@@ -104,6 +104,40 @@ describe("incrementalLayout", () => {
 });
 
 describe("settleGraphLayout", () => {
+	it("packs a new source together and grows it through a fresh implication without moving other sources", () => {
+		const positions = { a: { x: -600, y: -600 }, b: { x: 600, y: -600 }, c: { x: 0, y: 600 } };
+		const core = Object.keys(positions);
+		const economists = ["d", "e", "f"];
+		const clusters = [{ members: core }, { members: [...economists, "arg_g", "g"] }];
+		const initial = incrementalLayout([...core, ...economists].map(node), [edge("d", "e")], new Map(Object.entries(positions)), { clusters });
+		const updated = incrementalLayout([...core, ...economists, "arg_g", "g"].map(node), [
+			edge("d", "e"), edge("d", "arg_g"), edge("f", "arg_g"), edge("arg_g", "g"),
+		], initial, { clusters, logicalEdges: [edge("d", "e"), edge("d", "g"), edge("f", "g")] });
+		for (const id of core) assert.deepEqual(updated.get(id), initial.get(id));
+		const points = [...economists, "arg_g", "g"].map((id) => updated.get(id)!);
+		assert.ok(points.every(({ x }) => x > 600) || points.every(({ x }) => x < -600) ||
+			points.every(({ y }) => y > 600) || points.every(({ y }) => y < -600));
+		assert.ok(Math.hypot(updated.get("g")!.x - updated.get("d")!.x, updated.get("g")!.y - updated.get("d")!.y) < 150);
+	});
+
+	it("repairs a stretched legacy region while preserving established coordinates", () => {
+		const old = ["a", "b", "c", "d", "e"];
+		const newest = ["p", "q", "r", "s"];
+		const nodes = [...old, ...newest].map((id) => ({ ...node(id), provenance: [{ chatId: old.includes(id) ? "old" : "new", messageId: "m" }] }));
+		const chains = [chain("arg_pq", ["p"], "q"), chain("arg_qr", ["q"], "r"), chain("arg_rs", ["r"], "s")];
+		const positions = {
+			a: { x: -600, y: -600 }, b: { x: 600, y: -600 }, c: { x: -600, y: 600 }, d: { x: 600, y: 600 }, e: { x: 0, y: 0 },
+			p: { x: -500, y: 0 }, q: { x: 500, y: 0 }, r: { x: 0, y: -500 }, s: { x: 0, y: 500 },
+		};
+		const store = { readNodes: () => nodes, readChains: () => chains };
+		const fixed = repairLegacyRegionLayout(store, positions);
+		for (const id of old) assert.deepEqual(fixed[id], positions[id as keyof typeof positions]);
+		const points = newest.map((id) => fixed[id]!);
+		assert.ok(points.every(({ x }) => x > 600) || points.every(({ x }) => x < -600) ||
+			points.every(({ y }) => y > 600) || points.every(({ y }) => y < -600));
+		assert.equal(repairLegacyRegionLayout(store, fixed), fixed);
+	});
+
 	it("dedupes repeated node lines, runs, and writes the whole ledger", () => {
 		const written: Record<string, Position>[] = [];
 		const lines = [node("a"), node("b"), node("c"), node("d"), node("a")]; // "a" appended twice

@@ -1,5 +1,5 @@
 import type { GraphChain, GraphNode, Position } from "./contracts.ts";
-import { incrementalLayout } from "./layout.ts";
+import { incrementalLayout, LINK_DISTANCE } from "./layout.ts";
 import { attachImpToCommunities, birthSessionPartition } from "./session-clusters.ts";
 import { deriveView, getGraph } from "./graph.ts";
 
@@ -51,4 +51,60 @@ export function settleGraphLayout(graphStore: {
 		impLinks: view.impLinks,
 	});
 	graphStore.writePositions(Object.fromEntries(next));
+}
+
+/** Repair the legacy rim scatter only where a disconnected source is both
+ * stretched and mostly inside a larger source. All other coordinates stay put. */
+export function repairLegacyRegionLayout(graphStore: {
+	readNodes(): GraphNode[];
+	readChains(): GraphChain[];
+}, positions: Record<string, Position>): Record<string, Position> {
+	const graph = getGraph(graphStore);
+	const view = deriveView(graph);
+	const communities = birthSessionPartition(graph.nodes);
+	const membership = new Map(communities.flatMap(({ id, members }) => members.map((member) => [member, id] as const)));
+	const external = new Set<string>();
+	const lengths = new Map<string, number[]>();
+	for (const { from, to } of view.logicalEdges) {
+		const source = membership.get(from);
+		const target = membership.get(to);
+		if (source !== target) {
+			if (source) external.add(source);
+			if (target) external.add(target);
+		} else if (source && positions[from] && positions[to]) {
+			const a = positions[from]!;
+			const b = positions[to]!;
+			const edges = lengths.get(source) ?? [];
+			edges.push(Math.hypot(a.x - b.x, a.y - b.y));
+			lengths.set(source, edges);
+		}
+	}
+	const affected = new Set<string>();
+	const larger: Array<{ minX: number; maxX: number; minY: number; maxY: number }> = [];
+	for (const { id, members } of communities) {
+		const points = members.flatMap((member) => positions[member] ?? []);
+		if (!points.length) continue;
+		const edges = lengths.get(id)?.sort((a, b) => a - b) ?? [];
+		const stretched = edges.length >= 3 && edges[Math.floor(edges.length / 2)]! > LINK_DISTANCE * 4;
+		if (!external.has(id) && stretched && larger.some((box) => points.filter(({ x, y }) =>
+				x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY).length > points.length / 2)) {
+			affected.add(id);
+			continue;
+		}
+		larger.push(points.reduce((box, { x, y }) => ({
+			minX: Math.min(box.minX, x), maxX: Math.max(box.maxX, x),
+			minY: Math.min(box.minY, y), maxY: Math.max(box.maxY, y),
+		}), { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity }));
+	}
+	if (!affected.size) return positions;
+	attachImpToCommunities(communities, graph.nodes, graph.chains);
+	const moving = communities.filter(({ id }) => affected.has(id)).flatMap(({ members }) => members);
+	const anchored = new Map(Object.entries(positions));
+	for (const id of moving) anchored.delete(id);
+	const next = incrementalLayout(view.nodes, view.edges, anchored, {
+		clusters: communities, logicalEdges: view.logicalEdges, impLinks: view.impLinks,
+	});
+	const repaired = { ...positions };
+	for (const id of moving) repaired[id] = next.get(id)!;
+	return repaired;
 }

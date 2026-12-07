@@ -5,8 +5,9 @@ import { randomUUID } from "node:crypto";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
 import { getGraph, graphSessionIndex, graphSessionPropositions } from "../../core/graph.ts";
-import type { ChatStore, GraphStore } from "../../core/ports.ts";
-import { CANDIDATE_PAGE_SIZE, createPropositionCandidateSearch, propositionCandidateBatch, type CandidateBatch, type CandidateProposition, type CandidateRequest } from "../../core/proposition-candidates.ts";
+import type { ChatStore, GraphStore, SourceOrganizationStore } from "../../core/ports.ts";
+import { CANDIDATE_PAGE_SIZE, candidateSource, createPropositionCandidateSearch, propositionCandidateBatch, type CandidateBatch, type CandidateProposition, type CandidateRequest, type CandidateSource } from "../../core/proposition-candidates.ts";
+import { sourceFileLabel } from "../../core/source-label.ts";
 
 /**
  * THE PROBER'S GRAPH TOOLS (wave 7, owner-locked 2026-09-23): context
@@ -31,6 +32,7 @@ import { CANDIDATE_PAGE_SIZE, createPropositionCandidateSearch, propositionCandi
 export interface GraphToolContext {
 	chatStore: ChatStore;
 	graphStore: GraphStore;
+	sourceOrganizationStore?: SourceOrganizationStore;
 	readTeachingPriorities?: () => TeachingPriorities;
 }
 
@@ -112,6 +114,8 @@ export function proberGraphTools(ctx: GraphToolContext): Record<string, AgentToo
 export interface AuditorCandidateBatch {
 	matches: Array<{ propositionId: string; candidateIds: string[]; nextCursor: string | null }>;
 	candidates: CandidateBatch["candidates"];
+	sourceId?: string;
+	sources: Record<string, CandidateSource>;
 }
 
 interface CandidateLookup {
@@ -129,6 +133,30 @@ export function prepareAuditorReview(ctx: GraphToolContext, propositions: readon
 	tools: Record<string, AgentTool<any>>;
 } {
 	const deps = { chatStore: ctx.chatStore, graphStore: ctx.graphStore };
+	const organization = ctx.sourceOrganizationStore?.read();
+	const folders = new Map(organization?.folders.filter(({ trashedAt }) => !trashedAt).map((folder) => [folder.id, folder]));
+	const sourceDetails = new Map<string, CandidateSource>();
+	const sourceSamples = new Map<string, string[]>();
+	const addSample = (id: string, name: string) => {
+		if (!name) return;
+		const list = sourceSamples.get(id) ?? [];
+		if (list.length < 30) list.push(name);
+		sourceSamples.set(id, list);
+	};
+	for (const node of getGraph(deps.graphStore).nodes) {
+		for (const point of node.provenance) addSample(point.chatId, node.name);
+	}
+	if (sourceId) {
+		for (const proposition of propositions) addSample(sourceId, proposition.name);
+	}
+	const registerSource = (id: string, title: string) => {
+		const placement = organization?.placements[id];
+		let folder = placement?.folderId ? folders.get(placement.folderId) : undefined;
+		while (folder?.parentId && folders.has(folder.parentId)) folder = folders.get(folder.parentId);
+		sourceDetails.set(id, candidateSource(placement?.name ?? title, folder?.name, sourceSamples.get(id)?.join(" ")));
+	};
+	for (const { id, filePath } of ctx.graphStore.readSources()) registerSource(id, sourceFileLabel(filePath));
+	for (const { id, title } of ctx.chatStore.listChats()) registerSource(id, title);
 	const findInput = Type.Object({
 		propositions: Type.Array(Type.Object({
 			id: Type.String({ minLength: 1, description: "An id from the proposed findings. Its name, statement and aliases are searched automatically." }),
@@ -149,8 +177,10 @@ export function prepareAuditorReview(ctx: GraphToolContext, propositions: readon
 			if (!query || query.id !== request.id) throw new Error("Unknown cursor for this finding and audit. Start a fresh lookup without cursor.");
 			return query;
 		});
-		search ??= createPropositionCandidateSearch(getGraph(deps.graphStore).nodes, sourceId);
+		search ??= createPropositionCandidateSearch(getGraph(deps.graphStore).nodes, sourceId, sourceDetails);
 		const batch = propositionCandidateBatch(search, propositions, queries);
+		const ids = new Set(batch.candidates.flatMap(({ sessions }) => sessions));
+		if (sourceId) ids.add(sourceId);
 		return {
 			matches: batch.matches.map((match, index) => {
 				let nextCursor: string | null = null;
@@ -164,6 +194,11 @@ export function prepareAuditorReview(ctx: GraphToolContext, propositions: readon
 				return { propositionId: match.propositionId, candidateIds: match.candidateIds, nextCursor };
 			}),
 			candidates: batch.candidates,
+			...(sourceId && { sourceId }),
+			sources: Object.fromEntries([...ids].flatMap((id) => {
+				const detail = sourceDetails.get(id);
+				return detail ? [[id, detail]] : [];
+			})),
 		};
 	}
 	const initialCandidates = lookup([...new Set(propositions.map((proposition) => proposition.id))].map((id) => ({ id })));

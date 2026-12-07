@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { GraphNode } from "../src/core/contracts/graph.ts";
 import {
 	CANDIDATE_PAGE_SIZE,
+	candidateSource,
 	createPropositionCandidateSearch,
 	propositionCandidateBatch,
 	type CandidateProposition,
@@ -82,12 +83,26 @@ describe("proposition candidate retrieval", () => {
 		assert.equal(third.matches[0]!.nextOffset, null);
 	});
 
-	it("matches overlapping Chinese terms and gives the same source a 15 percent bonus", () => {
+	it("matches overlapping Chinese terms and gives the same source a 40 percent bonus", () => {
 		const same = node("z", "隧穿", "低温下需考虑量子隧穿修正。");
 		const other = { ...same, id: "a", provenance: [{ chatId: "other", messageId: "" }] };
 		const hits = createPropositionCandidateSearch([other, same], "source")(proposition("p", "低温反应速率的隧穿修正"));
 		assert.deepEqual(hits.map(({ node }) => node.id), ["z", "a"]);
-		assert.equal(hits[0]!.score, hits[1]!.score * 1.15);
+		assert.equal(hits[0]!.score, hits[1]!.score * 1.4);
+	});
+
+	it("retains same-source and cross-domain equivalences without suggesting generic cross-domain overlap", () => {
+		const proposed = proposition("p", "央行调控流动性的机制。", "央行流动性");
+		const same = node("same", "央行流动性", "央行能调控银行间流动性。");
+		const withChemSource = (item: GraphNode): GraphNode => ({ ...item, provenance: [{ chatId: "chem", messageId: "" }] });
+		const analogy = withChemSource(node("analogy", "缩合溶剂调控机制", "缩合溶剂可调控流动性。"));
+		const equivalent = withChemSource(node("equivalent", "流动性", proposed.statement));
+		const sources = new Map([["source", candidateSource("多笔现金流定价 · 第 8/15 步")], ["chem", candidateSource("PANA-NA_理论报告_合订本_v1.10")]]);
+		assert.equal(sources.get("source")?.domain, "宏观经济与金融");
+		assert.equal(sources.get("chem")?.domain, "材料化学");
+		assert.equal(candidateSource("第 8 步复习", undefined, "央行扩表 资产负债表恒等式 利率走廊").domain, "宏观经济与金融");
+		const hits = createPropositionCandidateSearch([analogy, equivalent, same], "source", sources)(proposed);
+		assert.deepEqual(hits.map(({ node }) => node.id), ["same", "equivalent"]);
 	});
 
 	it("repeating a request never silently suppresses previously shown candidates", () => {
