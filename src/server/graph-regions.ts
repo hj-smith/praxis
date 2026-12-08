@@ -1,8 +1,7 @@
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { piEngineForSpec, piModels, type ResolvedModelSpec } from "../agent/models.ts";
-import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
+import { piEngineForSpec, type ResolvedModelSpec } from "../agent/models.ts";
 import type { GraphAnalogyBridge, GraphChain, GraphEdge, GraphNode, GraphRegionsPayload } from "../core/contracts.ts";
 import { emit, subscribe } from "../core/events.ts";
 import { deriveView, getGraph } from "../core/graph.ts";
@@ -14,148 +13,44 @@ import {
 	sanitizeRegionLabel,
 	type RegionLabelCache,
 } from "../core/graph-regions.ts";
-import { isTextChatModel, lightweightTextRank } from "../core/model-discovery.ts";
-import { discoverableRuntimeModels, resolveEquivalentSpecs } from "./dynamic-models.ts";
-import { currentServicePolicy, desktopAuxiliaryModel, purposeDefault } from "./model-service-runtime.ts";
+import { resolveTaskModelCandidates } from "./dynamic-models.ts";
 import { sourceDisplayNames } from "./source-name.ts";
-import { effectiveSettings, stores } from "./stores.ts";
+import { stores } from "./stores.ts";
 
 export type RegionCompletionFn = (systemPrompt: string, content: string, signal: AbortSignal) => Promise<string>;
 
 interface RegionNamingRuntimeState {
 	inFlightFingerprint: string | null;
 	lastAttempt: Map<string, number>;
-	unhealthyModels: Map<string, number>;
+	locale?: RegionLocale;
 	eventsWired: boolean;
 	checkTimer?: ReturnType<typeof setTimeout>;
 }
 
 const REGION_NAMING_GLOBAL_KEY = Symbol.for("lh.graph-region-naming-state");
 const NAMING_FAILURE_COOLDOWN_MS = 60_000;
-const UNHEALTHY_MODEL_COOLDOWN_MS = 10 * 60_000;
+type RegionLocale = "en" | "zh-CN";
 
 function namingRuntimeState(): RegionNamingRuntimeState {
 	const g = globalThis as typeof globalThis & { [REGION_NAMING_GLOBAL_KEY]?: RegionNamingRuntimeState };
 	return (g[REGION_NAMING_GLOBAL_KEY] ??= {
 		inFlightFingerprint: null,
 		lastAttempt: new Map(),
-		unhealthyModels: new Map(),
 		eventsWired: false,
 	});
 }
 
-function modelRouteKey(spec: Pick<ResolvedModelSpec, "provider" | "id">): string {
-	return `${spec.provider}:${spec.id}`;
+export function graphRegionLocale(locale?: string | null, acceptLanguage?: string | null): RegionLocale {
+	if (locale === "en") return "en";
+	if (locale === "zh" || locale === "zh-CN") return "zh-CN";
+	const selected = stores.settingsStore.readSettings()?.appearance?.language;
+	if (selected && selected !== "auto") return selected;
+	if (acceptLanguage) return acceptLanguage.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+	return namingRuntimeState().locale ?? "zh-CN";
 }
 
-function isRouteUnhealthy(spec: Pick<ResolvedModelSpec, "provider" | "id">, now = Date.now()): boolean {
-	const until = namingRuntimeState().unhealthyModels.get(modelRouteKey(spec));
-	if (until === undefined) return false;
-	if (now >= until) {
-		namingRuntimeState().unhealthyModels.delete(modelRouteKey(spec));
-		return false;
-	}
-	return true;
-}
-
-function markRouteUnhealthy(spec: Pick<ResolvedModelSpec, "provider" | "id">): void {
-	namingRuntimeState().unhealthyModels.set(modelRouteKey(spec), Date.now() + UNHEALTHY_MODEL_COOLDOWN_MS);
-}
-
-function isUsableRegionTextModel(provider: string, id: string): boolean {
-	if (!provider || !id) return false;
-	if (!isTextChatModel({ id })) return false;
-	const policy = currentServicePolicy(provider, id);
-	if (policy.available === false) return false;
-	return true;
-}
-
-/** Build an ordered, deduplicated list of candidate models from user settings and registered services.
- *  Never depends on a single hardcoded route so quota/429 failures transparently fail over,
- *  including across equivalent channel spellings (e.g. `channel-a/x` ↔ `channel-b/x`). */
-export function resolveRegionModelCandidates(tier: "fast" | "reasoning"): ResolvedModelSpec[] {
-	const settings = effectiveSettings();
-	const rawSettings = stores.settingsStore.readSettings();
-	const models = settings.models;
-	const registry = piModels();
-	const runtimePool = discoverableRuntimeModels({ includeCli: false, settings: rawSettings }).filter((m) => isTextChatModel(m));
-	const out: ResolvedModelSpec[] = [];
-	const seen = new Set<string>();
-
-	const pushOne = (spec: ResolvedModelSpec | null | undefined) => {
-		if (!spec?.provider || !spec?.id) return;
-		if (!isUsableRegionTextModel(spec.provider, spec.id)) return;
-		if (!registry.getProvider(spec.provider)) return;
-		if (spec.provider === "custom" && !registry.getModel(spec.provider, spec.id)) return;
-		const key = modelRouteKey(spec);
-		if (seen.has(key)) return;
-		seen.add(key);
-		out.push({
-			provider: spec.provider,
-			id: spec.id,
-			thinkingLevel: tier === "fast" ? "minimal" : "low",
-		});
-	};
-
-	const pushWithEquivalents = (spec: ResolvedModelSpec | null | undefined) => {
-		if (!spec?.provider || !spec?.id) return;
-		const expanded = resolveEquivalentSpecs(spec, runtimePool, { includePreferredWhenMissing: true });
-		for (const candidate of expanded) pushOne(candidate);
-	};
-
-	// 1. User's primary non-CLI configured slots & auxiliary slot
-	const primarySlots = tier === "fast" ? [models.cheap, models.strong] : [models.strong, models.cheap];
-	if (tier === "fast") {
-		const auxiliary = purposeDefault("auxiliary");
-		if (auxiliary && !isExternalCliProvider(auxiliary.provider)) pushWithEquivalents(auxiliary);
-	}
-	for (const slot of primarySlots) {
-		if (slot && !isExternalCliProvider(slot.provider)) pushWithEquivalents(slot);
-	}
-	const aux = desktopAuxiliaryModel();
-	if (aux && !isExternalCliProvider(aux.provider)) pushWithEquivalents(aux);
-
-	// 2. User's non-CLI purpose defaults (text purposes only)
-	const purposes: Array<Parameters<typeof purposeDefault>[0]> =
-		tier === "fast"
-			? ["auxiliary", "translation", "speechTidy", "language", "teaching"]
-			: ["teaching", "language", "auxiliary", "translation", "speechTidy"];
-	for (const purpose of purposes) {
-		const spec = purposeDefault(purpose);
-		if (spec && !isExternalCliProvider(spec.provider)) pushWithEquivalents(spec);
-	}
-
-	// 3. Enabled chat models from configured OpenAI/Anthropic services ranked by capability & availability
-	const serviceModels = runtimePool
-		.filter((m) => m.provider === "custom" || m.provider.startsWith("service-"))
-		.map((m) => ({
-			provider: m.provider,
-			id: m.id,
-			rank: lightweightTextRank(m),
-		}))
-		.sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id));
-	let addedFromServices = 0;
-	for (const candidate of serviceModels) {
-		if (addedFromServices >= 8) break;
-		const before = out.length;
-		pushOne(candidate);
-		if (out.length > before) addedFromServices++;
-	}
-
-	// 4. Configured external CLI providers as reliable fallback
-	if (rawSettings?.claudeCode?.enabled !== false) {
-		const claudeId = tier === "fast" ? "haiku" : "sonnet";
-		if (registry.getModel("claude-code", claudeId)) {
-			pushOne({ provider: "claude-code", id: claudeId, thinkingLevel: "low" });
-		}
-	}
-	for (const slot of primarySlots) {
-		if (slot && isExternalCliProvider(slot.provider)) pushOne(slot);
-	}
-
-	// Prioritize healthy routes; if every route is currently in cooldown, still allow trying them.
-	const healthy = out.filter((spec) => !isRouteUnhealthy(spec));
-	return healthy.length > 0 ? healthy : out;
+export function resolveRegionModelCandidates(tier: "fast" | "reasoning"): Promise<ResolvedModelSpec[]> {
+	return resolveTaskModelCandidates("auxiliary", stores.settingsStore.readSettings(), tier === "fast" ? "minimal" : "low");
 }
 
 async function regionModelCompletion(
@@ -164,23 +59,15 @@ async function regionModelCompletion(
 	signal: AbortSignal,
 	tier: "fast" | "reasoning" = "fast",
 ): Promise<string> {
-	const candidates = resolveRegionModelCandidates(tier);
+	const candidates = await resolveRegionModelCandidates(tier);
 	if (candidates.length === 0) throw new Error("graph_region_model_unconfigured");
 
-	const errors: string[] = [];
+	let error: unknown;
 	for (const slot of candidates) {
 		signal.throwIfAborted();
-		const perAttemptMs = isExternalCliProvider(slot.provider)
-			? 35_000
-			: tier === "fast"
-				? 20_000
-				: 35_000;
-		const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(perAttemptMs)]);
+		const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(tier === "fast" ? 20_000 : 35_000)]);
 		try {
-			const engine = piEngineForSpec(
-				{ ...slot, thinkingLevel: tier === "fast" ? "minimal" : "low" },
-				false,
-			);
+			const engine = piEngineForSpec(slot, false);
 			const response = await engine.streamFn(
 				engine.model,
 				normalizeContext({
@@ -198,15 +85,12 @@ async function regionModelCompletion(
 				.trim();
 			if (!text) throw new Error("graph_region_model_empty");
 			return text;
-		} catch (error) {
-			if (signal.aborted) throw error;
-			const msg = error instanceof Error ? error.message : String(error);
-			errors.push(`${slot.provider}/${slot.id}: ${msg}`);
-			markRouteUnhealthy(slot);
-			console.warn(`[graph-regions] candidate ${slot.provider}/${slot.id} failed, trying next:`, msg);
+		} catch (cause) {
+			signal.throwIfAborted();
+			error = cause;
 		}
 	}
-	throw new Error(`graph_region_all_models_failed: ${errors.slice(0, 4).join(" | ")}`);
+	throw error;
 }
 
 function extractJsonText(raw: string): string {
@@ -252,8 +136,8 @@ function degreeByNode(logicalEdges: readonly GraphEdge[]): Map<string, number> {
 }
 
 const regionNameResponseSchema = z.object({
-	continents: z.record(z.string(), z.string().trim().min(1).max(40)).optional().default({}),
-	plates: z.record(z.string(), z.string().trim().min(1).max(48)).optional().default({}),
+	continents: z.record(z.string(), z.string()).optional().default({}),
+	plates: z.record(z.string(), z.string()).optional().default({}),
 });
 
 export function needsModelNaming(regions: GraphRegionsPayload): boolean {
@@ -269,11 +153,12 @@ export function deriveGraphRegions(
 	sessions: Readonly<Record<string, string>>,
 	fileSources: Readonly<Record<string, string>>,
 	fileSourceNames?: Readonly<Record<string, string>>,
-	options?: { triggerBackgroundNaming?: boolean },
+	options?: { triggerBackgroundNaming?: boolean; locale?: RegionLocale },
 ): GraphRegionsPayload {
 	ensureRegionNamingEventHooks();
 	const organization = stores.sourceOrganizationStore.read();
-	const cachedLabels = stores.graphStore.readRegionLabels?.() ?? undefined;
+	const locale = options?.locale ?? graphRegionLocale();
+	const cachedLabels = stores.graphStore.readRegionLabels(locale) ?? undefined;
 	const regions = buildGraphRegions({
 		propositions: graph.nodes,
 		chains: graph.chains,
@@ -284,29 +169,31 @@ export function deriveGraphRegions(
 		organization,
 		cachedLabels,
 	});
-	if (options?.triggerBackgroundNaming && needsModelNaming(regions)) {
-		scheduleBackgroundRegionNaming(regions.fingerprint);
+	if (options?.triggerBackgroundNaming) {
+		namingRuntimeState().locale = locale;
+		if (needsModelNaming(regions)) scheduleBackgroundRegionNaming(regions.fingerprint, locale);
 	}
 	return regions;
 }
 
-function scheduleBackgroundRegionNaming(fingerprint: string): void {
+function scheduleBackgroundRegionNaming(fingerprint: string, locale: RegionLocale): void {
 	if (process.env.NODE_ENV === "test") return;
 	const state = namingRuntimeState();
-	if (state.inFlightFingerprint === fingerprint) return;
-	const lastAttempt = state.lastAttempt.get(fingerprint) ?? 0;
+	const key = `${locale}:${fingerprint}`;
+	if (state.inFlightFingerprint === key) return;
+	const lastAttempt = state.lastAttempt.get(key) ?? 0;
 	if (Date.now() - lastAttempt < NAMING_FAILURE_COOLDOWN_MS) return;
-	state.inFlightFingerprint = fingerprint;
-	state.lastAttempt.set(fingerprint, Date.now());
-	void nameGraphRegionsNow(AbortSignal.timeout(120_000), true)
+	state.inFlightFingerprint = key;
+	state.lastAttempt.set(key, Date.now());
+	void nameGraphRegionsNow(AbortSignal.timeout(120_000), locale === "zh-CN")
 		.then((updated) => {
-			if (!needsModelNaming(updated)) state.lastAttempt.delete(fingerprint);
+			if (!needsModelNaming(updated)) state.lastAttempt.delete(key);
 		})
 		.catch((err) => {
 			console.warn("[graph-regions] background naming failed:", err instanceof Error ? err.message : String(err));
 		})
 		.finally(() => {
-			if (state.inFlightFingerprint === fingerprint) state.inFlightFingerprint = null;
+			if (state.inFlightFingerprint === key) state.inFlightFingerprint = null;
 		});
 }
 
@@ -322,7 +209,8 @@ export function scheduleRegionNamingCheck(): void {
 			if (graph.nodes.length === 0) return;
 			const view = deriveView(graph);
 			const { organization, sessions, fileSources, fileSourceNames } = readSourceContext(graph.nodes);
-			const cachedLabels = stores.graphStore.readRegionLabels?.() ?? undefined;
+			const locale = graphRegionLocale();
+			const cachedLabels = stores.graphStore.readRegionLabels(locale) ?? undefined;
 			const regions = buildGraphRegions({
 				propositions: graph.nodes,
 				chains: graph.chains,
@@ -334,7 +222,7 @@ export function scheduleRegionNamingCheck(): void {
 				cachedLabels,
 			});
 			if (needsModelNaming(regions)) {
-				scheduleBackgroundRegionNaming(regions.fingerprint);
+				scheduleBackgroundRegionNaming(regions.fingerprint, locale);
 			}
 		} catch (err) {
 			console.warn("[graph-regions] scheduled naming check failed:", err instanceof Error ? err.message : String(err));
@@ -391,7 +279,7 @@ function sampleRegionPropositions(
  *  from its propositions, persisting results in graph/regions.json so unchanged regions are never re-billed. */
 export async function nameGraphRegionsNow(
 	signal: AbortSignal,
-	zh = true,
+	zh = graphRegionLocale() === "zh-CN",
 	complete: RegionCompletionFn = (sys, user, sig) => regionModelCompletion(sys, user, sig, "fast"),
 	options?: { force?: boolean },
 ): Promise<GraphRegionsPayload> {
@@ -399,7 +287,8 @@ export async function nameGraphRegionsNow(
 	const graph = getGraph(stores.graphStore);
 	const view = deriveView(graph);
 	const { organization, sessions, fileSources, fileSourceNames } = readSourceContext(graph.nodes);
-	const existingCache = stores.graphStore.readRegionLabels?.() ?? { continents: {}, plates: {} };
+	const locale = zh ? "zh-CN" : "en";
+	const existingCache = stores.graphStore.readRegionLabels(locale) ?? { continents: {}, plates: {} };
 	const regions = buildGraphRegions({
 		propositions: graph.nodes,
 		chains: graph.chains,
@@ -508,8 +397,8 @@ export async function nameGraphRegionsNow(
 		}
 	}
 
-	stores.graphStore.writeRegionLabels?.(nextCache);
-	namingRuntimeState().lastAttempt.delete(regions.fingerprint);
+	stores.graphStore.writeRegionLabels(nextCache, locale);
+	namingRuntimeState().lastAttempt.delete(`${locale}:${regions.fingerprint}`);
 	emit("record-changed", { chatId: "graph" });
 	return buildGraphRegions({
 		propositions: graph.nodes,
@@ -539,9 +428,9 @@ export function listGraphAnalogies(
 const analogyCandidateSchema = z.object({
 	from: z.string().min(1),
 	to: z.string().min(1),
-	title: z.string().trim().min(2).max(64),
-	mapping: z.string().trim().min(8).max(400),
-	evidence: z.string().trim().min(8).max(400),
+	title: z.string().trim().min(1),
+	mapping: z.string().trim().min(1),
+	evidence: z.string().trim().min(1),
 });
 
 export interface AnalogyDiscoveryResult {
@@ -559,7 +448,7 @@ export async function discoverCrossContinentAnalogies(
 		complete?: RegionCompletionFn;
 	},
 ): Promise<AnalogyDiscoveryResult> {
-	const zh = options?.zh ?? true;
+	const zh = options?.zh ?? (graphRegionLocale() === "zh-CN");
 	const save = options?.save ?? false;
 	const complete: RegionCompletionFn =
 		options?.complete ?? ((sys, user, sig) => regionModelCompletion(sys, user, sig, "reasoning"));
@@ -575,7 +464,7 @@ export async function discoverCrossContinentAnalogies(
 		fileSources,
 		fileSourceNames,
 		organization,
-		cachedLabels: stores.graphStore.readRegionLabels?.() ?? undefined,
+		cachedLabels: stores.graphStore.readRegionLabels(zh ? "zh-CN" : "en") ?? undefined,
 	});
 	if (regions.continents.length < 2) return { bridges: [], saved: false };
 
@@ -642,30 +531,40 @@ export async function discoverCrossContinentAnalogies(
 	};
 
 	const raw = await complete(systemPrompt, JSON.stringify(userPayload), signal);
-	const parsed = z.array(analogyCandidateSchema).max(8).safeParse(JSON.parse(extractJsonText(raw)));
-	if (!parsed.success) return { bridges: [], saved: false };
-
-	const liveIds = new Set(graph.nodes.map((n) => n.id));
+	const items = z.array(z.unknown()).parse(JSON.parse(extractJsonText(raw)));
 	const now = new Date().toISOString();
-	const rawBridges: GraphAnalogyBridge[] = parsed.data.map((item) => ({
-		id: `br_${randomUUID().slice(0, 12)}`,
-		from: item.from,
-		to: item.to,
-		title: item.title,
-		mapping: item.mapping,
-		evidence: item.evidence,
-		source: "model",
-		createdAt: now,
-	}));
-	const valid = filterValidAnalogies(rawBridges, liveIds, regions);
-
-	if (save && valid.length > 0) {
-		const merged = filterValidAnalogies([...existing, ...valid], liveIds, regions);
-		stores.graphStore.writeAnalogies?.(merged);
-		emit("record-changed", { chatId: "graph" });
-		return { bridges: valid, saved: true };
+	const candidates = items.flatMap((item): GraphAnalogyBridge[] => {
+		const parsed = analogyCandidateSchema.safeParse(item);
+		if (!parsed.success) return [];
+		const { from, to } = parsed.data;
+		const fromContinentId = contOf.get(from)?.id;
+		const toContinentId = contOf.get(to)?.id;
+		if (!propById.has(from) || !propById.has(to) || !fromContinentId || !toContinentId || fromContinentId === toContinentId) return [];
+		return [{
+			...parsed.data, fromContinentId, toContinentId,
+			id: `br_${randomUUID().slice(0, 12)}`, source: "model", createdAt: now,
+		}];
+	});
+	if (items.length && !candidates.length) {
+		throw new Error(zh ? "模型返回的类比桥没有可用的跨大陆端点、说明和证据。" : "The model returned no usable cross-continent endpoints, mappings and evidence.");
 	}
-	return { bridges: valid, saved: false };
+
+	// Re-read after model completion so edits made while it ran survive unchanged.
+	const current = stores.graphStore.readAnalogies();
+	const trash = stores.graphStore.readAnalogyTrash();
+	const pairOf = ({ from, to }: GraphAnalogyBridge) => from < to ? `${from}\0${to}` : `${to}\0${from}`;
+	const seen = new Set([...current, ...trash].map(pairOf));
+	const liveIds = new Set(getGraph(stores.graphStore).nodes.map((node) => node.id));
+	const bridges = candidates.filter((bridge) => {
+		const key = pairOf(bridge);
+		if (seen.has(key) || !liveIds.has(bridge.from) || !liveIds.has(bridge.to)) return false;
+		seen.add(key);
+		return true;
+	});
+	if (!save || !bridges.length) return { bridges, saved: false };
+	stores.graphStore.writeAnalogies([...current, ...bridges], trash);
+	emit("record-changed", { chatId: "graph" });
+	return { bridges, saved: true };
 }
 
 export function addAnalogyBridge(input: {
@@ -676,55 +575,46 @@ export function addAnalogyBridge(input: {
 	evidence: string;
 	source?: GraphAnalogyBridge["source"];
 }): GraphAnalogyBridge {
-	const graph = getGraph(stores.graphStore);
-	const view = deriveView(graph);
-	const { organization, sessions, fileSources, fileSourceNames } = readSourceContext(graph.nodes);
-	const regions = buildGraphRegions({
-		propositions: graph.nodes,
-		chains: graph.chains,
-		logicalEdges: view.logicalEdges,
-		sessions,
-		fileSources,
-		fileSourceNames,
-		organization,
-		cachedLabels: stores.graphStore.readRegionLabels?.() ?? undefined,
-	});
-	const liveIds = new Set(graph.nodes.map((n) => n.id));
+	const liveIds = new Set(getGraph(stores.graphStore).nodes.map((node) => node.id));
 	if (!liveIds.has(input.from) || !liveIds.has(input.to) || input.from === input.to) {
 		throw new Error("类比桥两端必须指向两个不同的现有知识点");
-	}
-	const contOf = continentByNodeId(regions);
-	const ca = contOf.get(input.from);
-	const cb = contOf.get(input.to);
-	if (ca && cb && ca.id === cb.id) {
-		throw new Error("类比桥用于连接两个不同学科大陆之间的知识点");
 	}
 	const bridge: GraphAnalogyBridge = {
 		id: `br_${randomUUID().slice(0, 12)}`,
 		from: input.from,
 		to: input.to,
-		fromContinentId: ca?.id,
-		toContinentId: cb?.id,
-		title: input.title.trim(),
-		mapping: input.mapping.trim(),
-		evidence: input.evidence.trim(),
+		title: input.title,
+		mapping: input.mapping,
+		evidence: input.evidence,
 		source: input.source ?? "user",
 		createdAt: new Date().toISOString(),
 	};
-	const existing = stores.graphStore.readAnalogies?.() ?? [];
-	const merged = filterValidAnalogies([bridge, ...existing], liveIds, regions);
-	stores.graphStore.writeAnalogies?.(merged);
+	stores.graphStore.writeAnalogies([bridge, ...stores.graphStore.readAnalogies()]);
 	emit("record-changed", { chatId: "graph" });
-	return merged.find((b) =>
-		(b.from === bridge.from && b.to === bridge.to) || (b.from === bridge.to && b.to === bridge.from),
-	) ?? bridge;
+	return bridge;
+}
+
+export function listTrashedAnalogies() {
+	return stores.graphStore.readAnalogyTrash();
 }
 
 export function deleteAnalogyBridge(id: string): boolean {
-	const existing = stores.graphStore.readAnalogies?.() ?? [];
-	const next = existing.filter((b) => b.id !== id);
-	if (next.length === existing.length) return false;
-	stores.graphStore.writeAnalogies?.(next);
+	const existing = stores.graphStore.readAnalogies();
+	const bridge = existing.find((item) => item.id === id);
+	if (!bridge) return false;
+	stores.graphStore.writeAnalogies(existing.filter((item) => item.id !== id), [
+		{ ...bridge, trashedAt: new Date().toISOString() }, ...listTrashedAnalogies(),
+	]);
 	emit("record-changed", { chatId: "graph" });
 	return true;
+}
+
+export function restoreAnalogyBridge(id: string): GraphAnalogyBridge | undefined {
+	const trash = listTrashedAnalogies();
+	const entry = trash.find((item) => item.id === id);
+	if (!entry) return undefined;
+	const { trashedAt, ...bridge } = entry;
+	stores.graphStore.writeAnalogies([bridge, ...stores.graphStore.readAnalogies()], trash.filter((item) => item.id !== id));
+	emit("record-changed", { chatId: "graph" });
+	return bridge;
 }

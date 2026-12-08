@@ -296,8 +296,15 @@ export function mergeFindings(
 			}];
 		});
 		if (incomingBridges.length > 0) {
-			const merged = filterValidAnalogies([...existingBridges, ...incomingBridges], liveIds);
-			if (merged.length !== existingBridges.length) ledgers.writeAnalogies(merged);
+			const pair = ({ from, to }: { from: string; to: string }) => [from, to].sort().join("\0");
+			const seen = new Set(existingBridges.map(pair));
+			const added = filterValidAnalogies(incomingBridges, liveIds).filter((bridge) => {
+				const key = pair(bridge);
+				if (seen.has(key)) return false;
+				seen.add(key);
+				return true;
+			});
+			if (added.length) ledgers.writeAnalogies([...existingBridges, ...added]);
 		}
 	}
 

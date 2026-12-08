@@ -256,7 +256,7 @@ async function searchEuropePmc(query: string, request: FigureFetch, report: Repo
 		const figures = Array.from(doc.querySelectorAll("fig")).flatMap((fig) => {
 			const caption = fig.querySelector(":scope > caption")?.textContent;
 			const href = fig.querySelector(":scope > graphic, :scope > alternatives > graphic")?.getAttribute("xlink:href");
-			if (!caption || !href || !/^[\w.-]+$/.test(href) || !captionScore(caption, query)) return [];
+			if (!caption || !href || !/^[\w.-]+$/.test(href)) return [];
 			const ownPermissions = fig.querySelector(":scope > permissions");
 			const figureLicense = ownPermissions ? jatsLicense(ownPermissions) : license;
 			return figureLicense ? [{ fig, description: figurePlainText(caption), href, figureLicense }] : [];
@@ -314,7 +314,7 @@ async function searchArxiv(query: string, request: FigureFetch, report: ReportFa
 			const caption = fig.querySelector(":scope > figcaption")?.textContent;
 			const image = fig.querySelector("img[src]");
 			const src = image?.getAttribute("src");
-			if (!caption || !src || !captionScore(caption, query)) return [];
+			if (!caption || !src) return [];
 			const url = new URL(src, articleUrl);
 			// HTML conversion emits paths relative to /html/ and stores each image under the article ID.
 			if (url.origin !== ARXIV || !url.pathname.startsWith("/html/" + id + "/")) return [];

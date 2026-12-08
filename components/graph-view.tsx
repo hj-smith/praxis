@@ -16,7 +16,7 @@ import {
 } from "@/src/core";
 import { graphChatHref, readGraphReturn } from "@/lib/graph-journey";
 import { sourceStudyHref } from "@/src/core/source-study";
-import { useT, englishT, type T } from "@/lib/i18n";
+import { useI18n, useT, englishT, type T } from "@/lib/i18n";
 
 /**
  * The home knowledge-graph view (W4; vision §1 "Rendering (DECIDED)").
@@ -76,7 +76,7 @@ import { useT, englishT, type T } from "@/lib/i18n";
 import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { GraphFolderFilterControl, useGraphFolderSelection } from "@/components/graph-folder-filter";
-import { useSourceDirectory } from "@/components/source-directory";
+import { sourceResponseError, useSourceDirectory } from "@/components/source-directory";
 import { graphProbeCandidates, routeSatisfied } from "@/src/core";
 import { GraphDiagnostic, GraphLearningDrawer, setGraphNodeKnown, SourceLearningAction } from "@/components/graph-learning";
 import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImport } from "@/components/notes-import.tsx";
@@ -1007,7 +1007,7 @@ export function GraphView({
 	onBeginSelection?: () => void;
 	onChainSelectClose?: () => void;
 }) {
-	const t = useT();
+	const { t, locale } = useI18n();
 	const [toolsOpen, setToolsOpen] = useState(false);
 	const toolsRootRef = useRef<HTMLDivElement>(null);
 	const toolsButtonRef = useRef<HTMLButtonElement>(null);
@@ -1049,6 +1049,7 @@ export function GraphView({
 	const [selectedAnalogy, setSelectedAnalogy] = useState<GraphAnalogyBridge | null>(null);
 	const [discoveringAnalogies, setDiscoveringAnalogies] = useState(false);
 	const [renamingRegions, setRenamingRegions] = useState(false);
+	const [analogyError, setAnalogyError] = useState<string>();
 	const [perspective, setPerspective] = useState(false);
 	const [highlightedEvent, setHighlightedEvent] = useState<GraphHistoryEvent | null>(null);
 	const [present, setPresent] = useState(() => Date.now());
@@ -1412,7 +1413,7 @@ export function GraphView({
 	}, [chainSelectOpen]);
 	useEffect(() => {
 		const request = new AbortController();
-		void requestGraphData<GraphOverview>("/api/graph?view=overview", request.signal)
+		void requestGraphData<GraphOverview>(`/api/graph?view=overview&locale=${locale}`, request.signal)
 			.then((data) => {
 				if (!request.signal.aborted) {
 					setPresent(data.at);
@@ -1422,7 +1423,7 @@ export function GraphView({
 			})
 			.catch((err) => { if (!request.signal.aborted) console.error("[graph] fetch failed:", err); });
 		return () => request.abort();
-	}, [refreshTick]);
+	}, [locale, refreshTick]);
 	useEffect(() => {
 		if (!liveSnapshot || !historyRequested) return;
 		const request = new AbortController();
@@ -1820,7 +1821,8 @@ export function GraphView({
 			continents: snapshot.regions?.continents,
 			plates: snapshot.regions?.plates,
 			sourceRegions: snapshot.regions?.sources,
-			analogyBridges: snapshot.analogies ?? [],
+			analogyBridges: snapshot.analogies?.filter(({ fromContinentId, toContinentId }) =>
+				!fromContinentId || !toContinentId || fromContinentId !== toContinentId),
 			colors: {
 				node: tokenHex(NODE_COLOR_TOKEN),
 				warning: tokenHex("--lh-warning"),
@@ -2050,46 +2052,49 @@ export function GraphView({
 	const discoverAnalogiesNow = useCallback(async () => {
 		if (discoveringAnalogies) return;
 		setDiscoveringAnalogies(true);
+		setAnalogyError(undefined);
 		try {
 			const res = await fetch("/api/graph/analogies", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ action: "discover", save: true }),
+				body: JSON.stringify({ action: "discover", locale, save: true }),
 			});
-			if (res.ok) setRefreshTick((tick) => tick + 1);
+			if (!res.ok) throw await sourceResponseError(res);
+			setRefreshTick((tick) => tick + 1);
 		} catch (err) {
-			console.error("[graph] discover analogies failed:", err);
+			setAnalogyError(err instanceof Error ? err.message : String(err));
 		} finally {
 			setDiscoveringAnalogies(false);
 		}
-	}, [discoveringAnalogies]);
+	}, [discoveringAnalogies, locale]);
 
 	const renameRegionsNow = useCallback(async () => {
 		if (renamingRegions) return;
 		setRenamingRegions(true);
+		setAnalogyError(undefined);
 		try {
 			const res = await fetch("/api/graph/analogies", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ action: "rename-regions" }),
+				body: JSON.stringify({ action: "rename-regions", locale }),
 			});
-			if (res.ok) setRefreshTick((tick) => tick + 1);
+			if (!res.ok) throw await sourceResponseError(res);
+			setRefreshTick((tick) => tick + 1);
 		} catch (err) {
-			console.error("[graph] rename regions failed:", err);
+			setAnalogyError(err instanceof Error ? err.message : String(err));
 		} finally {
 			setRenamingRegions(false);
 		}
-	}, [renamingRegions]);
+	}, [renamingRegions, locale]);
 
 	const removeAnalogyBridge = useCallback(async (id: string) => {
 		try {
 			const res = await fetch(`/api/graph/analogies?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-			if (res.ok) {
-				setSelectedAnalogy((cur) => (cur?.id === id ? null : cur));
-				setRefreshTick((tick) => tick + 1);
-			}
+			if (!res.ok) throw await sourceResponseError(res);
+			setSelectedAnalogy((cur) => (cur?.id === id ? null : cur));
+			setRefreshTick((tick) => tick + 1);
 		} catch (err) {
-			console.error("[graph] delete analogy failed:", err);
+			setAnalogyError(err instanceof Error ? err.message : String(err));
 		}
 	}, []);
 
@@ -2202,6 +2207,7 @@ export function GraphView({
 	const graphNotices = <>
 		{sourceDirectoryFailure && <p role="alert" data-testid="graph-source-directory-error" className="max-w-full whitespace-pre-wrap break-words rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{sourceDirectoryFailure}</p>}
 		{deleteFailure && <p role="alert" className="rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{deleteFailure}</p>}
+		{analogyError && <p role="alert" className="max-w-full whitespace-pre-wrap break-words rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{analogyError}</p>}
 		<NotesImportErrors errors={notesImport.errors} />
 		<NotesImportNotices notices={notesImport.notices} />
 	</>;
@@ -2256,6 +2262,7 @@ export function GraphView({
 							onRenameRegions={() => void renameRegionsNow()}
 							renamingRegions={renamingRegions}
 							nodeNameById={nodeNameById}
+							onAnalogiesChanged={() => setRefreshTick((tick) => tick + 1)}
 						/>
 					)}
 					{selectedAnalogy && !perspective && !showRegions && (

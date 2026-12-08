@@ -192,7 +192,8 @@ export function sanitizeRegionLabel(raw: string): string {
 		.replace(/^[「『《【"'`(\[]+|[」』》】"'`)\]]+$/g, "")
 		.replace(/\s+/g, " ")
 		.trim();
-	if (cleaned.length < 2 || cleaned.length > 24) return "";
+	const length = [...cleaned].length;
+	if (length < 2 || length > 60) return "";
 	if (/[·•|｜]/.test(cleaned)) return "";
 	if (/^(?:cont|plate|src|chat|arg|n)_/i.test(cleaned)) return "";
 	return cleaned;
@@ -1057,14 +1058,12 @@ export function filterValidAnalogies(
 		if (!liveNodeIds.has(bridge.from) || !liveNodeIds.has(bridge.to)) continue;
 		const ca = contOf.get(bridge.from);
 		const cb = contOf.get(bridge.to);
-		if (ca && cb && ca.id === cb.id) continue;
-		const key = bridge.from < bridge.to ? `${bridge.from}\0${bridge.to}` : `${bridge.to}\0${bridge.from}`;
-		if (seen.has(key)) continue;
-		seen.add(key);
+		if (seen.has(bridge.id)) continue;
+		seen.add(bridge.id);
 		out.push({
 			...bridge,
-			fromContinentId: ca?.id ?? bridge.fromContinentId,
-			toContinentId: cb?.id ?? bridge.toContinentId,
+			fromContinentId: regions ? ca?.id : bridge.fromContinentId,
+			toContinentId: regions ? cb?.id : bridge.toContinentId,
 		});
 	}
 	return out;

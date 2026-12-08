@@ -8,10 +8,13 @@ export async function POST(req: Request) {
 	const analogyPromise = discoverCrossContinentAnalogies(
 		AbortSignal.any([req.signal, AbortSignal.timeout(25_000)]),
 		{ zh, save: false },
-	).then((r) => r.bridges).catch(() => []);
+	).then(
+		({ bridges }) => ({ analogyProposals: bridges }),
+		(error) => ({ analogyError: error instanceof Error ? error.message : String(error) }),
+	);
 
 	if (!candidates.length) {
-		return Response.json({ proposals: [], analogyProposals: await analogyPromise, method: "structure" });
+		return Response.json({ proposals: [], ...await analogyPromise, method: "structure" });
 	}
 	const ids = new Set(candidates.flatMap(({ from, to }) => [from, to]));
 	const nodes = propositions.filter(({ id }) => ids.has(id)).map(({ id, name, statement }) => ({ id, name, statement }));
@@ -23,10 +26,10 @@ export async function POST(req: Request) {
 		const parsed: unknown = JSON.parse(response.replace(/^```(?:json)?\s*|\s*```$/gi, ""));
 		const proposals = validateGraphProposals(parsed, candidates);
 		if (proposals.length || (Array.isArray(parsed) && !parsed.length)) {
-			return Response.json({ proposals, analogyProposals: await analogyPromise, method: "model" });
+			return Response.json({ proposals, ...await analogyPromise, method: "model" });
 		}
 	} catch {
 		// The graph-derived suggestions also work with local or unconfigured models.
 	}
-	return Response.json({ proposals: candidates, analogyProposals: await analogyPromise, method: "structure" });
+	return Response.json({ proposals: candidates, ...await analogyPromise, method: "structure" });
 }

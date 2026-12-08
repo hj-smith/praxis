@@ -365,7 +365,7 @@ export interface DictationSettings {
 	language?: DictationLanguage;
 }
 
-export const IMAGE_SOURCE_MODES = ["auto", "openai", "custom", "antigravity", "env"] as const;
+export const IMAGE_SOURCE_MODES = ["auto", "openai", "custom", "env"] as const;
 export type ImageSourceMode = (typeof IMAGE_SOURCE_MODES)[number];
 
 /** AI illustration image-generation preferences (API key lives in auth store). */

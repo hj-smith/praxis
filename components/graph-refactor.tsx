@@ -95,7 +95,7 @@ export function GraphRefactor({ active, selected, nodes, revision, onClose, onUp
 	const [toast, setToast] = useState<{ id: string; kind: EditMode | "bridge" | "batch"; previous?: string }>();
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
-	const [proposalList, setProposalList] = useState<{ items: GraphProposal[]; analogies: GraphAnalogyBridge[]; method: string }>();
+	const [proposalList, setProposalList] = useState<{ items: GraphProposal[]; analogies: GraphAnalogyBridge[]; analogyError?: string; method: string }>();
 	const [table, setTable] = useState<{ revision: unknown; propositions: GraphNode[]; chains: GraphChain[] }>();
 	const [loading, setLoading] = useState(false);
 	const fullName = (id: string) => (table?.propositions ?? nodes).find((node) => node.id === id)?.name || t("graph.refactor.untitled");
@@ -113,10 +113,10 @@ export function GraphRefactor({ active, selected, nodes, revision, onClose, onUp
 		setLoading(true);
 		setError("");
 		try {
-			const { proposals, analogyProposals = [], method } = await graphRequest<{ proposals: GraphProposal[]; analogyProposals?: GraphAnalogyBridge[]; method: string }>(
+			const { proposals, analogyProposals = [], analogyError, method } = await graphRequest<{ proposals: GraphProposal[]; analogyProposals?: GraphAnalogyBridge[]; analogyError?: string; method: string }>(
 				`/api/graph/reorganize?locale=${locale}`, {},
 			);
-			setProposalList({ items: proposals, analogies: analogyProposals, method });
+			setProposalList({ items: proposals, analogies: analogyProposals, analogyError, method });
 		} catch (error) { setError(String(error)); }
 		finally { setLoading(false); }
 	};
@@ -199,7 +199,8 @@ export function GraphRefactor({ active, selected, nodes, revision, onClose, onUp
 						{!!proposalList?.items.length && <button type="button" className={primary} disabled={busy} onClick={() => void accept(proposalList.items)}>{t("graph.refactor.acceptAll")}</button>}
 					</div>
 					{proposalList && <p className="text-xs text-muted-foreground">{t(proposalList.method === "model" ? "graph.refactor.fromModel" : "graph.refactor.fromStructure")}</p>}
-					{proposalList?.items.length === 0 && proposalList.analogies.length === 0 && <p className="text-sm text-muted-foreground">{t("graph.refactor.noProposals")}</p>}
+					{proposalList?.analogyError && <p role="alert" className="break-words text-xs text-destructive">{proposalList.analogyError}</p>}
+					{proposalList?.items.length === 0 && proposalList.analogies.length === 0 && !proposalList.analogyError && <p className="text-sm text-muted-foreground">{t("graph.refactor.noProposals")}</p>}
 					{proposalList?.analogies.map((bridge) => <article key={bridge.id} className="space-y-2 rounded-lg border border-dashed border-amber-500/50 bg-amber-500/5 p-3">
 						<p className="text-xs font-semibold text-amber-600 dark:text-amber-400">⟡ {t("terrain.analogies")} · {bridge.title}</p>
 						<div className="flex items-center gap-2 text-sm font-medium">

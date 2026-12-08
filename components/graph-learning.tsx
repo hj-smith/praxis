@@ -397,6 +397,10 @@ export function GraphNodeNotes({ id, pins, onSaved, suggestQuestion }: { id: str
 	const [note, setNote] = useState<GraphNote>({ text: "", pins: pins ?? [] });
 	const [status, setStatus] = useState<"loading" | "ready" | "saving" | "saved" | "loadError" | "saveError">("loading");
 	const [reload, setReload] = useState(0);
+	const [trashOpen, setTrashOpen] = useState(false);
+	const [trash, setTrash] = useState<Array<GraphNote & { id: string; trashedAt: string }>>([]);
+	const [trashVersion, setTrashVersion] = useState(0);
+	const [trashError, setTrashError] = useState<string>();
 	const request = useRef<AbortController | null>(null);
 	useEffect(() => {
 		const controller = new AbortController();
@@ -410,20 +414,36 @@ export function GraphNodeNotes({ id, pins, onSaved, suggestQuestion }: { id: str
 		}
 		return () => controller.abort();
 	}, [href, reload, suggestQuestion]);
+	useEffect(() => {
+		if (!trashOpen) return;
+		const controller = new AbortController();
+		void fetch(`${href}?view=trash`, { signal: controller.signal }).then(async (response) => {
+			if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
+			const entries = await response.json();
+			if (!controller.signal.aborted) setTrash(entries);
+		}).catch((error: unknown) => {
+			if (!controller.signal.aborted) setTrashError(error instanceof Error ? error.message : String(error));
+		});
+		return () => controller.abort();
+	}, [href, trashOpen, trashVersion]);
 	useEffect(() => () => request.current?.abort(), []);
 	const update = (next: GraphNote) => { setNote(next); setStatus("ready"); };
 	const busy = status === "loading" || status === "loadError" || status === "saving";
-	const save = async (remove: boolean) => {
+	const save = async (remove: boolean, restoreId?: string) => {
 		if (request.current) return;
 		const controller = new AbortController();
 		request.current = controller;
 		setStatus("saving");
 		try {
-			const response = await fetch(href, { method: remove ? "DELETE" : "PUT", signal: controller.signal,
-				...(remove ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(note) }) });
+			const response = await fetch(restoreId ? `${href}?restore=${encodeURIComponent(restoreId)}` : href, {
+				method: restoreId ? "POST" : remove ? "DELETE" : "PUT", signal: controller.signal,
+				...(remove || restoreId ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(note) }),
+			});
 			if (!response.ok) throw new Error("Could not save node notes");
 			if (!controller.signal.aborted) {
 				if (remove) setNote({ text: "", pins: [] });
+				if (restoreId) setNote(await response.json());
+				setTrashVersion((n) => n + 1);
 				setStatus("saved");
 				onSaved();
 			}
@@ -444,12 +464,24 @@ export function GraphNodeNotes({ id, pins, onSaved, suggestQuestion }: { id: str
 		<div className="flex flex-wrap items-center gap-2">
 			<button type="button" className={buttonClass} disabled={busy} onClick={() => void save(false)}>{t("graph.week2.save")}</button>
 			<button type="button" className={buttonClass} disabled={busy || (!note.text && !note.pins.length)} onClick={() => void save(true)}>{t("graph.week2.clear")}</button>
+			<button type="button" className={buttonClass} aria-expanded={trashOpen} onClick={() => { setTrashError(undefined); setTrashOpen(!trashOpen); }}>{t("graph.week2.trash")}</button>
 			{status === "saved" && <span role="status" className="text-xs text-muted-foreground">{t("graph.week2.saved")}</span>}
 			{status === "saveError" && <span role="alert" className="text-xs text-destructive">{t("graph.learn.lightError")}</span>}
 			{status === "loadError" && <button type="button" className={buttonClass} onClick={() => { setStatus("loading"); setReload((n) => n + 1); }}>
 				{t("graph.week2.retryNotes")}
 			</button>}
 		</div>
+		{trashOpen && <div className="space-y-2 rounded-md border p-2 text-xs">
+			{trashError && <p role="alert" className="text-destructive">{trashError}</p>}
+			{trash.length === 0 && !trashError && <p className="text-muted-foreground">{t("graph.week2.trashEmpty")}</p>}
+			{trash.map((entry) => <div key={entry.id} className="flex items-start justify-between gap-2">
+				<div className="min-w-0 whitespace-pre-wrap break-words">
+					{entry.text && <p>{entry.text}</p>}
+					{entry.pins.map((pin) => t(`graph.week2.pin.${pin}`)).join(" · ")}
+				</div>
+				<button type="button" className={buttonClass} disabled={busy} onClick={() => void save(false, entry.id)}>{t("graph.week2.restore")}</button>
+			</div>)}
+		</div>}
 	</section>;
 }
 

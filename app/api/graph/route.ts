@@ -1,4 +1,4 @@
-import { graphChainTable, graphHistoryFrame, graphHistoryView, graphOverview, graphSearch, graphView } from "@/src/server";
+import { graphChainTable, graphHistoryFrame, graphHistoryView, graphOverview, graphRegionLocale, graphSearch, graphView } from "@/src/server";
 
 /**
  * The home graph view's data endpoint (W4; vision §1 "Home page") — thin
@@ -11,8 +11,9 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
 	try {
 		const params = new URL(request.url).searchParams;
+		const locale = () => graphRegionLocale(params.get("locale"), request.headers.get("accept-language"));
 		switch (params.get("view")) {
-			case "overview": return Response.json(graphOverview());
+			case "overview": return Response.json(graphOverview(locale()));
 			case "history": return Response.json(graphHistoryView());
 			case "history-frame": {
 				const rawAt = params.get("at");
@@ -24,7 +25,7 @@ export async function GET(request: Request) {
 			case "search": return Response.json({ ids: graphSearch(params.get("q") ?? "") });
 			case "chains": return Response.json(graphChainTable());
 		}
-		return Response.json(graphView());
+		return Response.json(graphView(locale()));
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);
 		const init = { status: 500, headers: { Vary: "Accept" } };

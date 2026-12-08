@@ -12,10 +12,6 @@ export interface ScienceSearchPlan {
 }
 
 const rejectedFile = /3d[-_ ]*(?:ball|vdw)|ball[-_ ]*and[-_ ]*stick|jmol|(?:^|[._ -])(?:logo|icon|portrait)(?=$|[._ -])/i;
-function fitsDimensions(width: number, height: number): boolean {
-	return width >= 350 && width / height >= 0.3 && width / height <= 3.5;
-}
-
 function normalize(text: string): string {
 	return text.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "")
 		.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -37,14 +33,14 @@ export function rankScienceCandidates(candidates: ScienceFigure[], plan: Science
 	return candidates.flatMap((figure) => {
 		const file = filename(figure.originalUrl);
 		if (plan.queryType !== "stereo_3d" && rejectedFile.test(file)) return [];
-		if (figure.width && figure.height && !fitsDimensions(figure.width, figure.height)) return [];
 		const entityScore = Number(mentionsEntity(figure.description)) * 6 +
 			Number(mentionsEntity(figure.title)) * 4 + Number(mentionsEntity(file)) * 2;
-		if (!entityScore) return [];
 		const terms = new Set(captionWords([figure.title, figure.description, file].join(" ")));
 		const contextScore = [...context].filter((word) => terms.has(word)).length;
 		const sourceContext = figure.source === "Wikimedia Commons" ? 0 : 3;
-		return [{ figure, score: entityScore + contextScore * 2 + sourceContext }];
+		const ratio = figure.width && figure.height ? figure.width / figure.height : undefined;
+		const dimensionScore = Number((figure.width ?? 0) >= 350) + Number(ratio !== undefined && ratio >= 0.3 && ratio <= 3.5);
+		return [{ figure, score: entityScore + contextScore * 2 + sourceContext + dimensionScore }];
 	}).sort((a, b) => b.score - a.score).map(({ figure }) => figure);
 }
 
@@ -73,7 +69,7 @@ function rasterMime(bytes: Buffer): RasterMime | undefined {
 async function fetchPreview(
 	figure: ScienceFigure,
 	request: ReturnType<typeof figureFetch>,
-): Promise<FigurePreview | undefined> {
+): Promise<FigurePreview> {
 	const load = (url: string) => request(url, async (res) => {
 		const bytes = Buffer.from(await res.arrayBuffer());
 		const contentType = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
@@ -81,23 +77,20 @@ async function fetchPreview(
 			const svg = sanitizeInlineSvg(bytes.toString("utf8"));
 			if (!svg) throw new Error("The source SVG cannot be displayed.");
 			const image = await loadImage(Buffer.from(svg));
-			if (!fitsDimensions(image.width, image.height)) return;
 			const scale = Math.min(1, 1200 / Math.max(image.width, image.height));
-			const canvas = createCanvas(Math.round(image.width * scale), Math.round(image.height * scale));
+			const canvas = createCanvas(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
 			canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
 			return { figure, image, bytes: canvas.toBuffer("image/png"), mimeType: "image/png", ext: "png" } satisfies FigurePreview;
 		}
 		const mime = rasterMime(bytes);
 		if (!mime) throw new Error("Unsupported image data: " + contentType);
 		const image = await loadImage(bytes);
-		if (!fitsDimensions(image.width, image.height)) return;
 		// Reusing only decoded raster previews keeps the local route limited to displayable images.
 		const ext = rasterFormats[mime];
 		return { figure, image, bytes, mimeType: mime, ext } satisfies FigurePreview;
 	});
 	try {
-		const preview = await load(figure.thumbnailUrl);
-		if (preview || figure.thumbnailUrl === figure.originalUrl) return preview;
+		return await load(figure.thumbnailUrl);
 	} catch (error) {
 		if (figure.thumbnailUrl === figure.originalUrl) throw error;
 	}

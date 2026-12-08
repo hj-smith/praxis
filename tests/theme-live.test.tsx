@@ -43,7 +43,7 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 		fetch: async (input: unknown) => {
 			switch (String(input)) {
 				case "/api/themes": return Response.json({ themes: BUILTIN_THEMES });
-				case "/api/graph?view=overview": graphReads++; return Response.json(snapshot);
+				case "/api/graph?view=overview&locale=en": graphReads++; return Response.json(snapshot);
 				case "/api/graph/nodes/n1/detail": detailReads++; return Response.json({ node, reviewEvents: [] });
 				case "/api/graph?view=history": historyReads++; return Response.json({ terrain: { events: [], sessions: {} }, timeline: { events: [], limitations: [] }, mutations: [] });
 				case "/api/graph/render-settings": return Response.json({});

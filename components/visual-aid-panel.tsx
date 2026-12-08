@@ -5,6 +5,7 @@ import { ImageIcon, Loader2Icon, RotateCcwIcon, SearchIcon, ShapesIcon, XIcon } 
 import { useI18n } from "@/lib/i18n";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { IllustrateItemsGallery } from "@/components/artifacts/illustrate-card";
+import { sourceResponseError } from "@/components/source-directory";
 import { cn } from "@/lib/utils";
 import type { IllustrateItem } from "@/src/core";
 
@@ -14,6 +15,8 @@ interface CachedVisualAidPayload {
 	kind: VisualAidKind;
 	markdown?: string;
 	items?: IllustrateItem[];
+	fallbackUsed?: boolean;
+	searchError?: string;
 }
 
 interface AidRequest {
@@ -26,11 +29,11 @@ interface AidRequest {
  * button group and the panel read the same slots. The server keeps the
  * finished figures (keyed by the question text), so a reload or a second
  * device gets them instantly; sessionStorage only spares a round trip. */
-const STORAGE_PREFIX = "lh:visual-aid:v3:";
+const STORAGE_PREFIX = "lh:visual-aid:v4:";
 const memoryAidCache = new Map<string, CachedVisualAidPayload>();
 const loadingSlots = new Set<string>();
 const loadingStartedAt = new Map<string, number>();
-const failedSlots = new Set<string>();
+const failedSlots = new Map<string, string>();
 const inflight = new Map<string, Promise<void>>();
 const shownKind = new Map<string, VisualAidKind | null>();
 const listeners = new Set<() => void>();
@@ -63,6 +66,7 @@ function readCachedAid(subjectId: string, kind: VisualAidKind): CachedVisualAidP
 function writeCachedAid(subjectId: string, kind: VisualAidKind, payload: CachedVisualAidPayload): void {
 	const key = slotKey(subjectId, kind);
 	memoryAidCache.set(key, payload);
+	if (payload.fallbackUsed) return;
 	try {
 		window.sessionStorage.setItem(`${STORAGE_PREFIX}${key}`, JSON.stringify(payload));
 	} catch {
@@ -71,8 +75,9 @@ function writeCachedAid(subjectId: string, kind: VisualAidKind, payload: CachedV
 }
 
 /** Start (or join) the background job for one figure. */
-function loadAid(subjectId: string, kind: VisualAidKind, request: AidRequest): Promise<void> {
+function loadAid(subjectId: string, kind: VisualAidKind, request: AidRequest, retry = false): Promise<void> {
 	const key = slotKey(subjectId, kind);
+	if (retry) memoryAidCache.delete(key);
 	if (readCachedAid(subjectId, kind)) return Promise.resolve();
 	const running = inflight.get(key);
 	if (running) return running;
@@ -87,17 +92,23 @@ function loadAid(subjectId: string, kind: VisualAidKind, request: AidRequest): P
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ action: "visual-aid", kind, ...request }),
 			});
-			const data = (await res.json().catch(() => null)) as {
+			if (!res.ok) throw await sourceResponseError(res);
+			const data = (await res.json()) as {
 				ok?: boolean;
+				error?: string;
 				markdown?: string;
 				items?: IllustrateItem[];
-			} | null;
-			if (!res.ok || !data || data.ok === false) throw new Error(`visual aid ${res.status}`);
+				fallbackUsed?: boolean;
+				searchError?: string;
+			};
+			if (data.ok === false) throw new Error(data.error ?? `HTTP ${res.status}`);
 			if (kind === "search" && !data.items?.length) throw new Error("No prepared illustration");
 			writeCachedAid(subjectId, kind, {
 				kind,
 				...(typeof data.markdown === "string" ? { markdown: data.markdown } : {}),
 				...(Array.isArray(data.items) ? { items: data.items } : {}),
+				...(data.fallbackUsed && { fallbackUsed: true }),
+				...(data.searchError && { searchError: data.searchError }),
 			});
 			if (kind === "search" || kind === "image") {
 				for (const item of data.items ?? []) {
@@ -107,8 +118,8 @@ function loadAid(subjectId: string, kind: VisualAidKind, request: AidRequest): P
 					}
 				}
 			}
-		} catch {
-			failedSlots.add(key);
+		} catch (error) {
+			failedSlots.set(key, error instanceof Error ? error.message : String(error));
 		} finally {
 			loadingSlots.delete(key);
 			loadingStartedAt.delete(key);
@@ -249,7 +260,7 @@ export function VisualAidControls({
 							onClick={(event) => {
 								event.stopPropagation();
 								shownKind.set(subjectId, isActive ? null : kind);
-								if (!isActive && !isReady) void loadAid(subjectId, kind, request);
+								if (!isActive && !isReady && !failedSlots.has(key)) void loadAid(subjectId, kind, request);
 								notifyListeners();
 							}}
 							onKeyDown={(event) => {
@@ -344,10 +355,17 @@ export function VisualAidPanel({ subjectId, className }: { subjectId: string; cl
 						<ToolContentResponse>{cached.markdown}</ToolContentResponse>
 					</div>
 				) : cached?.items?.length ? (
-					<IllustrateItemsGallery items={cached.items} compact />
+					<>
+						<IllustrateItemsGallery items={cached.items} compact />
+						{cached.searchError && <p className="mt-2 whitespace-pre-wrap break-words text-xs text-muted-foreground">{cached.searchError}</p>}
+						{cached.fallbackUsed && request && <button type="button" onClick={() => void loadAid(subjectId, kind, request, true)}
+							className="mt-2 inline-flex min-h-7 items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs hover:bg-accent">
+							<RotateCcwIcon className="size-3.5" />{labels.retry}
+						</button>}
+					</>
 				) : (
 					<div role="alert" data-testid="visual-aid-error" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-						<span>{labels.failed}</span>
+						<span className="min-w-0 whitespace-pre-wrap break-words">{failedSlots.get(key) ?? labels.failed}</span>
 						{request && (
 							<button
 								type="button"

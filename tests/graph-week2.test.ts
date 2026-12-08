@@ -121,7 +121,7 @@ test("old source matching uses aliases and statement terms, returns heading and 
 	assert.equal(matchGraphSource({ name: "膨胀系数", aliases: [], statement: "纯铁密度" }, passages), undefined);
 });
 
-test("notes store round-trips free text, multiple pins, empty text and deletion", (t) => {
+test("notes store round-trips free text, multiple pins, clearing and restoration", (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "graph-notes-"));
 	t.after(() => fs.rmSync(dir, { recursive: true }));
 	const file = path.join(dir, "notes.json");
@@ -138,5 +138,9 @@ test("notes store round-trips free text, multiple pins, empty text and deletion"
 	notes.put("one", { text: "", pins: [] });
 	notes.delete("two");
 	assert.deepEqual(notes.pins(), {});
-	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {});
+	const reopened = createGraphNotes(file);
+	assert.deepEqual(reopened.get("one"), { text: "", pins: [] });
+	assert.deepEqual(reopened.restore("one", reopened.trash("one")[0]!.id), { text: "正文", pins: [] });
+	assert.deepEqual(reopened.restore("two", reopened.trash("two")[0]!.id), { text: "另一个节点", pins: ["verify"] });
+	assert.deepEqual(reopened.trash("two"), []);
 });

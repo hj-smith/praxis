@@ -202,9 +202,8 @@ test("scenario 1: gateway has NO grok — backup, auxiliary, translation, web re
 	assert.equal(translationModel().id, "opencode-zen-free/hy4-flash-free");
 
 	// Graph region naming picks from discovered models without grok or hardcoded routes
-	const regionCandidates = resolveRegionModelCandidates("fast");
-	assert.ok(regionCandidates.length >= 2);
-	assert.ok(regionCandidates.some((c) => c.id === "opencode-zen-free/hy4-flash-free"));
+	const regionCandidates = await resolveRegionModelCandidates("fast");
+	assert.deepEqual(regionCandidates.map((c) => c.id), ["opencode-zen-free/hy4-flash-free"]);
 
 	// Web research works with zero grok models in gateway
 	const research = await gatewayWebResearch("epoxy curing kinetics", {});

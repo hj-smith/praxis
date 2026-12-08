@@ -182,7 +182,9 @@ function appendStructureRows(changes: NonNullable<GraphMutationRecord["changes"]
 
 // ─── the port implementation ────────────────────────────────────────────────
 
-export const graphStore: GraphStore = {
+export const graphStore: GraphStore & Required<Pick<GraphStore,
+	"readRegionLabels" | "writeRegionLabels" | "readAnalogies" | "readAnalogyTrash" | "writeAnalogies"
+>> = {
 	appendNode(node: GraphNode): void {
 		if (structurePatches().some(({ nodes }) => nodes.some(({ id }) => id === node.id))) {
 			const before = graphStore.readNodes().filter(({ id }) => id === node.id);
@@ -297,18 +299,22 @@ export const graphStore: GraphStore = {
 		writePositionMap(positions);
 	},
 
-	readRegionLabels(): RegionLabelCache | null {
-		return readRegionLabelCache();
+	readRegionLabels(locale: "zh-CN" | "en" = "zh-CN"): RegionLabelCache | null {
+		return readRegionLabelCache(regionLabelFile(locale));
 	},
-	writeRegionLabels(cache: RegionLabelCache): void {
-		writeRegionLabelCache(cache);
+	writeRegionLabels(cache: RegionLabelCache, locale: "zh-CN" | "en" = "zh-CN"): void {
+		writeRegionLabelCache(regionLabelFile(locale), cache);
 	},
 
 	readAnalogies(): GraphAnalogyBridge[] {
-		return readAnalogyList();
+		return readAnalogyLedger().bridges;
 	},
-	writeAnalogies(analogies: GraphAnalogyBridge[]): void {
-		writeAnalogyList(analogies);
+	readAnalogyTrash(): TrashedAnalogyBridge[] {
+		return readAnalogyLedger().trash;
+	},
+	writeAnalogies(bridges: GraphAnalogyBridge[], trash = readAnalogyLedger().trash): void {
+		fs.mkdirSync(path.dirname(ANALOGIES_FILE), { recursive: true });
+		writeFileAtomicSync(ANALOGIES_FILE, JSON.stringify({ version: 1, bridges, trash, updatedAt: new Date().toISOString() }, null, "\t"));
 	},
 
 	/** THE DESTRUCTIVE SEAM (wave 6 session deletion): atomic full-content
@@ -420,21 +426,26 @@ function writePositionMap(positions: Record<string, Position>): void {
 	positionsCache = undefined;
 }
 
-let regionsCache: { mtimeMs: number; size: number; data: RegionLabelCache } | undefined;
+const regionsCache = new Map<string, { mtimeMs: number; size: number; data: RegionLabelCache }>();
 
-function readRegionLabelCache(): RegionLabelCache | null {
+function regionLabelFile(locale: "zh-CN" | "en"): string {
+	return locale === "en" ? path.join(path.dirname(REGIONS_FILE), "regions.en.json") : REGIONS_FILE;
+}
+
+function readRegionLabelCache(file: string): RegionLabelCache | null {
 	let stat: fs.Stats;
 	try {
-		stat = fs.statSync(REGIONS_FILE);
+		stat = fs.statSync(file);
 	} catch (error) {
-		regionsCache = undefined;
+		regionsCache.delete(file);
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
 		return null;
 	}
-	if (regionsCache && regionsCache.mtimeMs === stat.mtimeMs && regionsCache.size === stat.size) {
-		return structuredClone(regionsCache.data);
+	const cached = regionsCache.get(file);
+	if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+		return structuredClone(cached.data);
 	}
-	const parsed = readJsonIfExists(REGIONS_FILE);
+	const parsed = readJsonIfExists(file);
 	if (!isRecord(parsed)) return null;
 	const data: RegionLabelCache = {
 		version: typeof parsed.version === "number" ? parsed.version : 1,
@@ -443,14 +454,14 @@ function readRegionLabelCache(): RegionLabelCache | null {
 		plates: isRecord(parsed.plates) ? parsed.plates as RegionLabelCache["plates"] : {},
 		updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined,
 	};
-	regionsCache = { mtimeMs: stat.mtimeMs, size: stat.size, data };
+	regionsCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, data });
 	return structuredClone(data);
 }
 
-function writeRegionLabelCache(cache: RegionLabelCache): void {
-	fs.mkdirSync(path.dirname(REGIONS_FILE), { recursive: true });
-	writeFileAtomicSync(REGIONS_FILE, JSON.stringify({ ...cache, updatedAt: new Date().toISOString() }, null, "\t"), { allowInPlaceFallback: true });
-	regionsCache = undefined;
+function writeRegionLabelCache(file: string, cache: RegionLabelCache): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	writeFileAtomicSync(file, JSON.stringify({ ...cache, updatedAt: new Date().toISOString() }, null, "\t"), { allowInPlaceFallback: true });
+	regionsCache.delete(file);
 }
 
 const isAnalogyBridge = (v: unknown): v is GraphAnalogyBridge =>
@@ -464,31 +475,15 @@ const isAnalogyBridge = (v: unknown): v is GraphAnalogyBridge =>
 	isString(v.source) &&
 	isString(v.createdAt);
 
-let analogiesCache: { mtimeMs: number; size: number; data: GraphAnalogyBridge[] } | undefined;
+type TrashedAnalogyBridge = GraphAnalogyBridge & { trashedAt: string };
 
-function readAnalogyList(): GraphAnalogyBridge[] {
-	let stat: fs.Stats;
-	try {
-		stat = fs.statSync(ANALOGIES_FILE);
-	} catch (error) {
-		analogiesCache = undefined;
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		return [];
-	}
-	if (analogiesCache && analogiesCache.mtimeMs === stat.mtimeMs && analogiesCache.size === stat.size) {
-		return structuredClone(analogiesCache.data);
-	}
+function readAnalogyLedger(): { bridges: GraphAnalogyBridge[]; trash: TrashedAnalogyBridge[] } {
 	const parsed = readJsonIfExists(ANALOGIES_FILE);
-	if (!isRecord(parsed) || !Array.isArray(parsed.bridges)) return [];
-	const data = parsed.bridges.filter(isAnalogyBridge);
-	analogiesCache = { mtimeMs: stat.mtimeMs, size: stat.size, data };
-	return structuredClone(data);
-}
-
-function writeAnalogyList(analogies: GraphAnalogyBridge[]): void {
-	fs.mkdirSync(path.dirname(ANALOGIES_FILE), { recursive: true });
-	writeFileAtomicSync(ANALOGIES_FILE, JSON.stringify({ version: 1, bridges: analogies, updatedAt: new Date().toISOString() }, null, "\t"), { allowInPlaceFallback: true });
-	analogiesCache = undefined;
+	return {
+		bridges: isRecord(parsed) && Array.isArray(parsed.bridges) ? parsed.bridges.filter(isAnalogyBridge) : [],
+		trash: isRecord(parsed) && Array.isArray(parsed.trash) ? parsed.trash.filter((entry): entry is TrashedAnalogyBridge =>
+			isRecord(entry) && isString(entry.trashedAt) && isAnalogyBridge(entry)) : [],
+	};
 }
 
 const isPosition = (v: unknown): v is Position =>

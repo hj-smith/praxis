@@ -1,23 +1,18 @@
 import "./keys.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { clearTimeout as clearDeadline, setTimeout as setDeadline } from "node:timers";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { PATHS } from "../../config.ts";
-import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
-import { resolveSlot } from "../core/settings-resolution.ts";
 import type { ImageSourceMode, UserSettings } from "../core/settings.ts";
-import { inspectAntigravityInstallation } from "../agent/antigravity/installation.ts";
-import { antigravityAvailable } from "./antigravity-config.ts";
 import { IMAGE_API_KEY_ENV, keyStatuses, keyValue } from "./keys.ts";
 import {
 	sanitizeInlineSvg,
 	type IllustrateInput,
 	type IllustrateItem,
 } from "../core/visual-blocks.ts";
-import { APP_IDENTITY, piEngineForSpec } from "../agent/models.ts";
+import { APP_IDENTITY, piEngineForSpec, type ResolvedModelSpec } from "../agent/models.ts";
 import { formatDynamicModelLabel, isImageGenerationModel } from "../core/model-discovery.ts";
 import { readModelServices, serviceKeyName } from "../core/model-services.ts";
 import { normalizeBaseUrl } from "../core/settings.ts";
@@ -26,7 +21,7 @@ import {
 	cachedModelsForGateway,
 	discoverableRuntimeModels,
 	fetchOrCachedGatewayModels,
-	resolveAuxiliaryModelCandidates,
+	resolveTaskModelCandidates,
 	resolveConfiguredOpenAiGateway,
 	selectImageGenerationCandidates,
 } from "./dynamic-models.ts";
@@ -34,26 +29,23 @@ import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { stores } from "./stores.ts";
 import { collectScienceFigures, figureFetch } from "./science-figure-sources.ts";
 import { prepareSciencePreviews, rankScienceCandidates, scienceContactSheet, type FigurePreview, type ScienceSearchPlan } from "./science-figure-ranking.ts";
-import { extractDiagramMarkdown, inlineScienceDiagram, inlineScienceFallback, renderQuestionDiagram, renderQuestionSetup, renderScienceFallback, renderScienceSchematic, type FigureFallbackAsset, type ScienceFallback } from "./science-figure-fallback.ts";
+import { inlineScienceDiagram, inlineScienceFallback, renderQuestionDiagram, renderScienceFallback, type FigureFallbackAsset, type ScienceFallback } from "./science-figure-fallback.ts";
 
 const IMAGE_GENERATION_TIMEOUT_MS = 90_000;
-const EMPTY_SEARCH_TTL_MS = 60 * 60 * 1000;
 const LESSON_SEARCH_BUDGET_MS = 45_000;
 const VISUAL_AID_MAX_CHARS = 1_800;
 
 /** Keep only the active question and a concise summary of necessary course context;
  *  never feed long multi-turn lesson histories into schematic or image-plan calls. */
-export function condenseVisualAidContext(raw: string): string {
-	const cleaned = raw
-		.replace(/```[\s\S]*?```/g, " ")
-		.replace(/\r\n/g, "\n")
-		.trim();
-	if (cleaned.length <= VISUAL_AID_MAX_CHARS) return cleaned;
-	const parts = cleaned.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
-	if (parts.length <= 1) return cleaned.slice(0, VISUAL_AID_MAX_CHARS);
-	const question = parts[0]!.slice(0, 1_100);
-	const remainingBudget = VISUAL_AID_MAX_CHARS - question.length - 16;
-	if (remainingBudget <= 120) return question;
+export function condenseVisualAidContext(raw: string, maxChars = VISUAL_AID_MAX_CHARS): string {
+	const cleaned = raw.replace(/\r\n/g, "\n").trim();
+	if (cleaned.length <= maxChars) return cleaned;
+	const fence = /^```[^\n]*\n[\s\S]*?^```[ \t]*$/gm;
+	const blocks = [...cleaned.matchAll(fence)].map(([block]) => block).join("\n\n");
+	const parts = cleaned.replace(fence, "\n\n").split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+	const budget = Math.max(0, maxChars - blocks.length - (blocks ? 2 : 0));
+	const question = (parts[0] ?? "").slice(0, parts.length > 1 ? Math.min(1_100, budget) : budget);
+	const remainingBudget = budget - question.length - 2;
 	const contextPieces: string[] = [];
 	let used = 0;
 	for (const piece of parts.slice(1)) {
@@ -62,7 +54,7 @@ export function condenseVisualAidContext(raw: string): string {
 		contextPieces.push(trimmed);
 		used += trimmed.length + 2;
 	}
-	return contextPieces.length ? `${question}\n\n${contextPieces.join("\n")}` : question;
+	return [question, blocks, contextPieces.join("\n")].filter(Boolean).join("\n\n");
 }
 
 function resolveProviderGateway(
@@ -115,6 +107,7 @@ export interface VisualAidResponse {
 	queryUsed?: string;
 	figureScores?: Record<string, number>;
 	fallbackUsed?: boolean;
+	searchError?: string;
 }
 
 export interface StoredIllustrationMeta {
@@ -166,10 +159,6 @@ export function resolveMagpieBaseUrl(override?: string): string {
 	return raw.replace(/\/+$/, "");
 }
 
-function isAntigravityImageModel(id: string): boolean {
-	return /image|imagen|banana/i.test(id);
-}
-
 export interface IllustrateConfigSnapshot {
 	source: ImageSourceMode;
 	baseUrl: string;
@@ -179,8 +168,6 @@ export interface IllustrateConfigSnapshot {
 	openaiKeyPresent: boolean;
 	envConfigured: boolean;
 	envBaseUrl: string;
-	antigravityAvailable: boolean;
-	antigravityImageModels: { id: string; label: string }[];
 	discoveredImageModels: { provider: string; id: string; label: string; offline?: boolean }[];
 	autoModel: string | null;
 }
@@ -192,11 +179,6 @@ export async function getIllustrateConfig(): Promise<IllustrateConfigSnapshot> {
 	const customKey = statuses.find((s) => s.id === IMAGE_API_KEY_ENV);
 	const openaiKeyPresent = Boolean(keyValue("OPENAI_API_KEY")?.trim());
 	const envBaseUrl = resolveMagpieBaseUrl();
-	const agyEnabled = antigravityAvailable();
-	const agyStatus = agyEnabled ? await inspectAntigravityInstallation() : { state: "not-found" as const };
-	const agyImageModels = agyStatus.state === "ready"
-		? agyStatus.models.filter((m) => isAntigravityImageModel(m.id))
-		: [];
 	const discoveredImageModels = discoverableRuntimeModels({ includeCli: false, settings })
 		.filter((m) => isImageGenerationModel(m))
 		.map((m) => ({
@@ -217,8 +199,6 @@ export async function getIllustrateConfig(): Promise<IllustrateConfigSnapshot> {
 		openaiKeyPresent,
 		envConfigured: Boolean(envBaseUrl),
 		envBaseUrl,
-		antigravityAvailable: agyEnabled,
-		antigravityImageModels: agyImageModels,
 		discoveredImageModels,
 		autoModel: autoCandidates[0] ?? (openaiKeyPresent ? OPENAI_DEFAULT_IMAGE_MODEL : null),
 	};
@@ -232,53 +212,16 @@ function detectMimeAndExt(
 	bytes: Buffer,
 	hintMime?: string,
 ): { mimeType: StoredIllustrationMeta["mimeType"]; ext: StoredIllustrationMeta["ext"] } {
-	const cleanedHint = hintMime?.split(";")[0]?.trim().toLowerCase();
-	if (cleanedHint === "image/png") return { mimeType: "image/png", ext: "png" };
-	if (cleanedHint === "image/jpeg" || cleanedHint === "image/jpg") {
-		return { mimeType: "image/jpeg", ext: "jpg" };
-	}
-	if (cleanedHint === "image/webp") return { mimeType: "image/webp", ext: "webp" };
-	if (cleanedHint === "image/svg+xml") return { mimeType: "image/svg+xml", ext: "svg" };
-
-	if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-		return { mimeType: "image/png", ext: "png" };
-	}
-	if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-		return { mimeType: "image/jpeg", ext: "jpg" };
-	}
-	if (
-		bytes.length >= 12 &&
-		bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
-		bytes.subarray(8, 12).toString("ascii") === "WEBP"
-	) {
+	if (bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a") return { mimeType: "image/png", ext: "png" };
+	if (bytes.subarray(0, 3).toString("hex") === "ffd8ff") return { mimeType: "image/jpeg", ext: "jpg" };
+	if (bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP") {
 		return { mimeType: "image/webp", ext: "webp" };
 	}
 	const head = bytes.subarray(0, 256).toString("utf8").trimStart();
-	if (head.startsWith("<svg") || head.startsWith("<?xml")) {
+	if (/^<svg[\s>]/i.test(head) || (head.startsWith("<?xml") && /<svg[\s>]/i.test(head))) {
 		return { mimeType: "image/svg+xml", ext: "svg" };
 	}
-	return { mimeType: "image/png", ext: "png" };
-}
-
-function writeAtomic(targetPath: string, content: Buffer | string): void {
-	const dir = path.dirname(targetPath);
-	mkdirSync(dir, { recursive: true });
-	if (typeof content === "string") {
-		writeFileAtomicSync(targetPath, content, { allowInPlaceFallback: true });
-		return;
-	}
-	const tmpPath = `${targetPath}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
-	writeFileSync(tmpPath, content);
-	try {
-		renameSync(tmpPath, targetPath);
-	} catch {
-		writeFileSync(targetPath, content);
-		try {
-			unlinkSync(tmpPath);
-		} catch {
-			/* ignore */
-		}
-	}
+	throw new Error(`Unrecognized image format${hintMime ? ` (${hintMime})` : ""}.`);
 }
 
 async function fetchWithTimeout(
@@ -339,8 +282,8 @@ async function callSingleMagpieModel(args: {
 	);
 
 	if (!res.ok) {
-		const errBody = await res.text().catch(() => "");
-		throw new Error(`Magpie image generation (${args.model}) HTTP ${res.status}: ${errBody.slice(0, 240)}`);
+		const errBody = await res.text();
+		throw new Error(`Magpie image generation (${args.model}) HTTP ${res.status}: ${errBody}`);
 	}
 
 	const payload = (await res.json()) as MagpieImagesResponse;
@@ -378,7 +321,7 @@ async function callSingleMagpieModel(args: {
 		}
 		const imgRes = await fetchWithTimeout(args.fetchFn, imageUrl, { method: "GET" }, args.timeoutMs, args.signal);
 		if (!imgRes.ok) {
-			throw new Error(`Failed to fetch generated image URL (${imgRes.status})`);
+			throw new Error(`Failed to fetch generated image URL (${imgRes.status}): ${await imgRes.text()}`);
 		}
 		const bytes = Buffer.from(await imgRes.arrayBuffer());
 		if (bytes.byteLength === 0) {
@@ -432,14 +375,6 @@ export async function generateEducationalImage(
 		targetBaseUrl = customBaseUrl;
 		targetApiKey = customApiKey;
 		preferredModel = input.model?.trim() || cfg?.model?.trim() || purposeImage?.id || undefined;
-	} else if (source === "antigravity") {
-		if (!antigravityAvailable()) throw new Error("Antigravity 尚未启用或未登录，无法使用其图片模型。");
-		const status = await inspectAntigravityInstallation();
-		const imageModels = status.state === "ready" ? status.models.filter((m) => isAntigravityImageModel(m.id)) : [];
-		if (imageModels.length === 0) {
-			throw new Error("当前 Antigravity CLI 未开放图片生成模型，请在设置中改用 OpenAI 密钥或自定义图片接口。");
-		}
-		throw new Error("当前 Antigravity CLI 仅支持对话与音频直听，请在设置中选择 OpenAI 或自定义图片接口生成配图。");
 	} else {
 		// auto: explicit purpose default provider → env → explicit illustrate custom → configured OpenAI-compatible gateway → OpenAI key
 		const purposeGateway = purposeImage ? resolveProviderGateway(purposeImage.provider, settings) : null;
@@ -472,96 +407,26 @@ export async function generateEducationalImage(
 		}
 	}
 
-	let candidateModels: string[];
-	let liveModelsProbed = false;
-	if (isOfficialOpenAi) {
-		candidateModels = [preferredModel || OPENAI_DEFAULT_IMAGE_MODEL];
-		liveModelsProbed = true;
-	} else if (preferredModel) {
-		const cachedModels = cachedModelsForGateway(targetBaseUrl, settings, targetProviderId);
-		candidateModels = selectImageGenerationCandidates({
-			preferredModel,
-			gatewayModels: cachedModels,
-			liveFetched: false,
-		});
-	} else {
-		const { models: gatewayModels, liveFetched } = await fetchOrCachedGatewayModels({
+	let model = preferredModel;
+	if (!isOfficialOpenAi) {
+		const cached = cachedModelsForGateway(targetBaseUrl, settings, targetProviderId);
+		const discovered = preferredModel ? cached : (await fetchOrCachedGatewayModels({
 			baseUrl: targetBaseUrl,
 			apiKey: targetApiKey,
 			fetchImpl: fetchFn,
 			settings,
 			providerId: targetProviderId,
 			signal: opts?.signal,
-		});
-		liveModelsProbed = true;
-		candidateModels = selectImageGenerationCandidates({
-			preferredModel,
-			gatewayModels,
-			liveFetched,
-		});
-		if (candidateModels.length === 0) {
-			throw new Error("当前可用模型列表中未发现图片生成模型。请在「设置 → 模型服务 → 默认模型分配」中手动指定配图模型，或在「AI 配图来源」切换其他图片来源。");
-		}
+		})).models;
+		[model] = selectImageGenerationCandidates({ preferredModel, gatewayModels: discovered });
 	}
+	if (!model) throw new Error("当前可用模型列表中未发现图片生成模型。请在「设置 → 模型服务 → 默认模型分配」中手动指定配图模型，或在「AI 配图来源」切换其他图片来源。");
 
 	const illustrationsDir = opts?.illustrationsDir ?? PATHS.illustrations;
-	const timeoutMs = opts?.timeoutMs ?? IMAGE_GENERATION_TIMEOUT_MS;
-
-	const errors: string[] = [];
-	const tried = new Set<string>();
-
-	const tryCandidates = async (
-		modelsToTry: readonly string[],
-	): Promise<{ bytes: Buffer; mimeHint?: string; modelUsed: string } | null> => {
-		for (const candidate of modelsToTry) {
-			if (tried.has(candidate)) continue;
-			tried.add(candidate);
-			if (opts?.signal?.aborted) {
-				throw new Error("Operation aborted");
-			}
-			try {
-				return await callSingleMagpieModel({
-					model: candidate,
-					prompt: input.prompt,
-					magpieBaseUrl: targetBaseUrl,
-					apiKey: targetApiKey,
-					fetchFn,
-					timeoutMs,
-					signal: opts?.signal,
-				});
-			} catch (err) {
-				errors.push(`${candidate}: ${err instanceof Error ? err.message : String(err)}`);
-			}
-		}
-		return null;
-	};
-
-	let generated = await tryCandidates(candidateModels);
-
-	// If an explicit model failed before live /models discovery, probe /models once
-	// to discover equivalent channel spellings (e.g. channel-a/x -> channel-b/x) or other image models.
-	if (!generated && !liveModelsProbed && !opts?.signal?.aborted) {
-		const { models: liveModels, liveFetched } = await fetchOrCachedGatewayModels({
-			baseUrl: targetBaseUrl,
-			apiKey: targetApiKey,
-			fetchImpl: fetchFn,
-			settings,
-			providerId: targetProviderId,
-			signal: opts?.signal,
-		});
-		if (liveFetched && liveModels.length > 0) {
-			const discoveredCandidates = selectImageGenerationCandidates({
-				preferredModel,
-				gatewayModels: liveModels,
-				liveFetched: true,
-			});
-			generated = await tryCandidates(discoveredCandidates);
-		}
-	}
-
-	if (!generated) {
-		throw new Error(`Educational image generation failed (${errors.join(" | ")})`);
-	}
+	const generated = await callSingleMagpieModel({
+		model, prompt: input.prompt, magpieBaseUrl: targetBaseUrl, apiKey: targetApiKey, fetchFn,
+		timeoutMs: opts?.timeoutMs ?? IMAGE_GENERATION_TIMEOUT_MS, signal: opts?.signal,
+	});
 
 	opts?.signal?.throwIfAborted();
 	const { bytes } = generated;
@@ -590,8 +455,9 @@ export async function generateEducationalImage(
 
 	const binPath = path.join(illustrationsDir, `${id}.${ext}`);
 	const metaPath = path.join(illustrationsDir, `${id}.json`);
-	writeAtomic(binPath, content);
-	writeAtomic(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
+	mkdirSync(illustrationsDir, { recursive: true });
+	writeFileAtomicSync(binPath, content);
+	writeFileAtomicSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
 
 	return {
 		id,
@@ -622,13 +488,13 @@ async function planScienceSearch(
 			'Also include "fallback" choosing the single most suitable visualization for this question:',
 			'- Use {"kind":"plot","caption":"...","plot":{"x":{"label":"axis with units","min":0,"max":10},"y":{"label":"axis with units","log":false},"series":[{"label":"curve name","expr":"expression in x","params":{}}],"marks":[{"x":5,"label":"reference point"}]}} whenever the question involves a quantitative/functional relation, equation, statistical distribution, curve comparison, or numerical trend. Expression rules: variable MUST be x; put constants in params; allowed operators/functions are + - * / ^ pi e exp ln log10 log sqrt abs sin cos tan pow min max clamp step smoothstep logistic (never use Math.* or **). Preserve given units and do not invent measurements.',
 			'- Use {"kind":"chem","caption":"...","chem":"VALID_SMILES | label"} (multiple lines or "REACTANT1 + REACTANT2 >> PRODUCT | label") whenever the question is about specific chemical molecules, isomers, functional groups, or chemical reactions. Use exact valid SMILES only; never swap chemically distinct species. When the question is unanswered, draw the given reactants or compared molecules without revealing the asked product.',
-			'- Use {"kind":"diagram","caption":"...","panels":[{"title":"stage or state","labels":["1-3 short labels"]},{"title":"next or contrasting state","labels":["1-3 short labels"]}],"link":"concise causal or structural relation"} for structural, spatial, procedural, historical, biological, musical, algorithmic, or conceptual relationships that are neither a pure mathematical plot nor a pure chemical structure. The panels serve as a backup while a dedicated SVG concept diagram is drawn.',
+			'- Use {"kind":"diagram","caption":"...","svg":"<svg ...>...</svg>"} for structural, spatial, procedural, historical, biological, musical, algorithmic, or conceptual relationships. Draw meaningful shapes, paths, arrows or geometry that show the requested relationship. Include a viewBox and a few short labels. Do not draw boxes that merely restate the question. Omit fallback if no accurate diagram can be drawn.',
 			spoilerRule(isUnanswered),
-			locale === "zh-CN" ? "Write fallback caption, axis labels, chemical labels, and panel text in Simplified Chinese." : "Write fallback caption, axis labels, chemical labels, and panel text in English.",
+			locale === "zh-CN" ? "Write fallback caption, axis labels, chemical labels, and diagram text in Simplified Chinese." : "Write fallback caption, axis labels, chemical labels, and diagram text in English.",
 		].join("\n") : "",
 		locale === "zh-CN" ? "The question may be in Chinese. Translate the exact entity and technical terms accurately." : "",
 	].join("\n");
-	const raw = await lightModelText(prompt, text.slice(0, 4_000), lesson ? 26_000 : 30_000, opts, lesson ? "lesson-search-plan" : "search-plan");
+	const raw = await lightModelText(prompt, condenseVisualAidContext(text, 4_000), lesson ? 26_000 : 30_000, opts, "minimal");
 	return JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, "")) as ScienceSearchPlan & { fallback?: ScienceFallback };
 }
 
@@ -668,8 +534,8 @@ async function chooseScienceFigures(
 	].join("\n");
 	const raw = await lightModelText(
 		prompt,
-		JSON.stringify({ question: text.slice(0, 4_000), coreEntity: plan.coreEntity, teachingIntent: plan.mechanismOrContext, queryType: plan.queryType, figures: metadata }),
-		35_000, opts, "search-vision", { type: "image", mimeType: "image/png", data: scienceContactSheet(previews) },
+		JSON.stringify({ question: condenseVisualAidContext(text, 4_000), coreEntity: plan.coreEntity, teachingIntent: plan.mechanismOrContext, queryType: plan.queryType, figures: metadata }),
+		35_000, opts, "low", { type: "image", mimeType: "image/png", data: scienceContactSheet(previews) },
 	);
 	const result = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, "")) as { scores: ScoredScienceFigure[] };
 	const scored = result.scores.flatMap(({ id, accuracy, fit, clarity, source, duplicateOf }) => {
@@ -699,8 +565,9 @@ function saveScienceFigure(preview: FigurePreview, caption: string, dir: string)
 			author: figure.author, license: figure.license, attributionUrl: figure.attributionUrl,
 			originalUrl: figure.originalUrl,
 		};
-		writeAtomic(path.join(dir, id + "." + ext), bytes);
-		writeAtomic(metaPath, JSON.stringify(meta));
+		mkdirSync(dir, { recursive: true });
+		writeFileAtomicSync(path.join(dir, id + "." + ext), bytes);
+		writeFileAtomicSync(metaPath, JSON.stringify(meta));
 	}
 	return {
 		id,
@@ -719,49 +586,30 @@ async function findScienceFigures(
 	isUnanswered: boolean,
 	opts?: IllustrateRuntimeOptions,
 	bounded = false,
+	locale: "zh-CN" | "en" = "en",
 ) {
-	const started = Date.now();
 	const dir = opts?.illustrationsDir ?? PATHS.illustrations;
 	const signalWithDeadline = (ms: number) => {
 		const deadline = AbortSignal.timeout(ms);
 		return opts?.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
 	};
 	const failures: string[] = [];
-	let queries: string[] = [];
-	let count = 0;
-	let afterEntityFilter = 0;
-	let scoredCandidates = 0;
-	let selected = 0;
-	try {
-		const plan = await makePlan();
-		queries = [...new Set(plan.queries.map((query) => query.trim()).filter(Boolean))].slice(0, 2);
-		const candidates = await collectScienceFigures(queries,
-			figureFetch({ ...opts, signal: signalWithDeadline(bounded ? 8_000 : 43_000) }), failures, plan.chineseQuery);
-		count = candidates.length;
-		const ranked = rankScienceCandidates(candidates, plan);
-		afterEntityFilter = ranked.length;
-		const previews = await prepareSciencePreviews(ranked,
-			figureFetch({ ...opts, signal: signalWithDeadline(bounded ? 4_000 : 12_000) }), failures);
-		scoredCandidates = previews.length;
-		const chosen = previews.length ? await chooseScienceFigures(text, plan, previews, isUnanswered, opts) : [];
-		opts?.signal?.throwIfAborted();
-		const items = chosen.map(({ preview }) => saveScienceFigure(preview, caption, dir));
-		const figureScores = Object.fromEntries(items.map(({ id }, index) => [id, chosen[index]!.score]));
-		selected = items.length;
-		return { items, figureScores, queryUsed: queries[0] ?? "" };
-	} catch (error) {
-		failures.push(String(error));
-		throw error;
-	} finally {
-		mkdirSync(dir, { recursive: true });
-		appendFileSync(path.join(dir, "search-log.jsonl"), JSON.stringify({
-			time: new Date(started + 8 * 60 * 60 * 1000).toISOString().replace("Z", "+08:00"),
-			question: [...text].slice(0, 80).join(""),
-			queries, candidateCount: count, afterEntityFilter, scoredCandidates, selectedCount: selected,
-			durationMs: Date.now() - started,
-			failures,
-		}) + "\n", "utf8");
+	const plan = await makePlan();
+	const queries = [...new Set(plan.queries.map((query) => query.trim()).filter(Boolean))].slice(0, 2);
+	const candidates = await collectScienceFigures(queries,
+		figureFetch({ ...opts, signal: signalWithDeadline(bounded ? 8_000 : 43_000) }), failures, plan.chineseQuery);
+	const ranked = rankScienceCandidates(candidates, plan);
+	const previews = await prepareSciencePreviews(ranked,
+		figureFetch({ ...opts, signal: signalWithDeadline(bounded ? 4_000 : 12_000) }), failures);
+	const chosen = previews.length ? await chooseScienceFigures(text, plan, previews, isUnanswered, opts) : [];
+	opts?.signal?.throwIfAborted();
+	if (!chosen.length) {
+		const message = locale === "zh-CN" ? "本次没有找到与题目相符、可显示的科学配图。" : "No displayable scientific figure matched this question.";
+		throw new Error([message, ...new Set(failures)].join("\n"));
 	}
+	const items = chosen.map(({ preview }) => saveScienceFigure(preview, caption, dir));
+	const figureScores = Object.fromEntries(items.map(({ id }, index) => [id, chosen[index]!.score]));
+	return { items, figureScores, queryUsed: queries[0] ?? "" };
 }
 
 export async function searchEducationalFigures(
@@ -809,41 +657,39 @@ function sanitizeSvgFencesInMarkdown(markdown: string): string {
 	});
 }
 
-/** One plain-text answer from the configured light model (the cheap slot,
- *  else strong; never the Claude CLI). Tests inject diagramModelRunner. */
 async function lightModelText(
 	systemPrompt: string,
 	userPrompt: string,
 	timeoutMs: number,
-	opts?: IllustrateRuntimeOptions,
-	purpose?: "search-plan" | "lesson-search-plan" | "search-vision" | "diagram" | "visual-plan",
+	opts: IllustrateRuntimeOptions | undefined,
+	level: "minimal" | "low",
 	image?: ImageContent,
 ): Promise<string> {
 	if (opts?.diagramModelRunner) return (await opts.diagramModelRunner({ systemPrompt, userPrompt, ...(image ? { image } : {}) })).trim();
 	const settings = opts?.readSettings ? opts.readSettings() : stores.settingsStore.readSettings();
-	const preferCheap = purpose === "search-plan" || purpose === "lesson-search-plan" || purpose === "visual-plan";
-	const candidates = resolveAuxiliaryModelCandidates({
-		purpose: preferCheap ? "auxiliary" : "visual",
-		defaultThinkingLevel: preferCheap ? "minimal" : "low",
-		requireImageInput: Boolean(image),
-		settings,
-	});
-	// For planning tasks, if visual is explicitly configured and auxiliary/cheap wasn't, also include visual.
-	const visualExplicit = readModelServices(settings).defaults.visual;
-	const spec =
-		(preferCheap
-			? candidates[0]
-			: (visualExplicit && !isExternalCliProvider(visualExplicit.provider)
-				? candidates.find((c) => c.provider === visualExplicit.provider) ?? candidates[0]
-				: candidates[0])) ??
-		(resolveSlot(settings?.models?.strong) && !isExternalCliProvider(resolveSlot(settings?.models?.strong)!.provider)
-			? resolveSlot(settings?.models?.strong)!
-			: undefined);
-	if (!spec) throw new Error("未找到可用的图示模型，请在「设置 → 模型服务 → 默认模型分配」中选择图示或辅助小模型。");
-	const cappedLevel = purpose === "visual-plan" || purpose === "lesson-search-plan" || purpose === "search-plan"
-		? "minimal" as const
-		: purpose ? "low" as const : undefined;
-	const engine = piEngineForSpec(cappedLevel ? { ...spec, thinkingLevel: cappedLevel } : spec, false);
+	const candidates = await resolveTaskModelCandidates("visual", settings, level, Boolean(image));
+	if (!candidates.length) throw new Error("未找到可用的图示模型，请在「设置 → 模型服务 → 默认模型分配」中选择图示模型。");
+	let error: unknown;
+	for (const spec of candidates) {
+		try {
+			return await runVisualModel(spec, systemPrompt, userPrompt, timeoutMs, opts?.signal, image);
+		} catch (cause) {
+			opts?.signal?.throwIfAborted();
+			error = cause;
+		}
+	}
+	throw error;
+}
+
+async function runVisualModel(
+	spec: ResolvedModelSpec,
+	systemPrompt: string,
+	userPrompt: string,
+	timeoutMs: number,
+	signal?: AbortSignal,
+	image?: ImageContent,
+): Promise<string> {
+	const engine = piEngineForSpec(spec, false);
 	if (image && !engine.model.input.includes("image")) throw new Error("当前图示模型不支持图片输入，请在设置中选择支持视觉输入的模型。");
 	const agent = new Agent({
 		identity: APP_IDENTITY,
@@ -852,7 +698,6 @@ async function lightModelText(
 		finishTurn: () => ({ action: "end" }),
 	});
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const signal = purpose ? opts?.signal : undefined;
 	const abort = () => agent.abort();
 	signal?.throwIfAborted();
 	signal?.addEventListener("abort", abort, { once: true });
@@ -891,13 +736,11 @@ function spoilerRule(isUnansweredQuestion: boolean): string {
 interface VisualPlan {
 	idea: string;
 	imagePrompt: string;
-	searchQueries: string[];
 }
 
 const visualPlans = new Map<string, Promise<VisualPlan>>();
 
-/** What picture would actually help, decided once per question and shared
- *  by the AI figure and the figure search. */
+/** Plan the prompt and caption for the AI figure. */
 function planVisual(
 	text: string,
 	locale: "zh-CN" | "en",
@@ -914,23 +757,18 @@ function planVisual(
 		spoilerRule(isUnansweredQuestion),
 		"Return JSON only, no code fence:",
 		`{"idea": "<one short sentence in ${lang}: what the picture shows and what to notice>",`,
-		` "imagePrompt": "<English prompt for an image model, 60-120 words>",`,
-		` "searchQueries": ["<2-4 English words>", "<an alternative>"]}`,
+		` "imagePrompt": "<English prompt for an image model, 60-120 words>"}`,
 		"imagePrompt: describe ONE concrete, factually accurate scene: the subject, the viewpoint (for example a close-up cutaway, a cross-section, or two side-by-side panels 'before' and 'after'), correct relative sizes and proportions. "
 			+ "Style: clean modern textbook illustration, soft flat shading, pure white background, generous whitespace, calm palette with one accent colour (deep magenta #942392) and one secondary blue, crisp edges, detail only where it matters. "
 			+ `At most three short labels in ${lang}. No sentences, no equations, no numbers unless the question gives them, no watermark, no logos, no UI, no decorative clutter, no people unless the question is about them.`,
-		"searchQueries: the concrete things a real figure on Wikimedia Commons would show (a named object, organism, molecule, material, place, artwork, apparatus or phenomenon), in English, most specific first, never question words or numbers. Use [] when real reference figures would not help (for example pure algebra or grammar).",
 	].join("\n");
-	const plan = lightModelText(systemPrompt, condenseVisualAidContext(text), 60_000, opts, "visual-plan")
+	const plan = lightModelText(systemPrompt, condenseVisualAidContext(text), 60_000, opts, "minimal")
 		.then((raw) => {
 			const parsed = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, "")) as Partial<VisualPlan>;
 			if (typeof parsed.imagePrompt !== "string" || parsed.imagePrompt.trim().length < 30 || typeof parsed.idea !== "string") {
 				throw new Error("The model did not return a usable picture plan.");
 			}
-			const searchQueries = Array.isArray(parsed.searchQueries)
-				? parsed.searchQueries.filter((q): q is string => typeof q === "string" && q.trim().length > 2).slice(0, 3)
-				: [];
-			return { idea: parsed.idea.trim(), imagePrompt: parsed.imagePrompt.trim(), searchQueries };
+			return { idea: parsed.idea.trim(), imagePrompt: parsed.imagePrompt.trim() };
 		})
 		.catch((err: unknown) => {
 			visualPlans.delete(key);
@@ -963,7 +801,7 @@ async function generateDiagramMarkdownWithLlm(
 		"- One idea per figure, reading left to right. For a comparison use two panels with short titles.",
 		`Output Markdown only: one \`\`\`svg fenced block, then one caption line in ${lang} (at most 40 characters) saying what to notice. Nothing else.`,
 	].join("\n");
-	const raw = await lightModelText(systemPrompt, condenseVisualAidContext(text), 120_000, opts, "diagram");
+	const raw = await lightModelText(systemPrompt, condenseVisualAidContext(text), 120_000, opts, "low");
 	const markdown = sanitizeSvgFencesInMarkdown(raw);
 	if (!markdown.includes("```svg")) throw new Error("The model did not return a drawable figure.");
 	return markdown;
@@ -973,18 +811,18 @@ const visualAidJobs = new Map<string, Promise<VisualAidResponse>>();
 
 /** One job per (kind, locale, spoiler mode, text): the background prefetch
  *  and a later click share it, and a finished result is kept beside the
- *  generated images so a reopened question shows it at once. A template
- *  fallback is not kept; an empty search is kept briefly and can be retried later. */
+ *  generated images so a reopened question shows it at once. Search keeps
+ *  only real reference hits so the next attempt can find a source after a miss. */
 export function cachedVisualAid(req: VisualAidRequest, opts?: IllustrateRuntimeOptions): Promise<VisualAidResponse> {
 	const key = createHash("sha256")
-		.update(JSON.stringify([req.kind === "search" ? "science-search-v4" : req.kind, req.locale, Boolean(req.isUnansweredQuestion), req.text]))
+		.update(JSON.stringify([req.kind === "search" ? "science-search-v5" : req.kind, req.locale, Boolean(req.isUnansweredQuestion), req.text]))
 		.digest("hex")
 		.slice(0, 32);
 	const dir = path.join(opts?.illustrationsDir ?? PATHS.illustrations, "aids");
 	const file = path.join(dir, `${key}.json`);
 	if (existsSync(file)) {
 		const result = JSON.parse(readFileSync(file, "utf8")) as VisualAidResponse;
-		if (req.kind !== "search" || result.items?.length || Date.now() - statSync(file).mtimeMs < EMPTY_SEARCH_TTL_MS) {
+		if (req.kind !== "search" || (result.items?.length && !result.fallbackUsed)) {
 			return Promise.resolve(result);
 		}
 	}
@@ -992,9 +830,9 @@ export function cachedVisualAid(req: VisualAidRequest, opts?: IllustrateRuntimeO
 	if (!job) {
 		job = generateVisualAid(req, opts)
 			.then((result) => {
-				if (req.kind === "search" || result.markdown || result.items?.length) {
+				if (!result.fallbackUsed && (result.markdown || result.items?.length)) {
 					mkdirSync(dir, { recursive: true });
-					writeFileAtomicSync(file, JSON.stringify(result), { allowInPlaceFallback: true });
+					writeFileAtomicSync(file, JSON.stringify(result));
 				}
 				return result;
 			})
@@ -1008,12 +846,14 @@ function savePreparedFigure(asset: FigureFallbackAsset, dir: string): Illustrate
 	const { bytes, caption, sourceLabel } = asset;
 	const id = "prepared_" + createHash("sha256").update(bytes).update(caption).update(sourceLabel).digest("hex").slice(0, 24);
 	if (!existsSync(path.join(dir, id + ".json"))) {
-		writeAtomic(path.join(dir, id + ".png"), bytes);
+		mkdirSync(dir, { recursive: true });
+		writeFileAtomicSync(path.join(dir, id + ".png"), bytes);
 		const meta: StoredIllustrationMeta = {
 			id, ext: "png", mimeType: "image/png", caption, prompt: "", modelUsed: "", sourceLabel,
 			createdAt: new Date().toISOString(),
 		};
-		writeAtomic(path.join(dir, id + ".json"), JSON.stringify(meta));
+		mkdirSync(dir, { recursive: true });
+		writeFileAtomicSync(path.join(dir, id + ".json"), JSON.stringify(meta));
 	}
 	return { id, imageUrl: "/api/illustrate/" + id, caption, sourceLabel, mode: "generate" };
 }
@@ -1025,104 +865,41 @@ async function lessonScienceAid(
 	opts?: IllustrateRuntimeOptions,
 ): Promise<VisualAidResponse> {
 	const abort = new AbortController();
-	const signal = opts?.signal ? AbortSignal.any([opts.signal, abort.signal]) : abort.signal;
-	let deadline: ReturnType<typeof setDeadline> | number | undefined;
-	const budget = new Promise<undefined>((resolve) => {
-		// Leave room for PNG encoding, atomic cache writes and the response after remote work stops.
-		deadline = setDeadline(() => resolve(undefined), LESSON_SEARCH_BUDGET_MS - 3_500);
-	});
+	const deadline = AbortSignal.timeout(LESSON_SEARCH_BUDGET_MS - 3_500);
+	const signal = AbortSignal.any([abort.signal, deadline, ...(opts?.signal ? [opts.signal] : [])]);
 	const jobOptions = { ...opts, signal };
 	const zh = locale === "zh-CN";
 	const dir = opts?.illustrationsDir ?? PATHS.illustrations;
 	const caption = zh ? "科学参考配图" : "Scientific reference figure";
-	const inlineFallback = inlineScienceFallback(text, locale);
-	const inlineSvg = inlineScienceDiagram(text);
-
-	let inlineAsset: FigureFallbackAsset | undefined;
-	let structuredAsset: FigureFallbackAsset | undefined;
-	let diagramAsset: FigureFallbackAsset | undefined;
-	let schematic: FigureFallbackAsset | undefined;
-	let planFallbackCaption: string | undefined;
-	let diagramJob: Promise<void> | undefined;
-	let diagramTimer: ReturnType<typeof setDeadline> | number | undefined;
-
-	const shortText = text.replace(/\x60{3}[\s\S]*?\x60{3}/g, "").trim().slice(0, 4_000);
-	const plan = planScienceSearch(shortText, locale, jobOptions, true, isUnanswered);
-	const found = findScienceFigures(shortText, () => plan, caption, isUnanswered, jobOptions, true).catch(() => undefined);
-
-	const inlineJob = (inlineFallback
-		? renderScienceFallback(inlineFallback, locale).then((asset) => { inlineAsset = asset; })
-		: inlineSvg
-			? renderQuestionDiagram(inlineSvg, locale).then((asset) => { inlineAsset = asset; })
-			: undefined)?.catch(() => undefined);
-
-	const startDiagram = () => {
-		if (diagramJob || inlineJob || structuredAsset || signal.aborted) return diagramJob;
-		diagramJob = generateDiagramMarkdownWithLlm(shortText, locale, isUnanswered, jobOptions)
-			.then(async (markdown) => {
-				if (signal.aborted || structuredAsset) return;
-				const extracted = extractDiagramMarkdown(markdown);
-				if (extracted) {
-					diagramAsset = await renderQuestionDiagram(
-						extracted.svg,
-						locale,
-						extracted.caption || planFallbackCaption,
-						zh ? "原理示意图" : "Concept diagram",
-					);
-				}
-			})
-			.catch(() => undefined);
-		return diagramJob;
-	};
-
-	if (!inlineJob) {
-		// Launch the general SVG concept diagram in parallel once real network planning starts
-		// (short 300ms yield avoids unnecessary second calls for fast local plot/chem plans).
-		diagramTimer = setDeadline(() => { startDiagram(); }, 300);
-	}
-
-	const plannedJob = plan.then(async ({ fallback }) => {
-		if (inlineJob) return;
-		if (fallback?.caption) planFallbackCaption = fallback.caption;
-		if (fallback?.panels?.length) {
-			schematic = renderScienceSchematic(fallback, locale);
-		}
-		if (fallback && (fallback.plot || fallback.chem || fallback.svg)) {
-			try {
-				const rendered = await renderScienceFallback(fallback, locale);
-				if (rendered) {
-					clearDeadline(diagramTimer);
-					structuredAsset = rendered;
-					return;
-				}
-			} catch {
-				// Invalid plot expression or SMILES falls through to the general SVG diagram generator.
-			}
-		}
-		clearDeadline(diagramTimer);
-		await startDiagram();
-	}).catch(async () => {
-		clearDeadline(diagramTimer);
-		await startDiagram();
-	});
-
+	const plan = planScienceSearch(text, locale, jobOptions, true, isUnanswered);
+	const inline = inlineScienceFallback(text, locale);
+	const svg = inlineScienceDiagram(text);
+	const rendered = inline ? renderScienceFallback(inline, locale)
+		: svg ? renderQuestionDiagram(svg, locale)
+		: plan.then(({ fallback }) => fallback && renderScienceFallback(fallback, locale));
+	const local = rendered.then(
+		(asset) => ({ asset }),
+		(error: unknown) => ({ error }),
+	);
 	try {
-		const result = await Promise.race([found, budget]);
-		if (result?.items.length) return { ok: true, kind: "search", ...result };
-		const bestLocal = () => inlineAsset ?? structuredAsset ?? diagramAsset;
-		if (!bestLocal()) {
-			await Promise.race([Promise.allSettled([inlineJob, plannedJob, diagramJob]), budget]);
+		const references = await findScienceFigures(text, () => plan, caption, isUnanswered, jobOptions, true, locale);
+		return { ok: true, kind: "search", ...references };
+	} catch (searchError) {
+		opts?.signal?.throwIfAborted();
+		const result = await local;
+		const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+		if ("asset" in result && result.asset) {
+			return { ok: true, kind: "search", items: [savePreparedFigure(result.asset, dir)], fallbackUsed: true, searchError: message(searchError) };
 		}
-		const available = bestLocal() ?? schematic ?? renderQuestionSetup(shortText || text, locale);
-		const item = available && savePreparedFigure(available, dir);
-		if (!item) throw new Error(zh ? "配图生成超时，请重试。" : "The figure did not finish in time. Try again.");
-		return { ok: true, kind: "search", items: [item], fallbackUsed: true, queryUsed: result?.queryUsed };
+		if ("error" in result && result.error !== searchError) {
+			throw new Error(`${message(searchError)}\n${message(result.error)}`);
+		}
+		throw searchError;
 	} finally {
-		clearDeadline(diagramTimer);
-		clearDeadline(deadline);
 		abort.abort();
 	}
 }
+
 export async function generateVisualAid(
 	req: VisualAidRequest,
 	opts?: IllustrateRuntimeOptions,
@@ -1240,7 +1017,7 @@ export async function illustrateResponse(
 			return Response.json(result);
 		} catch (err) {
 			return Response.json(
-				{ ok: false, error: err instanceof Error ? err.message : "Visual aid generation failed" },
+				{ ok: false, error: err instanceof Error ? err.message : String(err) },
 				{ status: 502 },
 			);
 		}
@@ -1274,7 +1051,7 @@ export async function illustrateResponse(
 		return Response.json({ ok: true, kind: "illustrate", items });
 	} catch (err) {
 		return Response.json(
-			{ ok: false, error: err instanceof Error ? err.message : "Illustration request failed" },
+			{ ok: false, error: err instanceof Error ? err.message : String(err) },
 			{ status: 502 },
 		);
 	}

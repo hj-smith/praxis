@@ -173,7 +173,7 @@ describe("Server: Magpie Image Generation, Fallback, & Asset Route", () => {
 		const raw = `简述卡诺循环的四个可逆过程。\n\n\`\`\`python\nprint("huge code block")\n\`\`\`\n\n${longHistory}`;
 		const condensed = condenseVisualAidContext(raw);
 		assert.ok(condensed.startsWith("简述卡诺循环的四个可逆过程。"));
-		assert.ok(!condensed.includes("huge code block"));
+		assert.ok(condensed.includes('```python\nprint("huge code block")\n```'));
 		assert.ok(condensed.length <= 1800, `condensed length ${condensed.length} should stay <= 1800`);
 	});
 });
@@ -228,6 +228,7 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 			);
 			if (url.searchParams.has("list-type")) return new Response(
 				"<ListBucketResult><Contents><Key>PMC123.1/paper-f1.png</Key></Contents>" +
+				"<Contents><Key>PMC123.1/paper-f2.png</Key></Contents>" +
 				"<Contents><Key>PMC123.1/PMC123.1.xml</Key></Contents></ListBucketResult>",
 			);
 			if (url.hostname === "export.arxiv.org") return new Response(
@@ -258,16 +259,18 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 				assert.equal(bytes.readUInt32BE(20), 800);
 				assert.match(userPrompt, /three-membered cyclic ether/);
 				assert.match(userPrompt, /Figure 1 · Ring opening in practice/);
-				assert.doesNotMatch(userPrompt, /Control solvent blank|Lecture slides/);
+				assert.match(userPrompt, /Control solvent blank/);
+				assert.doesNotMatch(userPrompt, /Lecture slides/);
 				const testScores: Record<string, number[]> = {
 					"Europe PMC": [40, 25, 20, 15],
 					"Wikimedia Commons": [38, 25, 20, 9],
 					"维基百科（英文）": [24, 19, 16, 10],
 					arXiv: [39, 25, 0, 12],
 				};
-				const payload = JSON.parse(userPrompt) as { figures: { id: number; source: string }[] };
-				assert.equal(payload.figures.length, 4);
-				return JSON.stringify({ scores: payload.figures.map(({ id, source }) => {
+				const payload = JSON.parse(userPrompt) as { figures: { id: number; source: string; caption: string }[] };
+				assert.equal(payload.figures.length, 5);
+				return JSON.stringify({ scores: payload.figures.map(({ id, source, caption }) => {
+					if (caption === "Control solvent blank") return { id, accuracy: 0, fit: 0, clarity: 20, source: 15 };
 					const [accuracy, fit, clarity, sourceScore] = testScores[source]!;
 					return { id, accuracy, fit, clarity, source: sourceScore };
 				}) });
@@ -278,7 +281,7 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 		assert.equal(commons?.searchParams.get("gsrnamespace"), "6");
 		assert.equal(commons?.searchParams.get("gsrlimit"), "10");
 		assert.deepEqual(results.map(({ sourceLabel }) => sourceLabel), ["Europe PMC", "Wikimedia Commons"]);
-		assert.equal(downloads.length, 4);
+		assert.equal(downloads.length, 5);
 		assert.equal(visualCalls, 1);
 		assert.equal(results[1]!.imageUrl, "/api/illustrate/wiki_101");
 		assert.equal(results[1]!.attributionUrl, "https://commons.wikimedia.org/wiki/File:Epoxide_ring_opening.png");
@@ -330,12 +333,10 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 		assert.equal(image.headers.get("Content-Type"), "image/png");
 		assert.ok((await image.arrayBuffer()).byteLength > 1000);
 		assert.deepEqual(await cachedVisualAid(req, opts), first);
-		assert.equal(planned, 1);
-		const events = readFileSync(path.join(PATHS.illustrations, "search-log.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-		assert.equal(events.filter((row) => row.question === req.text.slice(0, 80)).length, 1);
+		assert.equal(planned, 2);
 	});
 
-	it("renders model-planned SMILES structures and reuses the concept SVG diagram generator for non-plot questions", async () => {
+	it("renders chemistry and SVG directly from the science search plan", async () => {
 		const emptyFetch: typeof fetch = async (input) => {
 			const url = new URL(String(input));
 			if (url.hostname === "export.arxiv.org") return new Response("<feed/>");
@@ -369,29 +370,17 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 				fetchImpl: emptyFetch,
 				diagramModelRunner: async () => {
 					calls += 1;
-					if (calls === 1) {
-						return JSON.stringify({
-							coreEntity: "tree traversal",
-							mechanismOrContext: "preorder vs breadth-first order",
-							queryType: "mechanism",
-							queries: [],
-							fallback: {
-								kind: "diagram",
-								caption: "二叉树遍历顺序示意。",
-								panels: [{ title: "前序", labels: ["根→左→右"] }, { title: "层序", labels: ["逐层访问"] }],
-							},
-						});
-					}
-					return [
-						"```svg",
-						'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 380"><rect width="600" height="380" fill="#ffffff"/><circle cx="300" cy="80" r="24" fill="#e3eff7" stroke="#2a7ab0"/><text x="300" y="87" text-anchor="middle" font-size="20">A</text></svg>',
-						"```",
-						"观察深度优先与逐层推进的区别。",
-					].join("\n");
+					return JSON.stringify({
+						coreEntity: "tree traversal", mechanismOrContext: "preorder vs breadth-first order", queryType: "mechanism", queries: [],
+						fallback: {
+							kind: "diagram", caption: "观察深度优先与逐层推进的区别。",
+							svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 380"><rect width="600" height="380" fill="#ffffff"/><circle cx="300" cy="80" r="24" fill="#e3eff7" stroke="#2a7ab0"/></svg>',
+						},
+					});
 				},
 			},
 		);
-		assert.equal(calls, 2);
+		assert.equal(calls, 1);
 		assert.equal(diagramRes.items?.[0]?.sourceLabel, "原理示意图");
 		assert.equal(diagramRes.items?.[0]?.caption, "观察深度优先与逐层推进的区别。");
 	});

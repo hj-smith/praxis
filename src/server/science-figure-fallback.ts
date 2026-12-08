@@ -10,8 +10,6 @@ export interface ScienceFallback {
 	plot?: PlotSpec;
 	chem?: string;
 	svg?: string;
-	panels?: { title: string; labels: string[] }[];
-	link?: string;
 }
 export type FigureFallbackAsset = { bytes: Buffer; caption: string; sourceLabel: string };
 
@@ -78,71 +76,6 @@ export async function renderQuestionDiagram(
 	};
 }
 
-export function extractDiagramMarkdown(markdown: string): { svg: string; caption?: string } | undefined {
-	const match = /```svg\s*\r?\n([\s\S]*?)```/i.exec(markdown);
-	if (!match?.[1]) return undefined;
-	const clean = sanitizeInlineSvg(match[1]);
-	if (!clean) return undefined;
-	const trailing = markdown.slice(match.index + match[0].length)
-		.split(/\r?\n/)
-		.map((line) => line.trim())
-		.find((line) => line.length > 0 && !line.startsWith("```"));
-	return { svg: clean, caption: trailing };
-}
-
-export function renderScienceSchematic(plan: ScienceFallback, locale: FigureLocale, generated = true): FigureFallbackAsset | undefined {
-	const panels = plan.panels?.filter(({ title, labels }) => title && labels.length).slice(0, 3);
-	if (!panels?.length) return undefined;
-	const canvas = createCanvas(960, 420);
-	const ctx = canvas.getContext("2d");
-	const zh = locale === "zh-CN";
-	ctx.fillStyle = "#ffffff";
-	ctx.fillRect(0, 0, canvas.width, canvas.height);
-	ctx.fillStyle = "#202b2b";
-	ctx.font = 'bold 30px "' + canvasFont + '"';
-	ctx.textAlign = "center";
-	ctx.fillText(zh ? "机制示意" : "Mechanism sketch", 480, 54, 850);
-	const width = (880 - (panels.length - 1) * 68) / panels.length;
-	panels.forEach(({ title, labels }, i) => {
-		const x = 40 + (width + 68) * i;
-		ctx.fillStyle = i % 2 ? "#e9f3f1" : "#f1edf8";
-		ctx.fillRect(x, 95, width, 238);
-		ctx.fillStyle = "#202b2b";
-		ctx.font = 'bold 25px "' + canvasFont + '"';
-		ctx.fillText(title, x + width / 2, 145, width - 24);
-		ctx.font = '22px "' + canvasFont + '"';
-		labels.slice(0, 3).forEach((label, j) => ctx.fillText(label, x + width / 2, 200 + 43 * j, width - 24));
-		if (i < panels.length - 1) {
-			ctx.fillStyle = "#315f58";
-			ctx.font = 'bold 36px "' + canvasFont + '"';
-			ctx.fillText("→", x + width + 34, 220);
-		}
-	});
-	if (plan.link) {
-		ctx.fillStyle = "#385452";
-		ctx.font = '23px "' + canvasFont + '"';
-		ctx.fillText(plan.link, 480, 383, 880);
-	}
-	return {
-		bytes: canvas.toBuffer("image/png"),
-		caption: plan.caption,
-		sourceLabel: generated ? (zh ? "AI 示意" : "AI schematic") : (zh ? "程序示意" : "Programmatic schematic"),
-	};
-}
-
-export function renderQuestionSetup(text: string, locale: FigureLocale): FigureFallbackAsset | undefined {
-	const zh = locale === "zh-CN";
-	const [setup, ...details] = text.split(/(?<=[。？！？!?])\s*|\n{2,}/).map((entry) => entry.trim()).filter(Boolean);
-	if (!setup) return undefined;
-	return renderScienceSchematic({
-		caption: zh ? "题目条件与观察要点。" : "Question setup and points to examine.",
-		panels: [
-			{ title: zh ? "已知条件" : "Given setup", labels: [setup.slice(0, 88)] },
-			{ title: zh ? "观察要点" : "What to examine", labels: [details.at(-1)?.slice(0, 88) ?? (zh ? "找出影响结果的量与关系" : "Identify the quantity and its relationship")] },
-		],
-	}, locale, false);
-}
-
 export async function renderScienceFallback(
 	plan: ScienceFallback,
 	locale: FigureLocale,
@@ -158,7 +91,7 @@ export async function renderScienceFallback(
 	}
 	if (plan.chem) {
 		const course = parseChemFence(plan.chem);
-		const species = [...course.reactants, ...course.products].slice(0, 4);
+		const species = [...course.reactants, ...course.products];
 		if (!species.length) return undefined;
 		const { Molecule } = await import("openchemlib");
 		const svgs: string[] = [];
@@ -168,11 +101,11 @@ export async function renderScienceFallback(
 			svgs.push(mol.toSVG(420, 270));
 		}
 		const images = await Promise.all(svgs.map((svg) => loadImage(svgPng(svg))));
-		const canvas = createCanvas(960, 370);
+		const canvas = createCanvas(Math.max(960, images.length * 235 + 20), 370);
 		const ctx = canvas.getContext("2d");
 		ctx.fillStyle = "#ffffff";
 		ctx.fillRect(0, 0, canvas.width, canvas.height);
-		const width = 940 / images.length;
+		const width = (canvas.width - 20) / images.length;
 		images.forEach((image, i) => {
 			const scale = Math.min((width - 75) / image.width, 256 / image.height);
 			const center = 10 + (i + 0.5) * width;

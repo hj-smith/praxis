@@ -23,7 +23,7 @@ import {
 } from "../core/graph-deletion.ts";
 import { listGraphTrash, purgeGraphTrash, restoreGraphTrash } from "../core/graph-trash.ts";
 import { readNotebook } from "./language-notebook.ts";
-import { deriveGraphRegions, listGraphAnalogies } from "./graph-regions.ts";
+import { deriveGraphRegions, graphRegionLocale, listGraphAnalogies } from "./graph-regions.ts";
 import { stores } from "./stores.ts";
 import { callCost } from "./pricing.ts";
 
@@ -33,7 +33,7 @@ import { callCost } from "./pricing.ts";
  * answers in sessions (turn-service), never from here — the home view
  * reflects whatever the pipeline has merged so far.
  */
-export function graphView(): TerrainGraphSnapshot {
+export function graphView(locale = graphRegionLocale()): TerrainGraphSnapshot {
 	const fileSourceNames = { ...sourceDisplayNames(stores.graphStore.readSources()), ...sourceNames() };
 	const snapshot = graphSnapshot(stores, fileSourceNames);
 	const regions = deriveGraphRegions(
@@ -42,7 +42,7 @@ export function graphView(): TerrainGraphSnapshot {
 		snapshot.sessions,
 		snapshot.fileSources,
 		fileSourceNames,
-		{ triggerBackgroundNaming: true },
+		{ triggerBackgroundNaming: true, locale },
 	);
 	const analogies = listGraphAnalogies(snapshot.propositions, regions);
 	return { ...snapshot, regions, analogies };
@@ -98,7 +98,7 @@ function graphTerrain(records: readonly NonNullable<ReturnType<typeof stores.cha
 
 /** The initial canvas needs only one set of nodes and present-day memory.
  *  Full review events, the timeline, and epistemic derivation are demand reads. */
-export function graphOverview(): GraphOverview {
+export function graphOverview(locale = graphRegionLocale()): GraphOverview {
 	const names = sourceNames();
 	const graph = getGraph(stores.graphStore);
 	const { nodes, ...geometry } = deriveView(graph);
@@ -133,7 +133,7 @@ export function graphOverview(): GraphOverview {
 		sessions,
 		fileSources,
 		fileSourceNames,
-		{ triggerBackgroundNaming: true },
+		{ triggerBackgroundNaming: true, locale },
 	);
 	const analogies = listGraphAnalogies(graph.nodes, regions);
 	return {

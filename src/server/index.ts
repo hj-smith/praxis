@@ -15,8 +15,11 @@ export {
 	deleteAnalogyBridge,
 	deriveGraphRegions,
 	discoverCrossContinentAnalogies,
+	graphRegionLocale,
 	listGraphAnalogies,
+	listTrashedAnalogies,
 	nameGraphRegionsNow,
+	restoreAnalogyBridge,
 } from "./graph-regions.ts";
 export { refactorGraph, undoGraphRefactor } from "../store/graph.ts";
 export { graphLearningCompletion, graphLightAction, graphLightInput, graphSourceLesson, nodeLesson, recentGraphSources } from "./graph-learning.ts";

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
 	ChevronDownIcon,
 	ChevronRightIcon,
@@ -15,6 +15,7 @@ import {
 	XIcon,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { sourceResponseError } from "@/components/source-directory";
 import type {
 	GraphAnalogyBridge,
 	GraphContinent,
@@ -55,6 +56,7 @@ export function GraphRegionSidebar({
 	onRenameRegions,
 	renamingRegions,
 	nodeNameById,
+	onAnalogiesChanged,
 }: {
 	regions: GraphRegionsPayload;
 	analogies: readonly GraphAnalogyBridge[];
@@ -74,6 +76,7 @@ export function GraphRegionSidebar({
 	onRenameRegions: () => void;
 	renamingRegions: boolean;
 	nodeNameById: ReadonlyMap<string, string>;
+	onAnalogiesChanged: () => void;
 }) {
 	const { t } = useI18n();
 	const [open, setOpen] = useState(true);
@@ -330,7 +333,6 @@ export function GraphRegionSidebar({
 					</button>
 				)}
 
-				{/* Cross-continent Analogy Bridges section */}
 				<div className="border-t border-border/60 pt-2">
 					<div className="mb-1.5 flex items-center justify-between gap-1 px-0.5">
 						<span className="flex items-center gap-1 text-[11px] font-semibold text-foreground">
@@ -349,6 +351,7 @@ export function GraphRegionSidebar({
 						</label>
 					</div>
 
+					<AnalogyBridgeActions nodeNameById={nodeNameById} onChanged={onAnalogiesChanged} bridgeCount={analogies.length} />
 					{analogies.length === 0 ? (
 						<p className="px-1 py-1 text-[11px] leading-relaxed text-muted-foreground">
 							{t("terrain.noAnalogies")}
@@ -369,7 +372,7 @@ export function GraphRegionSidebar({
 												: "border-sky-500/45 bg-sky-500/5 text-foreground hover:bg-accent"
 										}`}
 									>
-										<div className="truncate text-[11px] font-medium">⟡ {bridge.title}</div>
+										{bridge.title && <div className="truncate text-[11px] font-medium">⟡ {bridge.title}</div>}
 										<div className="mt-0.5 truncate text-[10px] text-muted-foreground">
 											{nodeNameById.get(bridge.from) ?? bridge.from} ↔ {nodeNameById.get(bridge.to) ?? bridge.to}
 										</div>
@@ -397,6 +400,80 @@ export function GraphRegionSidebar({
 	);
 }
 
+function AnalogyBridgeActions({ nodeNameById, onChanged, bridgeCount }: {
+	nodeNameById: ReadonlyMap<string, string>;
+	onChanged: () => void;
+	bridgeCount: number;
+}) {
+	const { t } = useI18n();
+	const [trashOpen, setTrashOpen] = useState(false);
+	const [trash, setTrash] = useState<GraphAnalogyBridge[]>();
+	const [error, setError] = useState<string>();
+	const [busy, setBusy] = useState(false);
+	const [creating, setCreating] = useState(false);
+	useEffect(() => {
+		if (!trashOpen) return;
+		const request = new AbortController();
+		void fetch("/api/graph/analogies?view=trash", { signal: request.signal }).then(async (response) => {
+			if (!response.ok) throw await sourceResponseError(response);
+			const data: { trash: GraphAnalogyBridge[] } = await response.json();
+			if (!request.signal.aborted) setTrash(data.trash);
+		}).catch((cause: unknown) => {
+			if (!request.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+		});
+		return () => request.abort();
+	}, [trashOpen, bridgeCount]);
+	async function write(body: Record<string, FormDataEntryValue>) {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const response = await fetch("/api/graph/analogies", {
+				method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+			});
+			if (!response.ok) throw await sourceResponseError(response);
+			if (body.action === "restore") setTrash((items) => items?.filter(({ id }) => id !== body.id));
+			else setCreating(false);
+			onChanged();
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setBusy(false);
+		}
+	}
+	function add(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		void write({ action: "add", ...Object.fromEntries(new FormData(event.currentTarget)) });
+	}
+	const button = "rounded-md border px-2 py-1 hover:bg-accent";
+	return <div className="mb-2 space-y-1.5 text-[11px]">
+		<div className="flex flex-wrap gap-1">
+			<button type="button" className={button} aria-expanded={creating} onClick={() => setCreating(!creating)}>{t("terrain.analogyAdd")}</button>
+			<button type="button" className={button} aria-expanded={trashOpen} onClick={() => { setError(undefined); setTrashOpen(!trashOpen); }}>{t("terrain.analogyTrash")}</button>
+		</div>
+		{creating && <form onSubmit={add} className="space-y-1.5 rounded-md border p-2">
+			{([ ["from", "terrain.analogyFrom"], ["to", "terrain.analogyTo"] ] as const).map(([name, label]) => <label key={name} className="block space-y-0.5">
+				<span>{t(label)}</span>
+				<select name={name} required defaultValue="" className="lh-field w-full">
+					<option value="">{t(label)}</option>
+					{[...nodeNameById].map(([id, text]) => <option key={id} value={id}>{text || id}</option>)}
+				</select>
+			</label>)}
+			<label className="block space-y-0.5"><span>{t("terrain.analogyTitle")}</span><input name="title" className="lh-field w-full" /></label>
+			<label className="block space-y-0.5"><span>{t("terrain.analogyMapping")}</span><textarea name="mapping" className="lh-field w-full" /></label>
+			<label className="block space-y-0.5"><span>{t("terrain.analogyEvidence")}</span><textarea name="evidence" className="lh-field w-full" /></label>
+			<button type="submit" disabled={busy} className={button}>{t("terrain.analogySave")}</button>
+		</form>}
+		{trashOpen && <div className="space-y-1.5 rounded-md border p-2" aria-label={t("terrain.analogyTrash")}>
+			{trash?.length === 0 && <p>{t("terrain.analogyTrashEmpty")}</p>}
+			{trash?.map(({ id, title, from, to }) => <div key={id} className="flex items-center justify-between gap-1">
+				<span className="break-words">{title || `${nodeNameById.get(from) ?? from} ↔ ${nodeNameById.get(to) ?? to}`}</span>
+				<button type="button" className={`${button} shrink-0`} disabled={busy} onClick={() => void write({ action: "restore", id })}>{t("terrain.analogyRestore")}</button>
+			</div>)}
+		</div>}
+		{error && <p role="alert" className="whitespace-pre-wrap break-words text-destructive">{error}</p>}
+	</div>;
+}
+
 export function AnalogyBridgeCard({
 	bridge,
 	fromNode,
@@ -420,8 +497,8 @@ export function AnalogyBridgeCard({
 	return (
 		<section
 			data-testid="analogy-bridge-card"
-			aria-label={bridge.title}
-			className="lh-no-drag absolute bottom-24 left-1/2 z-30 w-[min(28rem,calc(100%-1.5rem))] -translate-x-1/2 rounded-xl border border-amber-500/50 bg-card/96 p-3.5 text-left shadow-xl backdrop-blur"
+			aria-label={bridge.title || t("terrain.analogies")}
+			className="lh-no-drag absolute bottom-24 left-1/2 z-30 max-h-[60%] w-[min(28rem,calc(100%-1.5rem))] -translate-x-1/2 overflow-auto break-words rounded-xl border border-amber-500/50 bg-card/96 p-3.5 text-left shadow-xl backdrop-blur"
 		>
 			<header className="flex items-start justify-between gap-2">
 				<div className="min-w-0">
@@ -469,14 +546,14 @@ export function AnalogyBridgeCard({
 			</div>
 
 			<div className="mt-3 space-y-2 text-xs">
-				<div>
+				{bridge.mapping && <div>
 					<div className="text-[11px] font-medium text-muted-foreground">{t("terrain.analogyMapping")}</div>
-					<p className="mt-0.5 leading-relaxed text-foreground">{bridge.mapping}</p>
-				</div>
-				<div>
+					<p className="mt-0.5 whitespace-pre-wrap leading-relaxed text-foreground">{bridge.mapping}</p>
+				</div>}
+				{bridge.evidence && <div>
 					<div className="text-[11px] font-medium text-muted-foreground">{t("terrain.analogyEvidence")}</div>
-					<p className="mt-0.5 leading-relaxed text-muted-foreground">{bridge.evidence}</p>
-				</div>
+					<p className="mt-0.5 whitespace-pre-wrap leading-relaxed text-muted-foreground">{bridge.evidence}</p>
+				</div>}
 			</div>
 
 			{onDelete && (

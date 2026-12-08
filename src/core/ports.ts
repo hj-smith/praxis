@@ -169,12 +169,13 @@ export interface GraphStore {
 	writePositions(positions: Record<string, Position>): void;
 
 	/** Optional cached model-generated names for continents/plates (regions.json). */
-	readRegionLabels?(): import("./graph-regions.ts").RegionLabelCache | null;
-	writeRegionLabels?(cache: import("./graph-regions.ts").RegionLabelCache): void;
+	readRegionLabels?(locale?: "zh-CN" | "en"): import("./graph-regions.ts").RegionLabelCache | null;
+	writeRegionLabels?(cache: import("./graph-regions.ts").RegionLabelCache, locale?: "zh-CN" | "en"): void;
 
 	/** Optional cross-continent structural analogy bridges (analogies.json). */
 	readAnalogies?(): GraphAnalogyBridge[];
-	writeAnalogies?(analogies: GraphAnalogyBridge[]): void;
+	readAnalogyTrash?(): Array<GraphAnalogyBridge & { trashedAt: string }>;
+	writeAnalogies?(analogies: GraphAnalogyBridge[], trash?: Array<GraphAnalogyBridge & { trashedAt: string }>): void;
 
 	/** THE DESTRUCTIVE SEAM (session-deletion wave 6, owner 2026-09-22 —
 	 *  the first non-append operation on these ledgers): atomically

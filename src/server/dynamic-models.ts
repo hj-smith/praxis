@@ -23,7 +23,7 @@ import { resolveSlot } from "../core/settings-resolution.ts";
 import { readSettings } from "../store/settings.ts";
 import { customAuthState } from "./custom-provider-auth.ts";
 import { customProviderAvailable, extractModels } from "./custom-provider.ts";
-import { gatewayModelUnlisted, liveGatewayModels, liveGatewayModelsByBaseUrl } from "./gateway-models.ts";
+import { gatewayModelUnlisted, liveGatewayModels, liveGatewayModelsByBaseUrl, refreshGatewayModels } from "./gateway-models.ts";
 import { keyValue, providerKeyPresent } from "./keys.ts";
 import { purposeDefault } from "./model-service-runtime.ts";
 
@@ -114,6 +114,21 @@ export function resolveEquivalentSpecs(
 		id: item.id,
 		thinkingLevel: preferred.thinkingLevel,
 	}));
+}
+
+/** Resolve one purpose slot. Automatic selection may use other routes of the same model. */
+export async function resolveTaskModelCandidates(
+	purpose: "auxiliary" | "visual",
+	settings: UserSettings | null,
+	thinkingLevel: ResolvedModelSpec["thinkingLevel"],
+	requireImageInput = false,
+): Promise<ResolvedModelSpec[]> {
+	const selected = readModelServices(settings).defaults[purpose];
+	if (selected) return [{ ...selected, thinkingLevel: selected.thinkingLevel ?? thinkingLevel }];
+	await refreshGatewayModels();
+	const pool = discoverableRuntimeModels({ settings, requireImageInput }).filter((model) => !model.offline && isTextChatModel(model));
+	const first = pool.sort((a, b) => lightweightTextRank(a) - lightweightTextRank(b) || a.id.localeCompare(b.id))[0];
+	return first ? resolveEquivalentSpecs({ provider: first.provider, id: first.id, thinkingLevel }, pool) : [];
 }
 
 /**

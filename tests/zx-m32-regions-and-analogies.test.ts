@@ -170,7 +170,7 @@ test("large source subdivides into 4..8 readable plates with orphans attached an
 	assert.ok(crossPos.x >= c0.minX - 50 && crossPos.x <= c0.maxX + 50, "cross-plate arg_ must stay inside its continent");
 });
 
-test("analogy bridges only connect different continents, never alter chains, and persist from audit verdicts", () => {
+test("analogy bridges carry current continent IDs, never alter chains, and persist from audit verdicts", () => {
 	const storedNodes: GraphNode[] = [
 		makeNode("n_bio", "种群逻辑斯蒂增长", "有限资源环境下种群增速随接近承载力线性下降", "src_bio"),
 		makeNode("n_bio2", "环境承载力上限", "资源供给与种内竞争决定生态位最大平衡种群规模", "src_bio"),
@@ -239,7 +239,7 @@ test("analogy bridges only connect different continents, never alter chains, and
 		sessions: { chat_mkt: "市场扩散" },
 		fileSources: { src_bio: "/bio.md" },
 	});
-	// Same-continent bridge must be filtered out; cross-continent bridge survives
+	// Both records stay visible in lists and carry the current continent IDs for the canvas.
 	const valid = filterValidAnalogies(
 		[
 			...storedAnalogies,
@@ -247,9 +247,9 @@ test("analogy bridges only connect different continents, never alter chains, and
 				id: "br_same",
 				from: "n_bio",
 				to: "n_bio2",
-				title: "同大陆无效桥",
+				title: "同大陆类比桥",
 				mapping: "同一大陆内",
-				evidence: "应被过滤",
+				evidence: "在列表里保留",
 				source: "user",
 				createdAt: "2026-12-08T00:00:00.000Z",
 			},
@@ -257,8 +257,9 @@ test("analogy bridges only connect different continents, never alter chains, and
 		new Set(graph.nodes.map((n) => n.id)),
 		regions,
 	);
-	assert.equal(valid.length, 1);
+	assert.equal(valid.length, 2);
 	assert.notEqual(valid[0]!.fromContinentId, valid[0]!.toContinentId);
+	assert.equal(valid[1]!.fromContinentId, valid[1]!.toContinentId);
 
 	// Reorganize layout does not alter nodes or chains
 	const { positions } = reorganizeRegionLayout(graphStore);

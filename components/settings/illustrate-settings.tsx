@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
+import { sourceResponseError } from "@/components/source-directory";
 import type { ImageSourceMode } from "@/src/core";
 
 interface IllustrateConfigView {
@@ -14,8 +15,6 @@ interface IllustrateConfigView {
 	openaiKeyPresent: boolean;
 	envConfigured: boolean;
 	envBaseUrl: string;
-	antigravityAvailable: boolean;
-	antigravityImageModels: { id: string; label: string }[];
 	discoveredImageModels?: { provider: string; id: string; label: string; offline?: boolean }[];
 	autoModel?: string | null;
 }
@@ -28,19 +27,21 @@ export function IllustrateSettingsSection() {
 	const [apiKey, setApiKey] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [status, setStatus] = useState<string | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const [loadError, setLoadError] = useState<string | null>(null);
+	const [error, setError] = useState<{ reason: string; action: "save" | "clearKey" } | null>(null);
 
 	const load = useCallback(async () => {
+		setLoadError(null);
 		try {
 			const res = await fetch("/api/illustrate/config", { cache: "no-store" });
-			if (!res.ok) return;
+			if (!res.ok) throw await sourceResponseError(res);
 			const body = (await res.json()) as IllustrateConfigView;
 			setCfg(body);
 			setSource(body.source);
 			setBaseUrl(body.baseUrl);
 			setModel(body.model);
-		} catch {
-			// Ignore in isolated tests without /api/illustrate/config mock.
+		} catch (cause) {
+			setLoadError(cause instanceof Error ? cause.message : String(cause));
 		}
 	}, []);
 
@@ -49,7 +50,7 @@ export function IllustrateSettingsSection() {
 	}, [load]);
 
 	useSettingsSaved((section) => {
-		if (section === "keys" || section === "antigravity" || section === "illustrate") void load();
+		if (section === "keys" || section === "illustrate") void load();
 	});
 
 	async function save() {
@@ -63,10 +64,7 @@ export function IllustrateSettingsSection() {
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({ value: apiKey.trim() }),
 				});
-				if (!keyRes.ok) {
-					const errBody = (await keyRes.json().catch(() => null)) as { error?: string } | null;
-					throw new Error(errBody?.error ?? `保存密钥失败（HTTP ${keyRes.status}）`);
-				}
+				if (!keyRes.ok) throw await sourceResponseError(keyRes);
 				setApiKey("");
 			}
 			const res = await fetch("/api/settings/illustrate", {
@@ -78,15 +76,12 @@ export function IllustrateSettingsSection() {
 					...(model.trim() ? { model: model.trim() } : {}),
 				}),
 			});
-			if (!res.ok) {
-				const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-				throw new Error(errBody?.error ?? `保存失败（HTTP ${res.status}）`);
-			}
+			if (!res.ok) throw await sourceResponseError(res);
 			notifySettingsSaved("illustrate");
 			await load();
 			setStatus("AI 配图设置已保存。");
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
+			setError({ reason: cause instanceof Error ? cause.message : String(cause), action: "save" });
 		} finally {
 			setBusy(false);
 		}
@@ -96,14 +91,15 @@ export function IllustrateSettingsSection() {
 		setBusy(true);
 		setError(null);
 		try {
-			await fetch("/api/keys/LH_IMAGE_API_KEY", { method: "DELETE" });
+			const response = await fetch("/api/keys/LH_IMAGE_API_KEY", { method: "DELETE" });
+			if (!response.ok) throw await sourceResponseError(response);
 			await load();
+		} catch (cause) {
+			setError({ reason: cause instanceof Error ? cause.message : String(cause), action: "clearKey" });
 		} finally {
 			setBusy(false);
 		}
 	}
-
-	if (!cfg) return null;
 
 	return (
 		<section className="space-y-3 rounded-md border border-border px-4 py-3" data-testid="illustrate-settings">
@@ -114,6 +110,11 @@ export function IllustrateSettingsSection() {
 				</p>
 			</div>
 
+			{loadError && <div className="flex flex-wrap items-center gap-2">
+				<span role="alert" className="min-w-0 whitespace-pre-wrap break-words text-xs text-error">{loadError}</span>
+				<Button type="button" size="xs" variant="outline" onClick={() => void load()}>重试</Button>
+			</div>}
+			{cfg && <>
 			<div className="space-y-2 text-xs">
 				<label className="block space-y-1">
 					<span className="font-medium text-foreground">图片来源</span>
@@ -128,7 +129,6 @@ export function IllustrateSettingsSection() {
 						<option value="auto">自动选择（环境变量 / 自定义接口 / 模型服务网关 → 已填的 OpenAI 密钥）</option>
 						<option value="openai">使用已填的 OpenAI 密钥调官方图片模型</option>
 						<option value="custom">自定义 OpenAI 兼容图片接口（填地址和密钥）</option>
-						<option value="antigravity">使用 Antigravity 图片模型（若可用）</option>
 						<option value="env">环境变量（高级选项：LH_MAGPIE_BASE_URL）</option>
 					</select>
 				</label>
@@ -213,16 +213,6 @@ export function IllustrateSettingsSection() {
 					</div>
 				)}
 
-				{source === "antigravity" && (
-					<p className="rounded-sm bg-muted/40 p-2.5 text-muted-foreground">
-						{!cfg.antigravityAvailable
-							? "请先启用并登录 Antigravity CLI。"
-							: cfg.antigravityImageModels.length > 0
-								? `检测到图片模型：${cfg.antigravityImageModels.map((m) => m.id).join("、")}`
-								: "当前 Antigravity CLI 仅开放对话与音频直听模型，暂未提供图片生成模型；建议改选 OpenAI 或自定义图片接口。"}
-					</p>
-				)}
-
 				{source === "env" && (
 					<p className="rounded-sm bg-muted/40 p-2.5 text-muted-foreground">
 						{cfg.envConfigured
@@ -237,8 +227,12 @@ export function IllustrateSettingsSection() {
 					{busy ? "保存中…" : "保存 AI 配图设置"}
 				</Button>
 				{status && <span role="status" className="text-xs text-muted-foreground">{status}</span>}
-				{error && <span role="alert" className="text-xs text-error">{error}</span>}
+				{error && <>
+					<span role="alert" className="min-w-0 whitespace-pre-wrap break-words text-xs text-error">{error.reason}</span>
+					<Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void (error.action === "save" ? save() : clearCustomKey())}>重试</Button>
+				</>}
 			</div>
+			</>}
 		</section>
 	);
 }
