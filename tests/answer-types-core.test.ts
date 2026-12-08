@@ -38,7 +38,12 @@ describe("model-facing structured answers", () => {
 			const compact = compactAnswerForModel(graded);
 			assert.equal(compact.answerType, input.answerType);
 			assert.equal(compact.correct, false);
-			assert.deepEqual(compact.assessment, graded.assessment);
+			const { score, maxScore, feedback, items } = graded.assessment!;
+			assert.deepEqual(compact.assessment, { score, maxScore, feedback });
+			if (input.answerType !== "multi") {
+				assert.equal(items?.length, maxScore);
+				assert.equal(items?.filter((item) => item.correct).length, score);
+			}
 			assert.equal(compact.confidence, 70);
 			assert.equal(compact.thinking, "My reasoning");
 			if (input.answerType === "multi") assert.deepEqual(compact.answers, [{ index: 1, label: "Alpha" }]);
