@@ -84,7 +84,7 @@ export function GraphRegionSidebar({
 	});
 
 	const hasActiveFilter = Boolean(regionFilter.continentId || regionFilter.plateId || regionFilter.sourceId);
-	const hasAutoNames = regions.continents.some((c) => c.namedBy === "auto") || regions.plates.some((p) => p.subdivided && p.namedBy === "auto");
+	const hasAutoNames = regions.continents.some((c) => c.namedBy === "auto") || regions.plates.some((p) => p.namedBy === "auto");
 	const propCount = (members: readonly string[]) => members.filter((id) => !id.startsWith("arg_")).length;
 
 	if (!open) {

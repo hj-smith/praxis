@@ -1,36 +1,157 @@
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { piEngineForSpec, piModels } from "../agent/models.ts";
+import { piEngineForSpec, piModels, type ResolvedModelSpec } from "../agent/models.ts";
 import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
 import type { GraphAnalogyBridge, GraphChain, GraphEdge, GraphNode, GraphRegionsPayload } from "../core/contracts.ts";
-import { emit } from "../core/events.ts";
+import { emit, subscribe } from "../core/events.ts";
 import { deriveView, getGraph } from "../core/graph.ts";
 import { findStructuralIsomorphisms } from "../core/graph-isomorphism.ts";
 import {
 	buildGraphRegions,
 	continentByNodeId,
 	filterValidAnalogies,
+	sanitizeRegionLabel,
 	type RegionLabelCache,
 } from "../core/graph-regions.ts";
-import { desktopAuxiliaryModel } from "./model-service-runtime.ts";
+import { currentServicePolicy, desktopAuxiliaryModel, purposeDefault } from "./model-service-runtime.ts";
 import { sourceDisplayNames } from "./source-name.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 
 export type RegionCompletionFn = (systemPrompt: string, content: string, signal: AbortSignal) => Promise<string>;
 
-function resolveRegionModelSlot(tier: "fast" | "reasoning") {
-	const models = effectiveSettings().models;
-	const primary = tier === "fast" ? (models.cheap ?? models.strong) : (models.strong ?? models.cheap);
-	if (primary && !isExternalCliProvider(primary.provider)) return primary;
+interface RegionNamingRuntimeState {
+	inFlightFingerprint: string | null;
+	lastAttempt: Map<string, number>;
+	unhealthyModels: Map<string, number>;
+	eventsWired: boolean;
+	checkTimer?: ReturnType<typeof setTimeout>;
+}
 
-	const aux = desktopAuxiliaryModel();
-	if (aux) return aux;
-	const registry = piModels();
-	if (process.env.LH_PUBLIC_DESKTOP_BUILD !== "1" && registry.getModel("custom", "auto/deepseek-v4.1-flash")) {
-		return { provider: "custom" as const, id: "auto/deepseek-v4.1-flash", thinkingLevel: "minimal" as const };
+const REGION_NAMING_GLOBAL_KEY = Symbol.for("lh.graph-region-naming-state");
+const NAMING_FAILURE_COOLDOWN_MS = 60_000;
+const UNHEALTHY_MODEL_COOLDOWN_MS = 10 * 60_000;
+const NON_TEXT_MODEL_RE = /(?:^|[/._-])(stt|tts|speech|whisper|audio|image|img|flux|dall-e|embed|embedding|rerank|moderation)(?:$|[/._-])/i;
+const FAST_MODEL_RE = /(fast|luna|flash|mini|haiku|nano|lite)/i;
+const SLOW_LOCAL_PREFIX_RE = /^(?:colab|desktop-\d+)\//i;
+const GROUP_ALIAS_PREFIX_RE = /^(?:auto|group)\//i;
+
+function namingRuntimeState(): RegionNamingRuntimeState {
+	const g = globalThis as typeof globalThis & { [REGION_NAMING_GLOBAL_KEY]?: RegionNamingRuntimeState };
+	return (g[REGION_NAMING_GLOBAL_KEY] ??= {
+		inFlightFingerprint: null,
+		lastAttempt: new Map(),
+		unhealthyModels: new Map(),
+		eventsWired: false,
+	});
+}
+
+function modelRouteKey(spec: Pick<ResolvedModelSpec, "provider" | "id">): string {
+	return `${spec.provider}:${spec.id}`;
+}
+
+function isRouteUnhealthy(spec: Pick<ResolvedModelSpec, "provider" | "id">, now = Date.now()): boolean {
+	const until = namingRuntimeState().unhealthyModels.get(modelRouteKey(spec));
+	if (until === undefined) return false;
+	if (now >= until) {
+		namingRuntimeState().unhealthyModels.delete(modelRouteKey(spec));
+		return false;
 	}
-	return primary;
+	return true;
+}
+
+function markRouteUnhealthy(spec: Pick<ResolvedModelSpec, "provider" | "id">): void {
+	namingRuntimeState().unhealthyModels.set(modelRouteKey(spec), Date.now() + UNHEALTHY_MODEL_COOLDOWN_MS);
+}
+
+function isUsableRegionTextModel(provider: string, id: string): boolean {
+	if (!provider || !id) return false;
+	if (NON_TEXT_MODEL_RE.test(id)) return false;
+	const policy = currentServicePolicy(provider, id);
+	if (policy.available === false) return false;
+	return true;
+}
+
+/** Build an ordered, deduplicated list of candidate models from user settings and registered services.
+ *  Never depends on a single hardcoded route so quota/429 failures transparently fail over. */
+export function resolveRegionModelCandidates(tier: "fast" | "reasoning"): ResolvedModelSpec[] {
+	const settings = effectiveSettings();
+	const rawSettings = stores.settingsStore.readSettings();
+	const models = settings.models;
+	const registry = piModels();
+	const out: ResolvedModelSpec[] = [];
+	const seen = new Set<string>();
+
+	const push = (spec: ResolvedModelSpec | null | undefined) => {
+		if (!spec?.provider || !spec?.id) return;
+		if (!isUsableRegionTextModel(spec.provider, spec.id)) return;
+		if (!registry.getProvider(spec.provider)) return;
+		if (spec.provider === "custom" && !registry.getModel(spec.provider, spec.id)) return;
+		const key = modelRouteKey(spec);
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push({
+			provider: spec.provider,
+			id: spec.id,
+			thinkingLevel: tier === "fast" ? "minimal" : "low",
+		});
+	};
+
+	// 1. User's primary non-CLI configured slots
+	const primarySlots = tier === "fast" ? [models.cheap, models.strong] : [models.strong, models.cheap];
+	for (const slot of primarySlots) {
+		if (slot && !isExternalCliProvider(slot.provider)) push(slot);
+	}
+	const aux = desktopAuxiliaryModel();
+	if (aux && !isExternalCliProvider(aux.provider)) push(aux);
+
+	// 2. User's non-CLI purpose defaults (text purposes only for fast naming)
+	const purposes: Array<Parameters<typeof purposeDefault>[0]> =
+		tier === "fast"
+			? ["translation", "speechTidy", "language", "teaching"]
+			: ["teaching", "language", "translation", "speechTidy"];
+	for (const purpose of purposes) {
+		const spec = purposeDefault(purpose);
+		if (spec && !isExternalCliProvider(spec.provider)) push(spec);
+	}
+
+	// 3. Enabled chat models from configured OpenAI/Anthropic services (e.g. custom gateway / managed services)
+	const serviceModels: Array<{ provider: string; id: string; rank: number }> = [];
+	for (const provider of registry.getProviders()) {
+		if (provider.id !== "custom" && !provider.id.startsWith("service-")) continue;
+		for (const m of provider.getModels()) {
+			if (m.type !== "chat") continue;
+			if (!isUsableRegionTextModel(provider.id, m.id)) continue;
+			let rank = 30;
+			if (SLOW_LOCAL_PREFIX_RE.test(m.id)) rank = 60;
+			else if (GROUP_ALIAS_PREFIX_RE.test(m.id)) rank = tier === "fast" ? 20 : 25;
+			else if (FAST_MODEL_RE.test(m.id)) rank = tier === "fast" ? 10 : 20;
+			serviceModels.push({ provider: provider.id, id: m.id, rank });
+		}
+	}
+	serviceModels.sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id));
+	let addedFromServices = 0;
+	for (const candidate of serviceModels) {
+		if (addedFromServices >= 8) break;
+		const before = out.length;
+		push(candidate);
+		if (out.length > before) addedFromServices++;
+	}
+
+	// 4. Configured external CLI providers as reliable fallback
+	if (rawSettings?.claudeCode?.enabled !== false) {
+		const claudeId = tier === "fast" ? "haiku" : "sonnet";
+		if (registry.getModel("claude-code", claudeId)) {
+			push({ provider: "claude-code", id: claudeId, thinkingLevel: "low" });
+		}
+	}
+	for (const slot of primarySlots) {
+		if (slot && isExternalCliProvider(slot.provider)) push(slot);
+	}
+
+	// Prioritize healthy routes; if every route is currently in cooldown, still allow trying them.
+	const healthy = out.filter((spec) => !isRouteUnhealthy(spec));
+	return healthy.length > 0 ? healthy : out;
 }
 
 async function regionModelCompletion(
@@ -39,28 +160,49 @@ async function regionModelCompletion(
 	signal: AbortSignal,
 	tier: "fast" | "reasoning" = "fast",
 ): Promise<string> {
-	const slot = resolveRegionModelSlot(tier);
-	if (!slot) throw new Error("graph_region_model_unconfigured");
-	const engine = piEngineForSpec(
-		{ ...slot, thinkingLevel: tier === "fast" ? "minimal" : "low" },
-		false,
-	);
-	signal.throwIfAborted();
-	const response = await engine.streamFn(
-		engine.model,
-		normalizeContext({
-			systemPrompt,
-			messages: [{ role: "user", content, timestamp: Date.now() }],
-		}),
-		{ signal, maxTokens: tier === "fast" ? 8192 : 12000 },
-	).result();
-	signal.throwIfAborted();
-	if (response.stopReason !== "stop") {
-		throw new Error(response.errorMessage ?? `graph_region_model_failed:${response.stopReason}`);
+	const candidates = resolveRegionModelCandidates(tier);
+	if (candidates.length === 0) throw new Error("graph_region_model_unconfigured");
+
+	const errors: string[] = [];
+	for (const slot of candidates) {
+		signal.throwIfAborted();
+		const perAttemptMs = isExternalCliProvider(slot.provider)
+			? 35_000
+			: tier === "fast"
+				? 20_000
+				: 35_000;
+		const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(perAttemptMs)]);
+		try {
+			const engine = piEngineForSpec(
+				{ ...slot, thinkingLevel: tier === "fast" ? "minimal" : "low" },
+				false,
+			);
+			const response = await engine.streamFn(
+				engine.model,
+				normalizeContext({
+					systemPrompt,
+					messages: [{ role: "user", content, timestamp: Date.now() }],
+				}),
+				{ signal: attemptSignal, maxTokens: tier === "fast" ? 4096 : 12000 },
+			).result();
+			if (response.stopReason !== "stop") {
+				throw new Error(response.errorMessage ?? `graph_region_model_failed:${response.stopReason}`);
+			}
+			const text = response.content
+				.flatMap((block) => (block.type === "text" ? [block.text] : []))
+				.join("")
+				.trim();
+			if (!text) throw new Error("graph_region_model_empty");
+			return text;
+		} catch (error) {
+			if (signal.aborted) throw error;
+			const msg = error instanceof Error ? error.message : String(error);
+			errors.push(`${slot.provider}/${slot.id}: ${msg}`);
+			markRouteUnhealthy(slot);
+			console.warn(`[graph-regions] candidate ${slot.provider}/${slot.id} failed, trying next:`, msg);
+		}
 	}
-	const text = response.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("").trim();
-	if (!text) throw new Error("graph_region_model_empty");
-	return text;
+	throw new Error(`graph_region_all_models_failed: ${errors.slice(0, 4).join(" | ")}`);
 }
 
 function extractJsonText(raw: string): string {
@@ -110,9 +252,12 @@ const regionNameResponseSchema = z.object({
 	plates: z.record(z.string(), z.string().trim().min(1).max(48)).optional().default({}),
 });
 
-let namingInFlight: string | null = null;
-const namingAttempted = new Map<string, number>();
-const NAMING_COOLDOWN_MS = 10 * 60_000;
+export function needsModelNaming(regions: GraphRegionsPayload): boolean {
+	return (
+		regions.continents.some((c) => c.namedBy !== "model" && c.namedBy !== "folder") ||
+		regions.plates.some((p) => p.namedBy !== "model")
+	);
+}
 
 export function deriveGraphRegions(
 	graph: { nodes: GraphNode[]; chains: GraphChain[] },
@@ -122,6 +267,7 @@ export function deriveGraphRegions(
 	fileSourceNames?: Readonly<Record<string, string>>,
 	options?: { triggerBackgroundNaming?: boolean },
 ): GraphRegionsPayload {
+	ensureRegionNamingEventHooks();
 	const organization = stores.sourceOrganizationStore.read();
 	const cachedLabels = stores.graphStore.readRegionLabels?.() ?? undefined;
 	const regions = buildGraphRegions({
@@ -140,32 +286,112 @@ export function deriveGraphRegions(
 	return regions;
 }
 
-function needsModelNaming(regions: GraphRegionsPayload): boolean {
-	return (
-		regions.continents.some((c) => c.namedBy === "auto") ||
-		regions.plates.some((p) => p.subdivided && p.namedBy === "auto")
-	);
-}
-
 function scheduleBackgroundRegionNaming(fingerprint: string): void {
-	if (namingInFlight === fingerprint) return;
-	const lastAttempt = namingAttempted.get(fingerprint) ?? 0;
-	if (Date.now() - lastAttempt < NAMING_COOLDOWN_MS) return;
-	namingInFlight = fingerprint;
-	namingAttempted.set(fingerprint, Date.now());
-	void nameGraphRegionsNow(AbortSignal.timeout(90_000), true)
-		.catch(() => { /* fallback automatic labels remain active */ })
+	if (process.env.NODE_ENV === "test") return;
+	const state = namingRuntimeState();
+	if (state.inFlightFingerprint === fingerprint) return;
+	const lastAttempt = state.lastAttempt.get(fingerprint) ?? 0;
+	if (Date.now() - lastAttempt < NAMING_FAILURE_COOLDOWN_MS) return;
+	state.inFlightFingerprint = fingerprint;
+	state.lastAttempt.set(fingerprint, Date.now());
+	void nameGraphRegionsNow(AbortSignal.timeout(120_000), true)
+		.then((updated) => {
+			if (!needsModelNaming(updated)) state.lastAttempt.delete(fingerprint);
+		})
+		.catch((err) => {
+			console.warn("[graph-regions] background naming failed:", err instanceof Error ? err.message : String(err));
+		})
 		.finally(() => {
-			if (namingInFlight === fingerprint) namingInFlight = null;
+			if (state.inFlightFingerprint === fingerprint) state.inFlightFingerprint = null;
 		});
 }
 
-/** Use the configured model to name auto-clustered continents and subdivided plates from their content. */
+/** Check whether the current graph has any unnamed or changed regions and schedule background naming. */
+export function scheduleRegionNamingCheck(): void {
+	if (process.env.NODE_ENV === "test") return;
+	const state = namingRuntimeState();
+	if (state.checkTimer) clearTimeout(state.checkTimer);
+	state.checkTimer = setTimeout(() => {
+		state.checkTimer = undefined;
+		try {
+			const graph = getGraph(stores.graphStore);
+			if (graph.nodes.length === 0) return;
+			const view = deriveView(graph);
+			const { organization, sessions, fileSources, fileSourceNames } = readSourceContext(graph.nodes);
+			const cachedLabels = stores.graphStore.readRegionLabels?.() ?? undefined;
+			const regions = buildGraphRegions({
+				propositions: graph.nodes,
+				chains: graph.chains,
+				logicalEdges: view.logicalEdges,
+				sessions,
+				fileSources,
+				fileSourceNames,
+				organization,
+				cachedLabels,
+			});
+			if (needsModelNaming(regions)) {
+				scheduleBackgroundRegionNaming(regions.fingerprint);
+			}
+		} catch (err) {
+			console.warn("[graph-regions] scheduled naming check failed:", err instanceof Error ? err.message : String(err));
+		}
+	}, 1_500);
+	state.checkTimer.unref?.();
+}
+
+function ensureRegionNamingEventHooks(): void {
+	if (process.env.NODE_ENV === "test") return;
+	const state = namingRuntimeState();
+	if (state.eventsWired) return;
+	state.eventsWired = true;
+	subscribe((event) => {
+		if (event.type === "activity-changed" || event.type === "sources-changed") {
+			scheduleRegionNamingCheck();
+		}
+	});
+}
+
+function sampleRegionPropositions(
+	memberIds: readonly string[],
+	propById: ReadonlyMap<string, GraphNode>,
+	logicalEdges: readonly GraphEdge[],
+	totalDeg: ReadonlyMap<string, number>,
+	limit: number,
+): Array<{ name: string; statement: string }> {
+	const propIds = memberIds.filter((id) => !id.startsWith("arg_") && propById.has(id));
+	const memberSet = new Set(propIds);
+	const internalDeg = new Map<string, number>();
+	for (const e of logicalEdges) {
+		if (memberSet.has(e.from) && memberSet.has(e.to)) {
+			internalDeg.set(e.from, (internalDeg.get(e.from) ?? 0) + 1);
+			internalDeg.set(e.to, (internalDeg.get(e.to) ?? 0) + 1);
+		}
+	}
+	return propIds
+		.sort((a, b) =>
+			(internalDeg.get(b) ?? 0) - (internalDeg.get(a) ?? 0)
+			|| (totalDeg.get(b) ?? 0) - (totalDeg.get(a) ?? 0)
+			|| (a < b ? -1 : 1),
+		)
+		.slice(0, limit)
+		.map((id) => {
+			const node = propById.get(id)!;
+			return {
+				name: node.name,
+				statement: node.statement.length > 90 ? `${node.statement.slice(0, 90)}…` : node.statement,
+			};
+		});
+}
+
+/** Use the configured model to name EVERY continent (except explicit user folders) and EVERY plate
+ *  from its propositions, persisting results in graph/regions.json so unchanged regions are never re-billed. */
 export async function nameGraphRegionsNow(
 	signal: AbortSignal,
 	zh = true,
 	complete: RegionCompletionFn = (sys, user, sig) => regionModelCompletion(sys, user, sig, "fast"),
+	options?: { force?: boolean },
 ): Promise<GraphRegionsPayload> {
+	const force = options?.force ?? false;
 	const graph = getGraph(stores.graphStore);
 	const view = deriveView(graph);
 	const { organization, sessions, fileSources, fileSourceNames } = readSourceContext(graph.nodes);
@@ -181,46 +407,33 @@ export async function nameGraphRegionsNow(
 		cachedLabels: existingCache,
 	});
 
-	const unnamedContinents = regions.continents.filter((c) => c.namedBy === "auto");
-	const unnamedPlates = regions.plates.filter((p) => p.subdivided && p.namedBy === "auto");
-	if (unnamedContinents.length === 0 && unnamedPlates.length === 0) return regions;
+	const targetContinents = force
+		? regions.continents.filter((c) => c.namedBy !== "folder")
+		: regions.continents.filter((c) => c.namedBy !== "model" && c.namedBy !== "folder");
+	const targetPlates = force
+		? regions.plates
+		: regions.plates.filter((p) => p.namedBy !== "model");
+	if (targetContinents.length === 0 && targetPlates.length === 0) return regions;
 
 	const propById = new Map(graph.nodes.map((n) => [n.id, n]));
 	const deg = degreeByNode(view.logicalEdges);
-	const sampleNodes = (memberIds: readonly string[], limit: number) =>
-		memberIds
-			.filter((id) => !id.startsWith("arg_") && propById.has(id))
-			.sort((a, b) => (deg.get(b) ?? 0) - (deg.get(a) ?? 0) || (a < b ? -1 : 1))
-			.slice(0, limit)
-			.map((id) => propById.get(id)!.name);
-
-	const payload = {
-		continents: unnamedContinents.map((c) => ({
-			id: c.id,
-			currentLabel: c.label,
-			topics: c.topics,
-			samplePropositions: sampleNodes(c.members, 14),
-		})),
-		plates: unnamedPlates.map((p) => ({
-			id: p.id,
-			continentId: p.continentId,
-			currentLabel: p.label,
-			topics: p.topics,
-			samplePropositions: sampleNodes(p.members, 12),
-		})),
-	};
+	const sourceLabelById = new Map(regions.sources.map((s) => [s.id, s.label]));
 
 	const lang = zh ? "Simplified Chinese" : "English";
-	const systemPrompt =
-		`You name regions of a personal knowledge graph purely from the provided propositions and keywords. ` +
-		`Write concise, natural, human-readable names in ${lang}: ` +
-		`2-6 Chinese characters (or 2-4 English words) for each broad discipline continent, ` +
-		`and 4-8 Chinese characters (or 2-5 English words) for each specific topic plate so sibling plates inside the same source are clearly distinguishable. ` +
-		`Do not include file extensions, version numbers, or raw internal IDs. ` +
-		`Return ONLY a JSON object: {"continents": {"<id>": "<name>"}, "plates": {"<id>": "<name>"}}.`;
-
-	const raw = await complete(systemPrompt, JSON.stringify(payload), signal);
-	const parsed = regionNameResponseSchema.parse(JSON.parse(extractJsonText(raw)));
+	const systemPrompt = zh
+		? `你为个人知识图谱的每一个「学科大陆」和「主题板块」起简短可读的简体中文名称（完全根据所给知识点内容归纳）。\n` +
+			`硬性规则：\n` +
+			`1. 每个学科大陆名：2–6 个汉字，像大学课程或学科名，能概括该大陆下全部主题。\n` +
+			`2. 每个主题板块名：2–8 个汉字，像教材章节名，能准确概括该板块的核心主题，且同一大陆下的相邻板块名称必须彼此清晰区分、不重复。\n` +
+			`3. 严禁用「·」「/」「|」「-」拼接生硬词对，严禁出现文件扩展名、版本号或内部编号，尽量全部用自然可读的简体中文术语（仅在通用学科缩写如 NMR 极有必要时可带入且总字数仍须 2–8 字）。\n` +
+			`4. 输入中的每一个 continent id 和每一个 plate id 都必须在输出 JSON 中给出对应名称，一个都不能漏。\n` +
+			`只返回合法 JSON 对象，不要任何解释或代码块以外文字：{"continents": {"<id>": "<名称>"}, "plates": {"<id>": "<名称>"}}。`
+		: `You name EVERY continent and EVERY plate of a personal knowledge graph purely from its propositions. ` +
+			`Write concise, natural, textbook-style names in ${lang}: ` +
+			`2-4 words for each broad discipline continent, and 2-5 words for each specific topic plate so sibling plates inside the same continent are clearly distinguishable. ` +
+			`Never join keyword pairs with "·", "/", "|", or "-", and never include file extensions, version numbers, or internal IDs. ` +
+			`Every requested continent id and plate id MUST be present in the output. ` +
+			`Return ONLY a JSON object: {"continents": {"<id>": "<name>"}, "plates": {"<id>": "<name>"}}.`;
 
 	const nextCache: RegionLabelCache = {
 		version: regions.version,
@@ -228,28 +441,71 @@ export async function nameGraphRegionsNow(
 		continents: { ...existingCache.continents },
 		plates: { ...existingCache.plates },
 	};
-	for (const c of unnamedContinents) {
-		const name = parsed.continents[c.id]?.trim();
-		if (name) {
-			nextCache.continents[c.id] = {
-				label: name,
-				namedBy: "model",
-				sourceIds: c.sourceIds,
-				members: c.members.filter((id) => !id.startsWith("arg_")),
-			};
+
+	const runNamingPass = async (
+		continentsToName: typeof targetContinents,
+		platesToName: typeof targetPlates,
+	) => {
+		const payload = {
+			continents: continentsToName.map((c) => ({
+				id: c.id,
+				propositionCount: c.members.filter((id) => !id.startsWith("arg_")).length,
+				plateCount: c.plateIds.length,
+				sourceHints: c.sourceIds.map((sid) => sourceLabelById.get(sid)).filter(Boolean),
+				samplePropositions: sampleRegionPropositions(c.members, propById, view.logicalEdges, deg, 16),
+			})),
+			plates: platesToName.map((p) => ({
+				id: p.id,
+				continentId: p.continentId,
+				propositionCount: p.members.filter((id) => !id.startsWith("arg_")).length,
+				sourceHint: sourceLabelById.get(p.sourceId) ?? undefined,
+				samplePropositions: sampleRegionPropositions(p.members, propById, view.logicalEdges, deg, 14),
+			})),
+		};
+		const raw = await complete(systemPrompt, JSON.stringify(payload), signal);
+		const parsed = regionNameResponseSchema.parse(JSON.parse(extractJsonText(raw)));
+		for (const c of continentsToName) {
+			const clean = sanitizeRegionLabel(parsed.continents[c.id] ?? "");
+			if (clean) {
+				nextCache.continents[c.id] = {
+					label: clean,
+					namedBy: "model",
+					sourceIds: c.sourceIds,
+					members: c.members.filter((id) => !id.startsWith("arg_")),
+				};
+			}
+		}
+		for (const p of platesToName) {
+			const clean = sanitizeRegionLabel(parsed.plates[p.id] ?? "");
+			if (clean) {
+				nextCache.plates[p.id] = {
+					label: clean,
+					namedBy: "model",
+					members: p.members.filter((id) => !id.startsWith("arg_")),
+				};
+			}
+		}
+	};
+
+	await runNamingPass(targetContinents, targetPlates);
+
+	// One targeted retry if the model omitted or produced an invalid label for any region
+	const missingContinents = targetContinents.filter(
+		(c) => !sanitizeRegionLabel(nextCache.continents[c.id]?.label ?? "") || nextCache.continents[c.id]?.namedBy !== "model",
+	);
+	const missingPlates = targetPlates.filter(
+		(p) => !sanitizeRegionLabel(nextCache.plates[p.id]?.label ?? "") || nextCache.plates[p.id]?.namedBy !== "model",
+	);
+	if ((missingContinents.length > 0 || missingPlates.length > 0) && !signal.aborted) {
+		try {
+			await runNamingPass(missingContinents, missingPlates);
+		} catch (err) {
+			console.warn("[graph-regions] missing-region retry pass failed:", err instanceof Error ? err.message : String(err));
 		}
 	}
-	for (const p of unnamedPlates) {
-		const name = parsed.plates[p.id]?.trim();
-		if (name) {
-			nextCache.plates[p.id] = {
-				label: name,
-				namedBy: "model",
-				members: p.members.filter((id) => !id.startsWith("arg_")),
-			};
-		}
-	}
+
 	stores.graphStore.writeRegionLabels?.(nextCache);
+	namingRuntimeState().lastAttempt.delete(regions.fingerprint);
 	emit("record-changed", { chatId: "graph" });
 	return buildGraphRegions({
 		propositions: graph.nodes,

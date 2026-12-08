@@ -173,6 +173,9 @@ function plateHueFor(baseHue: number, index: number, total: number): number {
 	return ((Math.round(baseHue + offset) % 360) + 360) % 360;
 }
 
+const CACHE_REUSE_JACCARD = 0.7;
+const FALLBACK_LABEL_MAX_CHARS = 10;
+
 function jaccardOverlap(a: ReadonlyArray<string>, b: ReadonlyArray<string>): number {
 	if (a.length === 0 || b.length === 0) return 0;
 	const setA = new Set(a);
@@ -182,6 +185,87 @@ function jaccardOverlap(a: ReadonlyArray<string>, b: ReadonlyArray<string>): num
 	return union === 0 ? 0 : inter / union;
 }
 
+/** Validate and normalize a model-generated region label. Rejects raw IDs and keyword-pair concatenations. */
+export function sanitizeRegionLabel(raw: string): string {
+	const cleaned = raw
+		.trim()
+		.replace(/^[「『《【"'`(\[]+|[」』》】"'`)\]]+$/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (cleaned.length < 2 || cleaned.length > 24) return "";
+	if (/[·•|｜]/.test(cleaned)) return "";
+	if (/^(?:cont|plate|src|chat|arg|n)_/i.test(cleaned)) return "";
+	return cleaned;
+}
+
+function truncateFallbackLabel(raw: string, maxChars = FALLBACK_LABEL_MAX_CHARS): string {
+	let cleaned = raw
+		.replace(/\s+/g, " ")
+		.trim()
+		.replace(/^[「『《【"'`]+|[」』》】"'`]+$/g, "")
+		.trim();
+	if (/[·•]/.test(cleaned)) {
+		const head = cleaned.split(/[·•]/)[0]?.trim() ?? "";
+		cleaned = head.length >= 2 ? head : cleaned.replace(/\s*[·•]\s*/g, " ").trim();
+	}
+	cleaned = cleaned.replace(/[，。、；：！？.,;:!?—\-（(\[]+$/u, "").trim();
+	if (!cleaned) return "";
+	const chars = Array.from(cleaned);
+	if (chars.length <= maxChars) return cleaned;
+	const sliced = chars
+		.slice(0, Math.max(2, maxChars - 1))
+		.join("")
+		.replace(/[，。、；：！？.,;:!?—\-（(\[\s]+$/u, "");
+	return `${sliced || chars.slice(0, maxChars - 1).join("")}…`;
+}
+
+/** Fallback label when the model is temporarily unavailable: pick the single most structurally
+ *  central proposition title inside the region and truncate cleanly (never concatenate keyword pairs). */
+export function representativePropositionFallback(
+	memberIds: readonly string[],
+	propById: ReadonlyMap<string, GraphNode>,
+	logicalEdges: readonly GraphEdge[],
+	sourceFallback?: string,
+): string {
+	const propIds = memberIds.filter((id) => !id.startsWith("arg_") && propById.has(id));
+	if (propIds.length > 0) {
+		const memberSet = new Set(propIds);
+		const internalDeg = new Map<string, number>();
+		const totalDeg = new Map<string, number>();
+		for (const edge of logicalEdges) {
+			const hasFrom = memberSet.has(edge.from);
+			const hasTo = memberSet.has(edge.to);
+			if (hasFrom) totalDeg.set(edge.from, (totalDeg.get(edge.from) ?? 0) + 1);
+			if (hasTo) totalDeg.set(edge.to, (totalDeg.get(edge.to) ?? 0) + 1);
+			if (hasFrom && hasTo) {
+				internalDeg.set(edge.from, (internalDeg.get(edge.from) ?? 0) + 1);
+				internalDeg.set(edge.to, (internalDeg.get(edge.to) ?? 0) + 1);
+			}
+		}
+		const ranked = [...propIds].sort((a, b) => {
+			const intDiff = (internalDeg.get(b) ?? 0) - (internalDeg.get(a) ?? 0);
+			if (intDiff !== 0) return intDiff;
+			const totDiff = (totalDeg.get(b) ?? 0) - (totalDeg.get(a) ?? 0);
+			if (totDiff !== 0) return totDiff;
+			const nameA = propById.get(a)!.name.trim();
+			const nameB = propById.get(b)!.name.trim();
+			const validA = nameA.length >= 2 && !/^(?:cont|plate|src|chat|arg|n)_/i.test(nameA) ? 1 : 0;
+			const validB = nameB.length >= 2 && !/^(?:cont|plate|src|chat|arg|n)_/i.test(nameB) ? 1 : 0;
+			if (validB !== validA) return validB - validA;
+			return a < b ? -1 : 1;
+		});
+		for (const id of ranked) {
+			const candidate = truncateFallbackLabel(propById.get(id)!.name);
+			if (candidate) return candidate;
+		}
+	}
+	if (sourceFallback) {
+		const fromSource = truncateFallbackLabel(cleanSourceLabel(sourceFallback));
+		if (fromSource) return fromSource;
+	}
+	return "知识区域";
+}
+
 function lookupCachedLabel(
 	cache: Record<string, RegionLabelCacheEntry> | undefined,
 	id: string,
@@ -189,20 +273,32 @@ function lookupCachedLabel(
 	sourceIds?: readonly string[],
 ): (RegionLabelCacheEntry & { namedBy: "model" }) | undefined {
 	if (!cache) return undefined;
+	const propMembers = members.filter((m) => !m.startsWith("arg_"));
 	const exact = cache[id];
-	if (exact && exact.label.trim().length > 0 && exact.namedBy === "model") {
-		return exact as RegionLabelCacheEntry & { namedBy: "model" };
+	if (exact && exact.namedBy === "model") {
+		const label = sanitizeRegionLabel(exact.label);
+		if (label) {
+			const cachedMembers = exact.members?.filter((m) => !m.startsWith("arg_"));
+			if (!cachedMembers?.length || jaccardOverlap(propMembers, cachedMembers) >= CACHE_REUSE_JACCARD) {
+				return { ...exact, label, namedBy: "model" };
+			}
+		}
 	}
 	let best: (RegionLabelCacheEntry & { namedBy: "model" }) | undefined;
-	let bestScore = 0.45;
+	let bestScore = CACHE_REUSE_JACCARD;
 	for (const entry of Object.values(cache)) {
-		if (!entry.label?.trim() || entry.namedBy !== "model") continue;
-		const score = sourceIds?.length && entry.sourceIds?.length
+		if (entry.namedBy !== "model") continue;
+		const label = sanitizeRegionLabel(entry.label ?? "");
+		if (!label) continue;
+		const cachedMembers = entry.members?.filter((m) => !m.startsWith("arg_"));
+		const memberScore = cachedMembers?.length ? jaccardOverlap(propMembers, cachedMembers) : 0;
+		const sourceScore = sourceIds?.length && entry.sourceIds?.length
 			? jaccardOverlap(sourceIds, entry.sourceIds)
-			: entry.members?.length ? jaccardOverlap(members, entry.members) : 0;
-		if (score > bestScore) {
+			: 0;
+		const score = cachedMembers?.length ? memberScore : sourceScore;
+		if (score >= bestScore && (best === undefined || score > bestScore)) {
 			bestScore = score;
-			best = entry as RegionLabelCacheEntry & { namedBy: "model" };
+			best = { ...entry, label, namedBy: "model" };
 		}
 	}
 	return best;
@@ -751,14 +847,9 @@ export function buildGraphRegions(input: BuildGraphRegionsInput): GraphRegionsPa
 			if (cached) {
 				label = cached.label;
 				namedBy = cached.namedBy;
-			} else if (raw.sourceIds.length === 1) {
-				label = cleanSourceLabel(sourceRawLabel(raw.sourceIds[0]!));
-				namedBy = "auto";
-			} else if (topics.length >= 2) {
-				label = topics.slice(0, 3).join(" · ");
-				namedBy = "auto";
 			} else {
-				label = cleanSourceLabel(sourceRawLabel(raw.sourceIds[0] ?? raw.id));
+				const sourceHint = raw.sourceIds[0] ? sourceRawLabel(raw.sourceIds[0]) : undefined;
+				label = representativePropositionFallback(raw.propMembers, propById, logicalEdges, sourceHint);
 				namedBy = "auto";
 			}
 		}
@@ -781,9 +872,12 @@ export function buildGraphRegions(input: BuildGraphRegionsInput): GraphRegionsPa
 				subPlates.forEach((sub) => {
 					const plateId = `plate_${sid}_${fnv1aHex(sub.members.slice(0, 6).join("|") + "|" + sub.topics.slice(0, 3).join("|"))}`;
 					const cached = lookupCachedLabel(cachedLabels?.plates, plateId, sub.members);
-					const fallbackLabel = sub.topics.length > 0
-						? sub.topics.slice(0, 2).join(" · ")
-						: cleanSourceLabel(sourceRawLabel(sid));
+					const fallbackLabel = representativePropositionFallback(
+						sub.members,
+						propById,
+						logicalEdges,
+						sourceRawLabel(sid),
+					);
 					continentPlates.push({
 						id: plateId,
 						continentId: raw.id,
@@ -798,33 +892,41 @@ export function buildGraphRegions(input: BuildGraphRegionsInput): GraphRegionsPa
 				});
 			} else {
 				const plateId = `plate_${sid}`;
-				const cleanLabel = cleanSourceLabel(sourceRawLabel(sid));
+				const cached = lookupCachedLabel(cachedLabels?.plates, plateId, memberIds);
+				const fallbackLabel = representativePropositionFallback(
+					memberIds,
+					propById,
+					logicalEdges,
+					sourceRawLabel(sid),
+				);
 				continentPlates.push({
 					id: plateId,
 					continentId: raw.id,
 					sourceId: sid,
-					label: cleanLabel,
+					label: cached?.label ?? fallbackLabel,
 					members: [...memberIds],
 					topics: sourceTopics.get(sid) ?? [],
 					hue,
 					subdivided: false,
-					namedBy: "source",
+					namedBy: cached?.namedBy ?? "auto",
 				});
 			}
 		}
 
 		// Fallback plate for stray propositions with no provenance
 		if (raw.id === "cont_unassigned" && raw.propMembers.length > 0) {
+			const cached = lookupCachedLabel(cachedLabels?.plates, "plate_unassigned", raw.propMembers);
+			const fallbackLabel = representativePropositionFallback(raw.propMembers, propById, logicalEdges);
 			continentPlates.push({
 				id: "plate_unassigned",
 				continentId: raw.id,
 				sourceId: "",
-				label: label,
+				label: cached?.label ?? fallbackLabel,
 				members: [...raw.propMembers],
 				topics: [],
 				hue,
 				subdivided: false,
-				namedBy: "auto",
+				namedBy: cached?.namedBy ?? "auto",
 			});
 		}
 

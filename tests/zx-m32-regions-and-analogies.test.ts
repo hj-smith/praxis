@@ -8,6 +8,8 @@ import {
 	filterValidAnalogies,
 	LARGE_SOURCE_THRESHOLD,
 	regionHierarchyForLayout,
+	representativePropositionFallback,
+	sanitizeRegionLabel,
 } from "../src/core/graph-regions.ts";
 import { CONTINENT_GAP, hierarchicalRegionLayout, PLATE_GAP } from "../src/core/layout.ts";
 import { reorganizeRegionLayout } from "../src/core/layout-settle.ts";
@@ -262,4 +264,103 @@ test("analogy bridges only connect different continents, never alter chains, and
 	const { positions } = reorganizeRegionLayout(graphStore);
 	assert.equal(Object.keys(positions).length, view.nodes.length);
 	assert.equal(storedChains.length, chainCountBefore);
+});
+
+test("region fallback uses representative proposition title (never word pairs) and cache reuses stable labels while refreshing major changes", () => {
+	const nodes: GraphNode[] = [
+		makeNode("p1", "行星轨道开普勒第二定律面积速度守恒", "行星与太阳连线在相等时间内扫过相等面积", "src_a"),
+		makeNode("p2", "角动量守恒中心力场", "有心力场中质点角动量恒定不变", "src_a"),
+		makeNode("p3", "引力势能与逃逸速度", "机械能为零时获得脱离天体引力束缚的最小初速度", "src_a"),
+		makeNode("q1", "巴赫赋格主题呈示部", "复调乐曲主调与属调依次引入核心旋律主题", "chat_b"),
+		makeNode("q2", "对位法声部独立进行", "各声部保持旋律轮廓与节奏的独立均衡", "chat_b"),
+	];
+	const chains: GraphChain[] = [
+		{ id: "arg_1", premises: ["p2"], conclusion: "p1", provenance: [{ chatId: "src_a", messageId: "" }], createdAt: "2026-12-08T00:00:00.000Z" },
+		{ id: "arg_2", premises: ["p2"], conclusion: "p3", provenance: [{ chatId: "src_a", messageId: "" }], createdAt: "2026-12-08T00:00:00.000Z" },
+		{ id: "arg_3", premises: ["q1"], conclusion: "q2", provenance: [{ chatId: "chat_b", messageId: "" }], createdAt: "2026-12-08T00:00:00.000Z" },
+	];
+	const view = deriveView({ nodes, chains });
+
+	// 1. Without cached model labels: NO continent or plate ever uses " · " word-pair concatenation
+	const initial = buildGraphRegions({
+		propositions: nodes,
+		chains,
+		logicalEdges: view.logicalEdges,
+		sessions: { chat_b: "复调音乐课" },
+		fileSources: { src_a: "/notes/celestial.md" },
+	});
+	for (const c of initial.continents) {
+		assert.equal(c.namedBy, "auto");
+		assert.ok(!c.label.includes("·"), `continent fallback must not use word pair: ${c.label}`);
+		assert.ok(Array.from(c.label).length <= 10, `continent fallback should be concise: ${c.label}`);
+	}
+	for (const p of initial.plates) {
+		assert.equal(p.namedBy, "auto", "all plates (including non-subdivided) request model naming when uncached");
+		assert.ok(!p.label.includes("·"), `plate fallback must not use word pair: ${p.label}`);
+		assert.ok(Array.from(p.label).length <= 10, `plate fallback should be concise: ${p.label}`);
+	}
+	// Hub node p2 (internal degree 2) should win as representative fallback for src_a's plate
+	const plateA = initial.plates.find((p) => p.sourceId === "src_a")!;
+	assert.equal(plateA.label, "角动量守恒中心力场");
+
+	// sanitizeRegionLabel rejects word pairs and raw IDs, accepts clean Chinese names
+	assert.equal(sanitizeRegionLabel("pana · na · mol"), "");
+	assert.equal(sanitizeRegionLabel("cont_45d6ce99"), "");
+	assert.equal(sanitizeRegionLabel("「天体力学」"), "天体力学");
+
+	// Long proposition fallback truncates cleanly without word pairs
+	const longFallback = representativePropositionFallback(
+		["p1"],
+		new Map(nodes.map((n) => [n.id, n])),
+		[],
+	);
+	assert.ok(longFallback.endsWith("…") && Array.from(longFallback).length <= 10);
+
+	// 2. Cached model labels are reused across minor edits (Jaccard >= 0.7) without re-naming
+	const contA = initial.continents.find((c) => c.sourceIds.includes("src_a"))!;
+	const contB = initial.continents.find((c) => c.sourceIds.includes("chat_b"))!;
+	const plateB = initial.plates.find((p) => p.sourceId === "chat_b")!;
+	const cached = {
+		version: 1,
+		continents: {
+			[contA.id]: { label: "天体力学", namedBy: "model" as const, sourceIds: contA.sourceIds, members: ["p1", "p2", "p3"] },
+			[contB.id]: { label: "西方音乐史", namedBy: "model" as const, sourceIds: contB.sourceIds, members: ["q1", "q2"] },
+		},
+		plates: {
+			[plateA.id]: { label: "轨道动力学", namedBy: "model" as const, members: ["p1", "p2", "p3"] },
+			[plateB.id]: { label: "巴洛克赋格", namedBy: "model" as const, members: ["q1", "q2"] },
+		},
+	};
+	const withCache = buildGraphRegions({
+		propositions: nodes,
+		chains,
+		logicalEdges: view.logicalEdges,
+		sessions: { chat_b: "复调音乐课" },
+		fileSources: { src_a: "/notes/celestial.md" },
+		cachedLabels: cached,
+	});
+	assert.ok(withCache.continents.every((c) => c.namedBy === "model"));
+	assert.ok(withCache.plates.every((p) => p.namedBy === "model"));
+	assert.equal(withCache.plates.find((p) => p.sourceId === "chat_b")?.label, "巴洛克赋格");
+
+	// 3. When a plate's membership grows drastically (Jaccard < 0.7), cache invalidates so model auto-renames it
+	const expandedNodes: GraphNode[] = [
+		...nodes,
+		makeNode("q3", "十二音列技法", "勋伯格十二音序列避免调性中心", "chat_b"),
+		makeNode("q4", "无调性音程集合", "音高集合原型与倒影逆行变换", "chat_b"),
+		makeNode("q5", "微复调织体密度", "利盖蒂音块织体以密集声部营造连续音色变化", "chat_b"),
+	];
+	const expandedView = deriveView({ nodes: expandedNodes, chains });
+	const expanded = buildGraphRegions({
+		propositions: expandedNodes,
+		chains,
+		logicalEdges: expandedView.logicalEdges,
+		sessions: { chat_b: "复调音乐课" },
+		fileSources: { src_a: "/notes/celestial.md" },
+		cachedLabels: cached,
+	});
+	// Stable src_a keeps cached model name (no wasted LLM call), drastically changed chat_b marks auto for re-naming
+	assert.equal(expanded.plates.find((p) => p.sourceId === "src_a")?.namedBy, "model");
+	assert.equal(expanded.plates.find((p) => p.sourceId === "src_a")?.label, "轨道动力学");
+	assert.equal(expanded.plates.find((p) => p.sourceId === "chat_b")?.namedBy, "auto");
 });

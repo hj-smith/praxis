@@ -28,6 +28,7 @@ const postSchema = z.discriminatedUnion("action", [
 	z.object({
 		action: z.literal("rename-regions"),
 		locale: z.enum(["zh", "en"]).optional(),
+		force: z.boolean().optional(),
 	}),
 	addBridgeSchema,
 ]);
@@ -50,8 +51,10 @@ export async function POST(request: Request) {
 		const body = parsed.data;
 		if (body.action === "rename-regions") {
 			const regions = await nameGraphRegionsNow(
-				AbortSignal.any([request.signal, AbortSignal.timeout(90_000)]),
+				AbortSignal.any([request.signal, AbortSignal.timeout(120_000)]),
 				body.locale !== "en",
+				undefined,
+				{ force: body.force === true },
 			);
 			return Response.json({ regions });
 		}
