@@ -13,10 +13,14 @@ const SWITCH_LABEL = "让手机连接这台电脑";
 const timeFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 
 type NetworkSnapshot = NetworkAddressInfo & { listener: RemoteAccessListenerStatus };
+type BarkSettings = { server: string; hasDeviceKey: boolean };
 
 async function requestPairing<T>(endpoint: string, init?: RequestInit): Promise<T> {
 	const response = await fetch(API + endpoint, init);
-	if (!response.ok) throw new Error(String(response.status));
+	if (!response.ok) {
+		const details = endpoint === "/bark" || endpoint === "/push" ? await response.json().catch(() => null) : null;
+		throw new Error(details?.error ?? String(response.status));
+	}
 	return response.json() as Promise<T>;
 }
 
@@ -44,6 +48,10 @@ export function DevicePairingSection() {
 	const [copied, setCopied] = useState<"code" | "url" | null>(null);
 	const [error, setError] = useState("");
 	const [unavailable, setUnavailable] = useState(false);
+	const [bark, setBark] = useState<BarkSettings>();
+	const [barkServer, setBarkServer] = useState("");
+	const [barkKey, setBarkKey] = useState("");
+	const [barkStatus, setBarkStatus] = useState("");
 	const enabled = state?.enabled;
 	const secondsLeft = code ? Math.max(0, Math.ceil((Date.parse(code.expiresAt) - now) / 1000)) : 0;
 	const codeVisible = !!state?.enabled && !!code && secondsLeft > 0;
@@ -83,6 +91,18 @@ export function DevicePairingSection() {
 			window.clearInterval(interval);
 		};
 	}, [busy, enabled, unavailable, loadNetwork]);
+
+	useEffect(() => {
+		if (enabled === undefined) return;
+		const controller = new AbortController();
+		void requestPairing<BarkSettings>("/bark", { signal: controller.signal }).then(settings => {
+			setBark(settings);
+			setBarkServer(settings.server);
+		}).catch(() => {
+			if (!controller.signal.aborted) setError("读取 Bark 设置失败，请重新打开设置。");
+		});
+		return () => controller.abort();
+	}, [enabled]);
 
 	useEffect(() => {
 		if (!codeVisible) return;
@@ -152,6 +172,28 @@ export function DevicePairingSection() {
 		}, "生成配对码失败，请重试。");
 	}
 
+	function saveBark() {
+		setBarkStatus("");
+		void change(async () => {
+			const saved = await requestPairing<BarkSettings>("/bark", {
+				method: "PUT", headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ server: barkServer, deviceKey: barkKey }),
+			});
+			setBark(saved);
+			setBarkServer(saved.server);
+			setBarkKey("");
+			setBarkStatus(saved.hasDeviceKey ? "已保存 Bark 设置。" : "已清除 Bark 设置。");
+		}, "保存 Bark 设置失败，请重试。");
+	}
+
+	function pushCode() {
+		setBarkStatus("");
+		void change(async () => {
+			await requestPairing("/push", { method: "POST" });
+			setBarkStatus("已推送，请查看手机上的 Bark 通知。");
+		}, "推送配对码失败，请重试。");
+	}
+
 	function revoke(id: string) {
 		void change(async () => {
 			const { device } = await requestPairing<{ device: PairedDevice }>(`/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
@@ -183,7 +225,9 @@ export function DevicePairingSection() {
 					<SettingsRow
 						label={SWITCH_LABEL}
 						hint={
-							listener?.listening
+							listener?.available === false
+								? "开启后可以生成配对码，供手机 App 和公网浏览器连接。"
+								: listener?.listening
 								? `已开启：服务正在局域网与 Tailscale 网卡（0.0.0.0:${activePort}）监听；关闭即恢复仅监听本机。`
 								: "打开后允许手机在同一 Wi-Fi、Tailscale 或自建隧道下安全配对连接；关闭后立刻恢复仅监听本机 127.0.0.1。"
 						}
@@ -202,9 +246,27 @@ export function DevicePairingSection() {
 						</p>
 					)}
 
+					{bark && (
+						<details className="rounded-md border border-border bg-background px-3 py-2.5 text-xs">
+							<summary className="cursor-pointer font-medium text-foreground">配对码推送（Bark）</summary>
+							<div className="mt-3 grid gap-2.5">
+								<label className="grid gap-1 text-muted-foreground">
+									服务器地址
+									<input type="url" value={barkServer} disabled={busy} onChange={event => setBarkServer(event.target.value)} className="lh-field w-full text-foreground" />
+								</label>
+								<label className="grid gap-1 text-muted-foreground">
+									设备密钥
+									<input type="password" autoComplete="new-password" value={barkKey} disabled={busy} onChange={event => setBarkKey(event.target.value)} placeholder={bark.hasDeviceKey ? "已保存，留空可保留" : "从 Bark 应用复制"} className="lh-field w-full text-foreground" />
+								</label>
+								<Button type="button" size="xs" variant="outline" className="justify-self-start" disabled={busy} onClick={saveBark}>保存 Bark 设置</Button>
+							</div>
+						</details>
+					)}
+					{barkStatus && <p role="status" className="text-xs text-muted-foreground">{barkStatus}</p>}
+
 					{state?.enabled && (
 						<div className="space-y-3 rounded-md bg-muted/30 p-3">
-							<div className="flex flex-wrap items-center gap-2 text-xs">
+							{listener?.available !== false && <div className="flex flex-wrap items-center gap-2 text-xs">
 								<label className="flex items-center gap-1.5">
 									<span className="text-muted-foreground">固定端口：</span>
 									<input
@@ -225,7 +287,7 @@ export function DevicePairingSection() {
 								<Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void loadNetwork()}>
 									刷新网卡地址
 								</Button>
-							</div>
+							</div>}
 
 							<div className="space-y-1.5">
 								<p className="text-xs font-medium text-foreground">可用连接地址（点击选择要生成二维码的地址）</p>
@@ -260,6 +322,9 @@ export function DevicePairingSection() {
 									<div className="flex flex-wrap items-center gap-2">
 										<Button type="button" size="xs" disabled={busy} data-testid="generate-pairing-code" onClick={generate}>
 											生成 6 位配对码
+										</Button>
+										<Button type="button" size="xs" variant="outline" disabled={busy || !bark?.hasDeviceKey} onClick={pushCode}>
+											推送配对码到手机
 										</Button>
 										{codeVisible && (
 											<>
@@ -376,7 +441,7 @@ export function DevicePairingSection() {
 											<div className="min-w-0 break-words">
 												<p className="text-sm">{device.name}</p>
 												<p className="text-xs text-muted-foreground">
-													{device.platform} · {device.lastUsedAt ? `最近连接 ${timeFormat.format(new Date(device.lastUsedAt))}` : "尚未连接"}
+															{device.platform === "browser" ? "浏览器" : device.platform} · {device.lastUsedAt ? `最近连接 ${timeFormat.format(new Date(device.lastUsedAt))}` : "尚未连接"}
 												</p>
 											</div>
 											{device.revokedAt ? <span className="shrink-0 text-xs text-muted-foreground">已撤销</span> : (

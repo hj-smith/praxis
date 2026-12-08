@@ -2,6 +2,32 @@ import { timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { verifyDeviceToken } from "./device-pairing.ts";
 
+export const BROWSER_PAIRING_COOKIE = "praxis-browser-device";
+export const REMOTE_PAIRING_REQUIRED = "请先配对连接这台电脑。";
+
+export function isPraxisRemote(headers: Headers): boolean {
+	return headers.get("x-praxis-remote") === "1";
+}
+
+export function requestPairedDevice(headers: Headers, ...cookies: string[]) {
+	const token = requestDeviceToken(headers);
+	const device = token && verifyDeviceToken(token);
+	if (device) return device;
+	const cookieFields = headers.get("cookie")?.split(";").map(field => field.trim()) ?? [];
+	for (const name of cookies) {
+		const value = cookieFields.find(field => field.startsWith(`${name}=`))?.slice(name.length + 1);
+		const paired = value && verifyDeviceToken(value);
+		if (paired) return paired;
+	}
+}
+
+export function publicRemotePath(path: string, method: string): boolean {
+	if (method === "POST") return path === "/api/device-pair/exchange" || path === "/api/device-pair/push";
+	if (method !== "GET" && method !== "HEAD") return false;
+	return path === "/connect" || path === "/api/health" || path === "/favicon.ico" ||
+		path.startsWith("/_next/") || /^\/icons\/(?:apple-touch-icon|icon-192|icon-512)\.png$/.test(path);
+}
+
 /** Browser-only mode: `next dev` / `next start` without the desktop shell's
  * per-launch secret. */
 export function browserOnlyMode(env: Record<string, string | undefined> = process.env): boolean {
@@ -15,6 +41,7 @@ export function desktopAPIAuthorized(
 	headers: Headers,
 	env: Record<string, string | undefined> = process.env,
 ): boolean {
+	if (isPraxisRemote(headers)) return false;
 	const expected = env.LH_DESKTOP_API_SECRET;
 	if (browserOnlyMode(env)) return true;
 	if (!expected || expected.length < 64) return false;
@@ -61,14 +88,17 @@ export function apiRequestRefusal(request: Request, env: Record<string, string |
 	if (browserOnlyMode(env)) return browserAPIRefusal(request, env);
 	if (desktopAPIAuthorized(request.headers, env)) return;
 
+	const pathname = new URL(request.url).pathname.replace(/\/$/, "");
+	const remote = isPraxisRemote(request.headers);
+	if (remote && publicRemotePath(pathname, request.method)) return browserAPIRefusal(request, env);
 	if (devicePairingAvailable(env)) {
-		const pathname = new URL(request.url).pathname.replace(/\/$/, "");
-		// These two protocol handlers check the presented credentials themselves.
 		if (pathname === "/api/device-pair/exchange" && request.method === "POST") return;
 		if (pathname === "/api/device-pair/ping" && (request.method === "GET" || request.method === "HEAD")) return;
 		if (pathname === "/api/health" || DEVICE_LEARNING_PATHS.test(pathname) || pairedModelRoute(pathname, request.method)) {
-			const token = requestDeviceToken(request.headers);
-			if (token && verifyDeviceToken(token)) return;
+			const device = remote
+				? requestPairedDevice(request.headers, BROWSER_PAIRING_COOKIE)
+				: requestPairedDevice(request.headers);
+			if (device) return;
 		}
 	}
 	return "Desktop API access requires the trusted LearnHarness window.";
@@ -95,7 +125,7 @@ function pairedModelRoute(pathname: string, method: string): boolean {
 }
 
 export function devicePairingAvailable(env: Record<string, string | undefined> = process.env): boolean {
-	return (env.LH_DESKTOP_API_SECRET?.length ?? 0) >= 64;
+	return browserOnlyMode(env) || (env.LH_DESKTOP_API_SECRET?.length ?? 0) >= 64;
 }
 
 export function requestDeviceToken(headers: Headers): string | undefined {

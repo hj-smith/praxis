@@ -3,8 +3,7 @@ import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { REPOSITORY, validRepository, LABEL, feedbackBody, type Feedback, type FeedbackResult } from "../core/feedback.ts";
 
-import { browserOnlyMode, desktopAPIAuthorized, requestDeviceToken, subscriptionRequestOrigin } from "./desktop-access.ts";
-import { verifyDeviceToken } from "./device-pairing.ts";
+import { BROWSER_PAIRING_COOKIE, browserOnlyMode, desktopAPIAuthorized, isPraxisRemote, requestPairedDevice, subscriptionRequestOrigin } from "./desktop-access.ts";
 import { authStore } from "../store/auth.ts";
 
 const runFile = promisify(execFile);
@@ -73,6 +72,7 @@ const TOKEN_KEY = "PRAXIS_FEEDBACK_TOKEN";
 const REPO_KEY = "PRAXIS_FEEDBACK_REPOSITORY";
 
 export function localFeedbackWindow(request: Request): boolean {
+	if (isPraxisRemote(request.headers)) return false;
 	if (!browserOnlyMode()) return desktopAPIAuthorized(request.headers);
 	const origin = subscriptionRequestOrigin(request);
 	const referer = request.headers.get("referer");
@@ -82,9 +82,8 @@ export function localFeedbackWindow(request: Request): boolean {
 }
 
 export function feedbackCredentials(request: Request) {
-	const device = requestDeviceToken(request.headers);
 	const canConfigure = localFeedbackWindow(request);
-	const allowed = canConfigure || Boolean(device && verifyDeviceToken(device));
+	const allowed = canConfigure || Boolean(requestPairedDevice(request.headers, BROWSER_PAIRING_COOKIE));
 	const vars = allowed ? authStore.authVars() : {};
 	const repository = vars[REPO_KEY] || REPOSITORY;
 	return { canConfigure, allowed, repository: validRepository(repository) ? repository : REPOSITORY, token: vars[TOKEN_KEY] };

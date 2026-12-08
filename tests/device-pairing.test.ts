@@ -18,6 +18,7 @@ const secret = "x".repeat(64);
 const desktop = { "x-learnharness-desktop": secret };
 const data = mkdtempSync(join(tmpdir(), "praxis-device-test-"));
 process.env.LH_DATA_DIR = data;
+process.env.LH_AUTH_FILE = join(data, "auth.json");
 process.env.LH_DESKTOP_API_SECRET = secret;
 after(() => rmSync(data, { recursive: true, force: true }));
 
@@ -30,6 +31,9 @@ const { POST: exchange } = await import("../app/api/device-pair/exchange/route.t
 const { GET: ping } = await import("../app/api/device-pair/ping/route.ts");
 const { DELETE: revoke } = await import("../app/api/device-pair/devices/[id]/route.ts");
 const { GET: health } = await import("../app/api/health/route.ts");
+const { GET: barkSettings, PUT: saveBarkSettings } = await import("../app/api/device-pair/bark/route.ts");
+const { POST: barkPush } = await import("../app/api/device-pair/push/route.ts");
+const { feedbackCredentials } = await import("../src/server/feedback.ts");
 const { createPairingCode, getPairingState, setPairingEnabled } = await import("../src/server/device-pairing.ts");
 
 function request(path: string, method = "GET", headers: Record<string, string> = {}, body?: unknown) {
@@ -48,7 +52,8 @@ const enable = () => {
 };
 
 test("pairing defaults off, rejects remote credentials, and keeps desktop access", async () => {
-	assert.deepEqual(getPairingState(), { enabled: false, devices: [], activeCodeCount: 0 });
+	assert.equal(getPairingState().enabled, false);
+	assert.equal(getPairingState().activeCodeCount, 0);
 	assert.equal(proxy(request("/api/health", "GET", bearer("unknown"))).status, 403);
 	assert.equal(codes(request("/api/device-pair/codes", "POST", desktop)).status, 403);
 	assert.equal((await exchange(incoming("000000"))).status, 403);
@@ -170,4 +175,85 @@ test("exchanges once, stores only the hash, admits learning routes, and refuses 
 	assert.equal(ping(pingRequest).status, 401);
 	assert.equal(proxy(request("/api/chats", "GET", bearer(token))).status, 403);
 	assert.ok(getPairingState().devices.find(device => device.id === deviceId)?.revokedAt);
+});
+
+test("public browser pairing preserves the requested path, stores a revocable cookie and authorizes feedback", async () => {
+	delete process.env.LH_DESKTOP_API_SECRET;
+	const remote = { "x-praxis-remote": "1" };
+	try {
+		enable();
+		for (const path of ["/", "/read", "/api", "/api/chats", "/api/settings", "/api/chat", "/api/praxis-plugin/host"]) {
+			assert(unstable_doesMiddlewareMatch({ config, nextConfig: {}, url: origin + path }), path);
+		}
+		assert(!unstable_doesMiddlewareMatch({ config, nextConfig: {}, url: `${origin}/api/plugins/example/documents/markdown` }));
+		const blocked = proxy(request("/read?view=recent", "GET", remote));
+		assert.equal(blocked.status, 303);
+		const redirect = new URL(blocked.headers.get("location")!);
+		assert.equal(redirect.pathname, "/connect");
+		assert.equal(redirect.searchParams.get("next"), "/read?view=recent");
+		for (const [method, path] of [["GET", "/api/chats"], ["GET", "/api/settings"], ["POST", "/api/chat"], ["GET", "/api/praxis-plugin/host"]] as const) {
+			assert.equal(proxy(request(path, method, { ...remote, ...bearer("invalid") })).status, 401);
+		}
+		for (const path of ["/connect", "/api/health", "/icons/icon-192.png", "/_next/static/main.js"]) {
+			assert.equal(proxy(request(path, "GET", remote)).headers.get("x-middleware-next"), "1", path);
+		}
+		assert.equal(proxy(request("/read")).headers.get("x-middleware-next"), "1");
+		const code = await codes(request("/api/device-pair/codes", "POST")).json() as { code: string };
+		const exchangeRequest = request("/api/device-pair/exchange", "POST", remote, { code: code.code, browser: true });
+		assert.equal(proxy(exchangeRequest).headers.get("x-middleware-next"), "1");
+		const response = await exchange(exchangeRequest);
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), { ok: true });
+		const cookie = response.headers.get("Set-Cookie")!;
+		assert.equal(/^praxis-browser-device=[^;]+; Path=\/learn\/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax$/.test(cookie), true);
+		const paired = { ...remote, cookie: cookie.split(";", 1)[0]! };
+		assert.equal(proxy(request("/read", "GET", paired)).headers.get("x-middleware-next"), "1");
+		assert.equal(proxy(request("/api/chat", "POST", paired)).headers.get("x-middleware-next"), "1");
+		assert.equal(proxy(request("/api/praxis-plugin/host", "GET", paired)).headers.get("x-middleware-request-x-praxis-plugin-host"), "1");
+		const feedback = feedbackCredentials(request("/api/feedback", "GET", paired));
+		assert.equal(feedback.allowed, true);
+		assert.equal(feedback.canConfigure, false);
+		assert.equal(status(request("/api/device-pair/status", "GET", paired)).status, 403);
+		const device = getPairingState().devices.findLast(entry => entry.platform === "browser")!;
+		assert.equal(device.name, "公网浏览器");
+		assert.equal((await revoke(request(`/api/device-pair/devices/${device.id}`, "DELETE"), { params: Promise.resolve({ id: device.id }) })).status, 200);
+		assert.equal(proxy(request("/read", "GET", paired)).status, 303);
+		assert.equal(proxy(request("/api/chats", "GET", paired)).status, 401);
+	} finally {
+		setPairingEnabled(false);
+		process.env.LH_DESKTOP_API_SECRET = secret;
+	}
+});
+
+test("Bark settings are local and a public push never returns the pairing code or credentials", async () => {
+	const remote = { "x-praxis-remote": "1" };
+	const oldFetch = globalThis.fetch;
+	try {
+		enable();
+		const settingsPath = "/api/device-pair/bark";
+		const saved = await saveBarkSettings(request(settingsPath, "PUT", desktop, { server: "https://push.example/bark/", deviceKey: "fixture-value" }));
+		assert.deepEqual(await saved.json(), { server: "https://push.example/bark", hasDeviceKey: true });
+		assert.equal(barkSettings(request(settingsPath, "GET", { ...desktop, ...remote })).status, 403);
+		let pushedCode: string | undefined;
+		globalThis.fetch = async (url, init) => {
+			assert.equal(url, "https://push.example/bark/push");
+			assert.match(new Headers(init?.headers).get("User-Agent") ?? "", /^Praxis-Bark\//);
+			const payload = JSON.parse(String(init?.body)) as { title: string; body: string };
+			assert.equal(payload.title, "Praxis 配对码");
+			assert.match(payload.body, /^\d{6}\n来自 公网浏览器 · .+（北京时间）$/);
+			pushedCode = payload.body.slice(0, 6);
+			return Response.json({ code: 200 });
+		};
+		const pushRequest = request("/api/device-pair/push", "POST", remote);
+		assert.equal(proxy(pushRequest).headers.get("x-middleware-next"), "1");
+		const response = await barkPush(pushRequest);
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), { ok: true });
+		assert.ok(pushedCode);
+		assert.equal((await exchange(incoming(pushedCode))).status, 200);
+	} finally {
+		globalThis.fetch = oldFetch;
+		await saveBarkSettings(request("/api/device-pair/bark", "PUT", desktop, { server: "", deviceKey: "" }));
+		setPairingEnabled(false);
+	}
 });

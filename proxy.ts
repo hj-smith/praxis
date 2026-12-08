@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { apiRequestRefusal, browserOnlyMode, devicePairingAvailable, requestDeviceToken, subscriptionRequestOrigin } from "./src/server/desktop-access.ts";
+import { apiRequestRefusal, BROWSER_PAIRING_COOKIE, browserOnlyMode, devicePairingAvailable, isPraxisRemote, publicRemotePath, REMOTE_PAIRING_REQUIRED, requestDeviceToken, requestPairedDevice, subscriptionRequestOrigin } from "./src/server/desktop-access.ts";
 import { pluginDeviceCookie } from "./app/api/praxis-plugin/_cookie.ts";
 import { verifyDeviceToken } from "./src/server/device-pairing.ts";
 
@@ -10,7 +10,21 @@ import { verifyDeviceToken } from "./src/server/device-pairing.ts";
  * Internal self-HTTP still needs the desktop capability. */
 export function proxy(request: NextRequest) {
 	const path = request.nextUrl.pathname.replace(/\/$/, "");
-	if (path.startsWith("/api/praxis-plugin/")) {
+	const api = path === "/api" || path.startsWith("/api/");
+	const plugin = path.startsWith("/api/praxis-plugin/");
+	const remote = isPraxisRemote(request.headers);
+	const publicRoute = remote && publicRemotePath(path, request.method);
+	if (publicRoute && !api) return NextResponse.next();
+	if (remote && !publicRoute && !requestPairedDevice(request.headers, BROWSER_PAIRING_COOKIE, ...(plugin ? ["praxis-plugin-device"] : []))) {
+		const headers = { "Cache-Control": "no-store" };
+		if (api) return NextResponse.json({ error: REMOTE_PAIRING_REQUIRED }, { status: 401, headers });
+		const original = request.nextUrl.pathname + request.nextUrl.search;
+		const location = new URL("/connect", request.url);
+		location.searchParams.set("next", original);
+		return NextResponse.redirect(location, { status: 303, headers });
+	}
+	if (!api) return NextResponse.next();
+	if (plugin) {
 		const start = path === "/api/praxis-plugin/start";
 		const host = path === "/api/praxis-plugin/host";
 		const device = start || host ? requestDeviceToken(request.headers) : undefined;
@@ -20,7 +34,9 @@ export function proxy(request: NextRequest) {
 		const sameOrigin = site === "same-origin" || (site === null && request.headers.get("origin") === subscriptionRequestOrigin(request));
 		const allowedMethod = request.method === "GET" || (!start && request.method === "POST") ||
 			(request.method === "PUT" && /^\/api\/praxis-plugin\/[^/]+$/.test(path));
-		const allowed = browser
+		const allowed = remote
+			? (start ? Boolean(device && verifyDeviceToken(device)) : true) && (request.method === "GET" || sameOrigin)
+			: browser
 			? !start && !apiRequestRefusal(request)
 			: devicePairingAvailable() && token && verifyDeviceToken(token) && (request.method === "GET" || sameOrigin);
 		if (allowedMethod && allowed) {
@@ -33,7 +49,7 @@ export function proxy(request: NextRequest) {
 			if (locale === "en" || locale === "zh-CN") headers.set("x-praxis-plugin-locale", locale);
 			if (theme === "dark" || theme === "light") headers.set("x-praxis-plugin-theme", theme);
 			const response = NextResponse.next({ request: { headers } });
-			if (host && device && !browser) response.headers.set("set-cookie", pluginDeviceCookie(request, device));
+			if (host && device && (!browser || remote)) response.headers.set("set-cookie", pluginDeviceCookie(request, device));
 			return response;
 		}
 		return NextResponse.json({ error: "需要重新连接电脑后打开插件。" }, { status: 403, headers: { "Cache-Control": "no-store" } });
@@ -49,7 +65,6 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-	// Keep /api itself covered; exempt only the exact streamed endpoint, not
-	// the documents subtree or other plugin routes. Must remain static literals.
-	matcher: ["/api", "/api/((?!plugins/[^/]+/documents/markdown/?$).*)"],
+	// The streamed document endpoint checks access in its handler.
+	matcher: ["/api", "/api/((?!plugins/[^/]+/documents/markdown/?$).*)", "/((?!api(?:/|$)).*)"],
 };
