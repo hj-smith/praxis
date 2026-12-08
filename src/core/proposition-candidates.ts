@@ -313,10 +313,35 @@ export function propositionCandidateBatch(
 	}
 	const candidates = new Map<string, CandidateBatch["candidates"][number]>();
 	const matches = requests.map((request) => {
-		const hits = search(byId.get(request.id)!, request.hints);
+		const proposition = byId.get(request.id)!;
+		const whole = search(proposition, request.hints);
+		const clauses = proposition.statement.split(/[；。]/u).map((clause) => clause.trim())
+			.filter((clause) => clause.replace(/\s/g, "").length >= 12);
+		const byClause = clauses.length >= 2 ? clauses.map((statement) =>
+			search({ id: proposition.id, name: "", statement, aliases: [] }, request.hints).slice(0, 3),
+		) : [];
+		const ranked = new Map<string, GraphNode>();
+		const matchedAliases = new Map<string, Set<string>>();
+		const add = ({ node, matchedAlias }: (typeof whole)[number]) => {
+			ranked.set(node.id, node);
+			if (!matchedAlias) return;
+			if (!matchedAliases.has(node.id)) matchedAliases.set(node.id, new Set());
+			matchedAliases.get(node.id)!.add(matchedAlias);
+		};
+		// Give each clause two chances before filling the page with whole-statement hits.
+		for (const rank of [0, 1]) {
+			for (const hits of byClause) {
+				if (hits[rank]) add(hits[rank]);
+			}
+		}
+		for (const hit of whole.slice(0, 4)) add(hit);
+		for (const hits of byClause) {
+			if (hits[2]) add(hits[2]);
+		}
+		for (const hit of whole.slice(4)) add(hit);
 		const offset = request.offset ?? 0;
-		const page = hits.slice(offset, offset + CANDIDATE_PAGE_SIZE);
-		for (const { node, matchedAlias } of page) {
+		const page = [...ranked.values()].slice(offset, offset + CANDIDATE_PAGE_SIZE);
+		for (const node of page) {
 			let candidate = candidates.get(node.id);
 			if (!candidate) {
 				candidate = {
@@ -325,12 +350,14 @@ export function propositionCandidateBatch(
 				};
 				candidates.set(node.id, candidate);
 			}
-			if (matchedAlias && !candidate.matchedAliases.includes(matchedAlias)) candidate.matchedAliases.push(matchedAlias);
+			for (const alias of matchedAliases.get(node.id) ?? []) {
+				if (!candidate.matchedAliases.includes(alias)) candidate.matchedAliases.push(alias);
+			}
 		}
-		const hasMore = offset + page.length < hits.length;
+		const hasMore = offset + page.length < ranked.size;
 		return {
-			propositionId: request.id, candidateIds: page.map((hit) => hit.node.id), offset,
-			totalCandidates: hits.length, hasMore, nextOffset: hasMore ? offset + page.length : null,
+			propositionId: request.id, candidateIds: page.map((node) => node.id), offset,
+			totalCandidates: ranked.size, hasMore, nextOffset: hasMore ? offset + page.length : null,
 		};
 	});
 	return { matches, candidates: [...candidates.values()] };

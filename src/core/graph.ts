@@ -170,6 +170,11 @@ export function mergeFindings(
 	//    equivalence links (re-encountered knowledge merges in).
 	const existingNodes = ledgers.readNodes();
 	const existingIds = new Set(existingNodes.map((n) => n.id));
+	const coverageOf = new Map<string, string[]>();
+	for (const { id, coveredBy } of verdicts.covered ?? []) {
+		const ids = [...new Set(coveredBy)];
+		if (ids.length >= 2 && ids.every((id) => existingIds.has(id))) coverageOf.set(id, ids);
+	}
 	const sameSourceStatements = new Map<string, string>();
 	if (source.reextract) {
 		for (const node of existingNodes) {
@@ -179,22 +184,23 @@ export function mergeFindings(
 		}
 	}
 	const mapping = new Map<string, string>();
+	const coveredPremises = new Map<string, string[]>();
 	const now = new Date().toISOString();
 	const linkOf = new Map(verdicts.links.map((l) => [l.id, l.linkTo]));
 	const addedNodeIds: string[] = [];
 	const linkedNodeIds: string[] = [];
 	const addedChainIds: string[] = [];
 
-	// VERDICTS-ONLY (owner, 2026-09-28): the propositions come from the
-	// extractor's findings verbatim; the auditor's links join here by id.
+	// The auditor's identity and coverage verdicts join the original findings by id.
 	for (const p of findings.propositions) {
-		if (mapping.has(p.id)) continue; // duplicate id WITHIN this submit — first resolution stands
+		if (mapping.has(p.id) || coveredPremises.has(p.id)) continue; // first resolution stands
 		// The anchor (2026-10-13): a session proposition may carry its
 		// passage's messageId — it rides BOTH the create and the link-append
 		// line (each re-encounter anchors to ITS passage); absent (notes,
 		// legacy/core callers) → "", chat-level as before.
 		const points = pointOf(chatId, p.messageId);
 		const linkTo = sameSourceStatements.get(p.statement.trim()) ?? linkOf.get(p.id);
+		const coveredBy = coverageOf.get(p.id);
 		let graphNodeId: string;
 		if (linkTo !== undefined && existingIds.has(linkTo)) {
 			// Identity verdict: this proposition IS that node. Append a link
@@ -212,6 +218,13 @@ export function mergeFindings(
 				provenance: points,
 			});
 			linkedNodeIds.push(graphNodeId);
+		} else if (coveredBy) {
+			for (const id of coveredBy) {
+				ledgers.appendNode({ id, name: "", statement: "", aliases: [], createdAt: now, provenance: points });
+				linkedNodeIds.push(id);
+			}
+			coveredPremises.set(p.id, coveredBy);
+			continue;
 		} else {
 			const node: GraphNode = {
 				id: newGraphNodeId(),
@@ -257,11 +270,12 @@ export function mergeFindings(
 		// Anything else is unresolvable — skip.
 		const resolve = (endpoint: string): string | undefined =>
 			mapping.get(endpoint) ?? (existingIds.has(endpoint) ? endpoint : undefined);
+		if (coveredPremises.has(chain.conclusion)) return;
 		const conclusion = resolve(chain.conclusion);
 		if (conclusion === undefined) return; // unresolvable endpoint — skip
 		// Duplicate local ids resolving to one node (two phrasings of one
 		// premise) collapse; a premise equal to the conclusion is dropped.
-		const premises = [...new Set(chain.premises.map(resolve))].filter(
+		const premises = [...new Set(chain.premises.flatMap((id) => coveredPremises.get(id) ?? [resolve(id)]))].filter(
 			(p): p is string => p !== undefined && p !== conclusion,
 		);
 		if (premises.length === 0) return; // a chain IS an argument — bare propositions ride the node ledger alone

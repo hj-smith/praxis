@@ -23,6 +23,7 @@ import type {
 	ChatRecord,
 	ExtractionRunUsage,
 	ExtractionStageUsage,
+	GraphNode,
 	SessionFindings,
 } from "../../core/contracts.ts";
 import { getGraph, mergeFindings, type DerivedGraph, type EmissionStats, type GraphDeps } from "../../core/graph.ts";
@@ -63,15 +64,12 @@ import { runSubmitAgent } from "./submit-agent.ts";
  *                    run SERIALLY (each extract reads every earlier
  *                    merge); tree-blind, FULLY TRUSTED — nothing
  *                    downstream re-checks it.
- *   auditor (LLM)    never sees the source. Its job is IDENTITY: for each
- *                    NEW proposition, linkTo an existing graph node or
- *                    create — decided by EXPLORING the graph through
+ *   auditor (LLM)    never sees the source. It decides whether each new
+ *                    proposition matches one existing node, is covered by
+ *                    several existing nodes, or adds knowledge, using
  *                    tools (find / list_sessions / list_propositions),
  *                    not by an injected graph dump (context bloat,
- *                    owner 2026-09-27). Links are its ONLY deliverable
- *                    — it never mints edges (owner 2026-09-28: the
- *                    graph connects across sources solely through
- *                    identified equivalences). Input is PROPOSITIONS
+ *                    owner 2026-09-27). It never mints edges. Input is PROPOSITIONS
  *                    only — never chains (owner 2026-09-30).
  *   merger (core)    mergeFindings() → deterministic ledger appends +
  *                    chain simplification (2026-09-30 evening: the
@@ -158,7 +156,8 @@ const propositionProps = {
 	}),
 	statement: Type.String({
 		description:
-			"One true, self-contained, world-facing core idea at full precision. Never about the " +
+			"One true, self-contained, independently testable claim at full precision: one definition, " +
+			"quantitative relation, balanced equation, or conclusion under a stated condition. Give independent claims separate ids. Never about the " +
 			'learner, the teacher, or the reading: not "the learner understands X" but "X". A misconception ' +
 			"enters as its TRUE correction.",
 	}),
@@ -245,11 +244,7 @@ type FindingsSubmit = Static<typeof findingsSchema>;
  *  on every proposition (owner, 2026-10-13). */
 type SessionFindingsSubmit = Static<typeof sessionFindingsSchema>;
 
-// VERDICTS-ONLY (owner, 2026-09-28): the auditor never alters the
-// extractor's findings, so it does not restate them — links are its
-// ENTIRE deliverable (owner, 2026-09-28 evening: the edges argument is
-// GONE; the auditor never mints edges. The graph connects across sources
-// solely through identified equivalences — a link, never an inference).
+// The auditor reconciles the extractor's findings without rewriting them or minting chains.
 const auditSchema = Type.Object({
 	links: Type.Array(
 		Type.Object({
@@ -259,7 +254,16 @@ const auditSchema = Type.Object({
 					"The id of the EXISTING graph node this proposition IS — your identity verdict. EQUIVALENCE BIAS (2026-09-27): paraphrases, rewordings, and compressions of the same claim MERGE; only genuinely distinct propositions stay apart.",
 			}),
 		}),
-		{ description: "Identity verdicts — which findings propositions ARE existing graph nodes. A proposition absent from here = create a new node. Pass [] when none — never omit the field." },
+		{ description: "Identity verdicts: one existing node expresses the same claim. Pass [] when none. Findings omitted from both links and covered become new nodes." },
+	),
+	covered: Type.Optional(
+		Type.Array(Type.Object({
+			id: Type.String({ description: 'The finding id ("p1", …) bundling multiple existing claims.' }),
+			coveredBy: Type.Array(Type.String(), {
+				minItems: 2,
+				description: "Distinct existing graph node ids that together cover every substantive claim in this finding.",
+			}),
+		})),
 	),
 	analogies: Type.Optional(
 		Type.Array(
@@ -382,6 +386,7 @@ const asSessionFindings = (
 function fillAudit(raw: Static<typeof auditSchema>): AuditVerdicts {
 	return {
 		links: raw.links,
+		...(raw.covered?.length ? { covered: raw.covered } : {}),
 		...(raw.analogies?.length ? { analogies: raw.analogies } : {}),
 	};
 }
@@ -427,7 +432,11 @@ how its conclusion follows from what is more established — do not submit conne
 derivation.`,
 	knowledge: `The graph holds TRUE ideas about the world, nothing else — never anything about the learner, the
 teacher, or this reading: not "the learner understands X" but X. A misconception enters as its TRUE
-correction. Each statement is one self-contained idea at full precision.`,
+correction. Each statement is one independently testable claim at full precision, usable on its own as
+a review question or a premise. Keep the claim's necessary conditions and units with it. Split independent
+definitions, equations, and conclusions about distinct cases into separate propositions even when the
+source puts them in one sentence or table. When one claim derives another, record each claim on its
+own and connect them with chains.`,
 	standalone: `Every idea must stand
 alone for a reader who never saw this source: names and statements may not lean on the source's own
 scaffolding (claim numbering, axiom tags, arc labels); a claim that only matters as part of how this
@@ -472,7 +481,12 @@ derivation. Use chains for reasoning the notes give, including direct inferences
 relationships. A sketch need not spell out every intermediate step, but a topic outline or component
 dependency alone is not a derivation. Where the notes just state an idea, record it as a proposition
 rather than constructing an argument for it. Select enough detail to preserve the knowledge, without
-expanding the note into a full treatment of the subject. Personal notes and imported documents are not guaranteed to be accurate: verify claims against established domain knowledge, include necessary scope assumptions, and turn any erroneous claim or misconception into its true correction rather than recording a falsehood.`,
+expanding the note into a full treatment of the subject. Split parallel facts in lists or tables, such as
+definitions of Mw, Mn, dispersity and phr, separate balanced equations, or findings for two experimental
+conditions. Do not join independently testable statements with semicolons or conjunctions. Personal notes
+and imported documents are not guaranteed to be accurate: verify claims against established domain knowledge,
+include necessary scope assumptions, and turn any erroneous claim or misconception into its true correction
+rather than recording a falsehood.`,
 );
 
 // ── the same-source digest (owner, 2026-09-30 evening) ──
@@ -485,13 +499,74 @@ expanding the note into a full treatment of the subject. Personal notes and impo
 // yet (the first stretch runs bare). Ids ride VERBATIM — that is what
 // the extractor references in its chains (the merger's mixed-namespace
 // resolution passes them through).
+function digestPassages(passage: string): string[] {
+	const chunks: string[] = [];
+	let chunk = "";
+	for (const section of passage.split(/\n\s*\n|\n(?=#{1,6}\s)/u)) {
+		for (const part of section.match(/[^]{1,1100}/gu) ?? []) {
+			if (chunk && chunk.length + part.length > 1100) {
+				chunks.push(chunk);
+				chunk = "";
+			}
+			chunk = chunk ? `${chunk}\n${part}` : part;
+		}
+	}
+	if (chunk) chunks.push(chunk);
+	return chunks;
+}
+
+const digestWords = new Intl.Segmenter("zh", { granularity: "word" });
+const digestQuantities = /(?:\p{L}+\s*[≈=]\s*)?[+−-]?\d+(?:\.\d+)?[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]*(?:\s*(?:%|[a-zA-Zµμ°Å]+[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]*(?:[/·][a-zA-ZµμÅ]+[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]*)?))?/gu;
+
+function digestAliasHint(statement: string, aliases: readonly string[]): string {
+	if (aliases.length <= 2) return "";
+	const normalize = (text: string) => text.normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+	const main = normalize(statement);
+	const fragments = new Map<string, { text: string; count: number; quantity: boolean }>();
+	for (const alias of new Set(aliases)) {
+		const quantities = (alias.match(digestQuantities) ?? []).map((text) => text.trim()).filter((text) => /\D/u.test(text));
+		const terms = [...digestWords.segment(alias)].flatMap(({ segment, isWordLike }) =>
+			isWordLike && segment.length >= 3 && /\p{L}/u.test(segment) ? [segment] : [],
+		);
+		const seen = new Set<string>();
+		for (const text of [...quantities, ...terms]) {
+			const key = normalize(text);
+			if (text.length > 30 || main.includes(key) || seen.has(key)) continue;
+			seen.add(key);
+			const entry = fragments.get(key);
+			if (entry) entry.count++;
+			else fragments.set(key, { text, count: 1, quantity: quantities.includes(text) });
+		}
+	}
+	const selected = [...fragments.values()].filter(({ count, quantity }) => quantity || count > 1)
+		.sort((a, b) => Number(b.quantity) - Number(a.quantity) || b.count - a.count);
+	const parts: string[] = [];
+	for (const { text } of selected) {
+		if ([...parts, text].join("；").length <= 60) parts.push(text);
+	}
+	return parts.length ? ` [亦含：${parts.join("；")}]` : "";
+}
+
 export function sourceDigest(graph: DerivedGraph, sourceId: string, passage = ""): string {
-	const nameOf = new Map(graph.nodes.map((n) => [n.id, n.name]));
 	const ours = graph.nodes.filter((n) => n.provenance.some((pt) => pt.chatId === sourceId));
 	const ourChains = graph.chains.filter((c) => c.provenance.some((pt) => pt.chatId === sourceId));
 	if (ours.length === 0 && ourChains.length === 0) return "";
-	const related = createPropositionCandidateSearch(ours)({ id: "", name: "", statement: passage, aliases: [] })
-		.slice(0, 40).map(({ node }) => node);
+	const nodeOf = new Map(graph.nodes.map((node) => [node.id, node]));
+	const search = createPropositionCandidateSearch(ours);
+	const matches = new Map<string, { node: GraphNode; count: number; best: number }>();
+	for (const statement of digestPassages(passage)) {
+		for (const { node, score } of search({ id: "", name: "", statement, aliases: [] }).slice(0, 6)) {
+			const hit = matches.get(node.id);
+			if (hit) {
+				hit.count++;
+				hit.best = Math.max(hit.best, score);
+			} else {
+				matches.set(node.id, { node, count: 1, best: score });
+			}
+		}
+	}
+	const related = [...matches.values()].sort((a, b) => b.count - a.count || b.best - a.best)
+		.slice(0, 45).map(({ node }) => node);
 	const references = new Map<string, number>();
 	for (const chain of ourChains) {
 		for (const id of new Set([...chain.premises, chain.conclusion])) {
@@ -501,35 +576,56 @@ export function sourceDigest(graph: DerivedGraph, sourceId: string, passage = ""
 	const relatedIds = new Set(related.map((node) => node.id));
 	const recent = [...ours].reverse().sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 		.slice(0, 15).filter((node) => !relatedIds.has(node.id));
-	const detailedIds = new Set([...relatedIds, ...recent.map((node) => node.id)]);
-	const skeleton = ours.filter((node) => !detailedIds.has(node.id) && (references.get(node.id) ?? 0) >= 2)
-		.sort((a, b) => references.get(b.id)! - references.get(a.id)!).slice(0, 25);
+	const detailed = new Map([...related, ...recent].map((node) => [node.id, node]));
+	const skeleton: GraphNode[] = [];
+	const chains: DerivedGraph["chains"] = [];
+	const detailLines = new Map<string, string>();
+	const detailLine = (node: GraphNode) => {
+		let line = detailLines.get(node.id);
+		if (!line) {
+			line = `  ${node.id} | ${node.name} | ${node.statement.replace(/\s+/g, " ")}${digestAliasHint(node.statement, node.aliases)}`;
+			detailLines.set(node.id, line);
+		}
+		return line;
+	};
 	const render = () => {
-		const detailed = [...related, ...recent];
-		const ids = new Set([...detailed, ...skeleton].map((node) => node.id));
-		const chains = ourChains.filter((chain) => ids.has(chain.conclusion) && chain.premises.every((id) => ids.has(id)));
 		const lines = [
 			"THE GRAPH SO FAR — selected existing knowledge from this source (reference these ids verbatim):",
-			...detailed.map((node) => `  ${node.id} | ${node.name} | ${node.statement.replace(/\s+/g, " ")}`),
+			...[...detailed.values()].map(detailLine),
 			...skeleton.map((node) => `  ${node.id} | ${node.name}`),
 		];
 		if (chains.length > 0) {
 			lines.push("DERIVATIONS ALREADY RECORDED (build on these; do not re-derive them):");
 			for (const chain of chains) {
-				const names = chain.premises.map((id) => nameOf.get(id) ?? id).join(" ∧ ");
-				lines.push(`  [${chain.premises.join(" + ")} ⇒ ${chain.conclusion}]  ${names} ⇒ ${nameOf.get(chain.conclusion) ?? chain.conclusion}`);
+				const names = chain.premises.map((id) => nodeOf.get(id)?.name ?? id).join(" ∧ ");
+				lines.push(`  [${chain.premises.join(" + ")} ⇒ ${chain.conclusion}]  ${names} ⇒ ${nodeOf.get(chain.conclusion)?.name ?? chain.conclusion}`);
 			}
 		}
-		const omitted = ours.length - ids.size + ourChains.length - chains.length;
+		const omitted = ours.filter((node) => !detailed.has(node.id)).length - skeleton.length + ourChains.length - chains.length;
 		if (omitted > 0) lines.push(`其余 ${omitted} 条略`);
 		return lines.join("\n");
 	};
-	let digest = render();
-	while (Buffer.byteLength(digest, "utf8") > 32_000) {
-		skeleton.pop() ?? related.pop() ?? recent.pop();
-		digest = render();
+	const fits = () => Buffer.byteLength(render(), "utf8") <= 32_000;
+	while (!fits()) detailed.delete((related.pop() ?? recent.pop())!.id);
+	const seeds = new Set(detailed.keys());
+	for (const chain of ourChains) {
+		const endpoints = [...new Set([...chain.premises, chain.conclusion])];
+		if (!seeds.has(chain.conclusion) && endpoints.filter((id) => seeds.has(id)).length < 2) continue;
+		const missing = endpoints.filter((id) => !detailed.has(id));
+		if (missing.some((id) => !nodeOf.has(id))) continue;
+		for (const id of missing) detailed.set(id, nodeOf.get(id)!);
+		chains.push(chain);
+		if (fits()) continue;
+		chains.pop();
+		for (const id of missing) detailed.delete(id);
 	}
-	return digest;
+	const skeletonCandidates = ours.filter((node) => !detailed.has(node.id) && (references.get(node.id) ?? 0) >= 2)
+		.sort((a, b) => references.get(b.id)! - references.get(a.id)!).slice(0, 25);
+	for (const node of skeletonCandidates) {
+		skeleton.push(node);
+		if (!fits()) skeleton.pop();
+	}
+	return render();
 }
 
 /** The extractor over ONE session transcript (the chat front door).
@@ -629,9 +725,15 @@ already read the source and supplied its findings. Your task is to identify usef
 
 REVIEW THE PROVIDED RECORDS:
 Your input already contains up to ${CANDIDATE_PAGE_SIZE} ranked candidates per finding. matches associates
-finding ids with candidateIds; candidates contains each record once. For each finding, decide whether its main
-knowledge point is already represented by one of these records. Link useful paraphrases, compressions and different
-explanations of that same knowledge point. Otherwise leave the finding new. Shared subject matter alone is not a match.
+finding ids with candidateIds; candidates contains each record once. For each finding, choose one outcome:
+A. links: A single record expresses the same claim. Link paraphrases, compressions, and different explanations
+of that claim. A premise, intermediate result, and conclusion are separate claims even when they are closely related.
+B. covered: The finding bundles two or more independent claims already expressed by different records. Check every
+substantive subclaim against those records, including definitions, quantitative results, applicability conditions,
+and causal direction. Use covered only when nothing new remains, and list all necessary existing ids in coveredBy
+(at least two distinct ids). Do not also put the finding in links.
+C. Omit the finding from both lists when it contains substantive new knowledge, such as a new quantitative result,
+mechanism, or condition. Shared subject matter alone is not a match.
 
 sourceId identifies the finding's source. Candidate sessions refer to sources, which supplies their readable
 titles, folders, and inferred topic keywords. Across different subjects or sources, keep findings independent
@@ -650,11 +752,10 @@ exists anywhere in the graph. Additional tools are for a specific missing candid
 not for confirming every negative judgment. A fresh find_candidates search can add alternative wording; nextCursor
 continues its fixed query. Once a finding is decided, revisit it only if another lookup actually supplies new evidence.
 
-Complete this task by CALLING the submit_review TOOL with its links argument. A text message, including JSON
-printed as text, does not submit a review. Each link supplies the finding's id and the existing record's id as linkTo.
-Include only useful matches to existing records you have seen. Omitted findings become new nodes; use "links": []
-when none match. Do not restate findings, invent relations, or justify verdicts in the output. The merger retains the
-existing record's name and statement and adds the incoming wording as an alias with its provenance.`;
+Complete this task by CALLING the submit_review TOOL. A text message, including JSON
+printed as text, does not submit a review. Use "links": [] when there are no single-node matches. Refer only to existing records you have
+seen. Do not restate findings, invent relations, or justify verdicts in the output. links attaches wording and
+provenance to the existing record. covered attaches only provenance to each covering record.`;
 
 /** The auditor — one shape for both front doors now (the notes schema was
  *  identical once attribution died). An agentic loop: graph-exploration
@@ -673,7 +774,7 @@ function runAuditor(
 		// Debug recorder key: same source id as the extractor run.
 		chatId: sourceId,
 		toolName: "submit_review",
-		toolDescription: "Submit the identity verdicts ONLY (links) — never the propositions themselves.",
+		toolDescription: "Submit single-node identity (links) and multi-node coverage (covered) verdicts without rewriting findings.",
 		parameters: auditSchema,
 		fill: fillAudit,
 		systemPrompt,
@@ -1052,7 +1153,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		// JSON + an initial ranked candidate batch, not a global graph dump.
 		// Further graph reads remain optional. The proposition
 		// projection omits messageId (2026-10-13): the auditor is
-		// IDENTITY-only and never sees the passages, so anchors are useless
+		// verdict-only and never sees the passages, so anchors are useless
 		// to it — they add cognitive load, not signal.
 		const engine = stageEngine("auditor", deps.auditor);
 		const language = deps.getPropositionLanguage?.() ?? FACTORY_SETTINGS.graph.propositionLanguage;
@@ -1076,24 +1177,31 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 				const middle = Math.floor(batch.length / 2);
 				const left = await reviewBatch(batch.slice(0, middle));
 				const right = await reviewBatch(batch.slice(middle));
+				const covered = [...(left.covered ?? []), ...(right.covered ?? [])];
 				const analogies = [...(left.analogies ?? []), ...(right.analogies ?? [])];
-				return { links: [...left.links, ...right.links], ...(analogies.length ? { analogies } : {}) };
+				return {
+					links: [...left.links, ...right.links],
+					...(covered.length ? { covered } : {}),
+					...(analogies.length ? { analogies } : {}),
+				};
 			}
 			const result = await runAuditor(engine, sourceId, prompt, systemPrompt, signal, (usage, model, _step, finishReason, tools) => {
 				recordStep(jobKey, "auditor", callUsage(usage), model);
 				console.info(`[extraction] auditor step ${++step}: ${finishReason}, tools: ${tools}`);
 			}, review.tools);
 			const ids = new Set(batch.map(({ id }) => id));
+			const covered = result.covered?.filter(({ id }) => ids.has(id));
 			const analogies = result.analogies?.filter(({ from }) => ids.has(from));
 			return {
 				links: result.links.filter(({ id }) => ids.has(id)),
+				...(covered?.length ? { covered } : {}),
 				...(analogies?.length ? { analogies } : {}),
 			};
 		}
 		const auditResult = await reviewBatch(propositions);
 		console.info(
 			`[extraction ${jobKey}] audit: ${findings.propositions.length} propositions through, ` +
-				`${auditResult.links.length} linked to existing nodes`,
+				`${auditResult.links.length} linked to existing nodes, ${auditResult.covered?.length ?? 0} covered`,
 		);
 		console.info(`[extraction ${jobKey}] auditor done in ${Math.round(performance.now() - t0)}ms`);
 		return auditResult;

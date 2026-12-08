@@ -1496,11 +1496,11 @@ describe("the extractor redesign (owner, 2026-09-30): chains are the deliverable
 	});
 
 	it("preserves the complete teaching-session prompt byte-for-byte", () => {
-		// Original UTF-8 snapshot, including every newline, preamble and the
-		// session-only anchor rule. Notes-only changes must not alter it.
+		// UTF-8 snapshot of the shared atomic-claim instructions, preamble,
+		// and session-only anchor rule. Notes-only changes must not alter it.
 		assert.equal(
 			createHash("sha256").update(EXTRACTOR_INSTRUCTIONS, "utf8").digest("hex"),
-			"a8bddd7d47130ed5e39ffe7d8d0ed6efdd6b30407d52cd9838e7be2e465089a6",
+			"aef03067bdb438960c84ab768882483b9f4812bacba64b9b77144b1a8742cc71",
 		);
 	});
 

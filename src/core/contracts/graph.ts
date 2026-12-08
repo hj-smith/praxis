@@ -256,14 +256,6 @@ export interface IdentityLink {
 	linkTo: string;
 }
 
-/** The auditor's output — VERDICTS ONLY (owner, 2026-09-28): the auditor
- *  never alters the extractor's findings, so it does not restate them;
- *  the deterministic merger joins findings + verdicts. `links` = the
- *  identity verdicts (local id ⇄ existing node) — the auditor's ENTIRE
- *  deliverable (owner, 2026-09-28 evening: the edges argument is GONE —
- *  the auditor never mints edges; the graph connects across sources
- *  solely through identified equivalences). No drop channel — the
- *  auditor never rejects; the extractor is fully trusted (2026-09-27). */
 /** Proposed cross-domain structural analogy emitted during audit (never merged into chains). */
 export interface AuditedAnalogy {
 	/** Proposed local id ("p1", …) or existing graph node id. */
@@ -275,8 +267,10 @@ export interface AuditedAnalogy {
 	evidence: string;
 }
 
+/** The auditor reconciles the findings without rewriting them or generating chains. */
 export interface AuditVerdicts {
 	links: IdentityLink[];
+	covered?: Array<{ id: string; coveredBy: string[] }>;
 	analogies?: AuditedAnalogy[];
 }
 
