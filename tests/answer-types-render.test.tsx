@@ -76,14 +76,13 @@ test("matching and fill blanks render restored responses with associated labels"
 
 test("answered numeric, ordering, matching and blanks show the response, score and reference", () => {
 	const cases: [QuizToolInput, AnswerRequest, RegExp][] = [
-		[numeric, { numericValue: 90, unit: "m" }, /percent deviation: 10%/],
-		[ordering, { orderedValues: ["c", "b", "a"] }, /2 misplaced of 3/],
-		[matching, { matches: [{ left: "fr", right: "rome" }, { left: "it", right: "paris" }] }, /Incorrect match/],
-		[fill, { blanks: [{ id: "1", value: "Lyon" }, { id: "2", value: "France" }] }, /Incorrect blank/],
+		[numeric, { numericValue: 90, unit: "m" }, /Your answer · 90 m · Reference: 100 m/],
+		[ordering, { orderedValues: ["c", "b", "a"] }, /Position 1: you placed Third · Reference: First/],
+		[matching, { matches: [{ left: "fr", right: "rome" }, { left: "it", right: "paris" }] }, /France: you matched Rome · Reference: Paris/],
+		[fill, { blanks: [{ id: "1", value: "Lyon" }, { id: "2", value: "France" }] }, /Blank 1: you entered Lyon · Reference: Paris/],
 	];
 	for (const [input, response, feedback] of cases) {
 		const html = renderToStaticMarkup(<AnsweredCard answer={answered(input, response)} input={input} />);
-		assert.match(html, /Your answer/);
 		assert.match(html, /Score:/);
 		assert.match(html, /Reference answer and criteria/);
 		assert.match(html, feedback);
@@ -96,7 +95,26 @@ test("multi answered card keeps choice marks and adds partial assessment", () =>
 	const html = renderToStaticMarkup(<AnsweredCard answer={answer} input={multi} />);
 	assert.match(html, /data-mark="check"/);
 	assert.match(html, /Score: 1 \/ 2/);
-	assert.match(html, /Missing selection: Three/);
+	assert.match(html, /You missed Three/);
+});
+
+test("fill-in prompts keep formulas and render saved blank states and alternatives", () => {
+	const input: QuizToolInput = { ...fill, question: "For blank{{1}}, solve $x={{2}}$. An example template is `{{1}}`.", blanks: [{ id: "1", answers: ["Paris", "$x+1$"] }, { id: "2", answers: ["4"] }] };
+	const pending = parseHTML(dock(input)).document;
+	assert.match(pending.querySelector('[data-question-blank="1"]')?.textContent ?? "", /Blank 1/);
+	assert.match(pending.querySelector('.katex')?.textContent ?? "", /Blank\s2/);
+	assert.equal(pending.querySelector('code[data-streamdown="inline-code"]')?.textContent, "{{1}}");
+
+	const answer = answered(input, { blanks: [{ id: "1", value: "Paris" }, { id: "2", value: "3" }] });
+	delete answer.assessment!.items;
+	const saved = parseHTML(renderToStaticMarkup(<AnsweredCard answer={answer} />)).document;
+	assert.equal(saved.querySelector('[data-question-blank="1"]')?.textContent, "Blank 1 · Paris · Correct");
+	assert.match(saved.querySelector('[data-testid="answer-assessment"]')?.textContent ?? "", /Blank 2: you entered 3 · Reference: 4/);
+	assert.equal(saved.querySelector('[data-testid="answer-reference"] summary')?.textContent, "Also accepted");
+	assert.ok(saved.querySelector('[data-testid="answer-reference"] details .katex'));
+	const different = answered(input, { blanks: [{ id: "1", value: "Lyon" }, { id: "2", value: "4" }] });
+	const twins = parseHTML(renderToStaticMarkup(<><AnsweredCard answer={answer} /><AnsweredCard answer={different} /></>)).document;
+	assert.deepEqual([...twins.querySelectorAll('[data-question-blank="1"]')].map((node) => node.textContent), ["Blank 1 · Paris · Correct", "Blank 1 · Lyon · Incorrect"]);
 });
 
 test("all submitted open formats await model review and preserve the answer", () => {

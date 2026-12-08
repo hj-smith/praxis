@@ -19,6 +19,7 @@ import { SpokenAnswerInput } from "./answer-inputs/spoken";
 import { MicrophoneInput } from "./speech/microphone-input";
 import { useLanguageContext, useLanguageReady } from "./language/language-context";
 import { ToolContentResponse } from "@/components/ai-elements/message";
+import { QuestionPrompt } from "./answer-inputs/question-prompt";
 import { VisualAidControls, VisualAidPanel } from "@/components/visual-aid-panel";
 import { QuestionPreview } from "@/components/question-preview";
 import { cn } from "@/lib/utils";
@@ -315,6 +316,7 @@ export function QuestionDock({
 				<QuestionDockBar
 					toolName={canonical}
 					question={parsed.question}
+					fillBlanks={"answerType" in parsed && parsed.answerType === "fill_blanks"}
 					onExpand={onExpand}
 					variant={reveal ? "reveal" : "collapsed"}
 					showPreview={!inlineComposer}
@@ -368,6 +370,7 @@ export function QuestionDockBar({
 	label,
 	toolLabel,
 	showPreview = true,
+	fillBlanks,
 }: {
 	toolName: "quiz" | "ask_user_question" | "explain";
 	question: string;
@@ -381,6 +384,7 @@ export function QuestionDockBar({
 	 *  label Probe/Recall — the phase boundary visible in the composer. */
 	toolLabel?: string;
 	showPreview?: boolean;
+	fillBlanks?: boolean;
 }) {
 	const labels = copy[useI18n().locale];
 	if (variant === "reveal") {
@@ -397,7 +401,7 @@ export function QuestionDockBar({
 				<span className="min-w-0 flex-1">
 					<span className="block text-sm font-medium">{labels.reveal}</span>
 					{showPreview && <span className="block text-xs text-muted-foreground">
-						<QuestionPreview>{question}</QuestionPreview>
+						<QuestionPreview fillBlanks={fillBlanks}>{question}</QuestionPreview>
 					</span>}
 				</span>
 				<span className="flex shrink-0 items-center gap-1 text-xs font-medium text-primary">
@@ -419,7 +423,7 @@ export function QuestionDockBar({
 							(toolName === "quiz" ? labels.check : toolName === "explain" ? labels.explain : labels.question)}
 			</span>
 			<span className="min-w-0 flex-1 text-muted-foreground">
-				<QuestionPreview>{question}</QuestionPreview>
+				<QuestionPreview fillBlanks={fillBlanks}>{question}</QuestionPreview>
 			</span>
 			<span className="flex shrink-0 items-center gap-1 text-xs font-medium">
 				{labels.answer} <ArrowDownIcon className="size-3.5" />
@@ -944,7 +948,7 @@ function QuestionDockForm({
 				{toolName !== "ask_user_question" && <VisualAidControls subjectId={toolCallId} text={[qd.question, qd.context].filter(Boolean).join("\n\n")} isUnansweredQuestion renderInlinePanel={false} />}
 			</div>
 			<div className={QC_QUESTION}>
-				<ToolContentResponse>{qd.question}</ToolContentResponse>
+				<QuestionPrompt text={qd.question} fillBlanks={qd.answerType === "fill_blanks"} />
 			</div>
 			{qd.context && (
 				<div className={QC_CONTEXT}>

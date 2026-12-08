@@ -508,12 +508,20 @@ export interface QuestionData {
 /** The learner's answer — full structured record, stored in `lh_question_answered`.
  *  NO questionId (owner, tool-result diet 2026-10-02): it was the
  *  toolCallId restated — the toolResult message already carries it. */
+export interface AnswerAssessmentItem {
+	id: string;
+	label?: string;
+	actual?: string;
+	expected: string[];
+	correct: boolean;
+}
+
 export interface QuestionAnswerData {
 	spoken?: SpokenAnswer;
 	expected?: string;
 	answerType?: AnswerType;
 	response?: AnswerRequest;
-	assessment?: { score: number; maxScore: number; feedback: string[] };
+	assessment?: { score: number; maxScore: number; feedback: string[]; items?: AnswerAssessmentItem[]; tolerance?: number };
 	kind: QuestionKind;
 	/** The persisted call's tool NAME (owner, 2026-10-09): probe-phase
 	 *  calls are `probe`/`recall`, teach calls `quiz`/`explain` — the
@@ -941,6 +949,8 @@ function normalizedAnswer(value: string): string {
 /** New deterministic formats retain a readable reference and item-level feedback. */
 function gradeStructuredAnswer(base: QuestionAnswerData, input: QuizAnswerSpec, req: AnswerRequest): void {
 	const feedback: string[] = [];
+	const items: AnswerAssessmentItem[] = [];
+	let tolerance: number | undefined;
 	let score = 0;
 	let maxScore = 1;
 	switch (input.answerType as AnswerType) {
@@ -953,6 +963,10 @@ function gradeStructuredAnswer(base: QuestionAnswerData, input: QuizAnswerSpec, 
 			score = !base.dontKnow && deviation !== undefined && Number.isFinite(req.numericValue) && deviation <= bound + rounding && unitCorrect ? 1 : 0;
 			const percent = deviation === undefined ? "unanswered" : expected === 0 ? (deviation === 0 ? "0%" : "undefined for a zero expected value") : `${Number((deviation / Math.abs(expected) * 100).toPrecision(8))}%`;
 			const displayedDeviation = deviation === undefined ? "unanswered" : Number(deviation.toPrecision(8));
+			const expectedText = `${expected}${input.unit === undefined ? "" : ` ${input.unit}`}`;
+			const actual = deviation === undefined ? undefined : `${req.numericValue}${req.unit === undefined ? "" : ` ${req.unit}`}`;
+			items.push({ id: "numeric", actual, expected: [expectedText], correct: score === 1 });
+			tolerance = bound;
 			base.committed = `${expected}${input.unit === undefined ? "" : ` ${input.unit}`} (tolerance ±${bound})`;
 			feedback.push(`Learner: ${base.dontKnow || req.numericValue === undefined ? "unanswered" : `${req.numericValue}${req.unit === undefined ? "" : ` ${req.unit}`}`}; expected: ${expected}${input.unit === undefined ? "" : ` ${input.unit}`}. Absolute deviation: ${displayedDeviation}; percent deviation: ${percent}; allowed absolute deviation: ${bound}.`);
 			if (!unitCorrect) feedback.push(`Unit mismatch: learner "${req.unit === undefined ? "unanswered" : req.unit}"; expected "${input.unit}" (no unit conversion).`);
@@ -965,6 +979,7 @@ function gradeStructuredAnswer(base: QuestionAnswerData, input: QuizAnswerSpec, 
 			maxScore = expected.length;
 			expected.forEach((value, index) => {
 				const actual = base.dontKnow ? undefined : req.orderedValues?.[index];
+				items.push({ id: String(index + 1), actual: actual === undefined ? undefined : label(actual), expected: [label(value)], correct: actual === value });
 				if (actual === value) score++;
 				else feedback.push(`Position ${index + 1}: learner "${actual === undefined ? "unanswered" : label(actual)}"; expected "${label(value)}".`);
 			});
@@ -981,6 +996,7 @@ function gradeStructuredAnswer(base: QuestionAnswerData, input: QuizAnswerSpec, 
 			maxScore = expected.length;
 			expected.forEach((pair) => {
 				const actual = base.dontKnow ? undefined : req.matches?.find((p) => p.left === pair.left)?.right;
+				items.push({ id: pair.left, label: leftLabel(pair.left), actual: actual === undefined ? undefined : rightLabel(actual), expected: [rightLabel(pair.right)], correct: actual === pair.right });
 				if (actual === pair.right) score++;
 				feedback.push(`${leftLabel(pair.left)}: learner "${actual === undefined ? "unanswered" : rightLabel(actual)}"; expected "${rightLabel(pair.right)}".${actual === pair.right ? "" : " Incorrect match."}`);
 			});
@@ -992,6 +1008,7 @@ function gradeStructuredAnswer(base: QuestionAnswerData, input: QuizAnswerSpec, 
 			input.blanks!.forEach((blank) => {
 				const actual = base.dontKnow ? undefined : req.blanks?.find((b) => b.id === blank.id)?.value;
 				const correct = actual !== undefined && blank.answers.some((a) => normalizedAnswer(a) === normalizedAnswer(actual));
+				items.push({ id: blank.id, actual, expected: blank.answers, correct });
 				if (correct) score++;
 				feedback.push(`Blank {{${blank.id}}}: learner "${actual === undefined ? "unanswered" : actual}"; expected ${blank.answers.map((a) => `"${a}"`).join(" or ")}.${correct ? "" : " Incorrect blank."}`);
 			});
@@ -1000,7 +1017,7 @@ function gradeStructuredAnswer(base: QuestionAnswerData, input: QuizAnswerSpec, 
 		}
 	}
 	base.correct = !base.dontKnow && isAnswerReady(input, req) && score === maxScore;
-	base.assessment = { score, maxScore, feedback };
+	base.assessment = { score, maxScore, feedback, items, ...(tolerance === undefined ? {} : { tolerance }) };
 }
 
 export function toClientQuestion(qd: QuestionData): ClientQuestion {
@@ -1140,7 +1157,10 @@ export function compactAnswerForModel(ad: QuestionAnswerData): Record<string, un
 		if (sketch) response.sketch = { attachedImage: true, mimeType: sketch.mimeType, width: sketch.width, height: sketch.height };
 		if (Object.keys(response).length > 0) out.response = response;
 	}
-	if (ad.assessment) out.assessment = ad.assessment;
+	if (ad.assessment) {
+		const { score, maxScore, feedback } = ad.assessment;
+		out.assessment = { score, maxScore, feedback };
+	}
 	if (ad.answerType && ad.correct === undefined && !ad.dontKnow) out.grading = "Judge the learner's answer against your committed referenceAnswer and grading criteria.";
 	if (ad.dontKnow) out.dontKnow = true;
 	// Array.isArray: the seam is called with `unknown` answers (test

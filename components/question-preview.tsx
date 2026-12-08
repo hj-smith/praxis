@@ -5,6 +5,8 @@ import { Streamdown, type ExtraProps, type PluginConfig } from "streamdown";
 import { streamdownPlugins } from "@/components/ai-elements/message";
 import { MarkdownStrong } from "@/components/md-blocks";
 import { repairMathForDisplay, transformMathDelimiters } from "@/src/core";
+import { useT } from "@/lib/i18n";
+import { questionBlankMarker } from "./answer-inputs/question-prompt";
 
 // Transform the renderer's parsed Markdown, not a whitespace-flattened source:
 // flattening first destroys code fences and significant spaces in inline code.
@@ -22,8 +24,12 @@ type PreviewNode = {
 const linkLabelMarker = "lh-question-preview-link";
 const cutMarker = "lh-question-preview-cut";
 
-function remarkQuestionPreviewPrefix({ cutBeforeMath }: { cutBeforeMath: number | null }) {
+function remarkQuestionPreviewPrefix({ cutBeforeMath, blankLabel }: { cutBeforeMath: number | null; blankLabel?: string }) {
 	return (tree: { children: PreviewNode[] }) => {
+		const fill = (value: string | undefined, math = false) => blankLabel ? value?.replace(questionBlankMarker, (_, id: string) => {
+			const label = blankLabel.replace("\u0000", () => id.trim());
+			return math ? `\\underline{\\text{${label}}}` : `[${label}]`;
+		}) : value;
 		let stopped = false;
 		let mathIndex = 0;
 		const prefix = (nodes: PreviewNode[]): PreviewNode[] => {
@@ -36,14 +42,14 @@ function remarkQuestionPreviewPrefix({ cutBeforeMath }: { cutBeforeMath: number 
 						stopped = true;
 						break;
 					case "text":
-						out.push({ ...node, value: node.value?.replace(/\s+/g, " ") });
+						out.push({ ...node, value: fill(node.value)?.replace(/\s+/g, " ") });
 						break;
 					case "inlineCode":
 						out.push(node);
 						break;
 					case "inlineMath":
 						if (cutBeforeMath !== null && mathIndex++ >= cutBeforeMath) stopped = true;
-						else out.push(node);
+						else out.push({ ...node, value: fill(node.value, true) });
 						break;
 					case "emphasis":
 					case "strong":
@@ -98,12 +104,13 @@ const previewComponents = {
 
 /** A single inert line inside the dock's expand button. No block renderers,
  * media, links, copy buttons or streaming block splitting belong in a teaser. */
-export function QuestionPreview({ children }: { children: string }) {
+export function QuestionPreview({ children, fillBlanks }: { children: string; fillBlanks?: boolean }) {
 	// A new question must be measured in full, independently of the old cutoff.
-	return <MeasuredQuestionPreview key={children} source={children} />;
+	const t = useT();
+	return <MeasuredQuestionPreview key={children} source={children} blankLabel={fillBlanks ? t("lang.answer.blankNumber", { number: "\u0000" }) : undefined} />;
 }
 
-function MeasuredQuestionPreview({ source }: { source: string }) {
+function MeasuredQuestionPreview({ source, blankLabel }: { source: string; blankLabel?: string }) {
 	const slotRef = useRef<HTMLSpanElement>(null);
 	const [fit, setFit] = useState({ cutBeforeMath: Infinity, ready: false, truncated: false });
 	const previewPlugins = useMemo(() => ({
@@ -113,10 +120,11 @@ function MeasuredQuestionPreview({ source }: { source: string }) {
 			// not closure identity. Keep the cutoff in explicit plugin options.
 			remarkPluginsAfter: [...streamdownPlugins.cjk!.remarkPluginsAfter, [remarkQuestionPreviewPrefix, {
 				cutBeforeMath: Number.isFinite(fit.cutBeforeMath) ? fit.cutBeforeMath : null,
+				blankLabel,
 			}]],
 		},
 		math: streamdownPlugins.math,
-	} satisfies PluginConfig), [fit.cutBeforeMath]);
+	} satisfies PluginConfig), [fit.cutBeforeMath, blankLabel]);
 
 	useLayoutEffect(() => {
 		if (fit.ready || !slotRef.current) return;

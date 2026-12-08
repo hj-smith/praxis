@@ -31,6 +31,8 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
 	return null;
 }
 import { AnswerResponse } from "./answer-inputs/answer-response";
+import { QuestionPrompt } from "./answer-inputs/question-prompt";
+import { assessmentItems } from "./answer-inputs/assessment-items";
 
 const copy = {
 	en: {
@@ -145,7 +147,8 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, inline = 
 	if (answer.dismissed) {
 		return (
 			<div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
-				<span className="font-medium">{answer.questionText}</span> — {labels.skipped}
+				<div className="font-medium"><QuestionPrompt text={answer.questionText} fillBlanks={answer.answerType === "fill_blanks"} /></div>
+				<span>{labels.skipped}</span>
 			</div>
 		);
 	}
@@ -209,7 +212,8 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, inline = 
 					))}
 			</div>
 			<div ref={questionTextRef} className="mb-3 font-medium">
-				<ToolContentResponse>{answer.questionText}</ToolContentResponse>
+				<QuestionPrompt text={answer.questionText} fillBlanks={answer.answerType === "fill_blanks"}
+					items={answer.answerType === "fill_blanks" ? assessmentItems(answer, parseQuizInput(input)) : undefined} />
 			</div>
 			{parsedDetails && (
 				// The details line, same paint as the pending dock (owner,

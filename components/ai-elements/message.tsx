@@ -418,6 +418,7 @@ export const MessageResponse = memo(
   },
   (prevProps, nextProps) =>
     prevProps.children === nextProps.children &&
+    prevProps.rehypePlugins === nextProps.rehypePlugins &&
     nextProps.isAnimating === prevProps.isAnimating
 );
 
