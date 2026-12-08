@@ -17,19 +17,25 @@ import {
 	type IllustrateInput,
 	type IllustrateItem,
 } from "../core/visual-blocks.ts";
-import { APP_IDENTITY, piEngineForSpec, piModels } from "../agent/models.ts";
-import { readModelServices } from "../core/model-services.ts";
+import { APP_IDENTITY, piEngineForSpec } from "../agent/models.ts";
+import { formatDynamicModelLabel, isImageGenerationModel } from "../core/model-discovery.ts";
+import { readModelServices, serviceKeyName } from "../core/model-services.ts";
+import { normalizeBaseUrl } from "../core/settings.ts";
 import { customAuthState } from "./custom-provider-auth.ts";
-import { serviceKeyName } from "./model-service-runtime.ts";
+import {
+	cachedModelsForGateway,
+	discoverableRuntimeModels,
+	fetchOrCachedGatewayModels,
+	resolveAuxiliaryModelCandidates,
+	resolveConfiguredOpenAiGateway,
+	selectImageGenerationCandidates,
+} from "./dynamic-models.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { stores } from "./stores.ts";
 import { collectScienceFigures, figureFetch } from "./science-figure-sources.ts";
 import { prepareSciencePreviews, rankScienceCandidates, scienceContactSheet, type FigurePreview, type ScienceSearchPlan } from "./science-figure-ranking.ts";
 import { extractDiagramMarkdown, inlineScienceDiagram, inlineScienceFallback, renderQuestionDiagram, renderQuestionSetup, renderScienceFallback, renderScienceSchematic, type FigureFallbackAsset, type ScienceFallback } from "./science-figure-fallback.ts";
 
-export const PRIMARY_ILLUSTRATE_MODEL = "codex/gpt-image-2" as const;
-/** Plans and draws the 图示 when Settings → model services leaves 图示 unset. */
-const VISUAL_DEFAULT_MODEL = "group/smart-split";
 const IMAGE_GENERATION_TIMEOUT_MS = 90_000;
 const EMPTY_SEARCH_TTL_MS = 60 * 60 * 1000;
 const LESSON_SEARCH_BUDGET_MS = 45_000;
@@ -59,27 +65,28 @@ export function condenseVisualAidContext(raw: string): string {
 	return contextPieces.length ? `${question}\n\n${contextPieces.join("\n")}` : question;
 }
 
-function resolveConfiguredGatewayForImages(settings: UserSettings | null | undefined): { baseUrl: string; apiKey?: string; model: string } | null {
+function resolveProviderGateway(
+	providerId: string,
+	settings: UserSettings | null | undefined,
+): { providerId: string; baseUrl: string; apiKey?: string } | null {
 	const services = readModelServices(settings);
-	const customService = services.providers.find((p) => p.id === "custom");
-	const cp = settings?.customProvider;
-	const cpUrl = cp?.baseUrl?.trim().replace(/\/+$/, "");
-	if (cpUrl && customService?.enabled !== false) {
+	if (providerId === "custom") {
+		const cp = settings?.customProvider;
+		const url = normalizeBaseUrl(cp?.baseUrl ?? "");
+		if (!url) return null;
 		const apiKey = cp?.authMode === "apiKey"
 			? (customAuthState(true, cp).key ?? keyValue("LH_CUSTOM_API_KEY")?.trim())
 			: undefined;
-		return { baseUrl: cpUrl, apiKey, model: PRIMARY_ILLUSTRATE_MODEL };
+		return { providerId: "custom", baseUrl: url, apiKey };
 	}
-	for (const provider of services.providers) {
-		if (!provider.enabled || provider.type !== "openai") continue;
-		const url = provider.baseUrl?.trim().replace(/\/+$/, "");
-		if (!url) continue;
-		const apiKey = provider.authMode === "apiKey"
-			? (provider.managed ? keyValue(serviceKeyName(provider.id))?.trim() : keyValue("LH_CUSTOM_API_KEY")?.trim())
-			: undefined;
-		return { baseUrl: url, apiKey, model: PRIMARY_ILLUSTRATE_MODEL };
-	}
-	return null;
+	const provider = services.providers.find((p) => p.id === providerId && p.enabled && !p.trashedAt);
+	if (!provider || provider.type !== "openai") return null;
+	const url = normalizeBaseUrl(provider.baseUrl ?? "");
+	if (!url) return null;
+	const apiKey = provider.authMode === "apiKey"
+		? (provider.managed ? keyValue(serviceKeyName(provider.id))?.trim() : keyValue("LH_CUSTOM_API_KEY")?.trim())
+		: undefined;
+	return { providerId: provider.id, baseUrl: url, apiKey };
 }
 
 const SAFE_ILLUSTRATION_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
@@ -174,6 +181,8 @@ export interface IllustrateConfigSnapshot {
 	envBaseUrl: string;
 	antigravityAvailable: boolean;
 	antigravityImageModels: { id: string; label: string }[];
+	discoveredImageModels: { provider: string; id: string; label: string; offline?: boolean }[];
+	autoModel: string | null;
 }
 
 export async function getIllustrateConfig(): Promise<IllustrateConfigSnapshot> {
@@ -188,6 +197,17 @@ export async function getIllustrateConfig(): Promise<IllustrateConfigSnapshot> {
 	const agyImageModels = agyStatus.state === "ready"
 		? agyStatus.models.filter((m) => isAntigravityImageModel(m.id))
 		: [];
+	const discoveredImageModels = discoverableRuntimeModels({ includeCli: false, settings })
+		.filter((m) => isImageGenerationModel(m))
+		.map((m) => ({
+			provider: m.provider,
+			id: m.id,
+			label: m.name && m.name !== m.id ? m.name : formatDynamicModelLabel(m.id),
+			...(m.offline ? { offline: true } : {}),
+		}));
+	const gateway = resolveConfiguredOpenAiGateway(settings);
+	const gatewayCached = gateway ? cachedModelsForGateway(gateway.baseUrl, settings, gateway.providerId) : [];
+	const autoCandidates = selectImageGenerationCandidates({ gatewayModels: gatewayCached });
 	return {
 		source: cfg?.source ?? "auto",
 		baseUrl: cfg?.baseUrl ?? "",
@@ -199,22 +219,13 @@ export async function getIllustrateConfig(): Promise<IllustrateConfigSnapshot> {
 		envBaseUrl,
 		antigravityAvailable: agyEnabled,
 		antigravityImageModels: agyImageModels,
+		discoveredImageModels,
+		autoModel: autoCandidates[0] ?? (openaiKeyPresent ? OPENAI_DEFAULT_IMAGE_MODEL : null),
 	};
 }
 
 export function formatIllustrationModelBadge(modelId: string): string {
-	switch (modelId) {
-		case "codex/gpt-image-2":
-			return "GPT Image 2";
-		case "ai-studio/gemini-3.1-flash-image":
-			return "Gemini 3.1 Flash Image";
-		case "ai-studio/gemini-nano-banana-2.1":
-			return "Gemini Nano Banana 2.1";
-		default: {
-			const slash = modelId.indexOf("/");
-			return slash >= 0 ? modelId.slice(slash + 1) : modelId;
-		}
-	}
+	return formatDynamicModelLabel(modelId);
 }
 
 function detectMimeAndExt(
@@ -391,6 +402,7 @@ export async function generateEducationalImage(
 	const fetchFn = opts?.fetchImpl ?? globalThis.fetch;
 	const settings = opts?.readSettings ? opts.readSettings() : stores.settingsStore.readSettings();
 	const cfg = settings?.illustrate;
+	const purposeImage = readModelServices(settings).defaults.imageGeneration;
 	const explicitOverride = opts?.magpieBaseUrl !== undefined;
 	const source: ImageSourceMode = explicitOverride ? "env" : (cfg?.source ?? "auto");
 	const envBaseUrl = resolveMagpieBaseUrl(opts?.magpieBaseUrl);
@@ -400,23 +412,26 @@ export async function generateEducationalImage(
 
 	let targetBaseUrl = "";
 	let targetApiKey: string | undefined;
-	let candidateModels: readonly string[] = [];
+	let targetProviderId: string | undefined;
+	let preferredModel: string | undefined;
+	let isOfficialOpenAi = false;
 
 	if (source === "env") {
 		if (!envBaseUrl) throw new Error("未检测到环境变量 LH_MAGPIE_BASE_URL。请在设置中切换其他 AI 配图来源，或先配置环境变量。");
 		targetBaseUrl = envBaseUrl;
 		targetApiKey = process.env.LH_MAGPIE_API_KEY?.trim();
-		candidateModels = [input.model ?? PRIMARY_ILLUSTRATE_MODEL];
+		preferredModel = input.model?.trim() || purposeImage?.id || cfg?.model?.trim() || undefined;
 	} else if (source === "openai") {
 		if (!openaiApiKey) throw new Error("尚未填写 OpenAI API 密钥。请先在「设置 → 服务商」中添加 OpenAI 密钥。");
 		targetBaseUrl = OPENAI_IMAGES_BASE_URL;
 		targetApiKey = openaiApiKey;
-		candidateModels = [cfg?.model?.trim() || OPENAI_DEFAULT_IMAGE_MODEL];
+		preferredModel = input.model?.trim() || cfg?.model?.trim() || purposeImage?.id || OPENAI_DEFAULT_IMAGE_MODEL;
+		isOfficialOpenAi = true;
 	} else if (source === "custom") {
 		if (!customBaseUrl) throw new Error("尚未填写自定义图片接口地址。请在「设置 → AI 配图」中填写 Base URL。");
 		targetBaseUrl = customBaseUrl;
 		targetApiKey = customApiKey;
-		candidateModels = [cfg?.model?.trim() || PRIMARY_ILLUSTRATE_MODEL];
+		preferredModel = input.model?.trim() || cfg?.model?.trim() || purposeImage?.id || undefined;
 	} else if (source === "antigravity") {
 		if (!antigravityAvailable()) throw new Error("Antigravity 尚未启用或未登录，无法使用其图片模型。");
 		const status = await inspectAntigravityInstallation();
@@ -426,26 +441,66 @@ export async function generateEducationalImage(
 		}
 		throw new Error("当前 Antigravity CLI 仅支持对话与音频直听，请在设置中选择 OpenAI 或自定义图片接口生成配图。");
 	} else {
-		// auto: env (or explicit test override) → explicit illustrate custom → model-services OpenAI-compatible gateway → OpenAI key
-		const gateway = !envBaseUrl && !customBaseUrl ? resolveConfiguredGatewayForImages(settings) : null;
-		if (envBaseUrl) {
+		// auto: explicit purpose default provider → env → explicit illustrate custom → configured OpenAI-compatible gateway → OpenAI key
+		const purposeGateway = purposeImage ? resolveProviderGateway(purposeImage.provider, settings) : null;
+		const gateway = !envBaseUrl && !customBaseUrl ? resolveConfiguredOpenAiGateway(settings) : null;
+		if (purposeGateway && !envBaseUrl) {
+			targetBaseUrl = purposeGateway.baseUrl;
+			targetApiKey = purposeGateway.apiKey;
+			targetProviderId = purposeGateway.providerId;
+			preferredModel = input.model?.trim() || purposeImage!.id;
+		} else if (envBaseUrl) {
 			targetBaseUrl = envBaseUrl;
 			targetApiKey = process.env.LH_MAGPIE_API_KEY?.trim();
-			candidateModels = [input.model ?? PRIMARY_ILLUSTRATE_MODEL];
+			preferredModel = input.model?.trim() || purposeImage?.id || cfg?.model?.trim() || undefined;
 		} else if (customBaseUrl) {
 			targetBaseUrl = customBaseUrl;
 			targetApiKey = customApiKey;
-			candidateModels = [cfg?.model?.trim() || PRIMARY_ILLUSTRATE_MODEL];
+			preferredModel = input.model?.trim() || cfg?.model?.trim() || purposeImage?.id || undefined;
 		} else if (gateway) {
 			targetBaseUrl = gateway.baseUrl;
 			targetApiKey = gateway.apiKey;
-			candidateModels = [cfg?.model?.trim() || input.model || gateway.model];
+			targetProviderId = gateway.providerId;
+			preferredModel = input.model?.trim() || cfg?.model?.trim() || purposeImage?.id || undefined;
 		} else if (openaiApiKey) {
 			targetBaseUrl = OPENAI_IMAGES_BASE_URL;
 			targetApiKey = openaiApiKey;
-			candidateModels = [cfg?.model?.trim() || OPENAI_DEFAULT_IMAGE_MODEL];
+			preferredModel = input.model?.trim() || cfg?.model?.trim() || purposeImage?.id || OPENAI_DEFAULT_IMAGE_MODEL;
+			isOfficialOpenAi = true;
 		} else {
 			throw new Error("尚未配置 AI 配图服务。请在「设置 → 模型服务 → AI 配图」中填写 OpenAI 密钥或自定义图片接口。");
+		}
+	}
+
+	let candidateModels: string[];
+	let liveModelsProbed = false;
+	if (isOfficialOpenAi) {
+		candidateModels = [preferredModel || OPENAI_DEFAULT_IMAGE_MODEL];
+		liveModelsProbed = true;
+	} else if (preferredModel) {
+		const cachedModels = cachedModelsForGateway(targetBaseUrl, settings, targetProviderId);
+		candidateModels = selectImageGenerationCandidates({
+			preferredModel,
+			gatewayModels: cachedModels,
+			liveFetched: false,
+		});
+	} else {
+		const { models: gatewayModels, liveFetched } = await fetchOrCachedGatewayModels({
+			baseUrl: targetBaseUrl,
+			apiKey: targetApiKey,
+			fetchImpl: fetchFn,
+			settings,
+			providerId: targetProviderId,
+			signal: opts?.signal,
+		});
+		liveModelsProbed = true;
+		candidateModels = selectImageGenerationCandidates({
+			preferredModel,
+			gatewayModels,
+			liveFetched,
+		});
+		if (candidateModels.length === 0) {
+			throw new Error("当前可用模型列表中未发现图片生成模型。请在「设置 → 模型服务 → 默认模型分配」中手动指定配图模型，或在「AI 配图来源」切换其他图片来源。");
 		}
 	}
 
@@ -453,25 +508,54 @@ export async function generateEducationalImage(
 	const timeoutMs = opts?.timeoutMs ?? IMAGE_GENERATION_TIMEOUT_MS;
 
 	const errors: string[] = [];
-	let generated: { bytes: Buffer; mimeHint?: string; modelUsed: string } | null = null;
+	const tried = new Set<string>();
 
-	for (const candidate of candidateModels) {
-		if (opts?.signal?.aborted) {
-			throw new Error("Operation aborted");
+	const tryCandidates = async (
+		modelsToTry: readonly string[],
+	): Promise<{ bytes: Buffer; mimeHint?: string; modelUsed: string } | null> => {
+		for (const candidate of modelsToTry) {
+			if (tried.has(candidate)) continue;
+			tried.add(candidate);
+			if (opts?.signal?.aborted) {
+				throw new Error("Operation aborted");
+			}
+			try {
+				return await callSingleMagpieModel({
+					model: candidate,
+					prompt: input.prompt,
+					magpieBaseUrl: targetBaseUrl,
+					apiKey: targetApiKey,
+					fetchFn,
+					timeoutMs,
+					signal: opts?.signal,
+				});
+			} catch (err) {
+				errors.push(`${candidate}: ${err instanceof Error ? err.message : String(err)}`);
+			}
 		}
-		try {
-			generated = await callSingleMagpieModel({
-				model: candidate,
-				prompt: input.prompt,
-				magpieBaseUrl: targetBaseUrl,
-				apiKey: targetApiKey,
-				fetchFn,
-				timeoutMs,
-				signal: opts?.signal,
+		return null;
+	};
+
+	let generated = await tryCandidates(candidateModels);
+
+	// If an explicit model failed before live /models discovery, probe /models once
+	// to discover equivalent channel spellings (e.g. channel-a/x -> channel-b/x) or other image models.
+	if (!generated && !liveModelsProbed && !opts?.signal?.aborted) {
+		const { models: liveModels, liveFetched } = await fetchOrCachedGatewayModels({
+			baseUrl: targetBaseUrl,
+			apiKey: targetApiKey,
+			fetchImpl: fetchFn,
+			settings,
+			providerId: targetProviderId,
+			signal: opts?.signal,
+		});
+		if (liveFetched && liveModels.length > 0) {
+			const discoveredCandidates = selectImageGenerationCandidates({
+				preferredModel,
+				gatewayModels: liveModels,
+				liveFetched: true,
 			});
-			break;
-		} catch (err) {
-			errors.push(`${candidate}: ${err instanceof Error ? err.message : String(err)}`);
+			generated = await tryCandidates(discoveredCandidates);
 		}
 	}
 
@@ -737,28 +821,30 @@ async function lightModelText(
 ): Promise<string> {
 	if (opts?.diagramModelRunner) return (await opts.diagramModelRunner({ systemPrompt, userPrompt, ...(image ? { image } : {}) })).trim();
 	const settings = opts?.readSettings ? opts.readSettings() : stores.settingsStore.readSettings();
-	const strong = resolveSlot(settings?.models?.strong);
-	const cheap = resolveSlot(settings?.models?.cheap);
-	const chosen = readModelServices(settings).defaults.visual;
-	// The owner's 图示 choice in Settings → model services; unset, the Magpie smart route.
-	const smart = process.env.LH_PUBLIC_DESKTOP_BUILD !== "1" && piModels().getModel("custom", VISUAL_DEFAULT_MODEL)
-		? { provider: "custom", id: VISUAL_DEFAULT_MODEL, thinkingLevel: "low" as const } : null;
 	const preferCheap = purpose === "search-plan" || purpose === "lesson-search-plan" || purpose === "visual-plan";
-	const models = piModels();
-	const usable = <T extends { provider: string; id: string }>(candidate: T | null | undefined): T | null =>
-		candidate && !isExternalCliProvider(candidate.provider) && Boolean(models.getModel(candidate.provider, candidate.id)) ? candidate : null;
+	const candidates = resolveAuxiliaryModelCandidates({
+		purpose: preferCheap ? "auxiliary" : "visual",
+		defaultThinkingLevel: preferCheap ? "minimal" : "low",
+		requireImageInput: Boolean(image),
+		settings,
+	});
+	// For planning tasks, if visual is explicitly configured and auxiliary/cheap wasn't, also include visual.
+	const visualExplicit = readModelServices(settings).defaults.visual;
 	const spec =
-		(preferCheap ? usable(cheap) : null) ??
-		usable(chosen) ??
-		smart ??
-		usable(cheap) ??
-		usable(strong);
-	if (!spec) throw new Error("No API model is set for visual aids (Settings → model services → 图示).");
+		(preferCheap
+			? candidates[0]
+			: (visualExplicit && !isExternalCliProvider(visualExplicit.provider)
+				? candidates.find((c) => c.provider === visualExplicit.provider) ?? candidates[0]
+				: candidates[0])) ??
+		(resolveSlot(settings?.models?.strong) && !isExternalCliProvider(resolveSlot(settings?.models?.strong)!.provider)
+			? resolveSlot(settings?.models?.strong)!
+			: undefined);
+	if (!spec) throw new Error("未找到可用的图示模型，请在「设置 → 模型服务 → 默认模型分配」中选择图示或辅助小模型。");
 	const cappedLevel = purpose === "visual-plan" || purpose === "lesson-search-plan" || purpose === "search-plan"
 		? "minimal" as const
 		: purpose ? "low" as const : undefined;
 	const engine = piEngineForSpec(cappedLevel ? { ...spec, thinkingLevel: cappedLevel } : spec, false);
-	if (image && !engine.model.input.includes("image")) throw new Error("The visual-aid model does not support images.");
+	if (image && !engine.model.input.includes("image")) throw new Error("当前图示模型不支持图片输入，请在设置中选择支持视觉输入的模型。");
 	const agent = new Agent({
 		identity: APP_IDENTITY,
 		initialState: { systemPrompt, model: engine.model, thinkingLevel: engine.level, tools: [], messages: [] },
@@ -1053,7 +1139,7 @@ export async function generateVisualAid(
 
 	if (req.kind === "image") {
 		const plan = await planVisual(text, req.locale, isUnanswered, opts);
-		const item = await generateEducationalImage({ prompt: plan.imagePrompt, caption: plan.idea, model: PRIMARY_ILLUSTRATE_MODEL }, opts);
+		const item = await generateEducationalImage({ prompt: plan.imagePrompt, caption: plan.idea }, opts);
 		return { ok: true, kind: "image", items: [item] };
 	}
 
@@ -1163,12 +1249,10 @@ export async function illustrateResponse(
 	const mode = payload.mode;
 	const promptOrQuery = typeof payload.promptOrQuery === "string" ? payload.promptOrQuery.trim() : "";
 	const caption = typeof payload.caption === "string" ? payload.caption.trim() : "";
-	const model =
-		payload.model === "codex/gpt-image-2" ||
-		payload.model === "ai-studio/gemini-3.1-flash-image" ||
-		payload.model === "ai-studio/gemini-nano-banana-2.1"
-			? payload.model
-			: undefined;
+	const rawModel = typeof payload.model === "string" ? payload.model.trim() : "";
+	const model = rawModel.length > 0 && rawModel.length <= 160 && !/[\r\n]/.test(rawModel)
+		? rawModel
+		: undefined;
 
 	if ((mode !== "generate" && mode !== "search") || !promptOrQuery || !caption) {
 		return Response.json(

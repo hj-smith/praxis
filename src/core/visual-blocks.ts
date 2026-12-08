@@ -197,7 +197,7 @@ export function sanitizeInlineSvg(raw: string): string | null {
 export const illustrateInputSchema = Type.Object({
 	mode: Type.Union([Type.Literal("generate"), Type.Literal("search")], {
 		description:
-			"'generate' creates a bespoke educational diagram/illustration using the configured image generation model (default codex/gpt-image-2 via Magpie); 'search' retrieves verified open-license scientific figures from Wikimedia Commons / PubChem.",
+			"'generate' creates a bespoke educational diagram/illustration using the configured or auto-discovered image generation model; 'search' retrieves verified open-license scientific figures from Wikimedia Commons / PubChem.",
 	}),
 	promptOrQuery: Type.String({
 		minLength: 1,
@@ -209,11 +209,11 @@ export const illustrateInputSchema = Type.Object({
 		description: "Clear caption in the learner's language explaining what to observe in the illustration.",
 	}),
 	model: Type.Optional(
-		Type.Union([
-			Type.Literal("codex/gpt-image-2"),
-			Type.Literal("ai-studio/gemini-3.1-flash-image"),
-			Type.Literal("ai-studio/gemini-nano-banana-2.1"),
-		]),
+		Type.String({
+			minLength: 1,
+			maxLength: 160,
+			description: "Optional image generation model ID override; omit to use the configured or auto-discovered model.",
+		}),
 	),
 });
 

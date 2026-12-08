@@ -99,7 +99,8 @@ describe("the model catalog projection", () => {
 		const openrouter = providers.find((p) => p.id === "openrouter");
 		assert.ok(openrouter && openrouter.keyPresent, "openrouter federated (key pinned above)");
 		assert.ok(providers.some((p) => !p.keyPresent), "keyless providers listed for discovery");
-		assert.deepEqual(Object.keys(slots), ["strong", "cheap", "vision"]);
+		assert.deepEqual(Object.keys(slots), ["strong", "cheap", "vision", "backup"]);
+		assert.ok(slots.backup?.model.id, "auto backup model discovered from keyed provider");
 		// a keyless provider's models never reach the picker
 		const keyless = providers.filter((p) => !p.keyPresent).map((p) => p.id);
 		for (const id of keyless) {

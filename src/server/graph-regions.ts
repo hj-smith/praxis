@@ -14,6 +14,8 @@ import {
 	sanitizeRegionLabel,
 	type RegionLabelCache,
 } from "../core/graph-regions.ts";
+import { isTextChatModel, lightweightTextRank } from "../core/model-discovery.ts";
+import { discoverableRuntimeModels, resolveEquivalentSpecs } from "./dynamic-models.ts";
 import { currentServicePolicy, desktopAuxiliaryModel, purposeDefault } from "./model-service-runtime.ts";
 import { sourceDisplayNames } from "./source-name.ts";
 import { effectiveSettings, stores } from "./stores.ts";
@@ -31,10 +33,6 @@ interface RegionNamingRuntimeState {
 const REGION_NAMING_GLOBAL_KEY = Symbol.for("lh.graph-region-naming-state");
 const NAMING_FAILURE_COOLDOWN_MS = 60_000;
 const UNHEALTHY_MODEL_COOLDOWN_MS = 10 * 60_000;
-const NON_TEXT_MODEL_RE = /(?:^|[/._-])(stt|tts|speech|whisper|audio|image|img|flux|dall-e|embed|embedding|rerank|moderation)(?:$|[/._-])/i;
-const FAST_MODEL_RE = /(fast|luna|flash|mini|haiku|nano|lite)/i;
-const SLOW_LOCAL_PREFIX_RE = /^(?:colab|desktop-\d+)\//i;
-const GROUP_ALIAS_PREFIX_RE = /^(?:auto|group)\//i;
 
 function namingRuntimeState(): RegionNamingRuntimeState {
 	const g = globalThis as typeof globalThis & { [REGION_NAMING_GLOBAL_KEY]?: RegionNamingRuntimeState };
@@ -66,23 +64,25 @@ function markRouteUnhealthy(spec: Pick<ResolvedModelSpec, "provider" | "id">): v
 
 function isUsableRegionTextModel(provider: string, id: string): boolean {
 	if (!provider || !id) return false;
-	if (NON_TEXT_MODEL_RE.test(id)) return false;
+	if (!isTextChatModel({ id })) return false;
 	const policy = currentServicePolicy(provider, id);
 	if (policy.available === false) return false;
 	return true;
 }
 
 /** Build an ordered, deduplicated list of candidate models from user settings and registered services.
- *  Never depends on a single hardcoded route so quota/429 failures transparently fail over. */
+ *  Never depends on a single hardcoded route so quota/429 failures transparently fail over,
+ *  including across equivalent channel spellings (e.g. `channel-a/x` ↔ `channel-b/x`). */
 export function resolveRegionModelCandidates(tier: "fast" | "reasoning"): ResolvedModelSpec[] {
 	const settings = effectiveSettings();
 	const rawSettings = stores.settingsStore.readSettings();
 	const models = settings.models;
 	const registry = piModels();
+	const runtimePool = discoverableRuntimeModels({ includeCli: false, settings: rawSettings }).filter((m) => isTextChatModel(m));
 	const out: ResolvedModelSpec[] = [];
 	const seen = new Set<string>();
 
-	const push = (spec: ResolvedModelSpec | null | undefined) => {
+	const pushOne = (spec: ResolvedModelSpec | null | undefined) => {
 		if (!spec?.provider || !spec?.id) return;
 		if (!isUsableRegionTextModel(spec.provider, spec.id)) return;
 		if (!registry.getProvider(spec.provider)) return;
@@ -97,44 +97,48 @@ export function resolveRegionModelCandidates(tier: "fast" | "reasoning"): Resolv
 		});
 	};
 
-	// 1. User's primary non-CLI configured slots
+	const pushWithEquivalents = (spec: ResolvedModelSpec | null | undefined) => {
+		if (!spec?.provider || !spec?.id) return;
+		const expanded = resolveEquivalentSpecs(spec, runtimePool, { includePreferredWhenMissing: true });
+		for (const candidate of expanded) pushOne(candidate);
+	};
+
+	// 1. User's primary non-CLI configured slots & auxiliary slot
 	const primarySlots = tier === "fast" ? [models.cheap, models.strong] : [models.strong, models.cheap];
+	if (tier === "fast") {
+		const auxiliary = purposeDefault("auxiliary");
+		if (auxiliary && !isExternalCliProvider(auxiliary.provider)) pushWithEquivalents(auxiliary);
+	}
 	for (const slot of primarySlots) {
-		if (slot && !isExternalCliProvider(slot.provider)) push(slot);
+		if (slot && !isExternalCliProvider(slot.provider)) pushWithEquivalents(slot);
 	}
 	const aux = desktopAuxiliaryModel();
-	if (aux && !isExternalCliProvider(aux.provider)) push(aux);
+	if (aux && !isExternalCliProvider(aux.provider)) pushWithEquivalents(aux);
 
-	// 2. User's non-CLI purpose defaults (text purposes only for fast naming)
+	// 2. User's non-CLI purpose defaults (text purposes only)
 	const purposes: Array<Parameters<typeof purposeDefault>[0]> =
 		tier === "fast"
-			? ["translation", "speechTidy", "language", "teaching"]
-			: ["teaching", "language", "translation", "speechTidy"];
+			? ["auxiliary", "translation", "speechTidy", "language", "teaching"]
+			: ["teaching", "language", "auxiliary", "translation", "speechTidy"];
 	for (const purpose of purposes) {
 		const spec = purposeDefault(purpose);
-		if (spec && !isExternalCliProvider(spec.provider)) push(spec);
+		if (spec && !isExternalCliProvider(spec.provider)) pushWithEquivalents(spec);
 	}
 
-	// 3. Enabled chat models from configured OpenAI/Anthropic services (e.g. custom gateway / managed services)
-	const serviceModels: Array<{ provider: string; id: string; rank: number }> = [];
-	for (const provider of registry.getProviders()) {
-		if (provider.id !== "custom" && !provider.id.startsWith("service-")) continue;
-		for (const m of provider.getModels()) {
-			if (m.type !== "chat") continue;
-			if (!isUsableRegionTextModel(provider.id, m.id)) continue;
-			let rank = 30;
-			if (SLOW_LOCAL_PREFIX_RE.test(m.id)) rank = 60;
-			else if (GROUP_ALIAS_PREFIX_RE.test(m.id)) rank = tier === "fast" ? 20 : 25;
-			else if (FAST_MODEL_RE.test(m.id)) rank = tier === "fast" ? 10 : 20;
-			serviceModels.push({ provider: provider.id, id: m.id, rank });
-		}
-	}
-	serviceModels.sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id));
+	// 3. Enabled chat models from configured OpenAI/Anthropic services ranked by capability & availability
+	const serviceModels = runtimePool
+		.filter((m) => m.provider === "custom" || m.provider.startsWith("service-"))
+		.map((m) => ({
+			provider: m.provider,
+			id: m.id,
+			rank: lightweightTextRank(m),
+		}))
+		.sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id));
 	let addedFromServices = 0;
 	for (const candidate of serviceModels) {
 		if (addedFromServices >= 8) break;
 		const before = out.length;
-		push(candidate);
+		pushOne(candidate);
 		if (out.length > before) addedFromServices++;
 	}
 
@@ -142,11 +146,11 @@ export function resolveRegionModelCandidates(tier: "fast" | "reasoning"): Resolv
 	if (rawSettings?.claudeCode?.enabled !== false) {
 		const claudeId = tier === "fast" ? "haiku" : "sonnet";
 		if (registry.getModel("claude-code", claudeId)) {
-			push({ provider: "claude-code", id: claudeId, thinkingLevel: "low" });
+			pushOne({ provider: "claude-code", id: claudeId, thinkingLevel: "low" });
 		}
 	}
 	for (const slot of primarySlots) {
-		if (slot && isExternalCliProvider(slot.provider)) push(slot);
+		if (slot && isExternalCliProvider(slot.provider)) pushOne(slot);
 	}
 
 	// Prioritize healthy routes; if every route is currently in cooldown, still allow trying them.

@@ -2,7 +2,7 @@ import { translationChunks } from "../core/translation-chunks.ts";
 import "./keys.ts";
 import { createHash } from "node:crypto";
 import { Agent } from "@earendil-works/pi-agent-core";
-import { translationModel } from "./model-service-runtime.ts";
+import { translationModel } from "./dynamic-models.ts";
 import { APP_IDENTITY, piEngineForSpec } from "../agent/models.ts";
 import "./stores.ts";
 

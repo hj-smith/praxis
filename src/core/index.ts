@@ -158,5 +158,6 @@ export type { CompanionItem, RecordInput, RecordResult, ReviewEnvelope } from ".
 export type { DailyPlan, PlanItemStatus } from "./daily-plan.ts";
 
 export * from "./model-services.ts";
+export * from "./model-discovery.ts";
 
 export { translationChunks } from "./translation-chunks.ts";

@@ -5,18 +5,21 @@ import { readSettings } from "../store/settings.ts";
 import { authStore } from "../store/auth.ts";
 import {
   readModelServices,
+  serviceKeyName,
   serviceModelPolicy,
   type ModelService,
   type ServiceModel,
- serviceLevels,
+  serviceLevels,
 } from "../core/model-services.ts";
 import { normalizeBaseUrl, type CustomModel } from "../core/settings.ts";
 import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
 import { resolveSlot } from "../core/settings-resolution.ts";
-export const serviceKeyName = (id: string) =>
-  `LH_SERVICE_${id.replace(/[^a-zA-Z0-9]/g, "_")}`;
+
+export { serviceKeyName };
+
 export const currentServicePolicy = (provider: string, id: string) =>
   serviceModelPolicy(readModelServices(readSettings()), provider, id);
+
 export function applyServiceModel(
   model: Model<Api>,
   pin?: ServiceModel,
@@ -43,13 +46,16 @@ export function applyServiceModel(
       : {}),
   } as Model<Api>;
 }
+
 const supportedLevels = (levels: string[] | undefined) =>
   (levels ?? []).filter((level): level is (typeof serviceLevels)[number] => (serviceLevels as readonly string[]).includes(level));
+
 function modelMetadata(model: Omit<CustomModel, "id">) {
   const levels = supportedLevels(model.levels);
   return {
     ...(model.name ? { name: model.name } : {}),
     ...(model.image !== undefined ? { image: model.image } : {}),
+    ...(model.imageOutput !== undefined ? { imageOutput: model.imageOutput } : {}),
     ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
     ...(model.context ? { context: model.context } : {}),
     ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
@@ -162,11 +168,4 @@ export function desktopAuxiliaryModel() {
   const slots = readSettings()?.models;
   return [resolveSlot(slots?.cheap), resolveSlot(slots?.strong)]
     .find((spec) => spec && !isExternalCliProvider(spec.provider)) ?? undefined;
-}
-
-export function translationModel() {
-  const spec = purposeDefault("translation") ?? (process.env.LH_PUBLIC_DESKTOP_BUILD === "1"
-    ? desktopAuxiliaryModel() : { provider: "custom", id: "auto/deepseek-v4.1-flash", thinkingLevel: "minimal" as const });
-  if (!spec) throw new Error("请在设置 → 模型服务中选择翻译模型。");
-  return spec;
 }

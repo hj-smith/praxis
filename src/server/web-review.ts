@@ -1,4 +1,4 @@
-import { desktopAuxiliaryModel, purposeDefault } from "./model-service-runtime.ts";
+import { resolveAuxiliaryModelCandidates } from "./dynamic-models.ts";
 import { z } from "zod";
 import { companionReviewStore } from "../store/companion-review.ts";
 import { normalizeContext } from "@earendil-works/pi-ai";
@@ -28,19 +28,18 @@ export async function gradeWebReview(request: Request) {
     const { queue_token, item_id, response_text, rung, locale } = parsed;
     const item = companionReviewStore.resolve(queue_token, item_id);
     await import("./stores.ts");
-    const { piModels, piEngineForSpec } = await import("../agent/models.ts");
-    const preferred = purposeDefault("review") ?? (process.env.LH_PUBLIC_DESKTOP_BUILD === "1" ? desktopAuxiliaryModel() : undefined);
-    if (!preferred && process.env.LH_PUBLIC_DESKTOP_BUILD === "1") throw new Error("请在设置 → 模型服务中选择复习判分模型。");
-    const models = piModels(),
-      id = preferred?.id ?? "auto/deepseek-v4.1-flash";
-    const providers = models
-      .getProviders()
-      .filter((provider) => (!preferred || provider.id === preferred.provider) && models.getModel(provider.id, id));
-    if (providers.length !== 1) throw new Error(`判分模型 ${id} 匹配到 ${providers.length} 个服务商`);
+    const { piEngineForSpec } = await import("../agent/models.ts");
+    const candidate = resolveAuxiliaryModelCandidates({
+      purpose: "review",
+      defaultThinkingLevel: "minimal",
+    })[0];
+    if (!candidate) {
+      throw new Error("未找到可用的复习判分模型，请在「设置 → 模型服务」中选择复习判分或辅助小模型。");
+    }
     const engine = piEngineForSpec({
-      provider: providers[0]!.id,
-      id,
-      thinkingLevel: preferred?.thinkingLevel ?? "minimal",
+      provider: candidate.provider,
+      id: candidate.id,
+      thinkingLevel: candidate.thinkingLevel ?? "minimal",
     });
     const response = await engine
       .streamFn(

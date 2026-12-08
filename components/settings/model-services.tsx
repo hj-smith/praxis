@@ -5,6 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import {
   modelPurposes,
   isExternalCliProvider,
+  isImageGenerationModel,
   serviceLevels,
   type ModelService,
   type ModelServices,
@@ -426,6 +427,9 @@ export function ModelServicesPanel() {
                               .map((old) => ({ ...old, offline: true })),
                           ],
                         });
+                        if (Array.isArray(data.available)) {
+                          setView((current) => current ? { ...current, available: data.available as ModelCatalogEntry[] } : current);
+                        }
                         setMessage(t("services.fetched", { count: fresh.length }));
                         notifySettingsSaved("models");
                       })
@@ -680,6 +684,26 @@ export function ModelServicesPanel() {
         {modelPurposes.map((purpose) => {
           const pin = defaults[purpose],
             value = pin ? JSON.stringify([pin.provider, pin.id]) : "";
+          const defaultOptionLabel =
+            purpose === "visual" ? t("services.visualDefault")
+            : purpose === "translation" ? t("services.translationDefault")
+            : purpose === "speechTidy" ? t("services.speechTidyDefault")
+            : purpose === "backup" ? t("services.backupDefault")
+            : purpose === "webResearch" ? t("services.webResearchDefault")
+            : purpose === "imageGeneration" ? t("services.imageGenerationDefault")
+            : purpose === "auxiliary" ? t("services.auxiliaryDefault")
+            : t("services.legacy");
+          const options = (view?.available ?? [])
+            .filter((model) =>
+              (purpose !== "visual" && purpose !== "imageGeneration" && purpose !== "webResearch")
+              || !isExternalCliProvider(model.provider),
+            )
+            .sort((a, b) => {
+              if (purpose !== "imageGeneration") return 0;
+              const aImg = a.imageOutput || isImageGenerationModel(a) ? 0 : 1;
+              const bImg = b.imageOutput || isImageGenerationModel(b) ? 0 : 1;
+              return aImg - bImg;
+            });
           return (
             <div
               key={purpose}
@@ -702,9 +726,7 @@ export function ModelServicesPanel() {
                   });
                 }}
               >
-                <option value="">{purpose === "visual" ? t("services.visualDefault")
-                  : purpose === "translation" ? t("services.translationDefault")
-                  : purpose === "speechTidy" ? t("services.speechTidyDefault") : t("services.legacy")}</option>
+                <option value="">{defaultOptionLabel}</option>
                 {pin &&
                   !view?.available.some(
                     (model) =>
@@ -714,16 +736,18 @@ export function ModelServicesPanel() {
                       {pin.provider} · {pin.id} ({t("services.unavailable")})
                     </option>
                   )}
-                {view?.available
-                  .filter((model) => purpose !== "visual" || !isExternalCliProvider(model.provider))
-                  .map((model) => (
+                {options.map((model) => {
+                  const isImg = model.imageOutput || isImageGenerationModel(model);
+                  return (
                     <option
                       key={JSON.stringify([model.provider, model.id])}
                       value={JSON.stringify([model.provider, model.id])}
                     >
-                      {view.providers.find((p) => p.id === model.provider)?.name ?? model.provider} · {model.id}
+                      {view?.providers.find((p) => p.id === model.provider)?.name ?? model.provider} · {model.id}
+                      {purpose === "imageGeneration" && isImg ? ` (${t("services.imageTag")})` : ""}
                     </option>
-                  ))}
+                  );
+                })}
               </select>
               {pin && <label className="flex flex-wrap items-center gap-2 sm:col-start-2">
                 <span>{t("services.defaultLevel")}</span>

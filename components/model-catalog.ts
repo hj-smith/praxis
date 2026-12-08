@@ -19,7 +19,10 @@ let catalogCache: ModelCatalogResponse | undefined;
 let catalogError: string | null = null;
 let catalogInflight: Promise<void> | undefined;
 let catalogGeneration = 0;
+let catalogFetchedAt = 0;
 let stopCatalogSignals: (() => void) | undefined;
+let stopVisibilitySync: (() => void) | undefined;
+const CATALOG_STALE_MS = 30_000;
 const catalogReaders = new Set<() => void>();
 const publishCatalog = () => { for (const reader of catalogReaders) reader(); };
 
@@ -29,10 +32,15 @@ function fetchCatalog(revalidate = false): void {
 	const generation = catalogGeneration;
 	catalogError = null;
 	publishCatalog();
-	catalogInflight = fetch("/api/models")
+	catalogInflight = fetch("/api/models", { cache: "no-store" })
 		.then(readPickerJson<ModelCatalogResponse>)
 		.then((c) => {
-			if (generation === catalogGeneration) { catalogCache = c; catalogError = null; publishCatalog(); }
+			if (generation === catalogGeneration) {
+				catalogCache = c;
+				catalogError = null;
+				catalogFetchedAt = Date.now();
+				publishCatalog();
+			}
 		})
 		.catch((error: Error) => {
 			if (generation === catalogGeneration) { catalogError = error.message; publishCatalog(); }
@@ -73,10 +81,29 @@ export function useModelCatalog(): { catalog: ModelCatalogResponse | undefined; 
 					fetchCatalog();
 				} else if (section === "models") fetchCatalog(true);
 			});
+			if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+				const onVisible = () => {
+					if (document.visibilityState === "visible" && Date.now() - catalogFetchedAt >= CATALOG_STALE_MS) {
+						fetchCatalog(true);
+					}
+				};
+				document.addEventListener("visibilitychange", onVisible);
+				stopVisibilitySync = () => document.removeEventListener("visibilitychange", onVisible);
+			}
+			fetchCatalog(true);
+		} else if (!catalogInflight && catalogFetchedAt > 0 && Date.now() - catalogFetchedAt >= CATALOG_STALE_MS) {
 			fetchCatalog(true);
 		} else fetchCatalog();
 		read();
-		return () => { catalogReaders.delete(read); if (!catalogReaders.size) { stopCatalogSignals?.(); stopCatalogSignals = undefined; } };
+		return () => {
+			catalogReaders.delete(read);
+			if (!catalogReaders.size) {
+				stopCatalogSignals?.();
+				stopCatalogSignals = undefined;
+				stopVisibilitySync?.();
+				stopVisibilitySync = undefined;
+			}
+		};
 	}, []);
 	const refresh = useCallback(() => fetchCatalog(true), []);
 	return { ...snapshot, refresh };

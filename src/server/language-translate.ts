@@ -15,7 +15,7 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import { PATHS } from "../../config.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { readJsonIfExists, StoreFileError } from "../store/read-file.ts";
-import { translationModel } from "./model-service-runtime.ts";
+import { translationModel } from "./dynamic-models.ts";
 import { APP_IDENTITY, piEngineForSpec } from "../agent/models.ts";
 
 export interface GlossaryTerm { source: string; target: string; note?: string; trashedAt?: string }

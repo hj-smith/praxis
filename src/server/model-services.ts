@@ -193,7 +193,7 @@ async function applyCustomServiceMutation(action: "save" | "purge", fields: Reco
 export async function modelServicesRequest(request: Request) {
   try {
     if (request.method === "GET") {
-      try { await refreshGatewayModels(); }
+      try { await refreshGatewayModels({ awaitRefresh: true, timeoutMs: 3_000 }); }
       catch (error) {
         if (!(error instanceof StoreFileError) || error.file !== AUTH_FILE) throw error;
       }
@@ -226,8 +226,25 @@ export async function modelServicesRequest(request: Request) {
           defaults[key] = pin;
         }
       }
+      const backupChanged =
+        settings.defaults.backup?.provider !== defaults.backup?.provider ||
+        settings.defaults.backup?.id !== defaults.backup?.id ||
+        settings.defaults.backup?.thinkingLevel !== defaults.backup?.thinkingLevel;
       settings.defaults = defaults;
       writeServices(settings);
+      if (backupChanged) {
+        const latestRecord = readSettings() ?? { version: 1 };
+        const nextModels = { ...(latestRecord.models ?? {}) };
+        if (defaults.backup) {
+          nextModels.backup = {
+            model: { provider: defaults.backup.provider, id: defaults.backup.id },
+            ...(defaults.backup.thinkingLevel ? { thinkingLevel: defaults.backup.thinkingLevel } : {}),
+          };
+        } else {
+          delete nextModels.backup;
+        }
+        writeSettings({ ...latestRecord, models: nextModels });
+      }
       return Response.json(servicesForEditor());
     }
     const repairingCustom = body.action === "save" && body.provider?.id === "custom";
@@ -394,7 +411,7 @@ export async function modelServicesRequest(request: Request) {
       const result = await discoverModels(service.baseUrl ?? "", key);
       if (result.ok && (service.id === "custom" || service.managed)) setGatewayModels(service.id, service.id === "custom" ? readSettings()?.customProvider?.baseUrl ?? service.baseUrl ?? "" : service.baseUrl ?? "", result.models);
       return result.ok
-        ? Response.json({ models: result.models })
+        ? Response.json({ models: result.models, available: modelCatalog().models })
         : Response.json({ error: scrub(result.error) }, { status: 502 });
     }
     if (body.action === "test") {

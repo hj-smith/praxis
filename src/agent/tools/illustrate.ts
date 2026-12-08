@@ -17,7 +17,7 @@ export function createIllustrateTool(
 		name: "illustrate",
 		label: "illustrate",
 		description:
-			"Generate a bespoke educational scientific illustration via Magpie (default codex/gpt-image-2 with automatic fallback) or search open-license scientific figures across encyclopedias and open-access publications. " +
+			"Generate a bespoke educational scientific illustration using the configured or auto-discovered image generation model, or search open-license scientific figures across encyclopedias and open-access publications. " +
 			"Use mode: 'generate' for custom visual diagrams/apparatus/spatial setups on a clean white background, and mode: 'search' with concise English scientific keywords for canonical real-world reference figures.",
 		parameters: illustrateInputSchema,
 		execute: async (_toolCallId, input) => {

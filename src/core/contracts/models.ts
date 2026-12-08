@@ -19,6 +19,8 @@ export interface ModelCatalogEntry {
 	offline?: boolean;
 	reasoning: boolean;
 	input: ("text" | "image")[];
+	/** Whether the model generates image outputs (advertised or detected). */
+	imageOutput?: boolean;
 	/** Thinking levels accepted by this model, as reported by the host catalog. */
 	supportedLevels: ThinkingLevel[];
 	/** Null when LearnHarness cannot estimate prices for this connection. */

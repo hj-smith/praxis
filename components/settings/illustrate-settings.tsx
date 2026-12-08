@@ -16,6 +16,8 @@ interface IllustrateConfigView {
 	envBaseUrl: string;
 	antigravityAvailable: boolean;
 	antigravityImageModels: { id: string; label: string }[];
+	discoveredImageModels?: { provider: string; id: string; label: string; offline?: boolean }[];
+	autoModel?: string | null;
 }
 
 export function IllustrateSettingsSection() {
@@ -131,18 +133,26 @@ export function IllustrateSettingsSection() {
 					</select>
 				</label>
 
+				{source === "auto" && (
+					<p className="rounded-sm bg-muted/40 p-2.5 text-muted-foreground">
+						{cfg.autoModel
+							? `自动模式当前可用图片模型：${cfg.autoModel}`
+							: "自动模式当前未从已配置网关检测到图片生成模型（可在「模型服务 → 默认模型分配 → 配图模型」中手动指定，或切换下方图片来源）。"}
+					</p>
+				)}
+
 				{(source === "openai" || (source === "auto" && cfg.openaiKeyPresent && !baseUrl)) && (
 					<div className="space-y-2 rounded-sm bg-muted/40 p-2.5">
 						<p className="text-muted-foreground">
 							OpenAI 密钥状态：{cfg.openaiKeyPresent ? "已填写，可直接调用官方图片模型" : "尚未填写（请在下方「模型 API 密钥」添加 OpenAI）"}
 						</p>
 						<label className="block space-y-1">
-							<span>图片模型（留空默认 gpt-image-1）</span>
+							<span>图片模型（留空自动选择）</span>
 							<input
 								type="text"
 								className="lh-field w-full"
 								value={model}
-								placeholder="gpt-image-1 或 dall-e-3"
+								placeholder="留空自动选择（OpenAI 官方默认 gpt-image-1）"
 								data-testid="illustrate-model-input"
 								onChange={(e) => setModel(e.target.value)}
 							/>
@@ -182,15 +192,23 @@ export function IllustrateSettingsSection() {
 							</div>
 						</label>
 						<label className="block space-y-1">
-							<span>模型 ID（默认 gpt-image-1）</span>
+							<span>模型 ID（留空自动发现可用图片模型）</span>
 							<input
 								type="text"
+								list="illustrate-discovered-models"
 								className="lh-field w-full font-mono"
 								value={model}
-								placeholder="gpt-image-1"
+								placeholder={cfg.autoModel ? `自动（当前：${cfg.autoModel}）` : "留空自动发现，或手动填写图片模型 ID"}
 								data-testid="illustrate-custom-model-input"
 								onChange={(e) => setModel(e.target.value)}
 							/>
+							{(cfg.discoveredImageModels?.length ?? 0) > 0 && (
+								<datalist id="illustrate-discovered-models">
+									{cfg.discoveredImageModels!.map((m) => (
+										<option key={`${m.provider}:${m.id}`} value={m.id}>{m.label}</option>
+									))}
+								</datalist>
+							)}
 						</label>
 					</div>
 				)}

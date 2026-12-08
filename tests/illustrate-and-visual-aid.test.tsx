@@ -42,7 +42,10 @@ describe("Server: Magpie Image Generation, Fallback, & Asset Route", () => {
 			method: "POST", body: JSON.stringify({ mode: "generate", promptOrQuery: "画", caption: "图" }),
 		}), {
 			magpieBaseUrl: "http://127.0.0.1:3425/v1",
-			fetchImpl: async (_input, init) => {
+			fetchImpl: async (input, init) => {
+				if (String(input).endsWith("/models")) {
+					return Response.json({ data: [{ id: "codex/gpt-image-2", modalities: { output: ["image"] } }] });
+				}
 				assert.equal(JSON.parse(String(init?.body)).prompt, "画");
 				return Response.json({ model: "codex/gpt-image-2", data: [{ b64_json: TINY_PNG_B64, mime_type: "image/png" }] });
 			},
@@ -51,10 +54,13 @@ describe("Server: Magpie Image Generation, Fallback, & Asset Route", () => {
 		assert.equal((await response.json()).items[0].caption, "图");
 	});
 
-	it("generates via codex/gpt-image-2, persists atomically to PATHS.illustrations, and serves binary via GET /api/illustrate/[id]", async () => {
+	it("discovers image model from /models, persists atomically to PATHS.illustrations, and serves binary via GET /api/illustrate/[id]", async () => {
 		const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
 		const mockFetch: typeof fetch = async (input, init) => {
 			const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+			if (url.endsWith("/models")) {
+				return Response.json({ data: [{ id: "codex/gpt-image-2", modalities: { output: ["image"] } }] });
+			}
 			const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
 			calls.push({ url, body });
 			return Response.json({
@@ -113,6 +119,9 @@ describe("Server: Magpie Image Generation, Fallback, & Asset Route", () => {
 		try {
 			const calls: Array<{ url: string; model: string }> = [];
 			const mockFetch: typeof fetch = async (input, init) => {
+				if (String(input).endsWith("/models")) {
+					return Response.json({ data: [{ id: "codex/gpt-image-2", modalities: { output: ["image"] } }] });
+				}
 				const body = JSON.parse(String(init?.body ?? "{}")) as { model: string };
 				calls.push({ url: String(input), model: body.model });
 				return Response.json({
@@ -140,7 +149,10 @@ describe("Server: Magpie Image Generation, Fallback, & Asset Route", () => {
 				generateEducationalImage(
 					{ prompt: "Carnot cycle", caption: "Carnot" },
 					{
-						fetchImpl: async (_input, init) => {
+						fetchImpl: async (input, init) => {
+							if (String(input).endsWith("/models")) {
+								return Response.json({ data: [{ id: "codex/gpt-image-2", modalities: { output: ["image"] } }] });
+							}
 							const body = JSON.parse(String(init?.body ?? "{}")) as { model: string };
 							failedModels.push(body.model);
 							return new Response("upstream timeout", { status: 504 });
@@ -428,7 +440,10 @@ describe("Server: Multi-source Scientific Figure Search & Visual-Aid Endpoint", 
 			{
 				diagramModelRunner: async () => plan,
 				magpieBaseUrl: "http://127.0.0.1:39117/v1",
-				fetchImpl: async (_url, init) => {
+				fetchImpl: async (url, init) => {
+					if (String(url).endsWith("/models")) {
+						return Response.json({ data: [{ id: "codex/gpt-image-2", modalities: { output: ["image"] } }] });
+					}
 					prompts.push(String(init?.body ?? ""));
 					return Response.json({ model: "codex/gpt-image-2", data: [{ b64_json: TINY_PNG_B64, mime_type: "image/png" }] });
 				},

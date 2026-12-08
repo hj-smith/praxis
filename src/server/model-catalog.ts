@@ -1,8 +1,9 @@
 import { clampThinkingLevel, getSupportedThinkingLevels } from "../core/thinking-levels.ts";
-import { gatewayModelUnlisted } from "./gateway-models.ts";
+import { gatewayModelUnlisted, liveGatewayModels } from "./gateway-models.ts";
 import { currentServicePolicy } from "./model-service-runtime.ts";
 import { quotaBackupSpec } from "./quota-backup.ts";
 import { readModelServices } from "../core/model-services.ts";
+import { isImageGenerationModel } from "../core/model-discovery.ts";
 /**
  * The model catalog's server surface (model-control wave, 2026-09-12;
  * federated since the model-slots wave, 2026-09-20): pi-ai's catalog for
@@ -184,6 +185,15 @@ function keyedProviderIds(): Set<string> {
 
 /** Project one catalog model to the client DTO. */
 export function toModelDto(model: Model<Api>): ModelDto {
+	const live = model.baseUrl ? liveGatewayModels(model.provider, model.baseUrl)?.find((m) => m.id === model.id) : undefined;
+	const saved = readModelServices(settingsStore.readSettings()).providers
+		.find((p) => p.id === model.provider)?.models
+		.find((m) => m.id === model.id);
+	const imageOutput =
+		live?.imageOutput ??
+		saved?.imageOutput ??
+		saved?.discovered?.imageOutput ??
+		(isImageGenerationModel({ id: model.id, name: model.name }) ? true : undefined);
 	return {
 		id: model.id,
 		name: model.name,
@@ -191,6 +201,7 @@ export function toModelDto(model: Model<Api>): ModelDto {
 		...(gatewayModelUnlisted(model.provider, model.baseUrl, model.id) ? { offline: true } : {}),
 		reasoning: model.reasoning,
 		input: [...model.input],
+		...(imageOutput ? { imageOutput: true } : {}),
 		supportedLevels: getSupportedThinkingLevels(model),
 		cost: isExternalCliProvider(model.provider) || model.provider === CUSTOM_PROVIDER.id || model.provider.startsWith("service-") ? null : {
 			input: model.cost.input,

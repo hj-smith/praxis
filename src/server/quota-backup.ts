@@ -1,18 +1,110 @@
 import { piEngineForSpec, piModels, type PiEngine, type ResolvedModelSpec } from "../agent/models.ts";
+import { isTextChatModel, lightweightTextRank, sameCanonicalModel } from "../core/model-discovery.ts";
 import { resolveSlot } from "../core/settings-resolution.ts";
+import { discoverableRuntimeModels, resolveEquivalentSpecs } from "./dynamic-models.ts";
 import { providerKeyPresent } from "./keys.ts";
-import { currentServicePolicy } from "./model-service-runtime.ts";
+import { currentServicePolicy, purposeDefault } from "./model-service-runtime.ts";
 import { stores } from "./stores.ts";
 
-const automaticModels = ["grok/grok-4.7@500k", "grok/grok-4.7-build-fast@500k", "workbuddy/hy4flash-free"];
+/**
+ * Resolve ordered backup model candidates when the primary model hits a quota error.
+ * Priority:
+ * 1. User-selected backup model (`models.backup` or `modelServices.defaults.backup`),
+ *    automatically substituting an equivalent online channel spelling (e.g. `channel-a/x` ↔ `channel-b/x`)
+ *    if the saved spelling is offline/missing.
+ * 2. In automatic mode: first try an online equivalent channel of the primary model
+ *    (different channel spelling = separate subscription/route), then configured auxiliary/cheap
+ *    slots, then discovered online lightweight text models across enabled providers.
+ * Zero hardcoded gateway model constants.
+ */
+export function quotaBackupCandidates(
+	primary?: { provider: string; id: string },
+	excludedProvider?: string,
+): ResolvedModelSpec[] {
+	const settings = stores.settingsStore.readSettings();
+	const savedSlot = resolveSlot(settings?.models?.backup);
+	const savedPurpose = purposeDefault("backup");
+	const configuredRaw = savedSlot ?? savedPurpose;
+	const configured = configuredRaw?.provider === excludedProvider ? undefined : configuredRaw;
 
-export function quotaBackupSpec(primary?: { provider: string; id: string }, excludedProvider?: string): ResolvedModelSpec | undefined {
-	const saved = resolveSlot(stores.settingsStore.readSettings()?.models?.backup);
-	const configured = saved?.provider === excludedProvider ? undefined : saved;
-	const candidates: ResolvedModelSpec[] = configured ? [configured] : automaticModels.map((id) => ({ provider: "custom", id, thinkingLevel: "low" }));
-	return candidates.find(({ provider, id }) => provider !== excludedProvider && (provider !== primary?.provider || id !== primary.id) &&
-		providerKeyPresent(provider) && currentServicePolicy(provider, id).available &&
-		(configured || piModels().getModel(provider, id)));
+	const pool = discoverableRuntimeModels({
+		includeCli: false,
+		excludedProvider,
+		settings,
+	}).filter((m) => isTextChatModel(m));
+
+	const out: ResolvedModelSpec[] = [];
+	const seen = new Set<string>();
+	const isSameAsPrimary = (provider: string, id: string) =>
+		Boolean(primary && provider === primary.provider && id === primary.id);
+
+	const push = (spec: ResolvedModelSpec, allowUnlisted = false) => {
+		if (!spec.provider || !spec.id) return;
+		if (excludedProvider && spec.provider === excludedProvider) return;
+		if (isSameAsPrimary(spec.provider, spec.id)) return;
+		if (!providerKeyPresent(spec.provider)) return;
+		if (!currentServicePolicy(spec.provider, spec.id).available) return;
+		if (!allowUnlisted && !piModels().getModel(spec.provider, spec.id)) return;
+		const key = `${spec.provider}:${spec.id}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push(spec);
+	};
+
+	if (configured) {
+		const expanded = resolveEquivalentSpecs(
+			{ ...configured, thinkingLevel: configured.thinkingLevel ?? "low" },
+			pool,
+			{ includePreferredWhenMissing: true },
+		);
+		for (const item of expanded) {
+			push(item, item.provider === configured.provider && item.id === configured.id);
+		}
+		if (out.length > 0) return out;
+	}
+
+	// Automatic mode:
+	// (a) Equivalent channel spelling of the primary model (e.g. channel-a/x -> channel-b/x)
+	if (primary) {
+		const equivalents = pool
+			.filter(
+				(m) =>
+					!m.offline &&
+					!isSameAsPrimary(m.provider, m.id) &&
+					sameCanonicalModel(m.id, primary.id),
+			)
+			.sort((a, b) => a.id.localeCompare(b.id));
+		for (const eq of equivalents) {
+			push({ provider: eq.provider, id: eq.id, thinkingLevel: "low" });
+		}
+	}
+
+	// (b) Auxiliary / cheap non-CLI slot if configured and distinct from primary
+	for (const hint of [purposeDefault("auxiliary"), resolveSlot(settings?.models?.cheap)]) {
+		if (!hint) continue;
+		const expanded = resolveEquivalentSpecs(
+			{ ...hint, thinkingLevel: hint.thinkingLevel ?? "low" },
+			pool,
+		);
+		for (const item of expanded) push(item);
+	}
+
+	// (c) Auto-discovered available lightweight text models from enabled providers/gateways
+	const ranked = [...pool].sort(
+		(a, b) => lightweightTextRank(a) - lightweightTextRank(b) || a.id.localeCompare(b.id),
+	);
+	for (const candidate of ranked) {
+		push({ provider: candidate.provider, id: candidate.id, thinkingLevel: "low" });
+	}
+
+	return out;
+}
+
+export function quotaBackupSpec(
+	primary?: { provider: string; id: string },
+	excludedProvider?: string,
+): ResolvedModelSpec | undefined {
+	return quotaBackupCandidates(primary, excludedProvider)[0];
 }
 
 export function quotaBackupEngine(primary: PiEngine, excludedProvider?: string): PiEngine | undefined {

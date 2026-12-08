@@ -242,6 +242,27 @@ function detectImage(row: Record<string, unknown>): boolean {
 	return false;
 }
 
+/** Does a /models row advertise image output / image generation capability?
+ *  Never treats input modalities as image output. */
+function detectImageOutput(row: Record<string, unknown>): boolean {
+	if (row.image_output === true || row.imageOutput === true || row.image_generation === true) return true;
+	const architecture = isRecord(row.architecture) ? row.architecture : undefined;
+	const outputCandidates = [
+		architecture?.output_modalities,
+		row.output_modalities,
+		isRecord(row.modalities) ? row.modalities.output : undefined,
+	];
+	for (const c of outputCandidates) {
+		if (Array.isArray(c) && c.some((v) => typeof v === "string" && /image/i.test(v))) return true;
+	}
+	const capabilities = row.capabilities;
+	if (Array.isArray(capabilities) && capabilities.some((v) => typeof v === "string" && /image[_-]?gen|text[_-]?to[_-]?image|image[_-]?output/i.test(v))) {
+		return true;
+	}
+	if (typeof row.type === "string" && /^image/i.test(row.type)) return true;
+	return false;
+}
+
 /** Does a /models row advertise reasoning? Metadata only — no name guessing,
  *  because a false positive sends reasoning_effort an endpoint will reject.
  *  Trusted signals: an explicit boolean (reasoning / supports_reasoning /
@@ -300,6 +321,7 @@ export function extractModels(body: unknown): CustomModel[] | null {
 				if (model.levels.length) model.reasoning = true;
 			}
 			if (detectImage(row)) model.image = true;
+			if (detectImageOutput(row)) model.imageOutput = true;
 			if (detectReasoning(row)) model.reasoning = true;
 			const limit = isRecord(row.limit) ? row.limit : {};
 			const context =

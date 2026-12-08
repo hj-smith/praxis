@@ -20,6 +20,7 @@ export const serviceModelSchema = z.object({
     name: z.string().optional(),
     levels: z.array(z.string()).optional(),
     image: z.boolean().optional(),
+    imageOutput: z.boolean().optional(),
     reasoning: z.boolean().optional(),
     context: z.number().int().positive().optional(),
     maxTokens: z.number().int().positive().optional(),
@@ -30,6 +31,7 @@ export const serviceModelSchema = z.object({
   maxTokens: z.number().int().positive().optional(),
   temperature: z.number().min(0).max(2).optional(),
   image: z.boolean().optional(),
+  imageOutput: z.boolean().optional(),
   tools: z.boolean().optional(),
   reasoning: z.boolean().optional(),
   levels: z.array(z.enum(serviceLevels)).min(1).optional(),
@@ -54,6 +56,10 @@ export const modelPurposes = [
   "visual",
   "translation",
   "speechTidy",
+  "backup",
+  "webResearch",
+  "imageGeneration",
+  "auxiliary",
 ] as const;
 export const purposeModelSchema = z.object({
   provider: z.string().min(1),
@@ -71,6 +77,10 @@ export const modelServicesSchema = z.object({
       visual: purposeModelSchema.optional(),
       translation: purposeModelSchema.optional(),
       speechTidy: purposeModelSchema.optional(),
+      backup: purposeModelSchema.optional(),
+      webResearch: purposeModelSchema.optional(),
+      imageGeneration: purposeModelSchema.optional(),
+      auxiliary: purposeModelSchema.optional(),
     })
     .default({}),
 });
@@ -164,6 +174,9 @@ export function customModelSettings(rows: ServiceModel[]) {
   }));
   return { models, manualModels, overrides };
 }
+
+export const serviceKeyName = (id: string) =>
+  `LH_SERVICE_${id.replace(/[^a-zA-Z0-9]/g, "_")}`;
 
 export function serviceModelPolicy(
   settings: ModelServices,

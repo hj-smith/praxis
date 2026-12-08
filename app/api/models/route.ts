@@ -9,9 +9,13 @@ const headers = { "Cache-Control": "no-store" };
  * model's supported thinking levels. Reads bundled and locally saved
  * metadata; the existing connection catalogs still refresh independently.
  */
-export async function GET() {
+export async function GET(request?: Request) {
 	try {
-		await Promise.all([refreshConnectionCatalog(), refreshGatewayModels()]);
+		const force = Boolean(request && new URL(request.url, "http://localhost").searchParams.get("refresh") === "1");
+		await Promise.all([
+			refreshConnectionCatalog(),
+			refreshGatewayModels({ force, awaitRefresh: true, timeoutMs: 3_000 }),
+		]);
 		return Response.json(modelCatalog(), { headers });
 	} catch (error) {
 		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500, headers });

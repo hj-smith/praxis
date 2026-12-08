@@ -253,6 +253,8 @@ export interface CustomModel {
 	levels?: string[];
 	/** Accepts image input (Vision-capable). Default false (text-only). */
 	image?: boolean;
+	/** Generates image output (e.g. modalities.output includes "image"). */
+	imageOutput?: boolean;
 	/** Accepts a reasoning effort (thinking). Default false → the only
 	 *  thinking level is "off", exactly like a non-reasoning built-in. */
 	reasoning?: boolean;
