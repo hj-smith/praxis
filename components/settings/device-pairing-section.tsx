@@ -339,11 +339,11 @@ export function DevicePairingSection() {
 
 						<details className="rounded-md border border-border bg-muted/20 p-3 text-xs" data-testid="guide-card-public">
 							<summary className="cursor-pointer font-medium text-foreground">
-								情况三：使用公网域名连接（Tailscale Funnel / Cloudflare Tunnel）
+								情况三：使用公网 HTTPS 连接
 							</summary>
 							<div className="mt-2.5 space-y-2.5">
 								<p className="text-muted-foreground">
-									<strong>适合场景：</strong>希望手机不装 Tailscale 客户端、直接通过 HTTPS 域名访问，或多人/多设备长期固定域名。<strong>安全提醒：</strong>即使开放了公网域名，Praxis 的<strong>一次性 6 位配对码与设备令牌鉴权仍然生效</strong>，别人拿不到配对码无法读取你的课程和模型密钥；不用时可随时在本页关闭开关。
+									手机可直接通过 HTTPS 连接。已配置公网入口时，在上方选择「公网 HTTPS」，生成 6 位配对码，再用手机 App 扫码。自己搭建入口时，可用下方任一隧道方案。
 								</p>
 								<div className="grid gap-2 sm:grid-cols-2">
 									<StepRow
@@ -360,7 +360,7 @@ export function DevicePairingSection() {
 									/>
 								</div>
 								<p className="rounded-sm bg-background/80 p-2 text-muted-foreground">
-									<strong>连不上先查什么：</strong>① 确认电脑端本页开关已开启且端口（{activePort}）与隧道指向端口一致；② 用浏览器访问该 HTTPS 域名下的 `/api/device-pair/ping` 若返回 403/401 说明隧道已通（仅缺令牌），若超时请检查隧道进程是否在线。
+									<strong>连不上先查什么：</strong>确认电脑端开关已开启，再检查公网入口是否指向这台电脑。自建隧道还需核对目标端口（{activePort}）。
 								</p>
 							</div>
 						</details>

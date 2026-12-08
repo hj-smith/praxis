@@ -6,7 +6,7 @@
 
 - [快速开始](quickstart.md) — 下载安装 Windows 完整版、首次启动四步开课、界面入口总览与常用做法。
 - [接入模型指南](models.md) — 自带 API 密钥、本机 Antigravity / Claude Code CLI、Magpie 等四大模型网关横向对比、AI 配图与一键安装本地语音识别。
-- [手机连接电脑指南](mobile-connect.md) — 同一 Wi-Fi 直连、Tailscale 异地专线、Tailscale Funnel / Cloudflare Tunnel 公网域名三种配置方案及 6 位配对码安全机制。
+- [手机连接电脑指南](mobile-connect.md) — 同一 Wi-Fi 直连、Tailscale 异地专线、公网 HTTPS 和 6 位配对码设置。
 - [学习方法与进度口径](learning-method.md) — 零泡沫五档掌握度与双层进度条、四类深水区摸底题型、1 层追问上限与资料学习页排课机制。
 - [科学配图说明](science-visuals.md) — 四层科学配图分工、资料原图直出、确定性程序定量曲线与课堂配图按钮用法。
 

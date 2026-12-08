@@ -18,7 +18,7 @@ type RemoteUpdaterModule = {
 
 const source = readFileSync(new URL("../electron/remote-updater.cjs", import.meta.url), "utf8");
 const local = "http://127.0.0.1:3000/today";
-const gateway = "https://ring.iepose.cn/learn/today?from=last#top";
+const gateway = "https://praxis.example/learn/today?from=last#top";
 
 function fixture(t: TestContext) {
 	const feeds: string[] = [], probed: string[] = [], calls: unknown[] = [], logs: string[] = [];
@@ -73,9 +73,9 @@ test("resolves the closest Praxis health endpoint, including the /learn gateway"
 	await turn();
 	assert.deepEqual(f.probed, [
 		"http://127.0.0.1:3000/today/api/health", "http://127.0.0.1:3000/api/health",
-		"https://ring.iepose.cn/learn/today/api/health", "https://ring.iepose.cn/learn/api/health",
+		"https://praxis.example/learn/today/api/health", "https://praxis.example/learn/api/health",
 	]);
-	assert.deepEqual(f.feeds, ["http://127.0.0.1:3000/desktop-updates/", "https://ring.iepose.cn/learn/desktop-updates/"]);
+	assert.deepEqual(f.feeds, ["http://127.0.0.1:3000/desktop-updates/", "https://praxis.example/learn/desktop-updates/"]);
 	assert.equal(f.app.label(), "Praxis 桌面版 1.2.0 · 已是最新");
 	await f.repeats.get(6 * 60 * 60 * 1000)!();
 	assert.equal(f.actions(), 3);

@@ -96,7 +96,7 @@ Praxis 把**摸底定位、最小路径讲课、即时提取验证、科学配�
 
 ### 手机安全连接电脑
 
-在电脑端「设置 → 通用」开启「让手机连接这台电脑」，支持**同一 Wi-Fi 直连**、**Tailscale 异地专线**与**公网 HTTPS 域名（Tailscale Funnel / Cloudflare Tunnel）**三种方式。默认仅监听本机，开启后生成 5 分钟有效的一次性 6 位配对码与二维码；设备令牌受最小权限白名单约束，模型密钥永不离开电脑，随时可一键撤销设备。详见 [手机连接电脑配置指南](docs/mobile-connect.md)。
+在电脑端「设置 → 通用」开启「让手机连接这台电脑」，支持**同一 Wi-Fi 直连**、**Tailscale 异地专线**与**公网 HTTPS**。部署者可通过 `LH_REMOTE_PUBLIC_URL` 配置自己的公网地址。开启后可生成 5 分钟有效的一次性 6 位配对码与二维码，随时可在电脑端撤销设备令牌。详见 [手机连接电脑配置指南](docs/mobile-connect.md)。
 
 ![电脑端设置中的手机连接与 6 位配对码](docs/assets/praxis/desktop-settings-mobile-pair.jpg)
 
@@ -145,7 +145,7 @@ Praxis 采用**本地优先、服务端统筹、多端共享协议**的分层设
 
 - [快速开始](docs/quickstart.md) — 下载安装 Windows 完整版、首次设置、功能入口与日常用法
 - [接入模型指南](docs/models.md) — 自带 API 密钥、Antigravity / Claude Code CLI、Magpie 等四大模型网关对比、AI 配图与离线语音识别
-- [手机连接电脑指南](docs/mobile-connect.md) — 同一 Wi-Fi、Tailscale 异地专线与公网域名三种配置方案及安全原理
+- [手机连接电脑指南](docs/mobile-connect.md) — 同一 Wi-Fi、Tailscale 异地专线与公网 HTTPS 的配置和配对方式
 - [学习方法与进度口径](docs/learning-method.md) — 零泡沫掌握度规则、四类深水区摸底与长资料排课机制
 - [科学配图说明](docs/science-visuals.md) — 四层配图分工、资料原图直出、程序定量曲线与课堂配图按钮
 

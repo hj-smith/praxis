@@ -13,7 +13,7 @@ export interface NetworkAddressInfo {
 	tailscaleRunning: boolean;
 	tailscaleError?: string;
 	urls: Array<{
-		kind: "lan" | "tailscale-ip" | "tailscale-dns";
+		kind: "public" | "lan" | "tailscale-ip" | "tailscale-dns";
 		label: string;
 		url: string;
 	}>;
@@ -109,6 +109,10 @@ export async function getNetworkAddresses(
 	const tailscaleIp = tailscale.ip ?? nicTailscaleIp;
 	const tailscaleDns = tailscale.dns;
 	const urls: NetworkAddressInfo["urls"] = [];
+	const publicUrl = process.env.LH_REMOTE_PUBLIC_URL?.trim();
+	if (publicUrl) {
+		urls.push({ kind: "public", label: "公网 HTTPS", url: publicUrl });
+	}
 	for (const ip of lanIps) {
 		urls.push({ kind: "lan", label: `局域网 (${ip})`, url: `http://${ip}:${port}` });
 	}
