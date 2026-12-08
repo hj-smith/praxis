@@ -17,8 +17,8 @@
 ### 手机端与网页版
 
 - **网页版**：本地服务启动后即可用浏览器访问，手机浏览器自动切换底部「今天 / 会话 / 图谱 / 更多」四栏导航。
-- **iPhone 原生 App**：[TestFlight 公开测试链接](https://testflight.apple.com/join/zwtq2Pda)（外部审核中，即将开放）。支持离线独立/自带密钥与连接个人电脑双模式。
-- **安卓原生 App**：即将推出，界面结构与交互同款。
+- **iPhone 原生 App**：[TestFlight 公开测试链接](https://testflight.apple.com/join/zwtq2Pda)（已开放，装 TestFlight 后点链接加入）。支持离线独立/自带密钥与连接个人电脑双模式。
+- **安卓原生 App**：[直接下载 APK](https://github.com/hj-smith/praxis/releases/latest/download/Praxis-Android-0.9.2-arm64.apk)（64 位安卓手机；第一次安装需允许“安装未知来源应用”），界面结构与交互同款，装好后打开 App 自动更新。
 
 手机连接自己电脑的详细配置见 [手机连接电脑指南](mobile-connect.md)。
 
