@@ -210,6 +210,10 @@ test("public browser pairing preserves the requested path, stores a revocable co
 		assert.equal(proxy(request("/read", "GET", paired)).headers.get("x-middleware-next"), "1");
 		assert.equal(proxy(request("/api/chat", "POST", paired)).headers.get("x-middleware-next"), "1");
 		assert.equal(proxy(request("/api/praxis-plugin/host", "GET", paired)).headers.get("x-middleware-request-x-praxis-plugin-host"), "1");
+		const plugin = { ...remote, cookie: paired.cookie.replace(/^praxis-browser-device=/, "praxis-plugin-device=") };
+		assert.equal(proxy(request("/plugin-loader.js?v=3", "GET", plugin)).headers.get("x-middleware-next"), "1");
+		assert.equal(proxy(request("/plugin-loader.js?v=3", "GET", remote)).status, 303);
+		assert.equal(proxy(request("/api/settings", "GET", plugin)).status, 401);
 		const feedback = feedbackCredentials(request("/api/feedback", "GET", paired));
 		assert.equal(feedback.allowed, true);
 		assert.equal(feedback.canConfigure, false);

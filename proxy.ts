@@ -12,10 +12,11 @@ export function proxy(request: NextRequest) {
 	const path = request.nextUrl.pathname.replace(/\/$/, "");
 	const api = path === "/api" || path.startsWith("/api/");
 	const plugin = path.startsWith("/api/praxis-plugin/");
+	const pluginAsset = path === "/plugin-loader.js" && (request.method === "GET" || request.method === "HEAD");
 	const remote = isPraxisRemote(request.headers);
 	const publicRoute = remote && publicRemotePath(path, request.method);
 	if (publicRoute && !api) return NextResponse.next();
-	if (remote && !publicRoute && !requestPairedDevice(request.headers, BROWSER_PAIRING_COOKIE, ...(plugin ? ["praxis-plugin-device"] : []))) {
+	if (remote && !publicRoute && !requestPairedDevice(request.headers, BROWSER_PAIRING_COOKIE, ...(plugin || pluginAsset ? ["praxis-plugin-device"] : []))) {
 		const headers = { "Cache-Control": "no-store" };
 		if (api) return NextResponse.json({ error: REMOTE_PAIRING_REQUIRED }, { status: 401, headers });
 		const original = request.nextUrl.pathname + request.nextUrl.search;
