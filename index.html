@@ -880,10 +880,9 @@
       <div class="cta-slogan">Praxis · 你的第二大脑，从此看得见</div>
       <div class="cta-sub" id="playDoneSub">你已亲手点亮这片星图。接上你自己的 AI，把任何资料长成第二大脑与山脉。</div>
       <div class="cta-actions">
-        <button class="cta-primary" id="btnStartStar" type="button">下载 Praxis，点亮你的第一颗星</button>
+        <button class="cta-primary" id="btnStartStar" type="button">去 GitHub 项目主页，点亮你的第一颗星</button>
         <button class="cta-ghost" id="btnTryOther" type="button">换一个领域再玩</button>
         <button class="cta-ghost" id="btnReplayAll" type="button">重播全片</button>
-        <a class="cta-ghost" href="https://github.com/hj-smith/praxis" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center">GitHub 源码</a>
       </div>
     </div>
   </div>
@@ -2327,7 +2326,7 @@
   renderQuizUI();
 
   document.getElementById('btnTryOther').onclick = () => { playTrackIdx = (playTrackIdx + 1) % QUIZ_TRACKS.length; playStep = 0; playLitCount = 0; renderQuizUI(); };
-  document.getElementById('btnStartStar').onclick = () => { window.open('https://github.com/hj-smith/praxis/releases/latest', '_blank', 'noopener'); };
+  document.getElementById('btnStartStar').onclick = () => { window.open('https://github.com/hj-smith/praxis', '_blank', 'noopener'); };
   document.getElementById('btnReplayAll').onclick = () => { clock = 0; playing = true; syncPlayBtn(); };
 
   /* =====================================================================
