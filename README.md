@@ -2,7 +2,7 @@
 
 **把“以为懂了”变成真会用——以知识图谱为主场、学习科学驱动的本地优先 AI 学习工作台。**
 
-[▶ 宣传动画](https://hj-smith.github.io/praxis/) · [下载 Windows 完整版](https://github.com/hj-smith/praxis/releases/latest) · [iPhone 测试版（即将开放）](https://testflight.apple.com/join/zwtq2Pda) · [中文文档](docs/README.md) · [English Summary](#english-summary)
+[▶ 宣传动画](https://hj-smith.github.io/praxis/) · [下载 Windows 完整版](https://github.com/hj-smith/praxis/releases/latest) · [iPhone 测试版](https://testflight.apple.com/join/zwtq2Pda) · [下载安卓版](https://github.com/hj-smith/praxis/releases/latest/download/Praxis-Android-0.9.2-arm64.apk) · [中文文档](docs/README.md) · [English Summary](#english-summary)
 
 ![Praxis 知识山脉](docs/assets/praxis/hero-knowledge-mountain.jpg)
 
@@ -89,8 +89,8 @@ Praxis 把**摸底定位、最小路径讲课、即时提取验证、科学配�
 | --- | --- |
 | **Windows 完整版** | [前往 GitHub Releases 下载](https://github.com/hj-smith/praxis/releases/latest)。自带完整本地学习服务、模型引导、本地离线语音一键安装与自动更新，解压即用，数据与密钥完全留在自己电脑。 |
 | **网页版** | 电脑与手机浏览器直接访问本地或自建服务，窄屏自动切换底部「今天 / 会话 / 图谱 / 更多」四栏导航。 |
-| **iPhone 原生 App** | [TestFlight 公开测试链接](https://testflight.apple.com/join/zwtq2Pda)（苹果外部审核中，**即将开放**）。12 大页面完整对齐，支持独立离线/自带密钥与一键融合个人电脑双模式。 |
-| **安卓原生 App** | **即将推出**，与 iPhone 同款界面与双模体验（下方手机屏展示相同交互结构）。 |
+| **iPhone 原生 App** | [TestFlight 公开测试链接](https://testflight.apple.com/join/zwtq2Pda)（已开放，装 TestFlight 后点链接加入）。12 大页面完整对齐，支持独立离线/自带密钥与一键融合个人电脑双模式。 |
+| **安卓原生 App** | [直接下载 APK](https://github.com/hj-smith/praxis/releases/latest/download/Praxis-Android-0.9.2-arm64.apk)（55 MB，64 位安卓手机；第一次安装需允许“安装未知来源应用”）。与 iPhone 同款界面与双模体验，装好后打开 App 自动更新。 |
 
 ![手机端四屏界面：今天页、知识图谱、课堂科学配图与资料学习页](docs/assets/praxis/mobile-showcase.jpg)
 
@@ -182,5 +182,5 @@ Praxis 起源于 Amos Blomqvist 的开源项目 [LearnHarness](https://github.co
 - **Active learning loop**: Probes your understanding boundary first, plans a minimal dependency path, teaches one reasoning step at a time with spoiler-free checks, and schedules spaced review automatically.
 - **Knowledge graph & material study**: WebGL2 topographic knowledge map with semantic zoom and persistent node drawer; chapter heatmaps, claim-defense view, and doubt ledgers for long PDFs and technical reports.
 - **Scientific visuals & voice**: Automatic source figures, multi-source scientific image lookup, deterministic formula plotting & chemical structures, local CPU speech-to-text (SenseVoice), and direct-audio spoken-language feedback.
-- **Multi-device & bring your own keys**: Windows standalone desktop app ([Releases](https://github.com/hj-smith/praxis/releases/latest)), responsive web app, native iOS app ([TestFlight — opening soon](https://testflight.apple.com/join/zwtq2Pda)), and Android app (coming soon). Connect via API keys, local Antigravity / Claude Code CLIs, or OpenAI-compatible gateways such as Magpie — your keys and learning records stay local.
+- **Multi-device & bring your own keys**: Windows standalone desktop app ([Releases](https://github.com/hj-smith/praxis/releases/latest)), responsive web app, native iOS app ([TestFlight](https://testflight.apple.com/join/zwtq2Pda)), and Android app ([APK](https://github.com/hj-smith/praxis/releases/latest/download/Praxis-Android-0.9.2-arm64.apk)). Connect via API keys, local Antigravity / Claude Code CLIs, or OpenAI-compatible gateways such as Magpie — your keys and learning records stay local.
 - **Interactive overview**: [Watch the showcase](https://hj-smith.github.io/praxis/) · **Docs**: [Documentation Index](docs/README.md) · **Origin & License**: Originated from Amos Blomqvist's [LearnHarness](https://github.com/amosblomqvist/learnharness), licensed under [AGPL-3.0](LICENSE).
