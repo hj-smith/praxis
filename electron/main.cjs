@@ -53,6 +53,29 @@ app.setName(remoteOnly ? "LearnHarness" : PRODUCT_NAME);
 const AUTH_FILE = () => path.join(app.getPath("userData"), "auth.json");
 const DATA_DIR = () => path.join(app.getPath("userData"), "data");
 
+function migrateLegacyWindowsProfile(userData) {
+	const legacyProfile = path.join(path.dirname(userData), "LearnHarness");
+	for (const entry of ["remote-window.json", "auth.json", "chatgpt-credentials.json", "data"]) {
+		const source = path.join(legacyProfile, entry);
+		const target = path.join(userData, entry);
+		if (fs.lstatSync(target, { throwIfNoEntry: false }) || !fs.existsSync(source)) continue;
+		fs.mkdirSync(userData, { recursive: true });
+		if (entry !== "data") {
+			fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+			continue;
+		}
+		// Publish the tree only after the copy completes, so the next start can retry a failed copy.
+		const staging = fs.mkdtempSync(path.join(userData, ".legacy-data-"));
+		try {
+			const copiedData = path.join(staging, entry);
+			fs.cpSync(source, copiedData, { recursive: true });
+			fs.renameSync(copiedData, target);
+		} finally {
+			fs.rmSync(staging, { recursive: true });
+		}
+	}
+}
+
 // Resolve the saved palette before window creation; renderer reports keep
 // it current after live saves. This helper needs no compiled server bundle.
 const { normalizeAppearance, themeSourceFor, serverDataDir, readAppearance, chromeColors } = require("./appearance-chrome.cjs");
@@ -737,6 +760,9 @@ async function main() {
 	process.on("SIGHUP", killServer);
 
 	await app.whenReady();
+	if (process.platform === "win32" && app.isPackaged && !remoteOnly && !process.env.LH_DEV_URL) {
+		migrateLegacyWindowsProfile(app.getPath("userData"));
+	}
 	const remoteUrl = process.argv.find(arg => arg.startsWith("--lh-url="))?.slice(9) ?? process.env.LH_REMOTE_URL;
 	const remoteConfig = !remoteUrl && fs.statSync(path.join(app.getPath("userData"), "remote-window.json"), { throwIfNoEntry: false });
 	if (remoteOnly || remoteUrl || remoteConfig) {

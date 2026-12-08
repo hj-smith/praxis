@@ -7,8 +7,7 @@
 appId: com.hjsmith.praxis.desktop
 productName: Praxis
 extraMetadata:
-  # Package name sets the install folder (%LOCALAPPDATA%\Programs\praxis);
-  # it must differ from the standalone app's folder (Programs/learnharness).
+  # Preserves the thin client's updater cache identity.
   name: praxis
   remoteOnly: true
   version: 1.2.0
@@ -31,6 +30,7 @@ win:
 nsis:
   oneClick: true
   perMachine: false
+  include: build/windows-install-directory.nsh
   createDesktopShortcut: always
   createStartMenuShortcut: true
   shortcutName: Praxis

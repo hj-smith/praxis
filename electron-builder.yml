@@ -167,6 +167,7 @@ win:
 nsis:
   oneClick: true
   perMachine: false
+  include: build/windows-install-directory.nsh
   # The thin client already owns the Praxis shortcuts.
   shortcutName: "Praxis 完整版"
 linux:
