@@ -161,3 +161,5 @@ export * from "./model-services.ts";
 export * from "./model-discovery.ts";
 
 export { translationChunks } from "./translation-chunks.ts";
+
+export { REPOSITORY, IMAGE_LIMIT, TITLE_LIMIT, feedbackBody, feedbackLink, validRepository, type Details, type Feedback, type FeedbackResult } from "./feedback.ts";

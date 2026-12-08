@@ -1,5 +1,6 @@
 "use client";
 
+import { FeedbackEntry } from "@/components/feedback";
 import { useT } from "@/lib/i18n";
 import { pluginName } from "@/lib/i18n/plugin-copy";
 /**
@@ -481,6 +482,7 @@ export function SettingsDialogBody({
 										}
 									/>
 									<DevicePairingSection />
+									<FeedbackEntry />
 								</SettingsSection>
 							)}
 							{active === "keys" && (

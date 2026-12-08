@@ -1,5 +1,6 @@
 "use client";
 
+import { FeedbackEntry, useFeedbackLesson } from "@/components/feedback";
 import Link from "next/link";
 import { graphReturnHref, readGraphJourneyRoute, type GraphJourney, type GraphRouteJourney } from "@/lib/graph-journey";
 import { sourceStudyHref } from "@/src/core/source-study";
@@ -820,6 +821,11 @@ export function Chat({
 	const catalogRef = useRef(catalog);
 	catalogRef.current = catalog;
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
+	useFeedbackLesson(selectedModel, useCallback(() => nativeMessages.flatMap(message => {
+		if (message.role !== "user" && message.role !== "assistant") return [];
+		const body = typeof message.content === "string" ? message.content : message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
+		return body ? [`${message.role === "user" ? "学员" : "老师"}\n${body}`] : [];
+	}).join("\n\n"), [nativeMessages]));
 	const recordSelectedModel = useCallback((model: string | undefined) => { submissionModel.observe(model); setSelectedModel(model); }, [submissionModel]);
 	const [setupOpen, setSetupOpen] = useState(false);
 	/** The last explicitly-sent draft (composer send): the
@@ -2221,13 +2227,14 @@ export function Chat({
 							{(status === "submitted" || turnInFlight || streamingShowsNothing(status, messages)) && (
 								<PendingTurnIndicator evaluating={evaluating} />
 							)}
-							{recordSyncError && <p role="alert" className="break-words text-xs text-destructive">{t("main.recordSyncFailed", { reason: recordSyncError })}</p>}
+							{recordSyncError && <div role="alert" className="break-words text-xs text-destructive">{t("main.recordSyncFailed", { reason: recordSyncError })} <FeedbackEntry error={recordSyncError} model={selectedModel} /></div>}
 							{statsSyncError && <p role="alert" className="break-words text-xs text-destructive">{t("main.statsSyncFailed", { reason: statsSyncError })}</p>}
 							{jobsSyncError && <p role="alert" className="break-words text-xs text-destructive">{t("main.jobsSyncFailed", { reason: jobsSyncError })}</p>}
 							{openingError && <p role="alert" className="text-sm text-destructive">{t("main.openingFailure")}</p>}
 							{error && (
 								<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
-									<span>{t("main.somethingWrong")} {error.message}</span>
+									<span className="min-w-0 break-words">{t("main.somethingWrong")} {error.message}</span>
+									<FeedbackEntry error={error.message} model={selectedModel} />
 									{retryable && (
 										<Button variant="outline" size="xs" data-testid="retry-failed-turn" onClick={retryFailedTurn}>
 											{t("main.retry")}

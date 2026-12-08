@@ -1,5 +1,6 @@
 "use client";
 
+import { FeedbackEntry, FeedbackProvider } from "@/components/feedback";
 import { useT, englishT, type T } from "@/lib/i18n";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
 import Link from "next/link";
@@ -81,6 +82,7 @@ declare global {
 		lh?: {
 			/** Read-only host OS; determines the native-control gutter. */
 			platform?: string;
+			captureFeedbackWindow?: () => Promise<string>;
 			/** Resolve an OS-backed File without copying/uploading its contents. */
 			getPathForFile?: (file: File) => string;
 			/** Choose one original directory path, without reading its contents. */
@@ -1162,6 +1164,7 @@ function SessionsSidebar() {
 								{t("main.settings")}
 							</button>
 						</Hint>
+						<FeedbackEntry />
 						<ThemeToggle />
 					</div>
 				</div>
@@ -1359,7 +1362,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
-			<InteractionLayersProvider><SettingsDialogProvider>
+			<InteractionLayersProvider><FeedbackProvider><SettingsDialogProvider>
 			{open && <button type="button" aria-label={t("main.closeSidebar")} onClick={toggle} className="fixed inset-0 z-40 hidden bg-foreground/20 max-[927px]:block" />}
 				<SessionsSidebar />
 				<div className="lh-app-frame" onBlurCapture={keepNavHiddenOnBlur}>
@@ -1372,7 +1375,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 				<KeyboardShortcuts />
 				<PluginWidgets />
 				<StartupMessage />
-			</SettingsDialogProvider></InteractionLayersProvider>
+			</SettingsDialogProvider></FeedbackProvider></InteractionLayersProvider>
 		</HostContentRootContext.Provider>
 		</HostRouteLifetimeProvider>
 	);

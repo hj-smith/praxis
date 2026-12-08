@@ -1,4 +1,5 @@
 "use client";
+import { FeedbackEntry } from "@/components/feedback";
 import { useT } from "@/lib/i18n";
 
 import { CircleX } from "lucide-react";
@@ -47,6 +48,7 @@ export function SubagentSteerCard({ message }: { message: LhViewMessage }) {
 			<div data-testid="job-delivery-failure" role="alert" className="space-y-1 rounded-xl border bg-card p-4 text-sm">
 				<p className="font-medium">{t("upstream.jobDeliveryFailed")}</p>
 				<p className="whitespace-pre-wrap break-words text-muted-foreground">{aborted.data.failure}</p>
+				<FeedbackEntry error={aborted.data.failure} />
 			</div>
 		);
 		if (aborted?.data) return <AbortedBadge kind={aborted.data.kind ?? "job"} />;

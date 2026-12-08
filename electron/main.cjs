@@ -857,6 +857,10 @@ async function main() {
 	installMenu();
 
 	const fromApp = event => trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) && trustedSender(event, ownedOrigin, BrowserWindow);
+	ipcMain.handle("lh:feedback:capture", async (event) => {
+		if (!fromApp(event)) throw new Error("Untrusted desktop request.");
+		return (await event.sender.capturePage()).toDataURL();
+	});
 	setupAutoUpdater();
 	ipcMain.handle("lh:update:get", (event) => {
 		if (!fromApp(event)) throw new Error("Untrusted desktop request.");

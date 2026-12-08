@@ -77,6 +77,7 @@ export function apiRequestRefusal(request: Request, env: Record<string, string |
 const DEVICE_LEARNING_PATHS = /^\/api\/(?:chats|graph|review|language|plan|today|companion|library|profile|speech)(?:\/|$)/;
 
 function pairedModelRoute(pathname: string, method: string): boolean {
+	if (pathname === "/api/feedback") return method === "GET" || method === "POST";
 	if (method === "GET") return ["/api/settings", "/api/models", "/api/model-services", "/api/antigravity", "/api/claude-code", "/api/walk", "/api/chem"].includes(pathname)
 		|| /^\/api\/source-figures\/[^/]+(?:\/[^/]+)?$/.test(pathname)
 		|| pathname === "/api/recall/suggestions" || pathname === "/api/inbox" || pathname === "/api/search" || pathname === "/api/settings/prompts" || pathname === "/api/themes"

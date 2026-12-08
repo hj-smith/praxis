@@ -2,6 +2,7 @@
 
 import { useT } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useFeedbackLesson } from "./feedback";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAppPathname } from "@/lib/app-pathname";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
@@ -69,6 +70,8 @@ export function Home({
 	// A single main conversation model clears setup. Saving leaves the draft
 	// in the composer so the learner can send it themselves.
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
+	const defaultModel = catalog?.slots.strong?.model;
+	useFeedbackLesson(defaultModel && `${defaultModel.provider} / ${defaultModel.id}`, undefined, pathname === "/" || graphPage);
 	const [setupOpen, setSetupOpen] = useState(false);
 	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the
 	// topic draft; the strip lives in the stats bar's middle slot.

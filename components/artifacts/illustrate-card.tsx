@@ -1,5 +1,6 @@
 "use client";
 
+import { FeedbackEntry } from "@/components/feedback";
 import { useEffect, useState } from "react";
 import { ExternalLinkIcon, Maximize2Icon, XIcon } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -244,7 +245,7 @@ export function IllustrateItemsGallery({
 
 export function IllustrateArtifactCard({ part }: ArtifactPartProps) {
 	if (part.state !== "output-available") {
-		return <ToolCallCard part={part} />;
+		return <><ToolCallCard part={part} />{part.state === "output-error" && <FeedbackEntry error={(part as { errorText?: string }).errorText || "课堂配图失败"} />}</>;
 	}
 	const items = extractIllustrateItems(part.output);
 	if (!items) {

@@ -1,5 +1,6 @@
 "use client";
 
+import { FeedbackEntry } from "@/components/feedback";
 import { useEffect, useState } from "react";
 import { ImageIcon, Loader2Icon, RotateCcwIcon, SearchIcon, ShapesIcon, XIcon } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -357,7 +358,7 @@ export function VisualAidPanel({ subjectId, className }: { subjectId: string; cl
 				) : cached?.items?.length ? (
 					<>
 						<IllustrateItemsGallery items={cached.items} compact />
-						{cached.searchError && <p className="mt-2 whitespace-pre-wrap break-words text-xs text-muted-foreground">{cached.searchError}</p>}
+						{cached.searchError && <div className="mt-2 whitespace-pre-wrap break-words text-xs text-muted-foreground">{cached.searchError} <FeedbackEntry error={cached.searchError} /></div>}
 						{cached.fallbackUsed && request && <button type="button" onClick={() => void loadAid(subjectId, kind, request, true)}
 							className="mt-2 inline-flex min-h-7 items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs hover:bg-accent">
 							<RotateCcwIcon className="size-3.5" />{labels.retry}
@@ -366,6 +367,7 @@ export function VisualAidPanel({ subjectId, className }: { subjectId: string; cl
 				) : (
 					<div role="alert" data-testid="visual-aid-error" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 						<span className="min-w-0 whitespace-pre-wrap break-words">{failedSlots.get(key) ?? labels.failed}</span>
+						<FeedbackEntry error={failedSlots.get(key) ?? labels.failed} />
 						{request && (
 							<button
 								type="button"
