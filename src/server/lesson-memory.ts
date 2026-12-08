@@ -59,10 +59,6 @@ function runtimeState(): LessonMemoryRuntimeState {
 	return (g.__lhLessonMemory ??= { inFlight: new Map() });
 }
 
-export function stationMemoryInFlight(chatId: string): boolean {
-	return runtimeState().inFlight.has(chatId);
-}
-
 export async function awaitStationMemoryFreeze(chatId: string): Promise<void> {
 	const running = runtimeState().inFlight.get(chatId);
 	if (running) await running;
@@ -99,33 +95,33 @@ async function freezeSingleStation(
 		}
 	}
 
-	const saved = deps.chatStore.updateMemory(chatId, (current) => {
-		const withSummary = mergeStationSummary(current, frozenSummary, record.tree);
-		return Object.keys(patch).length > 0 ? applyLessonMemoryPatch(withSummary, patch) : withSummary;
-	});
-	if (!saved) return null;
-
-	if (usage && (usage.input > 0 || usage.output > 0 || usage.totalTokens > 0)) {
-		try {
-			deps.chatStore.appendTurnUsage(chatId, {
-				id: `mem_freeze_${span.node.id}_${crypto.randomUUID().slice(0, 8)}`,
-				messageId: span.throughMessageId,
-				at: frozenSummary.frozenAt,
-				model: deps.modelId,
-				steps: [{
-					inputTokens: usage.input,
-					outputTokens: usage.output,
-					cacheReadTokens: usage.cacheRead,
-					cacheWriteTokens: usage.cacheWrite,
-					cacheWrite1hTokens: usage.cacheWrite1h ?? 0,
-					reasoningTokens: usage.reasoning ?? 0,
-				}],
-			});
-		} catch { /* chat may have been deleted */ }
+	const hasSummary = Boolean(frozenSummary.covered || frozenSummary.stuckPoint || frozenSummary.breakthrough);
+	if (hasSummary) {
+		const saved = deps.chatStore.updateMemory(chatId, (current) => {
+			const withSummary = mergeStationSummary(current, frozenSummary, record.tree);
+			return Object.keys(patch).length > 0 ? applyLessonMemoryPatch(withSummary, patch) : withSummary;
+		});
+		if (!saved) return null;
+		emit("record-changed", { chatId });
+	}
+	if (usage && (usage.input > 0 || usage.output > 0 || usage.totalTokens > 0) && deps.chatStore.getChat(chatId)) {
+		deps.chatStore.appendTurnUsage(chatId, {
+			id: `mem_freeze_${span.node.id}_${crypto.randomUUID().slice(0, 8)}`,
+			messageId: span.throughMessageId,
+			at: frozenSummary.frozenAt,
+			model: deps.modelId,
+			steps: [{
+				inputTokens: usage.input,
+				outputTokens: usage.output,
+				cacheReadTokens: usage.cacheRead,
+				cacheWriteTokens: usage.cacheWrite,
+				cacheWrite1hTokens: usage.cacheWrite1h ?? 0,
+				reasoningTokens: usage.reasoning ?? 0,
+			}],
+		});
 	}
 
-	emit("record-changed", { chatId });
-	return frozenSummary;
+	return hasSummary ? frozenSummary : null;
 }
 
 /** Freeze any visited plan stations that do not yet have an immutable L2 summary.

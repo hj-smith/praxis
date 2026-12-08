@@ -26,23 +26,20 @@ import {
 import { toClaudeInput } from "../claude-code/transcript.ts";
 import { BRIDGE_SERVER_NAME, createToolBridge, type PendingToolCall, type ToolBridge } from "../claude-code/tool-bridge.ts";
 import { parseAntigravityLine, type AntigravityUsage } from "./cli-events.ts";
-import { getAntigravityBinary, needsAntigravityLogin } from "./installation.ts";
+import { getAntigravityBinary } from "./installation.ts";
 import { stopProcessTree } from "./process-tree.ts";
 import { antigravityModelArg } from "./provider.ts";
 import {
-	ANTIGRAVITY_INPUT_BUDGET,
-	ANTIGRAVITY_INPUT_TOO_LONG,
 	ANTIGRAVITY_REBUILD_TARGET,
 	antigravityDeltaPrompt,
+	antigravityInputFrames,
 	fitAntigravityPrompt,
 	formatAntigravityConversation,
 	isAntigravitySessionLostError,
-	logAntigravityInput,
 } from "./input.ts";
 
 const ABORTED = "Request was aborted";
 const FAILED = "Antigravity CLI failed to complete the request.";
-const SIGN_IN = "Antigravity CLI is not signed in. Run agy in a terminal to sign in.";
 const HELD_TOOL_TIMEOUT = 10 * 60_000;
 const EXIT_TIMEOUT = 5_000;
 
@@ -160,7 +157,6 @@ type StartParams = {
 	prompt: string;
 	configHash: string;
 	resumeSessionId?: string;
-	purpose: string;
 	options?: SimpleStreamOptions;
 };
 
@@ -172,7 +168,7 @@ export function createAntigravityStream(
 	const store = () => sessionStore ?? getCliSessionStore();
 
 	async function start(params: StartParams): Promise<void> {
-		const { model, input, prompt, configHash, resumeSessionId, purpose, options } = params;
+		const { model, input, prompt, configHash, resumeSessionId, options } = params;
 		const cwd = await mkdtemp(join(tmpdir(), "praxis-agy-"));
 		let bridge: ToolBridge | undefined;
 		let child: ChildProcessWithoutNullStreams | null = null;
@@ -187,6 +183,15 @@ export function createAntigravityStream(
 		let result: Extract<ReturnType<typeof parseAntigravityLine>, { type: "result" }> | undefined;
 		let conversationId = resumeSessionId ?? "";
 		let stderr = "";
+		const frames = antigravityInputFrames(prompt);
+		let frameIndex = 0;
+		const usage: AntigravityUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+		const finalFrame = () => frameIndex === frames.length - 1;
+		const sendFrame = () => {
+			const line = JSON.stringify({ event: "user", message: { role: "user", content: frames[frameIndex] } }) + "\n";
+			if (finalFrame()) child!.stdin.end(line);
+			else child!.stdin.write(line);
+		};
 
 		const releaseHeld = () => {
 			if (held) waiting.delete(held.calls[0]!.id);
@@ -222,6 +227,13 @@ export function createAntigravityStream(
 		const publishCalls = () => {
 			const calls = bridge?.getPendingToolCalls() ?? [];
 			if (!calls.length || !turn || closing) return;
+			if (!finalFrame()) {
+				for (const call of calls) bridge!.resolveToolCall(call, {
+					role: "toolResult", toolCallId: call.id, toolName: call.name, timestamp: Date.now(), isError: true,
+					content: [{ type: "text", text: "Wait for the final part of the learner turn before using tools." }],
+				});
+				return;
+			}
 			held = {
 				calls, sessionId: options?.sessionId, model,
 				attach: (next, messages, results, nextSignal) => {
@@ -283,10 +295,21 @@ export function createAntigravityStream(
 					if (event.conversationId) conversationId = event.conversationId;
 					turn?.start();
 				}
-				if (event.type === "text") turn?.text(event.text);
+				if (event.type === "text" && finalFrame()) turn?.text(event.text);
 				if (event.type === "result") {
 					if (event.conversationId) conversationId = event.conversationId;
-					result = event;
+					for (const field of Object.keys(usage) as Array<keyof AntigravityUsage>) usage[field] += event.usage[field];
+					if (!finalFrame()) {
+						if (!event.ok) {
+							result = event;
+							child!.stdin.end();
+						} else {
+							frameIndex++;
+							sendFrame();
+							return;
+						}
+					}
+					result = { ...event, usage };
 					exitTimer = setTimeout(() => {
 						turn?.fail(FAILED);
 						dispose(true);
@@ -314,42 +337,36 @@ export function createAntigravityStream(
 					return;
 				}
 				const combinedError = `${result?.error ?? ""}\n${stderr}`;
-				const loginRequired = needsAntigravityLogin(combinedError);
 				// If a resumed CLI session disappeared (restart/expiry/purge) before
 				// any output reached the user, drop the stale cursor and rebuild a
 				// fresh CLI session transparently with the same model.
-				if (resumeSessionId && options?.sessionId && turn && !turn.emittedOutput && !loginRequired && !options.signal?.aborted) {
-					console.warn(`[antigravity] resume ${resumeSessionId} failed (${isAntigravitySessionLostError(combinedError) ? "session lost" : "exit " + code}), rebuilding fresh session`);
+				if (resumeSessionId && options?.sessionId && turn && !turn.emittedOutput && isAntigravitySessionLostError(combinedError) && !options.signal?.aborted) {
+
 					store().delete("antigravity", options.sessionId);
 					const rebuilt = fitAntigravityPrompt(input.systemPrompt, latestMessages, ANTIGRAVITY_REBUILD_TARGET);
-					const rebuiltBytes = logAntigravityInput(`${purpose}:rebuild`, model, rebuilt.prompt);
+
 					const activeTurn = turn;
 					turn = undefined;
 					dispose(false);
-					if (rebuiltBytes > ANTIGRAVITY_INPUT_BUDGET) {
-						activeTurn.fail(ANTIGRAVITY_INPUT_TOO_LONG);
-					} else {
-						void start({
-							turn: activeTurn,
-							model,
-							input,
-							messages: latestMessages,
-							prompt: rebuilt.prompt,
-							configHash,
-							purpose,
-							options,
-						}).catch(error => activeTurn.fail(error instanceof Error ? error.message : String(error)));
-					}
+					void start({
+						turn: activeTurn,
+						model,
+						input,
+						messages: latestMessages,
+						prompt: rebuilt.prompt,
+						configHash,
+						options,
+					}).catch(error => activeTurn.fail(error instanceof Error ? error.message : String(error)));
 					return;
 				}
 				if (resumeSessionId && options?.sessionId && isAntigravitySessionLostError(combinedError)) {
 					store().delete("antigravity", options.sessionId);
 				}
-				turn?.fail(loginRequired ? SIGN_IN : (result?.error || stderr.trim() || FAILED));
+				turn?.fail(result?.error || stderr.trim() || FAILED);
 				dispose(false);
 			});
 			setSignal(options?.signal);
-			if (!closing) child.stdin.end(JSON.stringify({ event: "user", message: { content: prompt } }) + "\n");
+			if (!closing) sendFrame();
 		} catch (error) {
 			turn?.fail(options?.signal?.aborted ? ABORTED : error instanceof Error ? error.message : String(error), options?.signal?.aborted ? "aborted" : "error");
 			dispose(true);
@@ -375,43 +392,24 @@ export function createAntigravityStream(
 			held.attach(turn, context.messages, results, options?.signal);
 		} else {
 			const input = toClaudeInput(context.messages);
-			const purpose = typeof options?.metadata?.praxisPurpose === "string" ? options.metadata.praxisPurpose : "model-call";
+
 			const configHash = hashCliConfig({ model: modelArg, systemPrompt: input.systemPrompt, tools: input.tools });
 			const messageHashes = hashConversationMessages(context.messages);
 			const matched = matchCliSession(store(), "antigravity", options?.sessionId, modelArg, configHash, messageHashes);
 
-			let prompt: string;
-			let resumeSessionId: string | undefined;
-			if (matched) {
-				const nonSystem = context.messages.filter((message) => message.role !== "system");
-				const delta = nonSystem.slice(matched.syncedCount);
-				const deltaPrompt = antigravityDeltaPrompt(formatAntigravityConversation(delta));
-				if (Buffer.byteLength(deltaPrompt, "utf8") <= ANTIGRAVITY_INPUT_BUDGET) {
-					prompt = deltaPrompt;
-					resumeSessionId = matched.cliSessionId;
-				} else {
-					prompt = fitAntigravityPrompt(input.systemPrompt, context.messages).prompt;
-				}
-			} else {
-				prompt = fitAntigravityPrompt(input.systemPrompt, context.messages).prompt;
-			}
-
-			const bytes = logAntigravityInput(resumeSessionId ? `${purpose}:resume` : purpose, modelArg, prompt);
-			if (bytes > ANTIGRAVITY_INPUT_BUDGET) {
-				turn.fail(ANTIGRAVITY_INPUT_TOO_LONG);
-			} else {
-				void start({
-					turn,
-					model: modelArg,
-					input,
-					messages: context.messages,
-					prompt,
-					configHash,
-					resumeSessionId,
-					purpose,
-					options,
-				}).catch(error => turn.fail(error instanceof Error ? error.message : String(error)));
-			}
+			const prompt = matched
+				? antigravityDeltaPrompt(formatAntigravityConversation(context.messages.filter((message) => message.role !== "system").slice(matched.syncedCount)))
+				: fitAntigravityPrompt(input.systemPrompt, context.messages).prompt;
+			void start({
+				turn,
+				model: modelArg,
+				input,
+				messages: context.messages,
+				prompt,
+				configHash,
+				resumeSessionId: matched?.cliSessionId,
+				options,
+			}).catch(error => turn.fail(error instanceof Error ? error.message : String(error)));
 		}
 		return turn.stream;
 	};

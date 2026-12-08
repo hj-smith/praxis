@@ -229,6 +229,7 @@ export function DevicePairingSection() {
 
 							<div className="space-y-1.5">
 								<p className="text-xs font-medium text-foreground">可用连接地址（点击选择要生成二维码的地址）</p>
+								{network?.tailscaleError && <p role="alert" className="break-words text-xs text-destructive">Tailscale · {network.tailscaleError}</p>}
 								{network?.urls?.length ? (
 									<div className="flex flex-col gap-1.5">
 										{network.urls.map((item) => (

@@ -32,7 +32,11 @@ const { claimPreparingTurn } = await import("../src/server/turn-preparation.ts")
 const { isTurnRunning } = await import("../src/server/turn-liveness.ts");
 const { runningTurn, abortTurn } = await import("../src/server/turn-runs.ts");
 const { applyParkedDismissal, takeParkedDismissal, parkDismissal } = await import("../src/server/dismissal-park.ts");
-const { preparePluginQuestionAnswer, preparePluginQuestionDismissal } = await import("../src/server/plugin-questions.ts");
+const { preparePluginQuestionSubmission, preparePluginQuestionDismissal } = await import("../src/server/plugin-questions.ts");
+function submitUngradedQuestion(...[record, input, resolve]: Parameters<typeof preparePluginQuestionSubmission>) {
+	return preparePluginQuestionSubmission(record, input, resolve).finish(record);
+}
+
 const { pendingPluginQuestionOf, newUserMessage, danglingQuestionOf, activeProblemOf } = await import("../src/core/native-messages.ts");
 const { dismissedAnswer } = await import("../src/core/index.ts");
 const { subscribe } = await import("../src/core/events.ts");
@@ -79,7 +83,7 @@ function delayedPost(id: string, input: unknown) {
 	return { response, release: () => release.resolve(), started: Promise.race([started.promise, response.then(r => { throw new Error(`Body was not read: ${r.status}`); })]) };
 }
 function answer(messages: LhMessage[], snapshot: PluginQuestionSnapshot): LhMessage[] {
-	return preparePluginQuestionAnswer({ id: "fixture", messages }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: "code" }, () => ({ status: "available", definition: { id: "code", contractVersion: 1 } as NativePluginQuestionDefinition, signal: new AbortController().signal, requireActive() {} }));
+	return submitUngradedQuestion({ id: "fixture", messages }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: "code" }, () => ({ status: "available", definition: { id: "code", contractVersion: 1 } as NativePluginQuestionDefinition, signal: new AbortController().signal, requireActive() {} }));
 }
 
 test("valid owned plugin dismissal parks before synchronously aborting, without writing until settlement", async t => {

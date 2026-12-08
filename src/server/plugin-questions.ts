@@ -141,13 +141,6 @@ export function preparePluginQuestionSubmission(record: { id: string; messages: 
 	};
 }
 
-/** Historical synchronous callers can only submit saved ungraded questions. */
-export function preparePluginQuestionAnswer(record: { id: string; messages: LhMessage[] }, input: PluginQuestionAnswerInput, resolve: QuestionTypeResolver): LhMessage[] {
-	const prepared = preparePluginQuestionSubmission(record, input, resolve);
-	if (prepared.grade) throw new ChatInputError("This question requires grading before acceptance");
-	return prepared.finish(record);
-}
-
 /** Projection verifies real native occurrence and genuine bound results, never metadata alone. */
 function unreadablePending(messages: readonly LhMessage[]): { occurrence: PluginQuestionOccurrence; questionId?: string; quietEligible: boolean } | undefined {
 	const call = pluginQuestionCallsOf(messages).find(call => call.status === "unreadable");

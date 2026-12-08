@@ -30,7 +30,7 @@ const { POST: exchange } = await import("../app/api/device-pair/exchange/route.t
 const { GET: ping } = await import("../app/api/device-pair/ping/route.ts");
 const { DELETE: revoke } = await import("../app/api/device-pair/devices/[id]/route.ts");
 const { GET: health } = await import("../app/api/health/route.ts");
-const { createPairingCode, getPairingState, listDevices, setPairingEnabled } = await import("../src/server/device-pairing.ts");
+const { createPairingCode, getPairingState, setPairingEnabled } = await import("../src/server/device-pairing.ts");
 
 function request(path: string, method = "GET", headers: Record<string, string> = {}, body?: unknown) {
 	return new NextRequest(origin + path, {
@@ -115,11 +115,11 @@ test("exchanges once, stores only the hash, admits learning routes, and refuses 
 	const raw = readFileSync(join(data, "device-tokens.json"), "utf8");
 	assert.ok(raw.includes(createHash("sha256").update(token).digest("hex")));
 	assert.ok(!raw.includes(token));
-	assert.ok(!JSON.stringify(listDevices()).includes("tokenHash"));
+	assert.ok(!JSON.stringify(getPairingState().devices).includes("tokenHash"));
 	const pingRequest = request("/api/device-pair/ping", "GET", bearer(token));
 	assert.equal(proxy(pingRequest).headers.get("x-middleware-next"), "1");
 	assert.deepEqual(await ping(pingRequest).json(), { ok: true, serverName, protocolVersion, deviceId, deviceName: "试用手机" });
-	assert.ok(listDevices().find(device => device.id === deviceId)?.lastUsedAt);
+	assert.ok(getPairingState().devices.find(device => device.id === deviceId)?.lastUsedAt);
 	assert.equal(ping(request("/api/device-pair/ping", "GET", { "x-praxis-device-token": token })).status, 200);
 	assert.equal(ping(request("/api/device-pair/ping", "GET", bearer("wrong"))).status, 401);
 	for (const path of ["/api/health", "/api/chats", "/api/chats/123", "/api/graph/nodes", "/api/review/queue", "/api/language/story",
@@ -169,5 +169,5 @@ test("exchanges once, stores only the hash, admits learning routes, and refuses 
 	assert.equal((await revoke(request(`/api/device-pair/devices/${deviceId}`, "DELETE", desktop), context)).status, 200);
 	assert.equal(ping(pingRequest).status, 401);
 	assert.equal(proxy(request("/api/chats", "GET", bearer(token))).status, 403);
-	assert.ok(listDevices().find(device => device.id === deviceId)?.revokedAt);
+	assert.ok(getPairingState().devices.find(device => device.id === deviceId)?.revokedAt);
 });

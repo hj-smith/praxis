@@ -2,9 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
-import { comparisonPath, resolvePolicy, type FileAccessPolicy } from "../agent/tools/file-access.ts";
-import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
-import { fileAccessPolicy } from "./file-access.ts";
+import { comparisonPath } from "../agent/tools/file-access.ts";
 import { readLibrarySources } from "./library.ts";
 import {
 	extractOfficePages,
@@ -35,7 +33,7 @@ export interface LibraryPreviewPayload {
 	ext: string;
 	page: number;
 	totalPages: number;
-	unverified: true;
+
 	kind: "pdf" | "office" | "text";
 	pageImageDataUrl?: string;
 	figures?: PdfPageFigure[];
@@ -50,7 +48,7 @@ export interface LibraryPreviewSourceRef {
 export interface LibraryPreviewDependencies {
 	librarySources: () => ReadonlyArray<LibraryPreviewSourceRef>;
 	graphSources: () => ReadonlyArray<LibraryPreviewSourceRef>;
-	policy: () => FileAccessPolicy;
+
 	readSource: (filePath: string) => Promise<Buffer>;
 	renderPdfPage: (filePath: string, pageNumber: number, options?: RenderPdfPagePreviewOptions) => Promise<PdfPagePreviewResult>;
 }
@@ -121,11 +119,6 @@ function canonicalKey(filePath: string): string {
 	return process.platform === "win32" ? comp.toLowerCase() : comp;
 }
 
-function hasPathTraversal(rawPath: string): boolean {
-	if (rawPath.includes("\0")) return true;
-	return /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawPath);
-}
-
 export function splitTextPages(text: string): string[] {
 	const normalized = text.replace(/\r\n?/g, "\n");
 	if (normalized.includes("\f")) {
@@ -159,17 +152,11 @@ export async function indexHtmlSource(sourceId: string, rawBytes: Buffer, toMark
 	return (toMarkdown ?? xhtmlToMarkdown)(html);
 }
 
-interface AuthorizedEntry {
-	canonical: string;
-	displayPath: string;
-	ids: Set<string>;
-}
-
 export function createLibraryPreviewService(options: Partial<LibraryPreviewDependencies> = {}) {
 	const deps: LibraryPreviewDependencies = {
 		librarySources: () => readLibrarySources(),
 		graphSources: () => stores.graphStore.readSources(),
-		policy: fileAccessPolicy,
+
 		readSource: (filePath) => fs.readFile(filePath),
 		renderPdfPage: renderPdfPagePreview,
 		...options,
@@ -181,132 +168,34 @@ export function createLibraryPreviewService(options: Partial<LibraryPreviewDepen
 		const rawFilePath = url.searchParams.get("filePath")?.trim() ?? "";
 		const rawPage = url.searchParams.get("page")?.trim() ?? "1";
 
-		if (rawSourceId.includes("\0") || hasPathTraversal(rawFilePath)) {
-			return Response.json(
-				{ ok: false, error: "Forbidden: invalid or traversal source path" },
-				{ status: 403 },
-			);
-		}
-		if (!rawSourceId && !rawFilePath) {
-			return Response.json(
-				{ ok: false, error: "Missing sourceId or filePath parameter" },
-				{ status: 400 },
-			);
-		}
-
-		let resolvedPolicy: ReturnType<typeof resolvePolicy>;
-		try {
-			resolvedPolicy = resolvePolicy(deps.policy());
-		} catch {
-			return Response.json(
-				{ ok: false, error: "Forbidden: file access policy unavailable" },
-				{ status: 403 },
-			);
-		}
-
-		const byKey = new Map<string, AuthorizedEntry>();
-		const byId = new Map<string, AuthorizedEntry>();
-		const combinedSources = [...deps.graphSources(), ...deps.librarySources()];
-
-		for (const src of combinedSources) {
-			if (!src?.filePath || hasPathTraversal(src.filePath)) continue;
-			try {
-				const canonical = resolveSourcePath(src.filePath, resolvedPolicy);
-				const key = canonicalKey(canonical);
-				let entry = byKey.get(key);
-				if (!entry) {
-					entry = { canonical, displayPath: src.filePath, ids: new Set() };
-					byKey.set(key, entry);
-				}
-				if (src.id) {
-					entry.ids.add(src.id);
-					byId.set(src.id, entry);
-				}
-			} catch {
-				// Protected or revoked paths are never authorized.
-			}
-		}
-
-		const cleanSourceId = rawSourceId.includes(":") ? rawSourceId.split(":")[0]! : rawSourceId;
-		let authorized: AuthorizedEntry | undefined;
-
-		if (rawFilePath) {
-			if (!path.isAbsolute(rawFilePath) && !rawFilePath.startsWith("~")) {
-				return Response.json(
-					{ ok: false, error: "Forbidden: relative paths are not permitted" },
-					{ status: 403 },
-				);
-			}
-			let requestedCanonical: string;
-			try {
-				requestedCanonical = resolveSourcePath(rawFilePath, resolvedPolicy);
-			} catch {
-				return Response.json(
-					{ ok: false, error: "Forbidden: source path denied by security policy" },
-					{ status: 403 },
-				);
-			}
-			authorized = byKey.get(canonicalKey(requestedCanonical));
-			if (!authorized) {
-				return Response.json(
-					{ ok: false, error: "Forbidden: file is not a registered library or imported source" },
-					{ status: 403 },
-				);
-			}
-			if (cleanSourceId) {
-				const idMatch = byId.get(cleanSourceId);
-				if (idMatch && idMatch.canonical !== authorized.canonical) {
-					return Response.json(
-						{ ok: false, error: "Forbidden: sourceId does not match registered filePath" },
-						{ status: 403 },
-					);
-				}
-				if (!idMatch && cleanSourceId.startsWith("src_") && !authorized.ids.has(cleanSourceId)) {
-					return Response.json(
-						{ ok: false, error: "Forbidden: unregistered sourceId" },
-						{ status: 403 },
-					);
-				}
-			}
-		} else {
-			authorized = byId.get(cleanSourceId);
-			if (!authorized) {
-				return Response.json(
-					{ ok: false, error: "Forbidden: unregistered sourceId" },
-					{ status: 403 },
-				);
-			}
-		}
-
-		let stat: Awaited<ReturnType<typeof fs.stat>>;
-		try {
-			stat = await fs.stat(authorized.canonical);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-				return Response.json({ ok: false, error: "Source file not found on disk" }, { status: 404 });
-			}
-			return Response.json({ ok: false, error: (error as Error).message }, { status: 500 });
-		}
-		if (!stat.isFile()) {
-			return Response.json({ ok: false, error: "Forbidden: target is not a regular file" }, { status: 403 });
-		}
+		const sources = [...deps.librarySources(), ...deps.graphSources()];
+		// Old reader links can still identify the same registered file by path.
+		const sourceId = rawSourceId.split(":")[0];
+		const source = sourceId
+			? sources.find((entry) => entry.id === sourceId)
+			: sources.find((entry) => rawFilePath && canonicalKey(entry.filePath) === canonicalKey(rawFilePath));
+		if (!source) return Response.json({ ok: false, error: `找不到已登记的资料：${sourceId || rawFilePath}` }, { status: 404 });
+		const file = source.filePath;
 
 		const parsedPage = Number.parseInt(rawPage, 10);
 		const requestedPage = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
-		const ext = path.extname(authorized.canonical).toLowerCase();
-		const title = path.basename(authorized.displayPath);
+		const ext = path.extname(file).toLowerCase();
+		const title = path.basename(file);
 
 		try {
+			if (!(await fs.stat(file)).isFile()) {
+				return Response.json({ ok: false, error: `资料路径不是文件：${file}` }, { status: 404 });
+			}
 			if (ext === ".pdf") {
-				const rendered = await deps.renderPdfPage(authorized.canonical, requestedPage);
+				const rendered = await deps.renderPdfPage(file, requestedPage);
 				const payload: LibraryPreviewPayload = {
 					ok: true,
 					title,
-					filePath: authorized.displayPath,
+					filePath: file,
 					ext,
 					page: rendered.page,
 					totalPages: rendered.totalPages,
-					unverified: true,
+
 					kind: "pdf",
 					pageImageDataUrl: rendered.pageImageDataUrl,
 					figures: rendered.figures,
@@ -315,7 +204,7 @@ export function createLibraryPreviewService(options: Partial<LibraryPreviewDepen
 				return Response.json(payload);
 			}
 
-			const rawBytes = await deps.readSource(authorized.canonical);
+			const rawBytes = await deps.readSource(file);
 			if (OFFICE_PREVIEW_EXTENSIONS.has(ext)) {
 				const officePages = extractOfficePages(ext, rawBytes);
 				const totalPages = Math.max(1, officePages.length);
@@ -326,11 +215,11 @@ export function createLibraryPreviewService(options: Partial<LibraryPreviewDepen
 				const payload: LibraryPreviewPayload = {
 					ok: true,
 					title,
-					filePath: authorized.displayPath,
+					filePath: file,
 					ext,
 					page: resolvedPage,
 					totalPages,
-					unverified: true,
+
 					kind: "office",
 					textMarkdown: selected?.text ?? "",
 				};
@@ -343,19 +232,19 @@ export function createLibraryPreviewService(options: Partial<LibraryPreviewDepen
 			const payload: LibraryPreviewPayload = {
 				ok: true,
 				title,
-				filePath: authorized.displayPath,
+				filePath: file,
 				ext,
 				page: safePage,
 				totalPages,
-				unverified: true,
+
 				kind: "text",
 				textMarkdown: pages[safePage - 1] ?? "",
 			};
 			return Response.json(payload);
 		} catch (error) {
 			return Response.json(
-				{ ok: false, error: (error as Error).message || "Preview failed" },
-				{ status: 500 },
+				{ ok: false, error: error instanceof Error ? error.message : String(error) },
+				{ status: (error as NodeJS.ErrnoException).code === "ENOENT" ? 404 : 500 },
 			);
 		}
 	}

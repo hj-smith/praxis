@@ -16,18 +16,16 @@ export interface CustomAuthState {
 /** requiredConfig prevents even credential resolution until startup/runtime
  * authorization matches. Explicit UI inspection/probe authorization omits it. */
 export function customAuthState(inspectKey = false, requiredConfig?: CustomProviderSettings): CustomAuthState {
-	try {
-		const snapshot = readCustomAuth();
-		const result: CustomAuthState = { readable: true, binding: snapshot.binding, source: "none" };
-		if (!inspectKey || (requiredConfig && !customBindingMatches(requiredConfig, snapshot.binding))) return result;
-		result.fileKey = snapshot.fileKey();
-		const record = authEnvRecord();
-		const envKey = process.env.LH_IGNORE_ENV_KEYS !== "1" && record.realEnv.has(CUSTOM_PROVIDER.envVar) ? process.env[CUSTOM_PROVIDER.envVar] : undefined;
-		const fileKey = requiredConfig && snapshot.binding?.fileKeyBaseUrl !== requiredConfig.baseUrl ? undefined : result.fileKey;
-		result.source = fileKey !== undefined ? "file" : envKey !== undefined ? "env" : "none";
-		result.key = (fileKey ?? envKey)?.trim() || undefined;
-		return result;
-	} catch { return { readable: false, source: "none" }; }
+	const snapshot = readCustomAuth();
+	const result: CustomAuthState = { readable: true, binding: snapshot.binding, source: "none" };
+	if (!inspectKey || (requiredConfig && !customBindingMatches(requiredConfig, snapshot.binding))) return result;
+	result.fileKey = snapshot.fileKey();
+	const record = authEnvRecord();
+	const envKey = process.env.LH_IGNORE_ENV_KEYS !== "1" && record.realEnv.has(CUSTOM_PROVIDER.envVar) ? process.env[CUSTOM_PROVIDER.envVar] : undefined;
+	const fileKey = requiredConfig && snapshot.binding?.fileKeyBaseUrl !== requiredConfig.baseUrl ? undefined : result.fileKey;
+	result.source = fileKey !== undefined ? "file" : envKey !== undefined ? "env" : "none";
+	result.key = (fileKey ?? envKey)?.trim() || undefined;
+	return result;
 }
 export function customKeyAuthorized(cp: CustomProviderSettings | undefined, state: CustomAuthState): boolean {
 	return cp?.authMode === "apiKey" && state.readable && customBindingMatches(cp, state.binding) && Boolean(state.key) && (state.source === "env" || state.binding?.fileKeyBaseUrl === cp?.baseUrl);

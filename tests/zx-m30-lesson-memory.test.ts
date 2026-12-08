@@ -206,7 +206,6 @@ describe("ZX-M30 structured lesson memory (L1 state board + L2 frozen stations)"
 			misconceptions: [{
 				id: "m1",
 				summary: "以为跨行转账直接划转客户存款而非央行准备金",
-				learnerQuote: "",
 				status: "recheck",
 				resolutionNote: "已用银行间只认央行欠条类比纠正，待下站复测",
 			}],

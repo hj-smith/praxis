@@ -61,7 +61,7 @@ import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts"
 import { applyParkedDismissal } from "./dismissal-park.ts";
 import { sideConversationEntries } from "../core/side-chat.ts";
 import { sideChats, type SideChatService } from "./side-chat.ts";
-import { SIDE_CONTEXT_BUDGET_ERROR, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
+import { sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
 import { registerTurn, rememberTurnFailure, unregisterTurn } from "./turn-runs.ts";
 import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-service.ts";
 import { storeFileErrorResponse } from "../store/read-file.ts";
@@ -448,15 +448,14 @@ export async function handleChatInput(
 		const savedIds = new Set(saved.map((message) => message.id));
 		const reportHistory = saved.length ? [...saved, ...live.filter((message) => !savedIds.has(message.id))] : live;
 		const window = sideContextWindow(reportHistory, conversationEngine.model, contextWindow, input.type === "retry");
-		return window === undefined ? thresholdTokens : Math.max(1, window - Math.min(COMPACTION_RESERVE_TOKENS, conversationEngine.model.maxTokens));
+		return window === undefined ? undefined : Math.max(1, window - Math.min(COMPACTION_RESERVE_TOKENS, conversationEngine.model.maxTokens));
 	};
 	const fitGraphContextForTurn = (messages: readonly LhMessage[]) =>
-		fitGraphContext(pruneOldToolResults(messages), contextBudget(messages), systemPromptTokens, estimateModel);
+		fitGraphContext(pruneOldToolResults(messages), contextBudget(messages) ?? thresholdTokens, systemPromptTokens, estimateModel);
 	const fitsSideContext = (messages: readonly LhMessage[]) => {
 		const live = messages.filter((message) => (message as { role: string }).role !== "system");
-		return projectedContextTokens(live, systemPromptTokens, estimateModel) <= contextBudget(live);
+		return projectedContextTokens(live, systemPromptTokens, estimateModel) <= (contextBudget(live) ?? Infinity);
 	};
-	const sideBudgetError = () => new Error(SIDE_CONTEXT_BUDGET_ERROR);
 	const beforeCompaction = record.messages;
 	const isAntigravity = conversation.provider === ANTIGRAVITY_PROVIDER;
 	const isClaudeCode = conversation.provider === CLAUDE_CODE_PROVIDER;
@@ -708,20 +707,6 @@ export async function handleChatInput(
 	// Prospectively check new exchanges from ALL threads for early automatic
 	// refusal. This snapshot does not authorize the final assembled request;
 	// SDK preparation re-collects live text and validates queued steering too.
-	const sideContextSnapshots = sideContext.snapshot(chatId);
-	const afterInput = [...record.messages, ...appends];
-	const sideQuestions = hasUnresolvedQuestion(afterInput) ? [] : sideConversationEntries({
-		messages: record.messages, sideChats: sideContextSnapshots,
-	}, afterInput);
-	const withSideQuestions = appends[0]?.role === "toolResult" ? [...appends, ...sideQuestions] : [...sideQuestions, ...appends];
-	const prospective = [...record.messages, ...withSideQuestions].filter((message) => !retryOmissions.has(message.id));
-	const sideContextBlocked = sideQuestions.length > 0 && !fitsSideContext(fitGraphContextForTurn(prospective));
-	// An automatic batch has not been admitted; refuse it without persisting
-	// its markers. Its existing caller retains/restores the queued work.
-	if (sideContextBlocked && isSubscriptionProvider(conversation.provider) && input.type === "steers") {
-		endTurn(chatId);
-		return new Response(sideBudgetError().message, { status: 400 });
-	}
 	// Only the learner/automatic input is write-ahead. Raw exchanges are
 	// already durable in sideChats; their delivery entries join the SDK
 	// request at its preparation boundary, and publish only if admitted.
@@ -834,7 +819,6 @@ export async function handleChatInput(
 		},
 		restoreAutomatic: (automaticIds, retainedIds) => restoreUncommittedAutomatic(chatId, constructed, automaticIds, retainedIds),
 	});
-	let pendingSideBudgetError: Error | undefined;
 	const agentOpts: AgentBuildOptions = {
 		recall, // [recall] Closure injection keeps server/store imports out of agents.
 		illustrate: (input) => runIllustrate(input),
@@ -845,23 +829,18 @@ export async function handleChatInput(
 		requestCycle,
 		messages: asAgentMessages(agentMessages),
 		validateContext: (messages) => {
-			// This is the SDK's ACTUAL request, after both prepared references
-			// and already-drained steering have joined it. A pre-queue estimate
-			// cannot authorize this combined payload.
-			preparedSideIds = new Set(messages.map((message) => (message as LhMessage).id).filter((id) => tentativeSideIds.has(id)));
-			if (pendingSideBudgetError || (preparedSideIds.size > 0 && !fitsSideContext(messages as readonly LhMessage[]))) {
-				pendingSideBudgetError = sideBudgetError();
-				const rejected = new Set([...tentativeSideIds].filter((id) => !admittedSideIds.has(id)));
-				// Only unadmitted reference entries are withdrawn from transient
-				// loop state. No saved prefix, learner steer or completed tool is removed.
-				constructed.state.messages = constructed.state.messages.filter((message) => !rejected.has((message as LhMessage).id));
-				requestCycle?.rejectLocalRequest(rejected);
-				throw pendingSideBudgetError;
+			preparedSideIds = new Set(messages.map((message) => (message as LhMessage).id)
+				.filter((id) => tentativeSideIds.has(id) && !admittedSideIds.has(id)));
+			if (preparedSideIds.size > 0 && !fitsSideContext(messages as readonly LhMessage[])) {
+				const deferred = preparedSideIds;
+				preparedSideIds = new Set();
+				const keep = (message: (typeof messages)[number]) => !deferred.has((message as LhMessage).id);
+				constructed.state.messages = constructed.state.messages.filter(keep);
+				return messages.filter(keep);
 			}
-			if (!requestCycle) admitSideContext(); // BYOK has no subscription admission gate
+			if (!requestCycle) admitSideContext();
 		},
 		contextUpdates: (messages) => {
-			pendingSideBudgetError = undefined;
 			const current = stores.chatStore.getChat(chatId);
 			if (!current) return [];
 			const saved = new Set(current.messages.map((message) => message.id));
@@ -876,7 +855,6 @@ export async function handleChatInput(
 			const history = [...current.messages, ...pending];
 			const updates = sideConversationEntries({ messages: history, sideChats: sideContext.snapshot(chatId) });
 			if (updates.length && !fitsSideContext([...live, ...updates])) {
-				pendingSideBudgetError = sideBudgetError();
 				return []; // no delivery watermark for exchanges the model cannot receive
 			}
 			for (const update of updates) tentativeSideIds.add(update.id);
@@ -1082,7 +1060,7 @@ export async function handleChatInput(
 				// beneath-threshold record is a silent no-op. Skipped under
 				// tests (the extraction precedent — scripted chats are
 				// fixtures; the service itself is pinned directly).
-				if (process.env.NODE_ENV !== "test" && !pendingSideBudgetError && (!requestCycle || requestCycle.dispatched)) {
+				if (process.env.NODE_ENV !== "test" && (!requestCycle || requestCycle.dispatched)) {
 					kickStationMemoryFreeze(() => {
 						const fresh = effectiveSettings();
 						const spec = resolveConversationSpec(stores.chatStore.getChat(chatId)?.settings, fresh.models.strong);
@@ -1164,6 +1142,8 @@ export async function handleChatInput(
 			return Response.json({ ok: true });
 		}
 		if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
+		const storeError = storeFileErrorResponse(err);
+		if (storeError) return storeError;
 		if (preparation?.signal.aborted) {
 			return Response.json({ error: preparation.signal.reason instanceof Error ? preparation.signal.reason.message : "Question unavailable" }, { status: 409 });
 		}

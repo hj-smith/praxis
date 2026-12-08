@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
-import { getAntigravityBinary, inspectAntigravityInstallation } from "../agent/antigravity/installation.ts";
+import { inspectAntigravityInstallation } from "../agent/antigravity/installation.ts";
 import { claudeCommand, getClaudeBinary } from "../agent/claude-code/binary.ts";
 import { inspectClaudeInstallation } from "../agent/claude-code/installation.ts";
 import { externalCliEnv } from "../core/auth-env.ts";
 import type { AntigravityStatus } from "../core/contracts/antigravity.ts";
 import type { ClaudeCodeStatus } from "../core/contracts/claude-code.ts";
-import { readSettings, writeSettings } from "../store/settings.ts";
+import { readSettings } from "../store/settings.ts";
 import { initAuthEnv } from "./keys.ts";
 
 export const ANTIGRAVITY_INSTALL_URL = "https://antigravity.google/docs/getting-started/?tab=cli";
@@ -52,31 +52,6 @@ export async function inspectClaudeSignedIn(findBinary = getClaudeBinary): Promi
 	});
 }
 
-let lastSpeechAutoCheckAt = 0;
-const SPEECH_AUTO_CHECK_TTL_MS = 15_000;
-
-export async function maybeAutoEnableAntigravitySpeech(
-	inspect = inspectAntigravityInstallation,
-	findBinary = getAntigravityBinary,
-): Promise<boolean> {
-	const current = readSettings();
-	if (current?.antigravity?.enabled === true) return findBinary() !== null;
-	if (current?.antigravity?.enabled === false) return false;
-	if (!findBinary()) return false;
-	const now = Date.now();
-	if (now - lastSpeechAutoCheckAt < SPEECH_AUTO_CHECK_TTL_MS) return false;
-	lastSpeechAutoCheckAt = now;
-	initAuthEnv();
-	const status = await inspect();
-	if (status.state !== "ready") return false;
-	const latest = readSettings() ?? { version: 1 };
-	if (latest.antigravity?.enabled === false) return false;
-	if (latest.antigravity?.enabled !== true) {
-		writeSettings({ ...latest, antigravity: { enabled: true } });
-	}
-	return true;
-}
-
 export async function inspectExternalClis(options?: {
 	inspectAntigravity?: typeof inspectAntigravityInstallation;
 	inspectClaude?: typeof inspectClaudeInstallation;
@@ -93,19 +68,12 @@ export async function inspectExternalClis(options?: {
 
 	const settings = readSettings() ?? { version: 1 };
 	const explicitlyDisabled = settings.antigravity?.enabled === false;
-	let agyEnabled = settings.antigravity?.enabled === true;
-	let autoEnabled = false;
-	if (!agyEnabled && !explicitlyDisabled && agyStatus.state === "ready") {
-		writeSettings({ ...settings, antigravity: { enabled: true } });
-		agyEnabled = true;
-		autoEnabled = true;
-	}
 
 	return {
 		antigravity: {
-			enabled: agyEnabled,
+			enabled: settings.antigravity?.enabled === true,
 			explicitlyDisabled,
-			autoEnabled,
+			autoEnabled: false,
 			installed: agyStatus.state !== "not-found",
 			signedIn: agyStatus.state === "ready",
 			status: agyStatus,

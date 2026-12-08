@@ -6,8 +6,10 @@ import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { parseAntigravityLine } from "../agent/antigravity/cli-events.ts";
-import { logAntigravityInput } from "../agent/antigravity/input.ts";
-import { getAntigravityBinary, needsAntigravityLogin } from "../agent/antigravity/installation.ts";
+import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
+import { readSettings } from "../store/settings.ts";
+import { readModelServices } from "../core/model-services.ts";
+import { getAntigravityBinary, inspectAntigravityInstallation, needsAntigravityLogin } from "../agent/antigravity/installation.ts";
 import { stopProcessTree } from "../agent/antigravity/process-tree.ts";
 import { externalCliEnv } from "../core/auth-env.ts";
 import type { DirectSpeechFeedback, SpeechObservation } from "../core/contracts/language.ts";
@@ -86,7 +88,7 @@ const launch = (binary: string, args: string[], cwd: string) => spawn(binary, ar
 });
 
 export function createAntigravitySpeechWorker({
-	findBinary = getAntigravityBinary, spawnCli = launch, timeoutMs = 45_000, idleMs = 600_000, maxTurns = 20,
+	findBinary = getAntigravityBinary, spawnCli = launch, inspectModels = inspectAntigravityInstallation, timeoutMs = 45_000, idleMs = 600_000, maxTurns = 20,
 } = {}) {
 	let worker: Worker | undefined;
 	let closing: Promise<void> | undefined;
@@ -116,7 +118,14 @@ export function createAntigravitySpeechWorker({
 	async function start(): Promise<Worker> {
 		const binary = findBinary();
 		if (!binary) throw failed("Standalone Antigravity CLI was not found");
-		const model = process.env.PRAXIS_SPEECH_ANTIGRAVITY_MODEL?.trim() || "gemini-4-hydrogen-low";
+		const configured = readModelServices(readSettings()).defaults.language;
+		let model = process.env.PRAXIS_SPEECH_ANTIGRAVITY_MODEL?.trim() || (configured?.provider === ANTIGRAVITY_PROVIDER ? configured.id : "");
+		if (!model) {
+			const status = await inspectModels(() => binary);
+			if (status.state === "not-signed-in") throw new DirectAudioError("antigravity_not_signed_in", "Antigravity CLI 未登录");
+			if (status.state !== "ready") throw failed(status.state === "check-failed" ? status.error ?? "Antigravity 模型列表为空" : "找不到 Antigravity CLI");
+			model = status.models[0]!.id;
+		}
 		const cwd = await mkdtemp(join(tmpdir(), "praxis-agy-speech-"));
 		const audioDir = join(cwd, "audio"), settings = join(cwd, "settings.json");
 		try {
@@ -153,9 +162,10 @@ export function createAntigravitySpeechWorker({
 			return await new Promise<ReturnType<typeof parseDirectAudioFeedback>>((resolve, reject) => {
 				const abort = () => reject(signal.reason);
 				signal.addEventListener("abort", abort, { once: true });
-				const cliFailure = (error: string) => needsAntigravityLogin(error + "\n" + stderr)
-					? new DirectAudioError("antigravity_not_signed_in", "Sign in to the standalone Antigravity CLI")
-					: failed("Antigravity could not listen to the recording");
+				const cliFailure = (error: string) => {
+					const detail = [error, stderr.trim()].filter(Boolean).join("\n");
+					return new DirectAudioError(needsAntigravityLogin(detail) ? "antigravity_not_signed_in" : "direct_audio_failed", detail || `Antigravity CLI exited (${child.exitCode ?? child.signalCode})`);
+				};
 				const closed = () => reject(cliFailure(""));
 				child.once("close", closed);
 				lines.on("line", (line) => {
@@ -175,10 +185,9 @@ export function createAntigravitySpeechWorker({
 					}
 				});
 				const prompt = speechPrompt(path, input);
-				logAntigravityInput("speech-audio", current.model, prompt);
 				child.stdin.write(JSON.stringify({
 					event: "user", message: { role: "user", content: [{ type: "text", text: prompt }] },
-				}) + "\n", (error) => { if (error) reject(cliFailure("")); });
+				}) + "\n", (error) => { if (error) reject(cliFailure(error.message)); });
 				const release = () => {
 					signal.removeEventListener("abort", abort);
 					child.removeListener("close", closed);
@@ -208,8 +217,7 @@ export function createAntigravitySpeechWorker({
 			return { ...feedback, model: current.model };
 		} catch (cause) {
 			force = true;
-			if (cause instanceof DirectAudioError) throw cause;
-			throw failed(signal.aborted ? "Antigravity audio analysis timed out or was cancelled" : "Antigravity could not analyze the audio");
+			throw cause;
 		} finally {
 			try {
 				if (worker === current && (force || ++current.turns >= maxTurns)) await close(current, force);
@@ -229,7 +237,7 @@ export function createAntigravitySpeechWorker({
 		const task = queue.then(() => run(input, signal, epoch));
 		queue = task.then(() => {}, () => {});
 		return new Promise<Awaited<typeof task>>((resolve, reject) => {
-			const abort = () => reject(failed("Antigravity audio analysis timed out or was cancelled"));
+			const abort = () => reject(signal.reason);
 			signal.addEventListener("abort", abort, { once: true });
 			if (signal.aborted) abort();
 			void task.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
@@ -274,8 +282,4 @@ export function analyzeAntigravityAudio(input: AnalyzeInput) {
 		}
 	}
 	return globals.praxisAntigravitySpeechWorker.analyze(input);
-}
-
-export async function shutdownAntigravitySpeechWorker(): Promise<void> {
-	await globals.praxisAntigravitySpeechWorker?.shutdown();
 }

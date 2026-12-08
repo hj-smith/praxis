@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { createAssistantMessageEventStream, normalizeContext, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { PiEngine } from "../src/agent/models.ts";
 import { isModelQuotaError, withQuotaBackup } from "../src/agent/quota-backup.ts";
-import { ANTIGRAVITY_INPUT_TOO_LONG } from "../src/agent/antigravity/input.ts";
 
 const context = normalizeContext({ messages: [{ role: "user", content: "同一轮的输入", timestamp: 1 }] });
 
@@ -65,12 +64,12 @@ test("a non-quota failure does not retry and a failed backup ends the turn", asy
 
 test("long input overflow does not switch to a backup model", async () => {
 	const calls: unknown[] = [];
-	const primary = scripted("Antigravity", ANTIGRAVITY_INPUT_TOO_LONG, calls);
+	const primary = scripted("Antigravity", "Provider context length exceeded", calls);
 	const backup = scripted("Grok", undefined, calls);
 	const { engine } = withQuotaBackup(primary, async () => backup);
 	const result = await engine.streamFn(engine.model, context, { apiKey: "primary-only" }).result();
 	assert.equal(result.stopReason, "error");
 	assert.equal(result.model, "Antigravity");
-	assert.equal(result.errorMessage, ANTIGRAVITY_INPUT_TOO_LONG);
+	assert.equal(result.errorMessage, "Provider context length exceeded");
 	assert.deepEqual(calls, [{ id: "Antigravity", request: context, apiKey: "primary-only" }]);
 });

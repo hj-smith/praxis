@@ -8,6 +8,7 @@ import { readCustomAuth } from "../store/auth.ts";
 import { customAuthState, customKeyAuthorized, persistCustomAuth } from "./custom-provider-auth.ts";
 import { authEnvRecord } from "../core/auth-env.ts";
 import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
+import { StoreFileError, storeFileErrorResponse } from "../store/read-file.ts";
 import { type CustomAuthBinding } from "../core/custom-provider-auth.ts";
 import { discoverModels, mergeManualModels, syncCustomProvider } from "./custom-provider.ts";
 import { setGatewayModels } from "./gateway-models.ts";
@@ -27,13 +28,17 @@ export function customProviderGet(request: Request): Response {
 	const inspect = new URL(request.url).searchParams.get("authMode") === "apiKey";
 	const record = readSettings();
 	const cp = record?.customProvider;
-	const auth = customAuthState(inspect || cp?.authMode === "apiKey");
-	return response({
-		baseUrl: cp?.baseUrl ?? "", authMode: cp?.authMode ?? "keyless",
-		...customModelSettings(cp ? savedCustomServiceModels(cp, customService(record)?.models) : []),
-		keyPresent: Boolean(auth.key), keySource: auth.source,
-		keyReuseRequired: Boolean(auth.key) && !customKeyAuthorized(cp, auth),
-	});
+	try {
+		const auth = customAuthState(inspect || cp?.authMode === "apiKey");
+		return response({
+			baseUrl: cp?.baseUrl ?? "", authMode: cp?.authMode ?? "keyless",
+			...customModelSettings(cp ? savedCustomServiceModels(cp, customService(record)?.models) : []),
+			keyPresent: Boolean(auth.key), keySource: auth.source,
+			keyReuseRequired: Boolean(auth.key) && !customKeyAuthorized(cp, auth),
+		});
+	} catch (error) {
+		return storeFileErrorResponse(error) ?? failure(error instanceof Error ? error.message : String(error), 500);
+	}
 }
 
 /** Auth pair FIRST, matching config nonce SECOND. Any interrupted/failed
@@ -44,7 +49,11 @@ function commit(cp: CustomProviderSettings | undefined, service?: ModelService, 
 	const settings = readModelServices(latest, true);
 	const providers = settings.providers.filter(provider => provider.id !== "custom");
 	if (service) providers.push(service);
-	const oldAuth = binding && customAuthState().readable ? readCustomAuth() : undefined;
+	let oldAuth: ReturnType<typeof readCustomAuth> | undefined;
+	if (binding) {
+		try { oldAuth = readCustomAuth(); }
+		catch (error) { if (!(error instanceof StoreFileError) || !fileKey) throw error; }
+	}
 	let published = false;
 	try {
 		if (binding) { persistCustomAuth(binding, fileKey); published = true; }
@@ -105,7 +114,6 @@ export async function applyCustomProviderMutation(
 ): Promise<MutationResult> {
 	const record = readSettings();
 	const cp = record?.customProvider;
-	const auth = customAuthState(raw.authMode === "apiKey");
 	if (action === "purge") {
 		commit(undefined, undefined, { version: 1, id: randomBytes(16).toString("hex"), authMode: "disabled" });
 		return { ok: true };
@@ -127,6 +135,12 @@ export async function applyCustomProviderMutation(
 	const authMode = raw.authMode;
 	if (raw.key !== undefined && typeof raw.key !== "string") return rejected("API key must be a string.");
 	const supplied = typeof raw.key === "string" ? raw.key.trim() : undefined;
+	let auth: ReturnType<typeof customAuthState>;
+	try { auth = customAuthState(authMode === "apiKey"); }
+	catch (error) {
+		if (!(error instanceof StoreFileError) || !supplied) throw error;
+		auth = { readable: false, source: "none" };
+	}
 	const trustedDestination = Boolean(base && cp?.baseUrl && customKeyAuthorized(cp, auth)
 		&& new URL(cp.baseUrl).origin === new URL(base).origin);
 	// A draft can always be saved. Cross-origin key reuse needs the existing
@@ -139,7 +153,7 @@ export async function applyCustomProviderMutation(
 	const effectiveKey = authMode === "apiKey" ? supplied || (reuse ? (reuseEnv ? inheritedEnv : auth.key) : undefined) : undefined;
 	const manualModels = parseModelIds(raw.manualModels);
 	const found = base ? await discoverModels(base, effectiveKey) : undefined;
-	if (found && !found.ok && !allowDiscoveryFailure && !found.redirected && (found.fatal || found.status === 401 || found.status === 403)) {
+	if (found && !found.ok && !allowDiscoveryFailure && (found.fatal || found.status === 401 || found.status === 403)) {
 		return rejected(found.error, 502);
 	}
 	const latest = readSettings();

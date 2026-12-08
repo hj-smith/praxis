@@ -12,7 +12,7 @@ after(() => rmSync(testData, { recursive: true, force: true }));
 const { SETTINGS_FILE } = await import("../config.ts");
 const { readSettings, writeSettings } = await import("../src/store/settings.ts");
 const { authStore } = await import("../src/store/auth.ts");
-const { inspectExternalClis, maybeAutoEnableAntigravitySpeech } = await import("../src/server/external-cli.ts");
+const { inspectExternalClis } = await import("../src/server/external-cli.ts");
 const { generateEducationalImage, getIllustrateConfig } = await import("../src/server/illustrate.ts");
 const { probeLocalGateway, connectLocalGateway } = await import("../src/server/gateway-probe.ts");
 const { extractInterfaceAddresses } = await import("../src/server/network-info.ts");
@@ -30,15 +30,17 @@ beforeEach(() => {
 	delete process.env.LH_MAGPIE_API_KEY;
 });
 
-test("external CLI overview auto-enables ready Antigravity unless explicitly disabled, while keeping Claude Code opt-in", async () => {
+test("external CLI overview reports readiness without changing saved settings", async () => {
 	writeSettings({ version: 1 });
 	const first = await inspectExternalClis({
 		inspectAntigravity: async () => ({ state: "ready", models: [{ id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }] }),
 		inspectClaude: async () => ({ state: "meets-minimum", version: "2.1.337", minimumVersion: "2.1.259" }),
 		inspectClaudeAuth: async () => true,
 	});
-	assert.equal(first.antigravity.enabled, true);
-	assert.equal(first.antigravity.autoEnabled, true);
+	assert.equal(first.antigravity.enabled, false);
+	assert.equal(first.antigravity.signedIn, true);
+	assert.equal(readSettings()?.antigravity, undefined);
+	assert.equal(first.antigravity.autoEnabled, false);
 	assert.equal(first.claudeCode.installed, true);
 	assert.equal(first.claudeCode.signedIn, true);
 	assert.equal(first.claudeCode.enabled, false);
@@ -52,13 +54,6 @@ test("external CLI overview auto-enables ready Antigravity unless explicitly dis
 	assert.equal(second.antigravity.enabled, false);
 	assert.equal(second.antigravity.explicitlyDisabled, true);
 
-	writeSettings({ version: 1 });
-	const autoSpeech = await maybeAutoEnableAntigravitySpeech(
-		async () => ({ state: "ready", models: [{ id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }] }),
-		() => "C:\\fake\\agy.exe",
-	);
-	assert.equal(autoSpeech, true);
-	assert.equal(readSettings()?.antigravity?.enabled, true);
 });
 
 test("illustrate config & image generation support OpenAI key, custom OpenAI-compatible endpoint, and env fallback", async () => {
@@ -99,8 +94,7 @@ test("illustrate config & image generation support OpenAI key, custom OpenAI-com
 });
 
 test("gateway probe checks OpenAI /models shape before accepting local gateway", async () => {
-	const fakeNonGateway = await probeLocalGateway(async () => new Response("<html>other</html>", { status: 200 }));
-	assert.equal(fakeNonGateway.detected, false);
+	await assert.rejects(probeLocalGateway(async () => new Response("<html>other</html>", { status: 200 })), SyntaxError);
 
 	const realGateway = await probeLocalGateway(async () => Response.json({ object: "list", data: [{ id: "codex/gpt-6.2" }, { id: "claude-opus-5-5" }] }));
 	assert.equal(realGateway.detected, true);

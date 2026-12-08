@@ -102,7 +102,7 @@ test("voice: offline speech service yields a clear persistent error", async t =>
 	const deps = speechDependencies({ getChat: async () => { throw new Error("offline"); }, request: async () => { throw new Error("offline"); } });
 	const { jobs } = fixture(t, { analyze: deps.analyze }); const p = await jobs.prepare({ session_id: "s" }, base);
 	await jobs.upload(jobs.get(p.job_id), bytes()); const status = await terminal(jobs, p.job_id);
-	assert.equal(status.status, "error"); assert.equal(status.error?.code, "speech_unavailable"); assert.match(status.error!.message, /lh-speech/);
+	assert.equal(status.status, "error"); assert.equal(status.error?.code, "speech_unavailable"); assert.equal(status.error!.message, "offline");
 });
 test("voice: persistence survives restart, resumes analysis checkpoint without repeating ASR", async t => {
 	const dir = mkdtempSync(path.join(tmpdir(), "lh-voice-restart-")); let calls = 0;

@@ -36,7 +36,7 @@ import { createT } from "@/lib/i18n/translate";
 import { reviewSessionBody } from "@/components/review-session";
 import type { ChatListItem, LhMessage, ReviewSnapshot } from "@/src/core";
 import {
-	activeProblem, answeredFeedback, answerFromReply, describeQuestion, lastLearnerInputEnd, pendingQuestion, renderBlocks,
+	activeProblem, answeredFeedback, answerFromReply, describeQuestion, isLearnerInput, lastLearnerInputEnd, pendingQuestion, renderBlocks,
 	skipAnswer, textBlocks, type PhoneBlock, type ReplyParts,
 } from "./session-text";
 
@@ -214,9 +214,9 @@ const kindLabel = (kind?: string, language?: unknown) => language ? "语言" : k
 const sessionTitle = (title: string) => /^(间隔复习|Spaced review)/.test(title) ? "间隔复习" : title.replace(/^Practice:\s*/i, "");
 
 /** The tutor's output since `from`, plus what the learner should do next. */
-async function view(record: ChatRecord, from: number, done: boolean, before: string[] = [], render: "text" | "voice" = "text", pictures = true): Promise<ToolPayload> {
+async function view(record: ChatRecord, from: number, done: boolean, before: string[] = [], render: "text" | "voice" = "text", pictures = true, through?: number): Promise<ToolPayload> {
 	const messages = record.messages;
-	const blocks = renderBlocks(messages, from, chemUrl, (snapshotId) => `/api/chats/${record.id}/images/${snapshotId}`);
+	const blocks = renderBlocks(through === undefined ? messages : messages.slice(0, through), from, chemUrl, (snapshotId) => `/api/chats/${record.id}/images/${snapshotId}`);
 	const footer: string[] = [];
 	if (!done) {
 		footer.push("【状态】导师还在写，这不是完整回复。过十几秒调用 get_session（同一个 session_id）拿后续。");
@@ -333,12 +333,12 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 	server.registerTool("prepare_audio_upload", {
 		title: "Prepare a mobile spoken answer",
 		description: "Review scope. Create a reusable recording link for one question. The page supports resumable chunks and each completed upload queues its own analysis and transcription. Give record_url to the learner and explain that results usually take about 20 seconds after upload and longer recordings take longer. Poll get_spoken_result every 5 s up to 90 s, then speak spoken_summary. Never put Bearer credentials in a URL.",
-		inputSchema: { session_id: z.string(), prompt_text: z.string().max(10000).optional(), expected_text: z.string().max(10000).optional(), lang: z.string().max(32).default("en") },
+		inputSchema: { session_id: z.string(), prompt_text: z.string().optional(), expected_text: z.string().optional(), lang: z.string().max(32).default("en") },
 	}, run(async args => jsonContent(await voiceJobs.prepare(args, publicBaseUrl(requestHost)))));
 	server.registerTool("submit_spoken_answer", {
 		title: "Submit an agent-supplied spoken answer",
 		description: "Review scope. Supply exactly one of audio_ref (an existing voice job ID) or audio_base64 (base64 without a data URL prefix). Each audio_base64 submission queues a separate recording. Phone page uploads queue automatically. client_transcript is reference only; service recognition supplies the graded transcript. wait defaults false; true waits up to 90 s. Prefer the reusable recording link when chat voice notes have no audio file.",
-		inputSchema: { session_id: z.string(), audio_ref: z.string().optional(), audio_base64: z.string().optional(), expected_text: z.string().max(10000).optional(), stated_confidence: z.number().min(0).max(100).optional(), client_transcript: z.string().max(10000).optional(), wait: z.boolean().default(false) },
+		inputSchema: { session_id: z.string(), audio_ref: z.string().optional(), audio_base64: z.string().optional(), expected_text: z.string().optional(), stated_confidence: z.number().min(0).max(100).optional(), client_transcript: z.string().optional(), wait: z.boolean().default(false) },
 	}, run(async args => jsonContent(await voiceJobs.submit(args, publicBaseUrl(requestHost)))));
 	server.registerTool("get_spoken_result", {
 		title: "Get spoken answer status and result",
@@ -374,18 +374,22 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 		title: "List learning sessions",
 		description: "List recent LearnHarness sessions (lessons, practice, language, spaced review), newest first, with their session_id and whether one is waiting for the learner's answer. Use to let the learner pick a session to continue with get_session.",
 		inputSchema: {
-			limit: z.number().int().min(1).max(50).optional().describe("How many to list (default 10)."),
+			limit: z.number().int().positive().optional().describe("How many to list (default 10)."),
+			offset: z.number().int().nonnegative().default(0).describe("Number of matching sessions to skip."),
 			kind: z.enum(["all", "lesson", "practice", "language"]).optional().describe("Filter by kind (default all)."),
 			search: z.string().optional().describe("Only sessions whose title contains this text."),
 		},
 		annotations: { readOnlyHint: true },
-	}, run(async ({ limit, kind, search }) => {
+	}, run(async ({ limit = 10, offset, kind, search }) => {
 		let chats = await recentChats();
 		if (kind && kind !== "all") {
 			chats = chats.filter((c) => kind === "language" ? Boolean(c.language) : kind === "practice" ? c.kind === "practice" && !c.language : c.kind !== "practice" && !c.language);
 		}
 		if (search?.trim()) chats = chats.filter((c) => c.title.toLowerCase().includes(search.trim().toLowerCase()));
-		return [{ type: "text", text: chats.length ? chats.slice(0, limit ?? 10).map(chatLine).join("\n") : "没有符合条件的会话。" }];
+		const page = chats.slice(offset, offset + limit);
+		const nextOffset = offset + page.length < chats.length ? offset + page.length : null;
+		return { content: [{ type: "text", text: (page.length ? page.map((chat, index) => chatLine(chat, offset + index)).join("\n") : "没有符合条件的会话。")
+			+ (nextOffset === null ? "" : `\n下一页 offset=${nextOffset}`) }], data: { total: chats.length, next_offset: nextOffset } };
 	}));
 
 	server.registerTool("start_session", {
@@ -497,25 +501,27 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 			wait: z.boolean().default(true).describe("Phone clients: use false for an immediate status and poll get_session. True preserves the long wait."),
 			render: z.enum(["text", "voice"]).default("text"),
 			session_id: z.string().describe("The session_id to open."),
-			history: z.number().int().min(0).max(20).optional().describe("Also show this many earlier learner/tutor exchanges (default 0)."),
+			history: z.number().int().nonnegative().default(0).describe("Also show this many earlier learner/tutor exchanges (default 0)."),
+			history_offset: z.number().int().nonnegative().default(0).describe("Number of earlier exchanges to skip, newest first."),
 		},
 		annotations: { readOnlyHint: true },
-	}, run(async ({ session_id, history, wait, render }) => {
+	}, run(async ({ session_id, history, history_offset, wait, render }) => {
 		const turn = sessionTurns.get(session_id);
 		if (!wait && turn?.status === "pending") return accepted(session_id, turn);
 		if (wait && turn?.status === "pending") await turn.submission;
 		const { record, done } = wait ? await settle(session_id) : await getChat(session_id).then(record => ({ record, done: !record.turnInFlight }));
 		if (turn?.status === "error" && record.messages.length > turn.baseline) sessionTurns.delete(session_id);
 		else if (turn?.status === "error") return { content: [{ type: "text", text: turn.error! }], isError: true, httpStatus: turn.errorStatus, data: { session_id, status: turn.errorStatus === 409 ? "busy" : "error", http_status: turn.errorStatus ?? 500, cause: turn.errorCause } };
-		let from = lastLearnerInputEnd(record.messages);
-		if (history) {
-			let seen = 0;
-			for (let i = from - 2; i >= 0; i--) {
-				const role = (record.messages[i] as { role?: string }).role;
-				if (role === "user" || role === "custom") { seen++; from = i; if (seen >= history) break; }
-			}
-		}
-		return view(record, from, done, [], render, wait);
+		const latest = lastLearnerInputEnd(record.messages);
+		const earlier: number[] = [];
+		for (let i = latest - 2; i >= 0; i--) if (isLearnerInput(record.messages[i]!)) earlier.push(i);
+		const page = earlier.slice(history_offset, history_offset + history);
+		const through = history_offset && history ? earlier[history_offset - 1] ?? 0 : undefined;
+		const result = await view(record, page.at(-1) ?? (through ?? latest), done, [], render, wait, through);
+		const nextOffset = history && history_offset + page.length < earlier.length ? history_offset + page.length : null;
+		result.data = { ...result.data, history_total: earlier.length, next_history_offset: nextOffset };
+		if (nextOffset !== null) result.content.push({ type: "text", text: `更早一页 history_offset=${nextOffset}` });
+		return result;
 	}));
 
 	server.registerTool("knowledge_map", {
@@ -523,10 +529,11 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 		description: "The learner's knowledge map: the propositions (facts and principles) they have learned, grouped by topic, with each one's review state (new / learning / review), next due date and lapses, plus the reasoning chains between them. Use search to look up one subject.",
 		inputSchema: {
 			search: z.string().optional().describe("Only propositions whose name or statement contains this text."),
-			limit: z.number().int().min(1).max(200).optional().describe("Maximum propositions to list (default 40)."),
+			limit: z.number().int().positive().optional().describe("Maximum propositions to list (default 40)."),
+			offset: z.number().int().nonnegative().default(0).describe("Number of matching propositions to skip."),
 		},
 		annotations: { readOnlyHint: true },
-	}, run(async ({ search, limit }) => {
+	}, run(async ({ search, limit = 40, offset }) => {
 		interface Prop { id: string; name: string; statement: string }
 		interface Graph { propositions: Prop[]; chains: { premises: string[]; conclusion: string }[]; clusters: { id: string; label: string; members: string[] }[]; epistemic: Record<string, { status?: string }> }
 		interface Scheduled { id: string; state: string; due: string; reps: number; lapses: number }
@@ -537,7 +544,7 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 		const topicOf = new Map<string, string>();
 		for (const cluster of graph.clusters ?? []) for (const member of cluster.members) if (!topicOf.has(member)) topicOf.set(member, sessionTitle(cluster.label));
 		const byTopic = new Map<string, Prop[]>();
-		for (const p of props.slice(0, limit ?? 40)) {
+		for (const p of props.slice(offset, offset + limit)) {
 			const topic = topicOf.get(p.id) ?? "其他";
 			byTopic.set(topic, [...(byTopic.get(topic) ?? []), p]);
 		}
@@ -552,8 +559,9 @@ function buildServer(context: RequestContext, requestHost?: string): McpServer {
 				lines.push(`• ${p.name}：${p.statement}（${status}）`);
 			}
 		}
-		if (props.length > (limit ?? 40)) lines.push("", `……还有 ${props.length - (limit ?? 40)} 条，可以用 search 或调大 limit 查看。`);
-		return [{ type: "text", text: lines.join("\n") }];
+		const nextOffset = offset + limit < props.length ? offset + limit : null;
+		if (nextOffset !== null) lines.push("", `下一页 offset=${nextOffset}`);
+		return { content: [{ type: "text", text: lines.join("\n") }], data: { total: props.length, next_offset: nextOffset } };
 	}));
 
 	server.registerTool("learning_progress", {

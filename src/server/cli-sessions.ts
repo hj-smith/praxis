@@ -2,9 +2,8 @@ import * as path from "node:path";
 import { PATHS } from "../../config.ts";
 import { configureCliSessionStore, type CliSessionEntry, type CliSessionProvider, type CliSessionStore } from "../agent/cli-sessions.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
-import { readJsonIfExists } from "../store/read-file.ts";
+import { readJsonIfExists, StoreFileError } from "../store/read-file.ts";
 
-const MAX_ENTRIES = 500;
 const composite = (provider: CliSessionProvider, key: string) => `${provider}\u0000${key}`;
 
 function sessionsFile(): string {
@@ -13,12 +12,13 @@ function sessionsFile(): string {
 
 function loadEntries(file: string): Map<string, CliSessionEntry> {
 	const map = new Map<string, CliSessionEntry>();
-	let raw: unknown;
-	try { raw = readJsonIfExists(file); }
-	catch { return map; }
-	if (!raw || typeof raw !== "object" || !Array.isArray((raw as { entries?: unknown }).entries)) return map;
+	const raw: unknown = readJsonIfExists(file);
+	if (raw === undefined) return map;
+	if (!raw || typeof raw !== "object" || !Array.isArray((raw as { entries?: unknown }).entries)) {
+		throw new StoreFileError(file, "Invalid CLI session index");
+	}
 	for (const item of (raw as { entries: unknown[] }).entries) {
-		if (!item || typeof item !== "object") continue;
+		if (!item || typeof item !== "object") throw new StoreFileError(file, "Invalid CLI session entry");
 		const entry = item as Partial<CliSessionEntry>;
 		if (
 			(entry.provider === "antigravity" || entry.provider === "claude-code")
@@ -37,6 +37,8 @@ function loadEntries(file: string): Map<string, CliSessionEntry> {
 				messageHashes: entry.messageHashes,
 				updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : Date.now(),
 			});
+		} else {
+			throw new StoreFileError(file, "Invalid CLI session entry");
 		}
 	}
 	return map;
@@ -49,19 +51,15 @@ export function createFileCliSessionStore(filePath: () => string = sessionsFile)
 	const ensureLoaded = () => {
 		const file = filePath();
 		if (file !== cachedFile) {
-			cachedFile = file;
 			entries = loadEntries(file);
+			cachedFile = file;
 		}
 	};
 
 	const flush = () => {
 		const file = filePath();
-		const sorted = [...entries.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_ENTRIES);
-		if (sorted.length < entries.size) {
-			entries = new Map(sorted.map((entry) => [composite(entry.provider, entry.key), entry]));
-		}
 		try {
-			writeFileAtomicSync(file, JSON.stringify({ version: 1, entries: sorted }, null, "\t"), { allowInPlaceFallback: true });
+			writeFileAtomicSync(file, JSON.stringify({ version: 1, entries: [...entries.values()] }, null, "\t"), { allowInPlaceFallback: true });
 		} catch (error) {
 			console.error("[cli-sessions] persist failed:", error instanceof Error ? error.message : error);
 		}

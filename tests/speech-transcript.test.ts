@@ -33,26 +33,15 @@ test("keeps the cleanup assignment separate from review and uses only the chosen
 	assert.deepEqual(result, { text: "甲的说法必定不对，因为玻璃的质量没有变。", rawText: raw, postprocessed: true });
 });
 
-test("allows spoken numbers to be formatted while rejecting changed values, precision, signs and order", async (t) => {
+test("applies speech formatting even when a spoken number maps to a different written form", async (t) => {
 	writeSettings({ version: 1, modelServices: { defaults: { speechTidy: { provider: "custom", id: "fixture" } } } });
 	t.after(() => writeSettings({ version: 1 }));
-	const raw = "甲用负五点零零摄氏度测了两次两次都提高百分之八";
-	const valid = "甲用 -5.00 °C 测了 2 次，2 次都提高 8%。";
+	const raw = "二零二六年的测试范围为百分之五十到六十";
+	const text = "2026 年的测试范围为 50%–60%。";
 	const result = await improveTranscript(raw, "温度实验", "zh", {
-		complete: async () => JSON.stringify({ text: valid }),
+		complete: async () => JSON.stringify({ text }),
 	});
-	assert.equal(result.text, valid);
-	assert.equal(result.postprocessed, true);
-	for (const changed of [
-		valid.replace("2 次，2 次", "2 次"),
-		valid.replace("-5.00", "-5.0"),
-		valid.replace("8%", "9%"),
-		valid.replace("8%", "8"),
-		"甲测了 2 次，-5.00 °C 时 2 次都提高 8%。",
-	]) {
-		const unprocessed = await improveTranscript(raw, "", "zh", { complete: async () => JSON.stringify({ text: changed }) });
-		assert.deepEqual(unprocessed, { text: raw, rawText: raw, postprocessed: false });
-	}
+	assert.deepEqual(result, { text, rawText: raw, postprocessed: true });
 });
 
 test("passes question hints to the recognizer and retries cleanup on text without sending audio again", async () => {

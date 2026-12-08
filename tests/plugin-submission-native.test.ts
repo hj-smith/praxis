@@ -29,7 +29,11 @@ const { runningTurn } = await import("../src/server/turn-runs.ts");
 const { isTurnRunning } = await import("../src/server/turn-liveness.ts");
 const { dismissedAnswer } = await import("../src/core/question-core.ts");
 const { toLlmMessages } = await import("../src/core/native-messages.ts");
-const { preparePluginQuestionAnswer } = await import("../src/server/plugin-questions.ts");
+const { preparePluginQuestionSubmission } = await import("../src/server/plugin-questions.ts");
+function submitUngradedQuestion(...[record, input, resolve]: Parameters<typeof preparePluginQuestionSubmission>) {
+	return preparePluginQuestionSubmission(record, input, resolve).finish(record);
+}
+
 const { preparePluginQuestionType, clonePluginQuestionJson } = await import("../src/core/plugin-questions.ts");
 const faux = createFauxCore({});
 const provider = "native-submission-fixture";
@@ -269,16 +273,16 @@ test("plugin answer images stay outside arbitrary answer JSON and retain native 
 	const resolve = () => ({ status: "available" as const, definition, signal: new AbortController().signal, requireActive() {} });
 	const images = await prepareSubmissionImageChannels({ answer: [image()], thinking: [image()], readingThinking: [image()] }, { model });
 	const input = { type: "plugin-question-answer" as const, questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: false, images };
-	const [saved] = preparePluginQuestionAnswer(record(snapshot), input, resolve);
+	const [saved] = submitUngradedQuestion(record(snapshot), input, resolve);
 	assert.equal((saved as any).details.answer, false, "no mandatory schema keys added to JSON");
 	assert.equal(refinements, 1);
 	assert.equal((saved as any).content.filter((block: any) => block.type === "image").length, 3);
 	assert(!(saved as any).content[0].text.includes(images!.answer![0]!.data), "native bytes must not be duplicated in compact answer text");
-	assert.throws(() => preparePluginQuestionAnswer(record(snapshot), { ...input, answer: "wrong type" }, resolve));
+	assert.throws(() => submitUngradedQuestion(record(snapshot), { ...input, answer: "wrong type" }, resolve));
 	const limited: PluginQuestionSnapshot = { ...snapshot, variant: "probe", showThinking: false, input: { question: "Synthetic?", payload: {} } };
-	assert.throws(() => preparePluginQuestionAnswer(record(limited), { ...input, images: { thinking: [image()] } }, resolve), /not applicable/);
-	assert.throws(() => preparePluginQuestionAnswer(record(limited), { ...input, images: { readingThinking: [image()] } }, resolve), /not applicable/);
-	const [empty] = preparePluginQuestionAnswer(record(limited), { ...input, images: { answer: [], thinking: [], readingThinking: [] } }, resolve);
+	assert.throws(() => submitUngradedQuestion(record(limited), { ...input, images: { thinking: [image()] } }, resolve), /not applicable/);
+	assert.throws(() => submitUngradedQuestion(record(limited), { ...input, images: { readingThinking: [image()] } }, resolve), /not applicable/);
+	const [empty] = submitUngradedQuestion(record(limited), { ...input, images: { answer: [], thinking: [], readingThinking: [] } }, resolve);
 	assert.equal((empty as any).details.images, undefined);
 	assert.equal(Object.hasOwn((empty as any).details, "thinking"), false);
 	assert.equal(Object.hasOwn((empty as any).details, "readingThinking"), false);

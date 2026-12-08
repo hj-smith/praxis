@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { LibraryRoot } from "@/src/core";
+import type { NamedLibraryRoot } from "@/src/server/library";
 import { LibraryChoice } from "@/components/library-choice";
-import { LibraryDialog } from "@/components/library-dialog";
+import { LibraryDialog, LIBRARY_ADDED_EVENT } from "@/components/library-dialog";
 import { LibraryPanel } from "@/components/library-panel";
 import { LIBRARY_DROP_EVENT, LIBRARY_OPEN_EVENT } from "@/components/library-events";
 import { useT } from "@/lib/i18n";
@@ -12,18 +12,19 @@ export function LibraryHost() {
 	const t = useT();
 	const [open, setOpen] = useState(false);
 	const [paths, setPaths] = useState<string[] | null>(null);
-	const [roots, setRoots] = useState<LibraryRoot[]>([]);
+	const [roots, setRoots] = useState<NamedLibraryRoot[]>([]);
+	const [trash, setTrash] = useState<NamedLibraryRoot[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<"load" | "action" | null>(null);
+	const [error, setError] = useState("");
 	const refresh = useCallback(async () => {
 		try {
 			const response = await fetch("/api/library", { cache: "no-store" });
-			if (!response.ok) throw new Error("Library request failed");
-			const body = await response.json() as { roots: LibraryRoot[] };
+			const body = await response.json() as { roots: NamedLibraryRoot[]; trash?: NamedLibraryRoot[]; error?: string };
+			if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
 			setRoots(body.roots);
-			setError((value) => value === "load" ? null : value);
-		} catch { setError("load"); }
+			setTrash(body.trash ?? []);
+		} catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
 		finally { setLoading(false); }
 	}, []);
 	useEffect(() => {
@@ -36,41 +37,45 @@ export function LibraryHost() {
 		return () => window.clearInterval(timer);
 	}, [open, running, refresh]);
 	useEffect(() => {
-		const show = () => { setPaths(null); setOpen(true); };
+		const show = () => { setPaths(null); setError(""); setOpen(true); };
 		const dropped = (event: Event) => {
 			const incoming = (event as CustomEvent<{ paths: string[] }>).detail.paths;
 			setPaths(incoming.length === 0 ? null : incoming);
 			setOpen(true);
 		};
 		window.addEventListener(LIBRARY_OPEN_EVENT, show);
+		window.addEventListener(LIBRARY_ADDED_EVENT, refresh);
 		window.addEventListener(LIBRARY_DROP_EVENT, dropped);
 		return () => {
 			window.removeEventListener(LIBRARY_OPEN_EVENT, show);
+			window.removeEventListener(LIBRARY_ADDED_EVENT, refresh);
 			window.removeEventListener(LIBRARY_DROP_EVENT, dropped);
 		};
-	}, []);
-	const action = async (url: string, method: "POST" | "DELETE", body?: object) => {
-		setBusy(true); setError(null);
+	}, [refresh]);
+	const action = async (url: string, method: "POST" | "DELETE" | "PATCH", body?: object) => {
+		setBusy(true); setError("");
 		try {
 			const response = await fetch(url, {
 				method,
 				...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
 			});
-			if (!response.ok) throw new Error("Library action failed");
+			const result = await response.json() as { roots?: NamedLibraryRoot[]; error?: string };
+			if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
+			if (result.roots) window.dispatchEvent(new CustomEvent(LIBRARY_ADDED_EVENT, { detail: result }));
 			setPaths(null);
 			await refresh();
-		} catch { setError("action"); }
+		} catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
 		finally { setBusy(false); }
 	};
 	return <>
 		<span hidden data-library-home="" />
 		{open && <LibraryDialog title={t(paths ? "recall.library.chooseTitle" : "recall.library.title")} onClose={() => setOpen(false)}>
 			{error && <p role="alert" className="mb-3 text-sm text-destructive">
-				{t(error === "load" ? "recall.library.loadFailed" : "recall.library.actionFailed")}
+				{error}
 			</p>}
 			{paths ? <LibraryChoice key={JSON.stringify(paths)} paths={paths} busy={busy}
 				onCancel={() => setPaths(null)} onAdd={(extract) => void action("/api/library", "POST", { paths, extract })} />
-				: <LibraryPanel roots={roots} loading={loading} busy={busy} onPaths={setPaths}
+				: <LibraryPanel roots={roots} trash={trash} onRestore={(id) => void action("/api/library", "PATCH", { id, action: "restore" })} loading={loading} busy={busy} onPaths={setPaths}
 					onScan={(id) => void action("/api/library/scan", "POST", id === undefined ? {} : { id })}
 					onRemove={(id) => void action(`/api/library?id=${encodeURIComponent(id)}`, "DELETE")} />}
 		</LibraryDialog>}

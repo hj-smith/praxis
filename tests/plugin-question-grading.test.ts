@@ -16,7 +16,7 @@ const originalFetch = globalThis.fetch;
 globalThis.fetch = async () => { throw new Error("Unexpected network in isolated grading tests"); };
 after(() => { globalThis.fetch = originalFetch; fs.rmSync(root, { recursive: true, force: true }); });
 const { pendingPluginQuestionOf, toLlmMessages } = await import("../src/core/native-messages.ts");
-const { preparePluginQuestionSubmission, preparePluginQuestionAnswer, pluginQuestionAvailabilityOf } = await import("../src/server/plugin-questions.ts");
+const { preparePluginQuestionSubmission, pluginQuestionAvailabilityOf } = await import("../src/server/plugin-questions.ts");
 
 function fixture(grader: (context: any) => unknown = () => false, protocolVersion: 1 | 2 = 2) {
 	const snapshot = {
@@ -207,16 +207,14 @@ test("each grade invocation calls the captured callback exactly once", async () 
 	assert.equal(replacementCalls, 0);
 });
 
-test("protocol v1 never retroactively grades and the synchronous helper refuses grading-required answers", async () => {
+test("protocol v1 never retroactively grades while newer answers require completed grading", async () => {
 	let calls = 0;
 	const old = fixture(() => { calls++; return false; }, 1);
 	const prepared = preparePluginQuestionSubmission(old.record, old.input, old.resolve);
 	assert.equal(prepared.grade, undefined);
 	assert.equal(details(prepared.finish(old.record)).grading, undefined);
-	assert.equal(details(preparePluginQuestionAnswer(old.record, old.input, old.resolve)).grading, undefined);
 	assert.equal(calls, 0);
 	const current = fixture();
-	assert.throws(() => preparePluginQuestionAnswer(current.record, current.input, current.resolve), /grad/i);
 	const required = preparePluginQuestionSubmission(current.record, current.input, current.resolve);
 	assert.throws(() => required.finish(current.record, { result: false }), /not completed/);
 	await required.grade!(new AbortController().signal);

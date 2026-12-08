@@ -272,7 +272,7 @@ async function productionEngineFor(record: ChatRecord): Promise<SideEngine | Res
 		const engine = piEngineForSpec(spec, false, { captured() {}, beforeDispatch() {}, noDispatch() { denied = true; } },
 			() => stores.settingsStore.readSettings()?.models?.strong?.cacheRetention);
 		return { ...engine, sideUsageAdmitted: () => !denied };
-	} catch { return Response.json({ error: "The selected model is unavailable." }, { status: 503 }); }
+	} catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 503 }); }
 }
 interface SideChatGlobal { __lhSideChatService?: SideChatService }
 export const sideChats: SideChatService = ((globalThis as typeof globalThis & SideChatGlobal).__lhSideChatService ??= createSideChatService({

@@ -114,7 +114,7 @@ export function withModelServiceQuery(api: ProviderStreams): ProviderStreams {
   };
 }
 
-export function managedServiceProvider(service: ModelService, live?: CustomModel[]) {
+export function managedServiceProvider(service: ModelService, live?: CustomModel[], credential = () => authStore.authVars()[serviceKeyName(service.id)]) {
   const baseUrl = normalizeBaseUrl(service.baseUrl ?? "");
   if (!baseUrl) throw new Error("invalid_base_url");
   const rows = selectableServiceModels(service.models, live);
@@ -126,7 +126,7 @@ export function managedServiceProvider(service: ModelService, live?: CustomModel
       apiKey: {
         name: service.name,
         resolve: async () => {
-          const key = service.authMode === "apiKey" ? authStore.authVars()[serviceKeyName(service.id)] : undefined;
+          const key = service.authMode === "apiKey" ? credential() : undefined;
           if (service.authMode === "apiKey" && !key)
             throw new Error("provider_key_missing");
           return { auth: { apiKey: key ?? "not-needed" }, source: "file" };

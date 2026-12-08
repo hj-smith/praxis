@@ -216,16 +216,20 @@ test("Claude Code accepts a manually saved ID for testing and translation", asyn
 	assert.equal((await discovery.json()).error, "cli_discovery_unavailable");
 });
 
-test("saves a blank service without a key, edits it, and reports discovery redirects", async (t) => {
+test("saves a blank service and uses the redirected model catalog", async (t) => {
 	writeSettings({ version: 1 });
 	const draft = (await call({ action: "save", provider: { name: "", baseUrl: "", type: "openai", authMode: "apiKey" } })).providers.at(-1);
 	assert.equal(draft.name, "");
 	assert.equal(draft.baseUrl, "");
 	assert.equal(draft.keyPresent, false);
-	const upstream = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 302, headers: { location: "https://other.example.test" } }));
+	const upstream = t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+		assert.equal(init?.redirect ?? "follow", "follow");
+		return Response.json({ data: [{ id: "redirect-model" }] });
+	});
 	const saved = await call({ action: "save", provider: { ...draft, name: "Draft edited", baseUrl: "https://draft.example.test/v1/?api-version=example" } });
 	assert.equal(saved.providers.find((p: { id: string }) => p.id === draft.id).name, "Draft edited");
-	assert.match(saved.discoveryWarning, /redirect/);
+	assert.equal(saved.discoveryWarning, undefined);
+	assert.ok(saved.providers.find((p: { id: string }) => p.id === draft.id).models.some((model: { id: string }) => model.id === "redirect-model"));
 	assert.deepEqual(upstream.mock.calls.map(call => call.arguments[0]), ["https://draft.example.test/v1/models?api-version=example"]);
 });
 

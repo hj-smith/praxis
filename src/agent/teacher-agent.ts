@@ -139,10 +139,8 @@ export interface AgentBuildOptions {
 	/** Append-only reference updates before each already-scheduled internal
 	 * model call. Does not schedule an extra call or interrupt live output. */
 	contextUpdates?: (messages: readonly AgentMessage[]) => AgentMessage[];
-	/** Validate the actual selected context after prepared/queued messages
-	 * join, before dispatch. Throws through the SDK's normal failed-response
-	 * lifecycle, never through the conversion seam. */
-	validateContext?: (messages: readonly AgentMessage[]) => void;
+	/** Optionally narrow the prepared request before dispatch. */
+	validateContext?: (messages: readonly AgentMessage[]) => AgentMessage[] | void;
 	/** Tests may pass a bare tool registry to drive deterministic flows.
 	 *  An explicit registry is NEVER toggle-filtered — the caller owns it. */
 	tools?: Record<string, AgentTool<any>>;
@@ -326,12 +324,16 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 				if (automatic) opts.callPurpose.background = true;
 				else if (learner) opts.callPurpose.background = false;
 			}
-			opts.requestCycle?.prepare(request);
-			try { opts.validateContext?.(request.context.messages); }
+			let messages: AgentMessage[] | void;
+			try { messages = opts.validateContext?.(request.context.messages); }
 			catch (error) {
+				opts.requestCycle?.prepare(request);
 				opts.requestCycle?.rejectLocalRequest();
 				throw error;
 			}
+			const context = messages ? { ...request.context, messages } : request.context;
+			opts.requestCycle?.prepare({ ...request, context });
+			return messages ? { context } : undefined;
 		},
 	});
 	questionLedger?.bind(agent);

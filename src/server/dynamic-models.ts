@@ -300,8 +300,7 @@ export function cachedModelsForGateway(
 }
 
 /**
- * Fetch live `/models` directly from a gateway URL (with short timeout), falling back
- * gracefully to cached live + saved models when the endpoint omits `/models` or fails.
+ * Fetch live `/models` from the configured gateway and report upstream errors.
  */
 export async function fetchOrCachedGatewayModels(args: {
 	baseUrl: string;
@@ -313,8 +312,7 @@ export async function fetchOrCachedGatewayModels(args: {
 	timeoutMs?: number;
 }): Promise<{ models: Array<CustomModel & { offline?: boolean }>; liveFetched: boolean }> {
 	const normalized = normalizeBaseUrl(args.baseUrl);
-	const cached = cachedModelsForGateway(normalized, args.settings, args.providerId);
-	if (!normalized) return { models: cached, liveFetched: false };
+	if (!normalized) throw new Error("Invalid gateway URL");
 
 	const fetchFn = args.fetchImpl ?? globalThis.fetch;
 	const timeoutMs = args.timeoutMs ?? 4_000;
@@ -333,29 +331,23 @@ export async function fetchOrCachedGatewayModels(args: {
 			headers,
 			signal: controller.signal,
 		});
-		if (res.ok) {
-			const body = await res.json().catch(() => null);
-			const extracted = extractModels(body);
-			if (extracted) {
-				const record = args.settings ?? readSettings();
-				const services = readModelServices(record);
-				const matchedService =
-					(args.providerId ? services.providers.find((p) => p.id === args.providerId) : undefined) ??
-					services.providers.find((p) => normalizeBaseUrl(p.baseUrl ?? "") === normalized && !p.trashedAt);
-				const disabled = new Set((matchedService?.models ?? []).filter((r) => r.enabled === false).map((r) => r.id));
-				const liveRows = extracted
-					.filter((m) => !disabled.has(m.id))
-					.map((m) => ({ ...m, offline: false }));
-				return { models: liveRows, liveFetched: true };
-			}
-		}
-	} catch {
-		// Fall back to cached list when live /models probe fails or times out.
+		if (!res.ok) throw new Error(`HTTP ${res.status} ${(await res.text()).trim() || res.statusText}`.trim());
+		const extracted = extractModels(await res.json());
+		if (!extracted) throw new Error("Gateway /models response has no model list");
+		const record = args.settings ?? readSettings();
+		const services = readModelServices(record);
+		const matchedService =
+			(args.providerId ? services.providers.find((p) => p.id === args.providerId) : undefined) ??
+			services.providers.find((p) => normalizeBaseUrl(p.baseUrl ?? "") === normalized && !p.trashedAt);
+		const disabled = new Set((matchedService?.models ?? []).filter((r) => r.enabled === false).map((r) => r.id));
+		const liveRows = extracted
+			.filter((m) => !disabled.has(m.id))
+			.map((m) => ({ ...m, offline: false }));
+		return { models: liveRows, liveFetched: true };
 	} finally {
 		clearTimeout(timer);
 		args.signal?.removeEventListener("abort", onAbort);
 	}
-	return { models: cached, liveFetched: false };
 }
 
 /**

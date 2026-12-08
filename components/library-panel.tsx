@@ -9,8 +9,10 @@ import { libraryReason } from "@/components/library-reasons";
 import { useI18n, useT } from "@/lib/i18n";
 import { sourceStudyHref } from "@/src/core/source-study";
 
-export function LibraryPanel({ roots, loading, busy, onPaths, onScan, onRemove }: {
+export function LibraryPanel({ roots, loading, busy, onPaths, onScan, onRemove, trash = [], onRestore }: {
 	roots: LibraryRoot[];
+	trash?: Array<LibraryRoot & { displayName?: string; trashedAt?: string }>;
+	onRestore?: (id: string) => void;
 	loading: boolean;
 	busy: boolean;
 	onPaths: (paths: string[]) => void;
@@ -126,6 +128,15 @@ export function LibraryPanel({ roots, loading, busy, onPaths, onScan, onRemove }
 					);
 				})}
 			</ul>
+			{trash.length > 0 && <details className="mt-5 border-t pt-3 text-sm">
+				<summary className="cursor-pointer font-medium">资料库回收站（{trash.length}）</summary>
+				<ul className="mt-2 divide-y divide-border">
+					{trash.map((root) => <li key={root.id} className="flex items-center justify-between gap-3 py-2">
+						<span className="min-w-0 break-all">{root.displayName || root.path}</span>
+						<button type="button" disabled={busy} className="lh-button shrink-0" onClick={() => onRestore?.(root.id)}>恢复</button>
+					</li>)}
+				</ul>
+			</details>}
 			<p className="mt-4 text-xs leading-relaxed text-muted-foreground">{t("recall.library.removeHelp")}</p>
 		</div>
 	);

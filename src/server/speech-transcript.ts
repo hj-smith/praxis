@@ -52,49 +52,6 @@ export function speechTerms(context: string): string {
 	return [...new Set(terms)].slice(0, 24).join(" ");
 }
 
-const CN_DIGITS: Record<string, number> = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-const CN_UNITS: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
-
-/** 三十三点三 → 33.3, 二零二六 → 2026, 一万二千 → 12000. */
-function chineseNumber(run: string): string {
-	const [whole, fraction] = run.split("点");
-	let value: string;
-	if (!/[十百千万]/.test(whole!)) value = [...whole!].map((ch) => CN_DIGITS[ch]).join("");
-	else {
-		let total = 0, section = 0, digit = 0;
-		for (const ch of whole!) {
-			if (ch in CN_DIGITS) digit = CN_DIGITS[ch]!;
-			else if (ch === "万") {
-				total += (section + digit) * 10_000;
-				section = 0;
-				digit = 0;
-			} else {
-				section += (digit || 1) * CN_UNITS[ch]!;
-				digit = 0;
-			}
-		}
-		value = String(total + section + digit);
-	}
-	return fraction ? value + "." + [...fraction].map((ch) => CN_DIGITS[ch]).join("") : value;
-}
-
-/** Preserve order, multiplicity, signs and decimal values across spoken and written forms. */
-function spokenNumbers(value: string): string[] {
-	const tokens = value.normalize("NFKC").replace(/−/gu, "-").matchAll(
-		/([负正+\-])?\s*(百分之)?(\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+(?:点[零〇一二三四五六七八九]+)?)(\s*%)?/gu,
-	);
-	return Array.from(tokens).flatMap(match => {
-		const [, sign, percentWords, token, percentSymbol] = match;
-		const ordinaryWord = !sign && !percentWords && !percentSymbol && !/^\d/.test(token!)
-			&& !/[点十百千万]/.test(token!) && token!.length === 1
-			&& !/^(?:次|秒|分(?:钟|米)|小时|天|周|月|年|毫|厘|千|米|克|升|度|伏|安)/.test(value.slice((match.index ?? 0) + match[0].length));
-		if (ordinaryWord) return [];
-		const normalized = /^\d/.test(token!) ? token! : chineseNumber(token!);
-		const prefix = sign === "负" ? "-" : sign === "正" ? "+" : sign ?? "";
-		return prefix + normalized + (percentWords || percentSymbol ? "%" : "");
-	});
-}
-
 const EDIT_PROMPT = [
 	"You edit speech-recognition transcripts of a learner explaining their thinking. Never solve, grade or complete the learner's answer.",
 	'Return JSON only: {"text":"..."}.',
@@ -174,7 +131,6 @@ export async function improveTranscript(rawText: string, context: string, lang: 
 		if (typeof payload?.text !== "string" || !payload.text.trim()) throw new Error("invalid_output");
 		const revised = removeSpeechTail(payload.text);
 		if (!revised.trim()) throw new Error("invalid_output");
-		if (spokenNumbers(revised).join(",") !== spokenNumbers(text).join(",")) throw new Error("changed_numbers");
 		return { text: revised, rawText, postprocessed: true };
 	} catch (error) {
 		if (!options.signal?.aborted) console.warn("[speech-tidy]", error instanceof Error ? error.message : String(error));

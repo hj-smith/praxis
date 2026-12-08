@@ -33,7 +33,7 @@ export interface SourcePreviewData {
 	ext: string;
 	page: number;
 	totalPages: number;
-	unverified: true;
+
 	kind: "pdf" | "office" | "text";
 	pageImageDataUrl?: string;
 	figures?: SourcePreviewFigure[];
@@ -54,7 +54,7 @@ function drawerCopy(locale: string) {
 	return {
 		fallbackTitle: zh ? "资料原页预览" : "Source page preview",
 		bilingual: zh ? "双语对照阅读" : "Read bilingually",
-		unverifiedBadge: zh ? "外部资料·待核验" : "Unverified source",
+
 		close: zh ? "关闭原页预览" : "Close source preview",
 		prevPage: zh ? "上一页" : "Previous page",
 		nextPage: zh ? "下一页" : "Next page",
@@ -62,11 +62,8 @@ function drawerCopy(locale: string) {
 			zh ? `第 ${page} / ${total} 页` : `Page ${page} of ${total}`,
 		loading: zh ? "正在加载原页内容…" : "Loading source page…",
 		loadFailed: zh
-			? "无法加载该原页预览，请核对资料权限后重试。"
-			: "Could not load this source page. Verify library access and try again.",
-		forbidden: zh
-			? "该路径未在资料库或已导入来源中注册，已拒绝访问。"
-			: "Access denied: this file is not registered in your library or imported sources.",
+			? "无法加载该原页预览，请重试。"
+			: "Could not load this source page. Please try again.",
 		retry: zh ? "重试" : "Retry",
 		renderedPageHeading: zh ? "原页画面" : "Rendered page",
 		pageImageAlt: (docTitle: string, page: number) =>
@@ -106,13 +103,13 @@ export function SourcePreviewDrawer({
 	const [currentPage, setCurrentPage] = useState<number>(normalizedInitialPage);
 	const [preview, setPreview] = useState<SourcePreviewData | null>(null);
 	const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
-	const [errorCode, setErrorCode] = useState<"forbidden" | "general" | null>(null);
+	const [failure, setFailure] = useState("");
 
 	useEffect(() => {
 		if (open) {
 			setCurrentPage(normalizedInitialPage);
 			setPreview(null);
-			setErrorCode(null);
+			setFailure("");
 		}
 	}, [open, sourceId, filePath, normalizedInitialPage]);
 
@@ -120,12 +117,12 @@ export function SourcePreviewDrawer({
 		async (targetPage: number, signal?: AbortSignal) => {
 			if (!sourceId && !filePath) {
 				setStatus("error");
-				setErrorCode("general");
+
 				return;
 			}
 			const seq = ++requestSeqRef.current;
 			setStatus("loading");
-			setErrorCode(null);
+			setFailure("");
 
 			const params = new URLSearchParams();
 			if (sourceId) params.set("sourceId", sourceId);
@@ -138,12 +135,8 @@ export function SourcePreviewDrawer({
 					...(signal ? { signal } : {}),
 				});
 				if (seq !== requestSeqRef.current) return;
-				if (!response.ok) {
-					setErrorCode(response.status === 403 ? "forbidden" : "general");
-					setStatus("error");
-					return;
-				}
-				const data = (await response.json()) as SourcePreviewData;
+				const data = (await response.json()) as SourcePreviewData & { error?: string };
+				if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
 				if (seq !== requestSeqRef.current) return;
 				setPreview(data);
 				if (typeof data.page === "number" && data.page !== targetPage) {
@@ -153,7 +146,7 @@ export function SourcePreviewDrawer({
 			} catch (err) {
 				if ((err as { name?: string })?.name === "AbortError") return;
 				if (seq !== requestSeqRef.current) return;
-				setErrorCode("general");
+				setFailure(err instanceof Error ? err.message : String(err));
 				setStatus("error");
 			}
 		},
@@ -236,12 +229,6 @@ export function SourcePreviewDrawer({
 							<h2 id={titleId} className="min-w-0 break-words text-base font-semibold leading-snug">
 								{displayTitle}
 							</h2>
-							<span
-								data-testid="source-preview-unverified"
-								className="inline-flex shrink-0 items-center rounded-sm border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning"
-							>
-								{copy.unverifiedBadge}
-							</span>
 						</div>
 						{displayPath && (
 							<div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-2">
@@ -311,10 +298,9 @@ export function SourcePreviewDrawer({
 							<div className="flex items-start gap-2.5 text-sm text-destructive">
 								<TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
 								<p className="leading-relaxed">
-									{errorCode === "forbidden" ? copy.forbidden : copy.loadFailed}
+									{failure || copy.loadFailed}
 								</p>
 							</div>
-							{errorCode !== "forbidden" && (
 								<button
 									type="button"
 									onClick={() => void loadPage(currentPage)}
@@ -322,7 +308,6 @@ export function SourcePreviewDrawer({
 								>
 									{copy.retry}
 								</button>
-							)}
 						</div>
 					)}
 

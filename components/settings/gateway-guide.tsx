@@ -31,10 +31,12 @@ export function GatewayGuide({
 		setError(null);
 		try {
 			const res = await fetch("/api/model-services/gateway", { cache: "no-store" });
-			if (!res.ok) return;
-			setProbe((await res.json()) as GatewayProbe);
-		} catch {
-			// Ignore when mocked without this route.
+			const body = (await res.json()) as GatewayProbe & { error?: string };
+			if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+			setProbe(body);
+		} catch (cause) {
+			setProbe(null);
+			setError(cause instanceof Error ? cause.message : String(cause));
 		} finally {
 			setChecking(false);
 		}
@@ -63,8 +65,6 @@ export function GatewayGuide({
 		}
 	}
 
-	if (!probe) return null;
-
 	return (
 		<div className="space-y-2 rounded-md border border-border bg-muted/20 p-3 text-xs" data-testid="gateway-guide">
 			<div className="flex flex-wrap items-center justify-between gap-2">
@@ -74,7 +74,7 @@ export function GatewayGuide({
 				</Button>
 			</div>
 
-			{probe.detected ? (
+			{probe?.detected ? (
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<p className="text-muted-foreground">
 						已检测到本机 Magpie 网关（{probe.baseUrl}，共 {probe.modelsCount} 个模型
@@ -91,9 +91,9 @@ export function GatewayGuide({
 			) : (
 				<div className="space-y-1.5 text-muted-foreground">
 					<p>
-						未检测到本机运行的 Magpie 网关。如果你想把多家模型订阅或账号汇成一个本机 OpenAI 兼容接口，可以安装{" "}
-						<a href={probe.websiteUrl} target="_blank" rel="noreferrer" className="text-foreground underline underline-offset-2">
-							Magpie（{probe.websiteUrl}）↗
+						要把多家模型订阅或账号接入本机 OpenAI 兼容接口，可以安装{" "}
+						<a href={probe?.websiteUrl ?? "https://usemagpie.ai"} target="_blank" rel="noreferrer" className="text-foreground underline underline-offset-2">
+							Magpie（{probe?.websiteUrl ?? "https://usemagpie.ai"}）↗
 						</a>
 						，启动后点「重新探测」即可一键接入并同步模型列表。
 					</p>

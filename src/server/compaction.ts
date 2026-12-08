@@ -219,20 +219,6 @@ function addUsage(total: Usage, next: Usage): Usage {
 	};
 }
 
-function truncateTextUtf8(text: string, maxBytes: number): string {
-	if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
-	const suffix = "\n…[truncated for summary chunk]";
-	const limit = Math.max(0, maxBytes - Buffer.byteLength(suffix, "utf8"));
-	let lo = 0;
-	let hi = text.length;
-	while (lo < hi) {
-		const mid = (lo + hi + 1) >> 1;
-		if (Buffer.byteLength(text.slice(0, mid), "utf8") <= limit) lo = mid;
-		else hi = mid - 1;
-	}
-	return text.slice(0, lo).trimEnd() + suffix;
-}
-
 /** Run the summarizer in one shot when it fits, or roll through bounded UTF-8 chunks
  *  so summarizing a huge uncompacted session never trips the model's own input cap. */
 async function summarizeSpan(
@@ -256,38 +242,32 @@ async function summarizeSpan(
 	}
 
 	const overhead = Buffer.byteLength(buildCompactionPrompt({ spanText: "", planTreeText, kind: deps.kind }), "utf8");
-	const chunkBudget = Math.max(16_000, maxBytes - overhead - 16_000);
-	const maxSingleEntryBytes = Math.max(4_000, Math.floor(chunkBudget / 2));
-
+	const chunkBudget = Math.max(4, maxBytes - overhead - 16_000);
+	const text = formatFull(priorSummary, serializeForSummary(summaryMessages));
 	const chunks: string[] = [];
-	let currentParts: string[] = [];
-	let currentBytes = 0;
-	for (const message of summaryMessages) {
-		const raw = serializeForSummary([message]);
-		if (!raw) continue;
-		const serialized = truncateTextUtf8(raw, maxSingleEntryBytes);
-		const entryBytes = Buffer.byteLength(serialized, "utf8") + 2;
-		if (currentParts.length > 0 && currentBytes + entryBytes > chunkBudget) {
-			chunks.push(currentParts.join("\n\n"));
-			currentParts = [serialized];
-			currentBytes = entryBytes;
-		} else {
-			currentParts.push(serialized);
-			currentBytes += entryBytes;
+	let start = 0;
+	let end = 0;
+	let bytes = 0;
+	for (const character of text) {
+		const size = Buffer.byteLength(character, "utf8");
+		if (bytes + size > chunkBudget) {
+			chunks.push(text.slice(start, end));
+			start = end;
+			bytes = 0;
 		}
+		end += character.length;
+		bytes += size;
 	}
-	if (currentParts.length > 0) chunks.push(currentParts.join("\n\n"));
-	if (chunks.length === 0) return summarize(fullPrompt, deps.engine);
+	if (end > start) chunks.push(text.slice(start, end));
 
-	let rollingSummary = priorSummary;
+	let rollingSummary: string | null = null;
 	let totalUsage: Usage = {
 		input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
 	for (const chunk of chunks) {
-		const boundedPrior = rollingSummary ? truncateTextUtf8(rollingSummary, Math.max(8_000, Math.floor(chunkBudget / 3))) : null;
 		const prompt = buildCompactionPrompt({
-			spanText: formatFull(boundedPrior, chunk),
+			spanText: formatFull(rollingSummary, chunk),
 			planTreeText,
 			kind: deps.kind,
 		});
@@ -434,7 +414,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<boolean> {
 			// Summarize ONLY the current active station's pre-cut messages if any exist.
 			const currentStationSpan = currentStationMessagesSinceFrozen(record, cut);
 			let currentStationNote = "";
-			if (currentStationSpan.length >= 4) {
+			if (currentStationSpan.length > 0) {
 				const step = await summarizeSpan(deps, currentStationSpan, null, planTreeText, summarize);
 				currentStationNote = step.summary.trim();
 				usage = step.usage;

@@ -117,21 +117,3 @@ export function matchCliSession(
 	}
 	return { cliSessionId: entry.cliSessionId, syncedCount: entry.messageHashes.length };
 }
-
-/** Quick check for callers (e.g. compaction gate) on whether a CLI session will resume incrementally. */
-export function canResumeCliSession(input: {
-	provider: CliSessionProvider;
-	key: string | undefined;
-	model: string;
-	systemPrompt: string;
-	tools: readonly Tool[];
-	messages: readonly Message[];
-	extra?: unknown;
-	store?: CliSessionStore;
-}): boolean {
-	if (!input.key) return false;
-	const store = input.store ?? getCliSessionStore();
-	const configHash = hashCliConfig({ model: input.model, systemPrompt: input.systemPrompt, tools: input.tools, extra: input.extra });
-	const hashes = hashConversationMessages(input.messages);
-	return matchCliSession(store, input.provider, input.key, input.model, configHash, hashes) !== null;
-}

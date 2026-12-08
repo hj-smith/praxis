@@ -1,7 +1,7 @@
 /**
- * Structured lesson memory (L1 state board + L2 immutable per-station summaries).
+ * Structured lesson memory (L1 state board + L2 per-station summaries).
  * Pure, browser-safe logic shared by the server, agent context builders, compaction,
- * side-chat, and read-only web/mobile views.
+ * side-chat, and web/mobile views.
  */
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ChatRecord } from "./contracts/chat.ts";
@@ -9,6 +9,8 @@ import type {
 	LessonAnchor,
 	LessonMemory,
 	LessonMemoryPatch,
+	LessonMemoryEdit,
+	LessonMemoryItem,
 	LessonMemoryView,
 	LessonMisconception,
 	LessonPendingCheck,
@@ -32,19 +34,6 @@ import type { QuestionAnswerData } from "./question-core.ts";
 import { readPluginQuestionMessageAnnotation } from "./plugin-questions.ts";
 import { citationsToReadableText } from "./citations.ts";
 import { planTreeToText, serializeForSummary } from "./compaction.ts";
-
-const MAX_MISCONCEPTIONS = 32;
-const MAX_PROMISES = 16;
-const MAX_ANCHORS = 12;
-
-function normKey(text: string): string {
-	return text.trim().toLowerCase().replace(/\s+/g, " ");
-}
-
-function clip(text: string, max: number): string {
-	const cleaned = text.trim();
-	return cleaned.length > max ? `${cleaned.slice(0, max - 1).trimEnd()}…` : cleaned;
-}
 
 function nextShortId(prefix: string, existing: ReadonlyArray<{ id: string }>): string {
 	const used = new Set(existing.map((item) => item.id));
@@ -70,7 +59,7 @@ function normalizeStatus(status: unknown): MisconceptionStatus {
 }
 
 /** Merge an incremental patch from update_lesson_memory or station freeze into LessonMemory.
- *  Preserves all unresolved (open/recheck) misconceptions and avoids duplicate entries. */
+ *  Updates existing items by ID. IDs in trash stay reserved until restored. */
 export function applyLessonMemoryPatch(
 	current: LessonMemory | undefined,
 	patch: LessonMemoryPatch,
@@ -78,8 +67,7 @@ export function applyLessonMemoryPatch(
 ): LessonMemory {
 	const base: LessonMemory = current
 		? {
-			version: 1,
-			updatedAt: current.updatedAt,
+			...current,
 			misconceptions: [...current.misconceptions],
 			openPromises: [...current.openPromises],
 			sharedAnchors: [...current.sharedAnchors],
@@ -88,62 +76,57 @@ export function applyLessonMemoryPatch(
 		: emptyLessonMemory(now);
 
 	let changed = false;
+	const trash = base.trash ?? [];
 
 	if (Array.isArray(patch.misconceptions)) {
 		for (const item of patch.misconceptions) {
-			const summary = clip(item.summary ?? "", 260);
+			const summary = item.summary ?? "";
 			if (!summary) continue;
-			const quote = clip(item.learnerQuote ?? "", 320);
+			const quote = item.learnerQuote ?? "";
 			const status = normalizeStatus(item.status);
-			const key = normKey(summary);
-			const idx = base.misconceptions.findIndex(
-				(m) => (item.id && m.id === item.id) || normKey(m.summary) === key,
-			);
+			const deleted = trash.filter((entry) => entry.kind === "misconception");
+			const id = item.id?.trim();
+			if (id && deleted.some((entry) => entry.id === id)) continue;
+			const idx = base.misconceptions.findIndex((m) => m.id === id);
 			if (idx >= 0) {
 				const prev = base.misconceptions[idx]!;
 				base.misconceptions[idx] = {
 					...prev,
 					nodeId: item.nodeId?.trim() || prev.nodeId,
 					summary,
-					learnerQuote: quote || prev.learnerQuote,
+					learnerQuote: item.learnerQuote ?? prev.learnerQuote,
 					appearedAt: item.appearedAt?.trim() || prev.appearedAt,
 					status,
-					resolutionNote: item.resolutionNote !== undefined ? clip(item.resolutionNote, 260) : prev.resolutionNote,
+					resolutionNote: item.resolutionNote !== undefined ? item.resolutionNote : prev.resolutionNote,
 					derived: false,
 					updatedAt: now,
 				};
 			} else {
 				base.misconceptions.push({
-					id: item.id?.trim() || nextShortId("m", base.misconceptions),
+					id: id || nextShortId("m", [...base.misconceptions, ...deleted]),
 					...(item.nodeId?.trim() ? { nodeId: item.nodeId.trim() } : {}),
 					summary,
-					learnerQuote: quote || summary,
+					learnerQuote: quote,
 					appearedAt: item.appearedAt?.trim() || now,
 					status,
-					...(item.resolutionNote?.trim() ? { resolutionNote: clip(item.resolutionNote, 260) } : {}),
+					...(item.resolutionNote?.trim() ? { resolutionNote: item.resolutionNote } : {}),
 					updatedAt: now,
 				});
 			}
 			changed = true;
 		}
-		// Keep all open/recheck misconceptions; trim oldest resolved entries only if over budget.
-		if (base.misconceptions.length > MAX_MISCONCEPTIONS) {
-			const active = base.misconceptions.filter((m) => m.status !== "resolved");
-			const resolved = base.misconceptions.filter((m) => m.status === "resolved");
-			const keepResolved = Math.max(0, MAX_MISCONCEPTIONS - active.length);
-			base.misconceptions = [...active, ...resolved.slice(-keepResolved)];
-		}
+
 	}
 
 	if (Array.isArray(patch.openPromises)) {
 		for (const item of patch.openPromises) {
-			const text = clip(item.text ?? "", 240);
+			const text = item.text ?? "";
 			if (!text) continue;
 			const status = item.status === "fulfilled" ? "fulfilled" : "open";
-			const key = normKey(text);
-			const idx = base.openPromises.findIndex(
-				(p) => (item.id && p.id === item.id) || normKey(p.text) === key,
-			);
+			const deleted = trash.filter((entry) => entry.kind === "commitment");
+			const id = item.id?.trim();
+			if (id && deleted.some((entry) => entry.id === id)) continue;
+			const idx = base.openPromises.findIndex((p) => p.id === id);
 			if (idx >= 0) {
 				const prev = base.openPromises[idx]!;
 				base.openPromises[idx] = {
@@ -155,7 +138,7 @@ export function applyLessonMemoryPatch(
 				};
 			} else {
 				base.openPromises.push({
-					id: item.id?.trim() || nextShortId("p", base.openPromises),
+					id: id || nextShortId("p", [...base.openPromises, ...deleted]),
 					text,
 					...(item.targetNodeId?.trim() ? { targetNodeId: item.targetNodeId.trim() } : {}),
 					status,
@@ -165,22 +148,18 @@ export function applyLessonMemoryPatch(
 			}
 			changed = true;
 		}
-		if (base.openPromises.length > MAX_PROMISES) {
-			const open = base.openPromises.filter((p) => p.status === "open");
-			const done = base.openPromises.filter((p) => p.status === "fulfilled");
-			base.openPromises = [...open, ...done.slice(-Math.max(0, MAX_PROMISES - open.length))];
-		}
+
 	}
 
 	if (Array.isArray(patch.sharedAnchors)) {
 		for (const item of patch.sharedAnchors) {
-			const label = clip(item.label ?? "", 100);
-			const detail = clip(item.detail ?? "", 280);
+			const label = item.label ?? "";
+			const detail = item.detail ?? "";
 			if (!label || !detail) continue;
-			const key = normKey(label);
-			const idx = base.sharedAnchors.findIndex(
-				(a) => (item.id && a.id === item.id) || normKey(a.label) === key,
-			);
+			const deleted = trash.filter((entry) => entry.kind === "anchor" || entry.kind === "analogy");
+			const id = item.id?.trim();
+			if (id && deleted.some((entry) => entry.id === id)) continue;
+			const idx = base.sharedAnchors.findIndex((a) => a.id === id);
 			if (idx >= 0) {
 				const prev = base.sharedAnchors[idx]!;
 				base.sharedAnchors[idx] = {
@@ -192,7 +171,7 @@ export function applyLessonMemoryPatch(
 				};
 			} else {
 				base.sharedAnchors.push({
-					id: item.id?.trim() || nextShortId("a", base.sharedAnchors),
+					id: id || nextShortId("a", [...base.sharedAnchors, ...deleted]),
 					label,
 					detail,
 					...(item.nodeId?.trim() ? { nodeId: item.nodeId.trim() } : {}),
@@ -201,9 +180,7 @@ export function applyLessonMemoryPatch(
 			}
 			changed = true;
 		}
-		if (base.sharedAnchors.length > MAX_ANCHORS) {
-			base.sharedAnchors = base.sharedAnchors.slice(-MAX_ANCHORS);
-		}
+
 	}
 
 	if (changed || !current) base.updatedAt = now;
@@ -219,7 +196,8 @@ export function mergeStationSummary(
 	now = new Date().toISOString(),
 ): LessonMemory {
 	const base = current ? { ...current, stationSummaries: [...current.stationSummaries] } : emptyLessonMemory(now);
-	if (base.stationSummaries.some((s) => s.nodeId === summary.nodeId)) {
+	if (base.stationSummaries.some((s) => s.nodeId === summary.nodeId) ||
+		base.trash?.some((entry) => entry.kind === "stationSummary" && entry.id === summary.nodeId)) {
 		return base;
 	}
 	base.stationSummaries.push(summary);
@@ -280,7 +258,7 @@ export function derivePendingChecks(messages: readonly LhMessage[]): LessonPendi
 			toolCallId: call.toolCallId,
 			toolName: meta.name,
 			...(meta.nodeId ? { nodeId: meta.nodeId } : {}),
-			question: clip(citationsToReadableText(meta.question), 220),
+			question: citationsToReadableText(meta.question),
 			status: "open",
 		});
 	}
@@ -293,7 +271,7 @@ export function derivePendingChecks(messages: readonly LhMessage[]): LessonPendi
 				toolCallId: pluginPending.occurrence.toolCallId,
 				toolName: pluginPending.occurrence.toolName,
 				...(typeof pluginPending.input.nodeId === "string" ? { nodeId: pluginPending.input.nodeId } : {}),
-				question: clip(citationsToReadableText(q), 220),
+				question: citationsToReadableText(q),
 				status: "open",
 			});
 		}
@@ -308,13 +286,13 @@ export function derivePendingChecks(messages: readonly LhMessage[]): LessonPendi
 			checks.push({
 				toolCallId: problem.toolCallId,
 				toolName: "problem",
-				question: clip(citationsToReadableText(statement), 220),
+				question: citationsToReadableText(statement),
 				status: "open",
 			});
 		}
 	}
 
-	// Include recently dismissed checks (up to last 3) so the teacher knows what was skipped.
+	// Include dismissed checks so the learner can review and edit the record.
 	const dismissed: LessonPendingCheck[] = [];
 	for (const m of messages) {
 		if (m.role !== "toolResult" || m.isError) continue;
@@ -329,12 +307,12 @@ export function derivePendingChecks(messages: readonly LhMessage[]): LessonPendi
 			toolCallId: result.toolCallId,
 			toolName: result.toolName,
 			...(meta?.nodeId ? { nodeId: meta.nodeId } : {}),
-			question: clip(citationsToReadableText(q), 220),
+			question: citationsToReadableText(q),
 			status: "dismissed",
 		});
 	}
 
-	return [...checks, ...dismissed.slice(-3)];
+	return [...checks, ...dismissed];
 }
 
 /** Deterministically seed misconception entries from incorrect / "I don't know" graded answers
@@ -390,12 +368,12 @@ export function deriveMisconceptionSeeds(messages: readonly LhMessage[]): Lesson
 		if (answer.text?.trim()) quoteParts.push(answer.text.trim());
 		if (answer.other?.trim()) quoteParts.push(answer.other.trim());
 		if (thinking) quoteParts.push(`思路：${thinking}`);
-		const learnerQuote = clip(citationsToReadableText(quoteParts.join("；") || "答错该题"), 280);
-		const qText = clip(citationsToReadableText(answer.questionText || meta?.question || "随堂检查"), 140);
+		const learnerQuote = citationsToReadableText(quoteParts.join("；"));
+		const qText = citationsToReadableText(answer.questionText || meta?.question || "随堂检查");
 		const confidenceNote = typeof answer.confidence === "number" && answer.confidence >= 70
 			? `（高信心 ${answer.confidence}% 误判）`
 			: "";
-		const summary = clip(`${qText}${confidenceNote}`, 200);
+		const summary = `${qText}${confidenceNote}`;
 		const appearedAt = typeof result.timestamp === "number" && result.timestamp > 0
 			? new Date(result.timestamp).toISOString()
 			: "";
@@ -410,10 +388,10 @@ export function deriveMisconceptionSeeds(messages: readonly LhMessage[]): Lesson
 		});
 	});
 
-	return rawMisses.map((miss, i) => {
+	return rawMisses.map((miss) => {
 		const passedLater = miss.nodeId ? (laterCorrectByNode.get(miss.nodeId) ?? -1) > miss.index : false;
 		return {
-			id: `auto_${i + 1}`,
+			id: `auto_${miss.toolCallId}`,
 			...(miss.nodeId ? { nodeId: miss.nodeId } : {}),
 			summary: miss.summary,
 			learnerQuote: miss.learnerQuote,
@@ -428,21 +406,20 @@ export function deriveMisconceptionSeeds(messages: readonly LhMessage[]): Lesson
 /** Combine persisted L1/L2 memory with deterministic WAL derivations for UI & model context. */
 export function buildLessonMemoryView(record: Pick<ChatRecord, "tree" | "messages" | "memory" | "updatedAt">): LessonMemoryView {
 	const station = deriveStationProgress(record.tree, record.messages);
-	const pendingChecks = derivePendingChecks(record.messages);
+	const trash = record.memory?.trash ?? [];
+	const deleted = (kind: LessonMemoryEdit["kind"], id: string) => trash.some((entry) => entry.kind === kind && entry.id === id);
+	const pending = new Map(derivePendingChecks(record.messages).map((check) => [check.toolCallId, check]));
+	for (const check of record.memory?.pendingChecks ?? []) {
+		const derived = pending.get(check.toolCallId);
+		if (derived) pending.set(check.toolCallId, { ...check, status: derived.status });
+		else if (check.toolName === "manual") pending.set(check.toolCallId, check);
+	}
+	const pendingChecks = [...pending.values()].filter((check) => !deleted("pendingQuestion", check.toolCallId));
 	const curated = record.memory?.misconceptions ?? [];
 	const seeds = deriveMisconceptionSeeds(record.messages);
-
-	// Merge: curated misconceptions always appear first; deterministic seeds fill in
-	// any node/quote not already covered by model curation.
-	const curatedNodes = new Set(curated.map((m) => m.nodeId).filter((id): id is string => Boolean(id)));
-	const curatedKeys = new Set(curated.map((m) => normKey(m.summary)));
-	const extraSeeds = seeds.filter((seed) => {
-		if (curatedKeys.has(normKey(seed.summary))) return false;
-		if (seed.nodeId && curatedNodes.has(seed.nodeId)) return false;
-		return true;
-	});
-
-	const misconceptions = [...curated, ...extraSeeds];
+	const curatedIds = new Set(curated.map((item) => item.id));
+	const misconceptions = [...curated, ...seeds.filter((seed) => !curatedIds.has(seed.id))]
+		.filter((item) => !deleted("misconception", item.id));
 	const openPromises = record.memory?.openPromises ?? [];
 	const sharedAnchors = record.memory?.sharedAnchors ?? [];
 	const stationSummaries = record.memory?.stationSummaries ?? [];
@@ -455,7 +432,109 @@ export function buildLessonMemoryView(record: Pick<ChatRecord, "tree" | "message
 		openPromises,
 		sharedAnchors,
 		stationSummaries,
+		trash: trash.map(({ item: _item, ...entry }) => entry),
 	};
+}
+
+/** Edit only the memory projection. The transcript and its assessments stay intact. */
+export function editLessonMemory(
+	record: Pick<ChatRecord, "tree" | "messages" | "updatedAt">,
+	current: LessonMemory | undefined,
+	{ action, kind, id, fields = {} }: LessonMemoryEdit,
+	now = new Date().toISOString(),
+): LessonMemory | null {
+	const memory = current ?? emptyLessonMemory(now);
+	const view = buildLessonMemoryView({ ...record, memory });
+	const trash = memory.trash ?? [];
+	const trashEntry = trash.find((entry) => entry.kind === kind && entry.id === id);
+	const newId = action === "create" ? crypto.randomUUID() : undefined;
+	const next = { ...memory, updatedAt: now };
+
+	function change<T extends LessonMemoryItem>(
+		list: T[],
+		getId: (item: T) => string,
+		label: (item: T) => string,
+		entry: T | undefined,
+		edit: (entry: T | undefined) => T,
+		resolve?: (entry: T) => T,
+	): T[] | null {
+		const rest = list.filter((item) => getId(item) !== id);
+		if (action === "create") return [...list, edit(undefined)];
+		if (action === "restore") {
+			if (!trashEntry) return null;
+			next.trash = trash.filter((item) => item !== trashEntry);
+			return [...rest, trashEntry.item as T];
+		}
+		if (!entry) return null;
+		if (action === "delete") {
+			next.trash = [...trash, { kind, id: getId(entry), label: label(entry), deletedAt: now, item: entry }];
+			return rest;
+		}
+		if (action === "resolve" && !resolve) return null;
+		const updated = action === "resolve" ? resolve!(entry) : edit(entry);
+		return list.some((item) => getId(item) === id)
+			? list.map((item) => getId(item) === id ? updated : item)
+			: [...list, updated];
+	}
+
+	switch (kind) {
+		case "misconception": {
+			const items = change(memory.misconceptions, (item) => item.id, (item) => item.summary,
+				view.misconceptions.find((item) => item.id === id), (item) => ({
+					id: item?.id ?? newId!, appearedAt: item?.appearedAt ?? now, status: item?.status ?? "open",
+					...item, updatedAt: now,
+					summary: fields.summary ?? item?.summary ?? "",
+					learnerQuote: fields.learnerQuote ?? item?.learnerQuote ?? "",
+					resolutionNote: fields.resolutionNote ?? item?.resolutionNote,
+					nodeId: fields.nodeId ?? item?.nodeId,
+				}), (item) => ({
+					...item, updatedAt: now,
+					status: item.status === "resolved" ? item.statusBeforeResolve ?? "open" : "resolved",
+					statusBeforeResolve: item.status === "resolved" ? undefined : item.status,
+				}));
+			return items && { ...next, misconceptions: items };
+		}
+		case "commitment": {
+			const items = change(memory.openPromises, (item) => item.id, (item) => item.text,
+				view.openPromises.find((item) => item.id === id), (item) => ({
+					id: item?.id ?? newId!, createdAt: item?.createdAt ?? now, status: item?.status ?? "open",
+					...item, text: fields.text ?? item?.text ?? "", targetNodeId: fields.targetNodeId ?? item?.targetNodeId,
+				}), (item) => ({
+					...item,
+					status: item.status === "fulfilled" ? "open" : "fulfilled",
+					fulfilledAt: item.status === "fulfilled" ? undefined : now,
+				}));
+			return items && { ...next, openPromises: items };
+		}
+		case "anchor":
+		case "analogy": {
+			const items = change(memory.sharedAnchors, (item) => item.id, (item) => item.label,
+				view.sharedAnchors.find((item) => item.id === id), (item) => ({
+					id: item?.id ?? newId!, ...item, updatedAt: now,
+					kind: item?.kind ?? (kind === "analogy" ? "analogy" : undefined),
+					label: fields.label ?? item?.label ?? "", detail: fields.detail ?? item?.detail ?? "",
+					nodeId: fields.nodeId ?? item?.nodeId,
+				}));
+			return items && { ...next, sharedAnchors: items };
+		}
+		case "pendingQuestion": {
+			const items = change(memory.pendingChecks ?? [], (item) => item.toolCallId, (item) => item.question,
+				view.pendingChecks.find((item) => item.toolCallId === id), (item) => ({
+					toolCallId: item?.toolCallId ?? newId!, toolName: item?.toolName ?? "manual", status: item?.status ?? "open",
+					...item, question: fields.question ?? item?.question ?? "", nodeId: fields.nodeId ?? item?.nodeId,
+				}));
+			return items && { ...next, pendingChecks: items };
+		}
+		case "stationSummary": {
+			const items = change(memory.stationSummaries, (item) => item.nodeId, (item) => item.title,
+				view.stationSummaries.find((item) => item.nodeId === id), (item) => ({
+					nodeId: item?.nodeId ?? newId!, frozenAt: item?.frozenAt ?? now, ...item,
+					title: fields.title ?? item?.title ?? "", covered: fields.covered ?? item?.covered ?? "",
+					stuckPoint: fields.stuckPoint ?? item?.stuckPoint, breakthrough: fields.breakthrough ?? item?.breakthrough,
+				}));
+			return items && { ...next, stationSummaries: items };
+		}
+	}
 }
 
 // ─── L2 station partitioning & summarization ────────────────────────────────
@@ -575,6 +654,9 @@ export function unfrozenVisitedStations(
 	const statuses = derivePlanStatusesLh(record.tree, record.messages);
 	if (statuses.visited.size === 0) return [];
 	const frozenIds = new Set((record.memory?.stationSummaries ?? []).map((s) => s.nodeId));
+	for (const entry of record.memory?.trash ?? []) {
+		if (entry.kind === "stationSummary") frozenIds.add(entry.id);
+	}
 	const spans = partitionStationMessages(record.tree, record.messages);
 	const out: StationMessageSpan[] = [];
 	for (const node of record.tree.nodes) {
@@ -606,7 +688,7 @@ export function currentStationMessagesSinceFrozen(
 	);
 }
 
-/** Deterministic fallback summary for a station (zero LLM cost, guarantees non-empty L2 even offline/tests). */
+/** Deterministic fallback summary for a station from the station transcript. */
 export function deterministicStationSummary(
 	node: PlanNode,
 	stationMessages: readonly LhMessage[],
@@ -619,34 +701,32 @@ export function deterministicStationSummary(
 	for (const m of stationMessages) {
 		if (m.role === "assistant") {
 			for (const text of userFacingTextOf((m as AssistantMessage).content)) {
-				const firstLine = citationsToReadableText(text).split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 6);
-				if (firstLine && proseSnippets.length < 2) proseSnippets.push(clip(firstLine, 120));
+				const prose = citationsToReadableText(text).trim();
+				if (prose) proseSnippets.push(prose);
 			}
 		} else if (m.role === "toolResult" && !m.isError) {
 			const answer = (m as ToolResultMessage).details as QuestionAnswerData | undefined;
 			if (!answer || typeof answer !== "object" || answer.dismissed) continue;
 			if (answer.kind === "quiz" && answer.correct === false || answer.dontKnow) {
 				const chosen = (answer.answers ?? []).map((a) => a.label).filter(Boolean).join(" / ");
-				misses.push(clip(chosen || answer.questionText || "随堂题出错", 120));
+				if (chosen || answer.questionText) misses.push(chosen || answer.questionText);
 			} else if (answer.kind === "quiz" && answer.correct === true) {
 				passes++;
 			}
 		}
 	}
 
-	const covered = proseSnippets.length > 0
-		? proseSnippets.join("；")
-		: `已完成「${node.title}」的讲解与检查。`;
-	const stuckPoint = misses.length > 0 ? misses.slice(0, 2).join("；") : undefined;
+	const covered = proseSnippets.join("；");
+	const stuckPoint = misses.length > 0 ? misses.join("；") : undefined;
 	const breakthrough = passes > 0
-		? `通过 ${passes} 道随堂检查并顺利过站。`
+		? `通过 ${passes} 道随堂检查。`
 		: undefined;
 
 	return {
 		nodeId: node.id,
 		title: node.title,
-		covered: clip(covered, 320),
-		...(stuckPoint ? { stuckPoint: clip(stuckPoint, 240) } : {}),
+		covered: covered,
+		...(stuckPoint ? { stuckPoint: stuckPoint } : {}),
 		...(breakthrough ? { breakthrough } : {}),
 		frozenAt: now,
 		throughMessageId: stationMessages.at(-1)?.id,
@@ -750,10 +830,10 @@ export function parseStationSummaryResponse(
 		return fallback();
 	}
 
-	const covered = typeof parsed.covered === "string" ? clip(parsed.covered, 420) : "";
+	const covered = typeof parsed.covered === "string" ? parsed.covered.trim() : "";
 	if (!covered) return fallback();
-	const stuckPoint = typeof parsed.stuckPoint === "string" && parsed.stuckPoint.trim() ? clip(parsed.stuckPoint, 320) : undefined;
-	const breakthrough = typeof parsed.breakthrough === "string" && parsed.breakthrough.trim() ? clip(parsed.breakthrough, 320) : undefined;
+	const stuckPoint = typeof parsed.stuckPoint === "string" && parsed.stuckPoint.trim() ? parsed.stuckPoint.trim() : undefined;
+	const breakthrough = typeof parsed.breakthrough === "string" && parsed.breakthrough.trim() ? parsed.breakthrough.trim() : undefined;
 
 	const rawMisconceptions = Array.isArray(parsed.misconceptions) ? parsed.misconceptions : [];
 	const misconceptions = rawMisconceptions
@@ -861,8 +941,9 @@ export function formatLessonMemoryBlock(
 			const nodeTag = m.nodeId ? ` [站点:${m.nodeId}]` : "";
 			const timeTag = m.appearedAt ? ` (${m.appearedAt.slice(0, 16).replace("T", " ")})` : "";
 			const noteTag = m.resolutionNote ? `｜纠正/复验：${m.resolutionNote}` : "";
+			const quoteTag = m.learnerQuote ? `｜学生原话/表现：「${m.learnerQuote}」` : "";
 			l1Lines.push(
-				`- (${m.id}) [${statusLabel(m.status)}]${nodeTag}${timeTag} ${m.summary}｜学生原话/表现：「${m.learnerQuote}」${noteTag}`,
+				`- (${m.id}) [${statusLabel(m.status)}]${nodeTag}${timeTag} ${m.summary}${quoteTag}${noteTag}`,
 			);
 		}
 	}

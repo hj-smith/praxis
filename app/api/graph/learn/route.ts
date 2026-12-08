@@ -13,7 +13,7 @@ export async function GET(request: Request) {
 		}
 		return Response.json({ sources: recentGraphSources() });
 	} catch (error) {
-		return storeFileErrorResponse(error) ?? Response.json({ error: "Unable to read learning context" }, { status: 500 });
+		return storeFileErrorResponse(error) ?? Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
 	}
 }
 

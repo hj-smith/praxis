@@ -38,7 +38,7 @@ beforeEach(() => {
 	requests = [];
 	globalThis.fetch = async (url, options) => {
 		requests.push({ url: String(url), authorization: new Headers(options?.headers).get("authorization") });
-		assert.equal(options?.redirect, "manual");
+		assert.equal(options?.redirect ?? "follow", "follow");
 		assert.ok(options?.signal instanceof AbortSignal);
 		return Response.json({ data: [{ id: "m" }] });
 	};

@@ -26,6 +26,6 @@ export async function GET(request?: Request) {
 export async function POST() {
 	let outcome;
 	try { outcome = await refreshModelCatalog(); }
-	catch { return Response.json({ error: "Model catalog refresh failed" }, { status: 502, headers }); }
+	catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 502, headers }); }
 	return Response.json({ outcome, catalog: modelCatalog() } satisfies ModelCatalogRefreshResponse, { headers });
 }

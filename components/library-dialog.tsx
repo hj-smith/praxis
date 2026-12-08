@@ -12,7 +12,7 @@ import type { NamedLibraryRoot } from "@/src/server/library";
 export const LIBRARY_ADDED_EVENT = "lh-library-added";
 export const LIBRARY_CLOSED_EVENT = "lh-library-closed";
 
-type LibraryResult = { roots: NamedLibraryRoot[]; added: string[]; duplicates: string[] };
+type LibraryResult = { roots: NamedLibraryRoot[]; added: string[]; duplicates: string[]; errors?: Array<{ path: string; error: string }> };
 
 async function saveLibrary<T>(method: "POST" | "PATCH", body: object): Promise<T> {
 	const response = await fetch("/api/library", { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -58,6 +58,7 @@ export function LibraryDialog({ title, onClose, children }: {
 				try {
 					const result = await saveLibrary<LibraryResult>("POST", { paths, extract });
 					setDuplicates(result.duplicates);
+					setFailure((result.errors ?? []).map(({ path, error }) => `${path}：${error}`).join("\n"));
 					if (result.added.length) window.dispatchEvent(new CustomEvent(LIBRARY_ADDED_EVENT, { detail: result }));
 					onCancel();
 				} catch (error) { setFailure((error as Error).message); }
@@ -117,7 +118,7 @@ export function LibraryDialog({ title, onClose, children }: {
 					{unreadableCount > 0 && <p role="status" className="mb-3 text-sm text-muted-foreground">{t("recall.library.unreadable", { n: unreadableCount })}</p>}
 					{organizationError && <p role="alert" className="mb-3 text-sm text-destructive">{organizationError}</p>}
 					{duplicates.length > 0 && <p role="status" className="mb-3 break-words text-sm">{t("recall.library.duplicate", { paths: duplicates.join("、") })}</p>}
-					{failure && <p role="alert" className="mb-3 text-sm text-destructive">{t("recall.library.actionFailed")} {failure}</p>}
+					{failure && <p role="alert" className="mb-3 whitespace-pre-wrap break-words text-sm text-destructive">{t("recall.library.actionFailed")} {failure}</p>}
 					{body}
 				</div>
 			</div>

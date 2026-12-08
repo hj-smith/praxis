@@ -422,8 +422,7 @@ describe("recall index and local feedback", () => {
 		const index = await f.service.index(false, false);
 		assert.deepEqual(f.reads, [filePath], "reconverts an already-cached HTML file without changing its source hash");
 		const indexedText = index.shards[key]!.documents.map((doc) => doc.text).join("\n");
-		const preview = createLibraryPreviewService({ librarySources: () => f.libraries, graphSources: () => [],
-			policy: () => ({ restricted: false, folders: [] }) });
+		const preview = createLibraryPreviewService({ librarySources: () => f.libraries, graphSources: () => [], });
 		const response = await preview.previewResponse(new Request(`http://test/api/library/preview?filePath=${encodeURIComponent(filePath)}`));
 		assert.equal(response.status, 200);
 		const { textMarkdown } = await response.json();

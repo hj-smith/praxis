@@ -30,7 +30,9 @@ const fakeCli = [
 function setup(options: { deadline?: number; idle?: number } = {}) {
 	const starts: string[] = [];
 	const worker = createAntigravitySpeechWorker({
-		findBinary: () => process.execPath, timeoutMs: options.deadline ?? 3_000, idleMs: options.idle,
+		findBinary: () => process.execPath,
+		inspectModels: async () => ({ state: "ready", models: [{ id: "speech-fixture", label: "Speech fixture" }] }),
+		timeoutMs: options.deadline ?? 3_000, idleMs: options.idle,
 		maxTurns: 2,
 		spawnCli(binary, args, cwd) {
 			assert.equal(args[args.indexOf("--add-dir") + 1], join(cwd, "audio"));
@@ -77,7 +79,7 @@ it("stops a cancelled turn and starts a clean process for the next one", async (
 		const stuck = worker.analyze("unresponsive", controller.signal);
 		while (worker.starts.length === 0) await delay(5);
 		controller.abort();
-		await assert.rejects(stuck, { code: "direct_audio_failed" });
+		await assert.rejects(stuck, { name: "AbortError" });
 		await worker.analyze();
 		assert.equal(worker.starts.length, 2);
 		assert.equal(existsSync(worker.starts[0]!), false);
@@ -89,7 +91,7 @@ it("stops a cancelled turn and starts a clean process for the next one", async (
 it("cleans up timeouts and idle workers", async () => {
 	const worker = setup({ deadline: 2_000, idle: 30 });
 	try {
-		await assert.rejects(worker.analyze("unresponsive"), /timed out/);
+		await assert.rejects(worker.analyze("unresponsive"), { name: "TimeoutError" });
 		assert.equal(worker.starts.length, 1);
 		await worker.analyze();
 		assert.equal(worker.starts.length, 2);

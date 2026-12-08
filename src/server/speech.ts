@@ -2,7 +2,6 @@ import { isForeignSpokenLang } from "../core/contracts/language.ts";
 import { analyzeAntigravityAudio, DirectAudioError } from "./antigravity-speech.ts";
 import { antigravityAvailable } from "./antigravity-config.ts";
 import { edgeVoices, synthesizeEdge } from "./edge-tts.ts";
-import { maybeAutoEnableAntigravitySpeech } from "./external-cli.ts";
 import { ensureManagedSpeechRunning } from "./speech-runtime.ts";
 import type { coachRecognizedSpeech, improveTranscript } from "./speech-transcript.ts";
 
@@ -30,10 +29,6 @@ export interface SpeechProxyOptions {
 function speechFailure(error: unknown): Response {
 	const reason = error instanceof Error ? error.message : String(error);
 	const cause = error instanceof Error && error.cause instanceof Error ? error.cause.message : undefined;
-	if (process.env.LH_PUBLIC_DESKTOP_BUILD === "1") {
-		return Response.json({ error: "语音暂时不可用。可以改用键盘输入，或启动自己的本地语音服务。", code: "speech_unavailable" },
-			{ status: 503, headers: { "Cache-Control": "no-store" } });
-	}
 	return Response.json({ error: cause ? `${reason}: ${cause}` : reason, code: "speech_unavailable" },
 		{ status: 503, headers: { "Cache-Control": "no-store" } });
 }
@@ -101,12 +96,7 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 					form.delete("hotwords");
 					form.delete("enhance");
 					form.delete("context");
-					let direct = localAnalysis ? undefined : options.analyzeDirectAudio ?? (antigravityAvailable() ? analyzeAntigravityAudio : undefined);
-					if (!direct && !localAnalysis && !options.analyzeDirectAudio) {
-						if (await maybeAutoEnableAntigravitySpeech()) {
-							direct = analyzeAntigravityAudio;
-						}
-					}
+					const direct = localAnalysis ? undefined : options.analyzeDirectAudio ?? (antigravityAvailable() ? analyzeAntigravityAudio : undefined);
 					if (direct) {
 						const audio = form.get("audio");
 						const headers = { "Cache-Control": "no-store" };
@@ -127,7 +117,7 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 						} catch (error) {
 							logSpeechFailure(endpoint, "direct audio", error);
 							return Response.json({
-								error: error instanceof DirectAudioError ? error.message : "Antigravity could not analyze the recording",
+								error: error instanceof Error ? error.message : String(error),
 								code: error instanceof DirectAudioError ? error.code : "direct_audio_failed",
 							}, { status: 503, headers });
 						}

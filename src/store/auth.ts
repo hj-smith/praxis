@@ -64,8 +64,8 @@ export const authStore: AuthStore = {
 /** Custom-only edits validate the private pair and preserve unrelated values. */
 function readCustomMap(): Record<string, unknown> {
 	const map = readMap();
-	if (Object.hasOwn(map, CUSTOM_AUTH_BINDING) && !parseCustomAuthBinding(map[CUSTOM_AUTH_BINDING])) throw new Error("Invalid custom authorization record");
-	if (Object.hasOwn(map, CUSTOM_PROVIDER.envVar) && typeof map[CUSTOM_PROVIDER.envVar] !== "string") throw new Error("Invalid custom credential record");
+	if (Object.hasOwn(map, CUSTOM_AUTH_BINDING) && !parseCustomAuthBinding(map[CUSTOM_AUTH_BINDING])) throw new StoreFileError(AUTH_FILE, "Invalid custom authorization record");
+	if (Object.hasOwn(map, CUSTOM_PROVIDER.envVar) && typeof map[CUSTOM_PROVIDER.envVar] !== "string") throw new StoreFileError(AUTH_FILE, "Invalid custom credential record");
 	return map;
 }
 function assertOrdinaryVar(name: string): void {

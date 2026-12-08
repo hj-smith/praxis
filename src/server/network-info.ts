@@ -11,6 +11,7 @@ export interface NetworkAddressInfo {
 	tailscaleIp: string | null;
 	tailscaleDns: string | null;
 	tailscaleRunning: boolean;
+	tailscaleError?: string;
 	urls: Array<{
 		kind: "lan" | "tailscale-ip" | "tailscale-dns";
 		label: string;
@@ -63,15 +64,15 @@ export function extractInterfaceAddresses(
 	};
 }
 
-export async function inspectTailscaleStatus(): Promise<{ running: boolean; ip: string | null; dns: string | null }> {
+export async function inspectTailscaleStatus(): Promise<{ running: boolean; ip: string | null; dns: string | null; error?: string }> {
 	return new Promise((resolve) => {
 		execFile(
 			"tailscale",
 			["status", "--json"],
-			{ windowsHide: true, timeout: 2_000, maxBuffer: 64 * 1024 },
-			(error, stdout) => {
+			{ windowsHide: true, timeout: 2_000, maxBuffer: 16 * 1024 * 1024 },
+			(error, stdout, stderr) => {
 				if (error) {
-					resolve({ running: false, ip: null, dns: null });
+					resolve({ running: false, ip: null, dns: null, error: stderr.trim() || error.message });
 					return;
 				}
 				try {
@@ -89,8 +90,8 @@ export async function inspectTailscaleStatus(): Promise<{ running: boolean; ip: 
 					const ipv4 = ips.find((item): item is string => typeof item === "string" && item.includes(".")) ?? null;
 					const rawDns = typeof parsed.Self?.DNSName === "string" ? parsed.Self.DNSName.replace(/\.$/, "") : "";
 					resolve({ running, ip: ipv4, dns: rawDns || null });
-				} catch {
-					resolve({ running: false, ip: null, dns: null });
+				} catch (cause) {
+					resolve({ running: false, ip: null, dns: null, error: cause instanceof Error ? cause.message : String(cause) });
 				}
 			},
 		);
@@ -125,6 +126,7 @@ export async function getNetworkAddresses(
 		tailscaleIp,
 		tailscaleDns,
 		tailscaleRunning: tailscale.running || tailscaleIp !== null,
+		...(tailscale.error ? { tailscaleError: tailscale.error } : {}),
 		urls,
 	};
 }

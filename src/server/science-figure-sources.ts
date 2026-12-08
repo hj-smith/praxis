@@ -46,7 +46,7 @@ interface SourceOptions {
 }
 
 export function figureFetch({ fetchImpl, timeoutMs, signal }: SourceOptions = {}): FigureFetch {
-	const proxyUrl = process.env.LH_WIKIMEDIA_PROXY_URL?.trim() ?? "http://127.0.0.1:1080";
+	const proxyUrl = process.env.LH_WIKIMEDIA_PROXY_URL?.trim();
 	const fetchFigure: FigureFetch = async (url, read) => {
 		const dispatch = async (agent?: ProxyAgent) => {
 			const deadline = AbortSignal.timeout(timeoutMs ?? (agent ? 20_000 : 30_000));

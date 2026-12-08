@@ -139,8 +139,8 @@ describe("reasoning option × side-request composition", () => {
 			const learner = { ...newUserMessage(`REASONING QUEUED STEER ${"L".repeat(Math.floor((budget - floor) * 0.7 * 4))}`), id: "reasoning_learner" };
 			chatStore.updateSideChats(f.chatId, () => internal ? [] : threads);
 			const prompt = Math.ceil(composeInstructions("teacher").length / 4);
-			const expectedRefusal = identity === "matching" && includeReasoning === true;
-			const expectedCalls = internal ? expectedRefusal ? 1 : 2 : expectedRefusal ? 0 : 1;
+			const expectedDeferral = identity === "matching" && includeReasoning === true;
+			const expectedCalls = internal ? 2 : 1;
 			let reads = 0; let agent: ReturnType<typeof createTeacherAgent>;
 			const validations: Array<{ hasLearner: boolean; references: number; off: number; on: number }> = [];
 			const contexts: TranscriptContext[] = [];
@@ -181,7 +181,7 @@ describe("reasoning option × side-request composition", () => {
 						assert.equal(estimateContextTokens(live, requestModel).lastUsageIndex, null);
 						validations.push({ hasLearner: live.some((message) => message.id === learner.id), references: live.filter((message) => message.role === "custom" && message.customType === "side-question").length,
 							off: projectedContextTokens(live, prompt), on: projectedContextTokens(live, prompt, requestModel) });
-						opts.validateContext!(messages);
+						return opts.validateContext!(messages);
 					},
 					tools: { offline_read: { name: "offline_read", label: "Synthetic read", description: "Offline composition fixture", parameters: Type.Object({}), execute: async () => {
 						reads++; chatStore.updateSideChats(f.chatId, () => threads); checkConstituents();
@@ -193,7 +193,7 @@ describe("reasoning option × side-request composition", () => {
 			}, f.service);
 			assert.equal(response.status, 200); const turn = runningTurn(f.chatId); if (turn) await new Response(turn.subscribe()).text();
 			assert.equal(contexts.length, expectedCalls); assert.equal(reads, internal ? 1 : 0);
-			assert.equal(validations.at(-1)!.references, expectedRefusal && !assembled ? 0 : threads.length * 2,
+			assert.equal(validations.at(-1)!.references, expectedDeferral && !assembled ? 0 : threads.length * 2,
 				"initial/internal preparation itself honors the flag, while assembled cases must reach final validation");
 			if (assembled) {
 				const actual = validations.at(-1)!;
@@ -206,18 +206,18 @@ describe("reasoning option × side-request composition", () => {
 				const wire = JSON.stringify(context.messages);
 				for (const entry of expectedEntries) assert.ok(wire.includes(JSON.stringify(entry.content)), "every full raw exchange reaches the selected provider context");
 			};
-			if (!expectedRefusal) assertRawWire(contexts.at(-1)!);
+			if (!expectedDeferral) assertRawWire(contexts.at(-1)!);
 			assert.deepEqual(stopped.messages.slice(0, original.length), original); assert.deepEqual(stopped.sideChats, threads);
 			assert.equal(stopped.messages.filter((message) => message.id === learner.id).length, assembled ? 1 : 0);
 			assert.equal(stopped.messages.filter((message) => message.role === "toolResult" && message.toolCallId === "check").length, 1);
-			assert.equal(stopped.messages.filter((message) => message.role === "custom" && message.customType === "side-question").length, expectedRefusal ? 0 : threads.length * 2);
-			assert.equal(sideConversationEntries(stopped).length, expectedRefusal ? threads.length * 2 : 0);
-			if (expectedRefusal) {
+			assert.equal(stopped.messages.filter((message) => message.role === "custom" && message.customType === "side-question").length, expectedDeferral ? 0 : threads.length * 2);
+			assert.equal(sideConversationEntries(stopped).length, expectedDeferral ? threads.length * 2 : 0);
+			if (expectedDeferral) {
 				const failure = stopped.messages.at(-1)!; assert.equal(failure.role, "assistant");
-				if (failure.role === "assistant") assert.equal(failure.errorMessage, SIDE_CONTEXT_BUDGET_ERROR);
+				if (failure.role === "assistant") assert.equal(failure.stopReason, "stop");
 				const larger = piModels().getModels("openai").filter((model) => model.contextWindow > window * 1.5).sort((a, b) => b.contextWindow - a.contextWindow)[0]!;
 				assert.ok(larger); chatStore.saveSettings(f.chatId, { model: { provider: "openai", id: larger.id } });
-				const retried = await mainInput(f.chatId, { type: "retry" }, f.service);
+				const retried = await mainInput(f.chatId, { type: "text", text: "继续主课" }, f.service);
 				assert.equal(retried.contexts.length, 1); assertRawWire(retried.contexts[0]!);
 				assert.equal(reads, internal ? 1 : 0, "Retry never replays completed tools");
 				const saved = chatStore.getChat(f.chatId)!;
@@ -453,8 +453,11 @@ describe("append-only main-request delivery", () => {
 		chatStore.updateSideChats(f.chatId, () => [thread]);
 		let captures = 0;
 		const service = { ...f.service, snapshot: (id: string) => {
-			if (++captures === 2) chatStore.updateSideChats(id, (threads) => threads.map((entry) => ({ ...entry,
+			if (++captures === 1) {
+				assert.ok(chatStore.getChat(id)!.messages.some((message) => message.role === "toolResult" && message.toolCallId === "check"));
+				chatStore.updateSideChats(id, (threads) => threads.map((entry) => ({ ...entry,
 				messages: [...entry.messages, { id: "gap_answer", role: "assistant", text: "FIRST CALL GAP REPLY", at: new Date().toISOString() }] })));
+			}
 			return f.service.snapshot(id);
 		} };
 		const result = await mainInput(f.chatId, { type: "answer", toolCallId: "check", answer: gradedAnswer() }, service);
@@ -516,24 +519,24 @@ describe("append-only main-request delivery", () => {
 		f.finish(); await f.service.settled(f.chatId, "side_explanation"); await lastReader!.cancel();
 	});
 
-	it("refuses aggregate all-thread overflow before the first provider call, retaining the input and every undelivered raw exchange", async () => {
+	it("defers aggregate all-thread overflow while dispatching the first main request", async () => {
 		const f = fixture(); const threads = aggregate(f); const original = chatStore.getChat(f.chatId)!.messages;
 		const result = await mainInput(f.chatId, { type: "answer", toolCallId: "check", answer: gradedAnswer() }, f.service);
-		assert.equal(result.response.status, 200); assert.equal(result.contexts.length, 0);
+		assert.equal(result.response.status, 200); assert.equal(result.contexts.length, 1);
 		const saved = chatStore.getChat(f.chatId)!;
 		assert.deepEqual(saved.messages.slice(0, original.length), original);
 		assert.deepEqual(saved.sideChats, threads);
 		assert.equal(saved.messages.filter((message) => message.role === "custom" && message.customType === "side-question").length, 0);
 		assert.equal(saved.messages.filter((message) => message.role === "toolResult" && message.toolCallId === "check").length, 1);
 		const failure = saved.messages.at(-1)!;
-		assert.equal(failure.role, "assistant"); if (failure.role === "assistant") assert.match(failure.errorMessage!, /context budget.*Retry.*larger context window/);
-		assert.equal(retryDrops(saved.messages).size, 1);
+		assert.equal(failure.role, "assistant"); if (failure.role === "assistant") assert.equal(failure.stopReason, "stop");
 		assert.equal(sideConversationEntries(saved).length, threads.length * 2, "refusal consumes no delivery watermarks");
 	});
 
-	it("stops an internal oversized request without replaying completed tools, then delivers all raw exchanges on a larger-model retry", async () => {
+	it("completes an internal request with oversized side cargo and delivers the cargo on a later turn", async () => {
 		const f = fixture(); const main = createFauxCore({}); const contexts: TranscriptContext[] = []; let reads = 0;
-		main.appendResponses([(context) => { contexts.push(context); return fauxAssistantMessage([fauxToolCall("offline_read", {}, { id: "read_before_overflow" })], { stopReason: "toolUse" }); }]);
+		main.appendResponses([(context) => { contexts.push(context); return fauxAssistantMessage([fauxToolCall("offline_read", {}, { id: "read_before_overflow" })], { stopReason: "toolUse" }); },
+			(context) => { contexts.push(context); return fauxAssistantMessage("Main lesson continued"); }]);
 		const engine: PiEngine = { model: main.getModel(), streamFn: main.streamSimple };
 		const response = await handleChatRequest(new Request("http://offline.test/api/chat", { method: "POST", headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ chatId: f.chatId, input: { type: "answer", toolCallId: "check", answer: gradedAnswer() } }) }),
@@ -542,16 +545,15 @@ describe("append-only main-request delivery", () => {
 				execute: async () => { reads++; aggregate(f); return { content: [{ type: "text", text: "COMPLETED TOOL WORK" }], details: null }; },
 			} } }), f.service);
 		assert.equal(response.status, 200); const turn = runningTurn(f.chatId); if (turn) await new Response(turn.subscribe()).text();
-		assert.equal(contexts.length, 1); assert.equal(reads, 1);
+		assert.equal(contexts.length, 2); assert.equal(reads, 1);
 		const stopped = chatStore.getChat(f.chatId)!;
 		assert.ok(stopped.messages.some((message) => message.role === "toolResult" && message.toolCallId === "read_before_overflow"));
-		assert.equal(retryDrops(stopped.messages).size, 1);
 		assert.equal(stopped.messages.filter((message) => message.role === "custom" && message.customType === "side-question").length, 0);
 		const rawCount = sideConversationEntries(stopped).length;
 		const larger = [...catalogContextLimits()].filter(([key]) => key.startsWith("openrouter:")).sort((a, b) => b[1] - a[1])[0]!;
 		assert.ok(larger[1] > (catalogContextLimits().get("openrouter:z-ai/glm-5.3-flash") ?? 150_000) * 1.5);
 		chatStore.saveSettings(f.chatId, { model: { provider: "openrouter", id: larger[0].slice("openrouter:".length) } });
-		const retried = await mainInput(f.chatId, { type: "retry" }, f.service);
+		const retried = await mainInput(f.chatId, { type: "text", text: "继续主课" }, f.service);
 		assert.equal(retried.contexts.length, 1); assert.equal(reads, 1, "completed tool is not replayed");
 		const saved = chatStore.getChat(f.chatId)!;
 		assert.deepEqual(saved.messages.slice(0, stopped.messages.length), stopped.messages);
@@ -559,7 +561,7 @@ describe("append-only main-request delivery", () => {
 		assert.deepEqual(sideConversationEntries(saved), []);
 	});
 
-	for (const phase of ["first", "internal"] as const) it(`refuses ${phase}-call side cargo plus queued learner steering that fit separately, without consuming either or replaying tools`, async () => {
+	for (const phase of ["first", "internal"] as const) it(`defers ${phase}-call side cargo when queued steering consumes its space`, async () => {
 		const f = fixture();
 		const selected = [...catalogContextLimits()].filter(([key, window]) => key.startsWith("openrouter:") && window >= 128_000)
 			.sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))[0]!;
@@ -589,8 +591,8 @@ describe("append-only main-request delivery", () => {
 		main.appendResponses([
 			(context) => { contexts.push(structuredClone(context)); return phase === "internal"
 				? fauxAssistantMessage([fauxToolCall("offline_read", {}, { id: "combined_read" })], { stopReason: "toolUse" })
-				: fauxAssistantMessage("Oversized first call must not dispatch"); },
-			(context) => { contexts.push(structuredClone(context)); return fauxAssistantMessage("Oversized internal call must not dispatch"); },
+				: fauxAssistantMessage("First call continued"); },
+			(context) => { contexts.push(structuredClone(context)); return fauxAssistantMessage("Internal call continued"); },
 		]);
 		const engine: PiEngine = { model: main.getModel(), streamFn: main.streamSimple };
 		const response = await handleChatRequest(new Request("http://offline.test/api/chat", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -608,22 +610,22 @@ describe("append-only main-request delivery", () => {
 			return agent;
 		}, f.service);
 		assert.equal(response.status, 200); const turn = runningTurn(f.chatId); if (turn) await new Response(turn.subscribe()).text();
-		assert.equal(contexts.length, phase === "first" ? 0 : 1); assert.equal(reads, phase === "first" ? 0 : 1);
+		assert.equal(contexts.length, phase === "first" ? 1 : 2); assert.equal(reads, phase === "first" ? 0 : 1);
 		const stopped = chatStore.getChat(f.chatId)!;
 		assert.deepEqual(stopped.messages.slice(0, original.length), original);
 		assert.deepEqual(stopped.sideChats, phase === "first" ? batch : [brief, ...batch]);
 		assert.equal(stopped.messages.filter((message) => message.id === learner.id).length, 1, "queued learner input is durable once");
 		assert.equal(stopped.messages.filter((message) => message.role === "toolResult" && message.toolCallId === "check").length, 1);
 		assert.equal(stopped.messages.filter((message) => message.role === "custom" && message.customType === "side-question").length, phase === "first" ? 0 : 2,
-			"only previously admitted side entries publish; this refusal consumes none of the new ones");
+			"only previously admitted side entries publish; deferred entries remain available for delivery");
 		assert.equal(sideConversationEntries(stopped).length, batch.length * 2);
 		const failure = stopped.messages.at(-1)!; assert.equal(failure.role, "assistant");
-		if (failure.role === "assistant") assert.equal(failure.errorMessage, SIDE_CONTEXT_BUDGET_ERROR);
+		if (failure.role === "assistant") assert.equal(failure.stopReason, "stop");
 		if (phase === "internal") assert.match(JSON.stringify(contexts[0]), /ALREADY SHARED REPLY/);
 		const larger = [...catalogContextLimits()].filter(([key]) => key.startsWith("openrouter:")).sort((a, b) => b[1] - a[1])[0]!;
 		assert.ok(larger[1] > selected[1] * 1.5);
 		chatStore.saveSettings(f.chatId, { model: { provider: "openrouter", id: larger[0].slice("openrouter:".length) } });
-		const retried = await mainInput(f.chatId, { type: "retry" }, f.service);
+		const retried = await mainInput(f.chatId, { type: "text", text: "继续主课" }, f.service);
 		assert.equal(retried.contexts.length, 1); assert.equal(reads, phase === "first" ? 0 : 1, "no completed tool replay");
 		const saved = chatStore.getChat(f.chatId)!;
 		assert.deepEqual(saved.messages.slice(0, stopped.messages.length), stopped.messages);

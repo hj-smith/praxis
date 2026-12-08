@@ -301,7 +301,6 @@ describe("zero-dependency .epub and .xlsx parsers + library indexing", () => {
 
 		const libService = createLibraryService({
 			file: path.join(tempRoot, "libraries.json"),
-			policy: () => ({ restricted: false, folders: [] }),
 			indexer: async () => {
 				const idx = await recallService.index(false, false);
 				return libService.readLibrarySources().map((src) => ({
@@ -318,8 +317,8 @@ describe("zero-dependency .epub and .xlsx parsers + library indexing", () => {
 			chatStore: { listChats: () => [], getChat: () => null },
 			graphStore: { readNodes: () => [], readChains: () => [], readSources: () => [] },
 			cache: createRecallStore(path.join(tempRoot, "recall-cache")),
-			policy: () => ({ restricted: false, folders: [] }),
 			readSource: (fp) => fs.readFile(fp),
+			policy: () => ({ restricted: false, folders: [] }),
 			librarySources: () => libService.readLibrarySources(),
 		});
 
@@ -450,7 +449,6 @@ describe("secure /api/library/preview authorization & route handler", () => {
 		const service = createLibraryPreviewService({
 			librarySources: () => [{ id: "src_large", filePath }],
 			graphSources: () => [],
-			policy: () => ({ restricted: false, folders: [] }),
 			renderPdfPage: async (canonical, page) => {
 				assert.equal(canonical, filePath);
 				assert.equal(page, 3);
@@ -461,11 +459,11 @@ describe("secure /api/library/preview authorization & route handler", () => {
 		const result = await service.previewResponse(new Request("http://localhost/api/library/preview?sourceId=src_large&page=3"));
 		assert.equal(result.status, 200);
 		assert.deepEqual(await result.json(), {
-			ok: true, filePath, title: "textbook.pdf", ext: ".pdf", unverified: true, kind: "pdf", page: 3, totalPages: 7,
+			ok: true, filePath, title: "textbook.pdf", ext: ".pdf", kind: "pdf", page: 3, totalPages: 7,
 			pageImageDataUrl: "data:image/png;base64,eA==", figures: [], textMarkdown: "The requested page",
 		});
 	});
-	it("rejects unregistered paths, path traversal, and sourceId mismatches with 403 while serving registered sources", async () => {
+	it("opens the registered source by ID and reports missing registrations as 404", async () => {
 		await fs.mkdir(PATHS.data, { recursive: true });
 		const tempDir = await fs.mkdtemp(path.join(PATHS.data, "preview-sec-"));
 		const registeredEpub = path.join(tempDir, "registered.epub");
@@ -479,35 +477,35 @@ describe("secure /api/library/preview authorization & route handler", () => {
 		const previewService = createLibraryPreviewService({
 			librarySources: () => [{ id: "src_reg_epub", filePath: registeredEpub }],
 			graphSources: () => [{ id: "src_graph_xlsx", filePath: graphImportedXlsx }],
-			policy: () => ({ restricted: false, folders: [] }),
 		});
 
-		// 1. Unregistered path -> 403
+		// 1. Unregistered path -> 404
 		const resUnreg = await previewService.previewResponse(
 			new Request(`http://localhost/api/library/preview?filePath=${encodeURIComponent(unregisteredSecret)}&page=1`),
 		);
-		assert.equal(resUnreg.status, 403);
+		assert.equal(resUnreg.status, 404);
 
-		// 2. Traversal attempt -> 403
+		// 2. Traversal attempt -> 404
 		const traversalPath = `${tempDir}${path.sep}sub${path.sep}..${path.sep}..${path.sep}unregistered-secret.txt`;
 		const resTraversal = await previewService.previewResponse(
 			new Request(`http://localhost/api/library/preview?filePath=${encodeURIComponent(traversalPath)}&page=1`),
 		);
-		assert.equal(resTraversal.status, 403);
+		assert.equal(resTraversal.status, 404);
 
-		// 3. Unregistered sourceId -> 403
+		// 3. Unregistered sourceId -> 404
 		const resBadId = await previewService.previewResponse(
 			new Request("http://localhost/api/library/preview?sourceId=src_nonexistent&page=1"),
 		);
-		assert.equal(resBadId.status, 403);
+		assert.equal(resBadId.status, 404);
 
-		// 4. Mismatched sourceId + filePath -> 403
+		// 4. The registered ID determines the file, even with a stale path.
 		const resMismatch = await previewService.previewResponse(
 			new Request(
 				`http://localhost/api/library/preview?sourceId=src_graph_xlsx&filePath=${encodeURIComponent(registeredEpub)}&page=1`,
 			),
 		);
-		assert.equal(resMismatch.status, 403);
+		assert.equal(resMismatch.status, 200);
+		assert.equal((await resMismatch.json()).filePath, graphImportedXlsx);
 
 		// 5. Authorized library source (.epub chapter 2) -> 200
 		const resEpub = await previewService.previewResponse(
@@ -518,7 +516,6 @@ describe("secure /api/library/preview authorization & route handler", () => {
 		assert.equal(resEpub.status, 200);
 		const epubBody = (await resEpub.json()) as SourcePreviewData;
 		assert.equal(epubBody.ok, true);
-		assert.equal(epubBody.unverified, true);
 		assert.equal(epubBody.kind, "office");
 		assert.equal(epubBody.ext, ".epub");
 		assert.equal(epubBody.page, 2);
@@ -537,15 +534,14 @@ describe("secure /api/library/preview authorization & route handler", () => {
 		assert.equal(routeRes.status, 200);
 		const routeBody = (await routeRes.json()) as SourcePreviewData;
 		assert.equal(routeBody.ok, true);
-		assert.equal(routeBody.unverified, true);
 		assert.equal(routeBody.kind, "office");
 		assert.match(routeBody.textMarkdown ?? "", /# Cure Matrix/);
 
-		// Route GET also blocks unregistered files with 403
+		// Route GET also blocks unregistered files with 404
 		const routeForbidden = await previewRouteGet(
 			new Request(`http://localhost/api/library/preview?filePath=${encodeURIComponent(unregisteredSecret)}`),
 		);
-		assert.equal(routeForbidden.status, 403);
+		assert.equal(routeForbidden.status, 404);
 	});
 });
 
@@ -557,7 +553,6 @@ describe("SourcePreviewDrawer and RecallSource trigger UI", () => {
 		ext: ".pdf",
 		page,
 		totalPages: 3,
-		unverified: true,
 		kind: "pdf",
 		pageImageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
 		figures: [
@@ -612,10 +607,6 @@ describe("SourcePreviewDrawer and RecallSource trigger UI", () => {
 		const drawer = host.querySelector('[data-testid="source-preview-drawer"]');
 		assert.ok(drawer);
 		assert.equal(
-			host.querySelector('[data-testid="source-preview-unverified"]')?.textContent,
-			"外部资料·待核验",
-		);
-		assert.equal(
 			host.querySelector('[data-testid="source-preview-page-indicator"]')?.textContent,
 			"第 2 / 3 页",
 		);
@@ -660,10 +651,6 @@ describe("SourcePreviewDrawer and RecallSource trigger UI", () => {
 			"en",
 		);
 		assert.equal(
-			enHost.querySelector('[data-testid="source-preview-unverified"]')?.textContent,
-			"Unverified source",
-		);
-		assert.equal(
 			enHost.querySelector('[data-testid="source-preview-page-indicator"]')?.textContent,
 			"Page 1 of 3",
 		);
@@ -677,9 +664,9 @@ describe("SourcePreviewDrawer and RecallSource trigger UI", () => {
 		assert.equal(closed, true);
 	});
 
-	it("renders a clear localized forbidden alert when /api/library/preview returns 403", async () => {
+	it("shows the reason when the registered source is missing", async () => {
 		globalThis.fetch = (async () =>
-			Response.json({ ok: false, error: "Forbidden" }, { status: 403 })) as typeof fetch;
+			Response.json({ ok: false, error: "Source file not found on disk" }, { status: 404 })) as typeof fetch;
 
 		const host = await mountUi(
 			React.createElement(SourcePreviewDrawer, {
@@ -692,6 +679,6 @@ describe("SourcePreviewDrawer and RecallSource trigger UI", () => {
 		);
 		const alert = host.querySelector('[role="alert"]');
 		assert.ok(alert);
-		assert.match(alert.textContent ?? "", /Access denied: this file is not registered/);
+		assert.match(alert.textContent ?? "", /Source file not found on disk/);
 	});
 });

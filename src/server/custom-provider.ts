@@ -14,7 +14,7 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { configureProviderSource, piModels } from "../agent/models.ts";
 import { readSettings } from "../store/settings.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
-import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
+import { AUTH_PROVIDER_KEYS, CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import { customBindingMatches } from "../core/custom-provider-auth.ts";
 import { customAuthState, customKeyAuthorized } from "./custom-provider-auth.ts";
 import {
@@ -38,7 +38,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** Install the sole custom source: donor settings + explicit authentication.
  * Publication captures a consistent snapshot; an already-started operation
  * cannot acquire a later endpoint's key. No file configuration source exists. */
-export function installCustomProviderSource(readAuth = customAuthState): void {
+export function installCustomProviderSource(readAuth = customAuthState, nativeCredential = (name: string) => authStore.authVars()[name]): void {
 	let fingerprint: string | undefined;
  const originals = new Map<string, Provider<Api>>();
 	configureProviderSource({
@@ -58,7 +58,9 @@ export function installCustomProviderSource(readAuth = customAuthState): void {
 				const service = services.providers.find(p => p.id === CUSTOM_PROVIDER.id);
 				const live = liveGatewayModels(CUSTOM_PROVIDER.id, cp.baseUrl);
 				const rows = selectableServiceModels(savedCustomServiceModels(cp, service?.models), live);
-				models.setProvider(buildOpenAiCompatibleProvider({
+				models.setProvider(service?.type === "anthropic"
+					? managedServiceProvider({ ...service, models: rows }, undefined, () => key)
+					: buildOpenAiCompatibleProvider({
 					baseUrl: cp.baseUrl,
 					models: rows.map(row => ({ ...row, levels: row.levels ?? row.advertisedLevels })),
 					apiKey: key,
@@ -66,13 +68,18 @@ export function installCustomProviderSource(readAuth = customAuthState): void {
 			} else models.deleteProvider(CUSTOM_PROVIDER.id);
 			for(const [id,provider] of originals)models.setProvider(provider);
  for (const service of services.providers) {
-  if (service.managed && service.id !== CUSTOM_PROVIDER.id) {
-    if (!normalizeBaseUrl(service.baseUrl ?? "")) {
+  if ((service.type === "openai" || service.type === "anthropic") && service.id !== CUSTOM_PROVIDER.id) {
+    const original = originals.get(service.id) ?? models.getProvider(service.id);
+    if (!service.managed && original && !originals.has(service.id)) originals.set(service.id, original);
+    const baseUrl = normalizeBaseUrl(service.baseUrl || (!service.managed ? original?.baseUrl : "") || "");
+    if (!baseUrl) {
       models.deleteProvider(service.id);
       continue;
     }
-    const live = service.type === "openai" ? liveGatewayModels(service.id, service.baseUrl ?? "") : undefined;
-    models.setProvider(managedServiceProvider(service, live));
+    const live = service.type === "openai" ? liveGatewayModels(service.id, baseUrl) : undefined;
+    const nativeKey = AUTH_PROVIDER_KEYS.find((entry) => entry.id === service.id)?.envVar;
+    models.setProvider(managedServiceProvider({ ...service, baseUrl }, live,
+      !service.managed && nativeKey ? () => nativeCredential(nativeKey) : undefined));
   }
   else {
     const provider = models.getProvider(service.id);
@@ -171,7 +178,7 @@ export function syncCustomProvider(): void {
  *  model list. */
 export type DiscoverResult =
 	| { ok: true; models: CustomModel[] }
-	| { ok: false; error: string; status?: number; fatal?: boolean; redirected?: boolean };
+	| { ok: false; error: string; status?: number; fatal?: boolean };
 
 /** Probe GET {baseUrl}/models for model ids. Scheme validated (http/https
  *  only); keyless endpoints answer without a bearer. Non-2xx or unparseable
@@ -186,12 +193,7 @@ export async function discoverModels(baseUrl: string, apiKey?: string): Promise<
 		const res = await fetch(modelServiceUrl(base, "models"), {
 			headers: key ? { authorization: `Bearer ${key}` } : {},
 			signal: controller.signal,
-			redirect: "manual",
 		});
-		if (res.status >= 300 && res.status < 400) {
-			await res.body?.cancel();
-			return { ok: false, error: "Discovery redirects are not allowed", fatal: true, redirected: true };
-		}
 		if (!res.ok) { await res.body?.cancel(); return { ok: false, error: `Endpoint returned HTTP ${res.status}`, status: res.status }; }
 		const body = await readBoundedJson(res, 8 * 1024 * 1024);
 		const list = extractModels(body);

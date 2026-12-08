@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { PATHS } from "../../config.ts";
 import type { LibraryFile, LibraryRoot } from "../core/recall.ts";
 import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
@@ -22,7 +23,7 @@ interface LibraryDependencies {
 	indexer: (changedPaths: string[], extract: boolean) => Promise<LibraryIndexSummary[]>;
 }
 
-export type NamedLibraryRoot = LibraryRoot & { displayName?: string };
+export type NamedLibraryRoot = LibraryRoot & { displayName?: string; trashedAt?: string };
 type StoredLibraryFile = LibraryFile & { extracted?: boolean };
 type StoredLibraryRoot = Omit<NamedLibraryRoot, "files"> & { files: StoredLibraryFile[] };
 
@@ -46,7 +47,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 	let queue = Promise.resolve();
 	const exclusionsFile = path.join(path.dirname(deps.file), "library-exclusions.json");
 
-	function exclusions(): string[] {
+	function readExclusions(): string[] {
 		try {
 			return JSON.parse(fs.readFileSync(exclusionsFile, "utf8")) as string[];
 		} catch (error) {
@@ -69,7 +70,14 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 
 	function write(roots: StoredLibraryRoot[]): void {
 		fs.mkdirSync(path.dirname(deps.file), { recursive: true });
-		fs.writeFileSync(deps.file, JSON.stringify({ roots }) + "\n");
+		writeFileAtomicSync(deps.file, JSON.stringify({ roots }) + "\n");
+	}
+
+	function exclusions(): string[] {
+		const roots = read();
+		const activePaths = new Set(roots.filter((root) => !root.trashedAt).flatMap((root) => root.files.map((file) => file.filePath)));
+		return [...new Set([...readExclusions(), ...roots.filter((root) => root.trashedAt)
+			.flatMap((root) => root.files.map((file) => file.filePath)).filter((file) => !activePaths.has(file))])];
 	}
 
 	function update(id: string, change: (root: StoredLibraryRoot) => StoredLibraryRoot): void {
@@ -82,24 +90,17 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 	}
 
 	function readDisplayNames(): Map<string, string> {
-		return new Map(read().flatMap(({ path: rootPath, displayName }) => {
+		return new Map(list().flatMap(({ path: rootPath, displayName }) => {
 			const name = displayName?.trim();
 			return name ? [[comparisonPath(rootPath), name]] : [];
 		}));
 	}
 
 	function readSources(): Array<{ id: string; filePath: string; contentFp: string }> {
-		const roots = list();
-		const policy = resolvePolicy(deps.policy());
-		return roots.flatMap((root) => root.files.flatMap((file) => {
+		return read().filter((root) => !root.trashedAt).flatMap((root) => root.files.flatMap((file) => {
 			if (!FORMATS.has(path.extname(file.filePath).toLowerCase())) return [];
 			if (file.status === "skipped" && file.reason !== "Scanned PDF: no text layer") return [];
-			try {
-				const filePath = resolveSourcePath(file.filePath, policy);
-				return [{ id: sourceId(filePath), filePath, contentFp: file.hash }];
-			} catch {
-				return []; // Access was revoked or the canonical path is now protected.
-			}
+			return [{ id: sourceId(file.filePath), filePath: file.filePath, contentFp: file.hash }];
 		}));
 	}
 
@@ -112,7 +113,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 
 	async function scanRoot(id: string, restoreExclusions: boolean): Promise<void> {
 		const root = read().find((candidate) => candidate.id === id);
-		if (root === undefined) return; // Removal can precede a queued scan.
+		if (!root || root.trashedAt) return;
 		const extract = root.extract ?? false;
 		update(id, (current) => ({ ...current, status: "scanning", processed: 0, total: 0, changed: 0, error: undefined }));
 		const files: StoredLibraryFile[] = [];
@@ -177,11 +178,11 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 				}));
 			}
 			await visit(root.path);
-			if (restoreExclusions && read().some((current) => current.id === id)) {
-				const excluded = exclusions();
+			if (restoreExclusions && read().some((current) => current.id === id && !current.trashedAt)) {
+				const excluded = readExclusions();
 				const restored = new Set(files.map((file) => file.filePath));
 				const remaining = excluded.filter((filePath) => !restored.has(filePath));
-				if (remaining.length !== excluded.length) fs.writeFileSync(exclusionsFile, JSON.stringify(remaining) + "\n");
+				if (remaining.length !== excluded.length) writeFileAtomicSync(exclusionsFile, JSON.stringify(remaining) + "\n");
 			}
 			update(id, (current) => ({
 				...current, status: "embedding", files, processed: files.length, total: files.length, changed: changed.length,
@@ -222,32 +223,49 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		const roots = read();
 		opened = true;
 		for (const root of roots) {
-			if (root.sync || scanInProgress(root)) queueScan(root.id);
+			if (!root.trashedAt && (root.sync || scanInProgress(root))) queueScan(root.id);
 		}
 	}
 
 	function scan(id?: string): void {
 		open();
 		for (const root of read()) {
-			if ((id === undefined || root.id === id) && !scanInProgress(root)) queueScan(root.id);
+			if (!root.trashedAt && (id === undefined || root.id === id) && !scanInProgress(root)) queueScan(root.id);
 		}
 	}
 
 	function list(): NamedLibraryRoot[] {
 		open();
-		return read();
+		return read().filter((root) => !root.trashedAt);
+	}
+
+	function listing() {
+		const roots = read();
+		return { roots: roots.filter((root) => !root.trashedAt), trash: roots.filter((root) => root.trashedAt) };
 	}
 
 	function register(paths: string[], extract: boolean) {
 		const policy = resolvePolicy(deps.policy());
-		const selected = paths.map((namedPath) => resolveSourcePath(namedPath, policy));
 		open();
 		const roots = read();
 		const added: string[] = [];
 		const duplicates = new Set<string>();
-		for (const filePath of selected) {
-			if (roots.some((root) => root.path === filePath)) {
-				duplicates.add(filePath);
+		const errors: Array<{ path: string; error: string }> = [];
+		for (const namedPath of paths) {
+			let filePath: string;
+			try {
+				filePath = resolveSourcePath(namedPath, policy);
+				fs.statSync(filePath);
+			} catch (error) {
+				errors.push({ path: namedPath, error: error instanceof Error ? error.message : String(error) });
+				continue;
+			}
+			const existing = roots.find((root) => root.path === filePath);
+			if (existing) {
+				if (existing.trashedAt) {
+					delete existing.trashedAt;
+					added.push(existing.id);
+				} else duplicates.add(filePath);
 				continue;
 			}
 			const id = `lib_${hash(filePath).slice(0, 12)}`;
@@ -259,7 +277,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 		}
 		if (added.length > 0) write(roots);
 		for (const id of added) queueScan(id, true);
-		return { roots: read(), added, duplicates: [...duplicates] };
+		return { ...listing(), added, duplicates: [...duplicates], errors };
 	}
 
 	function add(paths: string[], extract = false): NamedLibraryRoot[] {
@@ -267,10 +285,15 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 	}
 
 	async function renameResponse(request: Request): Promise<Response> {
-		const { id, displayName, extract } = await request.json() as { id: string; displayName?: string; extract?: boolean };
+		const { id, displayName, extract, action } = await request.json() as { id: string; displayName?: string; extract?: boolean; action?: "restore" };
 		if (extract !== undefined) open();
 		const root = read().find((item) => item.id === id);
-		if (!root) return Response.json({ error: "这条资料已移出资料库。" }, { status: 404 });
+		if (action === "restore" && root?.trashedAt) {
+			update(id, ({ trashedAt: _trashedAt, ...current }) => current);
+			queueScan(id, true);
+			return Response.json(listing());
+		}
+		if (!root || root.trashedAt) return Response.json({ error: "这条资料已移出资料库。" }, { status: 404 });
 		update(id, (current) => ({
 			...current,
 			...(displayName === undefined ? {} : { displayName: displayName.trim() }),
@@ -280,21 +303,20 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 			if (scanInProgress(root)) void enqueue(() => scanRoot(id, false));
 			else queueScan(id);
 		}
-		return Response.json({ roots: read() });
+		return Response.json(listing());
 	}
 
 	async function remove(id: string): Promise<void> {
 		const roots = read();
-		const removed = roots.find((root) => root.id === id);
-		if (removed === undefined) return;
-		const excluded = new Set([...exclusions(), ...removed.files.map((file) => file.filePath)]);
-		fs.writeFileSync(exclusionsFile, JSON.stringify([...excluded]) + "\n");
-		write(roots.filter((root) => root.id !== id));
+		const removed = roots.find((root) => root.id === id && !root.trashedAt);
+		if (!removed) return;
+		update(id, (root) => ({ ...root, status: "idle", trashedAt: new Date().toISOString() }));
 		await enqueue(async () => { await deps.indexer([], false); });
 	}
 
 	function response(): Response {
-		return Response.json({ roots: list() });
+		open();
+		return Response.json(listing());
 	}
 
 	async function addResponse(request: Request): Promise<Response> {
@@ -312,7 +334,7 @@ export function createLibraryService(options: Partial<LibraryDependencies> = {})
 	async function removeResponse(request: Request): Promise<Response> {
 		const id = new URL(request.url).searchParams.get("id");
 		if (id !== null) await remove(id);
-		return Response.json({ ok: true, roots: read() });
+		return Response.json({ ok: true, ...listing() });
 	}
 
 	return {

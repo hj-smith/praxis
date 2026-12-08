@@ -144,10 +144,10 @@ describe("parseCustomModelOverridesBody — the strict write side", () => {
 			c: {},
 		});
 	});
-	it("rejects a count under the floor, naming the floor", () => {
+	it("reports that token counts must be positive integers", () => {
 		const r = parseCustomModelOverridesBody({ overrides: { a: { context: CUSTOM_MODEL_PIN_FLOOR - 1 } } });
 		assert.equal(r.ok, false);
-		if (!r.ok) assert.ok(r.error.includes(String(CUSTOM_MODEL_PIN_FLOOR)), r.error);
+		if (!r.ok) assert.match(r.error, /positive integer/);
 	});
 	it("rejects a fractional count, a non-boolean reasoning, and a missing overrides map", () => {
 		assert.equal(parseCustomModelOverridesBody({ overrides: { a: { context: 4096.5 } } }).ok, false);

@@ -78,7 +78,7 @@ export function speechDependencies(api: { getChat(id: string): Promise<Chat>; re
 	const configuredTimeout = Number(process.env.LH_VOICE_GRADING_TIMEOUT_MS ?? 600_000);
 	const gradingTimeout = options.gradingTimeoutMs ?? (Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 600_000);
 	const chat = async (id: string) => {
-		try { return await api.getChat(id); } catch { throw new VoiceError("learnharness_offline", "LearnHarness 无法连接，请在电脑上启动后重新获取链接。", 503); }
+		try { return await api.getChat(id); } catch (error) { throw new VoiceError("learnharness_offline", error instanceof Error ? error.message : String(error), 503); }
 	};
 	return {
 		async question(session) {
@@ -98,9 +98,9 @@ export function speechDependencies(api: { getChat(id: string): Promise<Chat>; re
 				const response = process.env.LH_VOICE_SPEECH_URL
 					? await createSpeechProxy({ url: process.env.LH_VOICE_SPEECH_URL })(new Request("http://localhost/api/speech/analyze", { method: "POST", body: form, signal }), "analyze")
 					: await api.request("/api/speech/analyze", { method: "POST", body: form, signal });
-				if (!response.ok) throw new Error("Speech analysis unavailable");
+				if (!response.ok) throw new Error(`HTTP ${response.status} ${(await response.text()).trim() || response.statusText}`.trim());
 				return await response.json() as SpeechAnalysis;
-			} catch { throw new VoiceError("speech_unavailable", "语音分析无法连接或超时，请检查 LearnHarness 和 lh-speech 是否运行。", 503); }
+			} catch (error) { throw new VoiceError("speech_unavailable", error instanceof Error ? error.message : String(error), 503); }
 		},
 		async grade(job: VoiceJob, save, signal) {
 			signal.throwIfAborted();
@@ -131,7 +131,7 @@ export function speechDependencies(api: { getChat(id: string): Promise<Chat>; re
 			let record: Chat;
 			try { record = await chat(job.session_id); }
 			catch (e) {
-				if (timedOut()) throw new VoiceError("grading_unavailable", "LearnHarness is offline at the grading deadline; the saved answer could not be verified.", 503);
+				if (timedOut()) throw new VoiceError("grading_unavailable", e instanceof Error ? e.message : String(e), 503);
 				throw e;
 			}
 			const savedRecording = () => {

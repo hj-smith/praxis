@@ -19,6 +19,7 @@ export interface LessonMisconception {
 	appearedAt: string;
 	/** open = unresolved; recheck = just addressed, awaiting verification; resolved = verified independently. */
 	status: MisconceptionStatus;
+	statusBeforeResolve?: Exclude<MisconceptionStatus, "resolved">;
 	/** Brief note on how it was corrected or verified. */
 	resolutionNote?: string;
 	/** True when deterministically seeded from an incorrect quiz answer before model curation. */
@@ -39,6 +40,7 @@ export interface LessonPromise {
 
 export interface LessonAnchor {
 	id: string;
+	kind?: "analogy";
 	/** Short title of the shared analogy, symbol convention, or mental anchor. */
 	label: string;
 	/** One-sentence definition of the agreed framing so model switches keep terminology consistent. */
@@ -71,6 +73,8 @@ export interface LessonMemory {
 	openPromises: LessonPromise[];
 	sharedAnchors: LessonAnchor[];
 	stationSummaries: LessonStationSummary[];
+	pendingChecks?: LessonPendingCheck[];
+	trash?: Array<LessonMemoryTrashEntry & { item: LessonMemoryItem }>;
 }
 
 export interface LessonMemoryPatch {
@@ -78,7 +82,7 @@ export interface LessonMemoryPatch {
 		id?: string;
 		nodeId?: string;
 		summary: string;
-		learnerQuote: string;
+		learnerQuote?: string;
 		appearedAt?: string;
 		status: MisconceptionStatus;
 		resolutionNote?: string;
@@ -112,7 +116,24 @@ export interface LessonStationProgress {
 	nodes: Array<{ id: string; title: string; status: PlanNodeStatus }>;
 }
 
-/** Read-only view served by GET /api/chats/[id]?view=memory for web & mobile UI. */
+export type LessonMemoryKind = "misconception" | "commitment" | "anchor" | "pendingQuestion" | "analogy" | "stationSummary";
+export type LessonMemoryItem = LessonMisconception | LessonPromise | LessonAnchor | LessonPendingCheck | LessonStationSummary;
+
+export interface LessonMemoryEdit {
+	action: "create" | "update" | "delete" | "restore" | "resolve";
+	kind: LessonMemoryKind;
+	id?: string;
+	fields?: Record<string, string>;
+}
+
+export interface LessonMemoryTrashEntry {
+	kind: LessonMemoryKind;
+	id: string;
+	deletedAt: string;
+	label: string;
+}
+
+/** View shared by the desktop and mobile memory panels. */
 export interface LessonMemoryView {
 	updatedAt: string | null;
 	station: LessonStationProgress | null;
@@ -121,6 +142,7 @@ export interface LessonMemoryView {
 	openPromises: LessonPromise[];
 	sharedAnchors: LessonAnchor[];
 	stationSummaries: LessonStationSummary[];
+	trash: LessonMemoryTrashEntry[];
 }
 
 /** Tool name for model-maintained L1 state board updates. */

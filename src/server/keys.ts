@@ -194,4 +194,4 @@ catch (error) {
 	if (!(error instanceof StoreFileError)) throw error;
 	console.warn("[auth]", error.message);
 }
-installCustomProviderSource();
+installCustomProviderSource(undefined, keyValue);

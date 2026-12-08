@@ -54,14 +54,6 @@ export async function indexImportedGraphSource(id: string, filePath: string, tex
 	return markdown;
 }
 
-/** Rebuild an HTML source's text and figure indexes without running extraction. */
-export async function reindexHtmlGraphSource(id: string, filePath: string) {
-	const markdown = await indexHtmlSource(id, await fs.readFile(filePath));
-	const pages = splitTextPages(markdown).map((text, i) => ({ page: i + 1, text }));
-	await fs.mkdir(indexedDir, { recursive: true });
-	writeFileAtomicSync(indexedPath(id), JSON.stringify(indexSource("text", pages)));
-}
-
 async function loadOldSource(file: string, ext: string): Promise<SourceText | undefined> {
 	const bytes = await fs.readFile(file);
 	if (ext === ".pdf" || bytes.subarray(0, 5).toString() === "%PDF-") {
@@ -107,7 +99,7 @@ export async function graphStudyDetail(node: GraphNode) {
 	const anchors = await Promise.all([...ids].map(async (sourceId) => {
 		const source = sources.get(sourceId);
 		if (!source) return undefined;
-		const indexed = await readGraphSourceText(source).catch(() => undefined);
+		const indexed = await readGraphSourceText(source);
 		if (!indexed) return undefined;
 		const match = matchGraphSource(node, indexed.passages);
 		return match && { sourceId, ...match };
@@ -165,7 +157,7 @@ export async function graphSourcePage(id: string, page: number, withParagraphs =
 	const textMarkdown = indexed.pages.find((entry) => entry.page === current)?.text ?? "";
 	return {
 		ok: true, title: path.basename(source.filePath), filePath: source.filePath,
-		ext: path.extname(source.filePath), kind: indexed.kind, unverified: true, page: current, totalPages,
+		ext: path.extname(source.filePath), kind: indexed.kind, page: current, totalPages,
 		textMarkdown,
 		...(withParagraphs && { paragraphs: readerParagraphs(textMarkdown, indexed.kind) }),
 	};

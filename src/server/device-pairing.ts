@@ -30,6 +30,7 @@ const file = dataPath(PATHS.data, "device-tokens.json");
 // Next can load separate copies of the code, status and exchange route bundles.
 const processState = globalThis as typeof globalThis & {
 	praxisPairingCodes?: { codes: Map<string, number>; failures: number[] };
+	praxisDeviceLastUsed?: Map<string, string>;
 };
 const pending = processState.praxisPairingCodes ??= { codes: new Map(), failures: [] };
 
@@ -47,8 +48,10 @@ function writeState(state: StoredState) {
 	writeFileAtomicSync(file, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
 }
 
+const lastUsed = processState.praxisDeviceLastUsed ??= new Map<string, string>();
+
 function publicDevice({ tokenHash: _hash, ...device }: StoredDevice): PairedDevice {
-	return device;
+	return { ...device, lastUsedAt: lastUsed.get(device.id) ?? device.lastUsedAt };
 }
 
 function pruneCodes(now: number) {
@@ -75,10 +78,6 @@ export function getPairingState(): PairingState {
 		devices: state.devices.map(publicDevice),
 		activeCodeCount: state.enabled === true ? pending.codes.size : 0,
 	};
-}
-
-export function listDevices(): PairedDevice[] {
-	return readState().devices.map(publicDevice);
 }
 
 export function setPairingEnabled(enabled: boolean): { enabled: boolean } {
@@ -145,8 +144,7 @@ export function verifyDeviceToken(token: string): PairedDevice | undefined {
 		!candidate.revokedAt && timingSafeEqual(hash, Buffer.from(candidate.tokenHash, "hex")),
 	);
 	if (!device) return;
-	device.lastUsedAt = new Date().toISOString();
-	writeState(state);
+	lastUsed.set(device.id, new Date().toISOString());
 	return publicDevice(device);
 }
 

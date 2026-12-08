@@ -1,11 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { readModelServices, type ModelService, type ServiceModel } from "../core/model-services.ts";
 import { normalizeBaseUrl } from "../core/settings.ts";
 import { readSettings, writeSettings } from "../store/settings.ts";
 import { extractModels } from "./custom-provider.ts";
 
-const LOCAL_HOST = [127, 0, 0, 1].join(".");
-const LOCAL_GATEWAY_PORT = Number(process.env.LH_GATEWAY_PORT ?? [3, 4, 2, 5].join(""));
-export const DEFAULT_LOCAL_GATEWAY_URL = `${"http"}://${LOCAL_HOST}:${LOCAL_GATEWAY_PORT}/v1`;
+export const DEFAULT_LOCAL_GATEWAY_URL = "http://127.0.0.1:3425/v1";
 export const MAGPIE_WEBSITE_URL = "https://usemagpie.ai";
 
 export interface GatewayProbeResult {
@@ -20,33 +19,16 @@ export interface GatewayProbeResult {
 async function fetchGatewayModels(
 	fetchImpl: typeof fetch,
 	baseUrl: string,
-): Promise<{ detected: boolean; models: ServiceModel[] }> {
-	try {
-		const res = await fetchImpl(`${baseUrl}/models`, {
-			method: "GET",
-			headers: { Accept: "application/json" },
-			signal: AbortSignal.timeout(3_000),
-		});
-		if (!res.ok) return { detected: false, models: [] };
-		const body = await res.json().catch(() => null) as { data?: unknown } | null;
-		if (!body || typeof body !== "object" || !Array.isArray(body.data)) {
-			return { detected: false, models: [] };
-		}
-		const extracted = extractModels(body) ?? [];
-		const models: ServiceModel[] = extracted.map((m) => ({
-			id: m.id,
-			enabled: true,
-			...(m.name ? { name: m.name } : {}),
-			...(m.image !== undefined ? { image: m.image } : {}),
-			...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
-			...(m.context ? { context: m.context } : {}),
-			...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
-			discovered: m,
-		}));
-		return { detected: true, models };
-	} catch {
-		return { detected: false, models: [] };
-	}
+): Promise<ServiceModel[]> {
+	const res = await fetchImpl(`${baseUrl}/models`, {
+		method: "GET",
+		headers: { Accept: "application/json" },
+		signal: AbortSignal.timeout(3_000),
+	});
+	if (!res.ok) throw new Error(`HTTP ${res.status} ${(await res.text()).trim() || res.statusText}`.trim());
+	const extracted = extractModels(await res.json());
+	if (!extracted) throw new Error("网关的 /models 响应缺少模型列表");
+	return extracted.map(({ id, ...discovered }) => ({ id, enabled: true, discovered }));
 }
 
 export async function probeLocalGateway(
@@ -56,9 +38,9 @@ export async function probeLocalGateway(
 	const existing = readModelServices(readSettings()).providers.some(
 		(p) => normalizeBaseUrl(p.baseUrl ?? "") === normalizeBaseUrl(baseUrl) && !p.trashedAt,
 	);
-	const { detected, models } = await fetchGatewayModels(fetchImpl, baseUrl);
+	const models = await fetchGatewayModels(fetchImpl, baseUrl);
 	return {
-		detected,
+		detected: true,
 		baseUrl,
 		modelsCount: models.length,
 		sampleModels: models.slice(0, 6).map((m) => m.id),
@@ -72,19 +54,20 @@ export async function connectLocalGateway(
 	baseUrl = DEFAULT_LOCAL_GATEWAY_URL,
 ): Promise<{ provider: ModelService; modelCount: number }> {
 	const normalized = normalizeBaseUrl(baseUrl);
-	const { detected, models } = await fetchGatewayModels(fetchImpl, normalized);
-	if (!detected) {
-		throw new Error("未检测到本机 Magpie 模型网关。请先启动 Magpie，或手动添加其他 OpenAI 兼容服务商。");
-	}
+	const models = await fetchGatewayModels(fetchImpl, normalized);
 	const settings = readSettings() ?? { version: 1 };
-	const services = readModelServices(settings);
+	const services = readModelServices(settings, true);
 	const existing = services.providers.find(
 		(p) => normalizeBaseUrl(p.baseUrl ?? "") === normalized && !p.trashedAt,
 	);
+	const rows = new Map(existing?.models.map((model) => [model.id, model]));
+	for (const model of models) rows.set(model.id, { ...model, ...rows.get(model.id), discovered: model.discovered });
+	const occupied = [...services.providers, ...(services.invalid ?? [])].some((row) =>
+		row && typeof row === "object" && "id" in row && row.id === "service-magpie");
 	const provider: ModelService = existing
-		? { ...existing, enabled: true, authMode: "keyless", baseUrl: normalized, models }
+		? { ...existing, enabled: true, models: [...rows.values()] }
 		: {
-				id: "service-magpie",
+				id: occupied ? `service-${randomUUID()}` : "service-magpie",
 				name: "Magpie",
 				type: "openai",
 				baseUrl: normalized,
@@ -97,8 +80,8 @@ export async function connectLocalGateway(
 	writeSettings({
 		...settings,
 		modelServices: {
-			...services,
-			providers: [...others, provider],
+			defaults: services.defaults,
+			providers: [...others, provider, ...(services.invalid ?? [])],
 		},
 	});
 	return { provider, modelCount: models.length };

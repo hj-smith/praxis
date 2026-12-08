@@ -187,6 +187,12 @@ export function ModelServicesPanel() {
     </label>
   );
   const trashed = view?.trashed ?? [];
+  const available = (view?.available ?? []).map((model) => ({ ...model, offline: false }));
+  const availableIds = new Set(available.map((model) => JSON.stringify([model.provider, model.id])));
+  const savedModels = (view?.providers ?? []).filter((provider) => provider.enabled).flatMap((provider) => provider.models
+    .filter((model) => model.enabled && !availableIds.has(JSON.stringify([provider.id, model.id])))
+    .map((model) => ({ ...model, provider: provider.id, supportedLevels: model.levels ?? [], offline: true })));
+  const selectableModels = [...available, ...savedModels];
   return (
     <div className="space-y-6" data-testid="model-services-panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -240,7 +246,7 @@ export function ModelServicesPanel() {
                   {t("services.type")}
                   <select
                     className="lh-field mt-1 w-full"
-                    disabled={Boolean(selected.id && !selected.managed)}
+
                     value={builtin ? "builtin" : selected.type}
                     onChange={(event) => {
                       update({ type: event.target.value as Provider["type"] });
@@ -295,7 +301,7 @@ export function ModelServicesPanel() {
                       <select
                         className="lh-field mt-1 w-full"
                         value={selected.authMode}
- disabled={selected.type === "builtin"}
+
                         onChange={(event) =>
                           update({
                             authMode: event.target
@@ -693,7 +699,7 @@ export function ModelServicesPanel() {
             : purpose === "imageGeneration" ? t("services.imageGenerationDefault")
             : purpose === "auxiliary" ? t("services.auxiliaryDefault")
             : t("services.legacy");
-          const options = (view?.available ?? [])
+          const options = selectableModels
             .filter((model) =>
               (purpose !== "visual" && purpose !== "imageGeneration" && purpose !== "webResearch")
               || !isExternalCliProvider(model.provider),
@@ -728,7 +734,7 @@ export function ModelServicesPanel() {
               >
                 <option value="">{defaultOptionLabel}</option>
                 {pin &&
-                  !view?.available.some(
+                  !options.some(
                     (model) =>
                       model.provider === pin.provider && model.id === pin.id,
                   ) && (
@@ -744,6 +750,7 @@ export function ModelServicesPanel() {
                       value={JSON.stringify([model.provider, model.id])}
                     >
                       {view?.providers.find((p) => p.id === model.provider)?.name ?? model.provider} · {model.id}
+                      {model.offline ? ` (${t("services.offline")})` : ""}
                       {purpose === "imageGeneration" && isImg ? ` (${t("services.imageTag")})` : ""}
                     </option>
                   );
@@ -754,7 +761,7 @@ export function ModelServicesPanel() {
                 <select className="lh-field" value={pin.thinkingLevel ?? ""}
                   onChange={event => setDefaults({ ...defaults, [purpose]: { ...pin, thinkingLevel: (event.target.value || undefined) as ServiceModel["thinkingLevel"] } })}>
                   <option value="">{t("services.default")}</option>
-                  {(view?.available.find(m => m.provider === pin.provider && m.id === pin.id)?.supportedLevels ?? []).map(level =>
+                  {(options.find(m => m.provider === pin.provider && m.id === pin.id)?.supportedLevels ?? []).map(level =>
                     <option key={level} value={level}>{t(`services.${level}`)}</option>)}
                 </select>
               </label>}

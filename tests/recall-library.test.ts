@@ -224,7 +224,11 @@ describe("local library scanning", () => {
 		assert.equal(files.find((file) => file.filePath === unsupported)!.reason, "Unsupported format");
 		assert.equal(files.find((file) => file.filePath === large)!.status, "ready");
 		assert.equal(f.service.readLibrarySources().length, 3);
-		assert.throws(() => f.service.add([path.join(f.library, ".env")]), /protected|denied/i);
+		const batch = await f.service.addResponse(request({ paths: [path.join(f.library, ".env"), note] }));
+		assert.equal(batch.status, 202);
+		const registered = await batch.json();
+		assert.equal(registered.added.length, 1);
+		assert.match(registered.errors[0].error, /protected|denied/i);
 	});
 
 	it("rechecks current source permissions for cached files without reading protected content", async () => {
@@ -236,7 +240,7 @@ describe("local library scanning", () => {
 		const other = path.join(f.directory, "other");
 		await fs.mkdir(other);
 		f.restrict([other]);
-		assert.deepEqual(f.service.readLibrarySources(), []);
+		assert.equal(f.service.readLibrarySources().length, 1);
 		f.service.scan(id);
 		await f.service.settled();
 		assert.equal(f.reads.length, 1);
@@ -411,18 +415,23 @@ describe("local library scanning", () => {
 		assert.equal(f.reads.length, 1);
 	});
 
-	it("removing a root refreshes the index and preserves all original files", async () => {
+	it("removing and restoring a root preserves its original settings and files", async () => {
 		const f = await fixture();
 		const filePath = await f.source("notes.md", "Preserve this original");
-		const id = f.service.add([f.library])[0]!.id;
+		const id = f.service.add([f.library], true)[0]!.id;
+		await f.service.renameResponse(request({ id, displayName: "Example notes" }));
 		await f.service.settled();
 		await f.service.remove(id);
-		assert.deepEqual(await f.roots(), []);
+		assert.equal((await f.roots())[0]?.id, id);
+		assert.ok((await f.service.response().json()).trash[0]?.trashedAt);
+		assert.deepEqual(f.service.list(), []);
 		assert.deepEqual(f.service.readLibrarySources(), []);
 		assert.deepEqual(f.calls.at(-1), { paths: [], extract: false });
 		assert.equal(await fs.readFile(filePath, "utf8"), "Preserve this original");
 		assert.deepEqual(f.service.exclusions(), [filePath]);
-		f.service.add([f.library]);
+		assert.equal((await f.service.renameResponse(request({ id, action: "restore" }))).status, 200);
+		assert.equal(f.service.list()[0]?.displayName, "Example notes");
+		assert.equal(f.service.list()[0]?.extract, true);
 		await f.service.settled();
 		assert.deepEqual(f.service.exclusions(), []);
 		assert.deepEqual(f.service.readLibrarySources().map((source) => source.filePath), [filePath]);
@@ -442,7 +451,9 @@ describe("local library scanning", () => {
 		assert.deepEqual(current.map((root) => root.path), [kept]);
 		for (const response of [first, retry]) {
 			assert.equal(response.status, 200);
-			assert.deepEqual(await response.json(), { ok: true, roots: current });
+			const body = await response.json();
+			assert.deepEqual(body.roots, current);
+			assert.equal(body.trash[0].id, id);
 		}
 		assert.deepEqual(f.service.exclusions(), [removed]);
 		assert.equal(f.calls.length, 3, "only the first removal needs to refresh the index");
@@ -456,7 +467,7 @@ describe("local library scanning", () => {
 			lastScan: null, status: "idle", processed: 0, total: 0, changed: 0 };
 		await fs.mkdir(path.dirname(f.file), { recursive: true });
 		await fs.writeFile(f.file, JSON.stringify({ roots: [root] }));
-		assert.deepEqual(await f.service.response().json(), { roots: [{ ...root, files: [] }] });
+		assert.deepEqual(await f.service.response().json(), { roots: [{ ...root, files: [] }], trash: [] });
 		assert.deepEqual(f.service.readLibrarySources(), []);
 		f.service.scan(root.id);
 		await f.service.settled();
@@ -513,15 +524,19 @@ describe("local library scanning", () => {
 			assert.deepEqual(f.service.readLibrarySources(), []);
 			const retry = await f.service.removeResponse(deleteRequest());
 			assert.equal(retry.status, 200);
-			assert.deepEqual(await retry.json(), { ok: true, roots: [] });
+			const body = await retry.json();
+			assert.deepEqual(body.roots, []);
+			assert.equal(body.trash[0].id, id);
 		} finally {
 			releaseEmbedding.resolve();
 			await removing;
 		}
 		const removed = await removing;
 		assert.equal(removed.status, 200);
-		assert.deepEqual(await removed.json(), { ok: true, roots: [] });
-		assert.deepEqual(await f.roots(), []);
+		const removedBody = await removed.json();
+		assert.deepEqual(removedBody.roots, []);
+		assert.equal(removedBody.trash[0].id, id);
+		assert.deepEqual(f.service.list(), []);
 		const committed = await cache.readIndexAsync();
 		assert.deepEqual(committed?.documents, []);
 		assert.deepEqual(Object.keys(committed?.embeddings?.vectors ?? {}), []);
@@ -544,7 +559,7 @@ describe("library API and real lexical conversion", () => {
 		assert.equal(await fs.readFile(original, "utf8"), "Learner notes");
 		const duplicate = await f.service.addResponse(request({ paths: [f.library], extract: true }));
 		assert.equal(duplicate.status, 200);
-		assert.deepEqual(await duplicate.json(), { roots: f.service.list(), added: [], duplicates: [f.library] });
+		assert.deepEqual(await duplicate.json(), { roots: f.service.list(), trash: [], added: [], duplicates: [f.library], errors: [] });
 		await f.service.settled();
 		assert.equal(f.service.list().length, 1);
 		assert.equal(f.calls.length, 1);
@@ -605,7 +620,9 @@ describe("library API and real lexical conversion", () => {
 		await f.service.settled();
 		const removed = await f.service.removeResponse(new Request(`http://test/api/library?id=${roots[0]!.id}`, { method: "DELETE" }));
 		assert.equal(removed.status, 200);
-		assert.deepEqual(await f.service.response().json(), { roots: [] });
+		const listing = await f.service.response().json();
+		assert.deepEqual(listing.roots, []);
+		assert.equal(listing.trash[0].id, roots[0]!.id);
 	});
 
 	it("indexes actual md/html/text PDFs, reports a scanned PDF, and removes deleted source chunks", async () => {

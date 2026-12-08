@@ -3,7 +3,6 @@ import { emit } from "../core/events.ts";
 import { optimizeFsrs } from "../core/fsrs-optimize.ts";
 import {
 	buildLearnerProfile,
-	learnerProfileSummary,
 	type LearnerProfile,
 	type LearnerProfilePatch,
 } from "../core/learner-profile.ts";
@@ -72,8 +71,4 @@ export function refitLearnerProfile(nowMs: number = Date.now()): LearnerProfile 
 	writeLearnerProfile(profile);
 	emit("profile-changed", {});
 	return profile;
-}
-
-export function learnerProfilePromptSummary(): string {
-	return learnerProfileSummary(learnerProfileView());
 }

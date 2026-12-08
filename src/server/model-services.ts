@@ -21,7 +21,6 @@ import { piModels, piEngineForSpec } from "../agent/models.ts";
 import {
   serviceKeyName,
   liveServiceModels,
-  currentServicePolicy,
 } from "./model-service-runtime.ts";
 import { customAuthState, customKeyAuthorized } from "./custom-provider-auth.ts";
 import { applyCustomProviderMutation } from "./custom-provider-http.ts";
@@ -67,7 +66,7 @@ function servicesView() {
           ? keyStatuses().find((s) => s.id === nativeKey)?.source
           : undefined;
     const baseUrl = cp?.baseUrl ?? saved?.baseUrl ?? provider?.baseUrl ?? "";
-    const isGateway = id === "custom" || (saved?.managed && saved.type === "openai");
+    const isGateway = (id === "custom" || saved?.type === "openai") && saved?.type !== "anthropic";
     const live = isGateway ? liveGatewayModels(id, baseUrl) : undefined;
     const gatewayRows = isGateway ? liveServiceModels(
       id === "custom" ? savedCustomServiceModels(cp, saved?.models) : (saved?.models ?? []),
@@ -206,18 +205,6 @@ export async function modelServicesRequest(request: Request) {
       settings = readModelServices(record, true);
     if (body.action === "defaults") {
       const defaults = modelServicesSchema.shape.defaults.parse(body.defaults);
-      for (const purpose of Object.keys(defaults) as (keyof typeof defaults)[]) {
-        const pin = defaults[purpose];
-        if (!pin) continue;
-        const previous = settings.defaults[purpose];
-        // An existing offline assignment can ride along when another slot changes.
-        if (previous?.provider === pin.provider && previous.id === pin.id && previous.thinkingLevel === pin.thinkingLevel) continue;
-        if (
-          !currentServicePolicy(pin.provider, pin.id).available ||
-          !piModels().getModel(pin.provider, pin.id)
-        )
-          return Response.json({ error: "model_unavailable" }, { status: 400 });
-      }
       // Keep existing assignments to trashed services until they are restored
       // or the user explicitly chooses a replacement.
       for (const [purpose, pin] of Object.entries(settings.defaults)) {
@@ -321,10 +308,6 @@ export async function modelServicesRequest(request: Request) {
         service.type = "builtin";
         service.managed = false;
       }
-      if (known && !known.managed) {
-        service.type = known.type as ModelService["type"];
-        if(service.id !== "custom")service.authMode=known.authMode as ModelService["authMode"];
-      }
       if (service.baseUrl && !normalizeBaseUrl(service.baseUrl))
         return Response.json({ error: "invalid_base_url" }, { status: 400 });
       if (service.managed && !["openai", "anthropic"].includes(service.type))
@@ -377,25 +360,22 @@ export async function modelServicesRequest(request: Request) {
     if (!known)
       return Response.json({ error: "save_provider_first" }, { status: 400 });
     const service = modelServiceSchema.parse(known);
-    if ((body.action === "discover" || body.action === "test") && "keyNeedsReentry" in known && known.keyNeedsReentry)
-      return Response.json({ error: "new_key_required" }, { status: 400 });
     if (body.action === "discover") {
       if (service.type === "cli")
         return Response.json({ error: "cli_discovery_unavailable" }, { status: 400 });
       const key = serviceCredential(service),
         anthropic =
           service.type === "anthropic" ||
-          piModels().getModels(service.id)[0]?.api === "anthropic-messages";
+          (service.type === "builtin" && piModels().getModels(service.id)[0]?.api === "anthropic-messages");
       if (anthropic) {
         const res = await fetch(
           modelServiceUrl(service.baseUrl ?? "", "models"),
           {
             headers: {
-              "x-api-key": key ?? "",
+              ...(service.authMode === "apiKey" && key ? { "x-api-key": key } : {}),
               "anthropic-version": "2023-06-01",
             },
             signal: AbortSignal.timeout(15000),
-            redirect: "error",
           },
         );
         if (!res.ok)

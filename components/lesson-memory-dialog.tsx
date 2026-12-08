@@ -13,7 +13,7 @@ import {
 	SparklesIcon,
 	XIcon,
 } from "lucide-react";
-import type { LessonMemoryView, MisconceptionStatus } from "@/src/core";
+import type { LessonMemoryEdit, LessonMemoryKind, LessonMemoryView, MisconceptionStatus } from "@/src/core";
 import { useInteractionLayer } from "@/components/interaction-layers";
 import { useT } from "@/lib/i18n/provider";
 
@@ -44,6 +44,17 @@ function statusBadgeClass(status: MisconceptionStatus): string {
 	return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
 }
 
+const memoryFields = {
+	misconception: { label: "误区", fields: { summary: "误区说明", learnerQuote: "学生原话", resolutionNote: "纠正说明" } },
+	commitment: { label: "承诺", fields: { text: "承诺内容" } },
+	anchor: { label: "锚点", fields: { label: "名称", detail: "说明" } },
+	pendingQuestion: { label: "待答题", fields: { question: "问题" } },
+	analogy: { label: "类比", fields: { label: "名称", detail: "说明" } },
+	stationSummary: { label: "站点摘要", fields: { title: "站点名称", covered: "讲解内容", stuckPoint: "卡点", breakthrough: "解法" } },
+} satisfies Record<LessonMemoryKind, { label: string; fields: Record<string, string> }>;
+
+const actionClass = "cursor-pointer rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50";
+
 export function LessonMemoryDialog({
 	chatId,
 	initialMemory,
@@ -58,6 +69,51 @@ export function LessonMemoryDialog({
 	const [memory, setMemory] = useState<LessonMemoryView | null>(initialMemory ?? null);
 	const [loading, setLoading] = useState(!initialMemory);
 	const [error, setError] = useState<string | null>(null);
+
+	const [draft, setDraft] = useState<LessonMemoryEdit | null>(null);
+	const [saving, setSaving] = useState(false);
+	const [createKind, setCreateKind] = useState<LessonMemoryKind>("misconception");
+	const editorRef = useRef<HTMLFormElement>(null);
+
+	async function save(edit: LessonMemoryEdit) {
+		setSaving(true);
+		setError(null);
+		try {
+			const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/memory`, {
+				method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(edit),
+			});
+			const body = await res.json() as { memory: LessonMemoryView; error?: string };
+			if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+			setMemory(body.memory);
+			setDraft(null);
+		} catch (err) {
+			setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setSaving(false);
+		}
+	}
+
+	function actions(kind: LessonMemoryKind, id: string, values: Record<string, string | undefined>, resolveLabel?: string) {
+		return (
+			<div className="mt-1 flex flex-wrap gap-1">
+				<button disabled={saving} type="button" className={actionClass} onClick={() => {
+					const fields = Object.fromEntries(Object.keys(memoryFields[kind].fields).map((field) => [field, values[field] ?? ""]));
+					setDraft({ action: "update", kind, id, fields });
+				}}>{kind === "stationSummary" ? "更正" : "编辑"}</button>
+				{resolveLabel && <button disabled={saving} type="button" className={actionClass} onClick={() => void save({ action: "resolve", kind, id })}>{resolveLabel}</button>}
+				<button disabled={saving} type="button" className={actionClass} onClick={() => void save({ action: "delete", kind, id })}>移入回收站</button>
+			</div>
+		);
+	}
+
+	const editId = draft?.id;
+	const editAction = draft?.action;
+	useEffect(() => {
+		if (editAction) {
+			editorRef.current?.scrollIntoView({ block: "nearest" });
+			editorRef.current?.querySelector("textarea")?.focus();
+		}
+	}, [editId, editAction]);
 
 	useInteractionLayer({
 		kind: "modal",
@@ -167,6 +223,34 @@ export function LessonMemoryDialog({
 					{error && (
 						<div className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
 							{t("main.loadFailed", { reason: error })}
+						</div>
+					)}
+					{!loading && memory && (
+						<div className="space-y-2">
+							<div className="flex items-center gap-2">
+								<select aria-label="记忆类型" value={createKind} onChange={(event) => setCreateKind(event.target.value as LessonMemoryKind)} className="rounded-md border border-border bg-background px-2 py-1 text-xs">
+									{Object.entries(memoryFields).map(([kind, { label }]) => <option key={kind} value={kind}>{label}</option>)}
+								</select>
+								<button type="button" className={actionClass} onClick={() => setDraft({ action: "create", kind: createKind })}>新建记忆</button>
+							</div>
+							{draft && (
+								<form ref={editorRef} className="space-y-2 rounded-lg border border-border bg-background p-3" onSubmit={(event) => {
+									event.preventDefault();
+									void save(draft);
+								}}>
+									{Object.entries(memoryFields[draft.kind].fields).map(([field, label]) => (
+										<label key={field} className="block space-y-1 text-xs text-foreground">
+											<span>{label}</span>
+											<textarea rows={2} className="block w-full resize-y rounded-md border border-border bg-background px-2 py-1.5"
+												value={draft.fields?.[field] ?? ""} onChange={(event) => setDraft({ ...draft, fields: { ...draft.fields, [field]: event.target.value } })} />
+										</label>
+									))}
+									<div className="flex gap-2">
+										<button disabled={saving} type="submit" className="cursor-pointer rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-50">保存</button>
+										<button disabled={saving} type="button" className={actionClass} onClick={() => setDraft(null)}>取消</button>
+									</div>
+								</form>
+							)}
 						</div>
 					)}
 					{!loading && !error && !hasAnyContent && (
@@ -299,6 +383,7 @@ export function LessonMemoryDialog({
 														{item.resolutionNote}
 													</p>
 												)}
+												{actions("misconception", item.id, { summary: item.summary, learnerQuote: item.learnerQuote, resolutionNote: item.resolutionNote }, item.status === "resolved" ? "撤销已解决" : "标为已解决")}
 											</div>
 										))}
 									</div>
@@ -327,7 +412,10 @@ export function LessonMemoryDialog({
 														? t("main.lessonMemoryCheckOpen")
 														: t("main.lessonMemoryCheckDismissed")}
 												</span>
-												<span className="leading-relaxed text-foreground">{check.question}</span>
+												<div className="min-w-0 flex-1">
+														<p className="leading-relaxed text-foreground">{check.question}</p>
+														{actions("pendingQuestion", check.toolCallId, { question: check.question })}
+													</div>
 											</div>
 										))}
 									</div>
@@ -361,6 +449,7 @@ export function LessonMemoryDialog({
 															→ {nodeTitleMap.get(promise.targetNodeId) ?? promise.targetNodeId}
 														</span>
 													)}
+													{actions("commitment", promise.id, { text: promise.text }, promise.status === "fulfilled" ? "撤销已兑现" : "标为已兑现")}
 												</div>
 												<span className="shrink-0 text-[10px] text-muted-foreground">
 													{promise.status === "fulfilled"
@@ -388,6 +477,7 @@ export function LessonMemoryDialog({
 											>
 												<div className="font-medium text-foreground">{anchor.label}</div>
 												<p className="mt-1 leading-relaxed text-muted-foreground">{anchor.detail}</p>
+												{actions(anchor.kind ?? "anchor", anchor.id, { label: anchor.label, detail: anchor.detail })}
 											</div>
 										))}
 									</div>
@@ -430,6 +520,7 @@ export function LessonMemoryDialog({
 															{station.breakthrough}
 														</p>
 													)}
+													{actions("stationSummary", station.nodeId, { title: station.title, covered: station.covered, stuckPoint: station.stuckPoint, breakthrough: station.breakthrough })}
 												</div>
 											</div>
 										))}
@@ -437,6 +528,19 @@ export function LessonMemoryDialog({
 								</section>
 							)}
 						</>
+					)}
+					{memory && memory.trash?.length > 0 && (
+						<details className="rounded-xl border border-border bg-background/60 p-3">
+							<summary className="cursor-pointer text-sm font-medium">回收站（{memory.trash.length}）</summary>
+							<ul className="mt-2 space-y-1">
+								{memory.trash.map(({ kind, id, label, deletedAt }) => (
+									<li key={`${kind}:${id}`} className="flex items-center justify-between gap-2 text-xs">
+										<span className="min-w-0 break-words">{memoryFields[kind].label} · {label} · {formatShortTime(deletedAt)}</span>
+										<button disabled={saving} type="button" className={`${actionClass} shrink-0`} onClick={() => void save({ action: "restore", kind, id })}>恢复</button>
+									</li>
+								))}
+							</ul>
+						</details>
 					)}
 				</div>
 			</div>

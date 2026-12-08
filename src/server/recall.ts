@@ -411,7 +411,9 @@ export function createRecallService(deps: RecallDependencies) {
 				const identity = `${deps.embedding.url}:${deps.embedding.model}`;
 				const vectors = lexical.embeddings?.identity === identity ? lexical.embeddings.vectors : undefined;
 				const missing = lexical.documents.some((doc) => !vectors || vectors[embeddingKey(doc)] === undefined);
-				if (missing) void index(false, true).catch(() => {});
+				if (missing) void index(false, true).catch((error) => {
+					lastError = error instanceof Error ? error.message : String(error);
+				});
 			}
 			return lexical;
 		}
@@ -421,6 +423,7 @@ export function createRecallService(deps: RecallDependencies) {
 		const excluded = new Set(deps.libraryExclusions?.());
 		const allowed = new Map<string, boolean>();
 		const documents: RecallDocument[] = [];
+		const skipped = [...snapshot.skipped];
 		for (const [i, document] of snapshot.documents.entries()) {
 			if (i % 256 === 255) await yieldTurn();
 			if (document.kind !== "source" || !document.location || !("filePath" in document.location)) {
@@ -433,13 +436,17 @@ export function createRecallService(deps: RecallDependencies) {
 				readable = false;
 				if (!excluded.has(filePath)) {
 					try { resolveSourcePath(filePath, policy); readable = true; }
-					catch { /* Access changes also apply while the committed snapshot is in use. */ }
+					catch (error) {
+						const reason = error instanceof Error ? error.message : String(error);
+						skipped.push({ filePath, reason });
+						lastError = reason;
+					}
 				}
 				allowed.set(filePath, readable);
 			}
 			if (readable) documents.push(document);
 		}
-		return { ...snapshot, documents };
+		return { ...snapshot, documents, skipped };
 	}
 
 	async function recall(query: string, limitOrOptions: number | RecallOptions = 6, deep = false): Promise<RecallResult[]> {

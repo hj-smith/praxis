@@ -224,10 +224,7 @@ describe("parseGraphSettingsBody", () => {
 		const absent = parseGraphSettingsBody({ enabled: true });
 		assert.ok(absent.ok);
 		assert.deepEqual(absent.settings, { enabled: true });
-		// fractions floor to whole tokens
-		const fraction = parseGraphSettingsBody({ extractionChunkTokens: 1024.9 });
-		assert.ok(fraction.ok);
-		assert.equal(fraction.settings.extractionChunkTokens, 1024);
+		assert.equal(parseGraphSettingsBody({ extractionChunkTokens: 1024.9 }).ok, false);
 		assert.deepEqual(parseGraphSettingsBody({ extractionChunkTokens: 100 }), {
 			ok: true, settings: { extractionChunkTokens: 100 },
 		});
@@ -263,10 +260,8 @@ describe("parseCompactionSettingsBody (owner round 14)", () => {
 		assert.ok(none.ok);
 		assert.deepEqual(none.settings, {});
 	});
-	it("floors to integers", () => {
-		const r = parseCompactionSettingsBody({ thresholdTokens: 120000.9 });
-		assert.ok(r.ok);
-		assert.equal(r.settings.thresholdTokens, 120000);
+	it("rejects fractional thresholds", () => {
+		assert.equal(parseCompactionSettingsBody({ thresholdTokens: 120000.9 }).ok, false);
 	});
 	it("accepts a threshold below 32k", () => {
 		assert.deepEqual(parseCompactionSettingsBody({ thresholdTokens: 20_000 }), {
@@ -276,7 +271,7 @@ describe("parseCompactionSettingsBody (owner round 14)", () => {
 	it("rejects non-numbers", () => {
 		const r = parseCompactionSettingsBody({ thresholdTokens: "big" });
 		assert.ok(!r.ok);
-		assert.match(r.error ?? "", /must be a number/);
+		assert.match(r.error ?? "", /must be a positive integer/);
 	});
 });
 

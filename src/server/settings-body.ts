@@ -31,7 +31,7 @@ import type {
 	RoleModelOverride,
 	SpeechSettings,
 } from "../core/settings.ts";
-import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, HEADING_WEIGHT_RANGE, IMAGE_SOURCE_MODES, MODEL_PICK_SLOTS, normalizeBaseUrl, parseFileAccessPreferences, PROSE_FONT_RANGE, REMOTE_ACCESS_PORT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE } from "../core/settings.ts";
+import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, clamp, HEADING_WEIGHT_RANGE, IMAGE_SOURCE_MODES, MODEL_PICK_SLOTS, normalizeBaseUrl, parseFileAccessPreferences, PROSE_FONT_RANGE, REMOTE_ACCESS_PORT_RANGE, TRANSCRIPT_WIDTH_RANGE, UI_SCALE_RANGE } from "../core/settings.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
@@ -356,8 +356,8 @@ export function parseGraphSettingsBody(body: unknown): SettingsBodyResult<GraphS
 		settings.rendering = raw.rendering;
 	}
 	if (raw.extractionChunkTokens !== undefined) {
-		if (!isFiniteNumber(raw.extractionChunkTokens)) return { ok: false, error: "extractionChunkTokens must be a number" };
-		settings.extractionChunkTokens = clamp(Math.floor(raw.extractionChunkTokens), EXTRACTION_CHUNK_TOKENS_FLOOR);
+		if (!isFiniteNumber(raw.extractionChunkTokens) || !Number.isInteger(raw.extractionChunkTokens) || raw.extractionChunkTokens < 1) return { ok: false, error: "extractionChunkTokens must be a positive integer" };
+		settings.extractionChunkTokens = raw.extractionChunkTokens;
 	}
 	return { ok: true, settings };
 }
@@ -411,8 +411,8 @@ export function parseCompactionSettingsBody(body: unknown): SettingsBodyResult<C
 		settings.includeReasoning = raw.includeReasoning;
 	}
 	if (raw.thresholdTokens !== undefined) {
-		if (!isFiniteNumber(raw.thresholdTokens)) return { ok: false, error: "thresholdTokens must be a number" };
-		settings.thresholdTokens = clamp(Math.floor(raw.thresholdTokens), COMPACTION_THRESHOLD_FLOOR);
+		if (!isFiniteNumber(raw.thresholdTokens) || !Number.isInteger(raw.thresholdTokens) || raw.thresholdTokens < 1) return { ok: false, error: "thresholdTokens must be a positive integer" };
+		settings.thresholdTokens = raw.thresholdTokens;
 	}
 	return { ok: true, settings };
 }
@@ -448,10 +448,10 @@ export function parseCustomModelOverridesBody(
 		for (const field of ["context", "maxTokens"] as const) {
 			const v = entry[field];
 			if (v === undefined) continue;
-			if (typeof v !== "number" || !Number.isInteger(v) || v < CUSTOM_MODEL_PIN_FLOOR) {
+			if (typeof v !== "number" || !Number.isInteger(v) || v <= 0) {
 				return {
 					ok: false,
-					error: `${field} for ${id} must be a whole number of tokens at least ${CUSTOM_MODEL_PIN_FLOOR}`,
+					error: `${field} for ${id} must be a positive integer`,
 				};
 			}
 			pin[field] = v;

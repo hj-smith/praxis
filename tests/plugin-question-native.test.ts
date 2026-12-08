@@ -17,7 +17,11 @@ const { preparePluginQuestionType, readPluginQuestionSnapshot } = await import("
 const { createProberAgent } = await import("../src/agent/teacher-agent.ts");
 const { runPiTurn } = await import("../src/server/pi/ui-stream.ts");
 const { newUserMessage, pendingPluginQuestionOf, toLlmMessages } = await import("../src/core/native-messages.ts");
-const { preparePluginQuestionAnswer, preparePluginQuestionDismissal, pluginQuestionCompatibilityAppends, pluginQuestionAvailabilityOf } = await import("../src/server/plugin-questions.ts");
+const { preparePluginQuestionSubmission, preparePluginQuestionDismissal, pluginQuestionCompatibilityAppends, pluginQuestionAvailabilityOf } = await import("../src/server/plugin-questions.ts");
+function submitUngradedQuestion(...[record, input, resolve]: Parameters<typeof preparePluginQuestionSubmission>) {
+	return preparePluginQuestionSubmission(record, input, resolve).finish(record);
+}
+
 const { assertPluginQuestionInputAllowed } = await import("../src/core/input-events.ts");
 const { projectView } = await import("../src/core/view.ts");
 const { SubscriptionRequestCycle } = await import("../src/agent/subscription-request-cycle.ts");
@@ -151,18 +155,18 @@ test("saved contract validation accepts false/zero/null/empty verbatim values an
 	let newlyAddedRefinements = 0;
 	const available = () => ({ status: "available" as const, definition: { ...definition, validateAnswer() { newlyAddedRefinements++; return ["must not run"]; } }, signal: contribution.signal, requireActive() {} });
 	for (const value of [false, 0, null, "", [], "  code\n"]) {
-		const result = preparePluginQuestionAnswer({ id: "fixture", messages: canonical }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: value, thinking: "" }, available)[0]! as any;
+		const result = submitUngradedQuestion({ id: "fixture", messages: canonical }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: value, thinking: "" }, available)[0]! as any;
 		assert.deepEqual(result.details.answer, value);
 		assert.equal(result.details.thinking, "");
 		assert.equal(result.details.readingThinking, undefined);
 		assert.deepEqual(result.lhQuestionOccurrence, snapshot.occurrence);
 		assert.equal(pendingPluginQuestionOf([...canonical, result]), undefined);
-		assert.throws(() => preparePluginQuestionAnswer({ id: "fixture", messages: [...canonical, result] }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: value }, available));
+		assert.throws(() => submitUngradedQuestion({ id: "fixture", messages: [...canonical, result] }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: value }, available));
 	}
 	assert.equal(newlyAddedRefinements, 0);
-	assert.throws(() => preparePluginQuestionAnswer({ id: "fixture", messages: canonical }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: { ...snapshot.occurrence, messageId: "old-duplicate" }, answer: false }, available));
-	assert.throws(() => preparePluginQuestionAnswer({ id: "fixture", messages: canonical }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: Number.NaN }, available));
-	assert.throws(() => preparePluginQuestionAnswer({ id: "fixture", messages: canonical }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: false, readingThinking: "injected" }, available));
+	assert.throws(() => submitUngradedQuestion({ id: "fixture", messages: canonical }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: { ...snapshot.occurrence, messageId: "old-duplicate" }, answer: false }, available));
+	assert.throws(() => submitUngradedQuestion({ id: "fixture", messages: canonical }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: Number.NaN }, available));
+	assert.throws(() => submitUngradedQuestion({ id: "fixture", messages: canonical }, { type: "plugin-question-answer", questionId: snapshot.questionId, occurrence: snapshot.occurrence, answer: false, readingThinking: "injected" }, available));
 });
 
 test("new protocol blocks legacy bypasses; missing/undeclared versions keep pending, explicit incompatibility and dismissal are honest silent cancellations", async () => {
@@ -208,7 +212,7 @@ test("saved required refinement absence remains unavailable; GET readiness uses 
 	assert.equal(pluginQuestionAvailabilityOf({ messages: canonical }, available)?.status, "available");
 	assert.equal(pluginQuestionAvailabilityOf({ messages: changed }, available)?.status, "unavailable");
 	assert.equal(pluginQuestionAvailabilityOf({ messages: canonical })?.status, "unavailable");
-	assert.throws(() => preparePluginQuestionAnswer({ id: "fixture", messages: changed }, { type: "plugin-question-answer", questionId: old.questionId, occurrence: old.occurrence, answer: "" }, available), /unavailable/);
+	assert.throws(() => submitUngradedQuestion({ id: "fixture", messages: changed }, { type: "plugin-question-answer", questionId: old.questionId, occurrence: old.occurrence, answer: "" }, available), /unavailable/);
 });
 
 test("chat-handler saves the genuine native answer before teacher construction, rejects duplicate input, and manual dismissal starts no turn", async () => {

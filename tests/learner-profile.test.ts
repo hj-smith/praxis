@@ -252,7 +252,7 @@ describe("learner profile persistence", () => {
 
 describe("learner profile server", () => {
 	it("updates manual fields without overwriting other choices and records an explicit insufficient refit", async () => {
-		const { updateLearnerProfile, learnerProfileView, refitLearnerProfile, learnerProfilePromptSummary } =
+		const { updateLearnerProfile, learnerProfileView, refitLearnerProfile } =
 			await import("../src/server/learner-profile.ts");
 		writeLearnerProfile(defaultLearnerProfile());
 		const first = updateLearnerProfile({ dailyNewLimit: 11, commonErrorNotes: "Check signs." });
@@ -267,7 +267,6 @@ describe("learner profile server", () => {
 		assert.equal(fitted.fsrs.history[0]!.sampleCount, 0);
 		const reread = learnerProfileView(NOW + 1000);
 		assert.equal(reread.fsrs.history.length, 1);
-		assert.ok(learnerProfilePromptSummary().split("\n").length <= 12);
 	});
 
 	it("fits at 200 eligible events, waits for fifty new ones and disables personalization below the threshold", async () => {

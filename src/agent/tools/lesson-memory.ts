@@ -20,7 +20,7 @@ const misconceptionPatchSchema = Type.Object({
 	id: Type.Optional(Type.String({ description: "Existing misconception id to update (e.g. m1); omit to create a new entry." })),
 	nodeId: Type.Optional(Type.String({ description: "Related plan nodeId, if applicable." })),
 	summary: Type.String({ minLength: 1, description: "One-line statement of the learner's misconception." }),
-	learnerQuote: Type.String({ minLength: 1, description: "Short verbatim quote or concrete wrong answer from the learner." }),
+	learnerQuote: Type.Optional(Type.String({ description: "Verbatim words or a concrete answer from the learner, if available." })),
 	appearedAt: Type.Optional(Type.String({ description: "Optional station/turn or ISO timestamp when it surfaced." })),
 	status: Type.Union([Type.Literal("open"), Type.Literal("recheck"), Type.Literal("resolved")], {
 		description: "open = unresolved, recheck = just corrected and needs verification later, resolved = verified independently.",
@@ -59,7 +59,7 @@ export function createLessonMemoryTool(ctx: LessonMemoryToolContext): AgentTool<
 		parameters: lessonMemoryInputSchema,
 		execute: serverExecute(LESSON_MEMORY_TOOL, lessonMemoryInputSchema, async (input) => {
 			if (!ctx.chatStore.updateMemory) {
-				return { ok: true };
+			return { ok: false, error: "This chat store cannot save lesson memory." };
 			}
 			const updated = ctx.chatStore.updateMemory(ctx.chatId, (current) => applyLessonMemoryPatch(current, input));
 			if (!updated) {
