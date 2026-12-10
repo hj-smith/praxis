@@ -20,6 +20,7 @@ const input: SpaceInput = {
 	regions: [
 		{ id: "p1", name: "北", members: ["a", "b"], kind: "plate" },
 		{ id: "p2", name: "南", members: ["c", "d", "e"], kind: "plate" },
+		{ id: "f", name: "货币金融", members: ["d", "e"], kind: "continent" },
 	],
 	bridges: [{ id: "bridge_b_e", from: "b", to: "e" }],
 };
@@ -38,12 +39,28 @@ test("one positioned proposition retains its ID, depth and distinct downstream i
 test("a historical ridge rises only once the recorded predecessors and conclusion are present", () => {
 	const geometry = buildSpaceGeometry(input);
 	const count = input.nodes.length;
-	const learning = new Float32Array(count), weakness = new Float32Array(count), fog = new Float32Array(count);
-	const before = buildSpaceTerrain({ geometry, active: ["a", "b", "c"], chains: [], learning, weakness, fog });
-	const after = buildSpaceTerrain({ geometry, active: ["a", "b", "c"], chains: input.chains.slice(0, 1), learning, weakness, fog });
+	const learning = new Float32Array(count), due = new Float32Array(count);
+	const before = buildSpaceTerrain({ geometry, active: ["a", "b", "c"], chains: [], learning, due });
+	const after = buildSpaceTerrain({ geometry, active: ["a", "b", "c"], chains: input.chains.slice(0, 1), learning, due });
 	const x = geometry.positions[6]!, z = geometry.positions[8]!;
 	const width = terrainExtent(geometry.width), depth = terrainExtent(geometry.depth);
 	assert.equal(sampleSpaceTerrain(before, width, depth, x, z), 0);
 	assert.ok(sampleSpaceTerrain(after, width, depth, x, z) > 0);
 	assert.equal(geometry.ridges.length / (169 * 6), 38);
+});
+
+test("ridge color follows active learning, due evidence and financial region membership", () => {
+	const geometry = buildSpaceGeometry(input);
+	const learning = Float32Array.of(0, 0, 0.7, 0, 0), due = Float32Array.of(0, 0, 1, 0, 0);
+	const active = ["a", "b", "c", "d", "e"];
+	const field = buildSpaceTerrain({ geometry, active, chains: input.chains, learning, due });
+	let green = 0, amber = 0, blue = 0;
+	for (let i = 0; i < field.length; i += 4) {
+		green = Math.max(green, field[i + 1]!);
+		amber = Math.max(amber, field[i + 2]!);
+		blue = Math.max(blue, field[i + 3]!);
+	}
+	assert.ok(green > 0.65 && amber > 0.95 && blue > 0.50);
+	const early = buildSpaceTerrain({ geometry, active: ["a", "b"], chains: [], learning, due });
+	assert.ok(early.every((value) => value === 0));
 });

@@ -23,6 +23,7 @@ type Props = {
 
 const SHAPES = [["flat", "平面"], ["mountain", "山脉"], ["stars", "星图"]] as const;
 const INKS = [["stage", "学习阶段"], ["memory", "遗忘"], ["growth", "生长"], ["source", "来源"]] as const;
+const STAGES = [["lit", "点亮"], ["due", "到期"], ["seen", "课堂见过"], ["frontier", "前沿可学"], ["fog", "雾区"]] as const;
 const iconButton = "grid size-8 place-items-center rounded-md hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring";
 let nextGeneration = 0;
 
@@ -39,22 +40,21 @@ export function GraphPaperSpace(props: Props) {
 	const pending = useRef<Extract<SpaceWorkerRequest, { type: "terrain" }> | null>(null);
 	const working = useRef(false);
 	const latest = useRef(0);
-	const fieldPaint = useRef<Pick<SpacePaint, "active" | "chains" | "states" | "memory">>(null);
+	const fieldPaint = useRef<Pick<SpacePaint, "active" | "chains" | "states">>(null);
 	const queueTerrain = () => {
-		const { active, chains, states, memory } = current.current.paint;
+		const { active, chains, states } = current.current.paint;
 		const before = fieldPaint.current;
 		const g = geometry.current;
-		if (!worker.current || !g || before && before.active === active && before.chains === chains && before.states === states && before.memory === memory) return;
-		fieldPaint.current = { active, chains, states, memory };
+		if (!worker.current || !g || before && before.active === active && before.chains === chains && before.states === states) return;
+		fieldPaint.current = { active, chains, states };
 		const { ids, importance } = g;
-		const learning = new Float32Array(importance.length), weakness = new Float32Array(importance.length), fog = new Float32Array(importance.length);
+		const learning = new Float32Array(importance.length), due = new Float32Array(importance.length);
 		for (let i = 0; i < importance.length; i++) {
-			const id = ids[i]!, state = states.get(id), band = memory.get(id);
-			learning[i] = state?.stage === "seen" ? 0.51 : state?.stage === "lit" ? 0.45 + state.mastery * 0.55 : 0;
-			weakness[i] = band === "forgotten" || state?.struggling ? 1 : band === "due" || state?.dueRing ? 0.69 : 0;
-			fog[i] = state?.stage === "fog" ? 1 : state?.stage === "frontier" ? 0.66 : 0;
+			const state = states.get(ids[i]!);
+			learning[i] = state?.stage === "seen" ? 0.57 : state?.stage === "lit" ? 0.62 + state.mastery * 0.38 : 0;
+			due[i] = state?.dueRing ? 1 : 0;
 		}
-		pending.current = { type: "terrain", generation: generation.current, version: ++latest.current, input: { active: [...active], chains: [...chains], learning, weakness, fog } };
+		pending.current = { type: "terrain", generation: generation.current, version: ++latest.current, input: { active: [...active], chains: [...chains], learning, due } };
 		sendTerrain();
 	};
 	const sendTerrain = () => {
@@ -62,7 +62,7 @@ export function GraphPaperSpace(props: Props) {
 		const next = pending.current;
 		working.current = true;
 		pending.current = null;
-		worker.current.postMessage(next, [next.input.learning.buffer, next.input.weakness.buffer, next.input.fog.buffer]);
+		worker.current.postMessage(next, [next.input.learning.buffer, next.input.due.buffer]);
 	};
 
 	useEffect(() => {
@@ -124,11 +124,21 @@ export function GraphPaperSpace(props: Props) {
 	useEffect(() => { renderer.current?.setShape(props.shape); }, [props.shape]);
 	useEffect(() => { if (props.focus) renderer.current?.flyTo(props.focus.id); }, [props.focus]);
 
+	const counts = { fog: 0, frontier: 0, seen: 0, lit: 0, due: 0 };
+	for (const id of props.paint.active) {
+		const s = props.paint.states.get(id);
+		counts[s?.stage ?? "fog"]++;
+		if (s?.dueRing) counts.due++;
+	}
+	const colors = props.paint.dark ? ["#b8d6a0", "#efbd72", "#92ba87", "#8bb8a9", "#9ca89d"] : ["#235524", "#a95610", "#568347", "#396859", "#8b9b90"];
 	return <div className="absolute inset-0" data-shape={props.shape} data-testid="graph-paper-space">
 		<div ref={host} className="absolute inset-0" data-testid="graph-paper-canvas">
 			<canvas ref={labels} aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full" />
 		</div>
 		{!ready && <p role="status" className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs text-muted-foreground">正在铺开图谱</p>}
+		{props.shape === "stars" && props.paint.ink === "stage" && <ul aria-label="学习阶段图例" className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] z-10 hidden flex-wrap gap-x-3 gap-y-1 rounded-md border bg-card/95 px-2.5 py-1.5 text-[11px] text-foreground lg:flex">
+			{STAGES.map(([key, label], i) => <li key={key} className="flex items-center gap-1.5"><span aria-hidden="true" className="size-2 rounded-full border" style={{ borderColor: colors[i], background: key === "frontier" ? "transparent" : key === "due" ? `radial-gradient(circle, ${colors[0]} 35%, transparent 40%)` : colors[i] }} />{label} {counts[key]}</li>)}
+		</ul>}
 		<div className="lh-no-drag absolute inset-x-3 bottom-4 z-10 flex flex-wrap items-center justify-center gap-2 sm:bottom-4 sm:left-3 sm:right-auto sm:justify-start">
 			<div role="group" aria-label="图谱形态" className="flex rounded-lg border bg-card p-1 shadow-sm" data-testid="graph-paper-shapes">
 				{SHAPES.map(([shape, label]) => <button type="button" key={shape} aria-pressed={props.shape === shape}

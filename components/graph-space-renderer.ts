@@ -33,14 +33,14 @@ export type SpaceCamera = { position: [number, number, number]; target: [number,
 type Callbacks = { select: (id: string | null) => void; context: (id: string, point: Point2) => void; lift: () => void; ready: () => void; lost: () => void; area: (ids: string[]) => void };
 
 const palette = (dark: boolean) => dark ? {
-	paper: "#242620", ridge: "#aaa088", fogInk: "#949b8d", bridge: "#8eafc7",
-	green: "#a2b58a", rust: "#d5876b", amber: "#dbab66", gold: "#d8ba75", selectInk: "#db9bce",
-	stage: ["#938f79", "#a1a29a", "#acb489", "#cad3b2", "#e2ebc9"],
+	paper: "#242620", ridge: "#9aa99a", fogInk: "#858f86", bridge: "#9bbde1", financeInk: "#76b0d0", edge: "#9cb6a1",
+	green: "#78b481", rust: "#de906d", amber: "#efbd72", gold: "#ddc481", selectInk: "#efa7e4",
+	stage: ["#879187", "#a3afa4", "#8bb8a9", "#92ba87", "#b8d6a0"], text: "#e2ebd6",
 	memory: { unpracticed: "#a1a29a", forgotten: "#d5876b", due: "#dbab66", stable: "#b5cb94", fading: "#a4b3bb" },
 } : {
-	paper: "#f4f6ee", ridge: "#75856c", fogInk: "#929e8e", bridge: "#4c7fa6",
-	green: "#426c43", rust: "#a46b3f", amber: "#aa671f", gold: "#987022", selectInk: "#82317d",
-	stage: ["#65705e", "#738477", "#3b5b47", "#3e6341", "#264f2c"],
+	paper: "#f4f6ee", ridge: "#5d7467", fogInk: "#85968c", bridge: "#3e74a6", financeInk: "#387ea4", edge: "#4b6b58",
+	green: "#397444", rust: "#9e502c", amber: "#a95610", gold: "#987022", selectInk: "#852781",
+	stage: ["#87958a", "#8b9b90", "#396859", "#568347", "#235524"], text: "#263f2d",
 	memory: { unpracticed: "#7b867c", forgotten: "#a6503b", due: "#aa671f", stable: "#415f3b", fading: "#526b7b" },
 };
 
@@ -49,8 +49,8 @@ const ease = (value: number) => value * value * (3 - 2 * value);
 const DAY = 86_400_000;
 const BRIDGE_STEPS = 24;
 const UP = new THREE.Vector3(0, 1, 0);
-const ANGLE = { flat: 0.0001, mountain: 0.88, stars: 1.07 } as const;
-const COLOR_KEYS = ["rust", "amber", "gold", "selectInk", "green", "fogInk", "ridge"] as const;
+const ANGLE = { flat: 0.0001, mountain: 1.02, stars: 1.10 } as const;
+const COLOR_KEYS = ["rust", "amber", "gold", "selectInk", "green", "fogInk", "ridge", "financeInk"] as const;
 
 function sourceHue(id: string) {
 	let hash = 2166136261;
@@ -96,9 +96,13 @@ export class PaperGraphSpace {
 	private pointIndex = new Map<string, number>();
 	private labelOrder: SpaceGeometry["labels"] = [];
 	private labelQueue: SpaceGeometry["labels"] = [];
+	private regionDetails = new Map<number, { count: number; maximum: number; peak: number }>();
+	private peaks = new Set<number>();
 	private labelBoxes: LabelBox[] = Array.from({ length: 40 }, () => ({ x: 0, y: 0, w: 0, h: 0 }));
 	private cone = new Set<string>();
 	private near = new Set<string>();
+	private selectedPlate = new Set<string>();
+	private focusedSegments: { from: number; to: number; broken: boolean }[] = [];
 	private projection = new THREE.Matrix4();
 	private position = new THREE.Vector3();
 	private target = new THREE.Vector3();
@@ -125,6 +129,7 @@ export class PaperGraphSpace {
 		detail: { value: 0 }, pixelRatio: { value: 1 }, viewport: { value: new THREE.Vector2(1, 1) },
 		rust: { value: new THREE.Color() }, amber: { value: new THREE.Color() }, gold: { value: new THREE.Color() }, selectInk: { value: new THREE.Color() },
 		green: { value: new THREE.Color() }, fogInk: { value: new THREE.Color() }, ridge: { value: new THREE.Color() },
+		financeInk: { value: new THREE.Color() },
 	};
 
 	constructor(private host: HTMLElement, private labels: HTMLCanvasElement, private shape: SpaceShape, private callbacks: Callbacks, initialCamera?: SpaceCamera) {
@@ -209,6 +214,7 @@ export class PaperGraphSpace {
 		this.geometry = g;
 		this.pointIndex = new Map(g.ids.map((id, i) => [id, i]));
 		this.labelOrder = g.labels.slice().sort((a, b) => (g.importance[b.point] ?? 0) - (g.importance[a.point] ?? 0) || b.count - a.count);
+		this.regionDetails.clear();
 		this.uniforms.fieldExtent.value.set(terrainExtent(g.width), terrainExtent(g.depth));
 		const points = new THREE.BufferGeometry();
 		attr(points, "position", g.positions, 3);
@@ -291,9 +297,29 @@ export class PaperGraphSpace {
 			chains.has(id) ? [{ from: g.ids[from]!, to: g.ids[to]! }] : [])) : new Set();
 		this.near = new Set(paint.selected ? paint.chains.flatMap(({ conclusion, premises }) =>
 			conclusion === paint.selected || premises.includes(paint.selected!) ? [conclusion, ...premises] : []) : []);
+		const selectedIndex = paint.selected ? this.pointIndex.get(paint.selected) : undefined;
+		const selectedPlate = selectedIndex === undefined ? undefined : this.labelOrder.find(({ kind, members }) => kind === "plate" && members?.includes(selectedIndex));
+		this.selectedPlate = new Set(selectedPlate?.members?.map(i => g.ids[i]!));
+		this.focusedSegments = [];
+		if (previous?.active !== paint.active || !this.regionDetails.size) {
+			this.regionDetails.clear();
+			for (const label of this.labelOrder) {
+				if (!label.members) continue;
+				let count = 0, maximum = -1, peak = label.point;
+				for (const i of label.members) {
+					if (!paint.active.has(g.ids[i]!)) continue;
+					count++;
+					if (g.levels[i]! > maximum) { maximum = g.levels[i]!; peak = i; }
+				}
+				if (count) this.regionDetails.set(label.point, { count, maximum, peak });
+			}
+			const highPlates = this.labelOrder.filter(({ kind, point }) => kind === "plate" && (this.regionDetails.get(point)?.count ?? 0) >= 6)
+				.sort((a, b) => this.regionDetails.get(b.point)!.maximum - this.regionDetails.get(a.point)!.maximum);
+			this.peaks = new Set(highPlates.slice(0, 3).map(({ point }) => point));
+		}
 		const importantLabels: SpaceGeometry["labels"] = [], remainingLabels: SpaceGeometry["labels"] = [];
 		for (const label of this.labelOrder) {
-			(label.kind === "continent" || this.near.has(label.id) ? importantLabels : remainingLabels).push(label);
+			(label.kind === "continent" || this.peaks.has(label.point) || this.near.has(label.id) ? importantLabels : remainingLabels).push(label);
 		}
 		this.labelQueue = importantLabels.concat(remainingLabels);
 		const shape = this.points.geometry.getAttribute("shapeData");
@@ -308,7 +334,7 @@ export class PaperGraphSpace {
 			if (!Number.isFinite(this.datum)) this.datum = paint.at;
 		}
 		this.uniforms.cursor.value = (paint.at - this.datum + 0.01) / DAY;
-		const weight = (id: string) => !paint.selected || this.cone.has(id) ? 1 : 0.20;
+		const weight = (id: string) => !paint.selected || this.cone.has(id) ? 1 : this.near.has(id) ? 0.90 : this.selectedPlate.has(id) ? 0.80 : 0.32;
 		const growthColor = new THREE.Color(ink.selectInk);
 		for (const [i, id] of g.ids.entries()) {
 			const node = i < g.importance.length, region = regions.get(i);
@@ -320,11 +346,11 @@ export class PaperGraphSpace {
 			const priority = id === paint.selected ? 2 : paint.highlighted.has(id) || !node && !region && this.cone.has(id) ? 1 : 0;
 			const onMap = node ? paint.active.has(id) : (region?.kind === "plate" && paint.active.size === g.importance.length) || chains.has(id);
 			const visibility = paint.visible.has(id) || priority || this.cone.has(id) || (!node && onMap) ? 1 : 0.17;
-			const opacity = (learn ? 0.52 + learn.brightness * 0.48 : 0.66) * visibility * weight(id);
+			const opacity = (learn ? learn.stage === "fog" ? 0.58 : 0.86 + learn.brightness * 0.14 : 0.82) * visibility * weight(id);
 			if (paint.ink === "source" && node && paint.sources.has(id)) color.setHSL(sourceHue(paint.sources.get(id)!), 0.40, paint.dark ? 0.67 : 0.32, THREE.SRGBColorSpace);
 			else if (paint.ink === "memory" && node) color.set(ink.memory[paint.memory.get(id) ?? "unpracticed"]);
 			else if (paint.ink === "growth" && node) color.set(ink.stage[1]!).lerp(growthColor, clamp(1 - (paint.at - Math.max(birth, paint.activity[id] ?? birth)) / (30 * DAY)));
-			else color.set(ink.stage[stage]!);
+			else color.set(priority && !node ? ink.selectInk : ink.stage[stage]!);
 			color.convertLinearToSRGB();
 			colors.setXYZ(i, color.r, color.g, color.b);
 			shape.setXYZW(i, g.importance[i] ?? region?.count ?? 0, node ? 0 : region ? 2 : 1,
@@ -340,8 +366,9 @@ export class PaperGraphSpace {
 			const focused = !!paint.selected && this.cone.has(from) && this.cone.has(to);
 			const immediate = !!chain && !!paint.selected && (chain.conclusion === paint.selected || chain.premises.includes(paint.selected));
 			const matched = !chain || chain.premises.every((id) => paint.visible.has(id)) && paint.visible.has(chain.conclusion);
-			const opacity = focused ? immediate ? 0.94 : 0.62 : bridge ? 0.76 : bundle ? clamp(0.13 + Math.log1p(edge.strength) * 0.08, 0.13, 0.46) : illuminated ? 0.58 : 0.30;
-			color.set(bridge ? ink.bridge : focused ? ink.selectInk : ink.stage[3]!).convertLinearToSRGB();
+			const opacity = focused ? immediate ? 1 : 0.68 : bridge ? 0.84 : bundle ? clamp(0.14 + Math.log1p(edge.strength) * 0.09, 0.14, 0.49) : illuminated ? 0.65 : 0.43;
+			if (available && immediate) this.focusedSegments.push({ from: edge.from, to: edge.to, broken: broken.has(edge.id) });
+			color.set(bridge ? ink.bridge : focused ? ink.selectInk : ink.edge).convertLinearToSRGB();
 			for (let vertex = this.lineOffsets[i]! * 2; vertex < this.lineOffsets[i + 1]! * 2; vertex++) {
 				lineColors.setXYZ(vertex, color.r, color.g, color.b);
 				lineData.setXYZW(vertex, Number(available) * opacity * Math.min(weight(from), weight(to)) * (matched || focused ? 1 : 0.23),
@@ -624,6 +651,7 @@ export class PaperGraphSpace {
 		const g = this.geometry, paint = this.paint;
 		if (!g || !paint) return;
 		const ink = palette(paint.dark), detail = this.uniforms.detail.value;
+		this.drawFocusedChain(ink.selectInk, detail, g.importance.length);
 		const boxes = this.labelBoxes;
 		const limit = this.width < 700 ? 16 : boxes.length;
 		const selected = paint.selected ? this.pointIndex.get(paint.selected) ?? -1 : -1;
@@ -632,30 +660,47 @@ export class PaperGraphSpace {
 		for (let i = 0; i < this.labelQueue.length + 2 && placed < limit; i++) {
 			const label = i === 0 ? g.labels[selected] : i === 1 ? g.labels[this.hovered] : this.labelQueue[i - 2];
 			if (!label || (i === 1 && this.hovered === selected)) continue;
-			const { id, point, name, kind, count } = label;
+			const { id, point, name, kind } = label;
 			const mandatory = i < 2;
 			if (!mandatory && (point === selected || point === this.hovered)) continue;
 			if (kind === "node" && (!paint.active.has(id) || (!mandatory && !paint.visible.has(id) && !near.has(id)))) continue;
 			const importance = g.importance[point] ?? 0;
 			const important = importance >= (detail > 0.63 ? 0 : detail > 0.36 ? 4 : 18);
 			const globalHub = !paint.selected && (importance >= 30 || paint.states.get(id)?.dueRing);
+			const region = this.regionDetails.get(point);
+			if (kind !== "node" && !region) continue;
+			const peak = this.shape === "mountain" && this.peaks.has(point);
+			const plaque = kind === "continent" || peak;
 			const alpha = kind === "continent" ? 1 - ease(clamp((detail - 0.18) / 0.45))
+				: peak ? 1 - 0.65 * ease(clamp((detail - 0.60) / 0.40))
 				: kind === "plate" ? ease(clamp(detail / 0.24)) * (1 - ease(clamp((detail - 0.62) / 0.28)))
 					: mandatory || near.has(id) ? 1 : globalHub ? 0.68 : important ? ease(clamp((detail - 0.14) / 0.33)) : 0;
 			if (alpha < 0.03) continue;
-			const p = this.project(point);
+			const p = this.project(peak ? region!.peak : point);
 			if (p.z < -1 || p.z > 1 || p.x < -24 || p.x > this.width + 24 || p.y < -24 || p.y > this.height + 24) continue;
-			const font = kind === "continent" ? "600 15px" : kind === "plate" || mandatory ? "600 12px" : "400 11px";
-			context.font = `${font} system-ui, 'Microsoft YaHei', sans-serif`;
-			const text = kind === "node" ? name : `${name} · ${count}`;
+			const font = plaque ? "600 14px" : kind === "plate" || mandatory || near.has(id) ? "600 12px" : "400 11px";
+			const family = "system-ui, 'Microsoft YaHei', sans-serif";
+			context.font = `${font} ${family}`;
+			const text = kind === "continent" ? (name.endsWith("大陆") ? name : `${name}大陆`)
+				: peak ? `${name}主峰` : region ? `${name} · ${region.count}` : name;
 			const shown = text.length > 32 ? `${text.slice(0, 31)}…` : text;
+			const subtitle = kind === "continent" ? `${region!.count} 命题 · 最高 ${region!.maximum} 层推理`
+				: peak ? `推理深度 ${region!.maximum} 层` : "";
 			const key = `${font}:${shown}`;
 			let measure = this.textMeasure.get(key);
 			if (measure === undefined) { measure = context.measureText(shown).width; this.textMeasure.set(key, measure); }
-			const w = measure + 10, h = 17;
+			let subWidth = 0;
+			if (subtitle) {
+				let width = this.textMeasure.get(subtitle);
+				if (width === undefined) { context.font = `400 11px ${family}`; width = context.measureText(subtitle).width; this.textMeasure.set(subtitle, width); }
+				subWidth = width;
+			}
+			const w = Math.max(measure, subWidth) + (plaque ? 18 : 10), h = plaque ? 36 : 18;
 			for (let side = 0; side < 4; side++) {
-				const x = clamp(p.x + (side < 2 ? -w / 2 : side === 2 ? 9 : -w - 9), 2, this.width - w - 2);
-				const y = clamp(p.y + (side === 0 ? 8 : side === 1 ? -24 : -9), 2, this.height - h - 2);
+				const x = clamp(p.x + (side < 2 ? -w / 2 : side === 2 ? 12 : -w - 12), 6, this.width - w - 6);
+				const plaqueGap = kind === "continent" && this.shape === "stars" ? 54 : 23;
+				const dy = plaque ? (side === 0 ? -h - plaqueGap : side === 1 ? 13 : -h / 2) : (side === 0 ? 11 : side === 1 ? -h - 12 : -9);
+				const y = clamp(p.y + dy, 6, this.height - h - 6);
 				let overlap = false;
 				for (let j = 0; j < placed && !overlap; j++) {
 					const b = boxes[j]!;
@@ -664,13 +709,21 @@ export class PaperGraphSpace {
 				if (overlap) continue;
 				const box = boxes[placed++]!;
 				box.x = x; box.y = y; box.w = w; box.h = h;
-				context.globalAlpha = alpha * (!paint.selected || this.cone.has(id) || mandatory ? 1 : 0.34);
+				context.globalAlpha = alpha * (!paint.selected || this.cone.has(id) || mandatory || plaque ? 1 : this.selectedPlate.has(id) ? 0.76 : 0.40);
 				context.textBaseline = "middle"; context.lineWidth = 0.6;
 				context.fillStyle = ink.paper;
-				context.strokeStyle = id === paint.selected ? ink.selectInk : ink.fogInk;
+				const labelInk = id === paint.selected ? ink.selectInk : label.finance ? ink.financeInk : ink.text;
+				context.strokeStyle = id === paint.selected ? ink.selectInk : label.finance ? ink.financeInk : ink.fogInk;
+				if (plaque && side < 2) {
+					context.beginPath(); context.moveTo(clamp(p.x, x + 8, x + w - 8), side === 0 ? y + h : y);
+					context.lineTo(p.x, p.y); context.stroke();
+				}
 				context.beginPath(); context.roundRect(x, y, w, h, 4); context.fill(); context.stroke();
-				context.fillStyle = id === paint.selected ? ink.selectInk : ink.stage[4]!;
-				context.fillText(shown, x + 5, y + 8);
+				context.fillStyle = labelInk;
+				context.font = `${font} ${family}`;
+				context.textAlign = plaque ? "center" : "left";
+				context.fillText(shown, plaque ? x + w / 2 : x + 5, y + (plaque ? 11 : 9));
+				if (subtitle) { context.font = `400 11px ${family}`; context.fillText(subtitle, x + w / 2, y + 25); }
 				break;
 			}
 		}
@@ -687,6 +740,27 @@ export class PaperGraphSpace {
 			context.strokeRect(from.x, from.y, to.x - from.x, to.y - from.y);
 			context.setLineDash([]);
 		}
+	}
+
+	private drawFocusedChain(color: string, detail: number, nodeCount: number) {
+		if (this.shape !== "stars" || !this.focusedSegments.length) return;
+		const context = this.context;
+		context.strokeStyle = color;
+		context.lineWidth = 1.8 + detail * 1.4;
+		for (const { from, to, broken } of this.focusedSegments) {
+			const a = this.project(from), x = a.x, y = a.y, z = a.z;
+			const b = this.project(to);
+			if (z < -1 || z > 1 || b.z < -1 || b.z > 1) continue;
+			const dx = b.x - x, dy = b.y - y, distance = Math.hypot(dx, dy);
+			const start = from < nodeCount ? 4.5 : 0, end = to < nodeCount ? 4.5 : 0;
+			if (distance <= start + end) continue;
+			context.setLineDash(broken ? [7, 3] : []);
+			context.beginPath();
+			context.moveTo(x + dx * start / distance, y + dy * start / distance);
+			context.lineTo(b.x - dx * end / distance, b.y - dy * end / distance);
+			context.stroke();
+		}
+		context.setLineDash([]);
 	}
 
 	private drawInset(ink: ReturnType<typeof palette>) {

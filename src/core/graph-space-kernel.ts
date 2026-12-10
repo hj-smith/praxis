@@ -27,7 +27,8 @@ export type SpaceGeometry = {
 	parents: Float32Array;
 	importance: Float32Array;
 	levels: Float32Array;
-	labels: { id: string; name: string; point: number; kind: "node" | SpaceRegion["kind"]; count: number }[];
+	labels: { id: string; name: string; point: number; kind: "node" | SpaceRegion["kind"]; count: number; members?: number[]; finance?: boolean }[];
+	finance: Uint8Array;
 	ids: string[];
 	edges: SpaceEdge[];
 	width: number;
@@ -77,6 +78,7 @@ export function buildSpaceGeometry({ nodes, chains, regions, bridges }: SpaceInp
 	const edges: SpaceEdge[] = [];
 	const plateByMember = new Map<number, string>();
 	const regionIndex = new Map<string, number>();
+	const finance = new Uint8Array(nodes.length);
 	for (const region of regions) {
 		const members = region.members.flatMap((id) => nodeIndex.has(id) ? [nodeIndex.get(id)!] : []);
 		if (!members.length) continue;
@@ -89,7 +91,9 @@ export function buildSpaceGeometry({ nodes, chains, regions, bridges }: SpaceInp
 		positions.push(...center); parents.push(...center); levels.push(0);
 		ids.push(region.id);
 		regionIndex.set(region.id, point);
-		labels.push({ id: region.id, name: region.name, point, kind: region.kind, count: members.length });
+		const financial = region.kind === "continent" && /货币|金融|finance|monetary|banking/i.test(region.name);
+		if (financial) for (const index of members) finance[index] = 1;
+		labels.push({ id: region.id, name: region.name, point, kind: region.kind, count: members.length, members, finance: financial });
 	}
 	const bundles = new Map<string, SpaceEdge>();
 	for (const chain of validChains) {
@@ -159,7 +163,7 @@ export function buildSpaceGeometry({ nodes, chains, regions, bridges }: SpaceInp
 		}
 	}
 	return { positions: Float32Array.from(positions), parents: Float32Array.from(parents),
-		levels: Float32Array.from(levels), importance: Float32Array.from(importance), ids, edges, labels, width, depth, maxLevel, ridges, washes };
+		levels: Float32Array.from(levels), importance: Float32Array.from(importance), ids, edges, labels, finance, width, depth, maxLevel, ridges, washes };
 }
 
 export type TerrainInput = {
@@ -167,17 +171,16 @@ export type TerrainInput = {
 	active: readonly string[];
 	chains: SpaceChain[];
 	learning: Float32Array;
-	weakness: Float32Array;
-	fog: Float32Array;
+	due: Float32Array;
 };
 
 /** Fixed grid and compact radial splats. Pixels outside all neighborhoods stay paper. */
-export function buildSpaceTerrain({ geometry, active, chains, learning, weakness, fog }: TerrainInput) {
+export function buildSpaceTerrain({ geometry, active, chains, learning, due }: TerrainInput) {
 	const activeNodes = active.map((id) => ({ id }));
 	const levels = graphElevations(activeNodes, chains.flatMap(({ premises, conclusion }) => premises.map((from) => ({ from, to: conclusion }))));
 	const side = TERRAIN_SIZE;
 	const field = new Float32Array(side * side * 4);
-	const weights = new Float32Array(side * side), inkWeights = new Float32Array(side * side);
+	const weights = new Float32Array(side * side);
 	const width = terrainExtent(geometry.width), depth = terrainExtent(geometry.depth);
 	const stepX = width / (side - 1), stepY = depth / (side - 1);
 	const rx = Math.ceil(TERRAIN_RADIUS / stepX), ry = Math.ceil(TERRAIN_RADIUS / stepY);
@@ -190,6 +193,7 @@ export function buildSpaceTerrain({ geometry, active, chains, learning, weakness
 		const y = (geometry.positions[i * 3 + 2]! + depth / 2) / stepY;
 		const centerX = Math.round(x), centerY = Math.round(y);
 		const level = elevation.level / Math.max(geometry.maxLevel, 1);
+		const learned = learning[i]!, amber = due[i]!, blue = geometry.finance[i] ? Math.max(0.55, learned) : 0;
 		for (let iy = Math.max(0, centerY - ry); iy <= Math.min(side - 1, centerY + ry); iy++) {
 			const dy = ((iy - y) * stepY / TERRAIN_RADIUS) ** 2;
 			for (let ix = Math.max(0, centerX - rx); ix <= Math.min(side - 1, centerX + rx); ix++) {
@@ -197,22 +201,19 @@ export function buildSpaceTerrain({ geometry, active, chains, learning, weakness
 				if (d >= 1) continue;
 				const at = iy * side + ix;
 				const weight = (1 - d) ** 2 / (0.105 + d);
-				const inkWeight = Math.max(0, 1 - d * 3.5) ** 2;
+				const inkWeight = Math.max(0, 1 - d * 1.80) ** 2;
 				weights[at]! += weight;
-				inkWeights[at]! += inkWeight;
 				field[at * 4]! += weight * (level ** 1.20);
-				field[at * 4 + 1]! += inkWeight * learning[i]!;
-				field[at * 4 + 2]! += inkWeight * weakness[i]!;
-				field[at * 4 + 3]! += inkWeight * fog[i]!;
+				field[at * 4 + 1] = Math.max(field[at * 4 + 1]!, inkWeight * learned);
+				field[at * 4 + 2] = Math.max(field[at * 4 + 2]!, inkWeight * amber);
+				field[at * 4 + 3] = Math.max(field[at * 4 + 3]!, inkWeight * blue);
 			}
 		}
 	}
 	for (let i = 0; i < weights.length; i++) {
 		const weight = weights[i]!;
-		const inkWeight = inkWeights[i]!;
 		const height = weight ? (field[i * 4]! / weight) ** (1 / 1.20) : 0;
 		field[i * 4] = height * Math.min(1, Math.sqrt(weight)) * 1.25;
-		for (let channel = 1; channel < 4; channel++) field[i * 4 + channel]! /= Math.max(0.45, inkWeight);
 	}
 	return field;
 }
