@@ -148,7 +148,11 @@ import {
 } from "@/src/core";
 
 const GraphSpace3D = dynamic(() => import("./graph-space-3d").then((module) => module.GraphSpace3D), { ssr: false });
-const GraphPaperSpace = dynamic(() => import("./graph-paper-space").then((module) => module.GraphPaperSpace), { ssr: false });
+const loadGraphPaperSpace = () => import("./graph-paper-space").then((module) => module.GraphPaperSpace);
+const GraphPaperSpace = dynamic(() => loadGraphPaperSpace(), {
+	ssr: false,
+	loading: () => <p role="status" className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs text-muted-foreground">正在铺开图谱</p>,
+});
 const LEGACY_SPACE_KEY = "lh.graph.legacy-space";
 
 function graphAnchorHref(anchor: NonNullable<GraphNodeDetail["sourceAnchors"]>[number], node: string) {
@@ -1084,6 +1088,13 @@ export function GraphView({
 	const [analogyError, setAnalogyError] = useState<string>();
 	const [perspective, setPerspective] = useState(false);
 	const [legacySpace, setLegacySpace] = useState(false);
+	const [paperWorker, setPaperWorker] = useState<Worker | null>(null);
+	useEffect(() => {
+		if (legacySpace || typeof Worker === "undefined") return;
+		const job = new Worker(new URL("./graph-space.worker.ts", import.meta.url), { type: "module" });
+		setPaperWorker(job);
+		return () => job.terminate();
+	}, [legacySpace]);
 	const [spaceShape, setSpaceShape] = useState<SpaceShape>("stars");
 	const [spaceInk, setSpaceInk] = useState<SpaceInk>("stage");
 	const [spaceFocus, setSpaceFocus] = useState<{ id: string } | null>(null);
@@ -2057,6 +2068,10 @@ export function GraphView({
 			bridges: snapshot.analogies ?? [],
 		};
 	}, [snapshot, paperSpace]);
+	const hasPaperGraph = !!snapshot?.propositions.length && !legacySpace;
+	useEffect(() => {
+		if (hasPaperGraph) void loadGraphPaperSpace().catch(console.error);
+	}, [hasPaperGraph]);
 	const paperActive = useMemo(() => new Set(historyGraph.nodes.map(({ id }) => id)), [historyGraph.nodes]);
 	const paperBirths = useMemo(() => new Map(spaceInput?.nodes.flatMap(({ id, createdAt }) => {
 		const time = Date.parse(createdAt);
@@ -2414,7 +2429,7 @@ export function GraphView({
 									rendererRef.current?.focusRegion(region.bounds);
 								};
 								return <div key={region.id} className={`${showRegions ? "pointer-events-auto" : ""} min-w-0 rounded-xl border bg-card px-3 py-1.5 text-left shadow-sm sm:py-2.5`}>
-								{isFile && <Link href={sourceStudyHref(sourceId)} title={region.label} className="block truncate rounded-sm text-sm font-medium hover:underline">{region.label}</Link>}
+								{isFile && <Link href={sourceStudyHref(sourceId)} prefetch={false} title={region.label} className="block truncate rounded-sm text-sm font-medium hover:underline">{region.label}</Link>}
 								<button type="button" data-testid="graph-region" aria-label={region.label} onClick={focusRegion}
 									className="block w-full rounded-sm text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
 								{!isFile && <span title={region.label} className="block truncate text-sm font-medium">{region.label}</span>}
@@ -2431,7 +2446,7 @@ export function GraphView({
 						</div>
 					</div>}
 					{perspective && <div className="absolute inset-0" data-testid="graph-space-container">
-						{spaceInput ? <GraphPaperSpace input={spaceInput} paint={paint} shape={spaceShape} focus={spaceFocus} camera={paperCamera}
+						{spaceInput ? <GraphPaperSpace input={spaceInput} worker={paperWorker} paint={paint} shape={spaceShape} focus={spaceFocus} camera={paperCamera}
 							onShape={setSpaceShape} onInk={setSpaceInk} onSelect={selectSpaceNode} onUnavailable={() => setPerspective(false)}
 							onArea={(ids) => { setSelected(null); setSpaceArea(ids); }}
 							onContext={(id, anchor) => {

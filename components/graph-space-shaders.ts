@@ -14,16 +14,22 @@ const surface = `
 	vec2 fieldUV(vec2 point) {
 		return ((point / fieldExtent + 0.5) * (side - 1.0) + 0.5) / side;
 	}
-	vec4 fieldAt(vec2 uv) {
+	vec4 filteredField(sampler2D field, vec2 uv) {
+		#ifdef FIELD_LINEAR
+			return texture2D(field, uv);
+		#else
 		vec2 cell = uv * side - 0.5;
 		vec2 f = fract(cell);
 		vec2 p = (floor(cell) + 0.5) / side;
 		vec2 e = vec2(1.0 / side, 0.0);
-		vec4 a = mix(texture2D(fieldPrevious, p), texture2D(fieldPrevious, p + e), f.x);
-		vec4 b = mix(texture2D(fieldPrevious, p + e.yx), texture2D(fieldPrevious, p + e.xx), f.x);
-		vec4 c = mix(texture2D(fieldCurrent, p), texture2D(fieldCurrent, p + e), f.x);
-		vec4 d = mix(texture2D(fieldCurrent, p + e.yx), texture2D(fieldCurrent, p + e.xx), f.x);
-		return mix(mix(a, b, f.y), mix(c, d, f.y), fieldMix);
+		vec4 a = mix(texture2D(field, p), texture2D(field, p + e), f.x);
+		vec4 b = mix(texture2D(field, p + e.yx), texture2D(field, p + e.xx), f.x);
+		return mix(a, b, f.y);
+		#endif
+	}
+	vec4 fieldAt(vec2 uv) {
+		vec4 current = filteredField(fieldCurrent, uv);
+		return fieldMix < 1.0 ? mix(filteredField(fieldPrevious, uv), current, fieldMix) : current;
 	}
 	vec3 place(vec3 p) {
 		if (ground > 0.0) {

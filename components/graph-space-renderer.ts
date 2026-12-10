@@ -28,8 +28,9 @@ export type SpacePaint = {
 };
 
 type Point2 = { x: number; y: number };
+type LabelBox = { x: number; y: number; w: number; h: number };
 export type SpaceCamera = { position: [number, number, number]; target: [number, number, number] };
-type Callbacks = { select: (id: string | null) => void; context: (id: string, point: Point2) => void; lift: () => void; lost: () => void; area: (ids: string[]) => void };
+type Callbacks = { select: (id: string | null) => void; context: (id: string, point: Point2) => void; lift: () => void; ready: () => void; lost: () => void; area: (ids: string[]) => void };
 
 const palette = (dark: boolean) => dark ? {
 	paper: "#242620", ridge: "#aaa088", fogInk: "#949b8d", bridge: "#8eafc7",
@@ -82,18 +83,26 @@ export class PaperGraphSpace {
 	private width = 1;
 	private height = 1;
 	private geometry?: SpaceGeometry;
-	private points?: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
-	private lines?: THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial>;
-	private wash?: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+	private points: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
+	private lines: THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial>;
+	private wash: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+	private compiling: Promise<void>;
+	private shadersReady = false;
+	private disposed = false;
+	private drawCalls = -1;
+	private labelCount = -1;
 	private lineOffsets: number[] = [];
 	private paint?: SpacePaint;
 	private pointIndex = new Map<string, number>();
 	private labelOrder: SpaceGeometry["labels"] = [];
+	private labelQueue: SpaceGeometry["labels"] = [];
+	private labelBoxes: LabelBox[] = Array.from({ length: 40 }, () => ({ x: 0, y: 0, w: 0, h: 0 }));
 	private cone = new Set<string>();
 	private near = new Set<string>();
 	private projection = new THREE.Matrix4();
 	private position = new THREE.Vector3();
 	private target = new THREE.Vector3();
+	private ray = new THREE.Vector3();
 	private poseBefore?: { camera: THREE.Vector3; target: THREE.Vector3 };
 	private lastSelected: string | null = null;
 	private initialCamera?: SpaceCamera;
@@ -127,6 +136,25 @@ export class PaperGraphSpace {
 		this.uniforms.ground.value = Number(shape !== "stars");
 		this.uniforms.lift.value = Number(shape !== "flat");
 		this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+		const linearField = this.renderer.extensions.has("OES_texture_float_linear");
+		if (linearField) this.emptyField.minFilter = this.emptyField.magFilter = THREE.LinearFilter;
+		const material = (vertexShader: string, fragmentShader: string) => new THREE.ShaderMaterial({
+			uniforms: this.uniforms, vertexShader, fragmentShader, transparent: true, depthWrite: false,
+			defines: linearField ? { FIELD_LINEAR: 1 } : {},
+		});
+		this.points = new THREE.Points(new THREE.BufferGeometry(), material(pointVertex, pointFragment));
+		this.lines = new THREE.LineSegments(new THREE.BufferGeometry(), material(lineVertex, lineFragment));
+		this.wash = new THREE.Mesh(new THREE.BufferGeometry(), material(washVertex, washFragment));
+		this.points.frustumCulled = this.lines.frustumCulled = this.wash.frustumCulled = false;
+		this.points.renderOrder = 2;
+		this.lines.renderOrder = 1;
+		this.wash.material.side = THREE.DoubleSide;
+		this.wash.material.forceSinglePass = true;
+		this.scene.add(this.wash, this.lines, this.points);
+		this.compiling = this.renderer.compileAsync(this.scene, this.camera).then(() => {
+			this.shadersReady = true;
+			if (!this.disposed) this.requestFrame();
+		});
 		const canvas = this.renderer.domElement;
 		canvas.className = "absolute inset-0 block h-full w-full touch-none outline-none";
 		canvas.tabIndex = 0;
@@ -178,7 +206,6 @@ export class PaperGraphSpace {
 
 	setGeometry(g: SpaceGeometry) {
 		const first = !this.geometry;
-		this.disposeGeometry();
 		this.geometry = g;
 		this.pointIndex = new Map(g.ids.map((id, i) => [id, i]));
 		this.labelOrder = g.labels.slice().sort((a, b) => (g.importance[b.point] ?? 0) - (g.importance[a.point] ?? 0) || b.count - a.count);
@@ -189,24 +216,13 @@ export class PaperGraphSpace {
 		attr(points, "shapeData", new Float32Array(g.ids.length * 4), 4, true);
 		attr(points, "stateData", new Float32Array(g.ids.length * 4), 4, true);
 		attr(points, "inkColor", new Float32Array(g.ids.length * 3), 3, true);
-		this.points = new THREE.Points(points, new THREE.ShaderMaterial({ uniforms: this.uniforms,
-			vertexShader: pointVertex, fragmentShader: pointFragment, transparent: true, depthWrite: false }));
-		this.points.frustumCulled = false;
-		this.points.renderOrder = 2;
-		this.scene.add(this.points);
-		this.lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.ShaderMaterial({ uniforms: this.uniforms,
-			vertexShader: lineVertex, fragmentShader: lineFragment, transparent: true, depthWrite: false }));
-		this.lines.frustumCulled = false;
-		this.lines.renderOrder = 1;
-		this.scene.add(this.lines);
+		this.points.geometry.dispose();
+		this.points.geometry = points;
 		this.setLineGeometry();
 		const wash = new THREE.BufferGeometry();
 		attr(wash, "position", g.washes, 3);
-		this.wash = new THREE.Mesh(wash, new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: washVertex,
-			fragmentShader: washFragment, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }));
-		this.wash.frustumCulled = false;
-		this.wash.renderOrder = 0;
-		this.scene.add(this.wash);
+		this.wash.geometry.dispose();
+		this.wash.geometry = wash;
 		this.datum = Infinity;
 		this.fittedDistance = Math.max(g.depth, g.width / Math.max(this.camera.aspect, 0.45)) / (2 * Math.tan(THREE.MathUtils.degToRad(23))) * 1.20;
 		if (first && this.initialCamera) {
@@ -275,6 +291,11 @@ export class PaperGraphSpace {
 			chains.has(id) ? [{ from: g.ids[from]!, to: g.ids[to]! }] : [])) : new Set();
 		this.near = new Set(paint.selected ? paint.chains.flatMap(({ conclusion, premises }) =>
 			conclusion === paint.selected || premises.includes(paint.selected!) ? [conclusion, ...premises] : []) : []);
+		const importantLabels: SpaceGeometry["labels"] = [], remainingLabels: SpaceGeometry["labels"] = [];
+		for (const label of this.labelOrder) {
+			(label.kind === "continent" || this.near.has(label.id) ? importantLabels : remainingLabels).push(label);
+		}
+		this.labelQueue = importantLabels.concat(remainingLabels);
 		const shape = this.points.geometry.getAttribute("shapeData");
 		const states = this.points.geometry.getAttribute("stateData");
 		const colors = this.points.geometry.getAttribute("inkColor");
@@ -340,6 +361,8 @@ export class PaperGraphSpace {
 		if (this.priorField !== this.emptyField) this.priorField.dispose();
 		this.priorField = this.nextField;
 		this.nextField = texture(data);
+		this.nextField.minFilter = this.emptyField.minFilter;
+		this.nextField.magFilter = this.emptyField.magFilter;
 		this.uniforms.fieldPrevious.value = this.priorField;
 		this.uniforms.fieldCurrent.value = this.nextField;
 		this.fieldBegan = performance.now();
@@ -402,7 +425,7 @@ export class PaperGraphSpace {
 	}
 
 	private groundPoint(x: number, y: number, target: THREE.Vector3) {
-		const ray = new THREE.Vector3(x / this.width * 2 - 1, 1 - y / this.height * 2, 0.5).unproject(this.camera).sub(this.camera.position);
+		const ray = this.ray.set(x / this.width * 2 - 1, 1 - y / this.height * 2, 0.5).unproject(this.camera).sub(this.camera.position);
 		const t = -this.camera.position.y / ray.y;
 		if (t < 0 || Math.abs(ray.y) < 0.0001) return false;
 		target.copy(this.camera.position).addScaledVector(ray, t);
@@ -530,6 +553,7 @@ export class PaperGraphSpace {
 
 	private draw = (now: number) => {
 		this.frame = 0;
+		if (!this.geometry || !this.shadersReady) return;
 		const delta = this.lastFrame ? Math.min((now - this.lastFrame) / 1000, 0.035) : 1 / 60;
 		this.lastFrame = now;
 		const changed = this.dirty;
@@ -569,8 +593,14 @@ export class PaperGraphSpace {
 			this.projection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
 			this.renderer.render(this.scene, this.camera);
 			this.drawLabels();
-			this.host.dataset.drawCalls = String(this.renderer.info.render.calls);
-			if (!this.host.dataset.firstFrame && this.geometry) this.host.dataset.firstFrame = String(performance.now());
+			if (this.drawCalls !== this.renderer.info.render.calls) {
+				this.drawCalls = this.renderer.info.render.calls;
+				this.host.dataset.drawCalls = String(this.drawCalls);
+			}
+			if (!this.host.dataset.firstFrame) {
+				this.host.dataset.firstFrame = String(performance.now());
+				this.callbacks.ready();
+			}
 		}
 		if (!this.frame && (moving || this.motion || this.flight || growing || fieldMix < 1)) this.frame = requestAnimationFrame(this.draw);
 	};
@@ -594,19 +624,18 @@ export class PaperGraphSpace {
 		const g = this.geometry, paint = this.paint;
 		if (!g || !paint) return;
 		const ink = palette(paint.dark), detail = this.uniforms.detail.value;
-		const boxes: { x: number; y: number; w: number; h: number }[] = [];
-		const limit = this.width < 700 ? 16 : 40;
-		const selected = paint.selected ? this.pointIndex.get(paint.selected) : undefined;
-		const forced = new Set([selected, this.hovered]);
+		const boxes = this.labelBoxes;
+		const limit = this.width < 700 ? 16 : boxes.length;
+		const selected = paint.selected ? this.pointIndex.get(paint.selected) ?? -1 : -1;
 		const near = this.near;
-		const priority = [selected, this.hovered].flatMap((i) => i !== undefined && i >= 0 ? [g.labels[i]!] : []);
-		const labels = [...priority, ...this.labelOrder.filter(({ id, point, kind }) => !forced.has(point) && (kind === "continent" || near.has(id))), ...this.labelOrder];
-		const placed = new Set<number>();
-		for (const { id, point, name, kind, count } of labels) {
-			if (boxes.length >= limit) break;
-			if (placed.has(point)) continue;
-			const mandatory = forced.has(point);
-			if (kind === "node" && (!paint.active.has(id) || (!mandatory && !paint.visible.has(id) && !near?.has(id)))) continue;
+		let placed = 0;
+		for (let i = 0; i < this.labelQueue.length + 2 && placed < limit; i++) {
+			const label = i === 0 ? g.labels[selected] : i === 1 ? g.labels[this.hovered] : this.labelQueue[i - 2];
+			if (!label || (i === 1 && this.hovered === selected)) continue;
+			const { id, point, name, kind, count } = label;
+			const mandatory = i < 2;
+			if (!mandatory && (point === selected || point === this.hovered)) continue;
+			if (kind === "node" && (!paint.active.has(id) || (!mandatory && !paint.visible.has(id) && !near.has(id)))) continue;
 			const importance = g.importance[point] ?? 0;
 			const important = importance >= (detail > 0.63 ? 0 : detail > 0.36 ? 4 : 18);
 			const globalHub = !paint.selected && (importance >= 30 || paint.states.get(id)?.dueRing);
@@ -624,11 +653,17 @@ export class PaperGraphSpace {
 			let measure = this.textMeasure.get(key);
 			if (measure === undefined) { measure = context.measureText(shown).width; this.textMeasure.set(key, measure); }
 			const w = measure + 10, h = 17;
-			for (const [x0, y0] of [[p.x - w / 2, p.y + 8], [p.x - w / 2, p.y - 24], [p.x + 9, p.y - 9], [p.x - w - 9, p.y - 9]]) {
-				const x = clamp(x0!, 2, this.width - w - 2), y = clamp(y0!, 2, this.height - h - 2);
-				if (boxes.some((b) => x < b.x + b.w && x + w > b.x && y < b.y + b.h && y + h > b.y)) continue;
-				boxes.push({ x, y, w, h });
-				placed.add(point);
+			for (let side = 0; side < 4; side++) {
+				const x = clamp(p.x + (side < 2 ? -w / 2 : side === 2 ? 9 : -w - 9), 2, this.width - w - 2);
+				const y = clamp(p.y + (side === 0 ? 8 : side === 1 ? -24 : -9), 2, this.height - h - 2);
+				let overlap = false;
+				for (let j = 0; j < placed && !overlap; j++) {
+					const b = boxes[j]!;
+					overlap = x < b.x + b.w && x + w > b.x && y < b.y + b.h && y + h > b.y;
+				}
+				if (overlap) continue;
+				const box = boxes[placed++]!;
+				box.x = x; box.y = y; box.w = w; box.h = h;
 				context.globalAlpha = alpha * (!paint.selected || this.cone.has(id) || mandatory ? 1 : 0.34);
 				context.textBaseline = "middle"; context.lineWidth = 0.6;
 				context.fillStyle = ink.paper;
@@ -640,7 +675,10 @@ export class PaperGraphSpace {
 			}
 		}
 		context.globalAlpha = 1;
-		this.host.dataset.labels = String(boxes.length);
+		if (this.labelCount !== placed) {
+			this.labelCount = placed;
+			this.host.dataset.labels = String(this.labelCount);
+		}
 		if (this.width >= 630 && this.height >= 350) this.drawInset(ink);
 		if (this.area) {
 			const { from, to } = this.area;
@@ -677,7 +715,6 @@ export class PaperGraphSpace {
 
 	private disposeGeometry() {
 		for (const object of [this.points, this.lines, this.wash]) {
-			if (!object) continue;
 			this.scene.remove(object); object.geometry.dispose(); object.material.dispose();
 		}
 	}
@@ -689,14 +726,19 @@ export class PaperGraphSpace {
 	}
 
 	dispose() {
+		this.disposed = true;
 		cancelAnimationFrame(this.frame);
 		this.observer.disconnect();
 		this.controls.dispose();
-		this.disposeGeometry();
-		for (const data of new Set([this.emptyField, this.priorField, this.nextField])) data.dispose();
-		this.renderer.dispose();
 		this.renderer.domElement.removeEventListener("webglcontextlost", this.callbacks.lost);
-		this.renderer.forceContextLoss();
 		this.renderer.domElement.remove();
+		const release = () => {
+			this.disposeGeometry();
+			for (const data of new Set([this.emptyField, this.priorField, this.nextField])) data.dispose();
+			this.renderer.dispose();
+			this.renderer.forceContextLoss();
+		};
+		if (this.shadersReady) release();
+		else void this.compiling.then(release);
 	}
 }

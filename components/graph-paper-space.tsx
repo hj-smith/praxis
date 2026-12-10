@@ -8,6 +8,7 @@ import type { SpaceWorkerReply, SpaceWorkerRequest } from "./graph-space.worker"
 
 type Props = {
 	input: SpaceInput;
+	worker: Worker | null;
 	paint: SpacePaint;
 	shape: SpaceShape;
 	onShape: (shape: SpaceShape) => void;
@@ -23,6 +24,7 @@ type Props = {
 const SHAPES = [["flat", "平面"], ["mountain", "山脉"], ["stars", "星图"]] as const;
 const INKS = [["stage", "学习阶段"], ["memory", "遗忘"], ["growth", "生长"], ["source", "来源"]] as const;
 const iconButton = "grid size-8 place-items-center rounded-md hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring";
+let nextGeneration = 0;
 
 export function GraphPaperSpace(props: Props) {
 	const host = useRef<HTMLDivElement>(null);
@@ -33,6 +35,7 @@ export function GraphPaperSpace(props: Props) {
 	current.current = props;
 	const geometry = useRef<SpaceGeometry>(null);
 	const worker = useRef<Worker>(null);
+	const generation = useRef(0);
 	const pending = useRef<Extract<SpaceWorkerRequest, { type: "terrain" }> | null>(null);
 	const working = useRef(false);
 	const latest = useRef(0);
@@ -51,7 +54,7 @@ export function GraphPaperSpace(props: Props) {
 			weakness[i] = band === "forgotten" || state?.struggling ? 1 : band === "due" || state?.dueRing ? 0.69 : 0;
 			fog[i] = state?.stage === "fog" ? 1 : state?.stage === "frontier" ? 0.66 : 0;
 		}
-		pending.current = { type: "terrain", version: ++latest.current, input: { active: [...active], chains: [...chains], learning, weakness, fog } };
+		pending.current = { type: "terrain", generation: generation.current, version: ++latest.current, input: { active: [...active], chains: [...chains], learning, weakness, fog } };
 		sendTerrain();
 	};
 	const sendTerrain = () => {
@@ -70,6 +73,7 @@ export function GraphPaperSpace(props: Props) {
 				select: (id) => current.current.onSelect(id),
 				context: (id, point) => current.current.onContext(id, point),
 				lift: () => current.current.onShape("mountain"),
+				ready: () => setReady(true),
 				lost: () => current.current.onUnavailable(),
 				area: (ids) => current.current.onArea(ids),
 			}, current.current.camera.current);
@@ -84,30 +88,38 @@ export function GraphPaperSpace(props: Props) {
 	}, []);
 
 	useEffect(() => {
-		if (!renderer.current) return;
-		const job = new Worker(new URL("./graph-space.worker.ts", import.meta.url), { type: "module" });
+		const job = props.worker;
+		if (!renderer.current || !job) return;
 		worker.current = job;
-		job.onerror = (event) => {
+		const expected = ++nextGeneration;
+		generation.current = expected;
+		const onError = (event: ErrorEvent) => {
 			console.error(event.error ?? event.message);
 			current.current.onUnavailable();
 		};
-		job.onmessage = ({ data }: MessageEvent<SpaceWorkerReply>) => {
+		const onMessage = ({ data }: MessageEvent<SpaceWorkerReply>) => {
+			if (data.generation !== expected) return;
 			if (data.type === "geometry") {
 				geometry.current = data.geometry;
 				renderer.current?.setGeometry(data.geometry);
 				fieldPaint.current = null;
 				queueTerrain();
 				if (current.current.focus) renderer.current?.flyTo(current.current.focus.id);
-				setReady(true);
 			} else {
 				working.current = false;
-			if (data.version === latest.current) renderer.current?.setTerrain(data.field);
+				if (data.version === latest.current) renderer.current?.setTerrain(data.field);
 				sendTerrain();
 			}
 		};
-		job.postMessage({ type: "geometry", input: props.input } satisfies SpaceWorkerRequest);
-		return () => { job.terminate(); geometry.current = null; worker.current = null; pending.current = null; working.current = false; };
-	}, [props.input]);
+		job.addEventListener("message", onMessage);
+		job.addEventListener("error", onError);
+		job.postMessage({ type: "geometry", generation: expected, input: props.input } satisfies SpaceWorkerRequest);
+		return () => {
+			job.removeEventListener("message", onMessage);
+			job.removeEventListener("error", onError);
+			geometry.current = null; worker.current = null; pending.current = null; working.current = false;
+		};
+	}, [props.input, props.worker]);
 	useEffect(() => { renderer.current?.setPaint(props.paint); queueTerrain(); }, [props.paint]);
 	useEffect(() => { renderer.current?.setShape(props.shape); }, [props.shape]);
 	useEffect(() => { if (props.focus) renderer.current?.flyTo(props.focus.id); }, [props.focus]);

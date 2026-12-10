@@ -489,6 +489,8 @@ function SessionsSidebar() {
 	const pathname = useAppPathname();
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
+	// Let the graph's scripts and workers load before neighboring routes.
+	const prefetchDoor = pathname === "/" || pathname === "/graph" ? false : undefined;
 
 	/* New session (owner, 2026-09-13): NO POST — the button opens the
 	   sessionless draft view; the session is created only when the first
@@ -916,6 +918,7 @@ function SessionsSidebar() {
 					>
 						<Link
 							href="/"
+							prefetch={prefetchDoor}
 							aria-label={t("main.home")}
 							className="lh-no-drag flex min-w-0 items-center gap-2 rounded-md px-1 py-2 font-semibold transition-colors hover:bg-accent hover:text-accent-foreground"
 						>
@@ -961,24 +964,24 @@ function SessionsSidebar() {
 						<span className="sr-only">{t("main.createPractice")}</span>
 					</button>
 					<ReviewButton />
-					<Link href="/today" className={DOOR}>{t("companion.entry")}</Link>
-					<Link href="/progress" className={DOOR} data-testid="progress-entry">
+					<Link href="/today" prefetch={prefetchDoor} className={DOOR}>{t("companion.entry")}</Link>
+					<Link href="/progress" prefetch={prefetchDoor} className={DOOR} data-testid="progress-entry">
 						<TrendingUpIcon className="size-4" />
 						{t("review.progress")}
 					</Link>
-					<Link href="/chat/new?language=1" data-testid="new-session-language" className={DOOR}>
+					<Link href="/chat/new?language=1" prefetch={prefetchDoor} data-testid="new-session-language" className={DOOR}>
 						<LanguagesIcon className="size-4" />
 						{t("common.languageLearning")}
 					</Link>
-					<Link href="/read" data-testid="reader-entry" className={DOOR}>
+					<Link href="/read" prefetch={prefetchDoor} data-testid="reader-entry" className={DOOR}>
 						<BookOpenTextIcon className="size-4" />
 						{t("read.entry")}
 					</Link>
-					<Link href="/studio" className={DOOR} data-testid="studio-entry">
+					<Link href="/studio" prefetch={prefetchDoor} className={DOOR} data-testid="studio-entry">
 						<FlaskConicalIcon className="size-4" />
 						{t("shell.studioEntry")}
 					</Link>
-					<Link href="/walk" className={DOOR} data-testid="walk-entry">
+					<Link href="/walk" prefetch={prefetchDoor} className={DOOR} data-testid="walk-entry">
 						<HeadphonesIcon className="size-4" />
 						{t("shell.walkEntry")}
 					</Link>
