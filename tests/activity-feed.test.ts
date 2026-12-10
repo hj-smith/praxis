@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { chatStore } from "../src/store/chats.ts";
 import { jobStore } from "../src/store/jobs.ts";
 import { PATHS } from "../config.ts";
-import { activityFeed, type RunningExtraction } from "../src/server/observability.ts";
+import { activityFeed, extractionStatusRuns, type RunningExtraction } from "../src/server/observability.ts";
 
 test("activityFeed: resolves chat and registered library links, but no unregistered note link", (t) => {
 	const chat = chatStore.createChat("extraction chat");
@@ -36,7 +36,7 @@ test("activityFeed: resolves chat and registered library links, but no unregiste
 	const runs: RunningExtraction[] = [
 		{ chatId: chat.id, kind: "chat", phase: "extracting", startedAt: 1, usage: {}, controller: new AbortController() },
 		{ chatId: libraryId, kind: "notes", label: filePath, part: { i: 2, n: 3 }, phase: "extracting", startedAt: 2, usage: {}, controller: new AbortController() },
-		{ chatId: noteId, kind: "notes", label: "notes.md", phase: "extracting", startedAt: 3, usage: {}, controller: new AbortController() },
+		{ chatId: noteId, kind: "notes", label: "N:\\Claude\\learnharness\\data\\attachments\\量子力学讲义.pdf", phase: "extracting", startedAt: 3, usage: {}, controller: new AbortController() },
 	];
 	const previous = Object.getOwnPropertyDescriptor(globalThis, "__lhExtractionRuns");
 	Object.defineProperty(globalThis, "__lhExtractionRuns", { configurable: true, value: {
@@ -47,11 +47,45 @@ test("activityFeed: resolves chat and registered library links, but no unregiste
 		else Reflect.deleteProperty(globalThis, "__lhExtractionRuns");
 	});
 
-	assert.deepEqual(activityFeed().extractions.map(({ id, chatId, openHref }) => [id, chatId, openHref]), [
-		[chat.id, chat.id, `/chat/${chat.id}`],
-		[`${libraryId}#2`, libraryId, `/read?filePath=${encodeURIComponent(filePath)}`],
-		[noteId, noteId, null],
+	assert.deepEqual(activityFeed().extractions.map(({ id, chatId, openHref, title }) => [id, chatId, openHref, title]), [
+		[chat.id, chat.id, `/chat/${chat.id}`, "extraction chat"],
+		[`${libraryId}#2`, libraryId, `/read?filePath=${encodeURIComponent(filePath)}`, "报告 · 2/3"],
+		[noteId, noteId, null, "量子力学讲义"],
 	]);
+	assert.deepEqual(extractionStatusRuns().map(({ id, title }) => [id, title]), [
+		[chat.id, "extraction chat"],
+		[`${libraryId}#2`, "报告 · 2/3"],
+		[noteId, "量子力学讲义"],
+	]);
+});
+
+test("activityFeed & extractionStatusRuns: prefer library displayName over raw file paths", (t) => {
+	const folder = fs.mkdtempSync(path.join(PATHS.data, "activity-display-name-"));
+	t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+	const doc = path.join(folder, "draft_v2.pdf");
+	fs.writeFileSync(doc, "%PDF-1.4");
+	const filePath = fs.realpathSync(doc);
+	const sourceId = `src_${createHash("sha256").update(filePath).digest("hex").slice(0, 12)}`;
+	const libraryFile = path.join(PATHS.data, "recall", "libraries.json");
+	fs.mkdirSync(path.dirname(libraryFile), { recursive: true });
+	fs.writeFileSync(libraryFile, JSON.stringify({ roots: [{
+		id: "lib_named", path: filePath, displayName: "光刻胶分子动力学报告", sync: false, status: "idle",
+		files: [{ filePath, status: "ready", hash: "named" }],
+	}] }));
+	t.after(() => fs.unlinkSync(libraryFile));
+	const run: RunningExtraction = {
+		chatId: sourceId, kind: "notes", label: filePath, phase: "extracting", startedAt: 10, usage: {}, controller: new AbortController(),
+	};
+	const previous = Object.getOwnPropertyDescriptor(globalThis, "__lhExtractionRuns");
+	Object.defineProperty(globalThis, "__lhExtractionRuns", { configurable: true, value: {
+		running: new Map([[run.chatId, run]]), inFlight: new Set(), lastStartedAt: 10,
+	} });
+	t.after(() => {
+		if (previous) Object.defineProperty(globalThis, "__lhExtractionRuns", previous);
+		else Reflect.deleteProperty(globalThis, "__lhExtractionRuns");
+	});
+	assert.equal(activityFeed().extractions[0]?.title, "光刻胶分子动力学报告");
+	assert.equal(extractionStatusRuns()[0]?.title, "光刻胶分子动力学报告");
 });
 
 test("activityFeed: running jobs across ALL chats, running-only, title-joined, oldest first", () => {

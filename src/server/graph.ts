@@ -260,10 +260,15 @@ export function graphCosts(): GraphCostSummary {
 				? [{ title: record.title ?? summary.id, extractions: record.extractions }]
 				: [];
 		});
-	const sources = stores.graphStore
+	const names = sourceNames();
+	const rawSources = stores.graphStore
 		.readSources()
-		.filter((s) => s.extractions?.length)
-		.map((s) => ({ filePath: s.filePath, extractions: s.extractions! }));
+		.filter((s) => s.extractions?.length);
+	const displayNames = sourceDisplayNames(rawSources);
+	const sources = rawSources.map((s) => ({
+		filePath: names[s.id] ?? displayNames[s.id] ?? s.filePath,
+		extractions: s.extractions!,
+	}));
 	return graphCostSummary({ chats, sources }, callCost);
 }
 

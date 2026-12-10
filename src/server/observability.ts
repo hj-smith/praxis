@@ -19,14 +19,16 @@
  * from the pipeline's module for the abort route to call.
  */
 
-import { extractionStatuses, type ExtractionPhase } from "../agent/subagents/extraction.ts";
+import { extractionStatuses, type ExtractionPhase, type RunningExtraction } from "../agent/subagents/extraction.ts";
 import { chatStore } from "../store/chats.ts";
 import { graphRevision } from "./graph.ts";
 import { catalogContextLimits } from "./model-catalog.ts";
 import { listJobs } from "./jobs.ts";
-import { readLibrarySources } from "./library.ts";
+import { readLibraryDisplayNames, readLibrarySources } from "./library.ts";
 import { jobCost } from "./pricing.ts";
 import { pluginWorkerActivities, type PluginWorkerActivity } from "./plugin-worker-activity.ts";
+import { sourceDisplayName } from "./source-name.ts";
+import { stores } from "./stores.ts";
 import type { JobRecord } from "../core/contracts.ts";
 
 export { abortExtraction, extractionStatuses, type ExtractionPhase, type RunningExtraction } from "../agent/subagents/extraction.ts";
@@ -76,6 +78,54 @@ export interface ActivityExtraction {
  *  returns the same stamp. */
 type ActivityFailure = { id: string; title: string; error: string; at: string; openHref: string | null };
 
+function customSourceNames(): Record<string, string> {
+	const organization = stores.sourceOrganizationStore.read();
+	return Object.fromEntries(
+		Object.entries(organization.placements).flatMap(([id, placement]) =>
+			placement.name === undefined ? [] : [[id, placement.name]],
+		),
+	);
+}
+
+function resolveExtractionTitle(
+	run: RunningExtraction,
+	chatTitle: string | undefined,
+	libraryNames: Map<string, string>,
+	libraryPaths: ReadonlyMap<string, string>,
+	customNames: Readonly<Record<string, string>>,
+): string {
+	let base: string;
+	if (run.kind === "notes") {
+		const rawPath = run.label ?? libraryPaths.get(run.chatId);
+		base = customNames[run.chatId] || (rawPath ? sourceDisplayName(rawPath, libraryNames) : run.chatId);
+	} else {
+		base = chatTitle ?? run.label ?? run.chatId;
+	}
+	return base + (run.part ? ` · ${run.part.i}/${run.part.n}` : "");
+}
+
+export function extractionStatusRuns() {
+	const runs = extractionStatuses();
+	const hasNotes = runs.some((run) => run.kind === "notes");
+	const libraryNames = hasNotes ? readLibraryDisplayNames() : new Map<string, string>();
+	const libraryPaths = new Map(hasNotes ? readLibrarySources().map((source) => [source.id, source.filePath] as const) : []);
+	const customNames = hasNotes ? customSourceNames() : {};
+	return runs.map((run) => ({
+		id: run.part ? `${run.chatId}#${run.part.i}` : run.chatId,
+		chatId: run.chatId,
+		title: resolveExtractionTitle(
+			run,
+			run.kind === "chat" ? chatStore.getChat(run.chatId)?.title : undefined,
+			libraryNames,
+			libraryPaths,
+			customNames,
+		),
+		phase: run.phase,
+		startedAt: run.startedAt,
+		usage: run.usage,
+	}));
+}
+
 export function activityFeed(includeFailures = false): {
 	jobs: ActivityJob[];
 	pluginWorkers: ActivityPluginWorker[];
@@ -106,9 +156,12 @@ export function activityFeed(includeFailures = false): {
 	const chatById = new Map(chats.map((chat) => [chat.id, chat]));
 	// Library extraction uses the notes pipeline. Its source id matches the
 	// registered library file's id, so plain note imports need no chat link.
-	const libraryPaths = new Map(runs.some((run) => run.kind === "notes")
+	const hasNotes = runs.some((run) => run.kind === "notes");
+	const libraryNames = hasNotes ? readLibraryDisplayNames() : new Map<string, string>();
+	const libraryPaths = new Map(hasNotes
 		? readLibrarySources().map((source) => [source.id, source.filePath] as const)
 		: []);
+	const customNames = hasNotes ? customSourceNames() : {};
 	const extractions: ActivityExtraction[] = runs.map((run) => {
 		const chat = run.kind === "chat" ? chatById.get(run.chatId) : undefined;
 		const filePath = run.kind === "notes" ? libraryPaths.get(run.chatId) : undefined;
@@ -118,7 +171,7 @@ export function activityFeed(includeFailures = false): {
 			openHref: chat ? `/chat/${encodeURIComponent(chat.id)}`
 				: filePath ? `/read?filePath=${encodeURIComponent(filePath)}` : null,
 			part: run.part,
-			title: (run.label ?? chat?.title ?? run.chatId) + (run.part ? ` · ${run.part.i}/${run.part.n}` : ""),
+			title: resolveExtractionTitle(run, chat?.title, libraryNames, libraryPaths, customNames),
 			phase: run.phase,
 			startedAt: run.startedAt,
 		};
