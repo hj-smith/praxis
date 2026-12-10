@@ -745,15 +745,26 @@ export function buildGraphRegions(input: BuildGraphRegionsInput): GraphRegionsPa
 	// (one broad document + several specialized sessions in the same discipline)
 	// without pulling unrelated disciplines together.
 	const autoClusters: string[][] = unfiledSourceIds.map((id) => [id]);
+	const clusterVectors = new WeakMap<readonly string[], Map<string, number>>();
 	const clusterVec = (sids: readonly string[]): Map<string, number> => {
 		if (sids.length === 1) return sourceVecs.get(sids[0]!) ?? new Map();
+		const cached = clusterVectors.get(sids);
+		if (cached) return cached;
 		const merged = new Map<string, number>();
 		for (const sid of sids) {
 			for (const [t, c] of sourceTermCounts.get(sid) ?? []) merged.set(t, (merged.get(t) ?? 0) + c);
 		}
-		return normalizeVector(merged, srcIdf);
+		const vector = normalizeVector(merged, srcIdf);
+		clusterVectors.set(sids, vector);
+		return vector;
 	};
+	// Merging replaces one member array and removes the other, so scores for surviving pairs stay valid.
+	const affinities = new WeakMap<readonly string[], WeakMap<readonly string[], number>>();
 	const clusterAffinity = (aIds: readonly string[], bIds: readonly string[]): number => {
+		let scores = affinities.get(aIds);
+		if (!scores) affinities.set(aIds, scores = new WeakMap());
+		const cached = scores.get(bIds);
+		if (cached !== undefined) return cached;
 		const va = clusterVec(aIds);
 		const vb = clusterVec(bIds);
 		const cos = cosineSim(va, vb);
@@ -765,7 +776,9 @@ export function buildGraphRegions(input: BuildGraphRegionsInput): GraphRegionsPa
 		for (const sb of bIds) sizeB += groupSizeById.get(sb) ?? 0;
 		for (const sa of aIds) for (const sb of bIds) links += crossLinks.get(pairKey(sa, sb)) ?? 0;
 		const linkBonus = Math.min(0.45, (links / Math.max(1, Math.min(sizeA, sizeB))) * 1.5);
-		return 0.65 * cos + 0.35 * contain * Math.min(1, cos / 0.08) + linkBonus;
+		const score = 0.65 * cos + 0.35 * contain * Math.min(1, cos / 0.08) + linkBonus;
+		scores.set(bIds, score);
+		return score;
 	};
 	while (autoClusters.length > 1) {
 		let bestI = -1;

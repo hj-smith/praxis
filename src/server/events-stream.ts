@@ -64,6 +64,8 @@ export function eventsResponse(): Response {
 			heartbeat = setInterval(() => frame(": ping\n\n"), 25_000);
 
 			teardown = stop;
+			// Flush the SSE response so EventSource can open and resync before the first heartbeat.
+			frame(": ready\n\n");
 		},
 		cancel() {
 			// The view went away: drop the listener + timer. The bus keeps

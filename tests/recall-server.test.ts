@@ -229,6 +229,26 @@ describe("recall index and local feedback", () => {
 		assert.deepEqual(await f.service.suggestions(), []);
 	});
 
+	it("fills the suggestions with distinct hits after skipping higher ranked material covered by the graph", async (t) => {
+		const f = await fixture();
+		t.after(() => fs.rm(f.directory, { recursive: true, force: true }));
+		f.chat("fatigue resistance crack growth cyclic load stress");
+		f.chat("fatigue resistance crack growth cyclic load stress");
+		f.nodes.push({ id: "n_known", name: "known material", statement: "crack growth cyclic load stress plastic strain", aliases: [],
+			createdAt: "2026-11-10T00:00:00Z", provenance: [] });
+		for (const id of ["a", "b", "c"]) {
+			await f.source(`covered-${id}.md`, "fatigue resistance fatigue resistance crack growth cyclic load stress");
+			await f.source(`novel-${id}.md`, `fatigue resistance additional method ${id}`);
+		}
+		const ranking = await f.service.recall("fatigue resistance crack growth cyclic load stress", 7);
+		assert.ok(ranking.filter((result) => result.kind === "source").slice(0, 3)
+			.every((result) => result.id.startsWith("src_covered")));
+		const suggestions = await f.service.suggestions();
+		assert.equal(suggestions.length, 3);
+		assert.equal(new Set(suggestions.map((result) => result.id)).size, 3);
+		assert.ok(suggestions.every((result) => result.id.startsWith("src_novel")));
+	});
+
 	it("removing a library source also excludes its imported origin while an explicit re-add restores it", async () => {
 		const f = await fixture();
 		const filePath = await f.source("imported.md", "# 凝胶点\n贯通网络形成。");

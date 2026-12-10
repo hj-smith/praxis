@@ -14,6 +14,7 @@ import {
 import { CONTINENT_GAP, hierarchicalRegionLayout, PLATE_GAP } from "../src/core/layout.ts";
 import { reorganizeRegionLayout } from "../src/core/layout-settle.ts";
 import type { GraphStore } from "../src/core/ports.ts";
+import { deriveGraphRegions } from "../src/server/graph-regions.ts";
 
 function makeNode(id: string, name: string, statement: string, sourceId: string): GraphNode {
 	return {
@@ -25,6 +26,18 @@ function makeNode(id: string, name: string, statement: string, sourceId: string)
 		provenance: [{ chatId: sourceId, messageId: "" }],
 	};
 }
+
+test("the server reuses an unchanged partition and refreshes it when a source is renamed", () => {
+	const graph = { nodes: [makeNode("n_source", "恒星核聚变", "恒星把氢聚变成氦", "chat_source")], chains: [] };
+	const locale = { locale: "zh-CN" } as const;
+	const first = deriveGraphRegions(graph, [], { chat_source: "恒星课" }, {}, undefined, locale);
+	const repeated = deriveGraphRegions(structuredClone(graph), [], { chat_source: "恒星课" }, {}, undefined, locale);
+	const renamed = deriveGraphRegions(graph, [], { chat_source: "天文学课" }, {}, undefined, locale);
+	assert.equal(repeated, first);
+	assert.equal(renamed.fingerprint, first.fingerprint);
+	assert.equal(first.sources[0]?.label, "恒星课");
+	assert.equal(renamed.sources[0]?.label, "天文学课");
+});
 
 test("data-driven continents separate unrelated disciplines and group shared-vocabulary sources without hardcoded lists", () => {
 	// Two arbitrary synthetic domains (astronomy vs baroque music) — zero overlap with any real project

@@ -1,5 +1,6 @@
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import { z } from "zod";
 import { piEngineForSpec, type ResolvedModelSpec } from "../agent/models.ts";
 import type { GraphAnalogyBridge, GraphChain, GraphEdge, GraphNode, GraphRegionsPayload } from "../core/contracts.ts";
@@ -11,6 +12,7 @@ import {
 	continentByNodeId,
 	filterValidAnalogies,
 	sanitizeRegionLabel,
+	type BuildGraphRegionsInput,
 	type RegionLabelCache,
 } from "../core/graph-regions.ts";
 import { resolveTaskModelCandidates } from "./dynamic-models.ts";
@@ -22,6 +24,7 @@ export type RegionCompletionFn = (systemPrompt: string, content: string, signal:
 interface RegionNamingRuntimeState {
 	inFlightFingerprint: string | null;
 	lastAttempt: Map<string, number>;
+	partitions: Map<RegionLocale, { key: string; regions: GraphRegionsPayload }>;
 	locale?: RegionLocale;
 	eventsWired: boolean;
 	checkTimer?: ReturnType<typeof setTimeout>;
@@ -36,6 +39,7 @@ function namingRuntimeState(): RegionNamingRuntimeState {
 	return (g[REGION_NAMING_GLOBAL_KEY] ??= {
 		inFlightFingerprint: null,
 		lastAttempt: new Map(),
+		partitions: new Map(),
 		eventsWired: false,
 	});
 }
@@ -147,6 +151,17 @@ export function needsModelNaming(regions: GraphRegionsPayload): boolean {
 	);
 }
 
+function partitionFor(input: BuildGraphRegionsInput, locale: RegionLocale): GraphRegionsPayload {
+	const partitions = namingRuntimeState().partitions;
+	// The persisted fingerprint identifies membership, so it misses title, text and label edits.
+	const key = JSON.stringify(input);
+	const saved = partitions.get(locale);
+	if (saved?.key === key) return saved.regions;
+	const regions = buildGraphRegions(input);
+	partitions.set(locale, { key, regions });
+	return regions;
+}
+
 export function deriveGraphRegions(
 	graph: { nodes: GraphNode[]; chains: GraphChain[] },
 	logicalEdges: readonly GraphEdge[],
@@ -159,7 +174,7 @@ export function deriveGraphRegions(
 	const organization = stores.sourceOrganizationStore.read();
 	const locale = options?.locale ?? graphRegionLocale();
 	const cachedLabels = stores.graphStore.readRegionLabels(locale) ?? undefined;
-	const regions = buildGraphRegions({
+	const input: BuildGraphRegionsInput = {
 		propositions: graph.nodes,
 		chains: graph.chains,
 		logicalEdges,
@@ -168,24 +183,26 @@ export function deriveGraphRegions(
 		fileSourceNames,
 		organization,
 		cachedLabels,
-	});
+	};
+	const regions = partitionFor(input, locale);
 	if (options?.triggerBackgroundNaming) {
 		namingRuntimeState().locale = locale;
-		if (needsModelNaming(regions)) scheduleBackgroundRegionNaming(regions.fingerprint, locale);
+		if (needsModelNaming(regions)) scheduleBackgroundRegionNaming(input, regions, locale);
 	}
 	return regions;
 }
 
-function scheduleBackgroundRegionNaming(fingerprint: string, locale: RegionLocale): void {
+function scheduleBackgroundRegionNaming(input: BuildGraphRegionsInput, regions: GraphRegionsPayload, locale: RegionLocale): void {
 	if (process.env.NODE_ENV === "test") return;
 	const state = namingRuntimeState();
-	const key = `${locale}:${fingerprint}`;
+	const key = `${locale}:${regions.fingerprint}`;
 	if (state.inFlightFingerprint === key) return;
 	const lastAttempt = state.lastAttempt.get(key) ?? 0;
 	if (Date.now() - lastAttempt < NAMING_FAILURE_COOLDOWN_MS) return;
 	state.inFlightFingerprint = key;
 	state.lastAttempt.set(key, Date.now());
-	void nameGraphRegionsNow(AbortSignal.timeout(120_000), locale === "zh-CN")
+	void yieldTurn()
+		.then(() => nameRegions(input, regions, AbortSignal.timeout(120_000), locale))
 		.then((updated) => {
 			if (!needsModelNaming(updated)) state.lastAttempt.delete(key);
 		})
@@ -211,7 +228,7 @@ export function scheduleRegionNamingCheck(): void {
 			const { organization, sessions, fileSources, fileSourceNames } = readSourceContext(graph.nodes);
 			const locale = graphRegionLocale();
 			const cachedLabels = stores.graphStore.readRegionLabels(locale) ?? undefined;
-			const regions = buildGraphRegions({
+			const input: BuildGraphRegionsInput = {
 				propositions: graph.nodes,
 				chains: graph.chains,
 				logicalEdges: view.logicalEdges,
@@ -220,9 +237,10 @@ export function scheduleRegionNamingCheck(): void {
 				fileSourceNames,
 				organization,
 				cachedLabels,
-			});
+			};
+			const regions = partitionFor(input, locale);
 			if (needsModelNaming(regions)) {
-				scheduleBackgroundRegionNaming(regions.fingerprint, locale);
+				scheduleBackgroundRegionNaming(input, regions, locale);
 			}
 		} catch (err) {
 			console.warn("[graph-regions] scheduled naming check failed:", err instanceof Error ? err.message : String(err));
@@ -280,16 +298,14 @@ function sampleRegionPropositions(
 export async function nameGraphRegionsNow(
 	signal: AbortSignal,
 	zh = graphRegionLocale() === "zh-CN",
-	complete: RegionCompletionFn = (sys, user, sig) => regionModelCompletion(sys, user, sig, "fast"),
+	complete?: RegionCompletionFn,
 	options?: { force?: boolean },
 ): Promise<GraphRegionsPayload> {
-	const force = options?.force ?? false;
 	const graph = getGraph(stores.graphStore);
 	const view = deriveView(graph);
 	const { organization, sessions, fileSources, fileSourceNames } = readSourceContext(graph.nodes);
 	const locale = zh ? "zh-CN" : "en";
-	const existingCache = stores.graphStore.readRegionLabels(locale) ?? { continents: {}, plates: {} };
-	const regions = buildGraphRegions({
+	const input: BuildGraphRegionsInput = {
 		propositions: graph.nodes,
 		chains: graph.chains,
 		logicalEdges: view.logicalEdges,
@@ -297,9 +313,20 @@ export async function nameGraphRegionsNow(
 		fileSources,
 		fileSourceNames,
 		organization,
-		cachedLabels: existingCache,
-	});
+		cachedLabels: stores.graphStore.readRegionLabels(locale) ?? undefined,
+	};
+	return nameRegions(input, partitionFor(input, locale), signal, locale, complete, options?.force);
+}
 
+async function nameRegions(
+	input: BuildGraphRegionsInput,
+	regions: GraphRegionsPayload,
+	signal: AbortSignal,
+	locale: RegionLocale,
+	complete: RegionCompletionFn = (sys, user, sig) => regionModelCompletion(sys, user, sig, "fast"),
+	force = false,
+): Promise<GraphRegionsPayload> {
+	const { propositions, logicalEdges, cachedLabels } = input;
 	const targetContinents = force
 		? regions.continents.filter((c) => c.namedBy !== "folder")
 		: regions.continents.filter((c) => c.namedBy !== "model" && c.namedBy !== "folder");
@@ -308,10 +335,11 @@ export async function nameGraphRegionsNow(
 		: regions.plates.filter((p) => p.namedBy !== "model");
 	if (targetContinents.length === 0 && targetPlates.length === 0) return regions;
 
-	const propById = new Map(graph.nodes.map((n) => [n.id, n]));
-	const deg = degreeByNode(view.logicalEdges);
+	const propById = new Map(propositions.map((n) => [n.id, n]));
+	const deg = degreeByNode(logicalEdges);
 	const sourceLabelById = new Map(regions.sources.map((s) => [s.id, s.label]));
 
+	const zh = locale === "zh-CN";
 	const lang = zh ? "Simplified Chinese" : "English";
 	const systemPrompt = zh
 		? `你为个人知识图谱的每一个「学科大陆」和「主题板块」起简短可读的简体中文名称（完全根据所给知识点内容归纳）。\n` +
@@ -331,8 +359,8 @@ export async function nameGraphRegionsNow(
 	const nextCache: RegionLabelCache = {
 		version: regions.version,
 		fingerprint: regions.fingerprint,
-		continents: { ...existingCache.continents },
-		plates: { ...existingCache.plates },
+		continents: { ...cachedLabels?.continents },
+		plates: { ...cachedLabels?.plates },
 	};
 
 	const runNamingPass = async (
@@ -345,14 +373,14 @@ export async function nameGraphRegionsNow(
 				propositionCount: c.members.filter((id) => !id.startsWith("arg_")).length,
 				plateCount: c.plateIds.length,
 				sourceHints: c.sourceIds.map((sid) => sourceLabelById.get(sid)).filter(Boolean),
-				samplePropositions: sampleRegionPropositions(c.members, propById, view.logicalEdges, deg, 16),
+				samplePropositions: sampleRegionPropositions(c.members, propById, logicalEdges, deg, 16),
 			})),
 			plates: platesToName.map((p) => ({
 				id: p.id,
 				continentId: p.continentId,
 				propositionCount: p.members.filter((id) => !id.startsWith("arg_")).length,
 				sourceHint: sourceLabelById.get(p.sourceId) ?? undefined,
-				samplePropositions: sampleRegionPropositions(p.members, propById, view.logicalEdges, deg, 14),
+				samplePropositions: sampleRegionPropositions(p.members, propById, logicalEdges, deg, 14),
 			})),
 		};
 		const raw = await complete(systemPrompt, JSON.stringify(payload), signal);
@@ -400,16 +428,7 @@ export async function nameGraphRegionsNow(
 	stores.graphStore.writeRegionLabels(nextCache, locale);
 	namingRuntimeState().lastAttempt.delete(`${locale}:${regions.fingerprint}`);
 	emit("record-changed", { chatId: "graph" });
-	return buildGraphRegions({
-		propositions: graph.nodes,
-		chains: graph.chains,
-		logicalEdges: view.logicalEdges,
-		sessions,
-		fileSources,
-		fileSourceNames,
-		organization,
-		cachedLabels: nextCache,
-	});
+	return partitionFor({ ...input, cachedLabels: nextCache }, locale);
 }
 
 // ─── Cross-Continent Analogy Bridges (P3) ───────────────────────────────────
