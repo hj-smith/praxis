@@ -52,7 +52,7 @@ import type {
 import type { RegionLabelCache } from "../core/graph-regions.ts";
 import type { GraphStore } from "../core/ports.ts";
 import { reorganizeRegionLayout } from "../core/layout-settle.ts";
-import { applyRowChanges, graphRowChanges, prepareGraphUndo, prepareRefactor, type GraphEdit } from "../core/graph-refactor.ts";
+import { applyRowChanges, graphRowChanges, prepareGraphUndo, prepareRefactor, sourceAliases, type GraphRefactorEdit, type RowChange } from "../core/graph-refactor.ts";
 import {
 	isGraphMutationRecord,
 	newGraphMutationId,
@@ -180,6 +180,31 @@ function appendStructureRows(changes: NonNullable<GraphMutationRecord["changes"]
 	graphStore.appendMutation!({ id: newGraphMutationId(), kind: "structure-rows", at: new Date().toISOString(), changes });
 }
 
+function sourcePatches() {
+	return new Map(structurePatches().flatMap(({ sources }) => (sources ?? []).map((row) => [row.id, row] as const)));
+}
+
+function writeSourceChanges(changes: RowChange<NotesSource>[]) {
+	const patches = sourcePatches();
+	const base = changes.filter(({ id }) => !patches.has(id));
+	const overlay = changes.filter(({ id }) => patches.has(id));
+	if (base.length) {
+		const sources = readSourceMap();
+		for (const { id, after } of base) {
+			if (after[0]) sources[id] = after[0];
+			else delete sources[id];
+		}
+		writeSourceMap(sources);
+	}
+	if (overlay.length) appendStructureRows({ nodes: [], chains: [], sources: overlay });
+}
+
+function canonicalSourceCheckpoints<T extends SessionCheckpoint>(rows: T[]): T[] {
+	if (!sourcePatches().size) return rows;
+	const redirects = sourceAliases(graphStore.readSources());
+	return rows.map((row) => redirects.has(row.chatId) ? { ...row, chatId: redirects.get(row.chatId)! } : row);
+}
+
 // ─── the port implementation ────────────────────────────────────────────────
 
 export const graphStore: GraphStore & Required<Pick<GraphStore,
@@ -220,14 +245,14 @@ export const graphStore: GraphStore & Required<Pick<GraphStore,
 		appendLine(LEDGER_FILES.sessions, checkpoint);
 	},
 	readCheckpoints(): SessionCheckpoint[] {
-		return readValid(LEDGER_FILES.sessions, isCheckpoint);
+		return canonicalSourceCheckpoints(readValid(LEDGER_FILES.sessions, isCheckpoint));
 	},
 
 	appendCoverage(entry: CoverageEntry): void {
 		appendLine(LEDGER_FILES.coverage, entry);
 	},
 	readCoverage(): CoverageEntry[] {
-		return readValid(LEDGER_FILES.coverage, isCoverageEntry);
+		return canonicalSourceCheckpoints(readValid(LEDGER_FILES.coverage, isCoverageEntry));
 	},
 
 	appendMutation(mutation: GraphMutationRecord): void {
@@ -257,38 +282,26 @@ export const graphStore: GraphStore & Required<Pick<GraphStore,
 
 	/** Upsert: keeps the existing record's usage log when re-importing. */
 	upsertSource(source: NotesSource): void {
-		const all = readSourceMap();
-		const prev = all[source.id];
-		if (prev) {
-			const { id: _id, filePath: _filePath, importedAt: _importedAt, contentFp: _contentFp, extractions, ...additionalFields } = prev;
-			all[source.id] = { ...additionalFields, ...source, extractions };
-		} else {
-			all[source.id] = source;
-		}
-		writeSourceMap(all);
+		const prev = graphStore.readSources().find(({ id }) => id === source.id);
+		writeSourceChanges([{ id: source.id, before: prev ? [prev] : [],
+			after: [{ ...prev, ...source, contentFp: source.contentFp, coveredTextFp: source.coveredTextFp,
+				extractions: prev?.extractions ?? source.extractions }] }]);
 	},
 	readSources(): NotesSource[] {
-		return Object.values(readSourceMap());
+		return applyRowChanges(Object.values(readSourceMap()), [...sourcePatches().values()]);
 	},
 	deleteSources(ids: ReadonlySet<string>): number {
-		if (ids.size === 0) return 0;
-		const all = readSourceMap();
-		let removed = 0;
-		for (const id of ids) if (Object.hasOwn(all, id)) { delete all[id]; removed++; }
-		if (removed === 0) return 0;
-		writeFileAtomicSync(SOURCES_FILE, JSON.stringify(all, null, "\t"));
-		removeLeftoverTemps(SOURCES_FILE); // crash leftovers would still hold the deleted sources
-		return removed;
+		const changes = graphStore.readSources().filter(({ id }) => ids.has(id)).map((source) => ({ id: source.id, before: [source], after: [] }));
+		writeSourceChanges(changes);
+		if (changes.length) removeLeftoverTemps(SOURCES_FILE);
+		return changes.length;
 	},
 	/** Idempotent per startedAt — same discipline as chats.appendExtractionUsage. */
 	appendSourceUsage(id: string, entry: ExtractionRunUsage): void {
-		const all = readSourceMap();
-		const source = all[id];
+		const source = graphStore.readSources().find((row) => row.id === id);
 		if (!source) return; // no such source — nothing to bill against
-		source.extractions = source.extractions?.some((r) => r.startedAt === entry.startedAt)
-			? source.extractions
-			: [...(source.extractions ?? []), entry];
-		writeSourceMap(all);
+		if (source.extractions?.some((r) => r.startedAt === entry.startedAt)) return;
+		writeSourceChanges([{ id, before: [source], after: [{ ...source, extractions: [...(source.extractions ?? []), entry] }] }]);
 	},
 
 	// ── the layout ledger (config.POSITIONS_FILE — a JSON map) ──
@@ -360,16 +373,17 @@ export const graphStore: GraphStore & Required<Pick<GraphStore,
 	},
 };
 
-export function refactorGraph(edits: readonly GraphEdit[]) {
-	const result = prepareRefactor({ nodes: graphStore.readNodes(), chains: graphStore.readChains() }, edits);
+export function refactorGraph(edits: readonly GraphRefactorEdit[]) {
+	const result = prepareRefactor({ nodes: graphStore.readNodes(), chains: graphStore.readChains(),
+		...(edits.some(({ kind }) => kind === "merge-sources") && { sources: graphStore.readSources() }) }, edits);
 	const { changes } = result.mutation;
-	if (changes && (changes.nodes.length || changes.chains.length)) graphStore.appendMutation!(result.mutation);
+	if (changes && (changes.nodes.length || changes.chains.length || changes.sources?.length)) graphStore.appendMutation!(result.mutation);
 	else return { focus: result.focus };
 	return { mutationId: result.mutation.id, focus: result.focus };
 }
 
 export function undoGraphRefactor(id?: string) {
-	const result = prepareGraphUndo({ nodes: graphStore.readNodes(), chains: graphStore.readChains() }, graphStore.readMutations!(), id);
+	const result = prepareGraphUndo({ nodes: graphStore.readNodes(), chains: graphStore.readChains(), sources: graphStore.readSources() }, graphStore.readMutations!(), id);
 	graphStore.appendMutation!(result.mutation);
 	return { mutationId: result.mutation.id, focus: result.focus };
 }

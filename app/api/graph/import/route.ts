@@ -2,10 +2,8 @@
  * POST /api/graph/import — the format-agnostic front door's transport
  * (vision §1, 2026-09-13): raw personal-notes files in, one extraction run
  * per file through the SAME pipeline the sessions use. Multipart form data
- * (field "files"); the pipeline mints a deterministic source id per file
- * path, persists the source record (the file's provenance + the run's usage),
- * and runs
- * extractor → auditor → merger over the raw text.
+ * (field "files"); the pipeline resolves the content's source and runs
+ * extractor → auditor → merger over uncovered text.
  *
  * The extension selects an available parser. PDF headers also recognize
  * renamed PDFs. Text notes accept UTF-8 and BOM-marked UTF-16.
@@ -17,6 +15,7 @@
  * healthy. The dock's chips + graph refetch track progress live through
  * /api/graph/status, as with session runs.
  */
+import { createHash } from "node:crypto";
 import { convertPdf, extraction, joinPages, NotesImportError, sourceDirectory } from "@/src/server";
 import { notesFileFormat, validNotesPath } from "@/lib/notes-import-limits.ts";
 import { extractOfficePages, ocrUploadedPdfPages } from "@/src/server/office-ocr.ts";
@@ -55,10 +54,9 @@ const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d]; // "%PDF-"
 type NotesFile = { kind: "notes"; text: string; notice?: string } | { kind: "refused"; error: string };
 
 /** Convert a supported file to text before registering its source. */
-async function readNotesFile(file: File): Promise<NotesFile> {
+async function readNotesFile(file: File, bytes: Uint8Array<ArrayBuffer>): Promise<NotesFile> {
 	const format = notesFileFormat(file.name);
 	if (!format) return { kind: "refused", error: "No parser is available for this file type." };
-	const bytes = new Uint8Array(await file.arrayBuffer());
 	if (!PDF_MAGIC.every((byte, i) => bytes[i] === byte)) {
 		if (format === "office") {
 			const extension = file.name.slice(file.name.lastIndexOf("."));
@@ -111,7 +109,7 @@ export async function POST(request: Request) {
 		return Response.json({ results: [] as ImportResult[], error: "no files" }, { status: 400 });
 	}
 
-	// Paths identify graph sources. Keep each path paired with its file even
+	// Keep each path paired with its file even
 	// when another entry is missing or invalid.
 	const suppliedPaths = form.getAll("paths");
 	const results: ImportResult[] = [];
@@ -129,13 +127,16 @@ export async function POST(request: Request) {
 			}
 			const filePath = suppliedPath;
 			try {
-				const notes = await readNotesFile(file);
+				const bytes = new Uint8Array(await file.arrayBuffer());
+				const notes = await readNotesFile(file, bytes);
 				if (notes.kind === "refused") {
 					results.push({ filePath, requestIndex, outcome: "failed", ok: false, error: notes.error });
 					continue;
 				}
-				sourceDirectory.registerImport(filePath);
-				const stats = await extraction.importNotes({ filePath, text: notes.text });
+				const stats = await extraction.importNotes({
+					filePath, text: notes.text, contentFp: createHash("sha256").update(bytes).digest("hex"),
+					registerSource: (id) => sourceDirectory.registerImport(filePath, id),
+				});
 				results.push({ filePath, requestIndex, outcome: "completed", ok: true, stats, ...(notes.notice ? { notice: notes.notice } : {}) });
 			} catch (err) {
 				if (err instanceof ModelsNotConfiguredError) {

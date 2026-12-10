@@ -241,12 +241,14 @@ export function isGraphMutationRecord(v: unknown): v is GraphMutationRecord {
 	if (v.restoredNodeIds !== undefined && !isStringArray(v.restoredNodeIds)) return false;
 	if (v.restoredChainIds !== undefined && !isStringArray(v.restoredChainIds)) return false;
 	if (v.note !== undefined && !isString(v.note)) return false;
-	if (v.kind === "refactor" || v.kind === "undo-refactor" || v.kind === "structure-rows") {
+	if (v.kind === "refactor" || v.kind === "undo-refactor" || v.kind === "structure-rows" || (v.kind === "restore" && v.changes !== undefined)) {
 		const validChanges = (rows: unknown, valid: (row: unknown) => boolean) =>
 			Array.isArray(rows) && rows.every((row) => isRecord(row) && isString(row.id) &&
 				Array.isArray(row.before) && row.before.every(valid) &&
 				Array.isArray(row.after) && row.after.every(valid));
-		return isRecord(v.changes) && validChanges(v.changes.nodes, isSnapshotNode) && validChanges(v.changes.chains, isSnapshotChain);
+		return isRecord(v.changes) && validChanges(v.changes.nodes, isSnapshotNode) && validChanges(v.changes.chains, isSnapshotChain)
+			&& (v.changes.sources === undefined || validChanges(v.changes.sources, (row) =>
+				isRecord(row) && isString(row.id) && isString(row.filePath) && isString(row.importedAt)));
 	}
 	return v.kind !== "delete-sources" || hasSourceDeletionSnapshot(v);
 }

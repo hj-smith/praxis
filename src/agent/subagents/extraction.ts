@@ -925,11 +925,12 @@ export interface ExtractionPipelineDeps extends GraphDeps, ExtractionModels {
 }
 
 export interface NotesImportInput {
-	/** The source's file path — its identity (deterministic src id) AND its
-	 *  provenance label in the detail card. */
 	filePath: string;
-	/** The file's raw content, VERBATIM — any format. */
+	/** Input text before indexing (for example, converted PDF pages). */
 	text: string;
+	/** SHA-256 before parsing or OCR. Text-only callers can omit it. */
+	contentFp?: string;
+	registerSource?: (id: string) => void;
 }
 
 /** A notes import did not finish. Earlier graph writes and billed usage are
@@ -950,11 +951,12 @@ export interface ExtractionPipeline {
 	/** Extract + audit + merge ONE chat. Single-flight per chat; resolves to
 	 *  the merger's append stats (or throws — no checkpoint on failure). */
 	runExtraction(chatId: string, options?: { reextract?: boolean }): Promise<EmissionStats>;
-	/** The format-agnostic front door (2026-09-13): run the same pipeline
-	 *  over ONE raw notes file. The source id is deterministic per file
-	 *  path, so re-importing the same file re-runs extraction against the
-	 *  same source identity (mappings dedupe by it). */
+	/** Import uncovered notes passages under the file's existing source. */
 	importNotes(input: NotesImportInput): Promise<EmissionStats>;
+}
+
+export function notesTextFingerprint(text: string): string {
+	return crypto.createHash("sha256").update(text.replace(/\r\n?/g, "\n").trim()).digest("hex");
 }
 
 /** pi's per-step usage, flattened to the persisted CallUsage fields
@@ -1502,22 +1504,44 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 	// The notes auditor is the SAME identity-linker as the chat one (one
 	// schema now that attribution is gone) — audit() above, verbatim.
 
-	async function runNotesExtraction(input: { id: string; filePath: string; text: string; importedAt: string }): Promise<EmissionStats> {
+	async function runNotesExtraction(input: { id: string; filePath: string; text: string; importedAt: string; coveredTextFp?: string }): Promise<EmissionStats> {
 		const { id } = input;
 		// importNotes owns the source exclusion, including metadata and cleanup.
 		const t0 = performance.now();
 		const mergedStats: EmissionStats = { nodes: 0, chains: 0 };
 		try {
+			const text = input.text.replace(/\r\n?/g, "\n");
+			if (input.coveredTextFp === notesTextFingerprint(text)) return mergedStats;
 			// BYOK per-need gate (owner, 2026-09-22) + key presence
 			// (2026-09-25): same refusal as the chat front door — no
 			// extractor/auditor engines, or a stage key gone, no run.
-			refuseIfStagesUnready();
 			// CHUNKED like the chat path (owner, 2026-09-28): each chunk is a
 			// standalone extract → audit → merge, so no single call carries a
 			// whole large file. Abort mid-run keeps earlier chunks merged
 			// (same doctrine as chat batches).
 			const chunkTokens = deps.getChunkTokens?.() ?? FACTORY_SETTINGS.graph.extractionChunkTokens;
-			const chunks = chunkNotes(input.text, chunkTokens);
+			const covered = new Set(graphStore.readCoverage().filter(({ chatId }) => chatId === id).map(({ fp }) => fp));
+			let heading = "";
+			let page = "";
+			const chunks = chunkNotes(text, chunkTokens).map((chunk) => {
+				const lines = chunk.split("\n").map((line) => {
+					const content = line.trim();
+					if (/^--- Page \d+ ---$/.test(content)) { page = content; heading = ""; }
+					if (/^#{1,6}\s/.test(content)) heading = content;
+					const fp = content ? notesTextFingerprint(JSON.stringify([page, heading, content])) : undefined;
+					return { line, fp, page, heading };
+				});
+				const pending = lines.filter(({ fp }) => fp && !covered.has(fp));
+				const anchor = pending[0];
+				const context = anchor && lines.some(({ fp }) => fp && covered.has(fp))
+					? [anchor.page, anchor.heading].filter((value) => value && !pending.some(({ line }) => line.trim() === value)) : [];
+				return {
+					text: [...context, ...lines.filter(({ fp }) => !fp || !covered.has(fp)).map(({ line }) => line)].join("\n"),
+					coverage: pending.map(({ fp, line }) => ({ chatId: id, fp: fp!, tokens: Math.ceil(line.length / 4), foldedAt: input.importedAt })),
+				};
+			});
+			if (chunks.length && chunks.every(({ coverage }) => !coverage.length)) return mergedStats;
+			refuseIfStagesUnready();
 			console.info(
 				`[extraction ${id}] notes pipeline start (${input.filePath}) — ${chunks.length} chunk(s) of ≤${chunkTokens} tok`,
 			);
@@ -1532,6 +1556,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			const settled: PromiseSettledResult<EmissionStats>[] = [];
 			let layoutDirty = false;
 			for (const [chunkIndex, chunk] of chunks.entries()) {
+				if (!chunk.coverage.length) continue;
 				const part = chunks.length > 1 ? { i: chunkIndex + 1, n: chunks.length } : undefined;
 				// Keep the actual signal after runJob tears down its registry row:
 				// usage persistence can throw and mask the body's AbortError.
@@ -1542,7 +1567,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 						value: await runJob({ id, kind: "notes", label: input.filePath, part }, async (jobKey) => {
 							setPhase(jobKey, "extracting", "notes", input.filePath, part);
 							chunkSignal = runningExtractions.get(jobKey)?.controller.signal;
-							const findings = await notesExtract(jobKey, { ...input, text: chunk, part });
+							const findings = await notesExtract(jobKey, { ...input, text: chunk.text, part });
 							// SERIALIZED AUDIT (owner, 2026-09-28): audit + merge one
 							// at a time, process-wide — the auditor explores the graph
 							// as it stands AFTER every earlier job's merge. Reacquired
@@ -1557,7 +1582,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 									findings,
 									auditResult,
 									{ chatStore, graphStore },
-									{ foldedAt: input.importedAt },
+									{ foldedAt: input.importedAt, noteCoverage: chunk.coverage },
 								);
 								// Capture the committed merge BEFORE layout/usage can fail.
 								mergedStats.nodes += merged.nodes;
@@ -1593,7 +1618,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			// Completion is a chunk-status contract, never a node-count test.
 			// Zero findings (and an empty file after the readiness gate) are valid.
 			const rejected = settled.filter((r) => r.status === "rejected");
-			if (rejected.length > 0 || settled.length !== chunks.length) {
+			if (rejected.length > 0) {
 				const aborted = rejected.some((r) => r.reason instanceof Error && r.reason.name === "AbortError");
 				const outcome = aborted ? "aborted" : settled.some((r) => r.status === "fulfilled") ? "partial" : "failed";
 				const details = rejected.map((r) => r.reason instanceof Error ? r.reason.message : String(r.reason)).join("; ");
@@ -1614,19 +1639,27 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		}
 	}
 
-	/** Every explicit import processes the whole file. Identity, source digest,
-	 * auditor and usage history remain source-scoped; this is not exactly-once. */
 	async function importNotes(input: NotesImportInput): Promise<EmissionStats> {
-		const id = `src_${crypto.createHash("sha256").update(input.filePath).digest("hex").slice(0, 12)}`;
+		const contentFp = input.contentFp ?? crypto.createHash("sha256").update(input.text).digest("hex");
+		const sources = graphStore.readSources();
+		const existing = sources.find((source) => source.contentFp === contentFp)
+			?? sources.find((source) => source.filePath === input.filePath && (!source.contentFp || source.contentFp === contentFp.slice(0, 16)));
+		const id = existing?.id ?? `src_${contentFp.slice(0, 12)}`;
 		// The next import uses the same source digest and job keys, so it starts
 		// after this source's preceding import, even when that import failed.
 		const imports = (runs().noteImports ??= new Map());
 		const run = async () => {
 			try {
 				const importedAt = new Date().toISOString();
-				graphStore.upsertSource({ id, filePath: input.filePath, importedAt });
+				const source = graphStore.readSources().find((entry) => entry.id === id);
+				const absolute = /^(?:[/\\]|[a-z]:[/\\])/i;
+				const filePath = source && absolute.test(source.filePath) && !absolute.test(input.filePath) ? source.filePath : input.filePath;
+				input.registerSource?.(id);
+				if (source?.filePath !== filePath || source.contentFp !== contentFp) {
+					graphStore.upsertSource({ ...source, id, filePath, importedAt: source?.importedAt ?? importedAt, contentFp });
+				}
 				const markdown = deps.indexNotesSource ? await deps.indexNotesSource(id, input.filePath, input.text) : undefined;
-				return await runNotesExtraction({ id, ...input, text: markdown ?? input.text, importedAt });
+				return await runNotesExtraction({ id, ...input, text: markdown ?? input.text, importedAt, coveredTextFp: source?.coveredTextFp });
 			} catch (err) {
 				if (err instanceof NotesImportError || err instanceof ModelsNotConfiguredError || err instanceof ProviderKeyMissingError) throw err;
 				throw new NotesImportError("failed", { nodes: 0, chains: 0 }, err instanceof Error ? err.message : String(err), { cause: err });

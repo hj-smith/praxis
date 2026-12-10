@@ -1218,7 +1218,7 @@ describe("message anchors (session propositions carry their passage's id)", () =
 			extractor: submitModel("submit_findings", stray),
 			auditor: submitModel("submit_review", { links: [] }),
 		});
-		assert.deepEqual(await second.importNotes({ filePath: "/vault/stray-anchor.md", text: NOTES_TEXT }), { nodes: 1, chains: 0 });
+		assert.deepEqual(await second.importNotes({ filePath: "/vault/stray-anchor.md", text: `${NOTES_TEXT}\nAnother detail.` }), { nodes: 1, chains: 0 });
 		const secondSource = ledgers.readSources()[1]!;
 		const strayNode = ledgers.readNodes().find((n) => n.provenance.some((pt) => pt.chatId === secondSource.id))!;
 		assert.deepEqual(strayNode.provenance, [{ chatId: secondSource.id, messageId: "" }], "the stray anchor was stripped before the merger");
@@ -1691,7 +1691,7 @@ describe("the notes front door (importNotes — format-agnostic)", () => {
 		assert.equal(ledgers.readCoverage().length, 0, "nothing checkpointed — the messages stay re-runnable");
 	});
 
-	it("every explicit import runs the whole file, even identical text and legacy fingerprints", async () => {
+	it("keeps the source identity when the same content moves, and gives changed bytes their own source", async () => {
 		const ledgers = memoryLedgers();
 		const mk = () =>
 			createExtractionPipeline({
@@ -1703,21 +1703,20 @@ describe("the notes front door (importNotes — format-agnostic)", () => {
 		const first = await mk().importNotes({ filePath: "/vault/learn vim.md", text: NOTES_TEXT });
 		assert.deepEqual(first, { nodes: 1, chains: 0 });
 
-		// A legacy stamp must never suppress an explicit import.
-		ledgers.upsertSource({ ...ledgers.readSources()[0]!, contentFp: createHash("sha256").update(NOTES_TEXT).digest("hex").slice(0, 16) });
-		const second = await mk().importNotes({ filePath: "/vault/learn vim.md", text: NOTES_TEXT });
-		assert.deepEqual(second, { nodes: 1, chains: 0 }, "identical content re-extracts");
-		assert.equal(ledgers.readSources()[0]!.contentFp, undefined, "new imports write no fingerprint");
+		const original = ledgers.readSources()[0]!;
+		const moved = "/new-vault/learn vim.md";
+		const second = await mk().importNotes({ filePath: moved, text: NOTES_TEXT });
+		assert.deepEqual(second, { nodes: 0, chains: 0 });
+		assert.deepEqual(ledgers.readSources(), [{ ...original, filePath: moved }]);
+		assert.equal(original.contentFp, createHash("sha256").update(NOTES_TEXT).digest("hex"));
+		assert.equal(ledgers.readNodes().length, 1);
+		assert.deepEqual(await mk().importNotes({ filePath: "learn vim.md", text: NOTES_TEXT }), { nodes: 0, chains: 0 });
+		assert.equal(ledgers.readSources()[0]!.filePath, moved, "a browser upload has no absolute path to replace the saved path");
 
-		assert.equal(ledgers.readSources().length, 1, "one source identity — the path hashes to the same id");
-		assert.equal(ledgers.readSources()[0]!.extractions?.length, 2, "both runs bill usage");
-		assert.equal(ledgers.readNodes().length, 2, "the auditor, not a content skip, owns identity");
-
-		// Changed text also re-runs the whole file.
-		const third = await mk().importNotes({ filePath: "/vault/learn vim.md", text: `${NOTES_TEXT}\nA new closing line.` });
-		assert.deepEqual(third, { nodes: 1, chains: 0 }, "changed content re-extracts");
-		assert.equal(ledgers.readSources()[0]!.extractions?.length, 3, "the re-run bills its usage");
-		assert.equal(ledgers.readNodes().length, 3);
+		const third = await mk().importNotes({ filePath: moved, text: `${NOTES_TEXT}\nA new closing line.` });
+		assert.deepEqual(third, { nodes: 1, chains: 0 });
+		assert.equal(ledgers.readSources().length, 2);
+		assert.equal(ledgers.readNodes().length, 2);
 	});
 
 	it("aborts like a chat run: true cancellation, nothing merged, partial usage in the source record", async () => {
@@ -2618,7 +2617,7 @@ describe("notes import completion and retry reliability", () => {
 		assert.deepEqual(await make(ledgers, submitModel("submit_findings", { propositions: [], chains: [] })).importNotes(input), { nodes: 0, chains: 0 });
 		assert.deepEqual(await make(ledgers).importNotes({ ...input, text: " \n" }), { nodes: 0, chains: 0 });
 		await assert.rejects(createExtractionPipeline({ chatStore, graphStore: ledgers }).importNotes({ ...input, text: "" }), ModelsNotConfiguredError);
-		await assert.rejects(createExtractionPipeline({ chatStore, graphStore: ledgers, extractor: submitModel("submit_findings", NOTES_FINDINGS), auditor: submitModel("submit_review", NOTES_VERDICT), providerKeyMissing: () => providerKeyMissing("openai", ["cheap"]) }).importNotes(input), ProviderKeyMissingError);
+		await assert.rejects(createExtractionPipeline({ chatStore, graphStore: ledgers, extractor: submitModel("submit_findings", NOTES_FINDINGS), auditor: submitModel("submit_review", NOTES_VERDICT), providerKeyMissing: () => providerKeyMissing("openai", ["cheap"]) }).importNotes({ ...input, text: "Uncovered notes." }), ProviderKeyMissingError);
 	});
 
 	it("isolates an ordinary failed chunk, reports partial, and keeps earlier/later merges and usage", async () => {
@@ -2632,10 +2631,14 @@ describe("notes import completion and retry reliability", () => {
 				return fauxAssistantMessage([fauxToolCall("submit_findings", NOTES_FINDINGS as unknown as ToolCall["arguments"])], { stopReason: "toolUse" });
 			}]),
 		});
-		await assert.rejects(pipeline.importNotes({ ...input, text: "first chunk\nsecond chunk\nthird chunk" }), incomplete("partial", 2));
+		const wholeFile = { ...input, text: "first chunk\nsecond chunk\nthird chunk" };
+		await assert.rejects(pipeline.importNotes(wholeFile), incomplete("partial", 2));
 		assert.equal(calls, 3);
 		assert.equal(ledgers.readNodes().length, 2);
 		assert.equal(ledgers.readSources()[0]!.extractions?.length, 3);
+		assert.deepEqual(await pipeline.importNotes({ ...wholeFile, filePath: "moved.md" }), { nodes: 1, chains: 0 });
+		assert.equal(calls, 4, "retry only extracts the missing chunk");
+		assert.equal(ledgers.readSources().length, 1);
 	});
 
 	it("an abort after an earlier merge stops later chunks without losing graph or billed usage", async () => {
@@ -2709,7 +2712,7 @@ describe("notes import completion and retry reliability", () => {
 		assert.equal(ledgers.readSources()[0]!.extractions?.length, 2);
 	});
 
-	it("queues overlapping imports per source across pipeline instances and processes every submission", async () => {
+	it("queues overlapping submissions of the same bytes and extracts only once", async () => {
 		const ledgers = memoryLedgers();
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -2717,15 +2720,15 @@ describe("notes import completion and retry reliability", () => {
 		const tracked = { ...ledgers, upsertSource: (source: NotesSource) => { upserts++; ledgers.upsertSource(source); } };
 		const first = make(tracked, gatedSubmitModel("submit_findings", NOTES_FINDINGS, gate)).importNotes(input);
 		const sourceBefore = structuredClone(ledgers.readSources());
-		const second = make(tracked).importNotes(input);
-		const third = make(tracked).importNotes({ ...input, text: "changed" });
+		const second = make(tracked).importNotes({ ...input, filePath: "moved.md" });
 		try {
 			assert.equal(upserts, 1, "queued imports leave the current source metadata alone");
 			assert.deepEqual(ledgers.readSources(), sourceBefore);
 		} finally { release(); }
-		assert.deepEqual(await Promise.all([first, second, third]), Array.from({ length: 3 }, () => ({ nodes: 1, chains: 0 })));
-		assert.equal(upserts, 3);
-		assert.equal(ledgers.readSources()[0]!.extractions?.length, 3);
+		assert.deepEqual(await Promise.all([first, second]), [{ nodes: 1, chains: 0 }, { nodes: 0, chains: 0 }]);
+		assert.equal(upserts, 2);
+		assert.equal(ledgers.readSources().length, 1);
+		assert.equal(ledgers.readSources()[0]!.extractions?.length, 1);
 	});
 
 	it("a fulfilled zero-node chunk plus a failed chunk is partial, not failed or completed", async () => {
@@ -2771,12 +2774,12 @@ describe("notes import completion and retry reliability", () => {
 		await make(ledgers).importNotes(input);
 	});
 
-	for (const filePath of ["1.md", "1.1.md", "1 notes.md", "1.1 notes.md"]) it(`imports and repeats identical text for ${filePath}`, async () => {
+	for (const filePath of ["1.md", "1.1.md", "1 notes.md", "1.1 notes.md"]) it(`resolves an identical reimport for ${filePath} without a second extraction`, async () => {
 		const ledgers = memoryLedgers();
 		await make(ledgers).importNotes({ ...input, filePath });
 		await make(ledgers).importNotes({ ...input, filePath });
 		assert.equal(ledgers.readSources().length, 1);
-		assert.equal(ledgers.readSources()[0]!.extractions?.length, 2);
-		assert.equal(ledgers.readNodes().length, 2);
+		assert.equal(ledgers.readSources()[0]!.extractions?.length, 1);
+		assert.equal(ledgers.readNodes().length, 1);
 	});
 });

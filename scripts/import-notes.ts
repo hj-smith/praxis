@@ -12,6 +12,7 @@
  * status chips do NOT see them (registry is per-process) — the dev server
  * sees runs triggered through /api/graph/import.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createExtractionPipeline } from "../src/agent/subagents/extraction.ts";
@@ -41,7 +42,8 @@ async function main() {
 			const filePath = path.join(dir, file);
 			const t0 = Date.now();
 			try {
-				const stats = await pipeline.importNotes({ filePath, text: fs.readFileSync(filePath, "utf-8") });
+				const bytes = fs.readFileSync(filePath);
+				const stats = await pipeline.importNotes({ filePath, text: bytes.toString("utf-8"), contentFp: createHash("sha256").update(bytes).digest("hex") });
 				totals.nodes += stats.nodes;
 				totals.chains += stats.chains ?? 0;
 				console.log(

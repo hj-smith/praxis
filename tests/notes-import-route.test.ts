@@ -7,7 +7,7 @@ import { createExtractionPipeline, NotesImportError } from "../src/agent/subagen
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { stores } from "../src/server/stores.ts";
 import type { GraphStore } from "../src/core/ports.ts";
-import type { GraphNode, GraphChain, NotesSource, SessionCheckpoint } from "../src/core/contracts.ts";
+import type { CoverageEntry, GraphNode, GraphChain, NotesSource, SessionCheckpoint } from "../src/core/contracts.ts";
 import { tinyPdf } from "./helpers/tiny-pdf.ts";
 import { headlessOverride, realHeadless } from "../src/agent/subagents/headless.ts";
 
@@ -57,16 +57,17 @@ it("route keeps three-worker batching, request positions and mixed per-file outc
 	assert.equal(key.code, "provider_key_missing"); assert.equal(key.provider, "openai"); assert.deepEqual(key.slots, ["cheap"]);
 });
 
-it("simultaneous imports of the same path both complete with separate extraction records", async () => {
+it("simultaneous uploads of identical bytes at different paths complete with one source and extraction record", async () => {
 	const nodes: GraphNode[] = [];
 	const chains: GraphChain[] = [];
 	const checkpoints: SessionCheckpoint[] = [];
+	const coverage: CoverageEntry[] = [];
 	const sources = new Map<string, NotesSource>();
 	const graphStore: GraphStore = {
 		appendNode: (node) => { nodes.push(node); }, readNodes: () => [...nodes],
 		appendChain: (chain) => { chains.push(chain); }, readChains: () => [...chains],
 		appendCheckpoint: (checkpoint) => { checkpoints.push(checkpoint); }, readCheckpoints: () => [...checkpoints],
-		appendCoverage: () => {}, readCoverage: () => [],
+		appendCoverage: (entry) => { coverage.push(entry); }, readCoverage: () => [...coverage],
 		upsertSource: (source) => { sources.set(source.id, { ...source, extractions: sources.get(source.id)?.extractions ?? [] }); },
 		readSources: () => [...sources.values()],
 		deleteSources: (ids) => [...ids].reduce((count, id) => count + Number(sources.delete(id)), 0),
@@ -80,7 +81,7 @@ it("simultaneous imports of the same path both complete with separate extraction
 			faux.setResponses([() => {
 				if (role === "extractor") calls++;
 				return fauxAssistantMessage([fauxToolCall(role === "extractor" ? "submit_findings" : "submit_review", role === "extractor" ? {
-					propositions: [{ id: "p1", name: "Synthetic import", statement: "Explicit notes imports process the whole file.", aliases: [] }], chains: [],
+					propositions: [{ id: "p1", name: "Synthetic import", statement: "Identical content has one source.", aliases: [] }], chains: [],
 				} : { links: [] })], { stopReason: "toolUse" });
 			}]);
 			return { model: faux.getModel(), streamFn: faux.streamSimple };
@@ -94,10 +95,10 @@ it("simultaneous imports of the same path both complete with separate extraction
 		assert.equal(results.length, 4);
 		assert.ok(results.every((r: { ok: boolean; outcome: string }) => r.ok && r.outcome === "completed"));
 	}
-	assert.equal(calls, 8, "repeat identical imports execute real faux extractor calls");
-	assert.equal(nodes.length, 8);
-	assert.equal(sources.size, 4);
-	assert.ok([...sources.values()].every((source) => source.extractions?.length === 2 && source.contentFp === undefined));
+	assert.equal(calls, 1);
+	assert.equal(nodes.length, 1);
+	assert.equal(sources.size, 1);
+	assert.ok([...sources.values()].every((source) => source.extractions?.length === 1 && source.contentFp?.length === 64));
 });
 
 it("route returns 400 without files", async () => {

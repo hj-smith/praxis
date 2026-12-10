@@ -2,7 +2,7 @@ import { graphNotes } from "./graph-notes.ts";
 import * as fs from "node:fs";
 import { graphLearningStore } from "../store/graph-learning.ts";
 import { readableGraphSources, previousGraphLesson } from "./graph-learning.ts";
-import { ANALOGIES_FILE, LEDGER_FILES, POSITIONS_FILE, REGIONS_FILE } from "../../config.ts";
+import { ANALOGIES_FILE, LEDGER_FILES, POSITIONS_FILE, REGIONS_FILE, SOURCES_FILE } from "../../config.ts";
 import type { GraphHistoryView, GraphNodeDetail, GraphNodeOutline, GraphOverview } from "../../app/api/graph/contract.ts";
 import { computeNodeLearnStates, createTerrainHistory, filterGraphAtTime, memoryAtTime, memoryBand, taughtNodeIds, type TerrainGraphSnapshot } from "../core/graph-terrain.ts";
 import type { GraphCostSummary } from "../core/cost-summary.ts";
@@ -288,6 +288,7 @@ export function graphRevision(): number {
 		LEDGER_FILES.coverage,
 		LEDGER_FILES.mutations,
 		LEDGER_FILES.epistemic,
+		SOURCES_FILE,
 		POSITIONS_FILE,
 		REGIONS_FILE,
 		ANALOGIES_FILE,

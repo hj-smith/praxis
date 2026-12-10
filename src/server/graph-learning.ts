@@ -56,16 +56,18 @@ export function sourceAttachment(filePath: string): string | undefined {
 function matchingSession(sources: readonly NotesSource[], chats: readonly ChatRecord[]) {
 	const active = chats.filter((chat) => !chat.trashedAt && chat.messages.some((message) => message.role === "user"));
 	return new Map(sources.flatMap((source) => {
+		const sourceIds = new Set([source.id, ...(source.mergedSourceIds ?? [])]);
 		const chat = active.find((item) => item.messages.some((message) => message.role === "custom" &&
 			message.customType === "graph-context" &&
-			(message.details as { lessonSourceId?: unknown } | undefined)?.lessonSourceId === source.id));
+			sourceIds.has((message.details as { lessonSourceId?: string } | undefined)?.lessonSourceId ?? "")));
 		return chat ? [[source.id, chat.id] as const] : [];
 	}));
 }
 
 export function graphSourceLesson(id: string) {
-	const source = stores.graphStore.readSources().find((item) => item.id === id);
+	const source = stores.graphStore.readSources().find((item) => item.id === id || item.mergedSourceIds?.includes(id));
 	if (!source) return null;
+	id = source.id;
 	const { nodes, chains } = getGraph(stores.graphStore);
 	const matching = nodes.filter((node) => node.provenance.some((point) => point.chatId === id));
 	if (matching.length === 0) return null;

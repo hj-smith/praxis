@@ -10,18 +10,23 @@ const { POST } = await import("../app/api/graph/import/route.ts");
 const { extraction, stores } = await import("../src/server/index.ts");
 const original = extraction.importNotes;
 after(() => { extraction.importNotes = original; });
-function request(names: string[], paths?: unknown[]) {
+function request(names: string[], paths?: unknown[], texts?: string[]) {
 	const form = new FormData();
-	for (const name of names) form.append("files", new File(["notes"], name));
+	for (const [i, name] of names.entries()) form.append("files", new File([texts?.[i] ?? "notes"], name));
 	for (const p of paths ?? []) form.append("paths", typeof p === "string" ? p : new Blob(["not a path"]));
 	return new Request("http://localhost/api/graph/import", { method: "POST", body: form });
 }
 
-it("folder-relative identity separates duplicate basenames and builds nested organization", async () => {
+it("two different contents can have the same basename in separate folders", async () => {
 	const called: string[] = [];
-	extraction.importNotes = async ({ filePath }) => { called.push(filePath); return { nodes: 0, chains: 0 }; };
+	extraction.importNotes = async ({ filePath, contentFp, registerSource }) => {
+		called.push(filePath);
+		assert.ok(contentFp && registerSource);
+		registerSource(`src_${contentFp.slice(0, 12)}`);
+		return { nodes: 0, chains: 0 };
+	};
 	const paths = ["Course/Week 1/same.md", "Course/Week 2/same.md"];
-	const response = await POST(request(["same.md", "same.md"], paths)); assert.equal(response.status, 200);
+	const response = await POST(request(["same.md", "same.md"], paths, ["Week one", "Week two"])); assert.equal(response.status, 200);
 	assert.deepEqual(called, paths);
 	const { results } = await response.json();
 	assert.deepEqual(results.map((r: { filePath: string }) => r.filePath).sort(), [...paths].sort());

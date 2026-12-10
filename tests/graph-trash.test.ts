@@ -19,6 +19,7 @@ const { DELETE: deleteNode } = await import("../app/api/graph/nodes/[id]/route.t
 const { GET: list } = await import("../app/api/graph/trash/route.ts");
 const { DELETE: purge } = await import("../app/api/graph/trash/[id]/route.ts");
 const { POST: restore } = await import("../app/api/graph/trash/[id]/restore/route.ts");
+const { POST: refactor } = await import("../app/api/graph/refactor/route.ts");
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 beforeEach(() => fs.rmSync(PATHS.graph, { recursive: true, force: true }));
 
@@ -53,6 +54,63 @@ const recover = async (id: string) => {
 	return receipt;
 };
 const sorted = <T extends { id: string }>(list: T[]) => [...list].sort((a, b) => a.id.localeCompare(b.id));
+
+async function edit(body: unknown) {
+	const response = await refactor(new Request("http://localhost/api/graph/refactor", { method: "POST", body: JSON.stringify(body) }));
+	assert.equal(response.status, 200, await response.clone().text());
+	return response.json();
+}
+
+test("combines notes sources in the mutation ledger and can undo their metadata and provenance", async () => {
+	const first = { id: "src_old", filePath: "G:/paper.html", importedAt: born };
+	const second = { ...first, id: "src_moved", filePath: "N:/paper.html" };
+	graphStore.upsertSource(first);
+	graphStore.upsertSource(second);
+	for (const [i, source] of [first, second].entries()) {
+		const stage = { model: "test", steps: [] };
+		graphStore.appendSourceUsage(source.id, { startedAt: i + 1, at: born, durationMs: 1, stages: { extractor: stage, auditor: stage } });
+		graphStore.appendCheckpoint({ chatId: source.id, foldedAt: born });
+	}
+	const oldSources = graphStore.readSources();
+	const passage = { chatId: second.id, messageId: "" };
+	graphStore.appendNode({ ...node("A"), provenance: [passage] });
+	graphStore.appendNode(node("B"));
+	graphStore.appendChain({ ...chain(single, ["A"], "B"), provenance: [passage] });
+	const oldGraph = current();
+	const sourceFile = fs.readFileSync(path.join(PATHS.graph, "sources.json"));
+	const { mutationId } = await edit({ edits: [{ kind: "merge-sources", from: second.id, to: first.id, filePath: second.filePath,
+		contentFp: "a".repeat(64) }] });
+	const [merged] = graphStore.readSources();
+	assert.equal(graphStore.readSources().length, 1);
+	assert.equal(merged?.id, first.id);
+	assert.equal(merged.filePath, second.filePath);
+	assert.deepEqual(merged.extractions?.map(({ startedAt }) => startedAt), [1, 2]);
+	assert.deepEqual(graphStore.readCheckpoints().map(({ chatId }) => chatId), [first.id, first.id]);
+	assert.equal(current().nodes[0]?.provenance[0]?.chatId, first.id);
+	assert.equal(current().chains[0]?.provenance[0]?.chatId, first.id);
+	assert.deepEqual(fs.readFileSync(path.join(PATHS.graph, "sources.json")), sourceFile);
+	await edit({ action: "undo", mutationId });
+	assert.deepEqual(graphStore.readSources(), oldSources);
+	assert.deepEqual(current(), oldGraph);
+});
+
+test("retires a covered node, keeps only real inferences and restores after a later edit", async () => {
+	fixture();
+	graphStore.appendNode(node("D"));
+	graphStore.appendChain(chain("arg_ad", ["A"], "D"));
+	graphStore.appendChain(chain("arg_ab", ["A"], "B"));
+	const raw = fs.readFileSync(LEDGER_FILES.nodes);
+	const { mutationId } = await edit({ edits: [{ kind: "cover", from: "A", coveredBy: ["B", "C"] }] });
+	assert.deepEqual((await trash()).find((entry) => entry.mutationId === mutationId)?.nodes.map(({ id }) => id), ["A"]);
+	assert.deepEqual(current().chains.find(({ id }) => id === "arg_ad")?.premises, ["B", "C"]);
+	assert(!current().chains.some(({ id }) => id === "arg_ab"));
+	await edit({ edits: [{ kind: "edit", id: "B", name: "New title" }] });
+	assert.deepEqual((await recover(mutationId)).restoredNodeIds, ["A"]);
+	assert.equal(current().nodes.find(({ id }) => id === "B")?.name, "New title");
+	assert(current().chains.some(({ premises, conclusion }) => conclusion === "D" && premises.join() === "A"));
+	assert.equal(new Set(current().chains.map(({ id }) => id)).size, current().chains.length);
+	assert.deepEqual(fs.readFileSync(LEDGER_FILES.nodes), raw);
+});
 
 test("deletion and restoration round trip content, links, coordinates and ID-keyed review", async () => {
 	fixture();

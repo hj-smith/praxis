@@ -113,6 +113,8 @@ export interface MergeSource {
 	 *  extracted batch — undefined (notes path / coverage-less callers) →
 	 *  the legacy whole-chat checkpoint is written instead. */
 	coverage?: CoverageEntry[];
+	/** Notes keep their file checkpoint alongside per-passage coverage. */
+	noteCoverage?: CoverageEntry[];
 	/** Manual re-extraction updates the existing source fingerprints after a successful merge. */
 	reextract?: boolean;
 }
@@ -373,6 +375,7 @@ export function mergeFindings(
 			for (const entry of source.coverage) ledgers.appendCoverage(entry);
 		}
 	} else {
+		for (const entry of source.noteCoverage ?? []) ledgers.appendCoverage(entry);
 		ledgers.appendCheckpoint({ chatId, foldedAt: source.foldedAt });
 	}
 	return stats;

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { GraphChain, GraphNode } from "./contracts.ts";
+import type { GraphChain, GraphNode, NotesSource } from "./contracts.ts";
 import { canonicalChainKey, newGraphMutationId, type GraphMutationRecord } from "./graph-mutations.ts";
 
 const id = z.string().min(1);
@@ -14,10 +14,16 @@ export const graphEdit = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("merge"), ...pair }),
 	z.object({ kind: z.literal("split"), id, children: z.array(draft).min(2) }),
 ]);
+export const graphRefactorEdit = z.union([graphEdit, z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("cover"), from: id, coveredBy: z.array(id).min(2) }),
+	z.object({ kind: z.literal("merge-sources"), ...pair, filePath: id,
+		contentFp: z.string().regex(/^[a-f0-9]{64}$/), coveredTextFp: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+])]);
 export type GraphEdit = z.infer<typeof graphEdit>;
-export type GraphRows = { nodes: GraphNode[]; chains: GraphChain[] };
+export type GraphRefactorEdit = z.infer<typeof graphRefactorEdit>;
+export type GraphRows = { nodes: GraphNode[]; chains: GraphChain[]; sources?: NotesSource[] };
 export type RowChange<T> = { id: string; before: T[]; after: T[] };
-export type GraphRowChanges = { nodes: RowChange<GraphNode>[]; chains: RowChange<GraphChain>[] };
+export type GraphRowChanges = { nodes: RowChange<GraphNode>[]; chains: RowChange<GraphChain>[]; sources?: RowChange<NotesSource>[] };
 
 export function groupRows<T extends { id: string }>(rows: readonly T[]) {
 	const groups = new Map<string, T[]>();
@@ -40,7 +46,8 @@ function rowChanges<T extends { id: string }>(before: T[], after: T[]): RowChang
 }
 
 export function graphRowChanges(before: GraphRows, after: GraphRows): GraphRowChanges {
-	return { nodes: rowChanges(before.nodes, after.nodes), chains: rowChanges(before.chains, after.chains) };
+	return { nodes: rowChanges(before.nodes, after.nodes), chains: rowChanges(before.chains, after.chains),
+		...(before.sources && after.sources && { sources: rowChanges(before.sources, after.sources) }) };
 }
 
 export function applyRowChanges<T extends { id: string }>(rows: T[], changes: readonly RowChange<T>[]): T[] {
@@ -66,8 +73,19 @@ export class GraphRefactorError extends Error {
 	constructor(message: string, readonly status = 400) { super(message); }
 }
 
-export function prepareRefactor(before: GraphRows, edits: readonly GraphEdit[], at = new Date().toISOString()) {
-	let { nodes, chains } = before;
+export function sourceAliases(sources: readonly NotesSource[]): Map<string, string> {
+	return new Map(sources.flatMap(({ id, mergedSourceIds }) => (mergedSourceIds ?? []).map((from) => [from, id])));
+}
+
+export function redirectProvenance<T extends GraphNode | GraphChain>(row: T, redirects: ReadonlyMap<string, string>): T {
+	if (!row.provenance.some(({ chatId }) => redirects.has(chatId))) return row;
+	const points = row.provenance.map((point) => ({ ...point, chatId: redirects.get(point.chatId) ?? point.chatId }));
+	const provenance = [...new Map(points.map((point) => [JSON.stringify([point.chatId, point.messageId]), point])).values()];
+	return { ...row, provenance };
+}
+
+export function prepareRefactor(before: GraphRows, edits: readonly GraphRefactorEdit[], at = new Date().toISOString()) {
+	let { nodes, chains, sources } = before;
 	let focus: string | undefined;
 	const find = (id: string) => {
 		const node = nodes.find((row) => row.id === id);
@@ -83,6 +101,7 @@ export function prepareRefactor(before: GraphRows, edits: readonly GraphEdit[], 
 			chains = [...chains, { id: `arg_${newGraphMutationId().slice(4)}`, premises: [from], conclusion: to, createdAt: at, provenance: [] }];
 		}
 	};
+	const retirements = new Set<string>();
 	for (const edit of edits) {
 		if (edit.kind === "create") {
 			const added = mint(edit);
@@ -112,11 +131,48 @@ export function prepareRefactor(before: GraphRows, edits: readonly GraphEdit[], 
 				return premises.length ? [{ ...row, premises }] : [];
 			});
 			focus = chain.conclusion;
+		} else if (edit.kind === "merge-sources") {
+			const from = sources?.find(({ id }) => id === edit.from);
+			const to = sources?.find(({ id }) => id === edit.to);
+			if (!from || !to) throw new GraphRefactorError("Source not found", 404);
+			if (to.id === from.id) throw new GraphRefactorError("Choose two distinct sources");
+			if ([from.contentFp, to.contentFp].some((fp) => fp && fp !== edit.contentFp && fp !== edit.contentFp.slice(0, 16))) {
+				throw new GraphRefactorError("Source contents differ");
+			}
+			const merged: NotesSource = {
+				...to, filePath: edit.filePath, contentFp: edit.contentFp,
+				coveredTextFp: edit.coveredTextFp ?? to.coveredTextFp ?? from.coveredTextFp,
+				mergedSourceIds: [...new Set([...(to.mergedSourceIds ?? []), from.id, ...(from.mergedSourceIds ?? [])])],
+				extractions: [...(to.extractions ?? []), ...(from.extractions ?? [])].sort((a, b) => a.startedAt - b.startedAt),
+			};
+			sources = sources!.filter(({ id }) => id !== from.id).map((row) => row === to ? merged : row);
+			const redirects = sourceAliases([merged]);
+			nodes = nodes.map((row) => redirectProvenance(row, redirects));
+			chains = chains.map((row) => redirectProvenance(row, redirects));
+		} else if (edit.kind === "cover") {
+			const from = find(edit.from);
+			const targets = [...new Set(edit.coveredBy)].map(find);
+			if (targets.length < 2 || targets.includes(from)) throw new GraphRefactorError("Choose at least two other nodes");
+			const moved = nodes.filter(({ id }) => id === from.id);
+			const provenance = moved.flatMap((row) => row.provenance);
+			nodes = nodes.filter(({ id }) => id !== from.id);
+			for (const target of targets) {
+				nodes.push({ ...target, aliases: [], provenance });
+			}
+			chains = chains.flatMap((row) => {
+				if (row.conclusion === from.id) return [];
+				if (!row.premises.includes(from.id)) return [row];
+				const premises = [...new Set(row.premises.flatMap((id) => id === from.id ? targets.map(({ id }) => id) : [id]))];
+				return premises.includes(row.conclusion) ? [] : [{ ...row, premises }];
+			});
+			retirements.add(from.id);
+			focus = targets[0]!.id;
 		} else {
 			const from = find(edit.from);
 			const to = find(edit.to);
 			if (from.id === to.id) throw new GraphRefactorError("Choose two distinct nodes");
 			if (edit.kind === "merge") {
+				retirements.add(from.id);
 				const moved = nodes.filter(({ id }) => id === from.id);
 				const mergedNodeIds = [...new Set([...(to.mergedNodeIds ?? []), from.id, ...(from.mergedNodeIds ?? [])])];
 				const merged = { ...to, mergedNodeIds, aliases: [...new Set([...to.aliases, ...mergedNodeIds, from.name])].filter(Boolean) };
@@ -125,23 +181,25 @@ export function prepareRefactor(before: GraphRows, edits: readonly GraphEdit[], 
 				chains = chains.flatMap((row) => {
 					if (row.conclusion !== from.id && !row.premises.includes(from.id)) return [row];
 					const conclusion = row.conclusion === from.id ? to.id : row.conclusion;
-					const premises = [...new Set(row.premises.map((id) => id === from.id ? to.id : id))].filter((id) => id !== conclusion);
-					return premises.length ? [{ ...row, premises, conclusion }] : [];
+					const premises = [...new Set(row.premises.map((id) => id === from.id ? to.id : id))];
+					return premises.includes(conclusion) ? [] : [{ ...row, premises, conclusion }];
 				});
 			} else link(from.id, to.id);
 			focus = to.id;
 		}
 	}
-	const changes = graphRowChanges(before, { nodes, chains });
+	const changes = graphRowChanges(before, { nodes, chains, sources });
+	const retired = changes.nodes.filter(({ id, after }) => retirements.has(id) && !after.length).map(({ before }) => before[0]!);
 	const mutation: GraphMutationRecord = {
 		id: newGraphMutationId(), kind: "refactor", at, changes,
+		...(retired.length && { deletedNodes: retired }),
 		note: edits.length === 1 ? edits[0]!.kind : "batch",
 	};
 	return { mutation, focus };
 }
 
 export function prepareGraphUndo(rows: GraphRows, ledger: GraphMutationRecord[], mutationId?: string, at = new Date().toISOString()) {
-	const undone = new Set(ledger.filter(({ kind }) => kind === "undo-refactor").map(({ restoredMutationId }) => restoredMutationId));
+	const undone = new Set(ledger.filter(({ kind }) => kind === "undo-refactor" || kind === "restore").map(({ restoredMutationId }) => restoredMutationId));
 	const target = ledger.findLast(({ id, kind }) => kind === "refactor" && !undone.has(id) && (!mutationId || mutationId === id));
 	if (!target?.changes) throw new GraphRefactorError("No structure change to undo", 404);
 	function reverse<T extends { id: string }>(current: T[], changes: RowChange<T>[]) {
@@ -153,7 +211,8 @@ export function prepareGraphUndo(rows: GraphRows, ledger: GraphMutationRecord[],
 			return { id, before: after, after: before };
 		});
 	}
-	const changes = { nodes: reverse(rows.nodes, target.changes.nodes), chains: reverse(rows.chains, target.changes.chains) };
+	const changes = { nodes: reverse(rows.nodes, target.changes.nodes), chains: reverse(rows.chains, target.changes.chains),
+		...(target.changes.sources?.length && { sources: reverse(rows.sources ?? [], target.changes.sources) }) };
 	const finalIds = new Set(applyRowChanges(rows.nodes, changes.nodes).map(({ id }) => id));
 	const removed = new Set(changes.nodes.filter(({ after }) => after.length === 0).map(({ id }) => id));
 	const invalid = applyRowChanges(rows.chains, changes.chains).some((chain) =>

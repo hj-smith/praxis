@@ -75,17 +75,17 @@ export interface ProvenancePoint {
 
 /** Imported notes source processed by the extractor → auditor → merger pipeline.
  * Provenance identifies the file rather than a chat message, and the source
- * owns its extraction usage log. IDs are src_ plus a deterministic file-path
- * hash, so re-importing the same path uses the same source identity. */
+ * owns its extraction usage log. Existing IDs survive moves and merges. */
 export interface NotesSource {
 	id: string;
 	filePath: string;
 	/** ISO — when this file was imported (the checkpoint's foldedAt). */
 	importedAt: string;
-	/** Legacy content fingerprint. Accepted when reading old records, but
-	 * ignored: every explicit notes import processes the whole file. New
-	 * imports do not compute or write this field. No migration is needed. */
+	/** SHA-256 of the file bytes. Early builds stored a 16-character prefix. */
 	contentFp?: string;
+	/** Fingerprint of an indexed text whose complete extraction was verified. */
+	coveredTextFp?: string;
+	mergedSourceIds?: string[];
 	/** The run's usage log — same append-only discipline as
 	 *  ChatRecord.extractions, idempotent per startedAt. */
 	extractions?: ExtractionRunUsage[];

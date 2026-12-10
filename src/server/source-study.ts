@@ -17,8 +17,9 @@ import { sourceDisplayName } from "./source-name.ts";
 const pick = ({ id, name, statement }: GraphContextPick) => ({ id, name, statement });
 
 export async function graphSourceStudy(sourceId: string, at = Date.now()) {
-	const source = stores.graphStore.readSources().find(({ id }) => id === sourceId);
+	const source = stores.graphStore.readSources().find(({ id, mergedSourceIds }) => id === sourceId || mergedSourceIds?.includes(sourceId));
 	if (!source) return null;
+	sourceId = source.id;
 	const evidence = reviewEvidence();
 	const { nodes, chains, chats } = evidence;
 	const matching = nodes.filter(({ provenance }) => provenance.some(({ chatId }) => chatId === sourceId));

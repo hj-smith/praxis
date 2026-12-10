@@ -148,7 +148,7 @@ export function graphSourceFigureLines(nodes: readonly GraphNode[], lessonSource
 }
 
 export async function graphSourcePage(id: string, page: number, withParagraphs = false): Promise<(LibraryPreviewPayload & { paragraphs?: string[] }) | undefined> {
-	const source = stores.graphStore.readSources().find((entry) => entry.id === id);
+	const source = stores.graphStore.readSources().find((entry) => entry.id === id || entry.mergedSourceIds?.includes(id));
 	if (!source) return undefined;
 	const indexed = await readGraphSourceText(source);
 	if (!indexed?.pages.length) return undefined;

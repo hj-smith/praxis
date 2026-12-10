@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { graphEdit, GraphRefactorError } from "@/src/core";
+import { graphRefactorEdit, GraphRefactorError } from "@/src/core/graph-refactor";
 import { refactorGraph, undoGraphRefactor } from "@/src/server";
 
 const request = z.union([
-	z.object({ edits: z.array(graphEdit).min(1) }),
+	z.object({ edits: z.array(graphRefactorEdit).min(1) }),
 	z.object({ action: z.literal("undo"), mutationId: z.string().optional() }),
 ]);
 

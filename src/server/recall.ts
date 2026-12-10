@@ -598,9 +598,10 @@ export async function refreshLibraryIndex(changedPaths: string[], extract: boole
 			const documents = lexical.documents.filter((document) => document.kind === "source" &&
 				document.location && "filePath" in document.location && document.location.filePath === filePath);
 			if (documents.length > 0) {
-				const text = /\.html?$/i.test(filePath) ? libraryTextMarkdown(await fs.readFile(filePath), ".txt")
+				const bytes = await fs.readFile(filePath);
+				const text = /\.html?$/i.test(filePath) ? libraryTextMarkdown(bytes, ".txt")
 					: documents.map((document) => document.text).join("\n\n");
-				await extraction.importNotes({ filePath, text });
+				await extraction.importNotes({ filePath, text, contentFp: createHash("sha256").update(bytes).digest("hex") });
 			}
 		}
 	}

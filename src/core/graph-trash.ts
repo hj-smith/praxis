@@ -1,6 +1,7 @@
 import type { GraphChain, GraphNode } from "./contracts.ts";
 import { newGraphMutationId, type GraphMutationRecord } from "./graph-mutations.ts";
 import type { GraphStore } from "./ports.ts";
+import { GraphRefactorError, graphAliases, graphRowChanges, prepareGraphUndo, redirectProvenance, sourceAliases } from "./graph-refactor.ts";
 import { appendRestoredNodeRows } from "./source-trash.ts";
 
 export interface GraphTrashEntry {
@@ -13,14 +14,20 @@ export interface GraphTrashEntry {
 }
 
 function trashRecords(mutations: readonly GraphMutationRecord[], wordIds: ReadonlySet<string>) {
-	const restored = new Set(mutations.filter((m) => m.kind === "restore").map((m) => m.restoredMutationId));
+	const restored = new Set(mutations.filter((m) => m.kind === "restore" || m.kind === "undo-refactor").map((m) => m.restoredMutationId));
 	return mutations.filter((m) => !restored.has(m.id) && (
-		m.kind === "delete-chain" || (m.kind === "delete-node" && !m.deletedNodes?.some((node) => wordIds.has(node.id)))
+		m.kind === "delete-chain" || ((m.kind === "delete-node" || (m.kind === "refactor" && m.deletedNodes?.length))
+			&& !m.deletedNodes?.some((node) => wordIds.has(node.id)))
 	));
 }
 
 const membersOf = (chain: GraphChain) => [...chain.premises, chain.conclusion];
 const keyOf = (chain: GraphChain) => `${[...chain.premises].sort().join("+")}>${chain.conclusion}`;
+
+function retiredChains(record: GraphMutationRecord) {
+	const retired = new Set(record.deletedNodes?.map(({ id }) => id));
+	return (record.changes?.chains ?? []).flatMap(({ before }) => before.filter((chain) => membersOf(chain).some((id) => retired.has(id))));
+}
 
 export function listGraphTrash(store: GraphStore, wordIds: ReadonlySet<string>): GraphTrashEntry[] {
 	const mutations = store.readMutations!();
@@ -37,8 +44,48 @@ export function listGraphTrash(store: GraphStore, wordIds: ReadonlySet<string>):
 		nodes: (m.kind === "delete-chain"
 			? (m.deletedChains ?? []).flatMap(membersOf).map((id) => byId.get(id) ?? { id, name: id, statement: "" })
 			: m.deletedNodes ?? []).map(({ id, name, statement }) => ({ id, name, statement })),
-		chainCount: m.deletedChains?.length ?? 0,
+		chainCount: new Set((m.kind === "refactor" ? retiredChains(m) : m.deletedChains ?? []).map(keyOf)).size,
 	}));
+}
+
+function restoreMergedNodes(store: GraphStore, target: GraphMutationRecord, mutations: GraphMutationRecord[]) {
+	const before = { nodes: store.readNodes(), chains: store.readChains(), sources: store.readSources() };
+	let changes;
+	let skippedChains = 0;
+	try {
+		changes = prepareGraphUndo(before, mutations, target.id).mutation.changes!;
+	} catch (error) {
+		if (!(error instanceof GraphRefactorError) || error.status !== 409) throw error;
+		// A later merge or classroom may have used the survivor. Restore the
+		// retired records alongside those edits and retain their newer chains.
+		const retired = new Set(target.deletedNodes?.map(({ id }) => id));
+		const live = new Set(before.nodes.map(({ id }) => id));
+		const redirects = sourceAliases(before.sources);
+		const nodes = [...before.nodes, ...target.changes!.nodes.flatMap(({ id, before }) =>
+			retired.has(id) && !live.has(id) ? before.map((row) => redirectProvenance(row, redirects)) : [])];
+		const aliases = graphAliases(nodes);
+		const ids = new Set(nodes.map(({ id }) => id));
+		const chains = [...before.chains];
+		const chainIds = new Map(before.chains.map((chain) => [chain.id, keyOf(chain)]));
+		const recovered = new Map<string, string>();
+		for (const row of retiredChains(target)) {
+			const conclusion = aliases.get(row.conclusion) ?? row.conclusion;
+			const premises = [...new Set(row.premises.map((id) => aliases.get(id) ?? id))];
+			if (premises.includes(conclusion) || [conclusion, ...premises].some((id) => !ids.has(id))) { skippedChains++; continue; }
+			const key = keyOf({ ...row, conclusion, premises });
+			const saved = chainIds.get(row.id);
+			if (saved === key) continue;
+			const id = recovered.get(row.id) ?? (saved ? `arg_${newGraphMutationId().slice(4)}` : row.id);
+			recovered.set(row.id, id);
+			chains.push(redirectProvenance({ ...row, id, conclusion, premises }, redirects));
+		}
+		changes = graphRowChanges(before, { nodes, chains });
+	}
+	const restoredNodeIds = changes.nodes.filter(({ before, after }) => !before.length && after.length).map(({ id }) => id);
+	const restoredChainIds = changes.chains.filter(({ after }) => after.length).map(({ id }) => id);
+	store.appendMutation!({ id: newGraphMutationId(), kind: "restore", at: new Date().toISOString(),
+		restoredMutationId: target.id, restoredNodeIds, restoredChainIds, changes });
+	return { restoredNodeIds, restoredChainIds, skippedChains };
 }
 
 export function restoreGraphTrash(store: GraphStore, mutationId: string, wordIds: ReadonlySet<string>) {
@@ -46,6 +93,7 @@ export function restoreGraphTrash(store: GraphStore, mutationId: string, wordIds
 	const trash = trashRecords(mutations, wordIds);
 	const target = trash.find((m) => m.id === mutationId);
 	if (!target) return null;
+	if (target.kind === "refactor") return restoreMergedNodes(store, target, mutations);
 
 	const nodeLines = store.readNodes();
 	let nodeLinesChanged = false;
@@ -143,7 +191,15 @@ export function restoreGraphTrash(store: GraphStore, mutationId: string, wordIds
 
 export function purgeGraphTrash(store: GraphStore, mutationId: string, wordIds: ReadonlySet<string>): boolean {
 	const mutations = store.readMutations!();
-	if (!trashRecords(mutations, wordIds).some((m) => m.id === mutationId)) return false;
-	store.rewriteLedgers({ mutations: mutations.filter((m) => m.id !== mutationId) });
+	const target = trashRecords(mutations, wordIds).find((m) => m.id === mutationId);
+	if (!target) return false;
+	store.rewriteLedgers({ mutations: mutations.flatMap((m) => {
+		if (m !== target) return [m];
+		if (m.kind !== "refactor") return [];
+		const { nodes, chains, sources } = m.changes!;
+		return [{ id: m.id, at: m.at, kind: "structure-rows", changes: {
+			nodes: nodes.map((row) => ({ ...row, before: [] })), chains: chains.map((row) => ({ ...row, before: [] })), sources,
+		} }];
+	}) });
 	return true;
 }
