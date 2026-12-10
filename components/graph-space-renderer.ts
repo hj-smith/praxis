@@ -1,10 +1,12 @@
 import * as THREE from "three";
 import CameraControls from "camera-controls";
+import { BRAIN_DEPTH, BRAIN_FIELD, BRAIN_FIBER_STEPS, BRAIN_WIDTH, brainWave, buildBrainSilhouette } from "../src/core/graph-brain-kernel.ts";
+import { FIRE_HOPS } from "../src/core/graph-learning.ts";
 import { GRAPH_STAGE, graphStarFlags } from "../src/core/graph-star-kernel.ts";
 import { sampleSpaceTerrain, SPACE_HEIGHT, TERRAIN_SIZE, terrainExtent, type SpaceChain, type SpaceGeometry, type SpaceInk, type SpaceShape } from "../src/core/graph-space-kernel.ts";
 import type { NodeLearnState, TerrainMemoryBand } from "../src/core/graph-terrain.ts";
 import { computeGraphSpaceLineage } from "./graph-space-3d";
-import { lineFragment, lineVertex, pointFragment, pointVertex, washFragment, washVertex } from "./graph-space-shaders";
+import { brainFragment, brainVertex, fiberFragment, fiberVertex, lineFragment, lineVertex, pointFragment, pointVertex, washFragment, washVertex } from "./graph-space-shaders";
 
 CameraControls.install({ THREE });
 
@@ -21,7 +23,8 @@ export type SpacePaint = {
 	sources: ReadonlyMap<string, string>;
 	chains: readonly SpaceChain[];
 	at: number;
-	beat: { at: number; began: number; duration: number; nodeIds: ReadonlySet<string> } | null;
+	beat: { at: number; began: number; duration: number; nodeIds: ReadonlySet<string>; reviews: ReadonlySet<string>; lessons: ReadonlySet<string> } | null;
+	due?: ReadonlySet<string>;
 	ink: SpaceInk;
 	analogies: boolean;
 	dark: boolean;
@@ -33,12 +36,12 @@ export type SpaceCamera = { position: [number, number, number]; target: [number,
 type Callbacks = { select: (id: string | null) => void; context: (id: string, point: Point2) => void; lift: () => void; ready: () => void; lost: () => void; area: (ids: string[]) => void };
 
 const palette = (dark: boolean) => dark ? {
-	paper: "#242620", ridge: "#9aa99a", fogInk: "#858f86", bridge: "#9bbde1", financeInk: "#76b0d0", edge: "#9cb6a1",
+	paper: "#242620", ridge: "#9aa99a", fogInk: "#858f86", bridge: "#9bbde1", financeInk: "#76b0d0", edge: "#9cb6a1", cellLight: "#edffbd", impulseInk: "#f0a9e8",
 	green: "#78b481", rust: "#de906d", amber: "#efbd72", gold: "#ddc481", selectInk: "#efa7e4",
 	stage: ["#879187", "#a3afa4", "#8bb8a9", "#92ba87", "#b8d6a0"], text: "#e2ebd6",
 	memory: { unpracticed: "#a1a29a", forgotten: "#d5876b", due: "#dbab66", stable: "#b5cb94", fading: "#a4b3bb" },
 } : {
-	paper: "#f4f6ee", ridge: "#5d7467", fogInk: "#85968c", bridge: "#3e74a6", financeInk: "#387ea4", edge: "#4b6b58",
+	paper: "#f4f6ee", ridge: "#5d7467", fogInk: "#85968c", bridge: "#3e74a6", financeInk: "#387ea4", edge: "#4b6b58", cellLight: "#bcd777", impulseInk: "#a02590",
 	green: "#397444", rust: "#9e502c", amber: "#a95610", gold: "#987022", selectInk: "#852781",
 	stage: ["#87958a", "#8b9b90", "#396859", "#568347", "#235524"], text: "#263f2d",
 	memory: { unpracticed: "#7b867c", forgotten: "#a6503b", due: "#aa671f", stable: "#415f3b", fading: "#526b7b" },
@@ -49,8 +52,8 @@ const ease = (value: number) => value * value * (3 - 2 * value);
 const DAY = 86_400_000;
 const BRIDGE_STEPS = 24;
 const UP = new THREE.Vector3(0, 1, 0);
-const ANGLE = { flat: 0.0001, mountain: 1.02, stars: 1.10 } as const;
-const COLOR_KEYS = ["rust", "amber", "gold", "selectInk", "green", "fogInk", "ridge", "financeInk"] as const;
+const ANGLE = { flat: 0.0001, mountain: 1.02, stars: 1.10, brain: 0.72 } as const;
+const COLOR_KEYS = ["rust", "amber", "gold", "selectInk", "green", "fogInk", "ridge", "financeInk", "cellLight", "impulseInk"] as const;
 
 function sourceHue(id: string) {
 	let hash = 2166136261;
@@ -86,6 +89,11 @@ export class PaperGraphSpace {
 	private points: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
 	private lines: THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial>;
 	private wash: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+	private cortex: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+	private fibers: THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial>;
+	private dueContext: CanvasRenderingContext2D;
+	private duePoints: number[] = [];
+	private hasPulse = false;
 	private compiling: Promise<void>;
 	private shadersReady = false;
 	private disposed = false;
@@ -113,11 +121,21 @@ export class PaperGraphSpace {
 	private press?: { x: number; y: number; button: number; pointer: number };
 	private area?: { from: Point2; to: Point2; pointer: number };
 	private hovered = -1;
-	private motion?: { began: number; from: number; to: number };
+	private motion?: { began: number; ground: number; brain: number };
 	private fieldBegan = 0;
 	private emptyField = texture(new Float32Array(TERRAIN_SIZE * TERRAIN_SIZE * 4));
 	private priorField = this.emptyField;
 	private nextField = this.emptyField;
+	private cortexBegan = -Infinity;
+	private makeCoverage(data: Uint8Array) {
+		const field = new THREE.DataTexture(data, BRAIN_FIELD, BRAIN_FIELD, THREE.RGFormat, THREE.UnsignedByteType);
+		field.minFilter = field.magFilter = THREE.LinearFilter;
+		field.needsUpdate = true;
+		return field;
+	}
+	private emptyCoverage = this.makeCoverage(new Uint8Array(BRAIN_FIELD * BRAIN_FIELD * 2));
+	private priorCoverage = this.emptyCoverage;
+	private nextCoverage = this.emptyCoverage;
 	private fittedDistance = 900;
 	private datum = Infinity;
 	private flight?: { began: number; from: THREE.Vector3; to: THREE.Vector3; distance: number; endDistance: number; direction: THREE.Vector3 };
@@ -125,20 +143,25 @@ export class PaperGraphSpace {
 	private inset = document.createElement("canvas");
 	private uniforms = {
 		fieldPrevious: { value: this.emptyField }, fieldCurrent: { value: this.emptyField }, fieldExtent: { value: new THREE.Vector2(1, 1) },
+		cortexPrevious: { value: this.emptyCoverage }, cortexCurrent: { value: this.emptyCoverage }, cortexMix: { value: 1 },
+		brainMix: { value: 0 }, darkMode: { value: 0 }, pulsePhase: { value: -1 },
 		fieldMix: { value: 1 }, ground: { value: 0 }, lift: { value: 0 }, cursor: { value: 0 }, growthBeat: { value: -1 },
 		detail: { value: 0 }, pixelRatio: { value: 1 }, viewport: { value: new THREE.Vector2(1, 1) },
 		rust: { value: new THREE.Color() }, amber: { value: new THREE.Color() }, gold: { value: new THREE.Color() }, selectInk: { value: new THREE.Color() },
 		green: { value: new THREE.Color() }, fogInk: { value: new THREE.Color() }, ridge: { value: new THREE.Color() },
-		financeInk: { value: new THREE.Color() },
+		financeInk: { value: new THREE.Color() }, cellLight: { value: new THREE.Color() }, impulseInk: { value: new THREE.Color() },
 	};
 
-	constructor(private host: HTMLElement, private labels: HTMLCanvasElement, private shape: SpaceShape, private callbacks: Callbacks, initialCamera?: SpaceCamera) {
+	constructor(private host: HTMLElement, private labels: HTMLCanvasElement, private dueCanvas: HTMLCanvasElement, private shape: SpaceShape, private callbacks: Callbacks, initialCamera?: SpaceCamera) {
 		this.initialCamera = initialCamera;
 		const context = labels.getContext("2d");
-		if (!context) throw new Error("Canvas 2D unavailable");
+		const dueContext = dueCanvas.getContext("2d");
+		if (!context || !dueContext) throw new Error("Canvas 2D unavailable");
+		this.dueContext = dueContext;
 		this.context = context;
 		this.inset.width = 280; this.inset.height = 170;
-		this.uniforms.ground.value = Number(shape !== "stars");
+		this.uniforms.ground.value = Number(shape === "flat" || shape === "mountain");
+		this.uniforms.brainMix.value = Number(shape === "brain");
 		this.uniforms.lift.value = Number(shape !== "flat");
 		this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
 		const linearField = this.renderer.extensions.has("OES_texture_float_linear");
@@ -150,12 +173,22 @@ export class PaperGraphSpace {
 		this.points = new THREE.Points(new THREE.BufferGeometry(), material(pointVertex, pointFragment));
 		this.lines = new THREE.LineSegments(new THREE.BufferGeometry(), material(lineVertex, lineFragment));
 		this.wash = new THREE.Mesh(new THREE.BufferGeometry(), material(washVertex, washFragment));
+		const shell = buildBrainSilhouette();
+		const silhouette = new THREE.BufferGeometry();
+		attr(silhouette, "position", shell.positions, 3);
+		attr(silhouette, "part", shell.parts, 1);
+		silhouette.setIndex(new THREE.BufferAttribute(shell.indexes, 1));
+		this.cortex = new THREE.Mesh(silhouette, material(brainVertex, brainFragment));
+		this.fibers = new THREE.LineSegments(new THREE.BufferGeometry(), material(fiberVertex, fiberFragment));
+		this.cortex.frustumCulled = this.fibers.frustumCulled = false;
+		this.cortex.renderOrder = -1;
+		this.fibers.renderOrder = 1;
 		this.points.frustumCulled = this.lines.frustumCulled = this.wash.frustumCulled = false;
 		this.points.renderOrder = 2;
 		this.lines.renderOrder = 1;
 		this.wash.material.side = THREE.DoubleSide;
 		this.wash.material.forceSinglePass = true;
-		this.scene.add(this.wash, this.lines, this.points);
+		this.scene.add(this.cortex, this.wash, this.lines, this.fibers, this.points);
 		this.compiling = this.renderer.compileAsync(this.scene, this.camera).then(() => {
 			this.shadersReady = true;
 			if (!this.disposed) this.requestFrame();
@@ -206,6 +239,9 @@ export class PaperGraphSpace {
 		this.labels.width = Math.round(this.width * dpr);
 		this.labels.height = Math.round(this.height * dpr);
 		this.context.setTransform(dpr, 0, 0, dpr, 0, 0);
+		this.dueCanvas.width = this.labels.width;
+		this.dueCanvas.height = this.labels.height;
+		this.dueContext.setTransform(dpr, 0, 0, dpr, 0, 0);
 		this.requestFrame();
 	};
 
@@ -219,12 +255,17 @@ export class PaperGraphSpace {
 		const points = new THREE.BufferGeometry();
 		attr(points, "position", g.positions, 3);
 		attr(points, "parentPoint", g.parents, 3);
+		attr(points, "brainPoint", g.brain.positions, 3);
+		attr(points, "brainParent", g.brain.parents, 3);
+		attr(points, "charge", new Float32Array(g.ids.length), 1, true);
+		attr(points, "lobeColor", new Float32Array(g.ids.length * 3), 3, true);
 		attr(points, "shapeData", new Float32Array(g.ids.length * 4), 4, true);
 		attr(points, "stateData", new Float32Array(g.ids.length * 4), 4, true);
 		attr(points, "inkColor", new Float32Array(g.ids.length * 3), 3, true);
 		this.points.geometry.dispose();
 		this.points.geometry = points;
 		this.setLineGeometry();
+		this.setFiberGeometry(g);
 		const wash = new THREE.BufferGeometry();
 		attr(wash, "position", g.washes, 3);
 		this.wash.geometry.dispose();
@@ -282,6 +323,32 @@ export class PaperGraphSpace {
 		previous.dispose();
 	}
 
+	private setFiberGeometry(g: SpaceGeometry) {
+		const fiber = new THREE.BufferGeometry();
+		const count = g.edges.length * BRAIN_FIBER_STEPS * 2;
+		const positions = new Float32Array(count * 3), cortex = new Float32Array(count * 3);
+		const styles = new Float32Array(count * 4);
+		for (const [edge, { from, to }] of g.edges.entries()) {
+			const start = edge * BRAIN_FIBER_STEPS * 2;
+			for (let vertex = 0; vertex < BRAIN_FIBER_STEPS * 2; vertex++) {
+				const step = (vertex >> 1) + (vertex & 1), t = step / BRAIN_FIBER_STEPS;
+				const i = start + vertex;
+				styles[i * 4 + 1] = t;
+				const trace = (edge * (BRAIN_FIBER_STEPS + 1) + step) * 3;
+				for (let axis = 0; axis < 3; axis++) {
+					positions[i * 3 + axis] = THREE.MathUtils.lerp(g.positions[from * 3 + axis]!, g.positions[to * 3 + axis]!, t);
+					cortex[i * 3 + axis] = g.brain.fibers[trace + axis]!;
+				}
+			}
+		}
+		attr(fiber, "position", positions, 3);
+		attr(fiber, "brainPoint", cortex, 3);
+		attr(fiber, "lineColor", new Float32Array(count * 3), 3, true);
+		attr(fiber, "fiberData", styles, 4, true);
+		this.fibers.geometry.dispose();
+		this.fibers.geometry = fiber;
+	}
+
 	setPaint(paint: SpacePaint) {
 		const previous = this.paint;
 		this.paint = paint;
@@ -290,6 +357,7 @@ export class PaperGraphSpace {
 		const ink = palette(paint.dark);
 		for (const key of COLOR_KEYS) this.uniforms[key].value.set(ink[key]).convertLinearToSRGB();
 		this.renderer.setClearColor(ink.paper);
+		this.uniforms.darkMode.value = Number(paint.dark);
 		const chains = new Map(paint.chains.map((chain) => [chain.id, chain]));
 		const broken = new Set(paint.chains.filter(({ conclusion, premises }) => paint.states.get(conclusion)?.stage === "lit" &&
 			premises.some((id) => paint.weakPremises.has(id))).map(({ id }) => id));
@@ -325,6 +393,19 @@ export class PaperGraphSpace {
 		const shape = this.points.geometry.getAttribute("shapeData");
 		const states = this.points.geometry.getAttribute("stateData");
 		const colors = this.points.geometry.getAttribute("inkColor");
+		const charge = this.points.geometry.getAttribute("charge");
+		const lobeColors = this.points.geometry.getAttribute("lobeColor");
+		const fiberColors = this.fibers.geometry.getAttribute("lineColor");
+		const fiberData = this.fibers.geometry.getAttribute("fiberData");
+		const roots = (ids: ReadonlySet<string>) => new Set([...ids].flatMap((id) => {
+			const i = this.pointIndex.get(id);
+			return i !== undefined && paint.active.has(id) ? [i] : [];
+		}));
+		const available = new Set(chains.keys());
+		const reviews = paint.beat?.reviews.size ? brainWave(g.edges, roots(paint.beat.reviews), available, true, FIRE_HOPS * 2) : null;
+		const lessons = paint.beat?.lessons.size ? brainWave(g.edges, roots(paint.beat.lessons), available, false, FIRE_HOPS * 2) : null;
+		this.hasPulse = !!(reviews?.size || lessons?.size);
+		this.duePoints = [];
 		const lineColors = this.lines.geometry.getAttribute("lineColor");
 		const lineData = this.lines.geometry.getAttribute("edgeData");
 		const regions = new Map(g.labels.filter(({ kind }) => kind !== "node").map((label) => [label.point, label]));
@@ -353,9 +434,18 @@ export class PaperGraphSpace {
 			else color.set(priority && !node ? ink.selectInk : ink.stage[stage]!);
 			color.convertLinearToSRGB();
 			colors.setXYZ(i, color.r, color.g, color.b);
+			const domain = g.brain.domains[i] ?? 0;
+			if (domain && paint.ink === "stage") {
+				if (domain === 1) color.set(ink.financeInk);
+				else color.setHSL((0.54 + (domain - 1) * 0.238) % 1, 0.39, paint.dark ? 0.68 : 0.37, THREE.SRGBColorSpace);
+				color.convertLinearToSRGB();
+			}
+			lobeColors.setXYZ(i, color.r, color.g, color.b);
 			shape.setXYZW(i, g.importance[i] ?? region?.count ?? 0, node ? 0 : region ? 2 : 1,
 				((grows ? paint.beat!.at : birth) - this.datum) / DAY, grows ? g.levels[i]! : -1000);
 			states.setXYZW(i, stage, flags, opacity * Number(onMap), priority);
+			charge.setX(i, learn?.stage === "lit" ? learn.mastery : learn?.brightness ?? 0);
+			if (node && onMap && (learn?.dueRing || paint.due?.has(id))) this.duePoints.push(i);
 		}
 		for (const [i, edge] of g.edges.entries()) {
 			const from = g.ids[edge.from]!, to = g.ids[edge.to]!;
@@ -374,7 +464,23 @@ export class PaperGraphSpace {
 				lineData.setXYZW(vertex, Number(available) * opacity * Math.min(weight(from), weight(to)) * (matched || focused ? 1 : 0.23),
 					Number(bridge || broken.has(edge.id)), bundle ? 2 : bridge ? 1 : 0, focused ? 0.75 : illuminated ? 0.18 : 0);
 			}
+			const cross = g.brain.sides[edge.from] !== g.brain.sides[edge.to];
+			const reviewHop = reviews?.get(i), lessonHop = lessons?.get(i);
+			const pulse = reviewHop !== undefined ? -(reviewHop + 1) : lessonHop !== undefined ? lessonHop + 1 : 0;
+			const strength = bridge ? 0.72 : focused ? immediate ? 0.92 : 0.55 : illuminated ? 0.65 : cross ? 0.073 : 0.20;
+			const fiberOpacity = available && !bundle ? Math.max(pulse ? 0.065 : 0, strength * Math.min(weight(from), weight(to)) * (matched || focused ? 1 : 0.23)) : 0;
+			if (bridge) color.set(ink.selectInk).convertLinearToSRGB();
+			else if (illuminated && !focused) color.set(ink.green).convertLinearToSRGB();
+			else if (!focused && !cross && (g.brain.domains[edge.from] || g.brain.domains[edge.to])) color.set(ink.financeInk).convertLinearToSRGB();
+			const first = i * BRAIN_FIBER_STEPS * 2;
+			for (let vertex = first; vertex < first + BRAIN_FIBER_STEPS * 2; vertex++) {
+				fiberColors.setXYZ(vertex, color.r, color.g, color.b);
+				fiberData.setX(vertex, fiberOpacity);
+				fiberData.setZ(vertex, Number(bridge || broken.has(edge.id)));
+				fiberData.setW(vertex, pulse);
+			}
 		}
+		charge.needsUpdate = lobeColors.needsUpdate = fiberColors.needsUpdate = fiberData.needsUpdate = true;
 		shape.needsUpdate = states.needsUpdate = colors.needsUpdate = lineColors.needsUpdate = lineData.needsUpdate = true;
 		if (!previous || previous.active !== paint.active || previous.dark !== paint.dark) this.paintInset();
 		if (paint.selected !== this.lastSelected) {
@@ -384,7 +490,7 @@ export class PaperGraphSpace {
 		this.requestFrame();
 	}
 
-	setTerrain(data: Float32Array) {
+	setTerrain(data: Float32Array, coverage: Uint8Array) {
 		if (this.priorField !== this.emptyField) this.priorField.dispose();
 		this.priorField = this.nextField;
 		this.nextField = texture(data);
@@ -393,35 +499,70 @@ export class PaperGraphSpace {
 		this.uniforms.fieldPrevious.value = this.priorField;
 		this.uniforms.fieldCurrent.value = this.nextField;
 		this.fieldBegan = performance.now();
+		if (this.priorCoverage !== this.emptyCoverage) this.priorCoverage.dispose();
+		this.priorCoverage = this.nextCoverage;
+		this.nextCoverage = this.makeCoverage(coverage);
+		this.uniforms.cortexPrevious.value = this.priorCoverage;
+		this.uniforms.cortexCurrent.value = this.nextCoverage;
+		this.cortexBegan = this.fieldBegan;
 		this.requestFrame();
 	}
 
 	setShape(shape: SpaceShape) {
 		if (shape === this.shape) return;
+		const wasBrain = this.shape === "brain", isBrain = shape === "brain";
+		const previousShape = this.shape;
 		this.shape = shape;
+		if (!this.geometry) {
+			this.uniforms.brainMix.value = Number(isBrain);
+			this.uniforms.ground.value = Number(shape === "flat" || shape === "mountain");
+			return;
+		}
 		this.flight = undefined;
-		this.motion = { began: performance.now(), from: this.uniforms.ground.value, to: Number(shape !== "stars") };
-		void this.controls.rotateTo(shape === "flat" ? 0.0001 : this.controls.azimuthAngle, ANGLE[shape], true);
+		this.motion = { began: performance.now(), ground: this.uniforms.ground.value, brain: this.uniforms.brainMix.value };
+		const angle = ANGLE[shape];
+		if (wasBrain || isBrain) {
+			const target = this.controls.getTarget(new THREE.Vector3(), false);
+			const selected = this.paint?.selected ? this.pointIndex.get(this.paint.selected) : undefined;
+			const fit = this.fitDistance(shape), oldFit = this.fitDistance(previousShape);
+			const distance = clamp(this.controls.distance * (selected === undefined ? fit / oldFit : 1), 12, 6100);
+			if (selected !== undefined) {
+				const previous = this.place(selected, new THREE.Vector3());
+				target.sub(previous).add(this.place(selected, new THREE.Vector3(), Number(isBrain), Number(shape === "mountain" || shape === "flat"), Number(shape !== "flat")));
+			} else target.set(0, isBrain ? 12 : shape === "flat" ? 0 : SPACE_HEIGHT * 0.21, isBrain ? 34 : 0);
+			const azimuth = shape === "flat" ? 0.0001 : isBrain && selected === undefined ? 0.055 : this.controls.azimuthAngle;
+			const camera = new THREE.Vector3().setFromSphericalCoords(distance, angle, azimuth).add(target);
+			void this.controls.setLookAt(...camera.toArray(), ...target.toArray(), true);
+		} else void this.controls.rotateTo(shape === "flat" ? 0.0001 : this.controls.azimuthAngle, angle, true);
 		this.requestFrame();
 	}
 
-	private place(i: number, output: THREE.Vector3) {
+	private place(i: number, output: THREE.Vector3, brain = this.uniforms.brainMix.value, ground = this.uniforms.ground.value, lift = this.uniforms.lift.value) {
 		const g = this.geometry!, offset = i * 3;
 		output.fromArray(g.positions, offset);
-		if (this.paint?.beat?.nodeIds.has(g.ids[i]!) && this.uniforms.growthBeat.value >= 0) {
-			const grow = ease(clamp((this.uniforms.growthBeat.value - g.levels[i]! * 0.047) / 0.19));
+		const growth = this.uniforms.growthBeat.value;
+		const grow = growth >= 0 && this.paint?.beat?.nodeIds.has(g.ids[i]!)
+			? ease(clamp((growth - g.levels[i]! * 0.047) / 0.19)) : 1;
+		if (grow < 1) {
 			output.x = THREE.MathUtils.lerp(g.parents[offset]!, output.x, grow);
 			output.y = THREE.MathUtils.lerp(g.parents[offset + 1]!, output.y, grow);
 			output.z = THREE.MathUtils.lerp(g.parents[offset + 2]!, output.z, grow);
 		}
-		const ground = this.uniforms.ground.value;
-		if (ground > 0) {
+		if (ground > 0 && brain < 1) {
 			const extent = this.uniforms.fieldExtent.value;
 			const current = sampleSpaceTerrain(this.nextField.image.data as Float32Array, extent.x, extent.y, output.x, output.z);
 			const previous = this.uniforms.fieldMix.value < 1 ? sampleSpaceTerrain(this.priorField.image.data as Float32Array, extent.x, extent.y, output.x, output.z) : current;
-			output.y = THREE.MathUtils.lerp(output.y, THREE.MathUtils.lerp(previous, current, this.uniforms.fieldMix.value) * this.uniforms.lift.value, ground);
+			output.y = THREE.MathUtils.lerp(output.y, THREE.MathUtils.lerp(previous, current, this.uniforms.fieldMix.value) * lift, ground);
 		}
 		output.y += 2;
+		if (brain > 0) {
+			const { parents, positions } = g.brain;
+			output.set(
+				THREE.MathUtils.lerp(output.x, THREE.MathUtils.lerp(parents[offset]!, positions[offset]!, grow), brain),
+				THREE.MathUtils.lerp(output.y, THREE.MathUtils.lerp(parents[offset + 1]!, positions[offset + 1]!, grow), brain),
+				THREE.MathUtils.lerp(output.z, THREE.MathUtils.lerp(parents[offset + 2]!, positions[offset + 2]!, grow), brain),
+			);
+		}
 		return output;
 	}
 
@@ -474,7 +615,7 @@ export class PaperGraphSpace {
 		if (event.button === 2 || event.pointerType === "touch" && !event.isPrimary) {
 			const point = this.pick(x, y);
 			if (point >= 0) this.place(point, this.target);
-			if (point >= 0 || this.groundPoint(x, y, this.target)) this.controls.setOrbitPoint(this.target.x, this.target.y, this.target.z);
+			if (point >= 0 || this.shape !== "brain" && this.groundPoint(x, y, this.target)) this.controls.setOrbitPoint(this.target.x, this.target.y, this.target.z);
 		}
 	};
 	private onMove = (event: PointerEvent) => {
@@ -530,11 +671,17 @@ export class PaperGraphSpace {
 		this.requestFrame();
 	}
 
+	private fitDistance(shape: SpaceShape) {
+		if (shape !== "brain") return this.fittedDistance;
+		return Math.max(BRAIN_DEPTH * 0.81, BRAIN_WIDTH / Math.max(this.camera.aspect, 0.45)) / (2 * Math.tan(THREE.MathUtils.degToRad(23))) * 1.40;
+	}
+
 	reset(animate = true) {
 		this.stopFlight();
-		const p = new THREE.Vector3().setFromSphericalCoords(this.fittedDistance, ANGLE[this.shape], this.shape === "flat" ? 0.0001 : 0.26);
-		const y = this.shape === "flat" ? 0 : SPACE_HEIGHT * 0.21;
-		void this.controls.setLookAt(p.x, p.y + y, p.z, 0, y, 0, animate);
+		const p = new THREE.Vector3().setFromSphericalCoords(this.fitDistance(this.shape), ANGLE[this.shape], this.shape === "flat" ? 0.0001 : this.shape === "brain" ? 0.055 : 0.26);
+		const y = this.shape === "flat" ? 0 : this.shape === "brain" ? 12 : SPACE_HEIGHT * 0.21;
+		const z = this.shape === "brain" ? 34 : 0;
+		void this.controls.setLookAt(p.x, p.y + y, p.z + z, 0, y, z, animate);
 		this.requestFrame();
 	}
 
@@ -566,7 +713,9 @@ export class PaperGraphSpace {
 		const to = center.lerp(bounds.getCenter(new THREE.Vector3()), 0.48);
 		const distance = camera.distanceTo(from);
 		const direction = camera.sub(from).normalize();
-		const endDistance = clamp(radius * 2.75 + 50, 72, this.fittedDistance * 0.92);
+		const endDistance = this.shape === "brain"
+			? clamp(radius * 1.73 + 68, 98, this.fitDistance(this.shape) * 0.66)
+			: clamp(radius * 2.75 + 50, 72, this.fittedDistance * 0.92);
 		const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), direction).normalize();
 		if (this.width > 700) to.addScaledVector(right, endDistance * 0.14);
 		this.flight = { began: performance.now(), from, to, direction, distance, endDistance };
@@ -598,7 +747,8 @@ export class PaperGraphSpace {
 		const motion = this.motion;
 		if (motion) {
 			const t = clamp((now - motion.began) / 560);
-			this.uniforms.ground.value = THREE.MathUtils.lerp(motion.from, motion.to, ease(t));
+			this.uniforms.ground.value = THREE.MathUtils.lerp(motion.ground, Number(this.shape === "flat" || this.shape === "mountain"), ease(t));
+			this.uniforms.brainMix.value = THREE.MathUtils.lerp(motion.brain, Number(this.shape === "brain"), ease(t));
 			if (t === 1) this.motion = undefined;
 		}
 		const target = this.controls.getTarget(this.position, false);
@@ -611,15 +761,24 @@ export class PaperGraphSpace {
 		const fieldMix = clamp((now - this.fieldBegan) / 290);
 		this.uniforms.fieldMix.value = ease(fieldMix);
 		const beat = this.paint?.beat;
-		this.uniforms.growthBeat.value = beat ? clamp((now - beat.began) / beat.duration) : -1;
-		const growing = !!beat && this.uniforms.growthBeat.value < 1;
-		this.uniforms.detail.value = clamp(Math.log(this.fittedDistance / Math.max(this.camera.position.distanceTo(this.position), 1)) / 1.65);
+		const progress = beat ? clamp((now - beat.began) / beat.duration) : -1;
+		this.uniforms.growthBeat.value = progress;
+		this.uniforms.pulsePhase.value = progress < 1 ? progress : -1;
+		const mix = this.uniforms.brainMix.value;
+		const growing = !!beat && progress < 1 && (beat.nodeIds.size > 0 || mix > 0 && this.hasPulse);
+		const cortexMix = clamp((now - this.cortexBegan) / 360);
+		this.uniforms.cortexMix.value = ease(cortexMix);
+		const cortexChanging = mix > 0 && cortexMix < 1;
+		this.uniforms.detail.value = clamp(Math.log(this.fitDistance(this.shape) / Math.max(this.camera.position.distanceTo(this.position), 1)) / 1.65);
 		if (this.wash) this.wash.visible = this.uniforms.ground.value * this.uniforms.lift.value > 0.003;
-		if (changed || moving || motion || flight || growing || fieldMix < 1) {
+		this.cortex.visible = this.fibers.visible = mix > 0.003;
+		this.lines.visible = mix < 0.997;
+		if (changed || moving || motion || flight || growing || fieldMix < 1 || cortexChanging) {
 			this.camera.updateMatrixWorld();
 			this.projection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
 			this.renderer.render(this.scene, this.camera);
 			this.drawLabels();
+			this.drawDueRims();
 			if (this.drawCalls !== this.renderer.info.render.calls) {
 				this.drawCalls = this.renderer.info.render.calls;
 				this.host.dataset.drawCalls = String(this.drawCalls);
@@ -629,8 +788,36 @@ export class PaperGraphSpace {
 				this.callbacks.ready();
 			}
 		}
-		if (!this.frame && (moving || this.motion || this.flight || growing || fieldMix < 1)) this.frame = requestAnimationFrame(this.draw);
+		if (!this.frame && (moving || this.motion || this.flight || growing || fieldMix < 1 || cortexChanging)) this.frame = requestAnimationFrame(this.draw);
 	};
+
+	private drawDueRims() {
+		const opacity = this.uniforms.brainMix.value;
+		const canvas = this.dueCanvas, context = this.dueContext;
+		const visible = opacity > 0.5 && this.duePoints.length > 0 && !!this.paint;
+		canvas.hidden = !visible;
+		if (!visible) return;
+		context.clearRect(0, 0, this.width, this.height);
+		context.strokeStyle = palette(this.paint!.dark).amber;
+		context.lineWidth = 1.15;
+		context.beginPath();
+		const g = this.geometry!, paint = this.paint!;
+		const detail = this.uniforms.detail.value;
+		const spacing = detail > 0.44 ? 14 : 21;
+		const occupied = new Set<number>();
+		const columns = Math.ceil(this.width / spacing);
+		for (const index of this.duePoints) {
+			const p = this.project(index), id = g.ids[index]!;
+			if (p.z < -1 || p.z > 1 || p.x < 0 || p.x >= this.width || p.y < 0 || p.y >= this.height || !paint.visible.has(id) && paint.selected !== id) continue;
+			const bucket = Math.floor(p.y / spacing) * columns + Math.floor(p.x / spacing);
+			if (occupied.has(bucket) && id !== paint.selected) continue;
+			occupied.add(bucket);
+			const radius = 5.3 + detail * 3.6 + (paint.states.get(id)?.mastery ?? 0) * (1.5 + detail);
+			context.moveTo(p.x + radius, p.y);
+			context.arc(p.x, p.y, radius, 0, Math.PI * 2);
+		}
+		context.stroke();
+	}
 
 	private paintInset() {
 		const context = this.inset.getContext("2d")!, g = this.geometry!;
@@ -651,9 +838,10 @@ export class PaperGraphSpace {
 		const g = this.geometry, paint = this.paint;
 		if (!g || !paint) return;
 		const ink = palette(paint.dark), detail = this.uniforms.detail.value;
+		const brain = this.shape === "brain";
 		this.drawFocusedChain(ink.selectInk, detail, g.importance.length);
 		const boxes = this.labelBoxes;
-		const limit = this.width < 700 ? 16 : boxes.length;
+		const limit = this.width < 700 ? 16 : brain && detail < 0.30 ? 17 : boxes.length;
 		const selected = paint.selected ? this.pointIndex.get(paint.selected) ?? -1 : -1;
 		const near = this.near;
 		let placed = 0;
@@ -670,10 +858,12 @@ export class PaperGraphSpace {
 			const region = this.regionDetails.get(point);
 			if (kind !== "node" && !region) continue;
 			const peak = this.shape === "mountain" && this.peaks.has(point);
+			const lobe = brain && g.brain.lobes[point]! > 0;
+			if (brain && kind === "continent" && !lobe) continue;
 			const plaque = kind === "continent" || peak;
 			const alpha = kind === "continent" ? 1 - ease(clamp((detail - 0.18) / 0.45))
 				: peak ? 1 - 0.65 * ease(clamp((detail - 0.60) / 0.40))
-				: kind === "plate" ? ease(clamp(detail / 0.24)) * (1 - ease(clamp((detail - 0.62) / 0.28)))
+				: kind === "plate" ? (brain && (region?.count ?? 0) > 21 ? 0.60 + 0.40 * ease(clamp(detail / 0.24)) : ease(clamp(detail / 0.24))) * (1 - ease(clamp((detail - 0.62) / 0.28)))
 					: mandatory || near.has(id) ? 1 : globalHub ? 0.68 : important ? ease(clamp((detail - 0.14) / 0.33)) : 0;
 			if (alpha < 0.03) continue;
 			const p = this.project(peak ? region!.peak : point);
@@ -681,10 +871,10 @@ export class PaperGraphSpace {
 			const font = plaque ? "600 14px" : kind === "plate" || mandatory || near.has(id) ? "600 12px" : "400 11px";
 			const family = "system-ui, 'Microsoft YaHei', sans-serif";
 			context.font = `${font} ${family}`;
-			const text = kind === "continent" ? (name.endsWith("大陆") ? name : `${name}大陆`)
+			const text = lobe ? `${name}脑叶` : kind === "continent" ? (name.endsWith("大陆") ? name : `${name}大陆`)
 				: peak ? `${name}主峰` : region ? `${name} · ${region.count}` : name;
 			const shown = text.length > 32 ? `${text.slice(0, 31)}…` : text;
-			const subtitle = kind === "continent" ? `${region!.count} 命题 · 最高 ${region!.maximum} 层推理`
+			const subtitle = lobe ? `${region!.count} 个神经元` : kind === "continent" ? `${region!.count} 命题 · 最高 ${region!.maximum} 层推理`
 				: peak ? `推理深度 ${region!.maximum} 层` : "";
 			const key = `${font}:${shown}`;
 			let measure = this.textMeasure.get(key);
@@ -712,8 +902,8 @@ export class PaperGraphSpace {
 				context.globalAlpha = alpha * (!paint.selected || this.cone.has(id) || mandatory || plaque ? 1 : this.selectedPlate.has(id) ? 0.76 : 0.40);
 				context.textBaseline = "middle"; context.lineWidth = 0.6;
 				context.fillStyle = ink.paper;
-				const labelInk = id === paint.selected ? ink.selectInk : label.finance ? ink.financeInk : ink.text;
-				context.strokeStyle = id === paint.selected ? ink.selectInk : label.finance ? ink.financeInk : ink.fogInk;
+				const labelInk = id === paint.selected ? ink.selectInk : lobe || label.finance ? ink.financeInk : ink.text;
+				context.strokeStyle = id === paint.selected ? ink.selectInk : lobe || label.finance ? ink.financeInk : ink.fogInk;
 				if (plaque && side < 2) {
 					context.beginPath(); context.moveTo(clamp(p.x, x + 8, x + w - 8), side === 0 ? y + h : y);
 					context.lineTo(p.x, p.y); context.stroke();
@@ -765,7 +955,8 @@ export class PaperGraphSpace {
 
 	private drawInset(ink: ReturnType<typeof palette>) {
 		const context = this.context, g = this.geometry!;
-		const width = 140, height = 85, x = 14, y = this.height - height - 68;
+		const brain = this.shape === "brain";
+		const width = 140, height = 85, x = 14, y = this.height - height - (brain ? 157 : 68);
 		context.fillStyle = ink.paper; context.strokeStyle = ink.ridge; context.lineWidth = 0.75;
 		context.beginPath(); context.roundRect(x, y, width, height, 6); context.fill(); context.stroke();
 		context.save(); context.clip();
@@ -774,13 +965,28 @@ export class PaperGraphSpace {
 		const corners = [[0, 0], [this.width, 0], [this.width, this.height], [0, this.height]];
 		context.strokeStyle = ink.selectInk; context.fillStyle = ink.selectInk; context.lineWidth = 1;
 		context.beginPath();
-		for (const [i, [px, py]] of corners.entries()) {
-			if (!this.groundPoint(px!, py!, this.position)) {
-				this.controls.getTarget(this.position, false);
-				this.position.x += (i === 0 ? -1 : 1) * g.width * 2; this.position.z -= g.depth * 2;
+		if (brain) {
+			let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+			const stride = Math.max(1, Math.floor(g.importance.length / 300));
+			for (let i = 0; i < g.importance.length; i += stride) {
+				if (!this.paint!.active.has(g.ids[i]!)) continue;
+				const point = this.project(i);
+				if (point.z < -1 || point.z > 1 || point.x < 0 || point.x > this.width || point.y < 0 || point.y > this.height) continue;
+				const px = x + width / 2 + g.positions[i * 3]! * scale;
+				const py = y + height / 2 + g.positions[i * 3 + 2]! * scale;
+				left = Math.min(left, px); right = Math.max(right, px);
+				top = Math.min(top, py); bottom = Math.max(bottom, py);
 			}
-			const mx = x + width / 2 + this.position.x * scale, my = y + height / 2 + this.position.z * scale;
-			if (i === 0) context.moveTo(mx, my); else context.lineTo(mx, my);
+			if (Number.isFinite(left)) context.rect(left - 2, top - 2, right - left + 4, bottom - top + 4);
+		} else {
+			for (const [i, [px, py]] of corners.entries()) {
+				if (!this.groundPoint(px!, py!, this.position)) {
+					this.controls.getTarget(this.position, false);
+					this.position.x += (i === 0 ? -1 : 1) * g.width * 2; this.position.z -= g.depth * 2;
+				}
+				const mx = x + width / 2 + this.position.x * scale, my = y + height / 2 + this.position.z * scale;
+				if (i === 0) context.moveTo(mx, my); else context.lineTo(mx, my);
+			}
 		}
 		context.closePath();
 		context.globalAlpha = 0.12; context.fill(); context.globalAlpha = 1; context.stroke();
@@ -788,7 +994,7 @@ export class PaperGraphSpace {
 	}
 
 	private disposeGeometry() {
-		for (const object of [this.points, this.lines, this.wash]) {
+		for (const object of [this.points, this.lines, this.wash, this.cortex, this.fibers]) {
 			this.scene.remove(object); object.geometry.dispose(); object.material.dispose();
 		}
 	}
@@ -808,7 +1014,7 @@ export class PaperGraphSpace {
 		this.renderer.domElement.remove();
 		const release = () => {
 			this.disposeGeometry();
-			for (const data of new Set([this.emptyField, this.priorField, this.nextField])) data.dispose();
+			for (const data of new Set([this.emptyField, this.priorField, this.nextField, this.emptyCoverage, this.priorCoverage, this.nextCoverage])) data.dispose();
 			this.renderer.dispose();
 			this.renderer.forceContextLoss();
 		};

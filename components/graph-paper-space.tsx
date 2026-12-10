@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { ArrowLeftIcon, Maximize2Icon, MinusIcon, PlusIcon } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { ArrowLeftIcon, ChevronDownIcon, Maximize2Icon, MinusIcon, PlusIcon } from "lucide-react";
 import type { SpaceGeometry, SpaceInk, SpaceInput, SpaceShape } from "../src/core/graph-space-kernel.ts";
 import { PaperGraphSpace, type SpaceCamera, type SpacePaint } from "./graph-space-renderer";
+import { NodeLearningActions } from "./graph-learning";
 import type { SpaceWorkerReply, SpaceWorkerRequest } from "./graph-space.worker";
 
 type Props = {
@@ -19,9 +20,12 @@ type Props = {
 	onArea: (ids: string[]) => void;
 	focus: { id: string } | null;
 	camera: { current: SpaceCamera | undefined };
+	viewingHistory: boolean;
+	due: { id: string; name: string }[];
+	withJourney: (node: { id: string; name: string }, href: string) => string;
 };
 
-const SHAPES = [["flat", "平面"], ["mountain", "山脉"], ["stars", "星图"]] as const;
+const SHAPES = [["flat", "平面"], ["mountain", "山脉"], ["stars", "星图"], ["brain", "大脑"]] as const;
 const INKS = [["stage", "学习阶段"], ["memory", "遗忘"], ["growth", "生长"], ["source", "来源"]] as const;
 const STAGES = [["lit", "点亮"], ["due", "到期"], ["seen", "课堂见过"], ["frontier", "前沿可学"], ["fog", "雾区"]] as const;
 const iconButton = "grid size-8 place-items-center rounded-md hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring";
@@ -30,6 +34,10 @@ let nextGeneration = 0;
 export function GraphPaperSpace(props: Props) {
 	const host = useRef<HTMLDivElement>(null);
 	const labels = useRef<HTMLCanvasElement>(null);
+	const dueCanvas = useRef<HTMLCanvasElement>(null);
+	const dueList = useId();
+	const [dueOpen, setDueOpen] = useState(false);
+	const [dueSelection, setDueSelection] = useState<string>();
 	const renderer = useRef<PaperGraphSpace>(null);
 	const current = useRef(props);
 	const [ready, setReady] = useState(false);
@@ -48,13 +56,14 @@ export function GraphPaperSpace(props: Props) {
 		if (!worker.current || !g || before && before.active === active && before.chains === chains && before.states === states) return;
 		fieldPaint.current = { active, chains, states };
 		const { ids, importance } = g;
-		const learning = new Float32Array(importance.length), due = new Float32Array(importance.length);
+		const learning = new Float32Array(importance.length), due = new Float32Array(importance.length), lit = new Uint8Array(importance.length);
 		for (let i = 0; i < importance.length; i++) {
 			const state = states.get(ids[i]!);
 			learning[i] = state?.stage === "seen" ? 0.57 : state?.stage === "lit" ? 0.62 + state.mastery * 0.38 : 0;
 			due[i] = state?.dueRing ? 1 : 0;
+			lit[i] = Number(state?.stage === "lit" && active.has(ids[i]!));
 		}
-		pending.current = { type: "terrain", generation: generation.current, version: ++latest.current, input: { active: [...active], chains: [...chains], learning, due } };
+		pending.current = { type: "terrain", generation: generation.current, version: ++latest.current, input: { active: [...active], chains: [...chains], learning, due, lit } };
 		sendTerrain();
 	};
 	const sendTerrain = () => {
@@ -62,14 +71,14 @@ export function GraphPaperSpace(props: Props) {
 		const next = pending.current;
 		working.current = true;
 		pending.current = null;
-		worker.current.postMessage(next, [next.input.learning.buffer, next.input.due.buffer]);
+		worker.current.postMessage(next, [next.input.learning.buffer, next.input.due.buffer, next.input.lit.buffer]);
 	};
 
 	useEffect(() => {
-		if (!host.current || !labels.current) return;
+		if (!host.current || !labels.current || !dueCanvas.current) return;
 		let view: PaperGraphSpace;
 		try {
-			view = new PaperGraphSpace(host.current, labels.current, current.current.shape, {
+			view = new PaperGraphSpace(host.current, labels.current, dueCanvas.current, current.current.shape, {
 				select: (id) => current.current.onSelect(id),
 				context: (id, point) => current.current.onContext(id, point),
 				lift: () => current.current.onShape("mountain"),
@@ -107,7 +116,7 @@ export function GraphPaperSpace(props: Props) {
 				if (current.current.focus) renderer.current?.flyTo(current.current.focus.id);
 			} else {
 				working.current = false;
-				if (data.version === latest.current) renderer.current?.setTerrain(data.field);
+				if (data.version === latest.current) renderer.current?.setTerrain(data.field, data.coverage);
 				sendTerrain();
 			}
 		};
@@ -130,15 +139,43 @@ export function GraphPaperSpace(props: Props) {
 		counts[s?.stage ?? "fog"]++;
 		if (s?.dueRing) counts.due++;
 	}
+	const duePosition = Math.max(0, props.due.findIndex(({ id }) => id === dueSelection));
+	const dueNode = props.due[duePosition];
+	const litPercent = props.paint.active.size ? Math.round(100 * counts.lit / props.paint.active.size) : 0;
+	const stepDue = (direction: number) => {
+		const target = props.due[duePosition + direction];
+		if (target) { setDueSelection(target.id); props.onSelect(target.id); }
+	};
 	const colors = props.paint.dark ? ["#b8d6a0", "#efbd72", "#92ba87", "#8bb8a9", "#9ca89d"] : ["#235524", "#a95610", "#568347", "#396859", "#8b9b90"];
 	return <div className="absolute inset-0" data-shape={props.shape} data-testid="graph-paper-space">
 		<div ref={host} className="absolute inset-0" data-testid="graph-paper-canvas">
+			<canvas ref={dueCanvas} hidden aria-hidden="true" className="lh-brain-due pointer-events-none absolute inset-0 h-full w-full" />
 			<canvas ref={labels} aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full" />
 		</div>
 		{!ready && <p role="status" className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs text-muted-foreground">正在铺开图谱</p>}
-		{props.shape === "stars" && props.paint.ink === "stage" && <ul aria-label="学习阶段图例" className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] z-10 hidden flex-wrap gap-x-3 gap-y-1 rounded-md border bg-card/95 px-2.5 py-1.5 text-[11px] text-foreground lg:flex">
+		{(props.shape === "stars" || props.shape === "brain") && props.paint.ink === "stage" && <ul aria-label="学习阶段图例" className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] z-10 hidden flex-wrap gap-x-3 gap-y-1 rounded-md border bg-card/95 px-2.5 py-1.5 text-[11px] text-foreground lg:flex">
 			{STAGES.map(([key, label], i) => <li key={key} className="flex items-center gap-1.5"><span aria-hidden="true" className="size-2 rounded-full border" style={{ borderColor: colors[i], background: key === "frontier" ? "transparent" : key === "due" ? `radial-gradient(circle, ${colors[0]} 35%, transparent 40%)` : colors[i] }} />{label} {counts[key]}</li>)}
 		</ul>}
+		{props.shape === "brain" && <section className="lh-no-drag pointer-events-auto absolute bottom-[6.8rem] left-3 z-20 w-max max-w-[calc(100%-1.5rem)] rounded-md border bg-card px-3 py-2 text-xs shadow-sm sm:bottom-[6.95rem]"
+			aria-label="第二大脑学习进度">
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+				<p className="font-medium" data-testid="brain-lit" title={`${counts.lit} / ${props.paint.active.size} 个命题`}>你的第二大脑已点亮 <span className="tabular-nums">{litPercent}%</span></p>
+				{!props.viewingHistory && <button type="button" aria-expanded={dueOpen} aria-controls={dueList}
+					className="flex min-h-7 items-center gap-1 rounded px-1.5 font-medium text-warning hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+					onClick={() => { setDueOpen(!dueOpen); if (!dueOpen && dueNode) props.onSelect(dueNode.id); }}>今天到期 {props.due.length} 个 <ChevronDownIcon className={`size-3 ${dueOpen ? "rotate-180" : ""}`} aria-hidden="true" /></button>}
+			</div>
+			{dueOpen && !props.viewingHistory && <div id={dueList} className="mt-2 max-w-80 space-y-2 border-t pt-2">
+				{dueNode ? <>
+					<button type="button" className="block w-full text-left font-semibold text-foreground hover:underline" onClick={() => props.onSelect(dueNode.id)}>{dueNode.name}</button>
+					<NodeLearningActions key={dueNode.id} node={dueNode} due fromMap reviewOnly withJourney={(href) => props.withJourney(dueNode, href)} />
+					{props.due.length > 1 && <div className="flex items-center justify-between gap-2 text-muted-foreground">
+						<button type="button" className="min-h-7 hover:text-foreground disabled:opacity-40" disabled={duePosition === 0} onClick={() => stepDue(-1)}>上一个</button>
+						<span className="tabular-nums">{duePosition + 1} / {props.due.length}</span>
+						<button type="button" className="min-h-7 hover:text-foreground disabled:opacity-40" disabled={duePosition + 1 === props.due.length} onClick={() => stepDue(1)}>下一个</button>
+					</div>}
+				</> : <p className="text-muted-foreground">今天没有到期的神经元。</p>}
+			</div>}
+		</section>}
 		<div className="lh-no-drag absolute inset-x-3 bottom-4 z-10 flex flex-wrap items-center justify-center gap-2 sm:bottom-4 sm:left-3 sm:right-auto sm:justify-start">
 			<div role="group" aria-label="图谱形态" className="flex rounded-lg border bg-card p-1 shadow-sm" data-testid="graph-paper-shapes">
 				{SHAPES.map(([shape, label]) => <button type="button" key={shape} aria-pressed={props.shape === shape}

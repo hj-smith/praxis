@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { BRAIN_FIBER_STEPS, brainWave, buildBrainCoverage } from "../src/core/graph-brain-kernel.ts";
 import { buildSpaceGeometry, buildSpaceTerrain, sampleSpaceTerrain, terrainExtent, type SpaceInput } from "../src/core/graph-space-kernel.ts";
 
 const createdAt = "2026-12-01T00:00:00.000Z";
@@ -63,4 +64,37 @@ test("ridge color follows active learning, due evidence and financial region mem
 	assert.ok(green > 0.65 && amber > 0.95 && blue > 0.50);
 	const early = buildSpaceTerrain({ geometry, active: ["a", "b"], chains: [], learning, due });
 	assert.ok(early.every((value) => value === 0));
+});
+
+
+test("cortex keeps the shared IDs, reserves an independent right lobe and joins halves through the center", () => {
+	const layout = buildSpaceGeometry({ ...input, regions: [...input.regions,
+		{ id: "physical", name: "物理化学", members: ["a", "b", "c"], kind: "continent" },
+	] });
+	const { brain, edges, ids } = layout;
+	assert.deepEqual(ids.slice(0, 5), input.nodes.map(({ id }) => id));
+	assert.equal(brain.sides.slice(0, 5).filter((side) => side === 1).length, 3);
+	assert.deepEqual([...brain.sides.slice(3, 5)], [1, 1]);
+	assert.deepEqual([...brain.domains], [0, 0, 0, 1, 1]);
+	assert.ok(brain.positions.every(Number.isFinite));
+	const edge = edges.findIndex(({ kind }) => kind === "bridge");
+	const { from, to } = edges[edge]!;
+	const start = edge * (BRAIN_FIBER_STEPS + 1) * 3, end = start + BRAIN_FIBER_STEPS * 3;
+	assert.deepEqual(brain.fibers.slice(start, start + 3), brain.positions.slice(from * 3, from * 3 + 3));
+	assert.deepEqual(brain.fibers.slice(end, end + 3), brain.positions.slice(to * 3, to * 3 + 3));
+	assert.ok(Math.abs(brain.fibers[start + Math.floor(BRAIN_FIBER_STEPS / 2) * 3]!) < 11);
+});
+
+test("only graded cortex coverage thickens and recorded review waves follow real premises", () => {
+	const { brain, edges } = buildSpaceGeometry(input);
+	const before = buildBrainCoverage(brain, Uint8Array.of(1, 0, 0, 0, 0));
+	const after = buildBrainCoverage(brain, Uint8Array.of(1, 1, 1, 1, 1));
+	assert.ok(before.some((value) => value > 0));
+	assert.ok(after.every((value, i) => value >= before[i]!));
+	assert.ok(after.filter(Boolean).length > before.filter(Boolean).length);
+	const available = new Set(input.chains.map(({ id }) => id));
+	const review = brainWave(edges, new Set([2]), available, true, 8);
+	assert.deepEqual([...review.values()].sort(), [0, 1, 1]);
+	assert.ok([...review.keys()].every((i) => edges[i]!.id === "arg_abc"));
+	assert.equal(brainWave(edges, new Set(), available, false, 8).size, 0);
 });

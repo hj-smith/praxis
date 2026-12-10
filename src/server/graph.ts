@@ -1,10 +1,15 @@
 import { graphNotes } from "./graph-notes.ts";
 import * as fs from "node:fs";
+import { activeTeachingPropositions } from "../core/teaching-priorities.ts";
+import { listChatsWithRecords } from "../store/chats.ts";
+import { captureStore } from "../store/capture.ts";
+import { companionReviewStore } from "../store/companion-review.ts";
+import { readLearnerProfile } from "../store/learner-profile.ts";
 import { graphLearningStore } from "../store/graph-learning.ts";
 import { readableGraphSources, previousGraphLesson } from "./graph-learning.ts";
 import { ANALOGIES_FILE, LEDGER_FILES, POSITIONS_FILE, REGIONS_FILE, SOURCES_FILE } from "../../config.ts";
 import type { GraphHistoryView, GraphNodeDetail, GraphNodeOutline, GraphOverview } from "../../app/api/graph/contract.ts";
-import { computeNodeLearnStates, createTerrainHistory, filterGraphAtTime, memoryAtTime, memoryBand, taughtNodeIds, type TerrainGraphSnapshot } from "../core/graph-terrain.ts";
+import { computeNodeLearnStates, createTerrainHistory, filterGraphAtTime, memoryAtTime, memoryBand, taughtNodeIds, type TerrainGraphSnapshot, type TerrainHistoryChat } from "../core/graph-terrain.ts";
 import type { GraphCostSummary } from "../core/cost-summary.ts";
 import { graphCostSummary } from "../core/cost-summary.ts";
 import { deriveView, getGraph, graphSnapshot } from "../core/graph.ts";
@@ -35,7 +40,7 @@ import { callCost } from "./pricing.ts";
  */
 export function graphView(locale = graphRegionLocale()): TerrainGraphSnapshot {
 	const fileSourceNames = { ...sourceDisplayNames(stores.graphStore.readSources()), ...sourceNames() };
-	const snapshot = graphSnapshot(stores, fileSourceNames);
+	const snapshot = graphSnapshot(stores, fileSourceNames, (_, nodes) => graphTerrain(listChatsWithRecords().chats, nodes));
 	const regions = deriveGraphRegions(
 		{ nodes: snapshot.propositions, chains: snapshot.chains },
 		snapshot.logicalEdges,
@@ -57,37 +62,31 @@ function graphNodeOutline({ id, name, createdAt, provenance }: GraphNode): Graph
 	return { id, name, createdAt, sourceIds: [...new Set(provenance.map(({ chatId }) => chatId))] };
 }
 
-/** The display and history views share the legacy source precedence and
- *  include practice sessions even if they have no graph provenance. */
+/** Classroom probes and practice reviews can both target nodes without graph provenance. */
 function graphSources(nodes: readonly GraphNode[]) {
 	const sources = stores.graphStore.readSources();
 	const sourcesById = new Map(sources.map((source) => [source.id, source]));
 	const sourceIds = new Set(nodes.flatMap((node) => node.provenance.map(({ chatId }) => chatId)));
 	const sessions: Record<string, string> = {};
 	const fileSources: Record<string, string> = {};
-	const records = new Map<string, NonNullable<ReturnType<typeof stores.chatStore.getChat>>>();
+	const { summaries: listed, chats } = listChatsWithRecords();
+	const records = new Map(chats.map((chat) => [chat.id, chat]));
 	for (const id of sourceIds) {
-		const chat = stores.chatStore.getChat(id);
-		if (chat) {
-			sessions[id] = chat.title;
-			records.set(id, chat);
-		} else {
+		const chat = records.get(id);
+		if (chat) sessions[id] = chat.title;
+		else {
 			const source = sourcesById.get(id);
 			if (source) fileSources[id] = source.filePath;
 		}
 	}
-	const listed = stores.chatStore.listChats();
-	for (const chat of listed) {
-		if (chat.kind !== "practice" || records.has(chat.id)) continue;
-		const record = stores.chatStore.getChat(chat.id);
-		if (record) records.set(chat.id, record);
-	}
 	return { sessions, fileSources, records, listed, sources };
 }
 
-function graphTerrain(records: readonly NonNullable<ReturnType<typeof stores.chatStore.getChat>>[], nodes: readonly GraphNode[]) {
+function graphTerrain(records: readonly TerrainHistoryChat[], nodes: readonly GraphNode[]) {
 	const terrain = createTerrainHistory(records, nodes);
-	terrain.events.push(...graphLearningStore.events());
+	terrain.events.push(...graphLearningStore.events(), ...companionReviewStore.events());
+	const profile = readLearnerProfile();
+	terrain.schedule = { requestRetention: profile.manual.requestRetention, weights: profile.fsrs.weights ?? undefined };
 	const aliases = graphAliases(nodes);
 	terrain.events = terrain.events.map((event) => {
 		const id = aliases.get(event.nodeId);
@@ -114,10 +113,12 @@ export function graphOverview(locale = graphRegionLocale()): GraphOverview {
 	const terrain = graphTerrain([...records.values()], graph.nodes);
 	const at = Date.now();
 	const memories: GraphOverview["memories"] = {};
+	const needsTeaching = activeTeachingPropositions(captureStore.readPriorities().needsTeaching);
 	for (const [id, item] of memoryAtTime(graph.nodes, terrain, at, true)) {
 		if (item.reps > 0) {
 			const { reps, due, retrievability, state, routing, stability, lastReview, verified, lastAnswerCorrect } = item;
-			memories[id] = { reps, due, retrievability, state, routing, stability, lastReview, verified, ...(lastAnswerCorrect && { lastAnswerCorrect }), band: memoryBand(item, at) };
+			memories[id] = { reps, due, retrievability, state, routing: needsTeaching.has(id) ? "teaching" : routing,
+				stability, lastReview, verified, lastAnswerCorrect, band: memoryBand(item, at) };
 		}
 	}
 	const positions = stores.graphStore.readPositions();
@@ -141,6 +142,7 @@ export function graphOverview(locale = graphRegionLocale()): GraphOverview {
 		chains: graph.chains.map((chain) => ({ ...chain, provenance: [] })),
 		sessions, fileSources, fileSourceNames, clusters, regions, analogies, at, memories, learningStates, terrainSessions: terrain.sessions, selfKnownIds, nodePins: graphNotes.pins(),
 		activity: graphActivity(graph.nodes, terrain, at),
+		fsrsWeights: terrain.schedule?.weights,
 		...(aliases.size > 0 && { aliases: Object.fromEntries(aliases) }),
 		latestFileSourceId: sources.filter(({ id }) => Object.hasOwn(fileSources, id))
 			.sort((a, b) => b.importedAt.localeCompare(a.importedAt))[0]?.id,
@@ -159,9 +161,11 @@ export function graphHistoryView(): GraphHistoryView {
 	for (const [id, record] of records) chats.set(id, record);
 	const mutations = stores.graphStore.readMutations?.() ?? [];
 	const epistemicLines = stores.graphStore.readEpistemic?.() ?? [];
+	const terrain = graphTerrain([...records.values()], graph.nodes);
 	return {
-		terrain: graphTerrain([...records.values()], graph.nodes),
-		timeline: createGraphHistory({ nodeLines, chainLines, nodes: graph.nodes, chats: [...chats.values()], sources, mutations, epistemicLines }),
+		terrain,
+		timeline: createGraphHistory({ nodeLines, chainLines, nodes: graph.nodes, chats: [...chats.values()], sources,
+			mutations, epistemicLines, recordedReviews: terrain.events }),
 		mutations: mutations.filter(({ kind }) => kind !== "structure-rows")
 			.map(({ id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds, deletedNodes, deletedChains, changes }) => ({
 			id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds,

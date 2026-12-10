@@ -636,7 +636,8 @@ export function deriveView(graph: DerivedGraph): {
 // ─── the /api/graph payload ──────────────────────────────────────────────────
 
 /** Everything the home graph view needs, in one fetch (shape: contracts). */
-export function graphSnapshot(deps: GraphDeps, sourceNames: Readonly<Record<string, string>> = {}): TerrainGraphSnapshot { // [terrain]
+export function graphSnapshot(deps: GraphDeps, sourceNames: Readonly<Record<string, string>> = {},
+	buildHistory: (chats: readonly TerrainHistoryChat[], nodes: readonly GraphNode[]) => ReturnType<typeof createTerrainHistory> = createTerrainHistory): TerrainGraphSnapshot {
 	// Read once: the timeline needs the raw later append timestamps which
 	// getGraph intentionally folds away, and the view shares this same read.
 	const nodeLines = deps.graphStore.readNodes();
@@ -740,6 +741,7 @@ export function graphSnapshot(deps: GraphDeps, sourceNames: Readonly<Record<stri
 	const mutations = deps.graphStore.readMutations?.() ?? [];
 	const epistemicLines = deps.graphStore.readEpistemic?.() ?? [];
 	const epistemic = deriveEpistemicMap(graph.nodes, epistemicLines, graph.chains);
+	const terrain = buildHistory([...historyChats.values()], graph.nodes);
 
 	return {
 		nodes,
@@ -752,9 +754,9 @@ export function graphSnapshot(deps: GraphDeps, sourceNames: Readonly<Record<stri
 		fileSources,
 		nodeSessions,
 		clusters,
-		terrain: createTerrainHistory([...historyChats.values()], graph.nodes), // [terrain]
+		terrain,
 		timeline: createGraphHistory({ nodeLines, chainLines, nodes: graph.nodes,
-			chats: [...timelineChats.values()], sources, mutations, epistemicLines }),
+			chats: [...timelineChats.values()], sources, mutations, epistemicLines, recordedReviews: terrain.events }),
 		mutations,
 		epistemic,
 		...(Object.keys(positions).length > 0 ? { positions } : {}),

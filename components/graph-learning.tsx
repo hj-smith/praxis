@@ -83,7 +83,7 @@ export function useLearningStart(withJourney?: (href: string) => string) {
 	};
 }
 
-export function NodeLearningActions({ node, selected, due, previousLessonId, withJourney, tutorRef, fromMap }: {
+export function NodeLearningActions({ node, selected, due, previousLessonId, withJourney, tutorRef, fromMap, reviewOnly }: {
 	node?: Pick<GraphContextPick, "id" | "name">;
 	selected?: Picks;
 	due?: boolean;
@@ -91,6 +91,7 @@ export function NodeLearningActions({ node, selected, due, previousLessonId, wit
 	withJourney?: (href: string) => string;
 	tutorRef?: React.Ref<HTMLButtonElement>;
 	fromMap?: boolean;
+	reviewOnly?: boolean;
 }) {
 	const t = useT();
 	const { busy, run, start, feedback } = useLearningStart(withJourney);
@@ -113,13 +114,13 @@ export function NodeLearningActions({ node, selected, due, previousLessonId, wit
 		await start(nodeSessionRequest(mode, picks, title), prompt);
 	});
 	return <div className="flex flex-wrap items-center gap-2" data-testid="node-learning-actions">
-		<button ref={tutorRef} type="button" className={buttonClass} disabled={busy} onClick={() => {
+		{!reviewOnly && <button ref={tutorRef} type="button" className={buttonClass} disabled={busy} onClick={() => {
 			if (!previousLessonId) { begin("teach"); return; }
 			const href = `/chat/${encodeURIComponent(previousLessonId)}`;
 			router.push(withJourney?.(href) ?? href);
 		}}>
 		{fromMap && !node ? "学这一片" : node && fromMap && !previousLessonId ? "从这里上课" : node ? t(previousLessonId ? "graph.learn.resume" : "graph.learn.teach") : t("graph.learn.teachSelected", { n: count })}
-		</button>
+		</button>}
 		<button type="button" className={buttonClass} disabled={busy} onClick={() => begin("practice")}>
 			{fromMap ? node ? "复习这个点" : "考考这一片" : node ? t(due ? "graph.learn.review" : "graph.learn.practice") : t("graph.learn.practiceSelected", { n: count })}
 		</button>

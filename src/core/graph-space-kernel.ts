@@ -1,7 +1,8 @@
 import type { GraphChain, GraphNode } from "./contracts.ts";
+import { buildBrainGeometry, type BrainGeometry } from "./graph-brain-kernel.ts";
 import { graphElevations } from "./graph-terrain-kernel.ts";
 
-export type SpaceShape = "flat" | "mountain" | "stars";
+export type SpaceShape = "flat" | "mountain" | "stars" | "brain";
 export type SpaceInk = "stage" | "memory" | "growth" | "source";
 export type SpacePosition = { x: number; y: number };
 type PositionedNode = Pick<GraphNode, "id" | "name" | "createdAt"> & { point: SpacePosition; plate?: string };
@@ -36,6 +37,7 @@ export type SpaceGeometry = {
 	maxLevel: number;
 	ridges: Float32Array;
 	washes: Float32Array;
+	brain: BrainGeometry;
 };
 
 export const SPACE_SPAN = 800;
@@ -45,7 +47,8 @@ const TERRAIN_MARGIN = 130;
 const TERRAIN_RADIUS = 118;
 export const terrainExtent = (span: number) => span + TERRAIN_MARGIN * 2;
 
-export function buildSpaceGeometry({ nodes, chains, regions, bridges }: SpaceInput): SpaceGeometry {
+export function buildSpaceGeometry(input: SpaceInput): SpaceGeometry {
+	const { nodes, chains, regions, bridges } = input;
 	let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
 	for (const { point } of nodes) {
 		left = Math.min(left, point.x); right = Math.max(right, point.x);
@@ -162,7 +165,8 @@ export function buildSpaceGeometry({ nodes, chains, regions, bridges }: SpaceInp
 			washes.set([a, 0, z, a, 1, z, b, 0, z, a, 1, z, b, 1, z, b, 0, z], i * 18);
 		}
 	}
-	return { positions: Float32Array.from(positions), parents: Float32Array.from(parents),
+	const brain = buildBrainGeometry(input, { ids, labels, edges }, birthParent);
+	return { positions: Float32Array.from(positions), parents: Float32Array.from(parents), brain,
 		levels: Float32Array.from(levels), importance: Float32Array.from(importance), ids, edges, labels, finance, width, depth, maxLevel, ridges, washes };
 }
 

@@ -1443,3 +1443,16 @@ body {
     & .lh-mobile-bottom-nav { display: none; }
   }
 }
+
+.lh-brain-due:not([hidden]) {
+	animation: lh-brain-due-pulse 2.6s ease-in-out infinite;
+}
+
+@keyframes lh-brain-due-pulse {
+	0%, 100% { opacity: 0.18; }
+	48% { opacity: 0.94; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.lh-brain-due:not([hidden]) { animation: none; opacity: 0.75; }
+}

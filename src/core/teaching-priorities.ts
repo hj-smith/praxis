@@ -2,9 +2,14 @@ import type { TeachingTicket } from "./capture.ts";
 import type { GraphNode } from "./contracts/graph.ts";
 import type { ReviewSnapshot, ReviewItem } from "./review.ts";
 
+export function activeTeachingPropositions(tickets: readonly TeachingTicket[]) {
+	return new Set(tickets.filter(ticket => !ticket.status || ticket.status === "open")
+		.flatMap(ticket => ticket.prop_ids.filter(id => !ticket.resolved_prop_ids?.includes(id))));
+}
+
 /** Tickets change teaching routing, never manufacture a graded review event. */
 export function applyTeachingTickets(snapshot: ReviewSnapshot, tickets: TeachingTicket[], nodes: GraphNode[]): ReviewSnapshot {
-	const ids = new Set(tickets.filter(ticket => !ticket.status || ticket.status === "open").flatMap(ticket => ticket.prop_ids.filter(id => !ticket.resolved_prop_ids?.includes(id))));
+	const ids = activeTeachingPropositions(tickets);
 	const scheduled = snapshot.scheduled.map(item => ids.has(item.id) ? { ...item, routing: "teaching" as const } : item);
 	for (const node of nodes) {
 		if (!ids.has(node.id) || scheduled.some(item => item.id === node.id)) continue;

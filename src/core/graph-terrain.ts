@@ -17,6 +17,7 @@ import {
 	REVIEW_DEFAULTS,
 	type ReviewEvent,
 	type ReviewItem,
+	type ReviewSettings,
 } from "./review.ts";
 import { graphElevations, type TerrainBounds, type TerrainElevation, type TerrainField, type TerrainPoint } from "./graph-terrain-kernel.ts";
 
@@ -36,6 +37,7 @@ export interface TerrainSession {
 export interface TerrainHistory {
 	events: ReviewEvent[];
 	sessions: Record<string, TerrainSession>;
+	schedule?: Pick<ReviewSettings, "requestRetention" | "weights">;
 }
 
 export type TerrainHistoryChat = Pick<ChatRecord, "id" | "createdAt" | "kind" | "language"> & {
@@ -140,10 +142,10 @@ export interface NodeLearnState {
 export type NodeLearnMemory = Pick<ReviewItem, "reps" | "due" | "retrievability" | "state" | "routing" | "stability" | "lastReview"> & { verified?: false; lastAnswerCorrect?: boolean };
 
 /** Advance a live overview between fetches using the same FSRS curve as memoryAtTime. */
-export function liveRetrievability(item: NodeLearnMemory, at: number): number | undefined {
+export function liveRetrievability(item: NodeLearnMemory, at: number, weights = default_w): number | undefined {
 	if (!item.lastReview || item.state === "new") return item.retrievability;
 	const days = Math.max(date_diff(new Date(at), new Date(item.lastReview), "days"), 0);
-	return forgetting_curve(default_w, days, +item.stability.toFixed(8));
+	return forgetting_curve(weights, days, +item.stability.toFixed(8));
 }
 
 /** Resolve teaching provenance against actual source sessions at the cursor. */
@@ -234,7 +236,7 @@ export function memoryAtTime(
 ): Map<string, ReviewItem & { verified?: false; lastAnswerCorrect?: boolean }> {
 	const sessions = Object.entries(history.sessions).filter(([, session]) => Date.parse(session.createdAt) <= at);
 	const sessionIds = new Set(sessions.map(([id]) => id));
-	const events = history.events.filter((event) => Number.isFinite(event.at) && event.at <= at && (event.source === "graph-quiz" || sessionIds.has(event.chatId)));
+	const events = history.events.filter((event) => Number.isFinite(event.at) && event.at <= at && (event.source === "graph-quiz" || event.source === "xueban" || sessionIds.has(event.chatId)));
 	const chats = sessions.map(([id, session]) => ({ id, ...session }));
 	const teachStarts = new Map(sessions
 		.filter(([, session]) => session.kind !== "practice")
@@ -247,13 +249,13 @@ export function memoryAtTime(
 		}),
 	}));
 	const lastEvents = new Map([...events].sort((a, b) => a.at - b.at).map((event) => [event.nodeId, event]));
-	const snapshot = reviewSnapshotFromEvents(visible, chats, events, at, REVIEW_DEFAULTS, teachStarts);
+	const snapshot = reviewSnapshotFromEvents(visible, chats, events, at, { ...REVIEW_DEFAULTS, ...history.schedule }, teachStarts);
 	const verified = new Set(events.filter((event) => event.source !== "graph-quiz" || event.correct).map(({ nodeId }) => nodeId));
 	return new Map(snapshot.scheduled.map((item) => {
 		if (!item.reps) return [item.id, item];
 		const latest = lastEvents.get(item.id);
 		return [item.id, { ...item, lastChannel: latest?.channel,
-			...(includeLearningEvidence && latest?.correct === true && latest.grade >= 3 && !latest.rung && { lastAnswerCorrect: true }),
+			...(includeLearningEvidence && latest?.correct !== undefined && { lastAnswerCorrect: latest.correct && latest.grade >= 3 && (!latest.rung || latest.rung === "R0") }),
 			...(verified.has(item.id) ? {} : { verified: false as const }),
 		}];
 	}));

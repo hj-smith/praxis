@@ -1061,7 +1061,7 @@ export function GraphView({
 	const returnContext = useRef<ReturnType<typeof readGraphReturn>>(null);
 	const { resolvedMode, colors } = useAppearance();
 	const [liveSnapshot, setSnapshot] = useState<TerrainGraphSnapshot | null>(null);
-	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "hasHistory" | "at" | "selfKnownIds" | "latestFileSourceId" | "fileSourceNames" | "nodePins" | "activity" | "aliases"> | null>(null);
+	const [overview, setOverview] = useState<Pick<GraphOverview, "memories" | "fsrsWeights" | "hasHistory" | "at" | "selfKnownIds" | "latestFileSourceId" | "fileSourceNames" | "nodePins" | "activity" | "aliases"> | null>(null);
 	const [historyRequested, setHistoryRequested] = useState(false);
 	const [historyData, setHistoryData] = useState<TerrainGraphSnapshot | null>(null);
 	const [selected, setSelected] = useState<Selection | null>(null);
@@ -1166,7 +1166,7 @@ export function GraphView({
 			.flatMap((event) => event.nodeIds)),
 	]), [highlightedEvent, at, historicalTime, snapshot, passingWindow]);
 	const liveMemories = useMemo(() => new Map(Object.entries(overview?.memories ?? {}).map(([id, item]) => [
-		id, !overview || present <= overview.at ? item : { ...item, retrievability: liveRetrievability(item, present) },
+		id, !overview || present <= overview.at ? item : { ...item, retrievability: liveRetrievability(item, present, overview.fsrsWeights) },
 	])), [overview, present]);
 	const historicalMemories = useMemo(() => snapshot && viewingHistory
 		? memoryAtTime(snapshot.propositions, snapshot.terrain, at, true) : null, [snapshot, viewingHistory, at]);
@@ -1476,7 +1476,7 @@ export function GraphView({
 			.then((data) => {
 				if (!request.signal.aborted) {
 					setPresent(data.at);
-					setOverview({ memories: data.memories, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds, nodePins: data.nodePins, latestFileSourceId: data.latestFileSourceId, fileSourceNames: data.fileSourceNames, activity: data.activity, aliases: data.aliases });
+					setOverview({ memories: data.memories, fsrsWeights: data.fsrsWeights, hasHistory: data.hasHistory, at: data.at, selfKnownIds: data.selfKnownIds, nodePins: data.nodePins, latestFileSourceId: data.latestFileSourceId, fileSourceNames: data.fileSourceNames, activity: data.activity, aliases: data.aliases });
 					setSnapshot(unpackGraphOverview(data));
 				}
 			})
@@ -2087,12 +2087,45 @@ export function GraphView({
 		return !item || !item.reps || item.state === "new" || item.state === "relearning" || item.routing === "teaching"
 			|| item.retrievability === undefined || item.retrievability < 0.85;
 	}).map(({ id }) => id)), [historyGraph.nodes, memories]);
+	const brainDue = useMemo(() => !viewingHistory && paperSpace && spaceShape === "brain" ? historyGraph.nodes
+		.filter(({ id }) => {
+			const memory = liveMemories.get(id);
+			return memory && memory.reps > 0 && memory.routing !== "teaching" && Date.parse(memory.due) <= present;
+		})
+		.sort((a, b) => (liveMemories.get(a.id)?.retrievability ?? 1) - (liveMemories.get(b.id)?.retrievability ?? 1)) : [],
+		[historyGraph.nodes, liveMemories, paperSpace, present, spaceShape, viewingHistory]);
+	const brainDueIds = useMemo(() => new Set(brainDue.map(({ id }) => id)), [brainDue]);
+	const priorOverview = useRef(overview);
+	useEffect(() => {
+		const prior = priorOverview.current;
+		priorOverview.current = overview;
+		if (!prior || !overview || prior === overview || viewingHistory || !paperSpace || spaceShape !== "brain") return;
+		const reviews = new Set(Object.entries(overview.memories).filter(([id, memory]) => memory.lastReview &&
+			Date.parse(memory.lastReview) > Date.parse(prior.memories[id]?.lastReview ?? new Date(prior.at).toISOString())).map(([id]) => id));
+		const lessons = new Set(Object.entries(overview.activity ?? {}).filter(([id, time]) => time > prior.at && !reviews.has(id)).map(([id]) => id));
+		if (reviews.size || lessons.size) setSpaceBeat({ at: overview.at, began: performance.now(), duration: 1250, nodeIds: new Set(), reviews, lessons });
+	}, [overview, viewingHistory, paperSpace, spaceShape]);
+	const replaySpaceBeat = (time: number, events: readonly GraphHistoryEvent[], duration: number) => {
+		setHistoricalTime(time >= present ? null : time);
+		setHighlightedEvent(events.at(-1) ?? null);
+		const reviews = new Set(events.filter(({ kind, subkind }) => kind === "review" && subkind !== "epistemic").flatMap(({ nodeIds }) => nodeIds));
+		const lessons = new Set(events.filter(({ kind, subkind }) => kind === "session" && subkind === "teaching").flatMap(({ nodeIds }) => nodeIds));
+		const nodeIds = new Set(events.filter(({ kind }) => kind === "extraction").flatMap((event) => {
+			const ids = event.nodeIds.filter((id) => paperBirths.get(id) === time);
+			const session = event.chatId ? snapshot?.terrain.sessions[event.chatId] : undefined;
+			if (session && session.kind !== "practice") {
+				for (const id of ids) lessons.add(id);
+			}
+			return ids;
+		}));
+		setSpaceBeat({ at: time, began: performance.now(), duration, nodeIds, reviews, lessons });
+	};
 	const paint = useMemo<SpacePaint>(() => ({ selected: selectedId ?? null, visible: visibleIds, highlighted: displayHighlights,
 		active: paperActive, states: learnStates, memory: paperMemory, weakPremises: paperWeakPremises,
 		activity: overview?.activity ?? {}, births: paperBirths, sources: paperSources, chains: historyGraph.chains, at,
-		beat: spaceBeat, ink: spaceInk, analogies: showAnalogies, dark: resolvedMode === "dark",
+		beat: spaceBeat, due: brainDueIds, ink: spaceInk, analogies: showAnalogies, dark: resolvedMode === "dark",
 	}), [selectedId, visibleIds, displayHighlights, paperActive, learnStates, paperMemory, paperWeakPremises,
-		overview?.activity, paperBirths, paperSources, historyGraph.chains, at, spaceBeat, spaceInk, showAnalogies, resolvedMode]);
+		overview?.activity, paperBirths, paperSources, historyGraph.chains, at, spaceBeat, brainDueIds, spaceInk, showAnalogies, resolvedMode]);
 	const selectSpaceNode = (id: string | null) => {
 		setSpaceArea([]);
 		setCtxNode(null);
@@ -2346,6 +2379,14 @@ export function GraphView({
 		<NotesImportNotices notices={notesImport.notices} />
 	</>;
 
+	const spaceJourney = (node: { id: string; name: string }, href: string) => graphChatHref(href, node, {
+		query, filters, folders: [...folderSelection], terrain, perspective,
+		space: paperSpace ? { shape: spaceShape, ink: spaceInk } : undefined,
+		camera: rendererRef.current?.getCamera() ?? null,
+		route: route && targetNode && routeView && routeVisual?.nodes.has(node.id)
+			? { ...routeView, position, total: route.stations.length, next: nextStop && nextStop !== node.id ? nextStop : undefined } : undefined,
+	});
+
 	return (
 		<div className="lh-graph-layout relative h-full w-full" data-graph-focused={focused} data-mobile-graph-active={mobileGraphActive}>
 			<GraphViewModes {...modeControls} />
@@ -2448,6 +2489,7 @@ export function GraphView({
 					{perspective && <div className="absolute inset-0" data-testid="graph-space-container">
 						{spaceInput ? <GraphPaperSpace input={spaceInput} worker={paperWorker} paint={paint} shape={spaceShape} focus={spaceFocus} camera={paperCamera}
 							onShape={setSpaceShape} onInk={setSpaceInk} onSelect={selectSpaceNode} onUnavailable={() => setPerspective(false)}
+							viewingHistory={viewingHistory} due={brainDue} withJourney={spaceJourney}
 							onArea={(ids) => { setSelected(null); setSpaceArea(ids); }}
 							onContext={(id, anchor) => {
 								const node = snapshot!.nodes.find((candidate) => candidate.id === id);
@@ -2659,14 +2701,11 @@ export function GraphView({
 					<div className="flex w-full max-w-[38rem] justify-end [&>*]:pointer-events-auto">
 						<GraphTimeline start={start} end={present} value={at} history={timeline}
 							onChange={(value) => { setHistoricalTime(value >= present ? null : value); setHighlightedEvent(null); setSpaceBeat(null); }}
-							onSelectEvent={(event) => { setHistoricalTime(Math.min(event.at, present)); setHighlightedEvent(event); }}
-								onPlaybackBeat={paperSpace ? (time, events, duration) => {
-								setHistoricalTime(time >= present ? null : time);
-								setHighlightedEvent(events.at(-1) ?? null);
-								setSpaceBeat({ at: time, began: performance.now(), duration,
-									nodeIds: new Set(events.filter(({ kind }) => kind === "extraction").flatMap(({ nodeIds }) => nodeIds)
-										.filter((id) => paperBirths.get(id) === time)) });
-								} : undefined} />
+							onSelectEvent={(event) => {
+								if (paperSpace) replaySpaceBeat(event.at, [event], 1050);
+								else { setHistoricalTime(Math.min(event.at, present)); setHighlightedEvent(event); }
+							}}
+							onPlaybackBeat={paperSpace ? replaySpaceBeat : undefined} />
 					</div>
 				</div>}
 				{!isEmpty && !viewingHistory && <div className={`z-[16] md:absolute md:bottom-48 md:w-[min(22rem,calc(100%-1.5rem))] ${drawerOpen
@@ -2762,14 +2801,7 @@ export function GraphView({
 							setRefreshTick((tick) => tick + 1);
 							if (correct) rendererRef.current?.pulseNode(selected.node.id);
 						}}
-						withJourney={(href) => graphChatHref(href, selected.node, {
-							query, filters, folders: [...folderSelection], terrain, perspective,
-							space: paperSpace ? { shape: spaceShape, ink: spaceInk } : undefined,
-							camera: rendererRef.current?.getCamera() ?? null,
-							route: route && targetNode && routeView && routeVisual?.nodes.has(selected.node.id)
-								? { ...routeView, position, total: route.stations.length,
-									next: nextStop && nextStop !== selected.node.id ? nextStop : undefined } : undefined,
-						})}>
+						withJourney={(href) => spaceJourney(selected.node, href)}>
 					{selectedDetail?.node.statement && selectedDetail.node.statement.trim() !== selected.node.name.trim() &&
 						<ToolContentResponse mode="static"
 							className={`${NODE_CARD_TYPE} text-muted-foreground [--lh-prose-size:var(--text-xs)] [--lh-prose-leading:1.625]`}>

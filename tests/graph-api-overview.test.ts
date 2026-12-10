@@ -58,11 +58,11 @@ it("serves canvas geometry first and fetches statement, exact provenance and rev
 		assert.deepEqual(overview[key], legacy[key], key);
 	}
 	assert.deepEqual(overview.nodes[0]?.sourceIds, [chat.id]);
-	const expectedMemory = memoryAtTime(legacy.propositions, legacy.terrain, overview.at).get(node.id);
+	const expectedMemory = memoryAtTime(legacy.propositions, legacy.terrain, overview.at, true).get(node.id);
 	assert.ok(expectedMemory && expectedMemory.reps > 0);
 	assert.deepEqual(overview.memories[node.id], { reps: expectedMemory.reps, due: expectedMemory.due,
 		retrievability: expectedMemory.retrievability, state: expectedMemory.state, routing: expectedMemory.routing,
-		stability: expectedMemory.stability, lastReview: expectedMemory.lastReview, band: memoryBand(expectedMemory, overview.at) });
+		stability: expectedMemory.stability, lastReview: expectedMemory.lastReview, lastAnswerCorrect: true, band: memoryBand(expectedMemory, overview.at) });
 	assert.deepEqual(Object.keys(overview.memories), [node.id]);
 
 	const loaded = await (await detail(node.id)).json() as GraphNodeDetail;

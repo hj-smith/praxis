@@ -1,3 +1,4 @@
+import { BRAIN_DEPTH, BRAIN_WIDTH } from "../src/core/graph-brain-kernel.ts";
 import { SPACE_HEIGHT, TERRAIN_SIZE } from "../src/core/graph-space-kernel.ts";
 
 const surface = `
@@ -9,6 +10,7 @@ const surface = `
 	uniform float ground;
 	uniform float cursor;
 	uniform float growthBeat;
+	uniform float brainMix;
 	const float heightScale = ${SPACE_HEIGHT.toFixed(1)};
 	const float side = ${TERRAIN_SIZE.toFixed(1)};
 	vec2 fieldUV(vec2 point) {
@@ -58,7 +60,11 @@ const ridgeInk = `
 
 export const pointVertex = `${surface}
 	attribute vec3 parentPoint;
+	attribute vec3 brainPoint;
+	attribute vec3 brainParent;
+	attribute float charge;
 	attribute vec3 inkColor;
+	attribute vec3 lobeColor;
 	attribute vec4 shapeData; // importance, kind, born, layer
 	attribute vec4 stateData; // stage, rings, opacity, emphasis
 	uniform float detail;
@@ -68,19 +74,21 @@ export const pointVertex = `${surface}
 	varying float aggregate;
 	varying float size;
 	varying float flag;
+	varying float battery;
 	void main() {
 		float birth = shapeData.z;
 		float timeSince = cursor - birth;
 		float reveal = step(0.0, timeSince);
 		float stepProgress = growthBeat - shapeData.w * 0.047;
 		float grow = growthBeat < 0.0 || abs(timeSince) > 0.00051 ? 1.0 : smoothstep(0.0, 0.19, stepProgress);
-		vec3 point = place(mix(parentPoint, position, grow));
+		vec3 point = mix(place(mix(parentPoint, position, grow)), mix(brainParent, brainPoint, grow), brainMix);
 		gl_Position = projectionMatrix * modelViewMatrix * vec4(point, 1.0);
-		tint = inkColor;
+		tint = mix(inkColor, lobeColor, brainMix);
 		state = stateData;
 		state.z *= reveal * grow;
 		aggregate = step(1.5, shapeData.y);
 		float junction = step(0.5, shapeData.y) * (1.0 - aggregate);
+		battery = charge;
 		flag = step(1.5, state.x) * (1.0 - step(2.5, state.x)) * smoothstep(0.25, 0.8, ground * lift) * smoothstep(0.33, 0.65, detail);
 		state.z *= mix(1.0, max(detail, state.w * 0.8), junction);
 		float spread = min(1.0, log(1.0 + shapeData.x) / 3.0);
@@ -95,6 +103,13 @@ export const pointVertex = `${surface}
 			size = clamp(14.0 + sqrt(shapeData.x) * 4.0, 18.0, 62.0);
 			state.z *= 1.0 - smoothstep(0.05, 0.37, detail);
 		}
+		if (brainMix > 0.0) {
+			float cellSize = mix(5.8 + spread * 2.3, 11.0 + spread * 3.0, sizing);
+			cellSize += charge * mix(4.4, 9.0, sizing) + state.w * 1.7;
+			if (mod(state.y, 2.0) > 0.5) cellSize += 3.0;
+			size = mix(size, min(25.0, cellSize), brainMix * (1.0 - junction));
+			state.z *= 1.0 - aggregate * brainMix;
+		}
 		gl_PointSize = state.z > 0.003 ? (size + flag * 7.0) * pixelRatio : 1.0;
 	}
 `;
@@ -104,11 +119,14 @@ export const pointFragment = `
 	uniform vec3 amber;
 	uniform vec3 rust;
 	uniform vec3 gold;
+	uniform vec3 cellLight;
+	uniform float brainMix;
 	varying vec3 tint;
 	varying vec4 state;
 	varying float aggregate;
 	varying float size;
 	varying float flag;
+	varying float battery;
 	float ring(float d, float r, float w) {
 		return 1.0 - smoothstep(w * 0.28, w, abs(d - r));
 	}
@@ -121,6 +139,22 @@ export const pointFragment = `
 		float aa = clamp(fwidth(d) * 0.65, 0.07, 0.30);
 		float alpha = 1.0 - smoothstep(0.85 - aa, 0.85 + aa, d);
 		if (state.x > 1.5 && state.x < 2.5) alpha *= smoothstep(0.43 - aa, 0.43 + aa, d);
+		if (brainMix > 0.0) {
+			float center = mix(0.30, 0.62, battery);
+			float body = 1.0 - smoothstep(center - aa, center + aa, d);
+			float halo = exp(-4.1 * d * d) * battery * 0.43 * (1.0 - smoothstep(0.90, 1.0, d));
+			bool due = mod(state.y, 2.0) > 0.5;
+			float neuron = max(body * mix(0.30, 1.0, battery), halo);
+			if (state.x < 2.5) neuron = max(body * battery * 0.64, ring(d, 0.59, 0.16 + aa * 0.20) * (state.x < 1.5 ? 0.36 : 0.70));
+			if (state.y > 0.0 || state.w > 1.0) {
+				float rim = ring(d, 0.80, 0.12 + aa * 0.29);
+				color = mix(color, mod(state.y, 2.0) > 0.5 ? amber : state.w > 1.0 ? selectInk : gold, rim);
+				neuron = max(neuron, rim * (due ? 0.65 : 1.0));
+			}
+			if (battery > 0.0) color = mix(color, cellLight, (1.0 - smoothstep(0.06, 0.36, d)) * battery * 0.68);
+			gl_FragColor = vec4(color, neuron * state.z * brainMix + alpha * state.z * (1.0 - brainMix));
+			return;
+		}
 		if (aggregate > 0.0) alpha = exp(-d * d * 5.0) * 0.33;
 		if (state.y > 0.0 || state.w >= 1.0) {
 			bool due = mod(state.y, 2.0) > 0.5;
@@ -175,7 +209,7 @@ export const lineVertex = `${surface}${ridgeInk}
 		bool bridge = edgeData.z > 0.5 && edgeData.z < 1.5;
 		if (bridge) blend = 1.0;
 		ink = lineColor;
-		styling = vec3(edgeData.x * blend * mix(1.0, 0.65, ground), edgeData.y, bridge ? endpoint * 0.69 : endpoint * min(pixels, 1800.0));
+		styling = vec3(edgeData.x * blend * mix(1.0, 0.65, ground) * (1.0 - brainMix), edgeData.y, bridge ? endpoint * 0.69 : endpoint * min(pixels, 1800.0));
 		gl_Position = a;
 	}
 `;
@@ -211,5 +245,92 @@ export const lineFragment = `
 		if (styling.x < 0.003) discard;
 		float marks = 1.0 - smoothstep(0.44, 0.58, fract(styling.z / 10.0));
 		gl_FragColor = vec4(ink, styling.x * mix(1.0, marks, styling.y));
+	}
+`;
+
+export const brainVertex = `
+	attribute float part;
+	varying vec3 surfacePoint;
+	varying vec3 eyePoint;
+	varying float area;
+	void main() {
+		area = part;
+		surfacePoint = position;
+		vec4 eye = modelViewMatrix * vec4(position, 1.0);
+		eyePoint = eye.xyz;
+		gl_Position = projectionMatrix * eye;
+	}
+`;
+
+export const brainFragment = `
+	uniform float brainMix;
+	uniform sampler2D cortexPrevious;
+	uniform sampler2D cortexCurrent;
+	uniform float cortexMix;
+	uniform vec3 fogInk;
+	uniform vec3 ridge;
+	uniform vec3 green;
+	uniform float darkMode;
+	uniform float detail;
+	varying vec3 surfacePoint;
+	varying vec3 eyePoint;
+	varying float area;
+	void main() {
+		vec3 normal = normalize(cross(dFdx(eyePoint), dFdy(eyePoint)));
+		float rim = pow(1.0 - clamp(abs(dot(normal, normalize(eyePoint))), 0.0, 1.0), 2.2);
+		if (area > 1.5) {
+			gl_FragColor = vec4(ridge, brainMix * smoothstep(0.41, 0.96, rim) * 0.33);
+			return;
+		}
+		vec2 chart = surfacePoint.xz / vec2(${BRAIN_WIDTH}.0, ${BRAIN_DEPTH}.0) + 0.5;
+		vec2 developed = mix(texture2D(cortexPrevious, chart).rg, texture2D(cortexCurrent, chart).rg, cortexMix);
+		float charge = area < -0.5 ? developed.r : area > 0.5 ? developed.g : 0.0;
+		float grown = smoothstep(0.07, 0.88, charge);
+		vec2 p = surfacePoint.xz;
+		float ridgeA = sin(p.x * 0.066 + p.y * 0.026 + 1.4 * sin(p.y * 0.030 + area));
+		float ridgeB = sin(p.x * 0.034 - p.y * 0.063 + 1.3 * cos(p.x * 0.043 - area));
+		float fold = smoothstep(0.73, 0.99, ridgeA * 0.66 + ridgeB * 0.34);
+		float lighting = abs(dot(normal, normalize(vec3(-0.24, 0.52, 1.0))));
+		float fissure = area == 0.0 ? 0.055 : 0.0;
+		float alpha = 0.032 + 0.052 * (1.0 - lighting) + 0.25 * rim + fold * 0.068 + fissure;
+		alpha += grown * (0.15 + 0.18 * fold + 0.12 * lighting);
+		alpha *= mix(1.0, 0.55, detail);
+		vec3 ink = mix(fogInk, ridge, clamp(fold * 0.40 + rim * 0.50, 0.0, 1.0));
+		ink = mix(ink, green, grown * mix(0.65, 0.90, darkMode));
+		gl_FragColor = vec4(ink, alpha * brainMix);
+	}
+`;
+
+export const fiberVertex = `${surface}
+	attribute vec3 brainPoint;
+	attribute vec3 lineColor;
+	attribute vec4 fiberData; // opacity, branch position, dashed, pulse hop plus direction
+	uniform float detail;
+	uniform float pulsePhase;
+	varying vec3 fiberInk;
+	varying vec4 fiber;
+	void main() {
+		vec3 p = mix(place(position), brainPoint, brainMix);
+		gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+		fiberInk = lineColor;
+		float direction = sign(fiberData.w);
+		float hop = abs(fiberData.w) - 1.0;
+		float along = direction < 0.0 ? 1.0 - fiberData.y : fiberData.y;
+		float pulse = (hop + along) * 0.103;
+		fiber = vec4(fiberData.x * brainMix, fiberData.y, fiberData.z,
+			fiberData.w == 0.0 ? -2.0 : (pulsePhase - pulse));
+	}
+`;
+
+export const fiberFragment = `
+	uniform vec3 impulseInk;
+	varying vec3 fiberInk;
+	varying vec4 fiber;
+	void main() {
+		if (fiber.x < 0.004) discard;
+		float mark = 1.0 - smoothstep(0.51, 0.73, fract(fiber.y * 15.0));
+		float glow = smoothstep(-0.006, 0.014, fiber.w) * (1.0 - smoothstep(0.035, 0.112, fiber.w));
+		float alpha = max(fiber.x * mix(1.0, mark, fiber.z), glow * 0.92);
+		gl_FragColor = vec4(mix(fiberInk, impulseInk, glow), alpha);
 	}
 `;

@@ -12,7 +12,7 @@ import {
 export interface GraphHistoryEvent {
 	id: string;
 	kind: "session" | "extraction" | "source" | "review";
-	subkind?: "deletion" | "restoration" | "simplification" | "epistemic" | "refactor" | "refactor-undo";
+	subkind?: "teaching" | "deletion" | "restoration" | "simplification" | "epistemic" | "refactor" | "refactor-undo";
 	at: number;
 	title: string;
 	sourceId?: string;
@@ -44,6 +44,7 @@ export interface GraphHistoryInput {
 	mutations?: readonly GraphMutationRecord[];
 	/** Append-only epistemic verifications, contradictions, and Arena rulings. */
 	epistemicLines?: readonly EpistemicLedgerInput[];
+	recordedReviews?: readonly ReviewEvent[];
 }
 
 function recordedTime(value: string | undefined): number | undefined {
@@ -96,6 +97,7 @@ export function createGraphHistory(input: GraphHistoryInput): GraphHistoryPayloa
 		if (at === undefined) continue;
 		events.push({
 			id: eventId("session", chat.id), kind: "session", at, title: chat.title,
+			...(chat.kind !== "practice" && { subkind: "teaching" as const }),
 			sourceId: chat.id, chatId: chat.id, ...linksOf(chat.id), detail: "Recorded session creation.",
 		});
 	}
@@ -166,15 +168,17 @@ export function createGraphHistory(input: GraphHistoryInput): GraphHistoryPayloa
 
 	const reviewChats = chats.map((chat) => ({ ...chat, messages: chat.messages ?? [] }));
 	const reviews = new Map<string, { event: GraphHistoryEvent; evidence: ReviewEvent[] }>();
-	for (const review of collectReviewEvents(nodes, reviewChats)) {
-		const chat = chatsById.get(review.chatId)!;
-		if (!hasRecordedReviewTimestamp(review, chat.messages ?? [])) continue;
+	const recorded = input.recordedReviews ?? collectReviewEvents(nodes, reviewChats).filter((review) =>
+		hasRecordedReviewTimestamp(review, chatsById.get(review.chatId)?.messages ?? []));
+	for (const review of recorded) {
+		const chat = chatsById.get(review.chatId);
+		if (!Number.isFinite(review.at)) continue;
 		const key = eventId("review", review.chatId, review.concludeCallId, review.at);
 		let group = reviews.get(key);
 		if (group === undefined) {
 			group = { event: {
-				id: key, kind: "review", at: review.at, title: chat.title,
-				sourceId: review.chatId, chatId: review.chatId, nodeIds: [], chainIds: [],
+				id: key, kind: "review", at: review.at, title: chat?.title ?? (review.source === "xueban" ? "同伴复习" : "图谱复习"),
+				...(chat && { sourceId: review.chatId, chatId: review.chatId }), nodeIds: [], chainIds: [],
 			}, evidence: [] };
 			reviews.set(key, group);
 		}
