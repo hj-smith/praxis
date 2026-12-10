@@ -277,6 +277,7 @@ export const brainFragment = `
 	uniform vec3 green;
 	uniform float darkMode;
 	uniform float detail;
+	uniform vec2 cortexWindow;
 	varying vec2 chart;
 	varying vec3 eyeNormal;
 	varying vec3 eyePoint;
@@ -288,9 +289,10 @@ export const brainFragment = `
 		float light = clamp(dot(normal, normalize(vec3(-0.72, 0.56, 0.40))), 0.0, 1.0);
 		float recess = smoothstep(0.22, 0.85, groove);
 		float fold = smoothstep(0.025, 0.19, length(fwidth(normal))) * (1.0 - light * 0.57);
+		float glass = cortexWindow.y > 0.0 ? mix(0.15, 1.0, smoothstep(cortexWindow.x, cortexWindow.x + cortexWindow.y, -eyePoint.z)) : 1.0;
 		if (area > 1.5) {
 			float outline = 0.040 + 0.26 * rim + 0.14 * fold + 0.077 * (1.0 - light);
-			gl_FragColor = vec4(mix(fogInk, ridge, rim), outline * brainMix);
+			gl_FragColor = vec4(mix(fogInk, ridge, rim), outline * brainMix * glass);
 			return;
 		}
 		vec2 developed = mix(texture2D(cortexPrevious, chart).rg, texture2D(cortexCurrent, chart).rg, cortexMix);
@@ -302,7 +304,7 @@ export const brainFragment = `
 		alpha *= mix(1.0, 0.69, detail);
 		vec3 ink = mix(fogInk, ridge, clamp(fold * 0.45 + rim * 0.75 + recess * 0.64, 0.0, 1.0));
 		ink = mix(ink, green, grown * mix(0.64, 0.85, darkMode));
-		gl_FragColor = vec4(ink, max(0.0, alpha) * brainMix);
+		gl_FragColor = vec4(ink, max(0.0, alpha) * brainMix * glass);
 	}
 `;
 

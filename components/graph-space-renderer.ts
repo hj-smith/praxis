@@ -34,6 +34,7 @@ export type SpacePaint = {
 
 type Point2 = { x: number; y: number };
 type LabelBox = { x: number; y: number; w: number; h: number };
+type BrainLabelPoint = Point2 & { depth: number };
 export type SpaceCamera = { position: [number, number, number]; target: [number, number, number]; orientation?: [number, number, number, number] };
 type Callbacks = { select: (id: string | null) => void; context: (id: string, point: Point2) => void; lift: () => void; ready: () => void; lost: () => void; area: (ids: string[]) => void };
 
@@ -57,6 +58,8 @@ const UP = new THREE.Vector3(0, 1, 0);
 const ANGLE = { flat: 0.0001, mountain: 1.02, stars: 1.10, brain: 1.00 } as const;
 const BRAIN_AZIMUTH = 1.28;
 const BRAIN_TURN_MS = 1700;
+const BRAIN_CLOSE_DETAIL = 0.77;
+const BRAIN_CLOSE_POINTS = 96;
 const COLOR_KEYS = ["rust", "amber", "gold", "selectInk", "green", "fogInk", "ridge", "financeInk", "cellLight", "impulseInk"] as const;
 
 function sourceHue(id: string) {
@@ -127,6 +130,7 @@ export class PaperGraphSpace {
 	private brainLabels: SpaceGeometry["labels"] = [];
 	private brainRegions: SpaceGeometry["labels"] = [];
 	private brainLabelCells = new Uint8Array();
+	private brainInterior = new Map<number, BrainLabelPoint>();
 	private cortexSight = new Float32Array();
 	private labelsPending = false;
 	private sightBudget = 0;
@@ -174,7 +178,7 @@ export class PaperGraphSpace {
 		cortexPrevious: { value: this.emptyCoverage }, cortexCurrent: { value: this.emptyCoverage }, cortexMix: { value: 1 },
 		brainMix: { value: 0 }, darkMode: { value: 0 }, pulsePhase: { value: -1 },
 		fieldMix: { value: 1 }, ground: { value: 0 }, lift: { value: 0 }, cursor: { value: 0 }, growthBeat: { value: -1 },
-		detail: { value: 0 }, pixelRatio: { value: 1 }, viewport: { value: new THREE.Vector2(1, 1) },
+		detail: { value: 0 }, cortexWindow: { value: new THREE.Vector2() }, pixelRatio: { value: 1 }, viewport: { value: new THREE.Vector2(1, 1) },
 		rust: { value: new THREE.Color() }, amber: { value: new THREE.Color() }, gold: { value: new THREE.Color() }, selectInk: { value: new THREE.Color() },
 		green: { value: new THREE.Color() }, fogInk: { value: new THREE.Color() }, ridge: { value: new THREE.Color() },
 		financeInk: { value: new THREE.Color() }, cellLight: { value: new THREE.Color() }, impulseInk: { value: new THREE.Color() },
@@ -724,9 +728,10 @@ export class PaperGraphSpace {
 		return (normals[j]! * point.x + normals[j + 1]! * point.y + normals[j + 2]! * point.z) / Math.max(1, point.length());
 	}
 
-	private pick(x: number, y: number, nearest = false) {
+	private pick(x: number, y: number, nearest = false, surfaceOnly = false) {
 		if (!this.geometry || !this.paint) return -1;
 		this.projection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+		const checkCortex = this.shape === "brain" && surfaceOnly && !this.brainInterior.size;
 		let index = -1, best = nearest ? Infinity : (this.shape === "brain" ? 14 : 11) ** 2, depth = 1;
 		for (let i = 0; i < this.geometry.importance.length; i++) {
 			const id = this.geometry.ids[i]!;
@@ -734,9 +739,9 @@ export class PaperGraphSpace {
 			const p = this.project(i);
 			if (p.z < -1 || p.z > 1 || nearest && (p.x < 0 || p.x > this.width || p.y < 0 || p.y > this.height)) continue;
 			const distance = (p.x - x) ** 2 + (p.y - y) ** 2 + (this.paint.visible.has(id) ? 0 : 10);
-			if (distance > best + 0.5 || this.shape === "brain" && this.frontness(i) <= 0) continue;
+			if (distance > best + 0.5 || checkCortex && this.frontness(i) <= 0) continue;
 			if (distance >= best - 0.5 && p.z >= depth) continue;
-			if (this.shape === "brain") {
+			if (checkCortex) {
 				const { x, y } = p;
 				const range = this.place(i, this.facingPoint).distanceTo(this.camera.position);
 				if (range > 6 && this.surfaceHit(this.screenRay(x, y), range - 5, true) < NO_HIT) continue;
@@ -752,13 +757,13 @@ export class PaperGraphSpace {
 	}
 
 	private anchor(x: number, y: number) {
-		const i = this.pick(x, y);
+		const i = this.pick(x, y, false, true);
 		const output = new THREE.Vector3();
 		if (i >= 0) return this.place(i, output);
 		const ray = this.screenRay(x, y);
 		const distance = this.surfaceHit(ray, this.camera.far);
 		if (distance < NO_HIT) return ray.at(distance, output);
-		const fallback = this.pick(this.width / 2, this.height / 2, true);
+		const fallback = this.pick(this.width / 2, this.height / 2, true, true);
 		if (fallback >= 0) return this.place(fallback, output);
 		const center = this.screenRay(this.width / 2, this.height / 2);
 		const centerDistance = this.surfaceHit(center, this.camera.far);
@@ -872,9 +877,9 @@ export class PaperGraphSpace {
 		}
 		if (event.buttons || event.pointerType === "touch") return;
 		const hit = this.pick(point.x, point.y);
+		this.renderer.domElement.style.cursor = hit >= 0 ? "pointer" : "grab";
 		if (hit === this.hovered) return;
 		this.hovered = hit;
-		this.renderer.domElement.style.cursor = hit >= 0 ? "pointer" : "grab";
 		this.requestFrame();
 	};
 
@@ -1025,7 +1030,7 @@ export class PaperGraphSpace {
 		const g = this.geometry!;
 		const center = this.place(i, new THREE.Vector3(), Number(this.shape === "brain"), Number(this.shape === "mountain"), 1);
 		const direction = this.camera.position.clone().sub(center).normalize();
-		if (this.shape === "brain") {
+		if (this.shape === "brain" && !this.brainInterior.size) {
 			const normal = new THREE.Vector3().fromArray(g.brain.normals, i * 3).normalize();
 			if (direction.dot(normal) < 0.3) direction.copy(normal);
 			else direction.lerp(normal, 0.35).normalize();
@@ -1130,6 +1135,7 @@ export class PaperGraphSpace {
 		if (changed || moving || motion || flight || this.turning !== undefined || growing || fieldMix < 1 || cortexChanging) {
 			this.camera.updateMatrixWorld();
 			this.projection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+			this.updateBrainInterior();
 			this.renderer.render(this.scene, this.camera);
 			this.drawLabels();
 			this.drawDueRims();
@@ -1199,6 +1205,7 @@ export class PaperGraphSpace {
 			return;
 		}
 		delete this.host.dataset.labelMode;
+		delete this.host.dataset.labelCandidates;
 		this.drawFocusedChain(ink.selectInk, detail, g.importance.length);
 		const boxes = this.labelBoxes;
 		const limit = this.width < 700 ? 16 : boxes.length;
@@ -1306,16 +1313,16 @@ export class PaperGraphSpace {
 		context.globalAlpha = 1;
 	}
 
-	private cortexLabelVisible(index: number, exact = false) {
+	private cortexLabelVisible(index: number) {
 		const sight = this.cortexSight, offset = index * 5;
 		const direction = this.place(index, this.facingPoint).sub(this.camera.position);
 		const depth = direction.length();
 		if (depth <= 6) return true;
 		direction.multiplyScalar(1 / depth);
 		const previous = sight[offset + 3]!;
-		if (!exact && previous && Math.abs(previous - depth) <= Math.max(5, depth * 0.14) &&
+		if (previous && Math.abs(previous - depth) <= Math.max(5, depth * 0.14) &&
 			direction.x * sight[offset]! + direction.y * sight[offset + 1]! + direction.z * sight[offset + 2]! > 0.9982) return sight[offset + 4] === 1;
-		if (!exact && this.sightBudget <= 0) {
+		if (this.sightBudget <= 0) {
 			this.labelsPending = true;
 			return false;
 		}
@@ -1326,14 +1333,39 @@ export class PaperGraphSpace {
 		return visible;
 	}
 
+	private updateBrainInterior() {
+		this.brainInterior.clear();
+		this.uniforms.cortexWindow.value.set(0, 0);
+		if (this.shape !== "brain" || this.uniforms.brainMix.value < 0.99) return;
+		const skin = this.surfaceHit(this.screenRay(this.width / 2, this.height / 2), BRAIN_WIDTH * 0.13);
+		const atSurface = skin < NO_HIT;
+		if (!atSurface && this.uniforms.detail.value < BRAIN_CLOSE_DETAIL) return;
+		const { near, far } = this.camera;
+		let nearest = Infinity;
+		for (const { point } of this.brainLabels) {
+			const p = this.project(point);
+			if (p.z < -1 || p.z > 1 || p.x < 0 || p.x > this.width || p.y < 0 || p.y > this.height) continue;
+			if (!atSurface && this.brainInterior.size === BRAIN_CLOSE_POINTS) {
+				this.brainInterior.clear();
+				return;
+			}
+			const depth = (near * far) / (far - (p.z + 1) / 2 * (far - near));
+			this.brainInterior.set(point, { x: p.x, y: p.y, depth });
+			nearest = Math.min(nearest, depth);
+		}
+		if (this.brainInterior.size) this.uniforms.cortexWindow.value.set(Math.min(skin, nearest) + BRAIN_WIDTH * 0.11, BRAIN_WIDTH * 0.38);
+	}
+
 	private drawBrainLabels(paint: SpacePaint, ink: ReturnType<typeof palette>, detail: number) {
 		const context = this.context, g = this.geometry!;
 		this.labelsPending = false;
 		// Advance the occlusion work across frames. An unresolved label waits for its surface check.
 		this.sightBudget = 88;
-		const near = detail >= 0.34;
-		const mode = near ? "nodes" : "regions";
+		const interior = this.brainInterior.size > 0;
+		const mode = interior ? "interior" : detail >= 0.34 ? "nodes" : "regions";
 		if (this.host.dataset.labelMode !== mode) this.host.dataset.labelMode = mode;
+		if (interior) this.host.dataset.labelCandidates = String(this.brainInterior.size);
+		else delete this.host.dataset.labelCandidates;
 		const columns = Math.ceil(this.width / 12), rows = Math.ceil(this.height / 12);
 		if (this.brainLabelCells.length !== columns * rows) this.brainLabelCells = new Uint8Array(columns * rows);
 		else this.brainLabelCells.fill(0);
@@ -1351,10 +1383,11 @@ export class PaperGraphSpace {
 		};
 		const family = "system-ui, 'Microsoft YaHei', sans-serif";
 		const display = (label: SpaceGeometry["labels"][number], index: number, priority: boolean, hover = false) => {
-			const facing = this.frontness(index);
+			const close = this.brainInterior.get(index);
+			const facing = close || hover ? 1 : this.frontness(index);
 			if (facing <= 0) return;
-			const p = this.project(index), px = p.x, py = p.y;
-			if (p.z < -1 || p.z > 1 || px < 0 || px > this.width || py < 0 || py > this.height) return;
+			const p = close ?? this.project(index), px = p.x, py = p.y;
+			if ("z" in p && (p.z < -1 || p.z > 1 || px < 0 || px > this.width || py < 0 || py > this.height)) return;
 			const region = label.kind !== "node";
 			const text = region ? `${label.name} · ${this.regionDetails.get(label.point)!.count} 个神经元` : label.name;
 			const font = `${region || priority ? 600 : 400} ${region ? 13 : 12}px ${family}`;
@@ -1367,21 +1400,22 @@ export class PaperGraphSpace {
 			}
 			const width = Math.min(metric.width + 12, this.width - 12, hover ? 420 : 290), height = region ? 22 : 18;
 			if (width < 12 || this.height < 35) return;
-			for (let attempt = 0; attempt < (priority || region ? 24 : 4); attempt++) {
-				const side = attempt % 4, tier = Math.floor(attempt / 4), spread = 9 + tier * 18;
-				const x = clamp(px + (side < 2 ? -width / 2 : side === 2 ? spread : -width - spread), 6, this.width - width - 6);
-				const y = clamp(py + (side === 0 ? spread : side === 1 ? -height - spread : -height / 2 + (tier % 2 ? tier : -tier) * 13), 6, this.height - height - 6);
-				if (!hover && !fits(x, y, width, height, false)) continue;
-				if (!this.cortexLabelVisible(index, hover)) return;
+			const placeLabel = (dx: number, dy: number, leader: boolean) => {
+				const x = clamp(px + dx, 6, this.width - width - 6);
+				const y = clamp(py + dy, 6, this.height - height - 6);
+				if (!hover && !fits(x, y, width, height, false)) return false;
+				if (!close && !hover && !this.cortexLabelVisible(index)) return true;
 				fits(x, y, width, height, true);
 				const emphasized = label.id === paint.selected || hover;
 				const financial = label.finance || !!g.finance[index];
 				const color = emphasized ? ink.selectInk : financial ? ink.financeInk : ink.text;
-				context.globalAlpha = (hover ? 1 : 0.35 + 0.65 * ease(clamp(facing / 0.38))) * (!paint.selected || priority || region ? 1 : 0.36);
+				const window = this.uniforms.cortexWindow.value;
+				context.globalAlpha = hover ? 1 : close ? 1 - 0.42 * ease(clamp((close.depth - window.x) / (BRAIN_DEPTH * 0.72)))
+					: (0.35 + 0.65 * ease(clamp(facing / 0.38))) * (!paint.selected || priority || region ? 1 : 0.36);
 				context.fillStyle = ink.paper;
 				context.strokeStyle = emphasized || financial ? color : ink.fogInk;
 				context.lineWidth = emphasized ? 1 : 0.65;
-				if (region || tier > 0) {
+				if (region || leader) {
 					context.beginPath(); context.moveTo(px, py);
 					context.lineTo(clamp(px, x + 3, x + width - 3), clamp(py, y + 3, y + height - 3)); context.stroke();
 				}
@@ -1390,12 +1424,32 @@ export class PaperGraphSpace {
 				context.font = font; context.textBaseline = "middle"; context.textAlign = "left";
 				context.fillText(metric.text, x + 6, y + height / 2, width - 12);
 				placed++;
-				return;
+				return true;
+			};
+			for (let attempt = 0; attempt < (!close && (priority || region) ? 24 : 4); attempt++) {
+				const side = attempt % 4, tier = Math.floor(attempt / 4), spread = 9 + tier * 18;
+				const dx = side < 2 ? -width / 2 : side === 2 ? spread : -width - spread;
+				const dy = side === 0 ? spread : side === 1 ? -height - spread : -height / 2 + (tier % 2 ? tier : -tier) * 13;
+				if (placeLabel(dx, dy, tier > 0)) return;
+			}
+			if (close) {
+				// Search outward from the point so displaced labels keep short leaders.
+				const rings = this.brainInterior.size > BRAIN_CLOSE_POINTS ? 4 : 7;
+				for (let ring = 1; ring <= rings; ring++) {
+					for (let offset = -ring; offset <= ring; offset++) {
+						if (placeLabel(-width / 2 + offset * 24, 9 + ring * 22, true) ||
+							placeLabel(-width / 2 + offset * 24, -height - 9 - ring * 22, true)) return;
+					}
+					for (let offset = 1 - ring; offset < ring; offset++) {
+						if (placeLabel(9 + ring * 24, -height / 2 + offset * 22, true) ||
+							placeLabel(-width - 9 - ring * 24, -height / 2 + offset * 22, true)) return;
+					}
+				}
 			}
 		};
-		if (near) {
+		if (mode !== "regions") {
 			for (const label of this.brainLabels) {
-				if (label.point === this.hovered) continue;
+				if (label.point === this.hovered || interior && !this.brainInterior.has(label.point)) continue;
 				const linked = label.id === paint.selected || this.near.has(label.id) || this.cone.has(label.id);
 				display(label, label.point, linked);
 			}

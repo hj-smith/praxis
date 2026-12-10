@@ -147,6 +147,7 @@ export function GraphPaperSpace(props: Props) {
 		if (target) { setDueSelection(target.id); props.onSelect(target.id); }
 	};
 	const spatial = props.shape !== "flat";
+	const brainLabelGuide = "远景显示脑区名，中景显示正面知识点名，近景也显示内部点名，悬停看任意点";
 	const colors = props.paint.dark ? ["#b8d6a0", "#efbd72", "#92ba87", "#8bb8a9", "#9ca89d"] : ["#235524", "#a95610", "#568347", "#396859", "#8b9b90"];
 	return <div className="absolute inset-0" data-shape={props.shape} data-testid="graph-paper-space">
 		<div ref={host} className="absolute inset-0" data-testid="graph-paper-canvas">
@@ -156,9 +157,9 @@ export function GraphPaperSpace(props: Props) {
 		{!ready && <p role="status" className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs text-muted-foreground">正在铺开图谱</p>}
 		{(props.shape === "stars" || props.shape === "brain") && props.paint.ink === "stage" && <ul aria-label="学习阶段图例" className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] z-10 hidden flex-wrap gap-x-3 gap-y-1 rounded-md border bg-card/95 px-2.5 py-1.5 text-[11px] text-foreground lg:flex">
 			{STAGES.map(([key, label], i) => <li key={key} className="flex items-center gap-1.5"><span aria-hidden="true" className="size-2 rounded-full border" style={{ borderColor: colors[i], background: key === "frontier" ? "transparent" : key === "due" ? `radial-gradient(circle, ${colors[0]} 35%, transparent 40%)` : colors[i] }} />{label} {counts[key]}</li>)}
-			{props.shape === "brain" && <li className="basis-full text-muted-foreground">远看显示脑区名，拉近显示知识点名，悬停看任意点</li>}
+			{props.shape === "brain" && <li className="basis-full text-muted-foreground">{brainLabelGuide}</li>}
 		</ul>}
-		{props.shape === "brain" && props.paint.ink !== "stage" && <p className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] hidden text-[11px] text-muted-foreground lg:block">远看显示脑区名，拉近显示知识点名，悬停看任意点</p>}
+		{props.shape === "brain" && props.paint.ink !== "stage" && <p className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] hidden text-[11px] text-muted-foreground lg:block">{brainLabelGuide}</p>}
 		{props.shape === "brain" && <section className="lh-no-drag pointer-events-auto absolute bottom-[6.8rem] left-3 z-20 w-max max-w-[calc(100%-1.5rem)] rounded-md border bg-card px-3 py-2 text-xs shadow-sm sm:bottom-[6.95rem]"
 			aria-label="第二大脑学习进度">
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
