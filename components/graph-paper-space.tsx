@@ -132,6 +132,24 @@ export function GraphPaperSpace(props: Props) {
 	useEffect(() => { renderer.current?.setPaint(props.paint); queueTerrain(); }, [props.paint]);
 	useEffect(() => { renderer.current?.setShape(props.shape); }, [props.shape]);
 	useEffect(() => { if (props.focus) renderer.current?.flyTo(props.focus.id); }, [props.focus]);
+	useEffect(() => {
+		const canvas = host.current, view = renderer.current;
+		if (!canvas || !view || props.shape === "flat") return;
+		const layout = canvas.closest(".lh-graph-layout") ?? canvas.parentElement;
+		const controls = Array.from(layout?.querySelectorAll("[data-graph-label-obstacle]") ?? []);
+		const measure = () => {
+			const { left, top } = canvas.getBoundingClientRect();
+			view.setLabelObstacles(controls.flatMap((control) => {
+				const { x, y, width, height } = control.getBoundingClientRect();
+				return width && height ? [{ x: x - left, y: y - top, w: width, h: height }] : [];
+			}));
+		};
+		const observer = new ResizeObserver(measure);
+		observer.observe(canvas);
+		for (const control of controls) observer.observe(control);
+		measure();
+		return () => observer.disconnect();
+	});
 
 	const counts = { fog: 0, frontier: 0, seen: 0, lit: 0, due: 0 };
 	for (const id of props.paint.active) {
@@ -155,12 +173,12 @@ export function GraphPaperSpace(props: Props) {
 			<canvas ref={labels} aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full" />
 		</div>
 		{!ready && <p role="status" className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs text-muted-foreground">正在铺开图谱</p>}
-		{(props.shape === "stars" || props.shape === "brain") && props.paint.ink === "stage" && <ul aria-label="学习阶段图例" className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] z-10 hidden flex-wrap gap-x-3 gap-y-1 rounded-md border bg-card/95 px-2.5 py-1.5 text-[11px] text-foreground lg:flex">
+		{(props.shape === "stars" || props.shape === "brain") && props.paint.ink === "stage" && <ul data-graph-label-obstacle aria-label="学习阶段图例" className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] z-10 hidden flex-wrap gap-x-3 gap-y-1 rounded-md border bg-card/95 px-2.5 py-1.5 text-[11px] text-foreground lg:flex">
 			{STAGES.map(([key, label], i) => <li key={key} className="flex items-center gap-1.5"><span aria-hidden="true" className="size-2 rounded-full border" style={{ borderColor: colors[i], background: key === "frontier" ? "transparent" : key === "due" ? `radial-gradient(circle, ${colors[0]} 35%, transparent 40%)` : colors[i] }} />{label} {counts[key]}</li>)}
 			{props.shape === "brain" && <li className="basis-full text-muted-foreground">{brainLabelGuide}</li>}
 		</ul>}
-		{props.shape === "brain" && props.paint.ink !== "stage" && <p className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] hidden text-[11px] text-muted-foreground lg:block">{brainLabelGuide}</p>}
-		{props.shape === "brain" && <section className="lh-no-drag pointer-events-auto absolute bottom-[6.8rem] left-3 z-20 w-max max-w-[calc(100%-1.5rem)] rounded-md border bg-card px-3 py-2 text-xs shadow-sm sm:bottom-[6.95rem]"
+		{props.shape === "brain" && props.paint.ink !== "stage" && <p data-graph-label-obstacle className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] hidden text-[11px] text-muted-foreground lg:block">{brainLabelGuide}</p>}
+		{props.shape === "brain" && <section data-graph-label-obstacle className="lh-no-drag pointer-events-auto absolute bottom-[6.8rem] left-3 z-20 w-max max-w-[calc(100%-1.5rem)] rounded-md border bg-card px-3 py-2 text-xs shadow-sm sm:bottom-[6.95rem]"
 			aria-label="第二大脑学习进度">
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
 				<p className="font-medium" data-testid="brain-lit" title={`${counts.lit} / ${props.paint.active.size} 个命题`}>你的第二大脑已点亮 <span className="tabular-nums">{litPercent}%</span></p>
@@ -180,7 +198,7 @@ export function GraphPaperSpace(props: Props) {
 				</> : <p className="text-muted-foreground">今天没有到期的神经元。</p>}
 			</div>}
 		</section>}
-		<div className="lh-no-drag absolute inset-x-3 bottom-4 z-10 flex flex-wrap items-center justify-center gap-2 sm:bottom-4 sm:left-3 sm:right-auto sm:justify-start">
+		<div data-graph-label-obstacle className="lh-no-drag absolute inset-x-3 bottom-4 z-10 flex flex-wrap items-center justify-center gap-2 sm:bottom-4 sm:left-3 sm:right-auto sm:justify-start">
 			<div role="group" aria-label="图谱形态" className="flex rounded-lg border bg-card p-1 shadow-sm" data-testid="graph-paper-shapes">
 				{SHAPES.map(([shape, label]) => <button type="button" key={shape} aria-pressed={props.shape === shape}
 					className="min-h-8 rounded-md px-3 text-xs text-muted-foreground hover:bg-accent aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground"
@@ -194,11 +212,11 @@ export function GraphPaperSpace(props: Props) {
 			</label>
 			{props.shape === "mountain" && <span className="hidden text-[11px] text-muted-foreground lg:inline">山高是推理深度 · 按住 Alt＋Shift 拖动框选</span>}
 		</div>
-		<div className={`pointer-events-none absolute ${spatial ? "bottom-[4.6rem]" : "bottom-14"} right-3 hidden text-[11px] tabular-nums text-muted-foreground sm:block`}>
+		<div data-graph-label-obstacle className={`pointer-events-none absolute ${spatial ? "bottom-[4.6rem]" : "bottom-14"} right-3 hidden text-[11px] tabular-nums text-muted-foreground sm:block`}>
 			{props.paint.active.size} 个知识点 · {props.paint.chains.length} 条推理链
 		</div>
-		{spatial && <p className="pointer-events-none absolute bottom-14 right-3 hidden text-[11px] text-muted-foreground md:block">左键转动 · 右键平移 · 滚轮缩放 · 双击飞到 · Home 回全图</p>}
-		<div className="lh-no-drag absolute bottom-4 right-3 z-10 hidden rounded-md border bg-card shadow-sm sm:flex">
+		{spatial && <p data-graph-label-obstacle className="pointer-events-none absolute bottom-14 right-3 hidden text-[11px] text-muted-foreground md:block">左键转动 · 右键平移 · 滚轮缩放 · 双击飞到 · Home 回全图</p>}
+		<div data-graph-label-obstacle className="lh-no-drag absolute bottom-4 right-3 z-10 hidden rounded-md border bg-card shadow-sm sm:flex">
 			<button className={iconButton} type="button" title="上一视角" aria-label="上一视角" onClick={() => renderer.current?.goBack()}><ArrowLeftIcon size={14} /></button>
 			<button className={iconButton} type="button" title="全图" aria-label="全图" onClick={() => renderer.current?.reset()}><Maximize2Icon size={14} /></button>
 			<button className={iconButton} type="button" title="缩小" aria-label="缩小" onClick={() => renderer.current?.zoom(false)}><MinusIcon size={14} /></button>

@@ -138,6 +138,7 @@ export class PaperGraphSpace {
 	private regionDetails = new Map<number, { count: number; maximum: number; peak: number }>();
 	private peaks = new Set<number>();
 	private labelBoxes: LabelBox[] = Array.from({ length: 40 }, () => ({ x: 0, y: 0, w: 0, h: 0 }));
+	private labelObstacles: LabelBox[] = [];
 	private cone = new Set<string>();
 	private near = new Set<string>();
 	private selectedPlate = new Set<string>();
@@ -1192,15 +1193,33 @@ export class PaperGraphSpace {
 		context.globalAlpha = 1;
 	}
 
+	setLabelObstacles(boxes: LabelBox[]) {
+		if (boxes.length === this.labelObstacles.length && boxes.every(({ x, y, w, h }, index) => {
+			const previous = this.labelObstacles[index]!;
+			return x === previous.x && y === previous.y && w === previous.w && h === previous.h;
+		})) return;
+		this.labelObstacles = boxes;
+		this.requestFrame();
+	}
+
+	private insetBox(): LabelBox | undefined {
+		if (this.width < 630 || this.height < 350) return;
+		return { x: 14, y: this.height - 85 - (this.shape === "brain" ? 157 : 68), w: 140, h: 85 };
+	}
+
 	private drawLabels() {
 		const context = this.context;
 		context.clearRect(0, 0, this.width, this.height);
 		const g = this.geometry, paint = this.paint;
 		if (!g || !paint) return;
 		const ink = palette(paint.dark), detail = this.uniforms.detail.value;
+		const inset = this.insetBox();
+		const obstacles = this.shape === "flat" ? [] : inset ? [...this.labelObstacles, inset] : this.labelObstacles;
+		const coversControl = (x: number, y: number, w: number, h: number) => obstacles.some(box =>
+			x < box.x + box.w + 5 && x + w > box.x - 5 && y < box.y + box.h + 5 && y + h > box.y - 5);
 		if (this.shape === "brain") {
-			this.drawBrainLabels(paint, ink, detail);
-			if (this.width >= 630 && this.height >= 350) this.drawInset(ink);
+			this.drawBrainLabels(paint, ink, detail, coversControl);
+			if (inset) this.drawInset(ink, inset);
 			this.drawPivot(ink);
 			return;
 		}
@@ -1256,6 +1275,7 @@ export class PaperGraphSpace {
 				const plaqueGap = kind === "continent" && this.shape === "stars" ? 54 : 23;
 				const dy = plaque ? (side === 0 ? -h - plaqueGap : side === 1 ? 13 : -h / 2) : (side === 0 ? 11 : side === 1 ? -h - 12 : -9);
 				const y = clamp(p.y + dy, 6, this.height - h - 6);
+				if (coversControl(x, y, w, h)) continue;
 				let overlap = false;
 				for (let j = 0; j < placed && !overlap; j++) {
 					const b = boxes[j]!;
@@ -1287,7 +1307,7 @@ export class PaperGraphSpace {
 			this.labelCount = placed;
 			this.host.dataset.labels = String(this.labelCount);
 		}
-		if (this.width >= 630 && this.height >= 350) this.drawInset(ink);
+		if (inset) this.drawInset(ink, inset);
 		this.drawPivot(ink);
 		if (this.area) {
 			const { from, to } = this.area;
@@ -1356,7 +1376,7 @@ export class PaperGraphSpace {
 		if (this.brainInterior.size) this.uniforms.cortexWindow.value.set(Math.min(skin, nearest) + BRAIN_WIDTH * 0.11, BRAIN_WIDTH * 0.38);
 	}
 
-	private drawBrainLabels(paint: SpacePaint, ink: ReturnType<typeof palette>, detail: number) {
+	private drawBrainLabels(paint: SpacePaint, ink: ReturnType<typeof palette>, detail: number, coversControl: (x: number, y: number, w: number, h: number) => boolean) {
 		const context = this.context, g = this.geometry!;
 		this.labelsPending = false;
 		// Advance the occlusion work across frames. An unresolved label waits for its surface check.
@@ -1403,6 +1423,7 @@ export class PaperGraphSpace {
 			const placeLabel = (dx: number, dy: number, leader: boolean) => {
 				const x = clamp(px + dx, 6, this.width - width - 6);
 				const y = clamp(py + dy, 6, this.height - height - 6);
+				if (coversControl(x, y, width, height)) return false;
 				if (!hover && !fits(x, y, width, height, false)) return false;
 				if (!close && !hover && !this.cortexLabelVisible(index)) return true;
 				fits(x, y, width, height, true);
@@ -1500,10 +1521,9 @@ export class PaperGraphSpace {
 		context.setLineDash([]);
 	}
 
-	private drawInset(ink: ReturnType<typeof palette>) {
+	private drawInset(ink: ReturnType<typeof palette>, { x, y, w: width, h: height }: LabelBox) {
 		const context = this.context, g = this.geometry!;
 		const brain = this.shape === "brain";
-		const width = 140, height = 85, x = 14, y = this.height - height - (brain ? 157 : 68);
 		context.fillStyle = ink.paper; context.strokeStyle = ink.ridge; context.lineWidth = 0.75;
 		context.beginPath(); context.roundRect(x, y, width, height, 6); context.fill(); context.stroke();
 		context.save(); context.clip();
