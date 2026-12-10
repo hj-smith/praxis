@@ -1,18 +1,20 @@
 import { buildSpaceGeometry, buildSpaceTerrain, type SpaceGeometry, type SpaceInput, type TerrainInput } from "../src/core/graph-space-kernel.ts";
-
+import { loadBrainAnatomy, type BrainMesh } from "../src/core/graph-brain-anatomy.ts";
 import { buildBrainCoverage } from "../src/core/graph-brain-kernel.ts";
 
 type TerrainRequest = Omit<TerrainInput, "geometry"> & { lit: Uint8Array };
 export type SpaceWorkerRequest = { generation: number } &
 	({ type: "geometry"; input: SpaceInput } | { type: "terrain"; version: number; input: TerrainRequest });
 export type SpaceWorkerReply = { generation: number } &
-	({ type: "geometry"; geometry: SpaceGeometry } | { type: "terrain"; version: number; field: Float32Array; coverage: Uint8Array });
+	({ type: "geometry"; geometry: SpaceGeometry; mesh: BrainMesh } | { type: "terrain"; version: number; field: Float32Array; coverage: Uint8Array });
 
 let geometry: SpaceGeometry;
 self.onmessage = ({ data }: MessageEvent<SpaceWorkerRequest>) => {
 	if (data.type === "geometry") {
-		geometry = buildSpaceGeometry(data.input);
-		self.postMessage({ type: "geometry", generation: data.generation, geometry } satisfies SpaceWorkerReply);
+		void loadBrainAnatomy().then((anatomy) => {
+			geometry = buildSpaceGeometry(data.input, anatomy);
+			self.postMessage({ type: "geometry", generation: data.generation, geometry, mesh: anatomy.mesh } satisfies SpaceWorkerReply);
+		}).catch((error: unknown) => self.reportError(error));
 	} else {
 		const field = buildSpaceTerrain({ ...data.input, geometry });
 		const coverage = buildBrainCoverage(geometry.brain, data.input.lit);

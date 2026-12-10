@@ -173,6 +173,8 @@ npm test           # 运行自动化测试
 
 Praxis 起源于 Amos Blomqvist 的开源项目 [LearnHarness](https://github.com/amosblomqvist/learnharness)，遵循 [AGPL-3.0](LICENSE) 开源协议发布。
 
+「第二大脑」采用 BodyParts3D v4.0 的左右大脑半球、小脑与脑干表面。Praxis 选取外部结构，合并、减面、量化并压缩网格，在皮层表面建立测地坐标供命题分区和学习进度着色。BodyParts3D, © The Database Center for Life Science licensed under CC Attribution 4.0 International. [原始网格](https://dbarchive.biosciencedbc.jp/en/bodyparts3d/download.html) · [署名与许可](https://dbarchive.biosciencedbc.jp/en/bodyparts3d/lic.html)
+
 ---
 
 ## English Summary

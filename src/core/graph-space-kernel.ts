@@ -1,4 +1,5 @@
 import type { GraphChain, GraphNode } from "./contracts.ts";
+import type { BrainAnatomy } from "./graph-brain-anatomy.ts";
 import { buildBrainGeometry, type BrainGeometry } from "./graph-brain-kernel.ts";
 import { graphElevations } from "./graph-terrain-kernel.ts";
 
@@ -47,7 +48,7 @@ const TERRAIN_MARGIN = 130;
 const TERRAIN_RADIUS = 118;
 export const terrainExtent = (span: number) => span + TERRAIN_MARGIN * 2;
 
-export function buildSpaceGeometry(input: SpaceInput): SpaceGeometry {
+export function buildSpaceGeometry(input: SpaceInput, anatomy: BrainAnatomy): SpaceGeometry {
 	const { nodes, chains, regions, bridges } = input;
 	let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
 	for (const { point } of nodes) {
@@ -165,7 +166,7 @@ export function buildSpaceGeometry(input: SpaceInput): SpaceGeometry {
 			washes.set([a, 0, z, a, 1, z, b, 0, z, a, 1, z, b, 1, z, b, 0, z], i * 18);
 		}
 	}
-	const brain = buildBrainGeometry(input, { ids, labels, edges }, birthParent);
+	const brain = buildBrainGeometry(input, { ids, labels, edges }, birthParent, anatomy);
 	return { positions: Float32Array.from(positions), parents: Float32Array.from(parents), brain,
 		levels: Float32Array.from(levels), importance: Float32Array.from(importance), ids, edges, labels, finance, width, depth, maxLevel, ridges, washes };
 }

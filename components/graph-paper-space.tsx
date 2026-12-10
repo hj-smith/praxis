@@ -110,7 +110,7 @@ export function GraphPaperSpace(props: Props) {
 			if (data.generation !== expected) return;
 			if (data.type === "geometry") {
 				geometry.current = data.geometry;
-				renderer.current?.setGeometry(data.geometry);
+				renderer.current?.setGeometry(data.geometry, data.mesh);
 				fieldPaint.current = null;
 				queueTerrain();
 				if (current.current.focus) renderer.current?.flyTo(current.current.focus.id);

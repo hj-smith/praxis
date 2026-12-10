@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import CameraControls from "camera-controls";
-import { BRAIN_DEPTH, BRAIN_FIELD, BRAIN_FIBER_STEPS, BRAIN_WIDTH, brainWave, buildBrainSilhouette } from "../src/core/graph-brain-kernel.ts";
+import type { BrainMesh } from "../src/core/graph-brain-anatomy.ts";
+import { BRAIN_DEPTH, BRAIN_FIELD, BRAIN_FIBER_STEPS, BRAIN_HEIGHT, BRAIN_WIDTH, brainWave } from "../src/core/graph-brain-kernel.ts";
 import { FIRE_HOPS } from "../src/core/graph-learning.ts";
 import { GRAPH_STAGE, graphStarFlags } from "../src/core/graph-star-kernel.ts";
 import { sampleSpaceTerrain, SPACE_HEIGHT, TERRAIN_SIZE, terrainExtent, type SpaceChain, type SpaceGeometry, type SpaceInk, type SpaceShape } from "../src/core/graph-space-kernel.ts";
@@ -52,7 +53,9 @@ const ease = (value: number) => value * value * (3 - 2 * value);
 const DAY = 86_400_000;
 const BRIDGE_STEPS = 24;
 const UP = new THREE.Vector3(0, 1, 0);
-const ANGLE = { flat: 0.0001, mountain: 1.02, stars: 1.10, brain: 0.72 } as const;
+const ANGLE = { flat: 0.0001, mountain: 1.02, stars: 1.10, brain: 1.00 } as const;
+const BRAIN_AZIMUTH = 1.28;
+const BRAIN_TURN_MS = 1700;
 const COLOR_KEYS = ["rust", "amber", "gold", "selectInk", "green", "fogInk", "ridge", "financeInk", "cellLight", "impulseInk"] as const;
 
 function sourceHue(id: string) {
@@ -90,6 +93,7 @@ export class PaperGraphSpace {
 	private lines: THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial>;
 	private wash: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
 	private cortex: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+	private cortexDepth: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 	private fibers: THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial>;
 	private dueContext: CanvasRenderingContext2D;
 	private duePoints: number[] = [];
@@ -122,6 +126,7 @@ export class PaperGraphSpace {
 	private area?: { from: Point2; to: Point2; pointer: number };
 	private hovered = -1;
 	private motion?: { began: number; ground: number; brain: number };
+	private turning?: number;
 	private fieldBegan = 0;
 	private emptyField = texture(new Float32Array(TERRAIN_SIZE * TERRAIN_SIZE * 4));
 	private priorField = this.emptyField;
@@ -173,14 +178,14 @@ export class PaperGraphSpace {
 		this.points = new THREE.Points(new THREE.BufferGeometry(), material(pointVertex, pointFragment));
 		this.lines = new THREE.LineSegments(new THREE.BufferGeometry(), material(lineVertex, lineFragment));
 		this.wash = new THREE.Mesh(new THREE.BufferGeometry(), material(washVertex, washFragment));
-		const shell = buildBrainSilhouette();
 		const silhouette = new THREE.BufferGeometry();
-		attr(silhouette, "position", shell.positions, 3);
-		attr(silhouette, "part", shell.parts, 1);
-		silhouette.setIndex(new THREE.BufferAttribute(shell.indexes, 1));
 		this.cortex = new THREE.Mesh(silhouette, material(brainVertex, brainFragment));
+		this.cortexDepth = new THREE.Mesh(silhouette, new THREE.MeshBasicMaterial({ colorWrite: false }));
+		this.cortex.material.depthWrite = true;
+		// Only the nearest anatomical surface shades the shell. Fibers remain visible through it.
+		this.cortex.onAfterRender = (renderer) => renderer.clearDepth();
 		this.fibers = new THREE.LineSegments(new THREE.BufferGeometry(), material(fiberVertex, fiberFragment));
-		this.cortex.frustumCulled = this.fibers.frustumCulled = false;
+		this.cortexDepth.frustumCulled = this.cortex.frustumCulled = this.fibers.frustumCulled = false;
 		this.cortex.renderOrder = -1;
 		this.fibers.renderOrder = 1;
 		this.points.frustumCulled = this.lines.frustumCulled = this.wash.frustumCulled = false;
@@ -188,7 +193,7 @@ export class PaperGraphSpace {
 		this.lines.renderOrder = 1;
 		this.wash.material.side = THREE.DoubleSide;
 		this.wash.material.forceSinglePass = true;
-		this.scene.add(this.cortex, this.wash, this.lines, this.fibers, this.points);
+		this.scene.add(this.cortexDepth, this.cortex, this.wash, this.lines, this.fibers, this.points);
 		this.compiling = this.renderer.compileAsync(this.scene, this.camera).then(() => {
 			this.shadersReady = true;
 			if (!this.disposed) this.requestFrame();
@@ -214,6 +219,7 @@ export class PaperGraphSpace {
 		for (const event of ["control", "transitionstart", "wake"] as const) this.controls.addEventListener(event, this.requestFrame);
 		canvas.addEventListener("pointerdown", this.onDown, true);
 		canvas.addEventListener("pointermove", this.onMove);
+		canvas.addEventListener("wheel", this.stopTurn, { passive: true });
 		canvas.addEventListener("pointerleave", this.onLeave);
 		canvas.addEventListener("pointerup", this.onUp);
 		canvas.addEventListener("pointercancel", this.onLeave);
@@ -245,8 +251,17 @@ export class PaperGraphSpace {
 		this.requestFrame();
 	};
 
-	setGeometry(g: SpaceGeometry) {
+	setGeometry(g: SpaceGeometry, mesh: BrainMesh) {
 		const first = !this.geometry;
+		if (first) {
+			const shell = this.cortex.geometry;
+			attr(shell, "position", mesh.positions, 3);
+			attr(shell, "normal", mesh.normals, 3);
+			attr(shell, "cortexChart", mesh.chart, 2);
+			attr(shell, "grooveDepth", mesh.grooves, 1);
+			attr(shell, "part", mesh.parts, 1);
+			shell.setIndex(new THREE.BufferAttribute(mesh.indexes, 1));
+		}
 		this.geometry = g;
 		this.pointIndex = new Map(g.ids.map((id, i) => [id, i]));
 		this.labelOrder = g.labels.slice().sort((a, b) => (g.importance[b.point] ?? 0) - (g.importance[a.point] ?? 0) || b.count - a.count);
@@ -275,7 +290,10 @@ export class PaperGraphSpace {
 		if (first && this.initialCamera) {
 			this.lastSelected = this.paint?.selected ?? null;
 			void this.controls.setLookAt(...this.initialCamera.position, ...this.initialCamera.target, false);
-		} else if (first) this.reset(false);
+		} else if (first) {
+			this.reset(false);
+			if (this.shape === "brain") this.startTurn(0);
+		}
 		if (this.paint) { this.setPaint(this.paint); this.paintInset(); }
 		this.requestFrame();
 	}
@@ -467,7 +485,7 @@ export class PaperGraphSpace {
 			const cross = g.brain.sides[edge.from] !== g.brain.sides[edge.to];
 			const reviewHop = reviews?.get(i), lessonHop = lessons?.get(i);
 			const pulse = reviewHop !== undefined ? -(reviewHop + 1) : lessonHop !== undefined ? lessonHop + 1 : 0;
-			const strength = bridge ? 0.72 : focused ? immediate ? 0.92 : 0.55 : illuminated ? 0.65 : cross ? 0.073 : 0.20;
+			const strength = bridge ? 0.48 : focused ? immediate ? 0.92 : 0.55 : illuminated ? 0.60 : cross ? 0.029 : 0.09;
 			const fiberOpacity = available && !bundle ? Math.max(pulse ? 0.065 : 0, strength * Math.min(weight(from), weight(to)) * (matched || focused ? 1 : 0.23)) : 0;
 			if (bridge) color.set(ink.selectInk).convertLinearToSRGB();
 			else if (illuminated && !focused) color.set(ink.green).convertLinearToSRGB();
@@ -513,6 +531,7 @@ export class PaperGraphSpace {
 		const wasBrain = this.shape === "brain", isBrain = shape === "brain";
 		const previousShape = this.shape;
 		this.shape = shape;
+		this.stopTurn();
 		if (!this.geometry) {
 			this.uniforms.brainMix.value = Number(isBrain);
 			this.uniforms.ground.value = Number(shape === "flat" || shape === "mountain");
@@ -529,10 +548,11 @@ export class PaperGraphSpace {
 			if (selected !== undefined) {
 				const previous = this.place(selected, new THREE.Vector3());
 				target.sub(previous).add(this.place(selected, new THREE.Vector3(), Number(isBrain), Number(shape === "mountain" || shape === "flat"), Number(shape !== "flat")));
-			} else target.set(0, isBrain ? 12 : shape === "flat" ? 0 : SPACE_HEIGHT * 0.21, isBrain ? 34 : 0);
-			const azimuth = shape === "flat" ? 0.0001 : isBrain && selected === undefined ? 0.055 : this.controls.azimuthAngle;
+			} else target.set(0, isBrain || shape === "flat" ? 0 : SPACE_HEIGHT * 0.21, 0);
+			const azimuth = shape === "flat" ? 0.0001 : isBrain && selected === undefined ? BRAIN_AZIMUTH : this.controls.azimuthAngle;
 			const camera = new THREE.Vector3().setFromSphericalCoords(distance, angle, azimuth).add(target);
 			void this.controls.setLookAt(...camera.toArray(), ...target.toArray(), true);
+			if (isBrain && selected === undefined) this.startTurn(430);
 		} else void this.controls.rotateTo(shape === "flat" ? 0.0001 : this.controls.azimuthAngle, angle, true);
 		this.requestFrame();
 	}
@@ -600,7 +620,11 @@ export class PaperGraphSpace {
 		return true;
 	}
 
-	private stopFlight = () => { this.flight = undefined; };
+	private startTurn(delay: number) {
+		if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) this.turning = performance.now() + delay;
+	}
+	private stopTurn = () => { this.turning = undefined; };
+	private stopFlight = () => { this.flight = undefined; this.stopTurn(); };
 	private onDown = (event: PointerEvent) => {
 		this.stopFlight();
 		const { x, y } = this.relative(event);
@@ -619,6 +643,7 @@ export class PaperGraphSpace {
 		}
 	};
 	private onMove = (event: PointerEvent) => {
+		this.stopTurn();
 		if (this.area?.pointer === event.pointerId) {
 			this.area.to = this.relative(event);
 			this.requestFrame();
@@ -659,6 +684,7 @@ export class PaperGraphSpace {
 		else if (press.button === 2 && id) this.callbacks.context(id, { x, y });
 	};
 	private onKey = (event: KeyboardEvent) => {
+		this.stopTurn();
 		if (event.key === "Home") { event.preventDefault(); this.reset(); }
 		if (event.key === "Backspace" && this.poseBefore) { event.preventDefault(); this.goBack(); }
 		if (event.key === "+" || event.key === "=") this.zoom(true);
@@ -673,15 +699,14 @@ export class PaperGraphSpace {
 
 	private fitDistance(shape: SpaceShape) {
 		if (shape !== "brain") return this.fittedDistance;
-		return Math.max(BRAIN_DEPTH * 0.81, BRAIN_WIDTH / Math.max(this.camera.aspect, 0.45)) / (2 * Math.tan(THREE.MathUtils.degToRad(23))) * 1.40;
+		return Math.max(BRAIN_HEIGHT, Math.hypot(BRAIN_WIDTH, BRAIN_DEPTH) / Math.max(this.camera.aspect, 0.45)) / (2 * Math.tan(THREE.MathUtils.degToRad(23))) * 1.38;
 	}
 
 	reset(animate = true) {
 		this.stopFlight();
-		const p = new THREE.Vector3().setFromSphericalCoords(this.fitDistance(this.shape), ANGLE[this.shape], this.shape === "flat" ? 0.0001 : this.shape === "brain" ? 0.055 : 0.26);
-		const y = this.shape === "flat" ? 0 : this.shape === "brain" ? 12 : SPACE_HEIGHT * 0.21;
-		const z = this.shape === "brain" ? 34 : 0;
-		void this.controls.setLookAt(p.x, p.y + y, p.z + z, 0, y, z, animate);
+		const p = new THREE.Vector3().setFromSphericalCoords(this.fitDistance(this.shape), ANGLE[this.shape], this.shape === "flat" ? 0.0001 : this.shape === "brain" ? BRAIN_AZIMUTH : 0.26);
+		const y = this.shape === "flat" || this.shape === "brain" ? 0 : SPACE_HEIGHT * 0.21;
+		void this.controls.setLookAt(p.x, p.y + y, p.z, 0, y, 0, animate);
 		this.requestFrame();
 	}
 
@@ -697,6 +722,7 @@ export class PaperGraphSpace {
 	flyTo(id: string) {
 		const index = this.pointIndex.get(id);
 		if (index === undefined) return;
+		this.stopTurn();
 		const from = this.controls.getTarget(new THREE.Vector3(), false);
 		const camera = this.controls.getPosition(new THREE.Vector3(), false);
 		this.poseBefore = { camera: camera.clone(), target: from.clone() };
@@ -743,6 +769,11 @@ export class PaperGraphSpace {
 			void this.controls.setLookAt(camera.x, camera.y, camera.z, target.x, target.y, target.z, false);
 			if (progress === 1) this.flight = undefined;
 		}
+		if (this.turning !== undefined && now >= this.turning) {
+			const progress = clamp((now - this.turning) / BRAIN_TURN_MS);
+			void this.controls.rotateTo(BRAIN_AZIMUTH - 0.12 * ease(progress), ANGLE.brain, false);
+			if (progress === 1) this.stopTurn();
+		}
 		const moving = this.controls.update(delta);
 		const motion = this.motion;
 		if (motion) {
@@ -771,7 +802,7 @@ export class PaperGraphSpace {
 		const cortexChanging = mix > 0 && cortexMix < 1;
 		this.uniforms.detail.value = clamp(Math.log(this.fitDistance(this.shape) / Math.max(this.camera.position.distanceTo(this.position), 1)) / 1.65);
 		if (this.wash) this.wash.visible = this.uniforms.ground.value * this.uniforms.lift.value > 0.003;
-		this.cortex.visible = this.fibers.visible = mix > 0.003;
+		this.cortexDepth.visible = this.cortex.visible = this.fibers.visible = mix > 0.003;
 		this.lines.visible = mix < 0.997;
 		if (changed || moving || motion || flight || growing || fieldMix < 1 || cortexChanging) {
 			this.camera.updateMatrixWorld();
@@ -788,7 +819,7 @@ export class PaperGraphSpace {
 				this.callbacks.ready();
 			}
 		}
-		if (!this.frame && (moving || this.motion || this.flight || growing || fieldMix < 1 || cortexChanging)) this.frame = requestAnimationFrame(this.draw);
+		if (!this.frame && (moving || this.motion || this.flight || this.turning !== undefined || growing || fieldMix < 1 || cortexChanging)) this.frame = requestAnimationFrame(this.draw);
 	};
 
 	private drawDueRims() {
@@ -997,6 +1028,8 @@ export class PaperGraphSpace {
 		for (const object of [this.points, this.lines, this.wash, this.cortex, this.fibers]) {
 			this.scene.remove(object); object.geometry.dispose(); object.material.dispose();
 		}
+		this.scene.remove(this.cortexDepth);
+		this.cortexDepth.material.dispose();
 	}
 
 	getCamera(): SpaceCamera | undefined {

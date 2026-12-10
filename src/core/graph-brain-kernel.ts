@@ -1,91 +1,81 @@
+import type { BrainAnatomy } from "./graph-brain-anatomy.ts";
 import type { SpaceEdge, SpaceGeometry, SpaceInput } from "./graph-space-kernel.ts";
 
-export const BRAIN_WIDTH = 720;
-export const BRAIN_DEPTH = 640;
+export const BRAIN_WIDTH = 450;
+export const BRAIN_DEPTH = 576;
+export const BRAIN_HEIGHT = 530;
 export const BRAIN_FIELD = 128;
 export const BRAIN_FIBER_STEPS = 9;
-const TURN = Math.PI * 2;
-const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
-const X_RADIUS = 171;
-const Z_RADIUS = 252;
-const CENTERS = 181;
 type Side = -1 | 1;
 type Point = [number, number, number];
 type Patch = { indices: number[]; domain: number };
-type Bounds = [left: number, top: number, right: number, bottom: number];
+type Sample = { point: Point; normal: Point; u: number; v: number };
 
 export type BrainGeometry = {
 	positions: Float32Array;
 	parents: Float32Array;
+	chart: Float32Array;
 	sides: Int8Array;
 	domains: Uint16Array;
 	lobes: Uint16Array;
 	fibers: Float32Array;
 };
 
-function lobe(theta: number, side: Side) {
-	return 1 + 0.041 * Math.sin(3 * theta + 0.45 * side) + 0.029 * Math.cos(5 * theta - side) + 0.024 * Math.sin(8 * theta + side);
+function surfaceSamples(anatomy: BrainAnatomy, side: Side, count: number): Sample[] {
+	const { faces, areas } = side === 1 ? anatomy.right : anatomy.left;
+	const { positions, normals, indexes, chart } = anatomy.mesh;
+	const totalArea = areas[areas.length - 1]!;
+	const result: Sample[] = [];
+	let slot = 0;
+	for (let i = 0; i < count; i++) {
+		const pick = (i + 0.5) * totalArea / count;
+		while (areas[slot]! < pick) slot++;
+		const index = faces[slot]! * 3;
+		const a = indexes[index]!, b = indexes[index + 1]!, c = indexes[index + 2]!;
+		const root = Math.sqrt((0.5 + i * 0.7548776662466927) % 1);
+		const vc = root * ((0.5 + i * 0.5698402909980532) % 1), vb = root - vc, va = 1 - root;
+		const interpolate = (data: Float32Array, stride: number, axis: number) => data[a * stride + axis]! * va + data[b * stride + axis]! * vb + data[c * stride + axis]! * vc;
+		const point: Point = [interpolate(positions, 3, 0), interpolate(positions, 3, 1), interpolate(positions, 3, 2)];
+		const normal: Point = [interpolate(normals, 3, 0), interpolate(normals, 3, 1), interpolate(normals, 3, 2)];
+		result.push({ point, normal, u: interpolate(chart, 2, 0), v: interpolate(chart, 2, 1) });
+	}
+	return result;
 }
 
-function fold(x: number, z: number, side: Side) {
-	return Math.sin(0.074 * x + 0.021 * z + 1.33 * Math.sin(z * 0.035 - side)) * 0.64
-		+ Math.sin(-0.057 * x + 0.041 * z + 1.3 * Math.sin(x * 0.044)) * 0.36;
-}
-
-function cortex(side: Side, radius: number, theta: number, lower = false): Point {
-	const outline = lobe(theta, side);
-	const x = side * (CENTERS + X_RADIUS * radius * Math.cos(theta) * outline);
-	const z = Z_RADIUS * radius * Math.sin(theta) * outline + 6 * Math.cos(theta) * radius;
-	const dome = Math.sqrt(Math.max(0, 1 - radius * radius));
-	const y = -17 - z * 0.08 + dome * (lower ? -62 : 105 + 8 * fold(x, z, side));
-	return [x, y, z];
-}
-
-function atCortex(side: Side, x: number, z: number): Point {
-	const u = (x * side - CENTERS) / X_RADIUS;
-	const v = z / Z_RADIUS;
-	const theta = Math.atan2(v, u);
-	return cortex(side, Math.min(0.986, Math.hypot(u, v) / lobe(theta, side)), theta);
-}
-
-function scatter(patches: Patch[], bounds: Bounds, write: (index: number, x: number, z: number, domain: number) => void) {
-	if (!patches.length) return;
-	const [left, top, right, bottom] = bounds;
+/** Split the exterior cortex by its geodesic chart, allotting area by plate size. */
+function scatter(patches: Patch[], samples: Sample[], count: number, write: (index: number, sample: Sample, domain: number) => void) {
+	if (!count) return;
 	if (patches.length === 1) {
 		const { indices, domain } = patches[0]!;
-		for (let i = 0; i < indices.length; i++) {
-			const radius = 0.92 * Math.sqrt((i + 0.5) / indices.length), theta = i * GOLDEN_ANGLE;
-			const x = 0.5 + Math.cos(theta) * radius * 0.5;
-			const z = 0.5 + Math.sin(theta) * radius * 0.5;
-			write(indices[i]!, left + (right - left) * x, top + (bottom - top) * z, domain);
-		}
+		for (let i = 0; i < count; i++) write(indices[i]!, samples[Math.floor((i + 0.5) * samples.length / count)]!, domain);
 		return;
 	}
-	const total = patches.reduce((sum, patch) => sum + patch.indices.length, 0);
-	let split = 1, weight = patches[0]!.indices.length;
-	while (split < patches.length - 1 && weight + patches[split]!.indices.length / 2 < total / 2) weight += patches[split++]!.indices.length;
-	if (right - left > bottom - top) {
-		const middle = left + (right - left) * weight / total;
-		scatter(patches.slice(0, split), [left, top, middle, bottom], write);
-		scatter(patches.slice(split), [middle, top, right, bottom], write);
-	} else {
-		const middle = top + (bottom - top) * weight / total;
-		scatter(patches.slice(0, split), [left, top, right, middle], write);
-		scatter(patches.slice(split), [left, middle, right, bottom], write);
+	let left = 1, weight = patches[0]!.indices.length;
+	while (left < patches.length - 1 && weight + patches[left]!.indices.length / 2 < count / 2) weight += patches[left++]!.indices.length;
+	let minU = 1, maxU = 0, minV = 1, maxV = 0;
+	for (const { u, v } of samples) {
+		minU = Math.min(minU, u); maxU = Math.max(maxU, u);
+		minV = Math.min(minV, v); maxV = Math.max(maxV, v);
 	}
+	const axis = maxU - minU > maxV - minV ? "u" : "v";
+	samples.sort((a, b) => a[axis] - b[axis]);
+	const split = Math.round(samples.length * weight / count);
+	scatter(patches.slice(0, left), samples.slice(0, split), weight, write);
+	scatter(patches.slice(left), samples.slice(split), count - weight, write);
 }
 
-/** Reserve distinct right-hand lobes for secondary disciplines, then fill both halves by plate size. */
-function layoutNodes(input: SpaceInput, ids: Map<string, number>, positions: Float32Array, sides: Int8Array, domains: Uint16Array) {
+function layoutNodes(input: SpaceInput, ids: Map<string, number>, anatomy: BrainAnatomy, brain: BrainGeometry) {
 	const { nodes, regions } = input;
+	const { positions, sides, domains, chart } = brain;
 	const continents = regions.filter(({ kind }) => kind === "continent").sort((a, b) => b.members.length - a.members.length || a.id.localeCompare(b.id));
+	const main = continents.findIndex((region) => region.name !== "货币金融");
 	const discipline = new Uint16Array(nodes.length);
 	const assigned = new Uint8Array(nodes.length);
 	for (const [i, region] of continents.entries()) for (const id of region.members) {
 		const index = ids.get(id);
 		if (index === undefined || assigned[index]) continue;
 		assigned[index] = 1;
-		discipline[index] = i;
+		discipline[index] = i === main ? 0 : i + Number(main < 0 || main > i);
 	}
 	const plates = new Map<string, Patch>();
 	for (const [i, node] of nodes.entries()) {
@@ -96,107 +86,112 @@ function layoutNodes(input: SpaceInput, ids: Map<string, number>, positions: Flo
 		plates.set(key, patch);
 	}
 	const order = (a: number, b: number) => nodes[a]!.point.y - nodes[b]!.point.y || nodes[a]!.id.localeCompare(nodes[b]!.id);
-	const patches = [...plates.values()].sort((a, b) => b.indices.length - a.indices.length);
-	const rightCapacity = Math.ceil(nodes.length / 2);
-	let capacity = rightCapacity;
+	const patches = [...plates.values()].sort((a, b) => Number(b.domain > 0) - Number(a.domain > 0) || b.indices.length - a.indices.length);
+	const secondary = patches.reduce((sum, patch) => sum + (patch.domain > 0 ? patch.indices.length : 0), 0);
+	const rightCount = Math.max(secondary, Math.ceil(nodes.length / 2));
+	let capacity = rightCount;
 	const left: Patch[] = [], right: Patch[] = [], lobes: Patch[] = [];
-	for (const patch of patches.sort((a, b) => Number(b.domain > 0) - Number(a.domain > 0) || b.indices.length - a.indices.length)) {
+	for (const patch of patches) {
 		const { domain, indices } = patch;
 		indices.sort(order);
-		// Keep whole plates together where the right half still has adequate room.
-		if (indices.length <= capacity && (domain > 0 || capacity > indices.length / 2 + Math.floor(nodes.length / 16))) {
-			(domain > 0 ? lobes : right).push(patch);
+		if (domain || indices.length <= capacity && capacity > indices.length / 2 + Math.floor(nodes.length / 16)) {
+			(domain ? lobes : right).push(patch);
 			capacity -= indices.length;
 		} else left.push(patch);
 	}
 	for (let i = 0; capacity > 0 && i < left.length; i++) {
 		const patch = left[i]!;
-		const count = Math.min(patch.indices.length, capacity);
-		const group = { domain: patch.domain, indices: patch.indices.splice(patch.indices.length - count) };
-		(patch.domain > 0 ? lobes : right).push(group);
-		capacity -= count;
+		const take = Math.min(patch.indices.length, capacity);
+		right.push({ domain: patch.domain, indices: patch.indices.splice(patch.indices.length - take) });
+		capacity -= take;
 	}
-	const place = (side: Side) => (index: number, x: number, z: number, domain: number) => {
-		const u = x * Math.sqrt(1 - z * z / 2), v = z * Math.sqrt(1 - x * x / 2);
-		const [px, py, pz] = cortex(side, Math.hypot(u, v), Math.atan2(v, u));
-		positions.set([px, py + 4, pz], index * 3);
+	const place = (side: Side) => (index: number, sample: Sample, domain: number) => {
+		const { point, normal, u, v } = sample;
+		for (let axis = 0; axis < 3; axis++) positions[index * 3 + axis] = point[axis]! + normal[axis]! * 2.1;
+		chart[index * 2] = u; chart[index * 2 + 1] = v;
 		sides[index] = side;
 		domains[index] = domain;
 	};
-	scatter(left.filter(({ indices }) => indices.length), [-0.99, -0.98, 0.99, 0.98], place(-1));
-	const secondary = lobes.reduce((sum, patch) => sum + patch.indices.length, 0);
-	const boundary = 0.98 - (secondary ? 1.96 * Math.max(0.19, secondary / rightCapacity) : 0);
-	scatter(right, [-0.99, -0.98, 0.99, boundary], place(1));
+	const leftCount = nodes.length - rightCount;
+	scatter(left.filter(({ indices }) => indices.length), surfaceSamples(anatomy, -1, leftCount * 3), leftCount, place(-1));
+	const samples = surfaceSamples(anatomy, 1, rightCount * 3);
+	samples.sort((a, b) => a.u - b.u);
+	const boundary = samples.length - (secondary && right.length ? Math.max(secondary * 3, Math.round(samples.length * 0.16)) : secondary * 3);
+	scatter(right, samples.slice(0, Math.max(rightCount - secondary, boundary)), rightCount - secondary, place(1));
 	lobes.sort((a, b) => a.domain - b.domain);
-	scatter(lobes, [-0.99, right.length ? boundary + 0.045 : -0.98, 0.99, 0.98], place(1));
+	scatter(lobes, samples.slice(boundary), secondary, place(1));
 }
 
-export function buildBrainGeometry(input: SpaceInput, geometry: Pick<SpaceGeometry, "ids" | "labels" | "edges">, birthParents: ReadonlyMap<number, number>): BrainGeometry {
+const CALLOSUM: Point = [0, -7, -10];
+
+export function buildBrainGeometry(input: SpaceInput, geometry: Pick<SpaceGeometry, "ids" | "labels" | "edges">, birthParents: ReadonlyMap<number, number>, anatomy: BrainAnatomy): BrainGeometry {
 	const { nodes } = input;
 	const { ids, labels, edges } = geometry;
 	const positions = new Float32Array(ids.length * 3), sides = new Int8Array(ids.length), domains = new Uint16Array(nodes.length);
+	const chart = new Float32Array(nodes.length * 2), lobes = new Uint16Array(ids.length);
+	const fibers = new Float32Array(edges.length * (BRAIN_FIBER_STEPS + 1) * 3);
+	const brain = { positions, parents: new Float32Array(positions.length), chart, sides, domains, lobes, fibers };
 	const index = new Map(nodes.map(({ id }, i) => [id, i]));
-	layoutNodes(input, index, positions, sides, domains);
-	const nodeCount = nodes.length;
-	const center = (at: number, members: number[], anchor: number) => {
-		const side = sides[anchor]! as Side;
-		let x = 0, z = 0, count = 0;
-		for (const m of members) if (sides[m] === side) {
-			x += positions[m * 3]!; z += positions[m * 3 + 2]!; count++;
+	layoutNodes(input, index, anatomy, brain);
+	const center = (at: number, members: number[], anchor: number, onSkin: boolean) => {
+		const side = sides[anchor]!;
+		const center: Point = [0, 0, 0];
+		const cohort = members.filter((member) => sides[member] === side);
+		for (const i of cohort) for (let axis = 0; axis < 3; axis++) center[axis]! += positions[i * 3 + axis]! / cohort.length;
+		let nearest = anchor, distance = Infinity;
+		for (const i of cohort) {
+			const offset = i * 3;
+			const d = (positions[offset]! - center[0]) ** 2 + (positions[offset + 1]! - center[1]) ** 2 + (positions[offset + 2]! - center[2]) ** 2;
+			if (d < distance) { nearest = i; distance = d; }
 		}
-		const point = atCortex(side, x / count, z / count);
-		positions.set(point, at * 3);
+		positions.set(onSkin ? positions.subarray(nearest * 3, nearest * 3 + 3) : center, at * 3);
 		sides[at] = side;
 	};
 	for (const label of labels) if (label.members?.length) {
 		const right = label.members.filter((i) => sides[i] === 1);
 		const left = label.members.filter((i) => sides[i] === -1);
 		const cohort = right.length > left.length ? right : left;
-		center(label.point, cohort, cohort[0]!);
+		center(label.point, cohort, cohort[0]!, true);
+		if (label.kind === "continent") lobes[label.point] = domains[cohort[0]!] ?? 0;
 	}
 	const byId = new Map(ids.map((id, i) => [id, i]));
-	const lobes = new Uint16Array(ids.length);
-	for (const label of labels) if (label.kind === "continent") lobes[label.point] = domains[label.members?.[0] ?? -1] ?? 0;
-	const parents = positions.slice();
 	for (const chain of input.chains) {
 		const junction = byId.get(chain.id), conclusion = index.get(chain.conclusion);
-		if (conclusion === undefined) continue;
-		if (junction !== undefined && junction >= nodeCount) {
-			center(junction, [conclusion, ...chain.premises.flatMap((id) => index.has(id) ? [index.get(id)!] : [])], conclusion);
-			parents.set(positions.subarray(junction * 3, junction * 3 + 3), junction * 3);
-		}
+		if (conclusion === undefined || junction === undefined || junction < nodes.length) continue;
+		center(junction, [conclusion, ...chain.premises.flatMap((id) => index.has(id) ? [index.get(id)!] : [])], conclusion, false);
 	}
+	const { parents } = brain;
+	parents.set(positions);
 	for (const [i, parent] of birthParents) parents.set(positions.subarray(parent * 3, parent * 3 + 3), i * 3);
-	const fibers = new Float32Array(edges.length * (BRAIN_FIBER_STEPS + 1) * 3);
 	for (const [i, { from, to, kind }] of edges.entries()) {
 		const a = positions.subarray(from * 3, from * 3 + 3), b = positions.subarray(to * 3, to * 3 + 3);
-		const side = sides[from]! as Side;
-		const cross = sides[from] !== sides[to] || kind === "bridge";
 		const offset = i * (BRAIN_FIBER_STEPS + 1) * 3;
-		const bend = Math.sin((from + 1) * (to + 1)) * Math.min(39, Math.hypot(a[0]! - b[0]!, a[2]! - b[2]!) * 0.24);
-		fibers.set(a, offset); fibers.set(b, offset + BRAIN_FIBER_STEPS * 3);
-		for (let step = 1; step < BRAIN_FIBER_STEPS; step++) {
-			const t = step / BRAIN_FIBER_STEPS, inverse = 1 - t, bow = Math.sin(t * Math.PI);
-			const x = a[0]! * inverse + b[0]! * t;
-			const z = a[2]! * inverse + b[2]! * t;
-			const point = cross
-				? [kind === "bridge" ? x * (1 - bow) : x, a[1]! * inverse + b[1]! * t - bow * (kind === "bridge" ? 52 : 46), z * (1 - bow) + (-8 + bend * 0.45) * bow]
-				: atCortex(side, x + bend * bow * 0.35, z + bend * bow);
-			if (!cross) point[1]! += 4 + 8 * bow;
-			fibers.set(point, offset + step * 3);
+		const cross = sides[from] !== sides[to] || kind === "bridge";
+		const middle: Point = cross ? CALLOSUM : [sides[from]! * 94, 13, (a[2]! + b[2]!) * 0.43];
+		for (let step = 0; step <= BRAIN_FIBER_STEPS; step++) {
+			const t = step / BRAIN_FIBER_STEPS;
+			const end = t < 0.5 ? a : b;
+			const half = Math.abs(2 * t - 1);
+			for (let axis = 0; axis < 3; axis++) {
+				const chord = a[axis]! + (b[axis]! - a[axis]!) * t;
+				fibers[offset + step * 3 + axis] = cross
+					? middle[axis]! + (end[axis]! - middle[axis]!) * half ** 1.65
+					: chord + (middle[axis]! - chord) * Math.sin(Math.PI * t) * 0.45;
+			}
 		}
+		fibers.set(a, offset); fibers.set(b, offset + BRAIN_FIBER_STEPS * 3);
 	}
-	return { positions, parents, sides, domains, lobes, fibers };
+	return brain;
 }
 
-/** Splat reviewed nodes into the cortex on their own side. A lone node only develops its immediate neighborhood. */
+/** Splat reviewed nodes in the same surface coordinates used by the cortex mesh. */
 export function buildBrainCoverage(brain: BrainGeometry, lit: Uint8Array) {
 	const field = new Uint8Array(BRAIN_FIELD * BRAIN_FIELD * 2);
-	const radius = 11;
+	const radius = 8;
 	for (let i = 0; i < lit.length; i++) {
 		if (!lit[i]) continue;
-		const x = (brain.positions[i * 3]! / BRAIN_WIDTH + 0.5) * BRAIN_FIELD;
-		const z = (brain.positions[i * 3 + 2]! / BRAIN_DEPTH + 0.5) * BRAIN_FIELD;
+		const x = brain.chart[i * 2]! * BRAIN_FIELD;
+		const z = brain.chart[i * 2 + 1]! * BRAIN_FIELD;
 		const channel = Number(brain.sides[i] === 1);
 		for (let y = Math.max(0, Math.ceil(z - radius)); y < Math.min(BRAIN_FIELD, z + radius); y++) for (let c = Math.max(0, Math.ceil(x - radius)); c < Math.min(BRAIN_FIELD, x + radius); c++) {
 			const d = ((c + 0.5 - x) ** 2 + (y + 0.5 - z) ** 2) / (radius * radius);
@@ -208,32 +203,6 @@ export function buildBrainCoverage(brain: BrainGeometry, lit: Uint8Array) {
 	return field;
 }
 
-/** Two folded lobes, a central commissure and an outline-only cerebellum, all in one draw. */
-export function buildBrainSilhouette() {
-	const positions: number[] = [], parts: number[] = [], indexes: number[] = [];
-	const bands = 38, slices = 104;
-	const shell = (part: number, surface: (lat: number, theta: number) => Point, mirror = false) => {
-		const base = positions.length / 3;
-		for (let band = 0; band <= bands; band++) for (let slice = 0; slice <= slices; slice++) {
-			positions.push(...surface(Math.PI * band / bands, TURN * slice / slices));
-			parts.push(part);
-			if (band && slice) {
-				const d = base + band * (slices + 1) + slice, c = d - 1, b = d - (slices + 1), a = b - 1;
-				indexes.push(...(mirror ? [a, b, c, b, d, c] : [a, c, b, b, c, d]));
-			}
-		}
-	};
-	for (const side of [-1, 1] as const) shell(side, (lat, theta) => cortex(side, Math.sin(lat), theta, lat > Math.PI / 2), side === 1);
-	shell(0, (lat, theta) => {
-		const x = 110 * Math.cos(lat);
-		return [x, -10 + 23 * (1 - (x / 110) ** 2) + 9 * Math.sin(lat) * Math.cos(theta), -22 + 32 * Math.sin(lat) * Math.sin(theta)];
-	});
-	shell(2, (lat, theta) => {
-		const scale = 1 + 0.085 * Math.cos(5 * theta);
-		return [112 * Math.sin(lat) * Math.cos(theta) * scale, -49 + 40 * Math.cos(lat), 262 + 69 * Math.sin(lat) * Math.sin(theta) * scale];
-	}, true);
-	return { positions: Float32Array.from(positions), parts: Float32Array.from(parts), indexes: Uint16Array.from(indexes) };
-}
 
 export function brainWave(edges: readonly SpaceEdge[], roots: ReadonlySet<number>, available: ReadonlySet<string>, reverse: boolean, hops: number) {
 	const outgoing = new Map<number, { edge: number; end: number }[]>();

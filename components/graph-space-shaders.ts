@@ -1,4 +1,3 @@
-import { BRAIN_DEPTH, BRAIN_WIDTH } from "../src/core/graph-brain-kernel.ts";
 import { SPACE_HEIGHT, TERRAIN_SIZE } from "../src/core/graph-space-kernel.ts";
 
 const surface = `
@@ -250,12 +249,18 @@ export const lineFragment = `
 
 export const brainVertex = `
 	attribute float part;
-	varying vec3 surfacePoint;
+	attribute float grooveDepth;
+	attribute vec2 cortexChart;
+	varying vec2 chart;
+	varying vec3 eyeNormal;
 	varying vec3 eyePoint;
 	varying float area;
+	varying float groove;
 	void main() {
 		area = part;
-		surfacePoint = position;
+		groove = grooveDepth;
+		chart = cortexChart;
+		eyeNormal = normalMatrix * normal;
 		vec4 eye = modelViewMatrix * vec4(position, 1.0);
 		eyePoint = eye.xyz;
 		gl_Position = projectionMatrix * eye;
@@ -272,32 +277,32 @@ export const brainFragment = `
 	uniform vec3 green;
 	uniform float darkMode;
 	uniform float detail;
-	varying vec3 surfacePoint;
+	varying vec2 chart;
+	varying vec3 eyeNormal;
 	varying vec3 eyePoint;
 	varying float area;
+	varying float groove;
 	void main() {
-		vec3 normal = normalize(cross(dFdx(eyePoint), dFdy(eyePoint)));
-		float rim = pow(1.0 - clamp(abs(dot(normal, normalize(eyePoint))), 0.0, 1.0), 2.2);
+		vec3 normal = normalize(eyeNormal);
+		float rim = pow(1.0 - clamp(dot(normal, normalize(-eyePoint)), 0.0, 1.0), 2.4);
+		float light = clamp(dot(normal, normalize(vec3(-0.72, 0.56, 0.40))), 0.0, 1.0);
+		float recess = smoothstep(0.22, 0.85, groove);
+		float fold = smoothstep(0.025, 0.19, length(fwidth(normal))) * (1.0 - light * 0.57);
 		if (area > 1.5) {
-			gl_FragColor = vec4(ridge, brainMix * smoothstep(0.41, 0.96, rim) * 0.33);
+			float outline = 0.040 + 0.26 * rim + 0.14 * fold + 0.077 * (1.0 - light);
+			gl_FragColor = vec4(mix(fogInk, ridge, rim), outline * brainMix);
 			return;
 		}
-		vec2 chart = surfacePoint.xz / vec2(${BRAIN_WIDTH}.0, ${BRAIN_DEPTH}.0) + 0.5;
 		vec2 developed = mix(texture2D(cortexPrevious, chart).rg, texture2D(cortexCurrent, chart).rg, cortexMix);
-		float charge = area < -0.5 ? developed.r : area > 0.5 ? developed.g : 0.0;
+		float charge = area < 0.0 ? developed.r : developed.g;
 		float grown = smoothstep(0.07, 0.88, charge);
-		vec2 p = surfacePoint.xz;
-		float ridgeA = sin(p.x * 0.066 + p.y * 0.026 + 1.4 * sin(p.y * 0.030 + area));
-		float ridgeB = sin(p.x * 0.034 - p.y * 0.063 + 1.3 * cos(p.x * 0.043 - area));
-		float fold = smoothstep(0.73, 0.99, ridgeA * 0.66 + ridgeB * 0.34);
-		float lighting = abs(dot(normal, normalize(vec3(-0.24, 0.52, 1.0))));
-		float fissure = area == 0.0 ? 0.055 : 0.0;
-		float alpha = 0.032 + 0.052 * (1.0 - lighting) + 0.25 * rim + fold * 0.068 + fissure;
-		alpha += grown * (0.15 + 0.18 * fold + 0.12 * lighting);
-		alpha *= mix(1.0, 0.55, detail);
-		vec3 ink = mix(fogInk, ridge, clamp(fold * 0.40 + rim * 0.50, 0.0, 1.0));
-		ink = mix(ink, green, grown * mix(0.65, 0.90, darkMode));
-		gl_FragColor = vec4(ink, alpha * brainMix);
+		float relief = mix(pow(1.0 - light, 1.7), pow(light, 1.35), darkMode);
+		float alpha = 0.055 + 0.25 * relief + 0.25 * rim + 0.12 * fold + recess * mix(0.27, -0.13, darkMode);
+		alpha += grown * (0.18 + 0.10 * light + 0.10 * fold);
+		alpha *= mix(1.0, 0.69, detail);
+		vec3 ink = mix(fogInk, ridge, clamp(fold * 0.45 + rim * 0.75 + recess * 0.64, 0.0, 1.0));
+		ink = mix(ink, green, grown * mix(0.64, 0.85, darkMode));
+		gl_FragColor = vec4(ink, max(0.0, alpha) * brainMix);
 	}
 `;
 

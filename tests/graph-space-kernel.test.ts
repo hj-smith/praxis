@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { loadBrainAnatomy } from "../src/core/graph-brain-anatomy.ts";
 import { BRAIN_FIBER_STEPS, brainWave, buildBrainCoverage } from "../src/core/graph-brain-kernel.ts";
 import { buildSpaceGeometry, buildSpaceTerrain, sampleSpaceTerrain, terrainExtent, type SpaceInput } from "../src/core/graph-space-kernel.ts";
 
 const createdAt = "2026-12-01T00:00:00.000Z";
+const anatomy = await loadBrainAnatomy();
 const input: SpaceInput = {
 	nodes: [
 		{ id: "a", name: "甲", createdAt, point: { x: -2, y: 0 }, plate: "p1" },
@@ -27,7 +29,7 @@ const input: SpaceInput = {
 };
 
 test("one positioned proposition retains its ID, depth and distinct downstream influence in every shape", () => {
-	const graph = buildSpaceGeometry(input);
+	const graph = buildSpaceGeometry(input, anatomy);
 	assert.deepEqual([...graph.levels.subarray(0, 5)], [0, 0, 1, 2, 3]);
 	assert.deepEqual([...graph.importance], [3, 3, 2, 1, 0]);
 	const index = graph.ids.indexOf("arg_abc");
@@ -38,7 +40,7 @@ test("one positioned proposition retains its ID, depth and distinct downstream i
 });
 
 test("a historical ridge rises only once the recorded predecessors and conclusion are present", () => {
-	const geometry = buildSpaceGeometry(input);
+	const geometry = buildSpaceGeometry(input, anatomy);
 	const count = input.nodes.length;
 	const learning = new Float32Array(count), due = new Float32Array(count);
 	const before = buildSpaceTerrain({ geometry, active: ["a", "b", "c"], chains: [], learning, due });
@@ -51,7 +53,7 @@ test("a historical ridge rises only once the recorded predecessors and conclusio
 });
 
 test("ridge color follows active learning, due evidence and financial region membership", () => {
-	const geometry = buildSpaceGeometry(input);
+	const geometry = buildSpaceGeometry(input, anatomy);
 	const learning = Float32Array.of(0, 0, 0.7, 0, 0), due = Float32Array.of(0, 0, 1, 0, 0);
 	const active = ["a", "b", "c", "d", "e"];
 	const field = buildSpaceTerrain({ geometry, active, chains: input.chains, learning, due });
@@ -70,7 +72,7 @@ test("ridge color follows active learning, due evidence and financial region mem
 test("cortex keeps the shared IDs, reserves an independent right lobe and joins halves through the center", () => {
 	const layout = buildSpaceGeometry({ ...input, regions: [...input.regions,
 		{ id: "physical", name: "物理化学", members: ["a", "b", "c"], kind: "continent" },
-	] });
+	] }, anatomy);
 	const { brain, edges, ids } = layout;
 	assert.deepEqual(ids.slice(0, 5), input.nodes.map(({ id }) => id));
 	assert.equal(brain.sides.slice(0, 5).filter((side) => side === 1).length, 3);
@@ -86,7 +88,7 @@ test("cortex keeps the shared IDs, reserves an independent right lobe and joins 
 });
 
 test("only graded cortex coverage thickens and recorded review waves follow real premises", () => {
-	const { brain, edges } = buildSpaceGeometry(input);
+	const { brain, edges } = buildSpaceGeometry(input, anatomy);
 	const before = buildBrainCoverage(brain, Uint8Array.of(1, 0, 0, 0, 0));
 	const after = buildBrainCoverage(brain, Uint8Array.of(1, 1, 1, 1, 1));
 	assert.ok(before.some((value) => value > 0));
