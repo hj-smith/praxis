@@ -1,0 +1,229 @@
+import type { GraphChain, GraphNode } from "./contracts.ts";
+import { graphElevations } from "./graph-terrain-kernel.ts";
+
+export type SpaceShape = "flat" | "mountain" | "stars";
+export type SpaceInk = "stage" | "memory" | "growth" | "source";
+export type SpacePosition = { x: number; y: number };
+type PositionedNode = Pick<GraphNode, "id" | "name" | "createdAt"> & { point: SpacePosition; plate?: string };
+export type SpaceRegion = { id: string; name: string; members: readonly string[]; kind: "plate" | "continent" };
+export type SpaceChain = Pick<GraphChain, "id" | "premises" | "conclusion"> & { point?: SpacePosition };
+export type SpaceBridge = { id: string; from: string; to: string };
+export type SpaceInput = {
+	nodes: PositionedNode[];
+	chains: SpaceChain[];
+	regions: SpaceRegion[];
+	bridges: readonly SpaceBridge[];
+};
+
+export type SpaceEdge = {
+	from: number;
+	to: number;
+	kind: "chain" | "junction" | "bridge" | "bundle";
+	id: string;
+	strength: number;
+};
+export type SpaceGeometry = {
+	positions: Float32Array;
+	parents: Float32Array;
+	importance: Float32Array;
+	levels: Float32Array;
+	labels: { id: string; name: string; point: number; kind: "node" | SpaceRegion["kind"]; count: number }[];
+	ids: string[];
+	edges: SpaceEdge[];
+	width: number;
+	depth: number;
+	maxLevel: number;
+	ridges: Float32Array;
+	washes: Float32Array;
+};
+
+export const SPACE_SPAN = 800;
+export const SPACE_HEIGHT = 215;
+export const TERRAIN_SIZE = 224;
+const TERRAIN_MARGIN = 130;
+const TERRAIN_RADIUS = 118;
+export const terrainExtent = (span: number) => span + TERRAIN_MARGIN * 2;
+
+export function buildSpaceGeometry({ nodes, chains, regions, bridges }: SpaceInput): SpaceGeometry {
+	let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+	for (const { point } of nodes) {
+		left = Math.min(left, point.x); right = Math.max(right, point.x);
+		top = Math.min(top, point.y); bottom = Math.max(bottom, point.y);
+	}
+	if (!nodes.length) left = right = top = bottom = 0;
+	const scale = SPACE_SPAN / Math.max(right - left, bottom - top, 1);
+	const width = Math.max(20, (right - left) * scale), depth = Math.max(20, (bottom - top) * scale);
+	const ids = nodes.map(({ id }) => id);
+	const nodeIndex = new Map(ids.map((id, i) => [id, i]));
+	const validChains = chains.filter(({ premises, conclusion }) =>
+		premises.length && nodeIndex.has(conclusion) && premises.every((id) => nodeIndex.has(id)));
+	const elevations = graphElevations(nodes, validChains.flatMap(({ premises, conclusion }) => premises.map((from) => ({ from, to: conclusion }))));
+	const positions: number[] = [], levels: number[] = [], parents: number[] = [], importance: number[] = [];
+	const labels: SpaceGeometry["labels"] = [];
+	let maxLevel = 0;
+	const world = (point: SpacePosition, y: number) => [(point.x - (left + right) / 2) * scale, y, (point.y - (top + bottom) / 2) * scale];
+	for (const node of nodes) {
+		const { level, elevation } = elevations.get(node.id)!;
+		maxLevel = Math.max(maxLevel, level);
+		labels.push({ id: node.id, name: node.name, point: labels.length, kind: "node", count: 0 });
+		const p = world(node.point, elevation * SPACE_HEIGHT);
+		positions.push(...p);
+		parents.push(...p);
+		levels.push(level);
+	}
+
+	const outgoing = nodes.map(() => new Set<number>());
+	const birthParent = new Map<number, number>();
+	const edges: SpaceEdge[] = [];
+	const plateByMember = new Map<number, string>();
+	const regionIndex = new Map<string, number>();
+	for (const region of regions) {
+		const members = region.members.flatMap((id) => nodeIndex.has(id) ? [nodeIndex.get(id)!] : []);
+		if (!members.length) continue;
+		const point = positions.length / 3;
+		const center = [0, 0, 0];
+		for (const index of members) {
+			for (let axis = 0; axis < 3; axis++) center[axis]! += positions[index * 3 + axis]! / members.length;
+			if (region.kind === "plate" && nodes[index]!.plate === region.id) plateByMember.set(index, region.id);
+		}
+		positions.push(...center); parents.push(...center); levels.push(0);
+		ids.push(region.id);
+		regionIndex.set(region.id, point);
+		labels.push({ id: region.id, name: region.name, point, kind: region.kind, count: members.length });
+	}
+	const bundles = new Map<string, SpaceEdge>();
+	for (const chain of validChains) {
+		const conclusion = nodeIndex.get(chain.conclusion)!;
+		const premises = chain.premises.map((id) => nodeIndex.get(id)!);
+		for (const premise of premises) {
+			outgoing[premise]!.add(conclusion);
+			const current = birthParent.get(conclusion);
+			if (levels[premise]! < levels[conclusion]! && (current === undefined || levels[premise]! > levels[current]!)) {
+				birthParent.set(conclusion, premise);
+			}
+			const from = regionIndex.get(plateByMember.get(premise) ?? "");
+			const to = regionIndex.get(plateByMember.get(conclusion) ?? "");
+			if (from !== undefined && to !== undefined && from !== to) {
+				const key = `${from}:${to}`;
+				const existing = bundles.get(key);
+				if (existing) existing.strength++;
+				else bundles.set(key, { from, to, kind: "bundle", id: key, strength: 1 });
+			}
+		}
+		if (premises.length === 1) {
+			edges.push({ from: premises[0]!, to: conclusion, id: chain.id, kind: "chain", strength: 1 });
+			continue;
+		}
+		const index = positions.length / 3;
+		const highest = Math.max(...premises.map((i) => positions[i * 3 + 1]!));
+		const height = (highest + positions[conclusion * 3 + 1]!) * 0.5;
+		const p = chain.point ? world(chain.point, height) : [
+			(premises.reduce((sum, i) => sum + positions[i * 3]!, 0) / premises.length + positions[conclusion * 3]!) * 0.5,
+			height,
+			(premises.reduce((sum, i) => sum + positions[i * 3 + 2]!, 0) / premises.length + positions[conclusion * 3 + 2]!) * 0.5,
+		];
+		ids.push(chain.id); positions.push(...p); parents.push(...p); levels.push(levels[conclusion]!);
+		for (const from of premises) edges.push({ from, to: index, id: chain.id, kind: "junction", strength: 1 });
+		edges.push({ from: index, to: conclusion, id: chain.id, kind: "chain", strength: 1 });
+	}
+	for (const [node, parent] of birthParent) {
+		for (let axis = 0; axis < 3; axis++) parents[node * 3 + axis] = positions[parent * 3 + axis]!;
+	}
+	for (const { id, from, to } of bridges) {
+		if (nodeIndex.has(from) && nodeIndex.has(to)) edges.push({ from: nodeIndex.get(from)!, to: nodeIndex.get(to)!, id, kind: "bridge", strength: 1 });
+	}
+	edges.push(...bundles.values());
+	// Count distinct reachable conclusions. Typed visitation marks avoid constructing a Set per point.
+	const seen = new Uint32Array(nodes.length);
+	const queue: number[] = [];
+	for (let i = 0; i < nodes.length; i++) {
+		const mark = i + 1;
+		queue.length = 0; queue.push(i); seen[i] = mark;
+		for (const id of queue) for (const next of outgoing[id]!) {
+			if (seen[next] === mark) continue;
+			seen[next] = mark; queue.push(next);
+		}
+		importance.push(queue.length - 1);
+	}
+	const rows = 38, columns = 170;
+	const ridges = new Float32Array(rows * (columns - 1) * 6);
+	const washes = new Float32Array(rows * (columns - 1) * 18);
+	for (let row = 0; row < rows; row++) {
+		const z = (row / (rows - 1) - 0.5) * terrainExtent(depth);
+		for (let column = 1; column < columns; column++) {
+			const a = ((column - 1) / (columns - 1) - 0.5) * terrainExtent(width);
+			const b = (column / (columns - 1) - 0.5) * terrainExtent(width);
+			const i = row * (columns - 1) + column - 1;
+			ridges.set([a, 1, z, b, 1, z], i * 6);
+			washes.set([a, 0, z, a, 1, z, b, 0, z, a, 1, z, b, 1, z, b, 0, z], i * 18);
+		}
+	}
+	return { positions: Float32Array.from(positions), parents: Float32Array.from(parents),
+		levels: Float32Array.from(levels), importance: Float32Array.from(importance), ids, edges, labels, width, depth, maxLevel, ridges, washes };
+}
+
+export type TerrainInput = {
+	geometry: SpaceGeometry;
+	active: readonly string[];
+	chains: SpaceChain[];
+	learning: Float32Array;
+	weakness: Float32Array;
+	fog: Float32Array;
+};
+
+/** Fixed grid and compact radial splats. Pixels outside all neighborhoods stay paper. */
+export function buildSpaceTerrain({ geometry, active, chains, learning, weakness, fog }: TerrainInput) {
+	const activeNodes = active.map((id) => ({ id }));
+	const levels = graphElevations(activeNodes, chains.flatMap(({ premises, conclusion }) => premises.map((from) => ({ from, to: conclusion }))));
+	const side = TERRAIN_SIZE;
+	const field = new Float32Array(side * side * 4);
+	const weights = new Float32Array(side * side), inkWeights = new Float32Array(side * side);
+	const width = terrainExtent(geometry.width), depth = terrainExtent(geometry.depth);
+	const stepX = width / (side - 1), stepY = depth / (side - 1);
+	const rx = Math.ceil(TERRAIN_RADIUS / stepX), ry = Math.ceil(TERRAIN_RADIUS / stepY);
+	const nodeCount = geometry.importance.length;
+	for (let i = 0; i < nodeCount; i++) {
+		const id = geometry.ids[i]!;
+		const elevation = levels.get(id);
+		if (!elevation) continue;
+		const x = (geometry.positions[i * 3]! + width / 2) / stepX;
+		const y = (geometry.positions[i * 3 + 2]! + depth / 2) / stepY;
+		const centerX = Math.round(x), centerY = Math.round(y);
+		const level = elevation.level / Math.max(geometry.maxLevel, 1);
+		for (let iy = Math.max(0, centerY - ry); iy <= Math.min(side - 1, centerY + ry); iy++) {
+			const dy = ((iy - y) * stepY / TERRAIN_RADIUS) ** 2;
+			for (let ix = Math.max(0, centerX - rx); ix <= Math.min(side - 1, centerX + rx); ix++) {
+				const d = ((ix - x) * stepX / TERRAIN_RADIUS) ** 2 + dy;
+				if (d >= 1) continue;
+				const at = iy * side + ix;
+				const weight = (1 - d) ** 2 / (0.105 + d);
+				const inkWeight = Math.max(0, 1 - d * 3.5) ** 2;
+				weights[at]! += weight;
+				inkWeights[at]! += inkWeight;
+				field[at * 4]! += weight * (level ** 1.20);
+				field[at * 4 + 1]! += inkWeight * learning[i]!;
+				field[at * 4 + 2]! += inkWeight * weakness[i]!;
+				field[at * 4 + 3]! += inkWeight * fog[i]!;
+			}
+		}
+	}
+	for (let i = 0; i < weights.length; i++) {
+		const weight = weights[i]!;
+		const inkWeight = inkWeights[i]!;
+		const height = weight ? (field[i * 4]! / weight) ** (1 / 1.20) : 0;
+		field[i * 4] = height * Math.min(1, Math.sqrt(weight)) * 1.25;
+		for (let channel = 1; channel < 4; channel++) field[i * 4 + channel]! /= Math.max(0.45, inkWeight);
+	}
+	return field;
+}
+
+export function sampleSpaceTerrain(field: Float32Array, width: number, depth: number, x: number, z: number) {
+	const gx = Math.max(0, Math.min(TERRAIN_SIZE - 1, (x / width + 0.5) * (TERRAIN_SIZE - 1)));
+	const gy = Math.max(0, Math.min(TERRAIN_SIZE - 1, (z / depth + 0.5) * (TERRAIN_SIZE - 1)));
+	const x0 = Math.min(TERRAIN_SIZE - 2, Math.floor(gx)), y0 = Math.min(TERRAIN_SIZE - 2, Math.floor(gy));
+	const offset = (y0 * TERRAIN_SIZE + x0) * 4;
+	const tx = gx - x0, ty = gy - y0;
+	const a = field[offset]! * (1 - tx) + field[offset + 4]! * tx;
+	const b = field[offset + TERRAIN_SIZE * 4]! * (1 - tx) + field[offset + (TERRAIN_SIZE + 1) * 4]! * tx;
+	return (a * (1 - ty) + b * ty) * SPACE_HEIGHT;
+}

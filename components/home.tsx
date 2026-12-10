@@ -183,7 +183,7 @@ export function Home({
 	};
 
 	return (
-		<div className="lh-home relative h-dvh [&:has([data-graph-focused=true])_[data-graph-start-panels]]:hidden" data-graph-page={graphPage}>
+		<div className="lh-home relative h-dvh [&:has([data-graph-focused=true])_[data-graph-start-panels]]:hidden [&:has([data-testid=graph-paper-space])_[data-graph-start-panels]]:hidden [&:has([data-testid=graph-paper-space])_.lh-home-composer]:hidden" data-graph-page={graphPage}>
 			{/* Window-drag strip (merged chrome, owner 2026-09-17): a dedicated
 			    mask element, deliberately FIRST in the DOM. Electron's app-region
 			    mask resolves by DOM order — a no-drag element subtracts only drag

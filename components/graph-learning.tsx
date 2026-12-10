@@ -83,13 +83,14 @@ export function useLearningStart(withJourney?: (href: string) => string) {
 	};
 }
 
-export function NodeLearningActions({ node, selected, due, previousLessonId, withJourney, tutorRef }: {
+export function NodeLearningActions({ node, selected, due, previousLessonId, withJourney, tutorRef, fromMap }: {
 	node?: Pick<GraphContextPick, "id" | "name">;
 	selected?: Picks;
 	due?: boolean;
 	previousLessonId?: string;
 	withJourney?: (href: string) => string;
 	tutorRef?: React.Ref<HTMLButtonElement>;
+	fromMap?: boolean;
 }) {
 	const t = useT();
 	const { busy, run, start, feedback } = useLearningStart(withJourney);
@@ -98,7 +99,10 @@ export function NodeLearningActions({ node, selected, due, previousLessonId, wit
 	const begin = (mode: Mode) => void run(async () => {
 		const picks = node
 			? (await readLesson<{ propositions: Picks }>(`?node=${encodeURIComponent(node.id)}&mode=${mode}`)).propositions
-			: selected ?? [];
+			: fromMap ? (await Promise.all((selected ?? []).map(async ({ id }) => {
+				const { propositions } = await readLesson<{ propositions: Picks }>(`?node=${encodeURIComponent(id)}&mode=practice`);
+				return propositions.find((item) => item.id === id);
+			}))).filter((item) => item !== undefined) : selected ?? [];
 		if (!picks.length) throw new Error("No propositions selected");
 		const title = node
 			? t(mode === "teach" ? "graph.learn.teachTitle" : "graph.learn.practiceTitle", { name: node.name })
@@ -114,10 +118,10 @@ export function NodeLearningActions({ node, selected, due, previousLessonId, wit
 			const href = `/chat/${encodeURIComponent(previousLessonId)}`;
 			router.push(withJourney?.(href) ?? href);
 		}}>
-			{node ? t(previousLessonId ? "graph.learn.resume" : "graph.learn.teach") : t("graph.learn.teachSelected", { n: count })}
+		{fromMap && !node ? "学这一片" : node && fromMap && !previousLessonId ? "从这里上课" : node ? t(previousLessonId ? "graph.learn.resume" : "graph.learn.teach") : t("graph.learn.teachSelected", { n: count })}
 		</button>
 		<button type="button" className={buttonClass} disabled={busy} onClick={() => begin("practice")}>
-			{node ? t(due ? "graph.learn.review" : "graph.learn.practice") : t("graph.learn.practiceSelected", { n: count })}
+			{fromMap ? node ? "复习这个点" : "考考这一片" : node ? t(due ? "graph.learn.review" : "graph.learn.practice") : t("graph.learn.practiceSelected", { n: count })}
 		</button>
 		{feedback}
 	</div>;
@@ -191,11 +195,13 @@ export function setGraphNodeKnown(nodeId: string, known: boolean) {
 	return lightAction<{ known: boolean }>("known", nodeId, AbortSignal.timeout(15_000), { known });
 }
 
-export function GraphLearningDrawer({ node, canLearn, known, knownBusy, routeOpen, due, stage, previousLessonId, onClose, onUpdated, onKnown, withJourney, premises, onNeighbor, routeAction, footer, confusions, pins, source, children }: {
+export function GraphLearningDrawer({ node, canLearn, known, knownBusy, routeOpen, due, stage, previousLessonId, onClose, onUpdated, onKnown, withJourney, premises, onNeighbor, routeAction, footer, confusions, pins, source, sourceHref, fromMap, children }: {
 	node: Pick<GraphContextPick, "id" | "name"> & { statement?: string };
 	confusions?: readonly StudyNode[];
 	pins?: GraphPin[];
 	source?: React.ReactNode;
+	sourceHref?: string;
+	fromMap?: boolean;
 	canLearn: boolean;
 	known: boolean;
 	knownBusy: boolean;
@@ -300,12 +306,14 @@ export function GraphLearningDrawer({ node, canLearn, known, knownBusy, routeOpe
 					className="size-11 shrink-0 rounded-md text-xl text-muted-foreground hover:bg-accent">×</button>
 			</div>
 			{canLearn && <div className="flex flex-wrap items-center gap-1.5">
-				<NodeLearningActions node={node} due={due} previousLessonId={previousLessonId} withJourney={withJourney} tutorRef={tutor} />
+				<NodeLearningActions node={node} due={due} previousLessonId={previousLessonId} withJourney={withJourney} tutorRef={tutor} fromMap={fromMap} />
+				{sourceHref && <Link className={buttonClass} href={sourceHref}>看出处</Link>}
 				<button type="button" className={buttonClass} onClick={() => openPanel("quiz")}>{t(known ? "graph.learn.confirm" : "graph.learn.quiz")}</button>
 				<button type="button" className={buttonClass} onClick={() => openPanel("ask")}>{t("graph.learn.ask")}</button>
 				<button type="button" className={buttonClass} aria-pressed={known} disabled={!!busy || knownBusy}
 					onClick={onKnown}>{t(known ? "graph.learn.unmark" : "graph.learn.known")}</button>
 			</div>}
+			{!canLearn && sourceHref && <Link className={buttonClass} href={sourceHref}>看出处</Link>}
 			{routeAction}
 		</header>
 		<div ref={scroller} className={`min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 ${level === 0 ? "hidden sm:block" : ""}`}>

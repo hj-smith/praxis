@@ -14,6 +14,7 @@ export interface GraphTimelineProps {
 	onChange: (value: number) => void;
 	history?: GraphHistoryPayload;
 	onSelectEvent?: (event: GraphHistoryEvent) => void;
+	onPlaybackBeat?: (at: number, events: readonly GraphHistoryEvent[], duration: number) => void;
 }
 
 type TimeRange = { from: number; to: number };
@@ -30,7 +31,7 @@ function localDateInput(at: number): string {
 	return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
 }
 
-export function GraphTimeline({ start, end, value, onChange, history, onSelectEvent }: GraphTimelineProps) {
+export function GraphTimeline({ start, end, value, onChange, history, onSelectEvent, onPlaybackBeat }: GraphTimelineProps) {
 	const { locale } = useI18n();
 	const copy = graphHistoryCopy(locale);
 	const id = useId();
@@ -45,7 +46,7 @@ export function GraphTimeline({ start, end, value, onChange, history, onSelectEv
 	const [rangeError, setRangeError] = useState(false);
 	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const [pageSize, setPageSize] = useState(PAGE_SIZE);
-	const [playback, setPlayback] = useState<{ from: number; to: number } | null>(null);
+	const [playback, setPlayback] = useState<{ from: number; to: number; events: GraphHistoryEvent[] } | null>(null);
 	const validBounds = isTime(start) && isTime(end) && start <= end;
 	const windowFrom = validBounds ? clamp(range?.from ?? start, start, end) : null;
 	const windowTo = validBounds ? clamp(range?.to ?? end, windowFrom!, end) : null;
@@ -76,6 +77,7 @@ export function GraphTimeline({ start, end, value, onChange, history, onSelectEv
 	const next = cursor === null ? undefined : visibleEvents.find((event) => event.at > cursor);
 	const selected = visibleEvents.find((event) => event.id === selectedId && event.at === cursor);
 	const emitChange = useEffectEvent((at: number) => onChange(at));
+	const emitBeat = useEffectEvent((at: number, entries: GraphHistoryEvent[], duration: number) => onPlaybackBeat?.(at, entries, duration));
 
 	useEffect(() => {
 		if (view === "expanded") closeRef.current?.focus();
@@ -86,6 +88,24 @@ export function GraphTimeline({ start, end, value, onChange, history, onSelectEv
 
 	useEffect(() => {
 		if (playback === null) return;
+		if (playback.events.length) {
+			const beats = new Map<number, GraphHistoryEvent[]>();
+			for (const event of playback.events) {
+				const entries = beats.get(event.at);
+				if (entries) entries.push(event); else beats.set(event.at, [event]);
+			}
+			const sequence = [...beats];
+			const duration = Math.max(115, Math.min(790, PLAYBACK_DURATION_MS / sequence.length));
+			let step = 0, timer = 0;
+			const advance = () => {
+				const beat = sequence[step++];
+				if (!beat) { emitChange(playback.to); setPlayback(null); return; }
+				emitBeat(beat[0], beat[1], duration);
+				timer = window.setTimeout(advance, duration);
+			};
+			timer = window.setTimeout(advance, 0);
+			return () => window.clearTimeout(timer);
+		}
 		const beganAt = performance.now();
 		let frame = 0;
 		const advance = (now: number) => {
@@ -139,7 +159,7 @@ export function GraphTimeline({ start, end, value, onChange, history, onSelectEv
 		if (windowFrom === null || windowTo === null || cursor === null || windowTo <= windowFrom) return;
 		const from = cursor < windowFrom || cursor >= windowTo ? windowFrom : cursor;
 		onChange(from);
-		setPlayback({ from, to: windowTo });
+		setPlayback({ from, to: windowTo, events: onPlaybackBeat ? visibleEvents.filter(({ at }) => at >= from && at <= windowTo) : [] });
 		setView("transport");
 	}
 	function returnPresent() {

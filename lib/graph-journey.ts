@@ -1,4 +1,5 @@
 import { nanoid } from "nanoid";
+import type { SpaceInk, SpaceShape } from "../src/core/graph-space-kernel.ts";
 
 export interface GraphRouteJourney {
 	target: string;
@@ -17,6 +18,7 @@ export interface GraphJourneyView {
 	folders: string[];
 	terrain: boolean;
 	perspective: boolean;
+	space?: { shape: SpaceShape; ink: SpaceInk };
 	camera: { x: number; y: number; k: number } | null;
 }
 
