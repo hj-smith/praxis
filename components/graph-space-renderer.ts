@@ -6,6 +6,7 @@ import { FIRE_HOPS } from "../src/core/graph-learning.ts";
 import { GRAPH_STAGE, graphStarFlags } from "../src/core/graph-star-kernel.ts";
 import { sampleSpaceTerrain, SPACE_HEIGHT, TERRAIN_SIZE, terrainExtent, type SpaceChain, type SpaceGeometry, type SpaceInk, type SpaceShape } from "../src/core/graph-space-kernel.ts";
 import type { NodeLearnState, TerrainMemoryBand } from "../src/core/graph-terrain.ts";
+import { CortexSurface, NO_HIT, SpaceOrbit } from "./graph-space-orbit";
 import { computeGraphSpaceLineage } from "./graph-space-3d";
 import { brainFragment, brainVertex, fiberFragment, fiberVertex, lineFragment, lineVertex, pointFragment, pointVertex, washFragment, washVertex } from "./graph-space-shaders";
 
@@ -33,7 +34,7 @@ export type SpacePaint = {
 
 type Point2 = { x: number; y: number };
 type LabelBox = { x: number; y: number; w: number; h: number };
-export type SpaceCamera = { position: [number, number, number]; target: [number, number, number] };
+export type SpaceCamera = { position: [number, number, number]; target: [number, number, number]; orientation?: [number, number, number, number] };
 type Callbacks = { select: (id: string | null) => void; context: (id: string, point: Point2) => void; lift: () => void; ready: () => void; lost: () => void; area: (ids: string[]) => void };
 
 const palette = (dark: boolean) => dark ? {
@@ -80,6 +81,21 @@ export class PaperGraphSpace {
 	private renderer: THREE.WebGLRenderer;
 	private camera = new THREE.PerspectiveCamera(46, 1, 0.8, 8500);
 	private controls: CameraControls;
+	private orbit = new SpaceOrbit(this.camera, () => this.visibleView(), (ray, limit) => this.surfaceHit(ray, limit));
+	private brainMesh?: BrainMesh;
+	private brainSurface?: CortexSurface;
+	private meshBounds = new THREE.Box3();
+	private terrainBounds = new THREE.Box3();
+	private worldRay = new THREE.Ray();
+	private workPoint = new THREE.Vector3();
+	private facingPoint = new THREE.Vector3();
+	private witness = -1;
+	private visibleProjection = new THREE.Matrix4();
+	private pointers = new Map<number, Point2>();
+	private gesture?: { mode: "orbit" | "pan" | "pinch"; at: number; moved: boolean };
+	private grabbed = false;
+	private wheelPoint?: { point: THREE.Vector3; x: number; y: number; at: number };
+	private prevOrbitPose?: ReturnType<SpaceOrbit["pose"]>;
 	private scene = new THREE.Scene();
 	private context: CanvasRenderingContext2D;
 	private observer: ResizeObserver;
@@ -108,6 +124,13 @@ export class PaperGraphSpace {
 	private pointIndex = new Map<string, number>();
 	private labelOrder: SpaceGeometry["labels"] = [];
 	private labelQueue: SpaceGeometry["labels"] = [];
+	private brainLabels: SpaceGeometry["labels"] = [];
+	private brainRegions: SpaceGeometry["labels"] = [];
+	private brainLabelCells = new Uint8Array();
+	private cortexSight = new Float32Array();
+	private labelsPending = false;
+	private sightBudget = 0;
+	private brainMetrics = new Map<string, { text: string; width: number }>();
 	private regionDetails = new Map<number, { count: number; maximum: number; peak: number }>();
 	private peaks = new Set<number>();
 	private labelBoxes: LabelBox[] = Array.from({ length: 40 }, () => ({ x: 0, y: 0, w: 0, h: 0 }));
@@ -201,7 +224,6 @@ export class PaperGraphSpace {
 		const canvas = this.renderer.domElement;
 		canvas.className = "absolute inset-0 block h-full w-full touch-none outline-none";
 		canvas.tabIndex = 0;
-		canvas.setAttribute("aria-label", "知识图谱。滚轮缩放，拖动平移，右键拖动旋转，按 Home 看全图");
 		host.prepend(canvas);
 		this.controls = new CameraControls(this.camera, canvas);
 		const action = CameraControls.ACTION;
@@ -216,15 +238,17 @@ export class PaperGraphSpace {
 		this.controls.maxPolarAngle = 1.44;
 		this.controls.minDistance = 12;
 		this.controls.maxDistance = 6100;
+		this.configureInput();
 		for (const event of ["control", "transitionstart", "wake"] as const) this.controls.addEventListener(event, this.requestFrame);
 		canvas.addEventListener("pointerdown", this.onDown, true);
 		canvas.addEventListener("pointermove", this.onMove);
-		canvas.addEventListener("wheel", this.stopTurn, { passive: true });
+		canvas.addEventListener("wheel", this.onWheel, { passive: false, capture: true });
 		canvas.addEventListener("pointerleave", this.onLeave);
 		canvas.addEventListener("pointerup", this.onUp);
-		canvas.addEventListener("pointercancel", this.onLeave);
+		canvas.addEventListener("pointercancel", this.onCancel);
+		canvas.addEventListener("lostpointercapture", this.onCancel);
+		canvas.addEventListener("dblclick", this.onDouble);
 		canvas.addEventListener("contextmenu", (event) => event.preventDefault());
-		canvas.addEventListener("wheel", this.stopFlight, { passive: true });
 		canvas.addEventListener("keydown", this.onKey);
 		canvas.addEventListener("webglcontextlost", this.callbacks.lost);
 		this.observer = new ResizeObserver(this.resize);
@@ -240,6 +264,7 @@ export class PaperGraphSpace {
 		this.uniforms.viewport.value.set(this.width, this.height);
 		this.camera.aspect = this.width / this.height;
 		this.camera.updateProjectionMatrix();
+		if (this.geometry) this.fitGeometry();
 		this.renderer.setPixelRatio(dpr);
 		this.renderer.setSize(this.width, this.height, false);
 		this.labels.width = Math.round(this.width * dpr);
@@ -250,6 +275,11 @@ export class PaperGraphSpace {
 		this.dueContext.setTransform(dpr, 0, 0, dpr, 0, 0);
 		this.requestFrame();
 	};
+
+	private fitGeometry() {
+		const { width, depth } = this.geometry!;
+		this.fittedDistance = Math.max(depth, width / Math.max(this.camera.aspect, 0.45)) / (2 * Math.tan(THREE.MathUtils.degToRad(23))) * 1.20;
+	}
 
 	setGeometry(g: SpaceGeometry, mesh: BrainMesh) {
 		const first = !this.geometry;
@@ -263,6 +293,13 @@ export class PaperGraphSpace {
 			shell.setIndex(new THREE.BufferAttribute(mesh.indexes, 1));
 		}
 		this.geometry = g;
+		this.cortexSight = new Float32Array(g.importance.length * 5);
+		if (first) {
+			this.brainMesh = mesh;
+			this.meshBounds.setFromBufferAttribute(this.cortex.geometry.getAttribute("position") as THREE.BufferAttribute);
+			this.meshBounds.expandByScalar(2.2);
+		}
+		this.updateBounds();
 		this.pointIndex = new Map(g.ids.map((id, i) => [id, i]));
 		this.labelOrder = g.labels.slice().sort((a, b) => (g.importance[b.point] ?? 0) - (g.importance[a.point] ?? 0) || b.count - a.count);
 		this.regionDetails.clear();
@@ -286,10 +323,13 @@ export class PaperGraphSpace {
 		this.wash.geometry.dispose();
 		this.wash.geometry = wash;
 		this.datum = Infinity;
-		this.fittedDistance = Math.max(g.depth, g.width / Math.max(this.camera.aspect, 0.45)) / (2 * Math.tan(THREE.MathUtils.degToRad(23))) * 1.20;
+		this.fitGeometry();
 		if (first && this.initialCamera) {
 			this.lastSelected = this.paint?.selected ?? null;
-			void this.controls.setLookAt(...this.initialCamera.position, ...this.initialCamera.target, false);
+			const { position, target, orientation } = this.initialCamera;
+			if (this.shape === "flat") void this.controls.setLookAt(...position, ...target, false);
+			else if (orientation) this.orbit.go({ position: new THREE.Vector3(...position), target: new THREE.Vector3(...target), rotation: new THREE.Quaternion(...orientation) });
+			else this.reset(false);
 		} else if (first) {
 			this.reset(false);
 			if (this.shape === "brain") this.startTurn(0);
@@ -408,6 +448,25 @@ export class PaperGraphSpace {
 			(label.kind === "continent" || this.peaks.has(label.point) || this.near.has(label.id) ? importantLabels : remainingLabels).push(label);
 		}
 		this.labelQueue = importantLabels.concat(remainingLabels);
+		if (previous?.active !== paint.active) this.updateBounds();
+		const degrees = new Uint32Array(g.importance.length);
+		for (const { conclusion, premises } of paint.chains) {
+			const to = this.pointIndex.get(conclusion);
+			if (to !== undefined) degrees[to]! += premises.length;
+			for (const id of premises) {
+				const from = this.pointIndex.get(id);
+				if (from !== undefined) degrees[from]!++;
+			}
+		}
+		const rank = (id: string) => id === paint.selected ? 4 : this.near.has(id) || this.cone.has(id) ? 3
+			: paint.due?.has(id) || paint.states.get(id)?.dueRing ? 2 : paint.states.get(id)?.stage === "lit" ? 1 : 0;
+		this.brainLabels = g.labels.filter(({ kind, id }) => kind === "node" && paint.active.has(id))
+			.map(label => ({ label, rank: rank(label.id) }))
+			.sort((a, b) => b.rank - a.rank || degrees[b.label.point]! - degrees[a.label.point]! || a.label.point - b.label.point)
+			.map(({ label }) => label);
+		this.brainRegions = this.labelOrder.filter(({ kind, point, finance, members }) =>
+			this.regionDetails.has(point) && (kind === "plate" || kind === "continent" && finance && !this.labelOrder.some(label =>
+				label.kind === "plate" && label.members?.some(index => g.finance[index]))));
 		const shape = this.points.geometry.getAttribute("shapeData");
 		const states = this.points.geometry.getAttribute("stateData");
 		const colors = this.points.geometry.getAttribute("inkColor");
@@ -528,33 +587,98 @@ export class PaperGraphSpace {
 
 	setShape(shape: SpaceShape) {
 		if (shape === this.shape) return;
-		const wasBrain = this.shape === "brain", isBrain = shape === "brain";
-		const previousShape = this.shape;
+		const previous = this.shape;
 		this.shape = shape;
-		this.stopTurn();
+		this.configureInput();
+		this.stopFlight();
+		this.pointers.clear();
+		this.gesture = undefined;
+		this.grabbed = false;
+		this.wheelPoint = undefined;
+		this.poseBefore = this.prevOrbitPose = undefined;
 		if (!this.geometry) {
-			this.uniforms.brainMix.value = Number(isBrain);
+			this.uniforms.brainMix.value = Number(shape === "brain");
 			this.uniforms.ground.value = Number(shape === "flat" || shape === "mountain");
 			return;
 		}
-		this.flight = undefined;
+		this.updateBounds();
 		this.motion = { began: performance.now(), ground: this.uniforms.ground.value, brain: this.uniforms.brainMix.value };
-		const angle = ANGLE[shape];
-		if (wasBrain || isBrain) {
-			const target = this.controls.getTarget(new THREE.Vector3(), false);
-			const selected = this.paint?.selected ? this.pointIndex.get(this.paint.selected) : undefined;
-			const fit = this.fitDistance(shape), oldFit = this.fitDistance(previousShape);
-			const distance = clamp(this.controls.distance * (selected === undefined ? fit / oldFit : 1), 12, 6100);
-			if (selected !== undefined) {
-				const previous = this.place(selected, new THREE.Vector3());
-				target.sub(previous).add(this.place(selected, new THREE.Vector3(), Number(isBrain), Number(shape === "mountain" || shape === "flat"), Number(shape !== "flat")));
-			} else target.set(0, isBrain || shape === "flat" ? 0 : SPACE_HEIGHT * 0.21, 0);
-			const azimuth = shape === "flat" ? 0.0001 : isBrain && selected === undefined ? BRAIN_AZIMUTH : this.controls.azimuthAngle;
-			const camera = new THREE.Vector3().setFromSphericalCoords(distance, angle, azimuth).add(target);
-			void this.controls.setLookAt(...camera.toArray(), ...target.toArray(), true);
-			if (isBrain && selected === undefined) this.startTurn(430);
-		} else void this.controls.rotateTo(shape === "flat" ? 0.0001 : this.controls.azimuthAngle, angle, true);
+		this.witness = -1;
+		this.labelsPending = false;
+		const active = this.paint?.selected ? this.pointIndex.get(this.paint.selected) : undefined;
+		if (shape === "flat") this.reset(false);
+		else if (active !== undefined) {
+			this.orbit.go(this.defaultPose());
+			this.focusOrbit(active, false);
+		} else if (previous === "brain" || shape === "brain") {
+			this.reset(true);
+			if (shape === "brain") this.startTurn(580);
+		} else this.reset(true);
 		this.requestFrame();
+	}
+
+	private configureInput() {
+		const flat = this.shape === "flat";
+		this.controls.enabled = flat;
+		this.renderer.domElement.setAttribute("aria-label", flat
+			? "知识图谱。滚轮缩放，拖动平移，右键拖动旋转，按 Home 看全图"
+			: "立体知识图谱。左键转动，右键或按住 Shift 平移，滚轮缩放，双击飞到，按 Home 回全图");
+	}
+
+	private updateBounds() {
+		const g = this.geometry;
+		if (!g) return;
+		this.terrainBounds.min.set(-terrainExtent(g.width) / 2, 0, -terrainExtent(g.depth) / 2);
+		this.terrainBounds.max.set(terrainExtent(g.width) / 2, SPACE_HEIGHT + 2, terrainExtent(g.depth) / 2);
+		if (this.shape === "brain") { this.orbit.bounds.copy(this.meshBounds); return; }
+		const box = this.orbit.bounds.makeEmpty();
+		for (let i = 0; i < g.importance.length; i++) {
+			if (this.paint && !this.paint.active.has(g.ids[i]!)) continue;
+			const point = this.workPoint.fromArray(g.positions, i * 3);
+			point.y += 2;
+			box.expandByPoint(point);
+		}
+		if (box.isEmpty()) box.set(this.terrainBounds.min, this.terrainBounds.max);
+		if (this.shape === "mountain") {
+			box.min.y = 0;
+			box.max.y = SPACE_HEIGHT + 2;
+		}
+		if (box.max.y === box.min.y) box.expandByVector(this.workPoint.set(0, 0.01, 0));
+	}
+
+	private surfaceHit(ray: THREE.Ray, limit: number, first = false) {
+		if (this.shape === "brain" && this.brainMesh) {
+			if (!ray.intersectsBox(this.meshBounds)) return NO_HIT;
+			this.brainSurface ??= new CortexSurface(this.brainMesh.positions, this.brainMesh.indexes);
+			return this.brainSurface.intersect(ray, limit, first);
+		}
+		if (this.shape !== "mountain") return NO_HIT;
+		const p = ray.intersectBox(this.terrainBounds, this.workPoint);
+		if (!p) return NO_HIT;
+		const start = this.terrainBounds.containsPoint(ray.origin) ? 0 : p.distanceTo(ray.origin);
+		if (start >= limit) return NO_HIT;
+		const { x, y } = this.uniforms.fieldExtent.value;
+		const field = this.nextField.image.data as Float32Array;
+		const gap = (t: number) => ray.at(t, this.workPoint).y - sampleSpaceTerrain(field, x, y, this.workPoint.x, this.workPoint.z);
+		const step = Math.min(8, (limit - start) / 12);
+		let previous = start, above = gap(previous) >= 0;
+		for (let t = Math.min(limit, start + step); t > previous; t = Math.min(limit, t + step)) {
+			ray.at(t, this.workPoint);
+			if (!this.terrainBounds.containsPoint(this.workPoint) && this.workPoint.y > SPACE_HEIGHT + 2) return NO_HIT;
+			const within = Math.abs(this.workPoint.x) <= x / 2 && Math.abs(this.workPoint.z) <= y / 2;
+			const current = gap(t);
+			if (above && within && current <= 0) {
+				let lo = previous, hi = t;
+				for (let i = 0; i < 8; i++) {
+					const mid = (lo + hi) / 2;
+					if (gap(mid) > 0) lo = mid; else hi = mid;
+				}
+				return hi;
+			}
+			previous = t; above = current >= 0;
+			if (t === limit) break;
+		}
+		return NO_HIT;
 	}
 
 	private place(i: number, output: THREE.Vector3, brain = this.uniforms.brainMix.value, ground = this.uniforms.ground.value, lift = this.uniforms.lift.value) {
@@ -593,18 +717,72 @@ export class PaperGraphSpace {
 		return p;
 	}
 
-	private pick(x: number, y: number) {
+	private frontness(i: number) {
+		const g = this.geometry!, j = i * 3;
+		const point = this.facingPoint.subVectors(this.camera.position, this.facingPoint.fromArray(g.brain.positions, j));
+		const { normals } = g.brain;
+		return (normals[j]! * point.x + normals[j + 1]! * point.y + normals[j + 2]! * point.z) / Math.max(1, point.length());
+	}
+
+	private pick(x: number, y: number, nearest = false) {
 		if (!this.geometry || !this.paint) return -1;
-		let index = -1, best = 11 ** 2, depth = 1;
+		this.projection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+		let index = -1, best = nearest ? Infinity : (this.shape === "brain" ? 14 : 11) ** 2, depth = 1;
 		for (let i = 0; i < this.geometry.importance.length; i++) {
 			const id = this.geometry.ids[i]!;
 			if (!this.paint.active.has(id)) continue;
 			const p = this.project(i);
+			if (p.z < -1 || p.z > 1 || nearest && (p.x < 0 || p.x > this.width || p.y < 0 || p.y > this.height)) continue;
 			const distance = (p.x - x) ** 2 + (p.y - y) ** 2 + (this.paint.visible.has(id) ? 0 : 10);
-			if (p.z < -1 || p.z > 1 || distance > best + 0.5) continue;
-			if (distance < best - 0.5 || p.z < depth) { index = i; best = distance; depth = p.z; }
+			if (distance > best + 0.5 || this.shape === "brain" && this.frontness(i) <= 0) continue;
+			if (distance >= best - 0.5 && p.z >= depth) continue;
+			if (this.shape === "brain") {
+				const { x, y } = p;
+				const range = this.place(i, this.facingPoint).distanceTo(this.camera.position);
+				if (range > 6 && this.surfaceHit(this.screenRay(x, y), range - 5, true) < NO_HIT) continue;
+			}
+			index = i; best = distance; depth = p.z;
 		}
 		return index;
+	}
+
+	private screenRay(x: number, y: number) {
+		this.ray.set(x / this.width * 2 - 1, 1 - y / this.height * 2, 0.5).unproject(this.camera).sub(this.camera.position).normalize();
+		return this.worldRay.set(this.camera.position, this.ray);
+	}
+
+	private anchor(x: number, y: number) {
+		const i = this.pick(x, y);
+		const output = new THREE.Vector3();
+		if (i >= 0) return this.place(i, output);
+		const ray = this.screenRay(x, y);
+		const distance = this.surfaceHit(ray, this.camera.far);
+		if (distance < NO_HIT) return ray.at(distance, output);
+		const fallback = this.pick(this.width / 2, this.height / 2, true);
+		if (fallback >= 0) return this.place(fallback, output);
+		const center = this.screenRay(this.width / 2, this.height / 2);
+		const centerDistance = this.surfaceHit(center, this.camera.far);
+		return centerDistance < NO_HIT ? center.at(centerDistance, output) : undefined;
+	}
+
+	private visibleView() {
+		const g = this.geometry, paint = this.paint;
+		if (!g || !paint || !paint.active.size || this.motion) return true;
+		this.visibleProjection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+		const visible = (i: number) => {
+			if (!paint.active.has(g.ids[i]!)) return false;
+			const p = this.place(i, this.position).applyMatrix4(this.visibleProjection);
+			// Keep the witness clear of the sidebar cards, minimap and bottom controls.
+			return Math.abs(p.x) < 0.70 && Math.abs(p.y) < 0.62 && Math.abs(p.z) < 1;
+		};
+		if (this.witness >= 0 && visible(this.witness)) return true;
+		for (let i = 0; i < g.importance.length; i++) if (visible(i)) { this.witness = i; return true; }
+		if (this.shape === "brain") {
+			for (const [x, y] of [[0.5, 0.5], [0.22, 0.5], [0.78, 0.5], [0.5, 0.22], [0.5, 0.78]]) {
+				if (this.surfaceHit(this.screenRay(this.width * x!, this.height * y!), this.camera.far) < NO_HIT) return true;
+			}
+		}
+		return false;
 	}
 
 	private relative(event: MouseEvent) {
@@ -624,24 +802,44 @@ export class PaperGraphSpace {
 		if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) this.turning = performance.now() + delay;
 	}
 	private stopTurn = () => { this.turning = undefined; };
-	private stopFlight = () => { this.flight = undefined; this.stopTurn(); };
+	private stopFlight = () => { this.flight = undefined; this.orbit.stop(); this.stopTurn(); };
+
 	private onDown = (event: PointerEvent) => {
 		this.stopFlight();
-		const { x, y } = this.relative(event);
-		if (event.button === 0 && event.shiftKey && this.shape === "mountain") {
+		this.wheelPoint = undefined;
+		const point = this.relative(event);
+		const { x, y } = point;
+		if (event.button === 0 && event.shiftKey && event.altKey && this.shape === "mountain") {
 			event.stopImmediatePropagation();
-			this.area = { from: { x, y }, to: { x, y }, pointer: event.pointerId };
+			this.area = { from: point, to: point, pointer: event.pointerId };
 			this.renderer.domElement.setPointerCapture(event.pointerId);
 			this.requestFrame();
 			return;
 		}
 		this.press = { x, y, button: event.button, pointer: event.pointerId };
-		if (event.button === 2 || event.pointerType === "touch" && !event.isPrimary) {
-			const point = this.pick(x, y);
-			if (point >= 0) this.place(point, this.target);
-			if (point >= 0 || this.shape !== "brain" && this.groundPoint(x, y, this.target)) this.controls.setOrbitPoint(this.target.x, this.target.y, this.target.z);
+		if (this.shape === "flat") {
+			if (event.button !== 2 && !(event.pointerType === "touch" && !event.isPrimary)) return;
+			const hit = this.pick(x, y);
+			if (hit >= 0) this.place(hit, this.target);
+			if (hit >= 0 || this.groundPoint(x, y, this.target)) this.controls.setOrbitPoint(this.target.x, this.target.y, this.target.z);
+			return;
 		}
+		if (!this.geometry || ![0, 2].includes(event.button) || this.pointers.size >= 2) return;
+		this.renderer.domElement.focus({ preventScroll: true });
+		this.renderer.domElement.setPointerCapture(event.pointerId);
+		this.pointers.set(event.pointerId, point);
+		const other = [...this.pointers.values()][0]!;
+		const pinch = this.pointers.size === 2;
+		const anchor = this.anchor((x + other.x) / 2, (y + other.y) / 2);
+		if (anchor) this.orbit.setPivot(anchor);
+		else { this.reset(true); return; }
+		this.gesture = { mode: pinch ? "pinch" : event.button === 2 || event.shiftKey ? "pan" : "orbit", at: performance.now(), moved: pinch };
+		this.grabbed = this.gesture.mode === "orbit";
+		this.hovered = -1;
+		if (pinch || event.shiftKey) this.press = undefined;
+		this.requestFrame();
 	};
+
 	private onMove = (event: PointerEvent) => {
 		this.stopTurn();
 		if (this.area?.pointer === event.pointerId) {
@@ -649,15 +847,59 @@ export class PaperGraphSpace {
 			this.requestFrame();
 			return;
 		}
+		const point = this.relative(event);
+		const previous = this.pointers.get(event.pointerId), gesture = this.gesture;
+		if (gesture && previous) {
+			const dx = point.x - previous.x, dy = point.y - previous.y;
+			if (!gesture.moved && Math.hypot(dx, dy) <= 3) return;
+			gesture.moved = true;
+			this.pointers.set(event.pointerId, point);
+			const now = performance.now();
+			if (gesture.mode === "orbit") this.orbit.orbit(dx, dy, this.height, clamp((now - gesture.at) / 1000, 0.012, 0.09));
+			else if (gesture.mode === "pan") this.orbit.pan(dx, dy, this.height);
+			else {
+				const other = [...this.pointers.entries()].find(([id]) => id !== event.pointerId)?.[1];
+				if (other) {
+					const before = Math.max(8, Math.hypot(other.x - previous.x, other.y - previous.y));
+					const after = Math.max(8, Math.hypot(other.x - point.x, other.y - point.y));
+					this.orbit.pan(dx / 2, dy / 2, this.height);
+					this.orbit.zoom(this.orbit.target, Math.log(before / after), this.zoomMinimum(), this.fitDistance(this.shape) * 3.2);
+				}
+			}
+			gesture.at = now;
+			this.requestFrame();
+			return;
+		}
 		if (event.buttons || event.pointerType === "touch") return;
-		const { x, y } = this.relative(event);
-		const hit = this.pick(x, y);
+		const hit = this.pick(point.x, point.y);
 		if (hit === this.hovered) return;
 		this.hovered = hit;
 		this.renderer.domElement.style.cursor = hit >= 0 ? "pointer" : "grab";
 		this.requestFrame();
 	};
-	private onLeave = () => { this.hovered = -1; this.press = undefined; this.area = undefined; this.requestFrame(); };
+
+	private onLeave = () => {
+		this.hovered = -1;
+		if (this.shape === "flat") this.press = undefined;
+		this.requestFrame();
+	};
+
+	private finishGesture(pointer: number) {
+		if (!this.pointers.delete(pointer)) return false;
+		const moved = this.gesture?.moved ?? true;
+		if (!this.gesture || performance.now() - this.gesture.at > 90) this.orbit.stop();
+		this.gesture = this.pointers.size ? { mode: "orbit", moved: true, at: performance.now() } : undefined;
+		this.grabbed = false;
+		this.requestFrame();
+		return moved;
+	}
+
+	private onCancel = (event: PointerEvent) => {
+		this.finishGesture(event.pointerId);
+		if (this.press?.pointer === event.pointerId) this.press = undefined;
+		if (this.area?.pointer === event.pointerId) { this.area = undefined; this.requestFrame(); }
+	};
+
 	private onUp = (event: PointerEvent) => {
 		if (this.area?.pointer === event.pointerId && this.geometry && this.paint) {
 			const { from } = this.area, to = this.relative(event);
@@ -674,26 +916,66 @@ export class PaperGraphSpace {
 			this.requestFrame();
 			return;
 		}
+		const moved = this.finishGesture(event.pointerId);
 		const press = this.press;
 		this.press = undefined;
 		const { x, y } = this.relative(event);
-		if (!press || press.pointer !== event.pointerId || Math.hypot(press.x - x, press.y - y) > 5) return;
+		if (moved || !press || press.pointer !== event.pointerId || Math.hypot(press.x - x, press.y - y) > 5) return;
 		const i = this.pick(x, y);
 		const id = i < 0 ? null : this.geometry!.ids[i]!;
-		if (press.button === 0) this.callbacks.select(id);
+		if (press.button === 0) {
+			if (this.shape !== "flat") this.lastSelected = id;
+			this.callbacks.select(id);
+		}
 		else if (press.button === 2 && id) this.callbacks.context(id, { x, y });
 	};
+
+	private onDouble = (event: MouseEvent) => {
+		if (this.shape === "flat" || !this.geometry || event.button !== 0) return;
+		const { x, y } = this.relative(event);
+		const i = this.pick(x, y);
+		if (i < 0) { this.reset(); return; }
+		const id = this.geometry.ids[i]!;
+		this.lastSelected = id;
+		this.callbacks.select(id);
+		this.focusOrbit(i, true);
+	};
+
+	private onWheel = (event: WheelEvent) => {
+		this.stopTurn();
+		if (this.shape === "flat") { this.stopFlight(); return; }
+		event.preventDefault();
+		event.stopImmediatePropagation();
+		if (!this.geometry) return;
+		const { x, y } = this.relative(event);
+		const now = performance.now(), previous = this.wheelPoint;
+		const point = previous && now - previous.at < 230 && Math.hypot(previous.x - x, previous.y - y) < 4 ? previous.point : this.anchor(x, y);
+		if (!point) { this.reset(); return; }
+		this.wheelPoint = { point, x, y, at: now };
+		const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.height : 1);
+		this.orbit.scroll(point, pixels * 0.00165, this.zoomMinimum(), this.fitDistance(this.shape) * 3.2);
+		this.hovered = -1;
+		this.requestFrame();
+	};
+
 	private onKey = (event: KeyboardEvent) => {
 		this.stopTurn();
 		if (event.key === "Home") { event.preventDefault(); this.reset(); }
-		if (event.key === "Backspace" && this.poseBefore) { event.preventDefault(); this.goBack(); }
+		if (event.key === "Backspace" && (this.poseBefore || this.prevOrbitPose)) { event.preventDefault(); this.goBack(); }
 		if (event.key === "+" || event.key === "=") this.zoom(true);
 		if (event.key === "-") this.zoom(false);
 	};
 
+	private zoomMinimum() { return this.shape === "stars" ? 9 : 6; }
+
 	zoom(closer: boolean) {
 		this.stopFlight();
-		void this.controls.dollyTo(this.controls.distance * (closer ? 0.69 : 1.45), true);
+		if (this.shape === "flat") void this.controls.dollyTo(this.controls.distance * (closer ? 0.69 : 1.45), true);
+		else {
+			const point = this.anchor(this.width / 2, this.height / 2);
+			if (point) this.orbit.zoom(point, closer ? -0.37 : 0.37, this.zoomMinimum(), this.fitDistance(this.shape) * 3.2);
+			else this.reset();
+		}
 		this.requestFrame();
 	}
 
@@ -702,27 +984,65 @@ export class PaperGraphSpace {
 		return Math.max(BRAIN_HEIGHT, Math.hypot(BRAIN_WIDTH, BRAIN_DEPTH) / Math.max(this.camera.aspect, 0.45)) / (2 * Math.tan(THREE.MathUtils.degToRad(23))) * 1.38;
 	}
 
+	private defaultPose(azimuth = this.shape === "brain" ? BRAIN_AZIMUTH : 0.26) {
+		const center = this.orbit.bounds.getCenter(new THREE.Vector3());
+		if (this.shape === "mountain" && this.geometry) center.y = SPACE_HEIGHT * 0.21;
+		const position = new THREE.Vector3().setFromSphericalCoords(this.fitDistance(this.shape), ANGLE[this.shape], azimuth).add(center);
+		return this.orbit.lookAt(position, center);
+	}
+
 	reset(animate = true) {
 		this.stopFlight();
-		const p = new THREE.Vector3().setFromSphericalCoords(this.fitDistance(this.shape), ANGLE[this.shape], this.shape === "flat" ? 0.0001 : this.shape === "brain" ? BRAIN_AZIMUTH : 0.26);
-		const y = this.shape === "flat" || this.shape === "brain" ? 0 : SPACE_HEIGHT * 0.21;
-		void this.controls.setLookAt(p.x, p.y + y, p.z, 0, y, 0, animate);
+		this.wheelPoint = undefined;
+		this.hovered = -1;
+		if (this.shape === "flat") {
+			this.camera.near = 0.8;
+			this.camera.updateProjectionMatrix();
+			void this.controls.setFocalOffset(0, 0, 0, false);
+			const p = new THREE.Vector3().setFromSphericalCoords(this.fitDistance(this.shape), ANGLE.flat, 0.0001);
+			void this.controls.setLookAt(p.x, p.y, p.z, 0, 0, 0, animate);
+		} else this.orbit.go(this.defaultPose(), animate ? 470 : 0, animate ? this.fitDistance(this.shape) * 0.35 : 0);
 		this.requestFrame();
 	}
 
 	goBack() {
-		if (!this.poseBefore) return;
 		this.stopFlight();
-		const { camera, target } = this.poseBefore;
-		void this.controls.setLookAt(camera.x, camera.y, camera.z, target.x, target.y, target.z, true);
-		this.poseBefore = undefined;
+		if (this.shape !== "flat" && this.prevOrbitPose) {
+			this.orbit.go(this.prevOrbitPose, 470, this.fitDistance(this.shape) * 0.2);
+			this.prevOrbitPose = undefined;
+		} else if (this.poseBefore) {
+			const { camera, target } = this.poseBefore;
+			void this.controls.setLookAt(camera.x, camera.y, camera.z, target.x, target.y, target.z, true);
+			this.poseBefore = undefined;
+		}
+		this.requestFrame();
+	}
+
+	private focusOrbit(i: number, close: boolean) {
+		this.stopTurn();
+		this.wheelPoint = undefined;
+		if (!this.prevOrbitPose || !close) this.prevOrbitPose = this.orbit.pose();
+		const g = this.geometry!;
+		const center = this.place(i, new THREE.Vector3(), Number(this.shape === "brain"), Number(this.shape === "mountain"), 1);
+		const direction = this.camera.position.clone().sub(center).normalize();
+		if (this.shape === "brain") {
+			const normal = new THREE.Vector3().fromArray(g.brain.normals, i * 3).normalize();
+			if (direction.dot(normal) < 0.3) direction.copy(normal);
+			else direction.lerp(normal, 0.35).normalize();
+		} else if (this.shape === "mountain") {
+			direction.y = Math.max(0.65, direction.y);
+			direction.normalize();
+		}
+		const distance = close ? (this.shape === "brain" ? 23 : 28) : clamp(this.orbit.distance * 0.8, 42, this.fitDistance(this.shape) * 0.54);
+		const pose = this.orbit.lookAt(direction.multiplyScalar(distance).add(center), center);
+		this.orbit.go(pose, close ? 490 : 420, Math.min(this.fitDistance(this.shape) * 0.52, this.camera.position.distanceTo(pose.position) * 0.46 + 30));
 		this.requestFrame();
 	}
 
 	flyTo(id: string) {
 		const index = this.pointIndex.get(id);
 		if (index === undefined) return;
-		this.stopTurn();
+		if (this.shape !== "flat") { this.focusOrbit(index, false); return; }
 		const from = this.controls.getTarget(new THREE.Vector3(), false);
 		const camera = this.controls.getPosition(new THREE.Vector3(), false);
 		this.poseBefore = { camera: camera.clone(), target: from.clone() };
@@ -739,9 +1059,7 @@ export class PaperGraphSpace {
 		const to = center.lerp(bounds.getCenter(new THREE.Vector3()), 0.48);
 		const distance = camera.distanceTo(from);
 		const direction = camera.sub(from).normalize();
-		const endDistance = this.shape === "brain"
-			? clamp(radius * 1.73 + 68, 98, this.fitDistance(this.shape) * 0.66)
-			: clamp(radius * 2.75 + 50, 72, this.fittedDistance * 0.92);
+		const endDistance = clamp(radius * 2.75 + 50, 72, this.fittedDistance * 0.92);
 		const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), direction).normalize();
 		if (this.width > 700) to.addScaledVector(right, endDistance * 0.14);
 		this.flight = { began: performance.now(), from, to, direction, distance, endDistance };
@@ -771,10 +1089,11 @@ export class PaperGraphSpace {
 		}
 		if (this.turning !== undefined && now >= this.turning) {
 			const progress = clamp((now - this.turning) / BRAIN_TURN_MS);
-			void this.controls.rotateTo(BRAIN_AZIMUTH - 0.12 * ease(progress), ANGLE.brain, false);
+			this.orbit.go(this.defaultPose(BRAIN_AZIMUTH - 0.12 * ease(progress)));
 			if (progress === 1) this.stopTurn();
 		}
-		const moving = this.controls.update(delta);
+		const spatial = this.shape !== "flat";
+		const moving = spatial ? !this.gesture && this.orbit.update(now, delta) : this.controls.update(delta);
 		const motion = this.motion;
 		if (motion) {
 			const t = clamp((now - motion.began) / 560);
@@ -782,11 +1101,14 @@ export class PaperGraphSpace {
 			this.uniforms.brainMix.value = THREE.MathUtils.lerp(motion.brain, Number(this.shape === "brain"), ease(t));
 			if (t === 1) this.motion = undefined;
 		}
-		const target = this.controls.getTarget(this.position, false);
+		const target = spatial ? this.position.copy(this.orbit.target) : this.controls.getTarget(this.position, false);
 		const polar = this.target.subVectors(this.camera.position, target).angleTo(UP);
-		this.uniforms.lift.value = ease(clamp(polar / 0.82));
+		this.uniforms.lift.value = spatial ? 1 : ease(clamp(polar / 0.82));
 		if (this.shape === "flat" && polar > 0.14 && !motion) {
 			this.shape = "mountain";
+			this.configureInput();
+			this.updateBounds();
+			this.orbit.go({ position: this.camera.position.clone(), rotation: this.camera.quaternion.clone(), target: target.clone() });
 			this.callbacks.lift();
 		}
 		const fieldMix = clamp((now - this.fieldBegan) / 290);
@@ -804,7 +1126,8 @@ export class PaperGraphSpace {
 		if (this.wash) this.wash.visible = this.uniforms.ground.value * this.uniforms.lift.value > 0.003;
 		this.cortexDepth.visible = this.cortex.visible = this.fibers.visible = mix > 0.003;
 		this.lines.visible = mix < 0.997;
-		if (changed || moving || motion || flight || growing || fieldMix < 1 || cortexChanging) {
+		if (spatial && !motion && !moving && changed && !this.visibleView()) this.reset(true);
+		if (changed || moving || motion || flight || this.turning !== undefined || growing || fieldMix < 1 || cortexChanging) {
 			this.camera.updateMatrixWorld();
 			this.projection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
 			this.renderer.render(this.scene, this.camera);
@@ -818,8 +1141,8 @@ export class PaperGraphSpace {
 				this.host.dataset.firstFrame = String(performance.now());
 				this.callbacks.ready();
 			}
-		}
-		if (!this.frame && (moving || this.motion || this.flight || this.turning !== undefined || growing || fieldMix < 1 || cortexChanging)) this.frame = requestAnimationFrame(this.draw);
+		} else if (this.shape === "brain" && this.labelsPending) this.drawLabels();
+		if (!this.frame && (moving || this.motion || this.flight || this.turning !== undefined || growing || fieldMix < 1 || cortexChanging || this.shape === "brain" && this.labelsPending)) this.frame = requestAnimationFrame(this.draw);
 	};
 
 	private drawDueRims() {
@@ -869,10 +1192,16 @@ export class PaperGraphSpace {
 		const g = this.geometry, paint = this.paint;
 		if (!g || !paint) return;
 		const ink = palette(paint.dark), detail = this.uniforms.detail.value;
-		const brain = this.shape === "brain";
+		if (this.shape === "brain") {
+			this.drawBrainLabels(paint, ink, detail);
+			if (this.width >= 630 && this.height >= 350) this.drawInset(ink);
+			this.drawPivot(ink);
+			return;
+		}
+		delete this.host.dataset.labelMode;
 		this.drawFocusedChain(ink.selectInk, detail, g.importance.length);
 		const boxes = this.labelBoxes;
-		const limit = this.width < 700 ? 16 : brain && detail < 0.30 ? 17 : boxes.length;
+		const limit = this.width < 700 ? 16 : boxes.length;
 		const selected = paint.selected ? this.pointIndex.get(paint.selected) ?? -1 : -1;
 		const near = this.near;
 		let placed = 0;
@@ -889,12 +1218,10 @@ export class PaperGraphSpace {
 			const region = this.regionDetails.get(point);
 			if (kind !== "node" && !region) continue;
 			const peak = this.shape === "mountain" && this.peaks.has(point);
-			const lobe = brain && g.brain.lobes[point]! > 0;
-			if (brain && kind === "continent" && !lobe) continue;
 			const plaque = kind === "continent" || peak;
 			const alpha = kind === "continent" ? 1 - ease(clamp((detail - 0.18) / 0.45))
 				: peak ? 1 - 0.65 * ease(clamp((detail - 0.60) / 0.40))
-				: kind === "plate" ? (brain && (region?.count ?? 0) > 21 ? 0.60 + 0.40 * ease(clamp(detail / 0.24)) : ease(clamp(detail / 0.24))) * (1 - ease(clamp((detail - 0.62) / 0.28)))
+				: kind === "plate" ? ease(clamp(detail / 0.24)) * (1 - ease(clamp((detail - 0.62) / 0.28)))
 					: mandatory || near.has(id) ? 1 : globalHub ? 0.68 : important ? ease(clamp((detail - 0.14) / 0.33)) : 0;
 			if (alpha < 0.03) continue;
 			const p = this.project(peak ? region!.peak : point);
@@ -902,10 +1229,10 @@ export class PaperGraphSpace {
 			const font = plaque ? "600 14px" : kind === "plate" || mandatory || near.has(id) ? "600 12px" : "400 11px";
 			const family = "system-ui, 'Microsoft YaHei', sans-serif";
 			context.font = `${font} ${family}`;
-			const text = lobe ? `${name}脑叶` : kind === "continent" ? (name.endsWith("大陆") ? name : `${name}大陆`)
+			const text = kind === "continent" ? (name.endsWith("大陆") ? name : `${name}大陆`)
 				: peak ? `${name}主峰` : region ? `${name} · ${region.count}` : name;
 			const shown = text.length > 32 ? `${text.slice(0, 31)}…` : text;
-			const subtitle = lobe ? `${region!.count} 个神经元` : kind === "continent" ? `${region!.count} 命题 · 最高 ${region!.maximum} 层推理`
+			const subtitle = kind === "continent" ? `${region!.count} 命题 · 最高 ${region!.maximum} 层推理`
 				: peak ? `推理深度 ${region!.maximum} 层` : "";
 			const key = `${font}:${shown}`;
 			let measure = this.textMeasure.get(key);
@@ -933,8 +1260,8 @@ export class PaperGraphSpace {
 				context.globalAlpha = alpha * (!paint.selected || this.cone.has(id) || mandatory || plaque ? 1 : this.selectedPlate.has(id) ? 0.76 : 0.40);
 				context.textBaseline = "middle"; context.lineWidth = 0.6;
 				context.fillStyle = ink.paper;
-				const labelInk = id === paint.selected ? ink.selectInk : lobe || label.finance ? ink.financeInk : ink.text;
-				context.strokeStyle = id === paint.selected ? ink.selectInk : lobe || label.finance ? ink.financeInk : ink.fogInk;
+				const labelInk = id === paint.selected ? ink.selectInk : label.finance ? ink.financeInk : ink.text;
+				context.strokeStyle = id === paint.selected ? ink.selectInk : label.finance ? ink.financeInk : ink.fogInk;
 				if (plaque && side < 2) {
 					context.beginPath(); context.moveTo(clamp(p.x, x + 8, x + w - 8), side === 0 ? y + h : y);
 					context.lineTo(p.x, p.y); context.stroke();
@@ -954,12 +1281,147 @@ export class PaperGraphSpace {
 			this.host.dataset.labels = String(this.labelCount);
 		}
 		if (this.width >= 630 && this.height >= 350) this.drawInset(ink);
+		this.drawPivot(ink);
 		if (this.area) {
 			const { from, to } = this.area;
 			context.strokeStyle = ink.selectInk;
 			context.setLineDash([4, 3]);
 			context.strokeRect(from.x, from.y, to.x - from.x, to.y - from.y);
 			context.setLineDash([]);
+		}
+	}
+
+	private drawPivot(ink: ReturnType<typeof palette>) {
+		if (!this.grabbed) return;
+		const p = this.position.copy(this.orbit.target).applyMatrix4(this.projection);
+		if (p.z < -1 || p.z > 1) return;
+		const context = this.context;
+		context.globalAlpha = 0.55;
+		context.strokeStyle = ink.ridge;
+		context.fillStyle = ink.paper;
+		context.lineWidth = 1.2;
+		context.beginPath();
+		context.arc((p.x + 1) * this.width / 2, (1 - p.y) * this.height / 2, 4, 0, Math.PI * 2);
+		context.fill(); context.stroke();
+		context.globalAlpha = 1;
+	}
+
+	private cortexLabelVisible(index: number, exact = false) {
+		const sight = this.cortexSight, offset = index * 5;
+		const direction = this.place(index, this.facingPoint).sub(this.camera.position);
+		const depth = direction.length();
+		if (depth <= 6) return true;
+		direction.multiplyScalar(1 / depth);
+		const previous = sight[offset + 3]!;
+		if (!exact && previous && Math.abs(previous - depth) <= Math.max(5, depth * 0.14) &&
+			direction.x * sight[offset]! + direction.y * sight[offset + 1]! + direction.z * sight[offset + 2]! > 0.9982) return sight[offset + 4] === 1;
+		if (!exact && this.sightBudget <= 0) {
+			this.labelsPending = true;
+			return false;
+		}
+		this.sightBudget--;
+		const visible = this.surfaceHit(this.worldRay.set(this.camera.position, direction), depth - 5, true) === NO_HIT;
+		sight[offset] = direction.x; sight[offset + 1] = direction.y; sight[offset + 2] = direction.z;
+		sight[offset + 3] = depth; sight[offset + 4] = Number(visible);
+		return visible;
+	}
+
+	private drawBrainLabels(paint: SpacePaint, ink: ReturnType<typeof palette>, detail: number) {
+		const context = this.context, g = this.geometry!;
+		this.labelsPending = false;
+		// Advance the occlusion work across frames. An unresolved label waits for its surface check.
+		this.sightBudget = 88;
+		const near = detail >= 0.34;
+		const mode = near ? "nodes" : "regions";
+		if (this.host.dataset.labelMode !== mode) this.host.dataset.labelMode = mode;
+		const columns = Math.ceil(this.width / 12), rows = Math.ceil(this.height / 12);
+		if (this.brainLabelCells.length !== columns * rows) this.brainLabelCells = new Uint8Array(columns * rows);
+		else this.brainLabelCells.fill(0);
+		const cells = this.brainLabelCells;
+		let placed = 0;
+		const fits = (x: number, y: number, width: number, height: number, mark: boolean) => {
+			const left = Math.floor(x / 12), right = Math.floor((x + width) / 12);
+			const top = Math.floor(y / 12), bottom = Math.floor((y + height) / 12);
+			for (let row = top; row <= bottom; row++) for (let col = left; col <= right; col++) {
+				const i = row * columns + col;
+				if (mark) cells[i] = 1;
+				else if (cells[i]) return false;
+			}
+			return true;
+		};
+		const family = "system-ui, 'Microsoft YaHei', sans-serif";
+		const display = (label: SpaceGeometry["labels"][number], index: number, priority: boolean, hover = false) => {
+			const facing = this.frontness(index);
+			if (facing <= 0) return;
+			const p = this.project(index), px = p.x, py = p.y;
+			if (p.z < -1 || p.z > 1 || px < 0 || px > this.width || py < 0 || py > this.height) return;
+			const region = label.kind !== "node";
+			const text = region ? `${label.name} · ${this.regionDetails.get(label.point)!.count} 个神经元` : label.name;
+			const font = `${region || priority ? 600 : 400} ${region ? 13 : 12}px ${family}`;
+			const key = `${font}:${text}`;
+			let metric = this.brainMetrics.get(key);
+			if (!metric) {
+				context.font = font;
+				metric = { text, width: context.measureText(text).width };
+				this.brainMetrics.set(key, metric);
+			}
+			const width = Math.min(metric.width + 12, this.width - 12, hover ? 420 : 290), height = region ? 22 : 18;
+			if (width < 12 || this.height < 35) return;
+			for (let attempt = 0; attempt < (priority || region ? 24 : 4); attempt++) {
+				const side = attempt % 4, tier = Math.floor(attempt / 4), spread = 9 + tier * 18;
+				const x = clamp(px + (side < 2 ? -width / 2 : side === 2 ? spread : -width - spread), 6, this.width - width - 6);
+				const y = clamp(py + (side === 0 ? spread : side === 1 ? -height - spread : -height / 2 + (tier % 2 ? tier : -tier) * 13), 6, this.height - height - 6);
+				if (!hover && !fits(x, y, width, height, false)) continue;
+				if (!this.cortexLabelVisible(index, hover)) return;
+				fits(x, y, width, height, true);
+				const emphasized = label.id === paint.selected || hover;
+				const financial = label.finance || !!g.finance[index];
+				const color = emphasized ? ink.selectInk : financial ? ink.financeInk : ink.text;
+				context.globalAlpha = (hover ? 1 : 0.35 + 0.65 * ease(clamp(facing / 0.38))) * (!paint.selected || priority || region ? 1 : 0.36);
+				context.fillStyle = ink.paper;
+				context.strokeStyle = emphasized || financial ? color : ink.fogInk;
+				context.lineWidth = emphasized ? 1 : 0.65;
+				if (region || tier > 0) {
+					context.beginPath(); context.moveTo(px, py);
+					context.lineTo(clamp(px, x + 3, x + width - 3), clamp(py, y + 3, y + height - 3)); context.stroke();
+				}
+				context.beginPath(); context.roundRect(x, y, width, height, 4); context.fill(); context.stroke();
+				context.fillStyle = color;
+				context.font = font; context.textBaseline = "middle"; context.textAlign = "left";
+				context.fillText(metric.text, x + 6, y + height / 2, width - 12);
+				placed++;
+				return;
+			}
+		};
+		if (near) {
+			for (const label of this.brainLabels) {
+				if (label.point === this.hovered) continue;
+				const linked = label.id === paint.selected || this.near.has(label.id) || this.cone.has(label.id);
+				display(label, label.point, linked);
+			}
+		} else {
+			for (const label of this.brainRegions) {
+				const anchor = this.project(label.point), x = anchor.x, y = anchor.y;
+				let best = -1, score = -Infinity;
+				for (const i of label.members!) {
+					if (!paint.active.has(g.ids[i]!)) continue;
+					const face = this.frontness(i);
+					if (face <= 0.08) continue;
+					const p = this.project(i);
+					if (p.z < -1 || p.z > 1 || p.x < 0 || p.x > this.width || p.y < 0 || p.y > this.height) continue;
+					const value = face - Math.hypot(p.x - x, p.y - y) / Math.max(1, Math.min(this.width, this.height)) * 2;
+					if (value <= score) continue;
+					if (!this.cortexLabelVisible(i)) continue;
+					best = i; score = value;
+				}
+				if (best >= 0) display(label, best, true);
+			}
+		}
+		if (this.hovered >= 0) display(g.labels[this.hovered]!, this.hovered, true, true);
+		context.globalAlpha = 1;
+		if (this.labelCount !== placed) {
+			this.labelCount = placed;
+			this.host.dataset.labels = String(placed);
 		}
 	}
 
@@ -1012,7 +1474,8 @@ export class PaperGraphSpace {
 		} else {
 			for (const [i, [px, py]] of corners.entries()) {
 				if (!this.groundPoint(px!, py!, this.position)) {
-					this.controls.getTarget(this.position, false);
+					if (this.shape === "flat") this.controls.getTarget(this.position, false);
+					else this.position.copy(this.orbit.target);
 					this.position.x += (i === 0 ? -1 : 1) * g.width * 2; this.position.z -= g.depth * 2;
 				}
 				const mx = x + width / 2 + this.position.x * scale, my = y + height / 2 + this.position.z * scale;
@@ -1034,6 +1497,7 @@ export class PaperGraphSpace {
 
 	getCamera(): SpaceCamera | undefined {
 		if (!this.geometry) return undefined;
+		if (this.shape !== "flat") return { position: this.camera.position.toArray(), target: this.orbit.target.toArray(), orientation: this.camera.quaternion.toArray() };
 		return { position: this.controls.getPosition(new THREE.Vector3(), false).toArray(),
 			target: this.controls.getTarget(new THREE.Vector3(), false).toArray() };
 	}

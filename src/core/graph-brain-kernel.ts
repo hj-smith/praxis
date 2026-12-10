@@ -14,6 +14,7 @@ type Sample = { point: Point; normal: Point; u: number; v: number };
 export type BrainGeometry = {
 	positions: Float32Array;
 	parents: Float32Array;
+	normals: Float32Array;
 	chart: Float32Array;
 	sides: Int8Array;
 	domains: Uint16Array;
@@ -66,7 +67,7 @@ function scatter(patches: Patch[], samples: Sample[], count: number, write: (ind
 
 function layoutNodes(input: SpaceInput, ids: Map<string, number>, anatomy: BrainAnatomy, brain: BrainGeometry) {
 	const { nodes, regions } = input;
-	const { positions, sides, domains, chart } = brain;
+	const { positions, normals, sides, domains, chart } = brain;
 	const continents = regions.filter(({ kind }) => kind === "continent").sort((a, b) => b.members.length - a.members.length || a.id.localeCompare(b.id));
 	const main = continents.findIndex((region) => region.name !== "货币金融");
 	const discipline = new Uint16Array(nodes.length);
@@ -108,6 +109,7 @@ function layoutNodes(input: SpaceInput, ids: Map<string, number>, anatomy: Brain
 	const place = (side: Side) => (index: number, sample: Sample, domain: number) => {
 		const { point, normal, u, v } = sample;
 		for (let axis = 0; axis < 3; axis++) positions[index * 3 + axis] = point[axis]! + normal[axis]! * 2.1;
+		normals.set(normal, index * 3);
 		chart[index * 2] = u; chart[index * 2 + 1] = v;
 		sides[index] = side;
 		domains[index] = domain;
@@ -130,7 +132,7 @@ export function buildBrainGeometry(input: SpaceInput, geometry: Pick<SpaceGeomet
 	const positions = new Float32Array(ids.length * 3), sides = new Int8Array(ids.length), domains = new Uint16Array(nodes.length);
 	const chart = new Float32Array(nodes.length * 2), lobes = new Uint16Array(ids.length);
 	const fibers = new Float32Array(edges.length * (BRAIN_FIBER_STEPS + 1) * 3);
-	const brain = { positions, parents: new Float32Array(positions.length), chart, sides, domains, lobes, fibers };
+	const brain = { positions, parents: new Float32Array(positions.length), normals: new Float32Array(nodes.length * 3), chart, sides, domains, lobes, fibers };
 	const index = new Map(nodes.map(({ id }, i) => [id, i]));
 	layoutNodes(input, index, anatomy, brain);
 	const center = (at: number, members: number[], anchor: number, onSkin: boolean) => {
