@@ -1,9 +1,9 @@
 import { piEngineForSpec, piModels, type PiEngine, type ResolvedModelSpec } from "../agent/models.ts";
 import { isTextChatModel, lightweightTextRank, sameCanonicalModel } from "../core/model-discovery.ts";
+import { readModelServices, serviceModelPolicy } from "../core/model-services.ts";
 import { resolveSlot } from "../core/settings-resolution.ts";
 import { discoverableRuntimeModels, resolveEquivalentSpecs } from "./dynamic-models.ts";
 import { providerKeyPresent } from "./keys.ts";
-import { currentServicePolicy, purposeDefault } from "./model-service-runtime.ts";
 import { stores } from "./stores.ts";
 
 /**
@@ -22,8 +22,9 @@ export function quotaBackupCandidates(
 	excludedProvider?: string,
 ): ResolvedModelSpec[] {
 	const settings = stores.settingsStore.readSettings();
+	const services = readModelServices(settings);
 	const savedSlot = resolveSlot(settings?.models?.backup);
-	const savedPurpose = purposeDefault("backup");
+	const savedPurpose = services.defaults.backup;
 	const configuredRaw = savedSlot ?? savedPurpose;
 	const configured = configuredRaw?.provider === excludedProvider ? undefined : configuredRaw;
 
@@ -32,9 +33,11 @@ export function quotaBackupCandidates(
 		excludedProvider,
 		settings,
 	}).filter((m) => isTextChatModel(m));
+	const registry = piModels();
 
 	const out: ResolvedModelSpec[] = [];
 	const seen = new Set<string>();
+	const providerAvailability = new Map<string, boolean>();
 	const isSameAsPrimary = (provider: string, id: string) =>
 		Boolean(primary && provider === primary.provider && id === primary.id);
 
@@ -42,9 +45,13 @@ export function quotaBackupCandidates(
 		if (!spec.provider || !spec.id) return;
 		if (excludedProvider && spec.provider === excludedProvider) return;
 		if (isSameAsPrimary(spec.provider, spec.id)) return;
-		if (!providerKeyPresent(spec.provider)) return;
-		if (!currentServicePolicy(spec.provider, spec.id).available) return;
-		if (!allowUnlisted && !piModels().getModel(spec.provider, spec.id)) return;
+		let available = providerAvailability.get(spec.provider);
+		if (available === undefined) {
+			available = providerKeyPresent(spec.provider);
+			providerAvailability.set(spec.provider, available);
+		}
+		if (!available || !serviceModelPolicy(services, spec.provider, spec.id).available) return;
+		if (!allowUnlisted && !registry.getModel(spec.provider, spec.id)) return;
 		const key = `${spec.provider}:${spec.id}`;
 		if (seen.has(key)) return;
 		seen.add(key);
@@ -80,7 +87,7 @@ export function quotaBackupCandidates(
 	}
 
 	// (b) Auxiliary / cheap non-CLI slot if configured and distinct from primary
-	for (const hint of [purposeDefault("auxiliary"), resolveSlot(settings?.models?.cheap)]) {
+	for (const hint of [services.defaults.auxiliary, resolveSlot(settings?.models?.cheap)]) {
 		if (!hint) continue;
 		const expanded = resolveEquivalentSpecs(
 			{ ...hint, thinkingLevel: hint.thinkingLevel ?? "low" },

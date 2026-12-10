@@ -2,7 +2,7 @@ import { clampThinkingLevel, getSupportedThinkingLevels } from "../core/thinking
 import { gatewayModelUnlisted, liveGatewayModels } from "./gateway-models.ts";
 import { currentServicePolicy } from "./model-service-runtime.ts";
 import { quotaBackupSpec } from "./quota-backup.ts";
-import { readModelServices } from "../core/model-services.ts";
+import { readModelServices, serviceModelPolicy, type ModelServices } from "../core/model-services.ts";
 import { isImageGenerationModel } from "../core/model-discovery.ts";
 /**
  * The model catalog's server surface (model-control wave, 2026-09-12;
@@ -185,8 +185,12 @@ function keyedProviderIds(): Set<string> {
 
 /** Project one catalog model to the client DTO. */
 export function toModelDto(model: Model<Api>): ModelDto {
+	return projectModelDto(model, readModelServices(settingsStore.readSettings()));
+}
+
+function projectModelDto(model: Model<Api>, services: ModelServices): ModelDto {
 	const live = model.baseUrl ? liveGatewayModels(model.provider, model.baseUrl)?.find((m) => m.id === model.id) : undefined;
-	const saved = readModelServices(settingsStore.readSettings()).providers
+	const saved = services.providers
 		.find((p) => p.id === model.provider)?.models
 		.find((m) => m.id === model.id);
 	const imageOutput =
@@ -240,18 +244,18 @@ export function catalogContextLimits(): Map<string, number> {
  *  defaults a settings-less chat runs + the background roles' resolved
  *  pins (the settings UI's per-role default captions). */
 export function modelCatalog(): ModelCatalogResponse {
+	const services = readModelServices(settingsStore.readSettings());
 	const keyed = keyedProviderIds();
 	const models = piModels()
 		.getProviders()
 		.filter((p) => keyed.has(p.id))
 		.flatMap((p) => piModels().getModels(p.id))
-		.filter(model=>currentServicePolicy(model.provider,model.id).available)
- .map(toModelDto)
 		.sort((a, b) => (a.provider === b.provider ? a.id.localeCompare(b.id) : a.provider.localeCompare(b.provider)))
-		.concat([...chatGPTModels(), ...nativeSubscriptionModels()].map(toModelDto))
- .filter(model=>currentServicePolicy(model.provider,model.id).available);
+		.concat(chatGPTModels(), nativeSubscriptionModels())
+		.filter((model) => serviceModelPolicy(services, model.provider, model.id).available)
+		.map((model) => projectModelDto(model, services));
 	return {
- purposeDefaults: readModelServices(settingsStore.readSettings()).defaults,
+		purposeDefaults: services.defaults,
 		models,
 		defaults: catalogDefaults(),
 		rolePins: catalogRolePins(),
