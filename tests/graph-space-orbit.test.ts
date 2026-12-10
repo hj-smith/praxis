@@ -37,6 +37,8 @@ test("zoom repeatedly approached a picked skin point without crossing it or leav
 	for (let i = 0; i < 30; i++) orbit.zoom(point, -0.7, 0.1, 150);
 	assert.ok(camera.position.z >= 17.999 && camera.position.z <= 18.1, `camera depth ${camera.position.z}`);
 	assert.ok(camera.near < 1);
+	for (let i = 0; i < 7; i++) orbit.zoom(point, 0.45, 6, 150);
+	assert.ok(camera.position.z > 29, `camera pulled out to ${camera.position.z}`);
 });
 
 test("panning beyond the last visible point preserves the previous view", () => {

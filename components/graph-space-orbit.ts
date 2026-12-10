@@ -150,7 +150,8 @@ export class SpaceOrbit {
 		const distance = this.offset.subVectors(this.camera.position, point).length();
 		if (distance < 0.01) return;
 		const rate = Math.exp(MathUtils.clamp(amount, -0.85, 0.85));
-		const desired = minimum + Math.max(0, distance - minimum) * rate;
+		const span = Math.max(amount > 0 ? minimum : 0, distance - minimum);
+		const desired = distance + span * (rate - 1);
 		const move = MathUtils.clamp(desired, Math.min(distance, minimum), Math.max(distance, maximum));
 		if (Math.abs(move - distance) < 0.005) return;
 		this.trial.copy(point).addScaledVector(this.offset, move / distance);
