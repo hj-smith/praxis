@@ -181,6 +181,29 @@ export interface CanvasData {
 	fontFamily: string;
 }
 
+type RegionEnvelope = TerrainBitmap & { layer: "continent" | "plate" | "source" };
+
+/** Andrew's monotone chain, as used for region hulls on mobile. */
+function regionHull(points: Pt[]): Pt[] {
+	points.sort((a, b) => a.x - b.x || a.y - b.y);
+	const first = points[0]!;
+	const last = points[points.length - 1]!;
+	if (first.x === last.x && first.y === last.y) return [first];
+	const cross = (o: Pt, a: Pt, b: Pt) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+	const half = (ordered: Pt[]) => {
+		const hull: Pt[] = [];
+		for (const point of ordered) {
+			while (hull.length >= 2 && cross(hull[hull.length - 2]!, hull[hull.length - 1]!, point) <= 0) {
+				hull.pop();
+			}
+			hull.push(point);
+		}
+		hull.pop();
+		return hull;
+	};
+	return [...half(points), ...half(points.reverse())];
+}
+
 export interface GraphRegion {
 	id: string;
 	label: string;
@@ -765,6 +788,7 @@ export class GraphCanvasRenderer {
 	/** Region labels: cluster centroid + hue, computed at splat build. */
 	private regionMeta: { id: string; label: string | null; lines: string[] | null; cx: number; cy: number; hue: number }[] = [];
 	private regionView: GraphRegionMode = "hierarchy";
+	private regionEnvelopes: { version: number; view: GraphRegionMode; tiles: RegionEnvelope[] } | null = null;
 	private continentMeta: { id: string; label: string; cx: number; cy: number; bounds: GraphBox; hue: number; count: number; plateCount: number }[] = [];
 	private plateMeta: { id: string; continentId: string; label: string; cx: number; cy: number; bounds: GraphBox; hue: number; count: number }[] = [];
 	private showAnalogies = true;
@@ -2494,7 +2518,7 @@ export class GraphCanvasRenderer {
 			ground.drawImage(this.regionCanvas, minX, minY, w, h);
 		}
 		if (!this.perspective && !showOverview && this.regionTuning.enabled) {
-			this.paintRegionEnvelopes(ground, k, ratio, data);
+			this.paintRegionEnvelopes(ground, ratio, data);
 		}
 		if (showOverview) {
 			performance.measure("terrain:frame", "terrain:frame-start");
@@ -2744,80 +2768,87 @@ export class GraphCanvasRenderer {
 		performance.clearMarks("terrain:frame-start");
 	}
 
-	private drawRoundedWorldBox(ctx: CanvasRenderingContext2D, box: GraphBox, pad: number, radius: number): void {
-		const x = box.minX - pad;
-		const y = box.minY - pad;
-		const w = box.maxX - box.minX + pad * 2;
-		const h = box.maxY - box.minY + pad * 2;
-		const r = Math.min(radius, w / 2, h / 2);
-		ctx.beginPath();
-		ctx.moveTo(x + r, y);
-		ctx.arcTo(x + w, y, x + w, y + h, r);
-		ctx.arcTo(x + w, y + h, x, y + h, r);
-		ctx.arcTo(x, y + h, x, y, r);
-		ctx.arcTo(x, y, x + w, y, r);
-		ctx.closePath();
+	/** Rasterize the rounded dilation of each member hull. Feather the combined mask once,
+	 *  so its outline has the same color throughout and zoom only has to blit it. */
+	private buildRegionEnvelopes(data: CanvasData): RegionEnvelope[] {
+		const dark = data.colors.dark === true;
+		const mask = document.createElement("canvas");
+		const tiles: RegionEnvelope[] = [];
+		const build = (regions: readonly { members: readonly string[]; hue: number }[], layer: RegionEnvelope["layer"], pad: number) => {
+			for (const region of regions) {
+				const points: Pt[] = [];
+				for (const id of region.members) {
+					if (isImpNodeId(id) || !this.isVisible(id)) continue;
+					const node = this.nodeById.get(id);
+					if (node) points.push(node);
+				}
+				if (points.length === 0) continue;
+				const hull = regionHull(points);
+				const blur = pad * 0.32;
+				const margin = pad + 3 * blur;
+				const xs = hull.map(({ x }) => x);
+				const ys = hull.map(({ y }) => y);
+				const minX = Math.min(...xs) - margin;
+				const minY = Math.min(...ys) - margin;
+				const w = Math.max(...xs) + margin - minX;
+				const h = Math.max(...ys) + margin - minY;
+				const scale = Math.min(0.5, 480 / Math.max(w, h));
+				mask.width = Math.ceil(w * scale);
+				mask.height = Math.ceil(h * scale);
+				const shape = mask.getContext("2d")!;
+				shape.setTransform(scale, 0, 0, scale, -minX * scale, -minY * scale);
+				shape.fillStyle = shape.strokeStyle = `hsl(${region.hue}, ${dark ? 52 : 58}%, ${dark ? 55 : 48}%)`;
+				shape.beginPath();
+				const first = hull[0]!;
+				if (hull.length === 1) {
+					shape.arc(first.x, first.y, pad, 0, Math.PI * 2);
+					shape.fill();
+				} else {
+					shape.moveTo(first.x, first.y);
+					for (const point of hull.slice(1)) shape.lineTo(point.x, point.y);
+					if (hull.length > 2) {
+						shape.closePath();
+						shape.fill();
+					}
+					// Extend the opaque mask past every member, with rounded corners and caps.
+					shape.lineWidth = 2 * pad;
+					shape.lineJoin = shape.lineCap = "round";
+					shape.stroke();
+				}
+				const canvas = document.createElement("canvas");
+				canvas.width = mask.width;
+				canvas.height = mask.height;
+				const tile = canvas.getContext("2d")!;
+				tile.filter = `blur(${blur * scale}px)`;
+				tile.drawImage(mask, 0, 0);
+				tiles.push({ canvas, minX, minY, w: canvas.width / scale, h: canvas.height / scale, layer });
+			}
+		};
+		if (this.regionView === "hierarchy") {
+			build(data.continents ?? [], "continent", Math.max(56, LINK_DISTANCE * 1.6));
+			build(data.plates ?? [], "plate", Math.max(26, LINK_DISTANCE * 0.75));
+		} else {
+			build(data.sourceRegions ?? [], "source", Math.max(30, LINK_DISTANCE * 0.9));
+		}
+		return tiles;
 	}
 
-	/** Draw crisp, subtle continent/plate/source envelopes so the three-layer partition
-	 *  is immediately legible at overview (continents) and zoomed-in (plates) even with terrain on. */
-	private paintRegionEnvelopes(ground: CanvasRenderingContext2D, k: number, ratio: number, data: CanvasData): void {
-		const dark = data.colors.dark === true;
+	private paintRegionEnvelopes(ground: CanvasRenderingContext2D, ratio: number, data: CanvasData): void {
+		const cached = this.regionEnvelopes;
+		if (!cached || cached.view !== this.regionView ||
+			(cached.version !== this.geoVersion && (!this.simActive || this.frameCount % REGION_EVERY === 0))) {
+			this.regionEnvelopes = { version: this.geoVersion, view: this.regionView, tiles: this.buildRegionEnvelopes(data) };
+		}
 		const zoomScale = ratio > 1e-6 ? 1 / ratio : 1;
+		const plateVis = clamp01((zoomScale - 1.15) / 0.7);
+		const strength = data.colors.dark ? 1.35 : 1;
+		const alpha = { continent: 0.1 * (1 - 0.85 * plateVis), plate: 0.11 * plateVis, source: 0.09 };
 		ground.save();
-		if (this.regionView === "hierarchy" && this.continentMeta.length > 0) {
-			const contStrokeAlpha = clamp01(1 - (zoomScale - 1.55) / 0.75);
-			const plateVis = clamp01((zoomScale - 1.15) / 0.55);
-			// Soft continent territory envelopes (stronger at far zoom)
-			for (const cont of this.continentMeta) {
-				const pad = Math.max(56, LINK_DISTANCE * 1.6);
-				const radius = Math.max(48, pad * 0.9);
-				this.drawRoundedWorldBox(ground, cont.bounds, pad, radius);
-				ground.fillStyle = `hsla(${cont.hue}, ${dark ? 48 : 56}%, ${dark ? 54 : 52}%, ${dark ? 0.075 : 0.06})`;
-				ground.fill();
-				if (contStrokeAlpha > 0.02) {
-					ground.strokeStyle = `hsla(${cont.hue}, ${dark ? 62 : 58}%, ${dark ? 66 : 42}%, ${(dark ? 0.42 : 0.34) * contStrokeAlpha})`;
-					ground.lineWidth = 2.0 / k;
-					ground.setLineDash([8 / k, 6 / k]);
-					ground.stroke();
-					ground.setLineDash([]);
-				}
-			}
-			// Plate envelopes inside continents (fade in clearly as you zoom in, subtle hint at far zoom)
-			if (this.plateMeta.length > 0) {
-				const plateFillAlpha = (dark ? 0.095 : 0.075) * (0.35 + 0.65 * plateVis);
-				const plateStrokeAlpha = (dark ? 0.46 : 0.38) * (0.28 + 0.72 * plateVis);
-				for (const plate of this.plateMeta) {
-					const pad = Math.max(26, LINK_DISTANCE * 0.75);
-					this.drawRoundedWorldBox(ground, plate.bounds, pad, Math.max(22, pad * 0.85));
-					ground.fillStyle = `hsla(${plate.hue}, ${dark ? 58 : 62}%, ${dark ? 56 : 48}%, ${plateFillAlpha})`;
-					ground.fill();
-					ground.strokeStyle = `hsla(${plate.hue}, ${dark ? 66 : 60}%, ${dark ? 68 : 40}%, ${plateStrokeAlpha})`;
-					ground.lineWidth = 1.25 / k;
-					ground.stroke();
-				}
-			}
-		} else if (this.regionView === "source" && data.sourceRegions?.length) {
-			for (const src of data.sourceRegions) {
-				let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-				for (const id of src.members) {
-					if (!this.isVisible(id)) continue;
-					const n = this.nodeById.get(id);
-					if (!n) continue;
-					if (n.x < minX) minX = n.x;
-					if (n.x > maxX) maxX = n.x;
-					if (n.y < minY) minY = n.y;
-					if (n.y > maxY) maxY = n.y;
-				}
-				if (minX > maxX) continue;
-				const pad = Math.max(30, LINK_DISTANCE * 0.9);
-				this.drawRoundedWorldBox(ground, { minX, maxX, minY, maxY }, pad, 28);
-				ground.fillStyle = `hsla(${src.hue}, ${dark ? 54 : 58}%, ${dark ? 55 : 50}%, ${dark ? 0.08 : 0.065})`;
-				ground.fill();
-				ground.strokeStyle = `hsla(${src.hue}, ${dark ? 65 : 60}%, ${dark ? 68 : 42}%, ${dark ? 0.42 : 0.34})`;
-				ground.lineWidth = 1.4 / k;
-				ground.stroke();
-			}
+		ground.imageSmoothingEnabled = true;
+		for (const { canvas, minX, minY, w, h, layer } of this.regionEnvelopes!.tiles) {
+			if (alpha[layer] === 0) continue;
+			ground.globalAlpha = alpha[layer] * strength;
+			ground.drawImage(canvas, minX, minY, w, h);
 		}
 		ground.restore();
 	}
