@@ -97,7 +97,7 @@ export class PaperGraphSpace {
 	private pointers = new Map<number, Point2>();
 	private gesture?: { mode: "orbit" | "pan" | "pinch"; at: number; moved: boolean };
 	private grabbed = false;
-	private wheelPoint?: { point: THREE.Vector3; x: number; y: number; at: number };
+	private wheelPoint?: { point: THREE.Vector3; closer: boolean; passage?: true; x: number; y: number; at: number };
 	private prevOrbitPose?: ReturnType<SpaceOrbit["pose"]>;
 	private scene = new THREE.Scene();
 	private context: CanvasRenderingContext2D;
@@ -129,7 +129,7 @@ export class PaperGraphSpace {
 	private labelQueue: SpaceGeometry["labels"] = [];
 	private brainLabels: SpaceGeometry["labels"] = [];
 	private brainRegions: SpaceGeometry["labels"] = [];
-	private brainLabelCells = new Uint8Array();
+	private brainLabelCells = new Uint32Array();
 	private brainInterior = new Map<number, BrainLabelPoint>();
 	private cortexSight = new Float32Array();
 	private labelsPending = false;
@@ -730,7 +730,7 @@ export class PaperGraphSpace {
 		return (normals[j]! * point.x + normals[j + 1]! * point.y + normals[j + 2]! * point.z) / Math.max(1, point.length());
 	}
 
-	private pick(x: number, y: number, nearest = false, surfaceOnly = false) {
+	private pick(x: number, y: number, nearest = false, surfaceOnly = false, minDepth = -1) {
 		if (!this.geometry || !this.paint) return -1;
 		this.projection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
 		const checkCortex = this.shape === "brain" && surfaceOnly && !this.brainInterior.size;
@@ -739,7 +739,7 @@ export class PaperGraphSpace {
 			const id = this.geometry.ids[i]!;
 			if (!this.paint.active.has(id)) continue;
 			const p = this.project(i);
-			if (p.z < -1 || p.z > 1 || nearest && (p.x < 0 || p.x > this.width || p.y < 0 || p.y > this.height)) continue;
+			if (p.z < minDepth || p.z > 1 || nearest && (p.x < 0 || p.x > this.width || p.y < 0 || p.y > this.height)) continue;
 			const distance = (p.x - x) ** 2 + (p.y - y) ** 2 + (this.paint.visible.has(id) ? 0 : 10);
 			if (distance > best + 0.5 || checkCortex && this.frontness(i) <= 0) continue;
 			if (distance >= best - 0.5 && p.z >= depth) continue;
@@ -758,26 +758,14 @@ export class PaperGraphSpace {
 		return this.worldRay.set(this.camera.position, this.ray);
 	}
 
-	private anchor(x: number, y: number, zoomingIn = false) {
+	private anchor(x: number, y: number) {
 		const output = new THREE.Vector3();
 		const shell = this.shape !== "brain";
 		const i = this.pick(x, y, false, shell);
-		if (i >= 0) {
-			const point = this.place(i, output);
-			if (zoomingIn && !shell && this.camera.position.distanceTo(point) <= this.zoomMinimum() + 1) {
-				const next = this.pointNearRay(x, y, 26, i);
-				if (next >= 0) return this.place(next, output);
-				return this.screenRay(x, y).at(this.camera.position.distanceTo(point) + 48, output);
-			}
-			return point;
-		}
-		if (zoomingIn && !shell) {
-			const aimed = this.pointNearRay(x, y, 26, -1);
-			if (aimed >= 0) return this.place(aimed, output);
-		}
+		if (i >= 0) return this.place(i, output);
 		const ray = this.screenRay(x, y);
 		const distance = this.surfaceHit(ray, this.camera.far);
-		if (distance < NO_HIT) return ray.at(zoomingIn && !shell ? distance + 64 : distance, output);
+		if (distance < NO_HIT) return ray.at(distance, output);
 		const fallback = this.pick(this.width / 2, this.height / 2, true, shell);
 		if (fallback >= 0) return this.place(fallback, output);
 		if (!shell) return ray.at(48, output);
@@ -786,7 +774,22 @@ export class PaperGraphSpace {
 		return centerDistance < NO_HIT ? center.at(centerDistance, output) : undefined;
 	}
 
-	private pointNearRay(x: number, y: number, radius: number, skip: number) {
+	private zoomAnchor(x: number, y: number, closer: boolean): { point?: THREE.Vector3; passage?: true } {
+		if (this.shape !== "brain" || !closer) return { point: this.anchor(x, y) };
+		const point = new THREE.Vector3();
+		const hit = this.pick(x, y);
+		if (hit >= 0) return { point: this.place(hit, point) };
+		const nearby = this.pointNearRay(x, y, 26, this.zoomMinimum());
+		if (nearby >= 0) return { point: this.place(nearby, point) };
+		const ray = this.screenRay(x, y);
+		const surface = this.surfaceHit(ray, this.camera.far);
+		const minDepth = surface < NO_HIT ? ray.at(surface + 12, point).project(this.camera).z : -1;
+		const visible = this.pick(x, y, true, false, minDepth);
+		if (visible >= 0) return { point: this.place(visible, point) };
+		return { point: ray.at(surface < NO_HIT ? surface + 64 : 48, point), passage: true };
+	}
+
+	private pointNearRay(x: number, y: number, radius: number, minimum: number) {
 		if (!this.geometry || !this.paint) return -1;
 		const ray = this.screenRay(x, y);
 		const ox = ray.origin.x, oy = ray.origin.y, oz = ray.origin.z;
@@ -795,11 +798,11 @@ export class PaperGraphSpace {
 		let best = -1, nearest = Infinity;
 		const point = this.workPoint;
 		for (let i = 0; i < this.geometry.importance.length; i++) {
-			if (i === skip || !this.paint.active.has(this.geometry.ids[i]!)) continue;
+			if (!this.paint.active.has(this.geometry.ids[i]!)) continue;
 			this.place(i, point);
 			const px = point.x - ox, py = point.y - oy, pz = point.z - oz;
 			const along = px * dx + py * dy + pz * dz;
-			if (along < 1 || along >= nearest) continue;
+			if (along <= minimum || along >= nearest) continue;
 			if (px * px + py * py + pz * pz - along * along > limit) continue;
 			nearest = along;
 			best = i;
@@ -820,7 +823,6 @@ export class PaperGraphSpace {
 		if (this.witness >= 0 && visible(this.witness)) return true;
 		for (let i = 0; i < g.importance.length; i++) if (visible(i)) { this.witness = i; return true; }
 		if (this.shape === "brain") {
-			if (this.meshBounds.containsPoint(this.camera.position)) return true;
 			for (const [x, y] of [[0.5, 0.5], [0.22, 0.5], [0.78, 0.5], [0.5, 0.22], [0.5, 0.78]]) {
 				if (this.surfaceHit(this.screenRay(this.width * x!, this.height * y!), this.camera.far) < NO_HIT) return true;
 			}
@@ -873,7 +875,7 @@ export class PaperGraphSpace {
 		this.pointers.set(event.pointerId, point);
 		const other = [...this.pointers.values()][0]!;
 		const pinch = this.pointers.size === 2;
-		const anchor = this.anchor((x + other.x) / 2, (y + other.y) / 2);
+		const { point: anchor } = this.zoomAnchor((x + other.x) / 2, (y + other.y) / 2, pinch);
 		if (anchor) this.orbit.setPivot(anchor);
 		else { this.reset(true); return; }
 		this.gesture = { mode: pinch ? "pinch" : event.button === 2 || event.shiftKey ? "pan" : "orbit", at: performance.now(), moved: pinch };
@@ -993,10 +995,12 @@ export class PaperGraphSpace {
 		const { x, y } = this.relative(event);
 		const now = performance.now(), previous = this.wheelPoint;
 		const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.height : 1);
-		const reuse = previous && now - previous.at < 230 && Math.hypot(previous.x - x, previous.y - y) < 4 && !(pixels < 0 && this.shape === "brain");
-		const point = reuse ? previous.point : this.anchor(x, y, pixels < 0);
+		const closer = pixels < 0;
+		const reuse = previous && now - previous.at < 230 && Math.hypot(previous.x - x, previous.y - y) < 4
+			&& !(this.shape === "brain" && closer && (!previous.closer || previous.passage && this.camera.position.distanceToSquared(previous.point) < 24 ** 2));
+		const { point, passage } = reuse ? previous : this.zoomAnchor(x, y, closer);
 		if (!point) { this.reset(); return; }
-		this.wheelPoint = { point, x, y, at: now };
+		this.wheelPoint = { point, closer, passage, x, y, at: now };
 		this.orbit.scroll(point, pixels * 0.00165, this.zoomMinimum(), this.fitDistance(this.shape) * 3.2);
 		this.hovered = -1;
 		this.requestFrame();
@@ -1019,7 +1023,7 @@ export class PaperGraphSpace {
 		this.stopFlight();
 		if (this.shape === "flat") void this.controls.dollyTo(this.controls.distance * (closer ? 0.69 : 1.45), true);
 		else {
-			const point = this.anchor(this.width / 2, this.height / 2, closer);
+			const { point } = this.zoomAnchor(this.width / 2, this.height / 2, closer);
 			if (point) this.orbit.zoom(point, closer ? -0.37 : 0.37, this.zoomMinimum(), this.fitDistance(this.shape) * 3.2);
 			else this.reset();
 		}
@@ -1238,6 +1242,17 @@ export class PaperGraphSpace {
 	}
 
 	setLabelObstacles(boxes: LabelBox[]) {
+		const layout = this.host.closest(".lh-graph-layout");
+		if (layout) {
+			const { left, top } = this.host.getBoundingClientRect();
+			const controls = layout.querySelectorAll(
+				'[data-testid="graph-tools-panel"], [data-testid="graph-mobile-toolbar"], [data-testid^="terrain-timeline"], :scope > .lh-no-drag > :is([role="group"], select, button)',
+			);
+			for (const control of controls) {
+				const { x, y, width, height } = control.getBoundingClientRect();
+				if (width && height) boxes.push({ x: x - left, y: y - top, w: width, h: height });
+			}
+		}
 		if (boxes.length === this.labelObstacles.length && boxes.every(({ x, y, w, h }, index) => {
 			const previous = this.labelObstacles[index]!;
 			return x === previous.x && y === previous.y && w === previous.w && h === previous.h;
@@ -1430,18 +1445,24 @@ export class PaperGraphSpace {
 		if (this.host.dataset.labelMode !== mode) this.host.dataset.labelMode = mode;
 		if (interior) this.host.dataset.labelCandidates = String(this.brainInterior.size);
 		else delete this.host.dataset.labelCandidates;
-		const columns = Math.ceil(this.width / 12), rows = Math.ceil(this.height / 12);
-		if (this.brainLabelCells.length !== columns * rows) this.brainLabelCells = new Uint8Array(columns * rows);
+		const words = Math.ceil(this.width / (12 * 32)), rows = Math.ceil(this.height / 12);
+		if (this.brainLabelCells.length !== words * rows) this.brainLabelCells = new Uint32Array(words * rows);
 		else this.brainLabelCells.fill(0);
 		const cells = this.brainLabelCells;
 		let placed = 0;
 		const fits = (x: number, y: number, width: number, height: number, mark: boolean) => {
 			const left = Math.floor(x / 12), right = Math.floor((x + width) / 12);
 			const top = Math.floor(y / 12), bottom = Math.floor((y + height) / 12);
-			for (let row = top; row <= bottom; row++) for (let col = left; col <= right; col++) {
-				const i = row * columns + col;
-				if (mark) cells[i] = 1;
-				else if (cells[i]) return false;
+			const first = left >>> 5, last = right >>> 5;
+			const leftMask = -1 << (left & 31), rightMask = -1 >>> (31 - (right & 31));
+			// Test or mark up to 32 of the existing 12-pixel cells at once.
+			for (let word = first; word <= last; word++) {
+				const mask = (word === first ? leftMask : -1) & (word === last ? rightMask : -1);
+				for (let row = top; row <= bottom; row++) {
+					const i = row * words + word;
+					if (mark) cells[i] = cells[i]! | mask;
+					else if (cells[i]! & mask) return false;
+				}
 			}
 			return true;
 		};
@@ -1467,8 +1488,8 @@ export class PaperGraphSpace {
 			const placeLabel = (dx: number, dy: number, leader: boolean) => {
 				const x = clamp(px + dx, 6, this.width - width - 6);
 				const y = clamp(py + dy, 6, this.height - height - 6);
-				if (coversControl(x, y, width, height)) return false;
 				if (!hover && !fits(x, y, width, height, false)) return false;
+				if (coversControl(x, y, width, height)) return false;
 				if (!close && !hover && !this.cortexLabelVisible(index)) return true;
 				fits(x, y, width, height, true);
 				const emphasized = label.id === paint.selected || hover;
