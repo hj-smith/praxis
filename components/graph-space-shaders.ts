@@ -68,6 +68,7 @@ export const pointVertex = `${surface}
 	attribute vec4 stateData; // stage, rings, opacity, emphasis
 	uniform float detail;
 	uniform float pixelRatio;
+	uniform vec2 viewport;
 	varying vec3 tint;
 	varying vec4 state;
 	varying float aggregate;
@@ -109,6 +110,9 @@ export const pointVertex = `${surface}
 			size = mix(size, min(25.0, cellSize), brainMix * (1.0 - junction));
 			state.z *= 1.0 - aggregate * brainMix;
 		}
+		float depth = max(length((modelViewMatrix * vec4(point, 1.0)).xyz), 1.0);
+		float spanned = 2.4 * viewport.y / (depth * 0.849);
+		size = min(max(size, spanned), viewport.y * 0.62);
 		gl_PointSize = state.z > 0.003 ? (size + flag * 7.0) * pixelRatio : 1.0;
 	}
 `;
@@ -290,9 +294,11 @@ export const brainFragment = `
 		float recess = smoothstep(0.22, 0.85, groove);
 		float fold = smoothstep(0.025, 0.19, length(fwidth(normal))) * (1.0 - light * 0.57);
 		float glass = cortexWindow.y > 0.0 ? mix(0.15, 1.0, smoothstep(cortexWindow.x, cortexWindow.x + cortexWindow.y, -eyePoint.z)) : 1.0;
+		float passage = smoothstep(12.0, 28.0, length(eyePoint));
+		if (passage < 0.001) discard;
 		if (area > 1.5) {
 			float outline = 0.040 + 0.26 * rim + 0.14 * fold + 0.077 * (1.0 - light);
-			gl_FragColor = vec4(mix(fogInk, ridge, rim), outline * brainMix * glass);
+			gl_FragColor = vec4(mix(fogInk, ridge, rim), outline * brainMix * glass * passage);
 			return;
 		}
 		vec2 developed = mix(texture2D(cortexPrevious, chart).rg, texture2D(cortexCurrent, chart).rg, cortexMix);
@@ -304,7 +310,14 @@ export const brainFragment = `
 		alpha *= mix(1.0, 0.69, detail);
 		vec3 ink = mix(fogInk, ridge, clamp(fold * 0.45 + rim * 0.75 + recess * 0.64, 0.0, 1.0));
 		ink = mix(ink, green, grown * mix(0.64, 0.85, darkMode));
-		gl_FragColor = vec4(ink, max(0.0, alpha) * brainMix * glass);
+		gl_FragColor = vec4(ink, max(0.0, alpha) * brainMix * glass * passage);
+	}
+`;
+
+export const brainDepthFragment = `
+	varying vec3 eyePoint;
+	void main() {
+		if (length(eyePoint) < 16.0) discard;
 	}
 `;
 

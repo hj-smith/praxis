@@ -8,7 +8,7 @@ import { sampleSpaceTerrain, SPACE_HEIGHT, TERRAIN_SIZE, terrainExtent, type Spa
 import type { NodeLearnState, TerrainMemoryBand } from "../src/core/graph-terrain.ts";
 import { CortexSurface, NO_HIT, SpaceOrbit } from "./graph-space-orbit";
 import { computeGraphSpaceLineage } from "./graph-space-3d";
-import { brainFragment, brainVertex, fiberFragment, fiberVertex, lineFragment, lineVertex, pointFragment, pointVertex, washFragment, washVertex } from "./graph-space-shaders";
+import { brainDepthFragment, brainFragment, brainVertex, fiberFragment, fiberVertex, lineFragment, lineVertex, pointFragment, pointVertex, washFragment, washVertex } from "./graph-space-shaders";
 
 CameraControls.install({ THREE });
 
@@ -112,7 +112,7 @@ export class PaperGraphSpace {
 	private lines: THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial>;
 	private wash: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
 	private cortex: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
-	private cortexDepth: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+	private cortexDepth: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
 	private fibers: THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial>;
 	private dueContext: CanvasRenderingContext2D;
 	private duePoints: number[] = [];
@@ -208,7 +208,7 @@ export class PaperGraphSpace {
 		this.wash = new THREE.Mesh(new THREE.BufferGeometry(), material(washVertex, washFragment));
 		const silhouette = new THREE.BufferGeometry();
 		this.cortex = new THREE.Mesh(silhouette, material(brainVertex, brainFragment));
-		this.cortexDepth = new THREE.Mesh(silhouette, new THREE.MeshBasicMaterial({ colorWrite: false }));
+		this.cortexDepth = new THREE.Mesh(silhouette, new THREE.ShaderMaterial({ vertexShader: brainVertex, fragmentShader: brainDepthFragment, colorWrite: false }));
 		this.cortex.material.depthWrite = true;
 		// Only the nearest anatomical surface shades the shell. Fibers remain visible through it.
 		this.cortex.onAfterRender = (renderer) => renderer.clearDepth();
@@ -624,6 +624,7 @@ export class PaperGraphSpace {
 
 	private configureInput() {
 		const flat = this.shape === "flat";
+		this.orbit.permitEntry = this.shape === "brain";
 		this.controls.enabled = flat;
 		this.renderer.domElement.setAttribute("aria-label", flat
 			? "知识图谱。滚轮缩放，拖动平移，右键拖动旋转，按 Home 看全图"
@@ -757,18 +758,53 @@ export class PaperGraphSpace {
 		return this.worldRay.set(this.camera.position, this.ray);
 	}
 
-	private anchor(x: number, y: number) {
-		const i = this.pick(x, y, false, true);
+	private anchor(x: number, y: number, zoomingIn = false) {
 		const output = new THREE.Vector3();
-		if (i >= 0) return this.place(i, output);
+		const shell = this.shape !== "brain";
+		const i = this.pick(x, y, false, shell);
+		if (i >= 0) {
+			const point = this.place(i, output);
+			if (zoomingIn && !shell && this.camera.position.distanceTo(point) <= this.zoomMinimum() + 1) {
+				const next = this.pointNearRay(x, y, 26, i);
+				if (next >= 0) return this.place(next, output);
+				return this.screenRay(x, y).at(this.camera.position.distanceTo(point) + 48, output);
+			}
+			return point;
+		}
+		if (zoomingIn && !shell) {
+			const aimed = this.pointNearRay(x, y, 26, -1);
+			if (aimed >= 0) return this.place(aimed, output);
+		}
 		const ray = this.screenRay(x, y);
 		const distance = this.surfaceHit(ray, this.camera.far);
-		if (distance < NO_HIT) return ray.at(distance, output);
-		const fallback = this.pick(this.width / 2, this.height / 2, true, true);
+		if (distance < NO_HIT) return ray.at(zoomingIn && !shell ? distance + 64 : distance, output);
+		const fallback = this.pick(this.width / 2, this.height / 2, true, shell);
 		if (fallback >= 0) return this.place(fallback, output);
+		if (!shell) return ray.at(48, output);
 		const center = this.screenRay(this.width / 2, this.height / 2);
 		const centerDistance = this.surfaceHit(center, this.camera.far);
 		return centerDistance < NO_HIT ? center.at(centerDistance, output) : undefined;
+	}
+
+	private pointNearRay(x: number, y: number, radius: number, skip: number) {
+		if (!this.geometry || !this.paint) return -1;
+		const ray = this.screenRay(x, y);
+		const ox = ray.origin.x, oy = ray.origin.y, oz = ray.origin.z;
+		const dx = ray.direction.x, dy = ray.direction.y, dz = ray.direction.z;
+		const limit = radius * radius;
+		let best = -1, nearest = Infinity;
+		const point = this.workPoint;
+		for (let i = 0; i < this.geometry.importance.length; i++) {
+			if (i === skip || !this.paint.active.has(this.geometry.ids[i]!)) continue;
+			this.place(i, point);
+			const px = point.x - ox, py = point.y - oy, pz = point.z - oz;
+			const along = px * dx + py * dy + pz * dz;
+			if (along < 1 || along >= nearest) continue;
+			if (px * px + py * py + pz * pz - along * along > limit) continue;
+			nearest = along;
+			best = i;
+		}
+		return best;
 	}
 
 	private visibleView() {
@@ -784,6 +820,7 @@ export class PaperGraphSpace {
 		if (this.witness >= 0 && visible(this.witness)) return true;
 		for (let i = 0; i < g.importance.length; i++) if (visible(i)) { this.witness = i; return true; }
 		if (this.shape === "brain") {
+			if (this.meshBounds.containsPoint(this.camera.position)) return true;
 			for (const [x, y] of [[0.5, 0.5], [0.22, 0.5], [0.78, 0.5], [0.5, 0.22], [0.5, 0.78]]) {
 				if (this.surfaceHit(this.screenRay(this.width * x!, this.height * y!), this.camera.far) < NO_HIT) return true;
 			}
@@ -955,10 +992,11 @@ export class PaperGraphSpace {
 		if (!this.geometry) return;
 		const { x, y } = this.relative(event);
 		const now = performance.now(), previous = this.wheelPoint;
-		const point = previous && now - previous.at < 230 && Math.hypot(previous.x - x, previous.y - y) < 4 ? previous.point : this.anchor(x, y);
+		const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.height : 1);
+		const reuse = previous && now - previous.at < 230 && Math.hypot(previous.x - x, previous.y - y) < 4 && !(pixels < 0 && this.shape === "brain");
+		const point = reuse ? previous.point : this.anchor(x, y, pixels < 0);
 		if (!point) { this.reset(); return; }
 		this.wheelPoint = { point, x, y, at: now };
-		const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.height : 1);
 		this.orbit.scroll(point, pixels * 0.00165, this.zoomMinimum(), this.fitDistance(this.shape) * 3.2);
 		this.hovered = -1;
 		this.requestFrame();
@@ -972,13 +1010,16 @@ export class PaperGraphSpace {
 		if (event.key === "-") this.zoom(false);
 	};
 
-	private zoomMinimum() { return this.shape === "stars" ? 9 : 6; }
+	private zoomMinimum() {
+		const reach = this.fitDistance(this.shape) / 58;
+		return Math.min(this.shape === "stars" ? 9 : 6, reach);
+	}
 
 	zoom(closer: boolean) {
 		this.stopFlight();
 		if (this.shape === "flat") void this.controls.dollyTo(this.controls.distance * (closer ? 0.69 : 1.45), true);
 		else {
-			const point = this.anchor(this.width / 2, this.height / 2);
+			const point = this.anchor(this.width / 2, this.height / 2, closer);
 			if (point) this.orbit.zoom(point, closer ? -0.37 : 0.37, this.zoomMinimum(), this.fitDistance(this.shape) * 3.2);
 			else this.reset();
 		}
@@ -1030,8 +1071,11 @@ export class PaperGraphSpace {
 		if (!this.prevOrbitPose || !close) this.prevOrbitPose = this.orbit.pose();
 		const g = this.geometry!;
 		const center = this.place(i, new THREE.Vector3(), Number(this.shape === "brain"), Number(this.shape === "mountain"), 1);
-		const direction = this.camera.position.clone().sub(center).normalize();
-		if (this.shape === "brain" && !this.brainInterior.size) {
+		const direction = this.camera.position.clone().sub(center);
+		const gap = direction.length() || 1;
+		direction.multiplyScalar(1 / gap);
+		const occluded = this.shape === "brain" && this.surfaceHit(this.worldRay.set(center, direction), gap - 4, true) < NO_HIT;
+		if (this.shape === "brain" && !this.brainInterior.size && !occluded) {
 			const normal = new THREE.Vector3().fromArray(g.brain.normals, i * 3).normalize();
 			if (direction.dot(normal) < 0.3) direction.copy(normal);
 			else direction.lerp(normal, 0.35).normalize();

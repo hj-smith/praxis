@@ -49,3 +49,20 @@ test("panning beyond the last visible point preserves the previous view", () => 
 	const visible = vector(0, 0, 0).project(camera);
 	assert.ok(Math.max(Math.abs(visible.x), Math.abs(visible.y)) < 0.85);
 });
+
+test("a permitted entry crosses a closed surface and can still turn", () => {
+	const box = new BoxGeometry(30, 30, 30);
+	const surface = new CortexSurface(box.getAttribute("position").array as Float32Array, box.index!.array as Uint16Array);
+	const { camera, orbit } = view(surface);
+	orbit.permitEntry = true;
+	const point = vector(0, 0, 0);
+	orbit.go(orbit.lookAt(vector(0, 0, 90), point.clone()));
+	for (let i = 0; i < 40; i++) orbit.zoom(point, -0.55, 4, 150);
+	assert.ok(camera.position.z < 14, `camera stayed outside at ${camera.position.z}`);
+	assert.ok(Math.abs(camera.position.z - 4) < 0.4, `camera depth ${camera.position.z}`);
+	const before = camera.position.clone();
+	orbit.orbit(24, 0, 1190, 1 / 60);
+	assert.ok(camera.position.distanceTo(before) > 0.2, "rotation froze at the surface");
+	for (let i = 0; i < 12; i++) orbit.zoom(point, 0.45, 4, 150);
+	assert.ok(camera.position.z > 20, `camera did not pull back out, z=${camera.position.z}`);
+});

@@ -29,6 +29,9 @@ export class SpaceOrbit {
 
 	constructor(private camera: PerspectiveCamera, private visible: () => boolean, private surface: SurfaceHit) {}
 
+	/** Brain views cross the cortex; other shapes still stop at the first surface. */
+	permitEntry = false;
+
 	get distance() { return this.camera.position.distanceTo(this.target); }
 
 	pose(): SpacePose {
@@ -164,6 +167,7 @@ export class SpaceOrbit {
 
 	/** Push a flight's camera to the outside surface on the target-to-camera ray. */
 	private clearView(position: Vector3, target: Vector3) {
+		if (this.permitEntry) return;
 		const distance = this.direction.subVectors(position, target).length();
 		if (!distance) return;
 		this.direction.multiplyScalar(1 / distance);
@@ -176,6 +180,7 @@ export class SpaceOrbit {
 
 	/** The camera can approach a surface but must stop before its first entry. */
 	private safeFraction(position: Vector3) {
+		if (this.permitEntry) return 1;
 		const length = this.direction.subVectors(position, this.camera.position).length();
 		if (length < 0.001) return 1;
 		this.ray.set(this.camera.position, this.direction.multiplyScalar(1 / length));
