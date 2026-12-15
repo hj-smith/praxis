@@ -715,6 +715,34 @@ test("an attempt the CLI abandons and retries is replaced by the retried message
 	await assertCleanedUp(getOnlyCall(calls));
 });
 
+test("send_to_user previews partial prose, clears abandoned text, and only admits the MCP call", async (t) => {
+	const stale: ToolUse = { id: "toolu_stale_prose", name: "send_to_user", arguments: { message: "old prose" } };
+	const fresh: ToolUse = { id: "toolu_fresh_prose", name: "send_to_user", arguments: { message: "new prose" } };
+	const delta = (partial_json: string) => streamEvent({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json } });
+	const [start, block, , ...finish] = toToolUseMessage([fresh]);
+	const staleBlocks = toToolUseMessage([stale]).slice(1, 3);
+	const { runClaude, calls } = createFakeRun(t, [
+		...abandonedAttempt(staleBlocks, 0),
+		start!, block!, delta('{"message":"new'), delta(' prose"}'), ...finish,
+		callTool(fresh), HOLD,
+	]);
+	const stream = createClaudeCodeStreamFunction(runClaude);
+	const tool: Tool = {
+		name: "send_to_user", description: "Deliver prose",
+		parameters: { type: "object", properties: { message: { type: "string" } }, required: ["message"] },
+	};
+	const events = await collectEvents(stream(getModel(), normalizeContext({ messages: [HI], tools: [tool] }), { sessionId: SESSION_ID }));
+	const previews = events.flatMap((event) => event.type === "toolcall_delta"
+		? event.partial.content.flatMap((part) => part.type === "toolCall" ? [part.arguments.message] : []) : []);
+	assert.deepEqual(previews, ["old prose", "new", "new prose"]);
+	assert.ok(events.some((event) => event.type === "text_delta" && event.delta === ""));
+	assert.deepEqual(events.flatMap((event) => event.type === "toolcall_end" ? [event.toolCall.id] : []), [fresh.id]);
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done");
+	assert.deepEqual(done.message.content.filter((part) => part.type === "toolCall").map((part) => part.id), [fresh.id]);
+	getOnlyCall(calls).child.kill();
+});
+
 test("a tool call from an abandoned attempt is never admitted; the retried call is", async (t) => {
 	const stale: ToolUse = { id: "toolu_abandoned", name: "read", arguments: { path: "stale" } };
 	const retried: ToolUse = { id: "toolu_retried", name: "read", arguments: { path: "a" } };

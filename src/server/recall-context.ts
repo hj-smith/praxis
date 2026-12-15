@@ -1,10 +1,11 @@
 import type { ChatRecord, GraphChain, GraphNode } from "../core/contracts.ts";
 import type { RecallResult } from "../core/recall.ts";
+import { deriveStationProgress } from "../core/lesson-memory.ts";
 import type { ReviewSnapshot } from "../core/review.ts";
 import { getGraph } from "../core/graph.ts";
 import { gradeForConclude, reviewEventsOf } from "../core/review.ts";
 import {
-	cleanToolCallIds, hasProbeDone, newGraphContextMessage, userFacingTextOf,
+	cleanToolCallIds, danglingQuestionOf, hasProbeDone, newGraphContextMessage, userFacingTextOf,
 	type LhMarkerMessage, type LhMessage,
 } from "../core/native-messages.ts";
 import type { RecallSearch } from "../agent/tools/recall.ts";
@@ -33,6 +34,42 @@ const defaultPorts: RecallContextPorts = {
 
 export type RecallPhase = "prober" | "teacher" | "prerequisite";
 
+interface StationRecall {
+	title: string;
+	results: RecallResult[];
+}
+
+const stationRecall = new Map<string, { toolCallId: string; treeVersion: number; stations: Map<string, StationRecall> }>();
+
+/** Use the committed local index during the learner's reading/answering pause. */
+export async function prefetchStationRecall(record: ChatRecord): Promise<void> {
+	const pending = danglingQuestionOf(record.messages);
+	if (!pending || record.kind === "practice" || !record.tree?.nodes.length) return;
+	const progress = deriveStationProgress(record.tree, record.messages);
+	const current = record.tree.nodes.find((node) => node.id === progress?.current?.id);
+	const next = record.tree.nodes.find((node) => progress?.nodes.some((item) => item.id === node.id && item.status === "upcoming"));
+	const nodes = [current, next].filter((node) => node !== undefined);
+	const entry = { toolCallId: pending.toolCallId, treeVersion: record.tree.version, stations: new Map<string, StationRecall>() };
+	if (stationRecall.size >= 50) stationRecall.delete(stationRecall.keys().next().value!);
+	stationRecall.set(record.id, entry);
+	await Promise.all(nodes.map(async (node) => {
+		const query = [node.title, node.summary].filter(Boolean).join(" ");
+		const results = await recall(query, { limit: 4, localOnly: true });
+		entry.stations.set(node.id, { title: node.title, results });
+	}));
+}
+
+export function prefetchedStations(record: ChatRecord, toolCallId: string): LhMarkerMessage[] {
+	const cached = stationRecall.get(record.id);
+	if (!cached || cached.toolCallId !== toolCallId || cached.treeVersion !== record.tree?.version) return [];
+	return [...cached.stations.entries()].flatMap(([nodeId, { title, results }]) => {
+		if (!results.length) return [];
+		const marker = recallContextMarker(results, "teacher", `station:${toolCallId}:${nodeId}`);
+		marker.content = `[Prefetched station references — ${title} (${nodeId})]\n${marker.content}`;
+		return [marker];
+	});
+}
+
 function hasTrigger(messages: readonly LhMessage[], trigger: string): boolean {
 	return messages.some((message) => message.role === "custom" && message.customType === "graph-context" &&
 		(message.details as { recallTrigger?: string }).recallTrigger === trigger);
@@ -59,8 +96,11 @@ export function recallContextMarker(
 					`${location.heading === undefined ? "" : `, ${location.heading}`}`
 				: `chat ${location.chatId}, message ${location.messageId}`;
 			const tag = result.kind === "source" ? " [unverified source]" : "";
-			return `[${result.id}]${tag} ${result.title}${at ? ` (${at})` : ""}\n${result.snippet.slice(0, 1200)}\n` +
-				result.reasons.map((reason) => `${reason.code}: ${reason.detail}`).join("; ");
+			return [
+				`[${result.id}]${tag} ${result.title}${at ? ` (${at})` : ""}\n${result.snippet.slice(0, 1200)}`,
+				result.reasons.map((reason) => `${reason.code}: ${reason.detail}`).join("; "),
+				...(result.sourceFigures ?? []),
+			].join("\n");
 		}),
 		...results.flatMap((result) => result.sourceFigures ?? []),
 	].join("\n\n");
@@ -148,11 +188,13 @@ export async function recallContextAppends(
 ): Promise<LhMarkerMessage[]> {
 	const messages = [...record.messages, ...appends];
 	const markers: LhMarkerMessage[] = [];
+	const answer = appends.find((message) => message.role === "toolResult");
+	if (answer?.role === "toolResult") markers.push(...prefetchedStations(record, answer.toolCallId));
 	const teaching = hasProbeDone(messages);
 	const phase = teaching ? "teacher" : "prober";
 	const trigger = `entry:${phase}`;
 	const firstProbe = !messages.some((message) => message.role === "assistant");
-	if (record.kind !== "practice" && (teaching || firstProbe) && !hasTrigger(messages, trigger)) {
+	if (markers.length === 0 && record.kind !== "practice" && (teaching || firstProbe) && !hasTrigger(messages, trigger)) {
 		const results = (await ports.search(goalQuery(record, messages), 6)).slice(0, 6);
 		if (results.length > 0) markers.push(recallContextMarker(results, phase, trigger));
 	}

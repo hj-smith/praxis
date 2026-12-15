@@ -21,6 +21,7 @@ import {
 	hashCliConfig,
 	hashConversationMessages,
 	matchCliSession,
+	noteCliDispatch,
 	type CliSessionStore,
 } from "../cli-sessions.ts";
 import { toClaudeInput } from "../claude-code/transcript.ts";
@@ -43,9 +44,9 @@ const HELD_TOOL_TIMEOUT = 10 * 60_000;
 const SETTLE_TOOL_TIMEOUT = 15_000;
 const EXIT_TIMEOUT = 5_000;
 const TERMINAL_TOOL_ACK =
-	"Presented to the learner. This turn is now complete; wait for the learner's response. Do not call any tools and reply briefly with OK to finish.";
+	"Question displayed to the learner; this step is complete. Reply OK to close this step.";
 const SETTLING_TOOL_REJECT =
-	"Turn already ended. Do not call any tools. Reply briefly with OK to finish.";
+	"This step has already ended. Reply OK to close this step.";
 
 class Turn {
 	readonly stream: AssistantMessageEventStream = createAssistantMessageEventStream();
@@ -481,6 +482,7 @@ export function createAntigravityStream(
 				if (resumeSessionId && options?.sessionId && turn && !turn.emittedOutput && isAntigravitySessionLostError(combinedError) && !options.signal?.aborted) {
 					console.warn(`[antigravity] resumed session ${resumeSessionId} not found (${combinedError.trim()}); rebuilding fresh session with full conversation history`);
 					store().delete("antigravity", options.sessionId);
+					noteCliDispatch(options.metadata, "cold");
 					const fullPrompt = antigravityPrompt(
 						input.systemPrompt,
 						formatAntigravityConversation(latestMessages.filter((message) => message.role !== "system")),
@@ -530,6 +532,7 @@ export function createAntigravityStream(
 		} else if (held && held.sessionId === options?.sessionId && held.model === modelArg
 			&& tail.length === results.length && isDeepStrictEqual(ids, held.calls.map(({ id }) => id))
 			&& isDeepStrictEqual(results.map(({ toolCallId }) => toolCallId).sort(), [...ids].sort())) {
+			noteCliDispatch(options?.metadata, "live");
 			held.attach(turn, context.messages, results, options?.signal);
 		} else {
 			const input = toClaudeInput(context.messages);
@@ -537,6 +540,7 @@ export function createAntigravityStream(
 			const configHash = hashCliConfig({ model: modelArg, systemPrompt: input.systemPrompt, tools: input.tools });
 			const messageHashes = hashConversationMessages(context.messages);
 			const matched = matchCliSession(store(), "antigravity", options?.sessionId, modelArg, configHash, messageHashes);
+			noteCliDispatch(options?.metadata, matched ? "incremental" : "cold");
 
 			const prompt = matched
 				? antigravityDeltaPrompt(formatAntigravityConversation(context.messages.filter((message) => message.role !== "system").slice(matched.syncedCount)))

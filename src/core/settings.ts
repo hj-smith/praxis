@@ -391,6 +391,7 @@ export interface SpeechSettings {
 
 /** Agent settings — everything about the non-conversation machinery. */
 export interface AgentSettings {
+	predictPrep?: boolean;
 	/** Retained for settings shared with older builds. */
 	workerRequestConcurrency?: unknown;
 	/** Background-role model/thinking overrides (absent role = config pin). */
@@ -825,6 +826,7 @@ function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
 	// Prober graph tools (wave 7): its own agent-section subsection —
 	// lenient read side (a bad shape drops the key and the default ON
 	// resumes; the write side's parser is strict).
+	if (typeof raw.predictPrep === "boolean") out.predictPrep = raw.predictPrep;
 	if (raw.graphTools !== null && typeof raw.graphTools === "object" && !Array.isArray(raw.graphTools)) {
 		const enabled = (raw.graphTools as Record<string, unknown>).enabled;
 		if (enabled === undefined) out.graphTools = {};

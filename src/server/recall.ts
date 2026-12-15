@@ -50,7 +50,7 @@ function truncateForEmbedding(text: string, numCtx: number): string {
 	return text.slice(0, end);
 }
 
-export interface RecallOptions { limit?: number; deep?: boolean; backgroundVectors?: boolean }
+export interface RecallOptions { limit?: number; deep?: boolean; backgroundVectors?: boolean; localOnly?: boolean }
 export interface RecallEvidence { id: string; score: number; reason: string }
 export type RecallJudge = (query: string, candidates: RecallResult[], signal: AbortSignal) => Promise<RecallEvidence[]>;
 
@@ -404,8 +404,8 @@ export function createRecallService(deps: RecallDependencies) {
 		return result;
 	}
 
-	async function readableIndex(backgroundVectors = false): Promise<RecallCache> {
-		if (!building) {
+	async function readableIndex(backgroundVectors = false, committedOnly = false): Promise<RecallCache> {
+		if (!building && !committedOnly) {
 			if (!backgroundVectors) return index();
 			const lexical = await index(false, false);
 			if (deps.embedding && vectorAvailable !== false) {
@@ -454,9 +454,10 @@ export function createRecallService(deps: RecallDependencies) {
 		const limit = typeof limitOrOptions === "number" ? limitOrOptions : limitOrOptions.limit ?? 6;
 		const evidenceMode = typeof limitOrOptions === "number" ? deep : limitOrOptions.deep === true;
 		const backgroundVectors = typeof limitOrOptions === "number" ? false : limitOrOptions.backgroundVectors === true;
-		const current = await readableIndex(backgroundVectors);
+		const localOnly = typeof limitOrOptions !== "number" && limitOrOptions.localOnly === true;
+		const current = await readableIndex(backgroundVectors, localOnly);
 		const candidates = await searchRecallAsync(current, query, evidenceMode ? 15 : limit,
-			deps.cache.readFeedback(), await queryEmbeddings(current, query), yieldTurn);
+			deps.cache.readFeedback(), localOnly ? undefined : await queryEmbeddings(current, query), yieldTurn);
 		if (!evidenceMode || !deps.judge || candidates.length === 0) return candidates.slice(0, limit);
 		const controller = new AbortController();
 		let timer: ReturnType<typeof setTimeout>;

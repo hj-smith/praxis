@@ -91,6 +91,7 @@ export interface LhMarkerMessage {
 		| "problem-dismissed"
 		| "compaction"
 		| "lesson-memory-handoff"
+		| "teacher-continuation"
 		| "side-question"
 		| "side-question-told";
 	/** The model-facing text ("" for plan blocks — UI-only). */
@@ -1104,7 +1105,7 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
 		if (["practice-thinking", "plugin-problem-submission", "practice-next", "scene-coach", "scene-end"].includes(message.customType)) return "learner";
 		if (message.customType === "scene-line") return (message.details as SceneLine).role === "learner" ? "learner" : "neutral";
-		return ["graph-context", "practice-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told"].includes(message.customType)
+		return ["graph-context", "practice-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told", "teacher-continuation"].includes(message.customType)
 			? "neutral" : "unrecognizable";
 	}
 	if (message.role === "toolResult") {

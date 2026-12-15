@@ -735,6 +735,17 @@ export function AgentSection({
 			</SettingsGroup>
 
 			<SettingsGroup label={t("settings.tools")} testid="group-tools">
+				<SettingsRow
+					label={locale === "zh-CN" ? "预测题后台预备" : "Prepare prediction follow-ups"}
+					hint={locale === "zh-CN" ? "在你思考时预备讲解和下一道检查题。" : "Prepare an explanation and a follow-up check while you think."}
+					testid="predict-prep-row"
+				>
+					<Toggle
+						checked={agent?.predictPrep !== false}
+						label={locale === "zh-CN" ? "预测题后台预备" : "Prepare prediction follow-ups"}
+						onChange={(predictPrep) => onSectionChange({ ...agent, predictPrep })}
+					/>
+				</SettingsRow>
 				{/* The prober's graph tools (wave 7, owner ruling 2026-09-23):
 				    FIRST row of the group — its subject is the map, its
 				    mechanism is agent capability, so it lives in Tools but

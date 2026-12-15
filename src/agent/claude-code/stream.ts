@@ -1,6 +1,6 @@
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { constants as osConstants, setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
@@ -31,6 +31,7 @@ import {
 	hashCliConfig,
 	hashConversationMessages,
 	matchCliSession,
+	noteCliDispatch,
 	type CliSessionStore,
 } from "../cli-sessions.ts";
 import { createClaudeLauncher } from "./launch.ts";
@@ -172,6 +173,7 @@ class ClaudeTurn {
 	skippedBareCall = false;
 	/** The CLI abandoned the last message and has not started its retry yet. */
 	awaitingRetry = false;
+	private hasProsePreview = false;
 	started = false;
 	finished = false;
 
@@ -232,7 +234,18 @@ class ClaudeTurn {
 
 				const partialJson = (this.partialJson.get(event.index) ?? "") + event.partialJson;
 				this.partialJson.set(event.index, partialJson);
+				const previous = block.arguments.message;
 				block.arguments = parseStreamingJson(partialJson);
+				const message = block.arguments.message;
+				if (block.name === "send_to_user" && typeof message === "string" && message !== previous) {
+					this.hasProsePreview = true;
+					this.stream.push({
+						type: "toolcall_delta",
+						contentIndex: this.output.content.length,
+						delta: event.partialJson,
+						partial: { ...this.output, content: [...this.output.content, { ...block }] },
+					});
+				}
 				return;
 			}
 
@@ -313,6 +326,10 @@ class ClaudeTurn {
 		this.partialJson.clear();
 		this.toolBlocks.clear();
 		this.awaitingRetry = true;
+		if (this.hasProsePreview) {
+			this.hasProsePreview = false;
+			this.stream.push({ type: "text_delta", contentIndex: this.output.content.length, delta: "", partial: this.output });
+		}
 	}
 
 	private start(): void {
@@ -858,6 +875,15 @@ async function startProcess(
 			resumeSessionId: matched?.cliSessionId,
 		});
 		child = await runClaude(args, { cwd: files.cwd, env, signal: options?.signal });
+		if (child?.pid && options?.metadata?.praxisPredictPrep === true) {
+			try { setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL); }
+			catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+					child.kill();
+					throw error;
+				}
+			}
+		}
 	} catch (error) {
 		await removeTurnResources(bridge, files);
 		throw error;
@@ -892,6 +918,7 @@ async function startProcess(
 		child, bridge, files, turn, owner, options?.sessionId, configuration,
 		structuredClone(conversationForReuse(context.messages)), context.messages, persistMeta,
 	);
+	noteCliDispatch(options?.metadata, matched ? "incremental" : "cold");
 	cliProcess.start(toStreamJsonLine(wireContent), options?.signal);
 }
 
@@ -907,7 +934,10 @@ export function createClaudeCodeStreamFunction(
 		const env = toClaudeEnv();
 		// An existing child must not retain stale authentication/routing after env changes.
 		const configuration = { request: configurationForReuse(model, context, toEffort(options?.reasoning)), env };
-		if (continueLiveProcess(turn, owner, options?.sessionId, configuration, context.messages, options?.signal)) return stream;
+		if (continueLiveProcess(turn, owner, options?.sessionId, configuration, context.messages, options?.signal)) {
+			noteCliDispatch(options?.metadata, "live");
+			return stream;
+		}
 
 		startProcess(runClaude, turn, model, context, options, owner, configuration, env, sessionStore ?? getCliSessionStore()).catch((error: unknown) => {
 			console.error("claude CLI turn failed:", error instanceof Error ? error.name : typeof error);

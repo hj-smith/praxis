@@ -2,6 +2,12 @@ import { createHash } from "node:crypto";
 import type { Message, Tool } from "@earendil-works/pi-ai";
 
 export type CliSessionProvider = "antigravity" | "claude-code";
+export type CliDispatch = "live" | "incremental" | "cold";
+
+export function noteCliDispatch(metadata: { [key: string]: unknown } | undefined, dispatch: CliDispatch): void {
+	const observer = metadata?.onPraxisCliDispatch;
+	if (typeof observer === "function") observer(dispatch);
+}
 
 export interface CliSessionEntry {
 	provider: CliSessionProvider;

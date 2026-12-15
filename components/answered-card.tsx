@@ -39,13 +39,13 @@ const copy = {
 		awaitingReview: "Awaiting review", skipped: "skipped", thinking: "YOUR THINKING",
 		probe: "Probe", recall: "Recall", prediction: "Prediction", check: "Check", explain: "Explain", question: "Question",
 		didntKnow: "didn't know", correct: "correct", incorrect: "incorrect", answeredDontKnow: "Answered “I don't know”.",
-		hideWhy: "Hide why", why: "Why", whyPrefix: "Why: ", referencePrefix: "The answer: ",
+		hideWhy: "Hide explanation", why: "View full explanation", referencePrefix: "The answer: ",
 	},
 	"zh-CN": {
 		awaitingReview: "等待评价", skipped: "已跳过", thinking: "你的思路",
 		probe: "摸底", recall: "回忆", prediction: "预测", check: "检查", explain: "解释", question: "提问",
 		didntKnow: "尚不清楚", correct: "正确", incorrect: "不正确", answeredDontKnow: "已回答“我不知道”。",
-		hideWhy: "收起原因", why: "查看原因", whyPrefix: "原因：", referencePrefix: "参考答案：",
+		hideWhy: "收起解析", why: "查看完整解析", referencePrefix: "参考答案：",
 	},
 };
 
@@ -63,8 +63,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, inline = 
 	const labels = copy[useI18n().locale];
 	const answer = answerForPresentation(savedAnswer, input);
 	const optionLetters = answeredOptionLetters(savedAnswer, input);
-	const [whyChoice, setWhyChoice] = useState<boolean>();
-	const whyOpen = whyChoice ?? inline;
+	const [whyOpen, setWhyOpen] = useState(false);
 
 	// ADAPT QUESTION LAYOUT on the record (owner, session-appearance-layout):
 	// an answered question gets two columns exactly when its question card
@@ -333,24 +332,26 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, inline = 
 			{/* px-3→removed: card p-4 + box px-3 double-inset sat the "Why" label deeper
 			    than the option box edges (owner, round 3). Sides flush with everything
 			    else; py-2 stays for vertical air. */}
-			{isQuiz && answer.explanation && (
-				/* Display feedback after an inline answer; the desktop dock keeps its compact review. */
+			{isQuiz && (answer.optionFeedback || answer.explanation) && (
 				<div className="mt-2" data-testid="tucked-explanation">
-					<button
-						type="button"
-						aria-expanded={whyOpen}
-						onClick={() => setWhyChoice(!whyOpen)}
-						className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-					>
-						{whyOpen ? labels.hideWhy : labels.why}
-					</button>
-					{whyOpen && (
-						<div className="mt-1.5 rounded-lg bg-muted py-2 text-sm text-foreground/50">
-							<span className="font-medium text-muted-foreground">{labels.whyPrefix}</span>
-							{/* Keep the first paragraph beside the label, not every paragraph:
-							   later paragraphs must retain their recovered document structure. */}
-							<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{answer.explanation}</ToolContentResponse>
+					{answer.optionFeedback && (
+						<ToolContentResponse className="mt-1.5 rounded-lg bg-muted p-2 text-sm" mode="static">{answer.optionFeedback}</ToolContentResponse>
+					)}
+					{answer.explanation && (!answer.optionFeedback || whyOpen) && (
+						<div className="mt-1.5 rounded-lg bg-muted p-2 text-sm">
+							<ToolContentResponse key={String(whyOpen)} mode="static"
+								className={whyOpen ? undefined : "[&>*:not(:first-child)]:hidden"}>{answer.explanation}</ToolContentResponse>
 						</div>
+					)}
+					{answer.explanation && (
+						<button
+							type="button"
+							aria-expanded={whyOpen}
+							onClick={() => setWhyOpen(!whyOpen)}
+							className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+						>
+							{whyOpen ? labels.hideWhy : labels.why}
+						</button>
 					)}
 				</div>
 			)}

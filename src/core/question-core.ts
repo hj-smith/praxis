@@ -34,6 +34,7 @@ export interface QuizOption {
 	label: string;
 	value: string;
 	description?: string;
+	feedback?: string;
 }
 
 // ─── tool input schemas (the question contract) ─────────────────────────────
@@ -44,7 +45,7 @@ export interface QuizOption {
  *  gradient", "close but…"), making quizzes answerable by elimination.
  *  Neutral elaboration belongs in the question text or the post-answer
  *  explanation; the option is a bare claim. */
-const quizOptionProps = {
+const choiceOptionProps = {
 	label: Type.String({ description: "Display label for the answer option — a bare claim, no reasoning" }),
 	value: Type.Optional(
 		Type.String({
@@ -53,10 +54,17 @@ const quizOptionProps = {
 	),
 };
 
+const quizOptionProps = {
+	...choiceOptionProps,
+	feedback: Type.Optional(Type.String({
+		description: "Optional 1-2 sentence post-answer micro-feedback explaining the specific misconception or insight behind choosing this option (never shown before answering).",
+	})),
+};
+
 /** One ask answer option — keeps `description`: ask is ungraded preference
  *  collection, there is no correctness to leak. */
 const askOptionProps = {
-	...quizOptionProps,
+	...choiceOptionProps,
 	description: Type.Optional(
 		Type.String({ description: "Optional extra detail shown below the option" }),
 	),
@@ -536,7 +544,8 @@ export interface QuestionAnswerData {
 	 *  Absent on old records and probe answers. */
 	questionType?: QuizQuestionType;
 	questionText: string;
-	options?: { index: number; label: string }[]; // snapshot for rendering
+	options?: { index: number; label: string; feedback?: string }[]; // snapshot for rendering
+	optionFeedback?: string;
 	optionOrder?: OptionOrder; // snapshot; absent on older or unlettered answers
 	dontKnow: boolean;
 	answers: OptionAnswer[];
@@ -656,7 +665,7 @@ export function toggleOther(mode: SelectMode, sel: DockSelection): DockSelection
 
 // ─── options ────────────────────────────────────────────────────────────────
 
-type RawOptions = Array<{ label: string; value?: string; description?: string }> | undefined;
+type RawOptions = Array<{ label: string; value?: string; description?: string; feedback?: string }> | undefined;
 
 export function normalizeOptions(options: RawOptions): QuizOption[] {
 	return normalizeWithPositions(options).map(({ option }) => option);
@@ -671,6 +680,7 @@ function normalizeWithPositions(options: RawOptions): { option: QuizOption; posi
 				label: option.label.trim(),
 				value: option.value?.trim() || option.label.trim(),
 				description: option.description?.trim() || undefined,
+				...(option.feedback?.trim() ? { feedback: option.feedback.trim() } : {}),
 			},
 		}))
 		.filter(({ option }) => {
@@ -1031,7 +1041,7 @@ export function toClientQuestion(qd: QuestionData): ClientQuestion {
 		question: qd.question,
 		context: qd.context,
 		mode: qd.mode,
-		options: qd.options,
+		options: qd.options.map(({ feedback: _feedback, ...option }) => option),
 	};
 }
 
@@ -1050,7 +1060,7 @@ export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string)
 		...(tool ? { tool } : {}),
 		questionType: qd.questionType,
 		questionText: qd.question,
-		options: qd.options.map((o, i) => ({ index: i + 1, label: o.label })),
+		options: qd.options.map((o, i) => ({ index: i + 1, label: o.label, ...(o.feedback ? { feedback: o.feedback } : {}) })),
 		...(qd.optionOrder ? { optionOrder: qd.optionOrder } : {}),
 		dontKnow: req.dontKnow === true,
 		answers: [],
@@ -1094,6 +1104,12 @@ export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string)
 	if (qd.kind === "quiz") {
 		base.correctIndices = qd.correctIndices ?? [];
 		base.explanation = qd.explanation;
+		if (!base.dontKnow) {
+			const chosen = new Set(base.answers.map((answer) => answer.value));
+			const feedback = qd.options.filter((option) => chosen.has(option.value) && option.feedback)
+				.map((option) => option.feedback).join("\n\n");
+			if (feedback) base.optionFeedback = feedback;
+		}
 		base.correct = base.dontKnow ? false : isCorrect(base.answers.map((a) => a.index), qd.correctIndices ?? []);
 		if (qd.answerType === "multi") {
 			const expected = qd.correctIndices!;

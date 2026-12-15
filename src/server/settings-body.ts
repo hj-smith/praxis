@@ -196,6 +196,10 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 	// subsection, not a tool-toggles key — the mechanism is agent capability
 	// (tool registration), the subject is the graph. Strict write side:
 	// object shape only; `enabled` boolean when present. Absent = ON.
+	if (raw.predictPrep !== undefined) {
+		if (typeof raw.predictPrep !== "boolean") return { ok: false, error: "predictPrep must be a boolean" };
+		settings.predictPrep = raw.predictPrep;
+	}
 	if (raw.graphTools !== undefined) {
 		const graphTools = asRecord(raw.graphTools);
 		if (!graphTools) return { ok: false, error: "graphTools must be an object" };

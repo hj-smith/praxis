@@ -41,3 +41,9 @@ export function removeLiveProcess(process: LiveProcess): void {
 	clearTimeout(liveProcesses.get(process));
 	liveProcesses.delete(process);
 }
+
+export function retireClaudeLiveProcesses(sessionId: string): void {
+	for (const process of liveProcesses.keys()) {
+		if (process.sessionId === sessionId) process.kill();
+	}
+}

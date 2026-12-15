@@ -4,6 +4,7 @@ import { toClaudeInput } from "../claude-code/transcript.ts";
 export const ANTIGRAVITY_INPUT_BUDGET = 175_000;
 export const ANTIGRAVITY_COMPACT_THRESHOLD = 140_000;
 export const ANTIGRAVITY_REBUILD_TARGET = 120_000;
+const QUESTION_HANDOFF = "When you introduce a learner question in a teaching response, call the corresponding quiz, probe, ask_user_question, or problem tool in that same response. Pose the question before ending the step.";
 
 export function antigravityInputFrames(prompt: string): string[] {
 	if (Buffer.byteLength(prompt, "utf8") <= ANTIGRAVITY_REBUILD_TARGET) return [prompt];
@@ -35,6 +36,7 @@ export function antigravityPrompt(systemPrompt: string, conversation: string): s
 	return [
 		"You are running a Praxis learning session. Use the Praxis instructions and conversation below.",
 		"Do not read global collaboration manuals, workspace instructions, or other local files. Use the learnharness MCP tools for Praxis actions, attachments and learner questions.",
+		QUESTION_HANDOFF,
 		"[Praxis instructions]", systemPrompt,
 		"[Praxis conversation]", conversation,
 	].join("\n\n");
@@ -44,6 +46,7 @@ export function antigravityPrompt(systemPrompt: string, conversation: string): s
 export function antigravityDeltaPrompt(conversation: string): string {
 	return [
 		"[Praxis conversation update]",
+		QUESTION_HANDOFF,
 		conversation,
 	].join("\n\n");
 }

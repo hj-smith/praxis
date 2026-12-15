@@ -29,6 +29,7 @@
  */
 
 import { CACHE_RETENTIONS, MODEL_PICK_SLOTS, isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ModelsSettings } from "@/src/core";
+import { invalidatePredictPrep } from "@/src/server/predict-prep";
 import {
 	SETTINGS_SECTIONS,
 	parseSettingsBody,
@@ -156,6 +157,7 @@ async function putSection(request: Request, ctx: { params: Promise<{ section: st
 		}
 		throw error;
 	}
+	if (section === "models" || (section === "agent" && stored.agent?.predictPrep === false)) invalidatePredictPrep();
 	const fileAccessError = fileAccessConfigurationError();
 	return Response.json({ settings: stored, ...(fileAccessError ? { fileAccessError } : {}) });
 }

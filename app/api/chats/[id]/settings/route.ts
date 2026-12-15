@@ -7,6 +7,7 @@ import {
 	validateChatSettings,
 } from "@/src/server";
 import type { ChatSettings } from "@/src/core";
+import { invalidatePredictPrep } from "@/src/server/predict-prep";
 
 /**
  * The per-chat model control (model-control wave): replace-whole settings —
@@ -44,5 +45,6 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	// supported (body model, else the record's strong slot).
 	const settings = clampChatLevel(parsed.settings, effectiveSettings().models.strong);
 	stores.chatStore.saveSettings(id, settings);
+	invalidatePredictPrep(id);
 	return Response.json({ settings });
 }

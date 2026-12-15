@@ -1,10 +1,12 @@
 import { Agent } from "@earendil-works/pi-agent-core";
+import type { UserMessage } from "@earendil-works/pi-ai";
 import { APP_IDENTITY, type PiEngine } from "../agent/models.ts";
 
 interface JsonTurnOptions {
 	noAssistant?: string;
 	generationFailed?: string;
 	requireStop?: boolean;
+	signal?: AbortSignal;
 }
 
 function parseModelJson(raw: string): unknown {
@@ -27,9 +29,9 @@ function parseModelJson(raw: string): unknown {
 /** Run one tool-free turn with the supplied engine and extract its JSON value. */
 export async function promptModelJson(
 	engine: PiEngine,
-	{ noAssistant = "Model returned no assistant message", generationFailed, requireStop = false }: JsonTurnOptions,
+	{ noAssistant = "Model returned no assistant message", generationFailed, requireStop = false, signal }: JsonTurnOptions,
 	systemPrompt: string,
-	userPrompt: string,
+	userPrompt: UserMessage["content"],
 ): Promise<unknown> {
 	const agent = new Agent({
 		identity: APP_IDENTITY,
@@ -43,7 +45,15 @@ export async function promptModelJson(
 		streamFn: engine.streamFn,
 		finishTurn: () => ({ action: "end" }),
 	});
-	await agent.prompt({ role: "user", timestamp: Date.now(), content: userPrompt });
+	signal?.throwIfAborted();
+	const abort = () => agent.abort();
+	signal?.addEventListener("abort", abort, { once: true });
+	try {
+		await agent.prompt({ role: "user", timestamp: Date.now(), content: userPrompt });
+		signal?.throwIfAborted();
+	} finally {
+		signal?.removeEventListener("abort", abort);
+	}
 
 	const reply = agent.state.messages.findLast((message) => message.role === "assistant");
 	if (!reply || reply.role !== "assistant") throw new Error(noAssistant);

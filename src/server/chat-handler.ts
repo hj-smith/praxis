@@ -48,6 +48,7 @@ import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
 import { ANTIGRAVITY_REBUILD_TARGET } from "../agent/antigravity/input.ts";
 import { settleAntigravityHeldTurn } from "../agent/antigravity/stream.ts";
+import { retireClaudeLiveProcesses } from "../agent/claude-code/live-processes.ts";
 import { getCliSessionStore } from "../agent/cli-sessions.ts";
 import {
 	extractionEnabled,
@@ -72,11 +73,11 @@ import { composeInstructions } from "../agent/teacher-agent.ts";
 import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedContextTokens, compactionInFlight } from "./compaction.ts";
 import { freezeVisitedStations, kickStationMemoryFreeze } from "./lesson-memory.ts";
 import { activeCompactionOf, compactionCutIndex, COMPACTION_RESERVE_TOKENS, estimateMessageTokens, estimateTextTokens, estimateTokens, keptIndexFor, pruneOldToolResults } from "../core/compaction.ts";
-import { buildMemoryRebuildMessages, formatLessonMemoryBlock, hasLessonMemoryContent, unfrozenVisitedStations } from "../core/lesson-memory.ts";
+import { buildMemoryRebuildMessages, deriveStationProgress, formatLessonMemoryBlock, hasLessonMemoryContent, unfrozenVisitedStations } from "../core/lesson-memory.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
-import { asAgentMessages, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
+import { asAgentMessages, danglingQuestionOf, newMessageId, toLlmMessages, userFacingTextOf, type LhMarkerMessage, type LhMessage } from "../core/native-messages.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
 	ChatInputError,
@@ -91,10 +92,12 @@ import {
 	type TurnInput,
 } from "../core/input-events.ts";
 import { steerDelivered } from "../core/contracts.ts";
-import type {CallUsage} from "../core/contracts.ts";
+import type { CallUsage, ChatRecord } from "../core/contracts.ts";
 import { normalizeSketchAnswer } from "../agent/tools/sketch-answer.ts"; // [answers]
-import { recallContextAppends } from "./recall-context.ts"; // [recall]
+import { prefetchStationRecall, recallContextAppends } from "./recall-context.ts"; // [recall]
 import { recall } from "./recall.ts"; // [recall]
+import { invalidatePredictPrep, pendingPrediction, predictedAssistant, predictionSnapshot, samePredictionSnapshot, schedulePredictPrep, takePreparedPrediction, verifiedPredictionAnswer } from "./predict-prep.ts";
+import { recordTeachingTiming, type TeachingTiming } from "./teaching-timing.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -119,6 +122,48 @@ import { recall } from "./recall.ts"; // [recall]
  * already in progress when the opt-in is switched off. */
 function connectionBackgroundAllowed(provider: string): boolean {
 	return subscriptionBackgroundAllowed(provider) && (!isExternalCliProvider(provider) || providerKeyPresent(provider));
+}
+
+function predictionEngine(record: ChatRecord): PiEngine | undefined {
+	const settings = effectiveSettings();
+	const spec = resolveConversationSpec(record.settings, settings.models.strong);
+	// Antigravity has no tool-free, no-session-persistence launch mode.
+	if (!settings.agent.predictPrep || settings.agent.tools.explain || !spec ||
+		spec.provider === ANTIGRAVITY_PROVIDER || !connectionBackgroundAllowed(spec.provider)) return;
+	try { return piEngineForSpec(spec, true, undefined, retentionForSlot("strong")); }
+	catch { return undefined; }
+}
+
+function kickQuestionPreparation(record: ChatRecord): void {
+	if (!danglingQuestionOf(record.messages)) return;
+	void prefetchStationRecall(record).catch((error: unknown) => {
+		console.warn("[recall] station prefetch failed:", error instanceof Error ? error.name : typeof error);
+	});
+	const prediction = pendingPrediction(record);
+	const engine = prediction ? predictionEngine(record) : undefined;
+	if (!prediction || !engine) return;
+	schedulePredictPrep(record, prediction, engine, () => {
+		const fresh = stores.chatStore.getChat(record.id);
+		const pending = fresh && pendingPrediction(fresh);
+		const freshEngine = pending && predictionEngine(fresh);
+		return pending && freshEngine ? predictionSnapshot(fresh, pending, freshEngine) : undefined;
+	}, () => !isTurnRunning(record.id) && !compactionInFlight(record.id));
+}
+
+const QUESTION_NUDGE = "请直接调用对应的出题工具给出刚才提到的题目，无需重复讲解正文。若本课或本站已讲完，正在等学员自由提问，简短说明即可。";
+const QUESTION_CLOSERS = new Set([...QUESTION_TOOLS, "problem", "conclude", "probe_done"]);
+const EXPLICIT_QUESTION_LEAD = /(?:下面|接下来|下一道|用一道|用这道|来做(?:一道|个)).{0,40}(?:题|检验|检查|预测)|(?:let.s|next|following).{0,70}(?:quiz|check|question|prediction)/is;
+const FREE_QUESTIONS_CLOSE = /(?:本课|本节|本站|今天).{0,12}(?:讲完|结束|到这里|到此)|(?:有(?:什么|任何)问题|可以自由提问)|(?:that concludes|wraps up|any questions)/i;
+
+function lessonQuestionNudge(record: ChatRecord, message: AssistantMessage): boolean {
+	if (!record.tree?.nodes.length || message.stopReason !== "stop") return false;
+	const prose = userFacingTextOf(message.content).join("\n").trim();
+	if (!prose) return false;
+	const tail = prose.slice(-250);
+	if (EXPLICIT_QUESTION_LEAD.test(tail)) return true;
+	if (FREE_QUESTIONS_CLOSE.test(tail)) return false;
+	const progress = deriveStationProgress(record.tree, record.messages);
+	return Boolean(progress?.nodes.some((node) => node.status !== "visited"));
 }
 
 function settlementErrorText(error: unknown): string {
@@ -243,6 +288,7 @@ export async function handleChatRequest(
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 	appendRecall: typeof recallContextAppends = recallContextAppends, // [recall] IO seam, like the injected agent factory.
 ): Promise<Response> {
+	const enteredAt = performance.now();
 	let body: { chatId?: unknown; input?: unknown };
 	try {
 		body = await req.json();
@@ -260,7 +306,7 @@ export async function handleChatRequest(
 		}
 		throw err;
 	}
-	return handleChatInput(chatId, input, buildAgent, sideContext, appendRecall).catch((error) => turnErrorResponse(error));
+	return handleChatInput(chatId, input, buildAgent, sideContext, appendRecall, enteredAt).catch((error) => turnErrorResponse(error));
 }
 
 /**
@@ -274,6 +320,7 @@ export async function handleChatInput(
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 	appendRecall: typeof recallContextAppends = recallContextAppends, // [recall]
+	enteredAt = performance.now(),
 ): Promise<Response> {
 	if (requestedInput.type !== "text") await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
@@ -350,6 +397,34 @@ export async function handleChatInput(
 		const envelope = modelsNotConfigured(["strong"]);
 		console.info(`[chat ${chatId}] turn refused — ${JSON.stringify(envelope)}`);
 		return Response.json(envelope, { status: 503 });
+	}
+
+	const timing: TeachingTiming | undefined = input.type === "answer" || input.type === "plugin-question-answer"
+		? { predictPrep: "skipped" } : undefined;
+	const elapsed = () => Math.round(performance.now() - enteredAt);
+	const prediction = input.type === "answer" ? pendingPrediction(record) : undefined;
+	const prepEngine = prediction && !compactionInFlight(chatId) ? predictionEngine(record) : undefined;
+	const prepSnapshot = prediction && prepEngine ? predictionSnapshot(record, prediction, prepEngine) : undefined;
+	const ready = prepSnapshot ? takePreparedPrediction(prepSnapshot) : undefined;
+	if (!prepSnapshot) invalidatePredictPrep(chatId);
+	if (timing && prepSnapshot) timing.predictPrep = "not-ready";
+	if (ready && prepEngine && prediction && input.type === "answer") {
+		const verified = verifiedPredictionAnswer(record, prediction, input.answer);
+		if (verified) {
+			const answer = inputAppends(record, { ...input, answer: verified });
+			const afterAnswer = [...record.messages, ...answer];
+			if (!hasUnresolvedQuestion(afterAnswer) && beginTurn(chatId)) {
+				try {
+					const reply = predictedAssistant(prepEngine, ready);
+					stores.chatStore.saveMessages(chatId, [...afterAnswer, reply]);
+					if (prepEngine.model.provider === CLAUDE_CODE_PROVIDER) retireClaudeLiveProcesses(chatId);
+					if (timing) recordTeachingTiming({ ...timing, predictPrep: "direct", preflightMs: elapsed(), recallMs: 0, ttftMs: elapsed(), ttltMs: elapsed() });
+				} finally { endTurn(chatId); }
+				const saved = stores.chatStore.getChat(chatId);
+				if (saved) kickQuestionPreparation(saved);
+				return settledTurnResponse(chatId);
+			}
+		}
 	}
 
 	// THE KEY-PRESENCE GATE (provider-key interlude, owner, 2026-09-25): a
@@ -469,6 +544,7 @@ export async function handleChatInput(
 	const needsMemoryRebuild = (isModelSwitch || isClaudeColdRebuild) && hasSubstantialHistory && (
 		hasLessonMemoryContent(record) || unfrozenVisitedStations(record).length > 0
 	);
+	const compactionStarted = performance.now();
 	if (needsMemoryRebuild && process.env.NODE_ENV !== "test" && unfrozenVisitedStations(record).length > 0) {
 		await freezeVisitedStations(
 			{
@@ -527,6 +603,7 @@ export async function handleChatInput(
 		},
 		chatId,
 	);
+	if (timing) timing.compactionMs = Math.round(performance.now() - compactionStarted);
 	let pluginContributions: AgentBuildOptions["pluginContributions"];
 	if (!buildAgent) {
 		try { pluginContributions = await getPluginAgentContributions(); }
@@ -660,6 +737,7 @@ export async function handleChatInput(
 			return turnErrorResponse(err);
 		}
 		emit("record-changed", { chatId });
+		if (timing) recordTeachingTiming({ ...timing, preflightMs: elapsed(), ttltMs: elapsed() });
 		return settledTurnResponse(); // the cheap terminal — no beginTurn, no turn
 	}
 
@@ -672,7 +750,31 @@ export async function handleChatInput(
 	}
 
 	turnClaimed = true;
-	appends.push(...await appendRecall(record, appends));
+	const recallStarted = performance.now();
+	if (timing) timing.preflightMs = elapsed();
+	const answerResult = (appends as LhMessage[]).find((message) => message.role === "toolResult");
+	const references = await appendRecall(record, appends);
+	for (const marker of references) {
+		// Preserve the held CLI's assistant → tool-result adjacency.
+		if (answerResult?.role === "toolResult" && (marker.details as { recallTrigger?: string }).recallTrigger?.startsWith("station:")) {
+			answerResult.content.push({ type: "text", text: marker.content });
+		} else {
+			appends.push(marker);
+		}
+	}
+	if (timing) timing.recallMs = Math.round(performance.now() - recallStarted);
+	const materialRecord = ready && prepSnapshot ? stores.chatStore.getChat(chatId) : undefined;
+	const currentPrediction = materialRecord && pendingPrediction(materialRecord);
+	const currentPrepEngine = materialRecord && currentPrediction ? predictionEngine(materialRecord) : undefined;
+	if (answerResult?.role === "toolResult" && ready && prepSnapshot && materialRecord && currentPrediction && currentPrepEngine &&
+		samePredictionSnapshot(prepSnapshot, predictionSnapshot(materialRecord, currentPrediction, currentPrepEngine))) {
+		answerResult.content.push({ type: "text",
+			text: "[Pre-prepared station teaching material — optional reference]\n" +
+				"Respond directly to the learner's reasoning or misconception first. Reuse this material only if its premises and the learner’s reasoning fit. If they expose a deeper misconception, address it and discard this candidate.\n\n" +
+				JSON.stringify(ready) + (references.length ? "\n\nUse the supplied source passages and figure references when pertinent." : ""),
+		});
+		if (timing) timing.predictPrep = "reuse";
+	}
 
 	// Write-ahead persistence: the input's native appends go on disk BEFORE
 	// the turn starts - the learner's answer is durable the instant the
@@ -772,7 +874,8 @@ export async function handleChatInput(
 	// turn gate above (chat.model override → strong slot → refused) — the
 	// engine build is pure from here; thinking levels clamp natively.
 	// (Built once above the compaction gate; reused verbatim.)
-	const engine = stagedAutomatic ? conversationEngine : withQuotaBackup(conversationEngine, quotaBackupEngine).engine;
+	const engine = stagedAutomatic || timing?.predictPrep === "reuse"
+		? conversationEngine : withQuotaBackup(conversationEngine, quotaBackupEngine).engine;
 	// Tests inject a factory: the agent is stateless per turn, so each
 	// request builds a fresh one off the record — the factory mirrors that
 	// seam exactly. Wave B: the record IS the agent state (native messages;
@@ -796,6 +899,7 @@ export async function handleChatInput(
 		restoreAutomatic: (automaticIds, retainedIds) => restoreUncommittedAutomatic(chatId, constructed, automaticIds, retainedIds),
 	});
 	const agentOpts: AgentBuildOptions = {
+		onCliDispatch: timing ? (mode) => { if (timing.ttftMs === undefined) timing.cli = mode; } : undefined,
 		recall, // [recall] Closure injection keeps server/store imports out of agents.
 		illustrate: (input) => runIllustrate(input),
 		language: record.language,
@@ -914,6 +1018,24 @@ export async function handleChatInput(
 	// transcript, not the money channel); when it's ours, usage flows through
 	// the factory's subscription (wired above via onUsage).
 	try {
+		let nudged = false;
+		let closedQuestion = false;
+		const learnerAnswered = input.type === "answer" || input.type === "plugin-question-answer" || input.type === "thinking" || input.type === "plugin-problem-submission";
+		constructed.subscribe((event) => {
+			if (event.type === "message_update" && timing && timing.ttftMs === undefined && event.message.role === "assistant" &&
+				userFacingTextOf(event.message.content).some((text) => text.trim())) timing.ttftMs = elapsed();
+			if (event.type !== "turn_end" || event.message.role !== "assistant") return;
+			if (timing && timing.ttftMs === undefined && userFacingTextOf(event.message.content).some((text) => text.trim())) timing.ttftMs = elapsed();
+			closedQuestion ||= event.message.content.some((block) => block.type === "toolCall" && QUESTION_CLOSERS.has(block.name));
+			if (!learnerAnswered || !teaching || nudged || closedQuestion || record.kind === "practice" ||
+				!lessonQuestionNudge(stores.chatStore.getChat(chatId) ?? record, event.message)) return;
+			nudged = true;
+			const prompt: LhMarkerMessage = {
+				id: newMessageId(), role: "custom", customType: "teacher-continuation", content: QUESTION_NUDGE,
+				display: false, details: {}, timestamp: Date.now(),
+			};
+			constructed.followUp(prompt);
+		});
 		// THE TURN AS A BACKGROUND OBJECT (owner ruling, 2026-09-25):
 		// runPiTurn executes decoupled from this response — the POST stream
 		// is just the FIRST subscriber (a view). A client disconnect can no
@@ -980,6 +1102,11 @@ export async function handleChatInput(
 				// merely because a local/provider refusal settled the running turn.
 				const admittedMessages = turnMessages.filter((message) => !tentativeSideIds.has((message as LhMessage).id) || admittedSideIds.has((message as LhMessage).id));
 				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted);
+				const saved = !isAborted ? stores.chatStore.getChat(chatId) : undefined;
+				if (timing) {
+					if (saved && danglingQuestionOf(saved.messages)) timing.ttltMs = elapsed();
+					recordTeachingTiming(timing);
+				}
 				noteSteersDurable(chatId, stores.chatStore.getChat(chatId)?.messages ?? stamped);
 				// Keep calls billed to the model that actually answered.
 				for (const [model, steps] of usageByModel) {
@@ -1091,6 +1218,7 @@ export async function handleChatInput(
 				// ones stay parked for the chat's next run (the registry is the
 				// stranding safety net — the agent's undrained copy died above).
 				reconcileUserSteers(chatId, stamped);
+				if (saved && process.env.NODE_ENV !== "test") kickQuestionPreparation(saved);
 				// THE SETTLE KICK (owner round 14): the turn settled — if the
 				// projection is now over threshold, the summary starts in the
 				// background, INSIDE the learner's reading/answering pause
