@@ -229,6 +229,7 @@ export function createRecallService(deps: RecallDependencies) {
 	let vectorAvailable: boolean | undefined;
 	let lastError: string | null = null;
 	let building: Promise<RecallCache> | undefined;
+	let suggestionsCache: { index: RecallCache; key: string; results: RecallResult[] } | null = null;
 	async function probeEmbedding(): Promise<boolean> {
 		if (!deps.embedding) return false;
 		try {
@@ -497,37 +498,142 @@ export function createRecallService(deps: RecallDependencies) {
 		const current = await readableIndex();
 		const recent = deps.chatStore.listChats().filter((chat) => chat.kind !== "practice").slice(0, 10);
 		if (recent.length === 0) return [];
-		const sourceIndex = { documents: current.documents.filter((doc) => doc.kind === "source"), chains: [] };
-		const propositions: Array<{ label: string[]; statement: string[] }> = [];
+		const feedback = deps.cache.readFeedback();
+		const cacheKey = [
+			recent.map((chat) => `${chat.id}:${chat.updatedAt ?? ""}:${chat.title}`).join("|"),
+			feedback.length,
+			feedback.at(-1)?.at ?? "",
+			String(vectorAvailable),
+		].join("\n");
+		if (suggestionsCache && suggestionsCache.index === current && suggestionsCache.key === cacheKey) {
+			return limit === undefined ? suggestionsCache.results : suggestionsCache.results.slice(0, limit);
+		}
+
+		const sourceDocs = current.documents.filter((doc) => doc.kind === "source");
+		const sourceIndex = { documents: sourceDocs, chains: [] };
+
+		// Build inverted indices over graph propositions once so overlap scoring is O(doc tokens) instead of O(docs * propositions).
+		const labelSizes: number[] = [];
+		const stmtSizes: number[] = [];
+		const labelPostings = new Map<string, number[]>();
+		const stmtPostings = new Map<string, Array<[number, number]>>();
+		let propCount = 0;
 		for (const [i, doc] of current.documents.entries()) {
 			if (doc.kind === "proposition" && !doc.id.startsWith("arg_")) {
-				propositions.push({ label: tokenize(doc.title), statement: tokenize(doc.text) });
+				const idx = propCount++;
+				const uniqueLabel = [...new Set(tokenize(doc.title))];
+				labelSizes.push(uniqueLabel.length);
+				for (const token of uniqueLabel) {
+					let list = labelPostings.get(token);
+					if (!list) { list = []; labelPostings.set(token, list); }
+					list.push(idx);
+				}
+				const stmtTokens = tokenize(doc.text);
+				stmtSizes.push(stmtTokens.length);
+				if (stmtTokens.length > 0) {
+					const counts = new Map<string, number>();
+					for (const token of stmtTokens) counts.set(token, (counts.get(token) ?? 0) + 1);
+					for (const [token, weight] of counts) {
+						let list = stmtPostings.get(token);
+						if (!list) { list = []; stmtPostings.set(token, list); }
+						list.push([idx, weight]);
+					}
+				}
 			}
 			if (i % 128 === 127) await yieldTurn();
 		}
-		const candidates = new Map<string, RecallResult>();
-		const feedback = deps.cache.readFeedback();
-		for (const chat of recent) {
-			const record = deps.chatStore.getChat(chat.id)!;
-			const firstUser = record.messages.find((message) => message.role === "user");
-			const goal = [chat.title, firstUser ? userFacingTextOf(firstUser.content).join(" ") : ""].join(" ");
-			const embeddings = await queryEmbeddings({ ...current, ...sourceIndex }, goal);
-			const matches = await searchRecallAsync(sourceIndex, goal, sourceIndex.documents.length, feedback, embeddings, yieldTurn);
-			for (const [i, result] of matches.entries()) {
-				if (i % 32 === 31) await yieldTurn();
-				if (!result.reasons.some((reason) => reason.code === "match" || reason.code === "semantic")) continue;
+
+		const overlapByDoc = new Map<string, number>();
+		const labelHits = new Int32Array(propCount);
+		const stmtHits = new Int32Array(propCount);
+		const touchedLabels: number[] = [];
+		const touchedStmts: number[] = [];
+		const computeOverlap = (result: RecallResult): number => {
+			const cached = overlapByDoc.get(result.id);
+			if (cached !== undefined) return cached;
+			let maxOverlap = 0;
+			if (propCount > 0) {
 				const tokens = new Set(tokenize(result.title + " " + result.snippet));
-				let maxOverlap = 0;
-				for (const { label, statement } of propositions) {
-					if (label.length > 0 && label.every((token) => tokens.has(token))) {
-						maxOverlap = Math.max(maxOverlap, 0.85);
+				for (const token of tokens) {
+					const lList = labelPostings.get(token);
+					if (lList) {
+						for (const idx of lList) {
+							if (labelHits[idx] === 0) touchedLabels.push(idx);
+							labelHits[idx] = labelHits[idx]! + 1;
+						}
 					}
-					if (statement.length > 0) {
-						let shared = 0;
-						for (const token of statement) if (tokens.has(token)) shared++;
-						maxOverlap = Math.max(maxOverlap, shared / statement.length);
+					const sList = stmtPostings.get(token);
+					if (sList) {
+						for (const [idx, weight] of sList) {
+							if (stmtHits[idx] === 0) touchedStmts.push(idx);
+							stmtHits[idx] = stmtHits[idx]! + weight;
+						}
 					}
 				}
+				for (const idx of touchedLabels) {
+					if (labelSizes[idx]! > 0 && labelHits[idx] === labelSizes[idx]) {
+						maxOverlap = Math.max(maxOverlap, 0.85);
+					}
+					labelHits[idx] = 0;
+				}
+				touchedLabels.length = 0;
+				for (const idx of touchedStmts) {
+					const denom = stmtSizes[idx]!;
+					if (denom > 0) maxOverlap = Math.max(maxOverlap, stmtHits[idx]! / denom);
+					stmtHits[idx] = 0;
+				}
+				touchedStmts.length = 0;
+			}
+			overlapByDoc.set(result.id, maxOverlap);
+			return maxOverlap;
+		};
+
+		const goals = recent.map((chat) => {
+			const record = deps.chatStore.getChat(chat.id)!;
+			const firstUser = record.messages.find((message) => message.role === "user");
+			return [chat.title, firstUser ? userFacingTextOf(firstUser.content).join(" ") : ""].join(" ");
+		});
+
+		// Batch-embed all recent goals in a single call and build documentVectors once.
+		let goalVectors: number[][] | undefined;
+		let documentVectors: Record<string, number[]> | undefined;
+		if (deps.embedding && vectorAvailable && current.embeddings) {
+			const nonEmptyIndices: number[] = [];
+			const queries: string[] = [];
+			for (const [i, goal] of goals.entries()) {
+				if (goal.trim()) {
+					nonEmptyIndices.push(i);
+					queries.push(embeddingQuery(goal, deps.embedding.model));
+				}
+			}
+			if (queries.length > 0) {
+				try {
+					const embedded = await deps.embedding.embedder.embed(queries);
+					goalVectors = new Array<number[]>(goals.length);
+					for (const [k, idx] of nonEmptyIndices.entries()) goalVectors[idx] = embedded[k]!;
+					documentVectors = {};
+					for (const [i, document] of sourceDocs.entries()) {
+						const saved = current.embeddings.vectors[embeddingKey(document)];
+						if (saved !== undefined) documentVectors[document.id] = saved;
+						if (i % 256 === 255) await yieldTurn();
+					}
+				} catch (error) {
+					vectorAvailable = false;
+					lastError = (error as Error).message;
+				}
+			}
+		}
+
+		const candidates = new Map<string, RecallResult>();
+		for (const [chatIdx, chat] of recent.entries()) {
+			const goal = goals[chatIdx]!;
+			const qVec = goalVectors?.[chatIdx];
+			const embeddings = qVec && documentVectors ? { queryVector: qVec, documentVectors } : undefined;
+			const matches = await searchRecallAsync(sourceIndex, goal, sourceDocs.length, feedback, embeddings, yieldTurn);
+			for (const [i, result] of matches.entries()) {
+				if (i % 64 === 63) await yieldTurn();
+				if (!result.reasons.some((reason) => reason.code === "match" || reason.code === "semantic")) continue;
+				const maxOverlap = computeOverlap(result);
 				const ranked: RecallResult = {
 					...result,
 					score: result.score * (1 - maxOverlap * 0.65),
@@ -538,6 +644,7 @@ export function createRecallService(deps: RecallDependencies) {
 			}
 		}
 		const sorted = [...candidates.values()].sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+		suggestionsCache = { index: current, key: cacheKey, results: sorted };
 		return limit === undefined ? sorted : sorted.slice(0, limit);
 	}
 
