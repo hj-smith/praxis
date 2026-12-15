@@ -163,14 +163,14 @@ export function schedulePredictPrep(
 				return;
 			}
 			state.running = entry;
-			entry.timer = setTimeout(() => invalidatePredictPrep(chatId), 45_000);
+			entry.timer = setTimeout(() => invalidatePredictPrep(chatId), 120_000);
 			entry.timer.unref();
 			void generate(record, prediction, engine, entry.controller.signal).then((ready) => {
 				if (state.entries.get(chatId) !== entry) return;
 				if (!ready || !samePredictionSnapshot(snapshot, current())) { invalidatePredictPrep(chatId); return; }
 				clearTimeout(entry.timer);
 				entry.ready = ready;
-				entry.timer = setTimeout(() => invalidatePredictPrep(chatId), 10 * 60_000);
+				entry.timer = setTimeout(() => invalidatePredictPrep(chatId), 60 * 60_000);
 				entry.timer.unref();
 			}).catch((error: unknown) => {
 				if (state.entries.get(chatId) !== entry) return;

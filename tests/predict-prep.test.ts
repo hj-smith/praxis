@@ -20,6 +20,8 @@ import { effectiveSettings } from "../src/server/stores.ts";
 import { runningTurn } from "../src/server/turn-runs.ts";
 import { chatStore } from "../src/store/chats.ts";
 import { jobStore } from "../src/store/jobs.ts";
+import { settingsStore } from "../src/store/settings.ts";
+import { recentTeachingTimings } from "../src/server/teaching-timing.ts";
 
 process.env.OPENROUTER_API_KEY ??= "test-key-presence-gate";
 
@@ -33,9 +35,9 @@ const check = { ...predict, type: "check", question: "条件互换后如何判�
 const material = { explanation: "判断正确。只在边界条件成立时才能使用这条判据。", assumptions: ["条件独立"], checkQuiz: check };
 const ready = validatePreparedPrediction(material, nodeId)!;
 
-function fixture() {
+function fixture(model = { provider: "openrouter", id: "openrouter/free" }) {
 	const chat = chatStore.createChat("预测题测试");
-	chatStore.saveSettings(chat.id, { model: { provider: "openrouter", id: "openrouter/free" }, thinkingLevel: "off" });
+	chatStore.saveSettings(chat.id, { model, thinkingLevel: "off" });
 	chatStore.saveTree(chat.id, { version: 1, nodes: [{ id: nodeId, title: "边界" }, { id: "transfer", title: "迁移" }], edges: [] });
 	const toolCallId = "call_predict";
 	const assistant = (content: AssistantMessage["content"]): LhMessage =>
@@ -125,6 +127,70 @@ test("first response shows a real answer and pending check with no model call or
 		assert.equal(last?.content[1]?.type === "toolCall" && last.content[1].arguments.type, "check");
 		assert.deepEqual(cursors.get("claude-code", data.record.id), cursor);
 	} finally { configureCliSessionStore(previous); }
+});
+
+test("Neon consumes prepared material directly and sees both answers and the new check on its next turn", async (t) => {
+	const previous = process.env.PRAXIS_ANTIGRAVITY_BIN;
+	process.env.PRAXIS_ANTIGRAVITY_BIN = process.execPath;
+	t.after(() => {
+		if (previous === undefined) delete process.env.PRAXIS_ANTIGRAVITY_BIN;
+		else process.env.PRAXIS_ANTIGRAVITY_BIN = previous;
+	});
+	t.mock.method(settingsStore, "readSettings", () => ({ antigravity: { enabled: true }, agent: { predictPrep: true } }));
+	const data = fixture({ provider: "antigravity", id: "gemini-4-neon" });
+	await preload(data);
+	const response = await handleChatInput(data.record.id, { type: "answer", toolCallId: data.toolCallId,
+		answer: { ...data.answer, confidence: 90 } }, () => assert.fail("unexpected teacher dispatch"));
+	assert.equal(response.status, 200);
+	assert.equal(recentTeachingTimings().at(-1)?.predictPrep, "direct");
+	const reply = chatStore.getChat(data.record.id)!.messages.at(-1);
+	assert.ok(reply?.role === "assistant" && reply.provider === "antigravity");
+	const call = reply.content[1];
+	assert.ok(call?.type === "toolCall" && call.arguments.type === "check");
+	const answer = buildAnswer(questionDataFor(call.id, "quiz", check), { values: ["right"], confidence: 90 }, "quiz");
+	let requests = 0;
+	const factory = scripted([(context) => {
+		requests++;
+		const input = JSON.stringify(context.messages);
+		assert.ok(input.includes(material.explanation) && input.includes(check.question));
+		const results = context.messages.filter((message) => message.role === "toolResult");
+		assert.deepEqual(results.slice(-2).map((result) => result.toolCallId), [data.toolCallId, call.id]);
+		return fauxAssistantMessage([fauxText("互换后判断正确，本站已经讲完。")]);
+	}]);
+	const next = await handleChatInput(data.record.id, { type: "answer", toolCallId: call.id, answer }, factory, undefined, async () => []);
+	assert.equal(next.status, 200);
+	const handle = runningTurn(data.record.id);
+	if (handle) await new Response(handle.subscribe()).text();
+	assert.equal(requests, 1);
+	const last = chatStore.getChat(data.record.id)!.messages.at(-1);
+	assert.ok(last?.role === "assistant" && last.content[0]?.type === "text" && last.content[0].text.includes("互换后判断正确"));
+});
+
+test("prediction runs up to 120 seconds and a completed item expires 60 minutes after readiness", async (t) => {
+	const { record, prediction, engine } = fixture();
+	const snapshot = predictionSnapshot(record, prediction, engine);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+	let signal!: AbortSignal;
+	schedulePredictPrep(record, prediction, engine, () => snapshot, () => true, async (_r, _p, _e, abort) => {
+		signal = abort;
+		await new Promise<void>((resolve) => abort.addEventListener("abort", () => resolve(), { once: true }));
+		return ready;
+	});
+	t.mock.timers.tick(2000);
+	t.mock.timers.tick(119_999);
+	assert.equal(signal.aborted, false);
+	t.mock.timers.tick(1);
+	assert.equal(signal.aborted, true);
+	await flush();
+	assert.equal(takePreparedPrediction(snapshot), undefined);
+	for (const age of [60 * 60_000 - 1, 60 * 60_000]) {
+		schedulePredictPrep(record, prediction, engine, () => snapshot, () => true, async () => ready);
+		t.mock.timers.tick(2000);
+		await flush();
+		t.mock.timers.tick(age);
+		assert.equal(takePreparedPrediction(snapshot), age === 60 * 60_000 ? undefined : ready);
+	}
 });
 
 test("answers with thoughts use the main teacher once and pass the prepared material", async () => {

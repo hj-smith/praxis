@@ -47,6 +47,15 @@ const TERMINAL_TOOL_ACK =
 	"Question displayed to the learner; this step is complete. Reply OK to close this step.";
 const SETTLING_TOOL_REJECT =
 	"This step has already ended. Reply OK to close this step.";
+const PREDICT_AGENT = `---
+name: praxis-predict
+description: Prepare Praxis teaching material.
+excludeDefaultComponents: true
+tools: []
+enable_mcp_tools: false
+---
+Return only the requested JSON. Do not use tools or read files.
+`;
 
 class Turn {
 	readonly stream: AssistantMessageEventStream = createAssistantMessageEventStream();
@@ -201,6 +210,7 @@ type StartParams = {
 	messages: readonly Message[];
 	prompt: string;
 	configHash: string;
+	isolated?: boolean;
 	resumeSessionId?: string;
 	options?: SimpleStreamOptions;
 };
@@ -210,10 +220,11 @@ export function createAntigravityStream(
 	sessionStore?: CliSessionStore,
 ): AntigravityStreamFunction {
 	const waiting = new Map<string, Held>();
+	const settlingSessions = new Map<string, () => void>();
 	const store = () => sessionStore ?? getCliSessionStore();
 
 	async function start(params: StartParams): Promise<void> {
-		const { model, input, prompt, configHash, resumeSessionId, options } = params;
+		const { model, input, prompt, configHash, resumeSessionId, options, isolated } = params;
 		const cwd = await mkdtemp(join(tmpdir(), "praxis-agy-"));
 		let bridge: ToolBridge | undefined;
 		let child: ChildProcessWithoutNullStreams | null = null;
@@ -248,6 +259,7 @@ export function createAntigravityStream(
 			clearTimeout(settleTimer);
 			settleTimer = undefined;
 			const resolve = resolveSettle;
+			if (resolve && options?.sessionId) settlingSessions.delete(options.sessionId);
 			resolveSettle = undefined;
 			resolve?.(value);
 		};
@@ -319,6 +331,7 @@ export function createAntigravityStream(
 					releaseHeld();
 					if (closing || settling) return Promise.resolve(null);
 					settling = true;
+					if (options?.sessionId) settlingSessions.set(options.sessionId, () => dispose(true));
 					setSignal(undefined);
 					const anchorAssistant = settleOptions?.assistantMessage ?? assistantSnapshot;
 					const persistedResults = settleOptions?.persistedToolResults ?? [];
@@ -355,29 +368,39 @@ export function createAntigravityStream(
 
 		try {
 			if (options?.signal?.aborted) { abort(); return; }
-			bridge = await createToolBridge(input.tools, {
-				onCall: publishCalls,
-				onError: (error) => {
-					const detail = error instanceof Error ? error.message : String(error);
-					turn?.fail(detail || FAILED);
-					dispose(true);
-				},
-			}, "antigravity");
 			const agents = join(cwd, ".agents");
 			const settings = join(cwd, "settings.json");
-			await mkdir(agents);
-			await Promise.all([
-				writeFile(join(agents, "mcp_config.json"), bridge.mcpConfig, { mode: 0o600 }),
-				writeFile(settings, JSON.stringify({ permissions: { allow: [`mcp(${BRIDGE_SERVER_NAME}/*)`] } }), { mode: 0o600 }),
-			]);
+			if (isolated) {
+				await mkdir(join(agents, "agents"), { recursive: true });
+				await writeFile(join(agents, "agents", "praxis-predict.md"), PREDICT_AGENT, { mode: 0o600 });
+				await writeFile(settings, JSON.stringify({
+					allowNonWorkspaceAccess: false,
+					permissions: { allow: [], deny: ["command(*)", "read(*)", "write(*)", "mcp(*/*)", "execute_url(*)", "read_url(*)"] },
+				}), { mode: 0o600 });
+			} else {
+				bridge = await createToolBridge(input.tools, {
+					onCall: publishCalls,
+					onError: (error) => {
+						const detail = error instanceof Error ? error.message : String(error);
+						turn?.fail(detail || FAILED);
+						dispose(true);
+					},
+				}, "antigravity");
+				await mkdir(agents);
+				await Promise.all([
+					writeFile(join(agents, "mcp_config.json"), bridge.mcpConfig, { mode: 0o600 }),
+					writeFile(settings, JSON.stringify({ permissions: { allow: [`mcp(${BRIDGE_SERVER_NAME}/*)`] } }), { mode: 0o600 }),
+				]);
+			}
 			if (options?.signal?.aborted) { abort(); return; }
 
 			// The CLI's print-mode stdin protocol avoids Windows' argv limit.
 			const cliArgs = [
 				"-p", "",
 				...(resumeSessionId ? ["--resume", resumeSessionId] : []),
+				...(isolated ? ["--sandbox", "--agent", "praxis-predict"] : []),
 				"--input-format", "stream-json", "--output-format", "stream-json",
-				"--model", model, "--settings", settings, "--disable-slash-commands", "--print-timeout", "30m",
+				"--model", model, "--settings", settings, "--disable-slash-commands", "--print-timeout", isolated ? "120s" : "30m",
 			];
 			child = run(cliArgs, cwd);
 			if (!child) {
@@ -519,12 +542,15 @@ export function createAntigravityStream(
 	const streamFn: StreamFunction<Api, SimpleStreamOptions> = (model, context, options) => {
 		const turn = new Turn(model);
 		const modelArg = antigravityModelArg(model.id, options?.reasoning);
+		const prep = options?.metadata?.praxisPredictPrep === true ? toClaudeInput(context.messages) : undefined;
+		const isolated = prep?.tools.length === 0;
+		if (isolated) options = { ...options, sessionId: undefined };
 		const lastAssistant = context.messages.findLastIndex((message) => message.role === "assistant");
 		const assistant = context.messages[lastAssistant];
 		const ids = assistant?.role === "assistant"
 			? assistant.content.flatMap((block) => block.type === "toolCall" ? [block.id] : [])
 			: [];
-		const held = ids[0] ? waiting.get(ids[0]) : undefined;
+		const held = !isolated && ids[0] ? waiting.get(ids[0]) : undefined;
 		const tail = context.messages.slice(lastAssistant + 1);
 		const results = tail.filter((item) => item.role === "toolResult");
 		if (options?.signal?.aborted) {
@@ -535,16 +561,20 @@ export function createAntigravityStream(
 			noteCliDispatch(options?.metadata, "live");
 			held.attach(turn, context.messages, results, options?.signal);
 		} else {
-			const input = toClaudeInput(context.messages);
+			const input = prep ?? toClaudeInput(context.messages);
 
 			const configHash = hashCliConfig({ model: modelArg, systemPrompt: input.systemPrompt, tools: input.tools });
 			const messageHashes = hashConversationMessages(context.messages);
-			const matched = matchCliSession(store(), "antigravity", options?.sessionId, modelArg, configHash, messageHashes);
+			// If the learner beats the terminal ack, retire it before it can save
+			// an older cursor and rebuild once from the full persisted transcript.
+			const retire = options?.sessionId && settlingSessions.get(options.sessionId);
+			if (retire) retire();
+			const matched = isolated || retire ? null : matchCliSession(store(), "antigravity", options?.sessionId, modelArg, configHash, messageHashes);
 			noteCliDispatch(options?.metadata, matched ? "incremental" : "cold");
 
-			const prompt = matched
-				? antigravityDeltaPrompt(formatAntigravityConversation(context.messages.filter((message) => message.role !== "system").slice(matched.syncedCount)))
-				: antigravityPrompt(input.systemPrompt, formatAntigravityConversation(context.messages.filter((message) => message.role !== "system")));
+			const conversation = formatAntigravityConversation(context.messages.filter((message) => message.role !== "system").slice(matched?.syncedCount ?? 0));
+			const prompt = isolated ? [input.systemPrompt, conversation].join("\n\n")
+				: matched ? antigravityDeltaPrompt(conversation) : antigravityPrompt(input.systemPrompt, conversation);
 			void start({
 				turn,
 				model: modelArg,
@@ -553,6 +583,7 @@ export function createAntigravityStream(
 				prompt,
 				configHash,
 				resumeSessionId: matched?.cliSessionId,
+				isolated,
 				options,
 			}).catch(error => turn.fail(error instanceof Error ? error.message : String(error)));
 		}

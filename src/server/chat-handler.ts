@@ -127,9 +127,7 @@ function connectionBackgroundAllowed(provider: string): boolean {
 function predictionEngine(record: ChatRecord): PiEngine | undefined {
 	const settings = effectiveSettings();
 	const spec = resolveConversationSpec(record.settings, settings.models.strong);
-	// Antigravity has no tool-free, no-session-persistence launch mode.
-	if (!settings.agent.predictPrep || settings.agent.tools.explain || !spec ||
-		spec.provider === ANTIGRAVITY_PROVIDER || !connectionBackgroundAllowed(spec.provider)) return;
+	if (!settings.agent.predictPrep || settings.agent.tools.explain || !spec || !connectionBackgroundAllowed(spec.provider)) return;
 	try { return piEngineForSpec(spec, true, undefined, retentionForSlot("strong")); }
 	catch { return undefined; }
 }
@@ -418,6 +416,11 @@ export async function handleChatInput(
 					const reply = predictedAssistant(prepEngine, ready);
 					stores.chatStore.saveMessages(chatId, [...afterAnswer, reply]);
 					if (prepEngine.model.provider === CLAUDE_CODE_PROVIDER) retireClaudeLiveProcesses(chatId);
+					if (prepEngine.model.provider === ANTIGRAVITY_PROVIDER) {
+						// Only the original prediction belongs to the CLI. Its answer and the
+						// prepared check must remain in the next turn's unsynced transcript.
+						void settleAntigravityHeldTurn({ sessionId: chatId, toolCallIds: [prediction.toolCallId] });
+					}
 					if (timing) recordTeachingTiming({ ...timing, predictPrep: "direct", preflightMs: elapsed(), recallMs: 0, ttftMs: elapsed(), ttltMs: elapsed() });
 				} finally { endTurn(chatId); }
 				const saved = stores.chatStore.getChat(chatId);

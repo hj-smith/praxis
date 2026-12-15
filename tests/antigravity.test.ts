@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -12,6 +13,7 @@ import {
 } from "../src/agent/antigravity/installation.ts";
 import { ANTIGRAVITY_MODELS, antigravityModelArg } from "../src/agent/antigravity/provider.ts";
 import { createAntigravityStream } from "../src/agent/antigravity/stream.ts";
+import { createMemoryCliSessionStore } from "../src/agent/cli-sessions.ts";
 
 const model = ANTIGRAVITY_MODELS.find((entry) => entry.id === "gemini-4-hydrogen")!;
 const user: Message = { role: "user", content: "Explain speed", timestamp: 0 };
@@ -93,6 +95,41 @@ test("round-trips two MCP calls without Claude metadata, then finishes the origi
 	assert.equal(existsSync(dir), false);
 });
 
+test("a check answered during the prediction ack rebuilds once with both answers and no late cursor overwrite", async () => {
+	const store = createMemoryCliSessionStore();
+	const tools: Tool[] = [{ name: "lookup", description: "lookup", parameters: { type: "object", properties: { query: { type: "string" } } } }];
+	const options = { sessionId: "fast-check" };
+	let launches = 0;
+	const stream = createAntigravityStream((args, cwd) => {
+		if (++launches === 1) return spawn(process.execPath, [fixture], { cwd, detached: process.platform !== "win32" });
+		assert.ok(!args.includes("--resume"));
+		return spawn(process.execPath, ["-e", `
+			let line = "";
+			process.stdin.on("data", chunk => line += chunk).on("end", () => {
+				console.log(JSON.stringify({ event: "result", result: {
+					conversation_id: "rebuilt", status: "SUCCESS", response: JSON.parse(line).message.content,
+				}}));
+			});
+		`], { cwd });
+	}, store);
+	const history: Message[] = [user];
+	const run = () => stream(model, normalizeContext({ systemPrompt: "Use examples.", messages: history, tools }), options).result();
+	const prediction = await run();
+	const call = prediction.content.find(part => part.type === "toolCall");
+	assert.ok(call, prediction.errorMessage);
+	const ack = stream.settleHeldTurn(options);
+	history.push(prediction,
+		{ role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: "prediction answer" }], timestamp: 1, isError: false },
+		{ ...prediction, content: [{ type: "text", text: "prepared explanation" }, { ...call, name: "quiz", id: "check", arguments: { type: "check" } }] },
+		{ role: "toolResult", toolCallId: "check", toolName: "quiz", content: [{ type: "text", text: "check answer" }], timestamp: 2, isError: false });
+	const next = await run();
+	assert.equal(await ack, null);
+	assert.equal(next.stopReason, "stop", next.errorMessage);
+	assert.match(next.content[0]?.type === "text" ? next.content[0].text : "", /Explain speed.*prediction answer.*prepared explanation.*"check".*check answer/s);
+	assert.equal(store.get("antigravity", options.sessionId)?.cliSessionId, "rebuilt");
+	assert.equal(launches, 2);
+});
+
 test("turn reports no installation and distinguishes a signed-out CLI", async () => {
 	const context = normalizeContext({ messages: [user] });
 	const missing = await createAntigravityStream(() => null)(model, context).result();
@@ -102,6 +139,41 @@ test("turn reports no installation and distinguishes a signed-out CLI", async ()
 	], { cwd }))(model, context).result();
 	assert.equal(signedOut.stopReason, "error");
 	assert.match(signedOut.errorMessage ?? "", /Please log in/);
+});
+
+test("prediction JSON uses an isolated sandbox without a bridge, teacher prompt or cursor access", async (t) => {
+	const store = createMemoryCliSessionStore();
+	const calls = [t.mock.method(store, "get"), t.mock.method(store, "set"), t.mock.method(store, "delete")];
+	const dirs = new Set<string>();
+	const stream = createAntigravityStream((args, cwd) => {
+		dirs.add(cwd);
+		assert.ok(args.includes("--sandbox"));
+		assert.ok(!args.includes("--resume"));
+		assert.equal(args[args.indexOf("--agent") + 1], "praxis-predict");
+		assert.equal(existsSync(join(cwd, ".agents", "mcp_config.json")), false);
+		const agent = readFileSync(join(cwd, ".agents", "agents", "praxis-predict.md"), "utf8");
+		assert.match(agent, /excludeDefaultComponents: true\ntools: \[\]\nenable_mcp_tools: false/);
+		const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8"));
+		assert.deepEqual(settings.permissions.allow, []);
+		assert.ok(settings.permissions.deny.includes("mcp(*/*)"));
+		return spawn(process.execPath, ["-e", `
+			let line = "";
+			process.stdin.on("data", chunk => line += chunk).on("end", () => {
+				const text = JSON.parse(line).message.content;
+				console.log(JSON.stringify({ event: "result", result: {
+					conversation_id: "not-the-teacher", status: "SUCCESS", response: JSON.stringify({ text }),
+				}}));
+			});
+		`], { cwd });
+	}, store);
+	for (const sessionId of [undefined, "main"]) {
+		const reply = await stream(model, normalizeContext({ systemPrompt: "Only JSON", messages: [user], tools: [] }),
+			{ sessionId, metadata: { praxisPredictPrep: true } }).result();
+		assert.equal(reply.stopReason, "stop", reply.errorMessage);
+		assert.equal(reply.content[0]?.type === "text" && JSON.parse(reply.content[0].text).text, "Only JSON\n\nExplain speed");
+	}
+	assert.equal(dirs.size, 2);
+	for (const call of calls) assert.equal(call.mock.callCount(), 0);
 });
 
 test("sends an oversized learner message verbatim through stdin", async () => {
