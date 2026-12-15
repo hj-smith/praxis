@@ -80,6 +80,15 @@ export interface ChatStore {
 	 * a turn persisted twice appends once while continuation turns (which
 	 * share a response message id) each keep their usage. */
 	appendTurnUsage(id: string, entry: TurnUsage): void;
+	/** Patch real usage back onto an already-persisted assistant message and its
+	 *  corresponding turn-usage log entry (e.g. after an external CLI finishes a
+	 *  terminal tool-use turn in the background). Optional on test doubles. */
+	updateAssistantUsage?(
+		id: string,
+		messageId: string,
+		usage: import("@earendil-works/pi-ai").AssistantMessage["usage"],
+		turnUsage?: { id: string; model: string; step: import("./contracts.ts").CallUsage },
+	): boolean;
 	/** Append one extraction-run usage entry — idempotent per startedAt. */
 	appendExtractionUsage(id: string, entry: ExtractionRunUsage): void;
 	/** Persist the per-chat model/thinking settings (the model control).

@@ -170,16 +170,27 @@ function tailIgnoringNeutralMarkers<T>(messages: readonly T[]): readonly T[] {
 
 export const SEND_TO_USER_TOOL = "send_to_user";
 
-/** Models sometimes double-escape quotes or newlines inside tool arguments (`\"贵\"`, `\n`);
+const MATH_SEGMENT_RE = /(\$\$[\s\S]*?\$\$|\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$|\\\[[\s\S]*?\\\]|\\\((?:\\.|[^)\n])+?\\\))/g;
+
+/** Models sometimes double-escape quotes or newlines inside tool arguments (`\"贵\"`, `\n`, `\\n`);
  *  render them cleanly without mutating the native persisted record.
- *  Literal \n / \t written as text breaks code fences (an svg block shows as raw code).
- *  A lowercase letter after the backslash is a LaTeX command (\nabla, \neq, \theta) and stays. */
+ *  Literal \n / \t (and double-escaped \\n / \\t in prose) breaks code fences and paragraphs.
+ *  A lowercase letter after the backslash is a LaTeX command (\nabla, \neq, \theta) and stays;
+ *  inside math segments, double-backslash `\\` row breaks (e.g. cases/matrix) stay intact. */
 export function unescapeToolQuotes<T>(value: T): T {
 	if (typeof value === "string") {
-		return value
-			.replace(/\\"/g, '"')
-			.replace(/\\n(?![a-z])/g, "\n")
-			.replace(/\\t(?![a-z])/g, "\t") as T;
+		const parts = value.split(MATH_SEGMENT_RE);
+		return parts.map((part, index) => {
+			const isMath = index % 2 === 1;
+			const unquoted = part.replace(/\\"/g, '"');
+			return isMath
+				? unquoted
+					.replace(/(?<!\\)\\n(?![a-z])/g, "\n")
+					.replace(/(?<!\\)\\t(?![a-z])/g, "\t")
+				: unquoted
+					.replace(/(?<!\\)\\{1,2}n(?![a-z])/g, "\n")
+					.replace(/(?<!\\)\\{1,2}t(?![a-z])/g, "\t");
+		}).join("") as T;
 	}
 	if (Array.isArray(value)) return value.map(unescapeToolQuotes) as T;
 	if (value && typeof value === "object") {

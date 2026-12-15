@@ -12,7 +12,8 @@ import * as path from "node:path";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
-import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, LessonMemory, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { CallUsage, ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, LessonMemory, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
@@ -233,6 +234,49 @@ function appendTurnUsage(id: string, entry: TurnUsage): void {
 	writeChat(record);
 }
 
+/** Synchronous read-modify-write to backfill real usage onto an already-persisted
+ *  assistant message and its turn-usage log entry without clobbering concurrent writes. */
+function updateAssistantUsage(
+	id: string,
+	messageId: string,
+	usage: AssistantMessage["usage"],
+	turnUsage?: { id: string; model: string; step: CallUsage },
+): boolean {
+	const record = getChat(id);
+	if (!record) return false;
+	const msgIndex = record.messages.findIndex((m) => m.id === messageId && m.role === "assistant");
+	if (msgIndex < 0) return false;
+	const existing = record.messages[msgIndex]! as LhMessage & AssistantMessage;
+	const nextMessages = [...record.messages];
+	nextMessages[msgIndex] = { ...existing, usage };
+	record.messages = nextMessages;
+	if (turnUsage) {
+		const turns = [...(record.turns ?? [])];
+		let turnIndex = turns.findIndex((t) => t.id === turnUsage.id);
+		if (turnIndex < 0) turnIndex = turns.findIndex((t) => t.messageId === messageId && t.model === turnUsage.model);
+		if (turnIndex >= 0) {
+			const entry = turns[turnIndex]!;
+			const steps = entry.steps.length > 0 ? [...entry.steps] : [turnUsage.step];
+			const zeroIdx = steps.findLastIndex(
+				(s) => s.inputTokens === 0 && s.outputTokens === 0 && (s.cacheReadTokens ?? 0) === 0 && (s.cacheWriteTokens ?? 0) === 0,
+			);
+			steps[zeroIdx >= 0 ? zeroIdx : steps.length - 1] = turnUsage.step;
+			turns[turnIndex] = { ...entry, steps };
+		} else {
+			turns.push({
+				id: turnUsage.id,
+				messageId,
+				at: new Date().toISOString(),
+				model: turnUsage.model,
+				steps: [turnUsage.step],
+			});
+		}
+		record.turns = turns;
+	}
+	writeChat(record);
+	return true;
+}
+
 /** Append one extraction-run usage entry to the record's extractions
  * log — idempotent per startedAt: a retry that reaches the append twice
  * (abort replays) does not double-count spend. */
@@ -369,6 +413,7 @@ export const chatStore: ChatStore = {
 	saveAutoTitle,
 	deleteChat,
 	appendTurnUsage,
+	updateAssistantUsage,
 	appendExtractionUsage,
 	updateSideChats,
 	updateMemory,

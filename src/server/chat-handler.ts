@@ -1,5 +1,5 @@
 import { teachingPriorities } from "./capture.ts";
-import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, Usage } from "@earendil-works/pi-ai";
 import {
 	createPracticeAgent,
 	createProberAgent,
@@ -46,8 +46,8 @@ import { providerKeyPresent } from "./keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
 import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { isExternalCliProvider } from "../core/contracts/external-cli.ts";
-import { ANTIGRAVITY_COMPACT_THRESHOLD, ANTIGRAVITY_REBUILD_TARGET, antigravityFullPromptBytes } from "../agent/antigravity/input.ts";
-import { antigravityModelArg } from "../agent/antigravity/provider.ts";
+import { ANTIGRAVITY_REBUILD_TARGET } from "../agent/antigravity/input.ts";
+import { settleAntigravityHeldTurn } from "../agent/antigravity/stream.ts";
 import { getCliSessionStore } from "../agent/cli-sessions.ts";
 import {
 	extractionEnabled,
@@ -431,7 +431,7 @@ export async function handleChatInput(
 	}
 	const modelIdForCompaction = `${conversationEngine.model.provider}:${conversationEngine.model.id}`;
 	const contextWindow = catalogContextLimits().get(modelIdForCompaction)
-		?? (!isExternalCliProvider(conversationEngine.model.provider) ? conversationEngine.model.contextWindow : undefined);
+		?? (conversationEngine.model.provider !== CLAUDE_CODE_PROVIDER ? conversationEngine.model.contextWindow : undefined);
 	const thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
 	const composedPromptText = composeInstructions(record.kind === "practice" ? "practice" : "teacher");
 	const systemPromptTokens = estimateTextTokens(composedPromptText);
@@ -459,25 +459,14 @@ export async function handleChatInput(
 	const beforeCompaction = record.messages;
 	const isAntigravity = conversation.provider === ANTIGRAVITY_PROVIDER;
 	const isClaudeCode = conversation.provider === CLAUDE_CODE_PROVIDER;
-	// If Antigravity already holds a persisted CLI session cursor for this chat
-	// (and this turn is not a retry that rewinds history), the turn will resume
-	// incrementally and does not need a full-history byte compaction.
-	const existingAgyCursor = isAntigravity && input.type !== "retry"
-		? getCliSessionStore().get("antigravity", chatId)
-		: undefined;
 	const existingClaudeCursor = isClaudeCode && input.type !== "retry"
 		? getCliSessionStore().get("claude-code", chatId)
 		: undefined;
-	const expectedAgyModel = isAntigravity
-		? antigravityModelArg(conversationEngine.model.id, conversationEngine.level === "off" ? undefined : conversationEngine.level)
-		: undefined;
-	const needsAgyByteGate = isAntigravity && (!existingAgyCursor || existingAgyCursor.model !== expectedAgyModel);
 	const previousAssistantModel = lastSuccessfulAssistantModel(record.messages);
 	const isModelSwitch = Boolean(previousAssistantModel && previousAssistantModel !== modelIdForCompaction);
-	const isCliColdRebuild = (isAntigravity && needsAgyByteGate)
-		|| (isClaudeCode && (!existingClaudeCursor || !existingClaudeCursor.model.includes(conversationEngine.model.id)));
+	const isClaudeColdRebuild = isClaudeCode && (!existingClaudeCursor || !existingClaudeCursor.model.includes(conversationEngine.model.id));
 	const hasSubstantialHistory = record.messages.length >= 12 || unfrozenVisitedStations(record).length > 0;
-	const needsMemoryRebuild = (isModelSwitch || isCliColdRebuild) && hasSubstantialHistory && (
+	const needsMemoryRebuild = (isModelSwitch || isClaudeColdRebuild) && hasSubstantialHistory && (
 		hasLessonMemoryContent(record) || unfrozenVisitedStations(record).length > 0
 	);
 	if (needsMemoryRebuild && process.env.NODE_ENV !== "test" && unfrozenVisitedStations(record).length > 0) {
@@ -493,13 +482,6 @@ export async function handleChatInput(
 		);
 		record = stores.chatStore.getChat(chatId) ?? record;
 	}
-	const measureAntigravityBytes = isAntigravity
-		? (msgs: readonly LhMessage[]) => antigravityFullPromptBytes(composedPromptText, toLlmMessages(asAgentMessages(pruneOldToolResults(msgs))))
-		: undefined;
-	const activeBefore = activeCompactionOf(record.messages);
-	const staleLayeredCompaction = !activeBefore
-		|| !activeBefore.content.includes("## L1 课堂状态板")
-		|| Boolean(record.memory?.updatedAt && record.memory.updatedAt > activeBefore.details.at);
 	const compactedThisTurn = await ensureCompacted(
 		{
 			chatStore: stores.chatStore,
@@ -509,12 +491,6 @@ export async function handleChatInput(
 			kind: record.kind === "practice" ? "practice" : hasProbeDone(record.messages) ? "teach" : "probe",
 			includeReasoning: effective.compaction.includeReasoning,
 			thresholdTokens,
-			...(needsMemoryRebuild && staleLayeredCompaction ? { forceLayeredRebuild: true } : {}),
-			...(needsAgyByteGate ? {
-				maxInputBytes: ANTIGRAVITY_COMPACT_THRESHOLD,
-				rebuildTargetBytes: ANTIGRAVITY_REBUILD_TARGET,
-				measureInputBytes: measureAntigravityBytes,
-			} : {}),
 			...(isAntigravity ? { summarizeMaxBytes: ANTIGRAVITY_REBUILD_TARGET } : contextWindow ? { summarizeMaxBytes: Math.max(48_000, Math.floor(contextWindow * 2.2)) } : {}),
 			systemPromptTokens,
 			projectMessages: (current) => {
@@ -1017,6 +993,70 @@ export async function handleChatInput(
 						steps,
 					});
 				}
+				// Terminal tool-use turns (quiz/probe/explain/ask/problem) leave Antigravity CLI
+				// waiting on the MCP bridge; finish it in the background without blocking the card
+				// so real usage backfills onto the persisted message and --resume cursor persists.
+				if (!isAborted) {
+					let lastAssistantIdx = -1;
+					for (let i = stamped.length - 1; i >= 0; i--) {
+						if (stamped[i]!.role === "assistant") { lastAssistantIdx = i; break; }
+					}
+					const lastAssistant = lastAssistantIdx >= 0 ? (stamped[lastAssistantIdx] as LhMessage & AssistantMessage) : undefined;
+					if (lastAssistant && lastAssistant.provider === ANTIGRAVITY_PROVIDER && lastAssistant.stopReason === "toolUse") {
+						const toolCallIds = lastAssistant.content.flatMap((block) => block.type === "toolCall" ? [block.id] : []);
+						const stripMeta = (msg: LhMessage): Message => {
+							const { id: _id, cliContextWindow: _c, modelFallback: _f, lhQuestions: _q, lhQuestionOccurrence: _o, ...native } = msg;
+							return native as Message;
+						};
+						const persistedToolResults = stamped
+							.slice(lastAssistantIdx + 1)
+							.filter((msg) => msg.role === "toolResult")
+							.map(stripMeta);
+						const modelKey = `${lastAssistant.provider}:${lastAssistant.model}`;
+						const usageEntryId = usageByModel.size <= 1 ? turnUsageId : `${turnUsageId}:${modelKey}`;
+						const existingCost = lastAssistant.usage?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+						void settleAntigravityHeldTurn(
+							{ sessionId: chatId, toolCallIds },
+							{ assistantMessage: stripMeta(lastAssistant), persistedToolResults },
+						).then((settled) => {
+							if (!settled) return;
+							const u = settled.usage;
+							const inputTokens = u.input ?? 0;
+							const outputTokens = u.output ?? 0;
+							const cacheReadTokens = u.cacheRead ?? 0;
+							const cacheWriteTokens = u.cacheWrite ?? 0;
+							const totalTokens = u.totalTokens ?? (inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens);
+							if (totalTokens <= 0) return;
+							const updated = stores.chatStore.updateAssistantUsage?.(
+								chatId,
+								lastAssistant.id,
+								{
+									input: inputTokens,
+									output: outputTokens,
+									cacheRead: cacheReadTokens,
+									cacheWrite: cacheWriteTokens,
+									totalTokens,
+									cost: existingCost,
+								},
+								{
+									id: usageEntryId,
+									model: modelKey,
+									step: {
+										inputTokens,
+										outputTokens,
+										cacheReadTokens,
+										cacheWriteTokens,
+										cacheWrite1hTokens: 0,
+										reasoningTokens: 0,
+									},
+								},
+							);
+							if (updated) emit("record-changed", { chatId });
+						}).catch((error) => {
+							console.error(`[chat ${chatId}] antigravity held-turn settle failed:`, error instanceof Error ? error.message : error);
+						});
+					}
+				}
 				// GRAPH GATE (settings-storage wave, 2026-09-19): the write channel —
 				// extraction, its auditor — dies with the master switch.
 				// PRACTICE (owner, 2026-10-04): practice sessions write nothing —
@@ -1084,7 +1124,7 @@ export async function handleChatInput(
 						const freshRecord = stores.chatStore.getChat(chatId);
 						if (!freshRecord) return null;
 						const kickContextWindow = catalogContextLimits().get(kickModelId)
-							?? (!isExternalCliProvider(kickEngine.model.provider) ? kickEngine.model.contextWindow : undefined);
+							?? (kickEngine.model.provider !== CLAUDE_CODE_PROVIDER ? kickEngine.model.contextWindow : undefined);
 						const kickPromptText = composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher");
 						const kickIsAgy = kickEngine.model.provider === ANTIGRAVITY_PROVIDER;
 						return {

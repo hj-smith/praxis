@@ -89,18 +89,21 @@ export function installCustomProviderSource(readAuth = customAuthState, nativeCr
     const source = legacy ? provider : originals.get(service.id)!;
     // The legacy address is carried by the credential-bound provider.
     const baseUrl = legacy ? source.baseUrl : service.baseUrl || source.baseUrl;
-    const rows = source.getModels().map((model) => ({
-      ...applyServiceModel(model, service.models.find((pin) => pin.id === model.id)),
-      ...(!legacy && service.baseUrl ? { baseUrl: service.baseUrl } : {}),
-    }));
-    if (!legacy) {
-      for (const pin of service.models) {
-        if (!rows.some((model) => model.id === pin.id) && rows[0]) {
-          rows.push(applyServiceModel({ ...rows[0], id: pin.id, name: pin.id }, pin));
+    const projectRows = () => {
+      const rows = source.getModels().map((model) => ({
+        ...applyServiceModel(model, service.models.find((pin) => pin.id === model.id)),
+        ...(!legacy && service.baseUrl ? { baseUrl: service.baseUrl } : {}),
+      }));
+      if (!legacy) {
+        for (const pin of service.models) {
+          if (!rows.some((model) => model.id === pin.id) && rows[0]) {
+            rows.push(applyServiceModel({ ...rows[0], id: pin.id, name: pin.id }, pin));
+          }
         }
       }
-    }
-    models.setProvider({ ...source, name: service.name, baseUrl, getModels: () => rows, getAllModels: () => rows });
+      return rows;
+    };
+    models.setProvider({ ...source, name: service.name, baseUrl, getModels: projectRows, getAllModels: projectRows });
   }
  }
  for(const provider of models.getProviders())if(provider.id.startsWith("service-")&&!services.providers.some(service=>service.id===provider.id))models.deleteProvider(provider.id);

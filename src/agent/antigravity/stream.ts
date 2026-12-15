@@ -40,7 +40,12 @@ import {
 const ABORTED = "Request was aborted";
 const FAILED = "Antigravity CLI failed to complete the request.";
 const HELD_TOOL_TIMEOUT = 10 * 60_000;
+const SETTLE_TOOL_TIMEOUT = 15_000;
 const EXIT_TIMEOUT = 5_000;
+const TERMINAL_TOOL_ACK =
+	"Presented to the learner. This turn is now complete; wait for the learner's response. Do not call any tools and reply briefly with OK to finish.";
+const SETTLING_TOOL_REJECT =
+	"Turn already ended. Do not call any tools. Reply briefly with OK to finish.";
 
 class Turn {
 	readonly stream: AssistantMessageEventStream = createAssistantMessageEventStream();
@@ -158,11 +163,34 @@ const runAntigravity: RunAntigravity = (args, cwd) => {
 
 type Input = ReturnType<typeof toClaudeInput>;
 
+export type AntigravityHeldSettleOptions = {
+	/** Final persisted assistant message (post-uniquifier) to anchor the --resume cursor. */
+	assistantMessage?: Message;
+	/** Persisted tool results from the same turn (excluding synthetic question placeholders). */
+	persistedToolResults?: readonly Message[];
+	/** Maximum time to wait for the CLI process to emit `result` and exit after the ack. */
+	timeoutMs?: number;
+};
+
+export type AntigravityHeldSettleResult = {
+	usage: AntigravityUsage;
+	conversationId: string;
+	cursorSaved: boolean;
+};
+
+export type AntigravityStreamFunction = StreamFunction<Api, SimpleStreamOptions> & {
+	settleHeldTurn(
+		match: { sessionId?: string; toolCallIds?: readonly string[] },
+		options?: AntigravityHeldSettleOptions,
+	): Promise<AntigravityHeldSettleResult | null>;
+};
+
 type Held = {
 	calls: PendingToolCall[];
 	sessionId: string | undefined;
 	model: string;
 	attach(turn: Turn, messages: readonly Message[], results: ToolResultMessage[], signal: AbortSignal | undefined): void;
+	settle(options?: AntigravityHeldSettleOptions): Promise<AntigravityHeldSettleResult | null>;
 };
 
 type StartParams = {
@@ -179,7 +207,7 @@ type StartParams = {
 export function createAntigravityStream(
 	run: RunAntigravity = runAntigravity,
 	sessionStore?: CliSessionStore,
-): StreamFunction<Api, SimpleStreamOptions> {
+): AntigravityStreamFunction {
 	const waiting = new Map<string, Held>();
 	const store = () => sessionStore ?? getCliSessionStore();
 
@@ -193,6 +221,10 @@ export function createAntigravityStream(
 		let held: Held | undefined;
 		let idleTimer: NodeJS.Timeout | undefined;
 		let exitTimer: NodeJS.Timeout | undefined;
+		let settleTimer: NodeJS.Timeout | undefined;
+		let settling = false;
+		let settleCursorMessages: readonly Message[] | undefined;
+		let resolveSettle: ((value: AntigravityHeldSettleResult | null) => void) | undefined;
 		let closing = false;
 		let signal: AbortSignal | undefined;
 		let closed: Promise<void> | undefined;
@@ -211,6 +243,13 @@ export function createAntigravityStream(
 			else child!.stdin.write(line);
 		};
 
+		const finishSettle = (value: AntigravityHeldSettleResult | null) => {
+			clearTimeout(settleTimer);
+			settleTimer = undefined;
+			const resolve = resolveSettle;
+			resolveSettle = undefined;
+			resolve?.(value);
+		};
 		const releaseHeld = () => {
 			if (held) waiting.delete(held.calls[0]!.id);
 			held = undefined;
@@ -221,6 +260,7 @@ export function createAntigravityStream(
 			closing = true;
 			releaseHeld();
 			clearTimeout(exitTimer);
+			finishSettle(null);
 			signal?.removeEventListener("abort", abort);
 			if (kill && child) await stopProcessTree(child);
 			try { await bridge?.close(); }
@@ -244,7 +284,15 @@ export function createAntigravityStream(
 		};
 		const publishCalls = () => {
 			const calls = bridge?.getPendingToolCalls() ?? [];
-			if (!calls.length || !turn || closing) return;
+			if (!calls.length || closing) return;
+			if (settling) {
+				for (const call of calls) bridge!.resolveToolCall(call, {
+					role: "toolResult", toolCallId: call.id, toolName: call.name, timestamp: Date.now(), isError: true,
+					content: [{ type: "text", text: SETTLING_TOOL_REJECT }],
+				});
+				return;
+			}
+			if (!turn) return;
 			if (!finalFrame()) {
 				for (const call of calls) bridge!.resolveToolCall(call, {
 					role: "toolResult", toolCallId: call.id, toolName: call.name, timestamp: Date.now(), isError: true,
@@ -252,6 +300,7 @@ export function createAntigravityStream(
 				});
 				return;
 			}
+			const assistantSnapshot = turn.getMessage();
 			held = {
 				calls, sessionId: options?.sessionId, model,
 				attach: (next, messages, results, nextSignal) => {
@@ -264,6 +313,36 @@ export function createAntigravityStream(
 						bridge?.resolveToolCall(call, results.find((item) => item.toolCallId === call.id)!);
 					}
 					publishCalls();
+				},
+				settle: (settleOptions) => {
+					releaseHeld();
+					if (closing || settling) return Promise.resolve(null);
+					settling = true;
+					setSignal(undefined);
+					const anchorAssistant = settleOptions?.assistantMessage ?? assistantSnapshot;
+					const persistedResults = settleOptions?.persistedToolResults ?? [];
+					settleCursorMessages = [...latestMessages, anchorAssistant, ...persistedResults];
+					const timeoutMs = settleOptions?.timeoutMs ?? SETTLE_TOOL_TIMEOUT;
+					const promise = new Promise<AntigravityHeldSettleResult | null>((resolve) => {
+						resolveSettle = resolve;
+					});
+					settleTimer = setTimeout(() => {
+						finishSettle(null);
+						dispose(true);
+					}, timeoutMs);
+					settleTimer.unref();
+					for (const call of calls) {
+						bridge?.resolveToolCall(call, {
+							role: "toolResult",
+							toolCallId: call.id,
+							toolName: call.name,
+							timestamp: Date.now(),
+							isError: false,
+							content: [{ type: "text", text: TERMINAL_TOOL_ACK }],
+						});
+					}
+					publishCalls();
+					return promise;
 				},
 			};
 			waiting.set(calls[0]!.id, held);
@@ -356,6 +435,28 @@ export function createAntigravityStream(
 			});
 			child.once("close", (code) => {
 				if (closing) return;
+				if (settling) {
+					if (code === 0 && result?.ok) {
+						let cursorSaved = false;
+						if (options?.sessionId && conversationId && settleCursorMessages) {
+							store().set({
+								provider: "antigravity",
+								key: options.sessionId,
+								cliSessionId: conversationId,
+								model,
+								configHash,
+								messageHashes: hashConversationMessages(settleCursorMessages),
+								updatedAt: Date.now(),
+							});
+							cursorSaved = true;
+						}
+						finishSettle({ usage: result.usage, conversationId, cursorSaved });
+					} else {
+						finishSettle(null);
+					}
+					dispose(false);
+					return;
+				}
 				if (code === 0 && result?.ok) {
 					const activeTurn = turn;
 					activeTurn?.finish(result.response, result.usage);
@@ -413,7 +514,7 @@ export function createAntigravityStream(
 		}
 	}
 
-	return (model, context, options) => {
+	const streamFn: StreamFunction<Api, SimpleStreamOptions> = (model, context, options) => {
 		const turn = new Turn(model);
 		const modelArg = antigravityModelArg(model.id, options?.reasoning);
 		const lastAssistant = context.messages.findLastIndex((message) => message.role === "assistant");
@@ -453,6 +554,40 @@ export function createAntigravityStream(
 		}
 		return turn.stream;
 	};
+
+	const settleHeldTurn: AntigravityStreamFunction["settleHeldTurn"] = (match, settleOptions) => {
+		let target: Held | undefined;
+		if (match.toolCallIds?.length) {
+			for (const id of match.toolCallIds) {
+				const candidate = waiting.get(id);
+				if (candidate && (!match.sessionId || candidate.sessionId === match.sessionId)) {
+					target = candidate;
+					break;
+				}
+			}
+		}
+		if (!target && match.sessionId) {
+			for (const candidate of waiting.values()) {
+				if (candidate.sessionId === match.sessionId) {
+					target = candidate;
+					break;
+				}
+			}
+		}
+		return target ? target.settle(settleOptions) : Promise.resolve(null);
+	};
+
+	return Object.assign(streamFn, { settleHeldTurn });
 }
 
-export const streamAntigravity = createAntigravityStream();
+const DEFAULT_STREAM_KEY = Symbol.for("lh.antigravity.default-stream");
+const streamGlobal = globalThis as typeof globalThis & { [DEFAULT_STREAM_KEY]?: AntigravityStreamFunction };
+
+export const streamAntigravity: AntigravityStreamFunction = (streamGlobal[DEFAULT_STREAM_KEY] ??= createAntigravityStream());
+
+export function settleAntigravityHeldTurn(
+	match: { sessionId?: string; toolCallIds?: readonly string[] },
+	options?: AntigravityHeldSettleOptions,
+): Promise<AntigravityHeldSettleResult | null> {
+	return streamAntigravity.settleHeldTurn(match, options);
+}

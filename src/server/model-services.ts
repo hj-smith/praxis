@@ -11,7 +11,7 @@ import {
   modelServicesSchema,
   type ModelService,
 } from "../core/model-services.ts";
-import { normalizeBaseUrl, modelServiceUrl, AUTH_PROVIDER_KEYS, isExternalCliProvider } from "../core/index.ts";
+import { normalizeBaseUrl, modelServiceUrl, AUTH_PROVIDER_KEYS, CLAUDE_CODE_PROVIDER, isExternalCliProvider } from "../core/index.ts";
 import { customBindingMatches } from "../core/custom-provider-auth.ts";
 import { readSettings, writeSettings } from "../store/settings.ts";
 import { AUTH_FILE } from "../../config.ts";
@@ -95,8 +95,8 @@ function servicesView() {
         id: model.id,
         name: model.name,
         enabled: true,
-        context: isExternalCliProvider(id) ? undefined : model.contextWindow ?? undefined,
-        maxTokens: isExternalCliProvider(id) ? undefined : model.maxTokens ?? undefined,
+        context: id === CLAUDE_CODE_PROVIDER ? undefined : model.contextWindow ?? undefined,
+        maxTokens: id === CLAUDE_CODE_PROVIDER ? undefined : model.maxTokens ?? undefined,
         image: model.input.includes("image"),
         reasoning: model.reasoning,
         levels:

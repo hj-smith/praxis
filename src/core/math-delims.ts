@@ -86,21 +86,35 @@ const commandSymbol = /[,;:!|{}%]/;
  * without that structural evidence are left alone. */
 function recoverCommandRuns(inner: string, display: boolean): string {
 	const ranges = texRanges(inner);
+	const hasOverescapedCommand = [...inner.matchAll(/(?:^|[^\\])((?:\\\\)+)([A-Za-z]{2,})/g)]
+		.some((match) => knownTexCommand(match[2]!));
 	const recovered = inner.replace(/\\+/g, (run: string, offset: number) => {
 		const contexts = ranges.filter(r => offset >= r.start && offset < r.end);
 		if (contexts.some(r => r.kind === "row" || r.kind === "comment") || run.length % 2 !== 0) return run;
 		const next = inner[offset + run.length] ?? "";
 		const encoded = contexts.filter(r => r.kind === "encoded").at(-1);
 		const word = /^[A-Za-z]+/.exec(inner.slice(offset + run.length))?.[0];
+		const afterSpaceCmd = next === " "
+			? /^\\+([A-Za-z]{2,})/.exec(inner.slice(offset + run.length + 1))?.[1]
+			: undefined;
+		const followsCommand = Boolean(afterSpaceCmd && knownTexCommand(afterSpaceCmd));
 		if (encoded) {
 			const factor = encoded.factor!;
 			const rows = run.length % (2 * factor) === 0;
-			const command = word ? knownTexCommand(word) : commandSymbol.test(next);
+			const controlSpace = next === " " && followsCommand && run.length === factor;
+			const command = word ? knownTexCommand(word) : (commandSymbol.test(next) || controlSpace);
 			if (run.length % factor === 0 && (rows || command)) return "\\".repeat(run.length / factor);
 			return run;
 		}
 		if (next === "%") return numericPercentEscape(inner, offset + run.length) ? "\\" : run;
 		if (word) return word.length > 1 && knownTexCommand(word) ? "\\" : run;
+		if (next === " ") {
+			const tailAfterSpace = inner.slice(offset + run.length + 1);
+			if (followsCommand || (!display && hasOverescapedCommand && tailAfterSpace.length > 0 && !/^[ \t]*[\r\n&[\]]/.test(tailAfterSpace))) {
+				return "\\";
+			}
+			return run;
+		}
 		return next && commandSymbol.test(next) ? "\\" : run;
 	});
 	// Structural evidence is primary (parse success cannot prove row

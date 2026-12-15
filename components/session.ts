@@ -147,6 +147,7 @@ export function useChatSession({ chatId, initialMessages, initialError, initiall
 		dismissPluginQuestion,
 		hasConfirmedConversation: state.hasConfirmedConversation,
 		contextTokens: state.contextTokens,
+		estimatedContextTokens: state.estimatedContextTokens,
 		status: state.status,
 		evaluating: state.evaluating,
 		error: state.error,

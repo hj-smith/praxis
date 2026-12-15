@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { LhMessage } from "./native-messages.ts";
+import { estimateTokens } from "./compaction.ts";
+import { asAgentMessages, toLlmMessages, type LhMessage } from "./native-messages.ts";
 
 /** Latest completed conversation measurement, never a request-size estimate.
  * Ordered compaction markers invalidate every earlier reading. Live callers
@@ -24,4 +25,26 @@ export function measuredContextTokens(
 		if (tokens > 0) return tokens;
 	}
 	return null;
+}
+
+/** Fallback projected token estimate when completed turns lack provider-reported
+ *  usage (e.g. older Antigravity toolUse records or while background settle is
+ *  in flight). Respects the latest compaction cut via toLlmMessages. */
+export function estimatedContextTokens(
+	messages: readonly LhMessage[],
+	incompleteIds: ReadonlySet<string> = new Set(),
+): number | null {
+	let hasCompletedAssistant = false;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i]!;
+		if (message.role !== "assistant" || incompleteIds.has(message.id)) continue;
+		const assistant = message as AssistantMessage;
+		if (["stop", "length", "toolUse"].includes(assistant.stopReason)) {
+			hasCompletedAssistant = true;
+			break;
+		}
+	}
+	if (!hasCompletedAssistant) return null;
+	const tokens = estimateTokens(toLlmMessages(asAgentMessages(messages)));
+	return tokens > 0 ? tokens : null;
 }

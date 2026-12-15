@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import {
+  ANTIGRAVITY_PROVIDER,
   modelPurposes,
   isExternalCliProvider,
   isImageGenerationModel,
@@ -524,7 +525,7 @@ export function ModelServicesPanel() {
                                   max={field === "temperature" ? 2 : undefined}
                                   className="lh-field mt-1 w-full"
                                   value={model[field] ?? ""}
-                                  disabled={selected.type === "cli"}
+                                  disabled={selected.type === "cli" && !(selected.id === ANTIGRAVITY_PROVIDER && (field === "context" || field === "maxTokens"))}
                                   onChange={(event) =>
                                     updateModel(model.id, {
                                       [field]:

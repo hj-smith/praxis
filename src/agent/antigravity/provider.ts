@@ -11,9 +11,9 @@ const BASE = {
 	baseUrl: "",
 	input: ["text"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	// Required for Pi's model shape; the catalog suppresses these placeholders.
-	contextWindow: 128_000,
-	maxTokens: 8192,
+	// Default 1M context window and 64k max output for Antigravity CLI models; users can override per model in Settings -> Model Services.
+	contextWindow: 1_000_000,
+	maxTokens: 65_536,
 } satisfies Omit<Model<Api>, "id" | "name" | "reasoning">;
 
 const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh)$/i;
@@ -27,8 +27,8 @@ export const ANTIGRAVITY_MODELS: readonly Model<Api>[] = [
 	{ ...BASE, id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", reasoning: false },
 	{ ...BASE, id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", reasoning: false },
 	{ ...BASE, id: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)", reasoning: false },
-	{ ...BASE, id: "claude-opus-5-5", name: "Claude Opus 5.5", reasoning: true, thinkingLevelMap: STANDARD },
-	{ ...BASE, id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", reasoning: true, thinkingLevelMap: STANDARD },
+	{ ...BASE, id: "claude-opus-5-5", name: "Claude Opus 5.5", reasoning: true, maxTokens: 128_000, thinkingLevelMap: STANDARD },
+	{ ...BASE, id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", reasoning: true, maxTokens: 128_000, thinkingLevelMap: STANDARD },
 ];
 
 const DYNAMIC_KEY = Symbol.for("lh.antigravity.dynamic-models");

@@ -8,8 +8,8 @@ import { ModelControl, catalogLimits, useModelCatalog } from "@/components/model
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 
-export function formatContextMeasurement(tokens: number | null, limit: number | null): string {
-	const numerator = tokens === null ? "?" : formatTokens(tokens);
+export function formatContextMeasurement(tokens: number | null, limit: number | null, estimated = false): string {
+	const numerator = tokens === null ? "?" : estimated ? `~${formatTokens(tokens)}` : formatTokens(tokens);
 	return limit === null ? numerator : `${numerator} / ${formatTokens(limit)}`;
 }
 
@@ -43,6 +43,7 @@ export function contextLimitForModel(model: string | undefined, limits: Readonly
 export function StatsBar({
 	turns,
 	contextTokens = null,
+	estimatedContextTokens = null,
 	cliContextWindow = null,
 	pricing,
 	dictationSlot,
@@ -54,6 +55,7 @@ export function StatsBar({
 	turns: TurnUsage[];
  purpose?: "teaching" | "practice" | "language";
 	contextTokens?: number | null;
+	estimatedContextTokens?: number | null;
 	cliContextWindow?: ReturnType<typeof cliContextWindowOf>;
 	pricing?: SessionPricing;
 	/** The bound session (per-session models, owner 2026-09-28): present
@@ -90,7 +92,9 @@ export function StatsBar({
 	const { catalog } = useModelCatalog();
 	const limits = useMemo(() => (catalog ? catalogLimits(catalog) : undefined), [catalog]);
 	const limit = contextLimitForModel(selectedModel, limits, cliContextWindow);
-	const contextLabel = formatContextMeasurement(contextTokens, limit);
+	const displayContextTokens = contextTokens ?? estimatedContextTokens;
+	const isEstimatedContext = contextTokens === null && estimatedContextTokens !== null;
+	const contextLabel = formatContextMeasurement(displayContextTokens, limit, isEstimatedContext);
 	const cacheHitRate = useMemo(() => sessionCacheHitRate({ turns }), [turns]);
 	const { cost = 0, unpriced = turns.length, subscription = 0 } = pricing ?? {};
 	// Honest cost: show dollars only when at least one turn priced;

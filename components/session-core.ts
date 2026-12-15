@@ -22,6 +22,7 @@ import {
 	pendingQuestionOf,
 	failedResponseAtEnd,
 	measuredContextTokens,
+	estimatedContextTokens,
 	newAnswerResult,
 	newNextMessage,
 	newProblemDismissedMarker,
@@ -222,6 +223,8 @@ export interface SessionState {
 	hasConfirmedConversation: boolean;
 	/** Completed conversation usage; null after compaction or before first usage. */
 	contextTokens: number | null;
+	/** Fallback projected token estimate when completed turns lack reported usage. */
+	estimatedContextTokens: number | null;
 	status: SessionStatus;
 	/** Local submission with optional grading/processing, awaiting its POST response. */
 	evaluating: boolean;
@@ -384,6 +387,7 @@ export class SessionModel {
 			canonicalMessages: this.base,
 			hasConfirmedConversation: this.base.some(m => m.role === "user" || m.role === "assistant"),
 			contextTokens: measuredContextTokens(messages, this.incompleteUsageIds),
+			estimatedContextTokens: estimatedContextTokens(messages, this.incompleteUsageIds),
 			status: this.statusValue,
 			evaluating: this.statusValue === "submitted" && this.evaluationOwner !== null && this.evaluationOwner === this.consumeAbort,
 			reconciliation: this.reconciliationValue,
