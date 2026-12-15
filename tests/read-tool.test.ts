@@ -71,24 +71,24 @@ describe("read tool — text semantics", () => {
 		await assert.rejects(() => run({ path: path.join(tmp, "nope.txt") }), /ENOENT/);
 	});
 
-	it("truncates at 2000 lines with a use-offset continuation notice", async () => {
-		const body = Array.from({ length: 3000 }, (_, i) => `l${i + 1}`).join("\n");
+	it("truncates at 4000 lines with a use-offset continuation notice", async () => {
+		const body = Array.from({ length: 5000 }, (_, i) => `l${i + 1}`).join("\n");
 		const file = write("big.txt", body);
 		const out = (await run({ path: file })).text;
-		assert.match(out, /Showing lines 1-2000 of 3000 \(2000 line limit\)/);
-		assert.match(out, /Use offset=2001 to continue/);
-		assert.ok(!out.includes("l2001\n"), "line 2001 must not ride along");
+		assert.match(out, /Showing lines 1-4000 of 5000 \(4000 line limit\)/);
+		assert.match(out, /Use offset=4001 to continue/);
+		assert.ok(!out.includes("l4001\n"), "line 4001 must not ride along");
 	});
 
-	it("truncates at 50KB with the same continuation notice", async () => {
-		// 200 lines of ~400B = ~80KB total, under the line cap — byte cap fires
+	it("truncates at 200KB with the same continuation notice", async () => {
+		// 600 lines of ~400B = ~240KB total, under the line cap — byte cap fires
 		const line = "x".repeat(400);
-		const body = Array.from({ length: 200 }, () => line).join("\n");
+		const body = Array.from({ length: 600 }, () => line).join("\n");
 		const file = write("wide.txt", body);
 		const out = (await run({ path: file })).text;
-		assert.match(out, /50\.0KB limit\)\. Use offset=\d+ to continue\./);
+		assert.match(out, /200\.0KB limit\)\. Use offset=\d+ to continue\./);
 		// and the truncation actually cut content
-		assert.ok(out.length < 52_000, "the 50KB ceiling must cut the 80KB body");
+		assert.ok(out.length < 210_000, "the 200KB ceiling must cut the 240KB body");
 	});
 
 	it("an explicit limit that stops short gets a remaining-lines notice", async () => {

@@ -204,7 +204,7 @@ test("Claude-conditional send_to_user stays reserved when hidden and plugins app
 		teacher: (opts: AgentBuildOptions) => createTeacherAgent(undefined, opts),
 		practice: (opts: AgentBuildOptions) => createPracticeAgent({ chatId: opts.chatId, chatStore: { getChat: () => null } } as never, opts),
 	};
-	for (const [provider, id, enabled] of [["openai", "gpt-fixture", false], ["openrouter", "anthropic/claude-fixture", true], ["claude-code", "sonnet", true]] as const) {
+	for (const [provider, id, enabled] of [["openai", "gpt-fixture", false], ["anthropic", "claude-fixture", true], ["claude-code", "sonnet", true]] as const) {
 		const faux = createFauxCore({ provider, models: [{ id }] });
 		const selected = { model: faux.getModel(), streamFn: faux.streamSimple };
 		for (const [role, build] of Object.entries(builders)) {

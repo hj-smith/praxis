@@ -455,7 +455,11 @@ test("managed accounting write failures are visible without logging request cont
 	});
 	assert.equal(service.get(id).status, "idle", "accounting failure does not erase an already committed native response");
 	assert.equal(errors.mock.callCount(), 1);
-	assert.deepEqual(errors.mock.calls[0]?.arguments, ["[plugin-agents] Plugin accounting failure", { definitionId: "helper", sessionId: id }]);
+	const [logLabel, logMeta] = errors.mock.calls[0]!.arguments as [string, { definitionId: string; sessionId: string; error?: string }];
+	assert.equal(logLabel, "[plugin-agents] Plugin accounting failure");
+	assert.equal(logMeta.definitionId, "helper");
+	assert.equal(logMeta.sessionId, id);
+	assert.match(logMeta.error ?? "", /EEXIST|ENOTDIR/);
 	assert(!JSON.stringify(errors.mock.calls).includes("Private plugin request contents"));
 	assert(!existsSync(join(f.directory, "usage.jsonl")));
 });

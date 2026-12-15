@@ -53,7 +53,7 @@ test("all methods fail closed for desktop missing/wrong secret; matcher covers S
 	}
 	assert(desktopAPIAuthorized(new Headers({ [HEADER]: secret }), { LH_DESKTOP_SERVER: "1", LH_DESKTOP_API_SECRET: secret }));
 	for (const pathname of ["/api/events", "/api/chat", "/api/settings/models", "/api/chats/scratch/markdown", "/api/custom-provider", "/api/model-services", "/api/subscriptions", "/api/subscriptions/browser", "/api/claude-code"]) assert(unstable_doesProxyMatch({ config, nextConfig: {}, url: origin + pathname }), pathname);
-	assert(unstable_doesProxyMatch({ config, nextConfig: {}, url: origin + "/chat/new" }));
+	assert(!unstable_doesProxyMatch({ config, nextConfig: {}, url: origin + "/chat/new" }));
 	const originalMarker = process.env.LH_DESKTOP_SERVER;
 	const originalSecret = process.env.LH_DESKTOP_API_SECRET;
 	try {

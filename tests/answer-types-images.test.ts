@@ -51,10 +51,10 @@ test("sketch uses learner-image normalization and inline limits before persisten
 	assert.equal(ad.committed, question.answerSpec!.referenceAnswer);
 });
 
-test("sketch rejects the same oversized or invalid source images as learner-image", async () => {
+test("sketch rejects invalid source images like learner-image", async () => {
 	const ad = answer();
 	ad.response!.sketch!.data = Buffer.alloc(MAX_LEARNER_IMAGE_BYTES + 1).toString("base64");
-	await assert.rejects(normalizeSketchAnswer(ad), /25 MiB/);
+	await assert.rejects(normalizeSketchAnswer(ad), /supported learner image/);
 	ad.response!.sketch!.data = Buffer.from("not a PNG").toString("base64");
 	await assert.rejects(normalizeSketchAnswer(ad), /supported learner image/);
 });

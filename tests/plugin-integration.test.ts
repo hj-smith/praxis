@@ -248,8 +248,10 @@ test("external native backend composes host, inference, persistent managed input
 	const checkpointed = JSON.parse(fs.readFileSync(recordFile, "utf8")) as PluginAgentRecord;
 	assert.equal(checkpointed.status, "idle");
 	assert(checkpointed.messages.some(message => message.role === "toolResult" && message.toolCallId === "publish_fixture" && !message.isError));
-	await call("answer", { id: created.id, toolCallId: "ask_fixture", value: "retry ignored", requestId: "answer_once" });
-	await call("send", { id: created.id, text: "retry ignored", requestId: "send_first" });
+	await call("answer", { id: created.id, toolCallId: "ask_fixture", value: "Fixture artifact body", requestId: "answer_once" });
+	await call("send", { id: created.id, text: "Explicit hypothetical fixture task", requestId: "send_first" });
+	await assert.rejects(call("answer", { id: created.id, toolCallId: "ask_fixture", value: "different body", requestId: "answer_once" }), /already used with different input/);
+	await assert.rejects(call("send", { id: created.id, text: "different prompt", requestId: "send_first" }), /already used with different input/);
 	assert.equal(calls.length, 2);
 	assert.equal(fs.readFileSync(path.join(dataDirectory, "publications.jsonl"), "utf8").trim().split("\n").length, 1);
 	assert.equal(fs.readFileSync(learningFile, "utf8"), learningBytes, "plugin workflow never mutates learning records");

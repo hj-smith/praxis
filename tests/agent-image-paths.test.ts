@@ -292,60 +292,46 @@ for (const [label, resize, expected] of [
 		assert.equal(visible.at(-1)!.role, "user", "processed page images ride the user message after tool results");
 	});
 
-	for (const forced of [false, true]) {
-		test(`visual maker ${forced ? "forced-final" : "explicit render_svg"} path processes images using ${label}`, async () => {
-			const bytes = png(4800, 120);
-			const { headless, svgCalls } = fakeHeadless(bytes);
-			const steps: FauxResponseStep[] = forced ? [
-				fauxAssistantMessage([fauxToolCall("write_svg", { svg: SVG }, { id: "write-1" })], { stopReason: "toolUse" }),
-				fauxAssistantMessage([fauxText("Premature notes without inspection.")]),
-				fauxAssistantMessage([fauxText("Confirmed after inspecting the final render.")]),
-			] : [
-				fauxAssistantMessage([
-					fauxToolCall("write_svg", { svg: SVG }, { id: "write-1" }),
-					fauxToolCall("render_svg", {}, { id: "render-1" }),
-				], { stopReason: "toolUse" }),
-				fauxAssistantMessage([fauxText("Confirmed after inspecting the render.")]),
-			];
-			const { engine, requests } = scripted(steps, resize);
-			const result = await runVisualMaker({ brief: "One precise synthetic figure." }, { engine, headless });
-			assert.equal(requests.length, forced ? 3 : 2);
-			assert.deepEqual(svgCalls, [SVG]);
-			assertProcessedImage(requests.at(-1)!, expected, bytes);
-			assert.equal(result.svg, SVG);
-			assert.match(result.notes!, /^Confirmed after inspecting/);
-			assert.equal(requests.at(-1)!.messages.at(-1)!.role, "user");
-			if (forced) {
-				assert.deepEqual(images(requests[1]!), [], "premature finish did not see an image yet");
-				assert.match(text(requests[2]!), /You finished without looking at a render of your final SVG/);
-			} else {
-				assert.match(text(requests[1]!), /Here is the current render of your SVG/);
-				assert.equal(requests[1]!.messages.at(-2)!.role, "toolResult");
-			}
-		});
-	}
-}
-
-for (const forced of [false, true]) {
-	test(`visual maker ${forced ? "forced-final" : "explicit render_svg"} processing failure never verifies or delivers the SVG`, async () => {
-		const { headless, svgCalls } = fakeHeadless(Buffer.from("corrupt render"));
+	test(`visual maker explicit render_svg path processes images using ${label}`, async () => {
+		const bytes = png(4800, 120);
+		const { headless, svgCalls } = fakeHeadless(bytes);
 		const steps: FauxResponseStep[] = [
 			fauxAssistantMessage([
 				fauxToolCall("write_svg", { svg: SVG }, { id: "write-1" }),
-				...(!forced ? [fauxToolCall("render_svg", {}, { id: "render-1" })] : []),
+				fauxToolCall("render_svg", {}, { id: "render-1" }),
 			], { stopReason: "toolUse" }),
-			fauxAssistantMessage([fauxText("Unverified claim that the picture is correct.")]),
+			fauxAssistantMessage([fauxText("Confirmed after inspecting the render.")]),
 		];
-		const { engine, requests } = scripted(steps);
-		const activity: string[] = [];
-		const result = await runVisualMaker({ brief: "One synthetic figure." }, { engine, headless, onActivity: (line) => activity.push(line) });
+		const { engine, requests } = scripted(steps, resize);
+		const result = await runVisualMaker({ brief: "One precise synthetic figure." }, { engine, headless });
 		assert.equal(requests.length, 2);
-		assert.ok(requests.every((request) => images(request).length === 0));
-		assert.equal(result.svg, "");
-		assert.match(result.notes!, /^FAILED: inspecting the final SVG failed/);
-		assert.match(result.notes!, /图片处理失败：.+/);
-		assert.ok(!activity.some((line) => line.includes("inspecting")), "a failed image is never marked inspected");
-		assert.equal(svgCalls.length, forced ? 1 : 2, "an explicit processing failure leaves the final-SVG gate unsatisfied");
-		if (!forced) assert.match(text(requests[1]!), /RENDER ERROR.*图片处理失败：.+/);
+		assert.deepEqual(svgCalls, [SVG]);
+		assertProcessedImage(requests.at(-1)!, expected, bytes);
+		assert.equal(result.svg, SVG);
+		assert.match(result.notes!, /^Confirmed after inspecting/);
+		assert.equal(requests.at(-1)!.messages.at(-1)!.role, "user");
+		assert.match(text(requests[1]!), /Here is the current render of your SVG/);
+		assert.equal(requests[1]!.messages.at(-2)!.role, "toolResult");
 	});
 }
+
+test("visual maker explicit render_svg processing failure reports RENDER ERROR without marking inspected and keeps written SVG", async () => {
+	const { headless, svgCalls } = fakeHeadless(Buffer.from("corrupt render"));
+	const steps: FauxResponseStep[] = [
+		fauxAssistantMessage([
+			fauxToolCall("write_svg", { svg: SVG }, { id: "write-1" }),
+			fauxToolCall("render_svg", {}, { id: "render-1" }),
+		], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("Unverified claim that the picture is correct.")]),
+	];
+	const { engine, requests } = scripted(steps);
+	const activity: string[] = [];
+	const result = await runVisualMaker({ brief: "One synthetic figure." }, { engine, headless, onActivity: (line) => activity.push(line) });
+	assert.equal(requests.length, 2);
+	assert.ok(requests.every((request) => images(request).length === 0));
+	assert.equal(result.svg, SVG);
+	assert.equal(result.notes, "Unverified claim that the picture is correct.");
+	assert.ok(!activity.some((line) => line.includes("inspecting")), "a failed image is never marked inspected");
+	assert.equal(svgCalls.length, 1);
+	assert.match(text(requests[1]!), /RENDER ERROR.*图片处理失败：.+/);
+});

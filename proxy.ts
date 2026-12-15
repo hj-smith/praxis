@@ -10,6 +10,7 @@ import { verifyDeviceToken } from "./src/server/device-pairing.ts";
  * Internal self-HTTP still needs the desktop capability. */
 export function proxy(request: NextRequest) {
 	const path = request.nextUrl.pathname.replace(/\/$/, "");
+	if (path !== "/api" && !path.startsWith("/api/")) return NextResponse.next();
 	if (path.startsWith("/api/praxis-plugin/")) {
 		const start = path === "/api/praxis-plugin/start";
 		const host = path === "/api/praxis-plugin/host";

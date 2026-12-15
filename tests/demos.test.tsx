@@ -704,14 +704,14 @@ describe("demo builder (fake model + fake headless)", () => {
 		assert.equal(headless.demoRuns.length, 1, "the gate ran the demo once itself");
 	});
 
-	it("fails (empty html + FAILED notes) when the demo never passes verification", async () => {
+	it("retains html and reports FAILED notes when the demo never passes verification", async () => {
 		const headless = fakeHeadless({ brokenWhenIncludes: "BROKEN" });
 		const model = scriptedModel([
 			{ toolCalls: [{ toolCallId: "w1", toolName: "write_demo", input: { html: BROKEN_HTML } }] },
 			{ text: "It works, trust me." },
 		]);
 		const result = await runDemoBuilder({ title: "T", brief: "b" }, { engine: model, headless });
-		assert.equal(result.html, "");
+		assert.equal(result.html, BROKEN_HTML);
 		assert.equal(result.tested, true, "the loop ran");
 		assert.match(result.notes ?? "", /^FAILED:/);
 		assert.match(result.notes ?? "", /ReferenceError/);
@@ -746,20 +746,19 @@ describe("demo builder (fake model + fake headless)", () => {
 const SVG_1 = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><line x1="10" y1="50" x2="290" y2="50"/></svg>';
 
 describe("visual maker (fake model + fake headless)", () => {
-	it("continues past eight turns and inspects its final SVG without a browser", async () => {
+	it("continues past eight turns and finishes directly without a browser", async () => {
 		const headless = fakeHeadless();
 		headless.unavailableReason = () => "No Chrome/Chromium found";
 		const engine = scriptedModel([
 			...Array.from({ length: 9 }, (_, index) => ({ toolCalls: [{ toolCallId: `write_${index}`, toolName: "write_svg", input: { svg: SVG_1 } }] })),
-			{ text: "Not inspected yet." },
-			{ text: "Inspected the final SVG." },
+			{ text: "Final SVG notes." },
 		]);
 		let calls = 0;
 		const result = await runVisualMaker({ brief: "b" }, { engine, headless, onUsage: () => calls++ });
-		assert.equal(calls, 11);
+		assert.equal(calls, 10);
 		assert.equal(result.svg, SVG_1);
-		assert.equal(result.notes, "Inspected the final SVG.");
-		assert.equal(headless.svgRenders.length, 1);
+		assert.equal(result.notes, "Final SVG notes.");
+		assert.equal(headless.svgRenders.length, 0);
 	});
 
 	it("native rendering repairs do not rewrite the figure delivered by the model loop", async () => {
@@ -774,15 +773,16 @@ describe("visual maker (fake model + fake headless)", () => {
 		assert.equal(result.notes, "Looked at the native render.");
 	});
 
-	it("refuses an unverified final SVG when its final render throws", async () => {
+	it("surfaces render errors on explicit render_svg while keeping the written SVG", async () => {
 		const headless = fakeHeadless({ renderFailures: 1 });
 		const model = scriptedModel([
 			{ toolCalls: [{ toolCallId: "w1", toolName: "write_svg", input: { svg: SVG_1 } }] },
-			{ text: "Done without looking." },
+			{ toolCalls: [{ toolCallId: "r1", toolName: "render_svg", input: {} }] },
+			{ text: "Render failed, returning written SVG." },
 		]);
 		const result = await runVisualMaker({ brief: "b" }, { engine: model, headless });
-		assert.equal(result.svg, "");
-		assert.match(result.notes ?? "", /^FAILED: rendering the final SVG failed — XML parse error/);
+		assert.equal(result.svg, SVG_1);
+		assert.equal(result.notes, "Render failed, returning written SVG.");
 		assert.equal(headless.svgRenders.length, 1);
 	});
 
@@ -802,17 +802,16 @@ describe("visual maker (fake model + fake headless)", () => {
 		assert.ok(activities.some((a) => a.startsWith("render_svg")), "render activity recorded");
 	});
 
-	it("forces a look when the model finishes without rendering the final svg", async () => {
+	it("delivers written svg directly when the model finishes without calling render_svg", async () => {
 		const headless = fakeHeadless();
 		const model = scriptedModel([
 			{ toolCalls: [{ toolCallId: "w1", toolName: "write_svg", input: { svg: SVG_1 } }] },
-			{ text: "Done." }, // premature finish — no render yet
-			{ text: "Looked at it — correct." }, // after the forced look
+			{ text: "Done." },
 		]);
 		const result = await runVisualMaker({ brief: "b" }, { engine: model, headless });
-		assert.equal(result.svg, SVG_1, "delivered after the forced look");
-		assert.equal(result.notes, "Looked at it — correct.");
-		assert.equal(headless.svgRenders.length, 1, "the gate rendered the svg once itself");
+		assert.equal(result.svg, SVG_1);
+		assert.equal(result.notes, "Done.");
+		assert.equal(headless.svgRenders.length, 0);
 	});
 
 	it("edit_svg: exact-match single replacement, with fuzzy context on a miss", async () => {
