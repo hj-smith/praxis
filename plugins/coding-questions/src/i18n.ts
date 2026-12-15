@@ -5,13 +5,14 @@ const chinese: Readonly<Record<string, string>> = {
   "Submitted code": "已提交的代码",
   "Plain text": "纯文本",
   "Loading highlighting…": "正在加载语法高亮…",
+  "Syntax highlighting unavailable: {detail}": "语法高亮加载失败：{detail}",
   "Tests passed": "测试通过",
   "Tests failed": "测试失败",
   "Could not run tests": "无法运行测试",
   "Test output": "测试输出",
   "Stdout": "标准输出",
   "Stderr": "标准错误",
-  "{label} truncated at 64 KiB.": "{label}已截断至 64 KiB。",
+  "{label} output was truncated (beginning and end preserved).": "{label}输出过长，已保留开头与末尾内容。",
   "Model solution": "参考解答",
 };
 

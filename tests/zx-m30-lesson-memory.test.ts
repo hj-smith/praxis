@@ -419,7 +419,7 @@ describe("ZX-M30 structured lesson memory (L1 state board + L2 frozen stations)"
 		assert.ok(!doc.includes("SECRET_EXPLANATION_DO_NOT_LEAK"));
 	});
 
-	it("preserves L1+L2 handoff header when fitAntigravityPrompt trims oversized rebuilt history", () => {
+	it("preserves L1+L2 handoff header and full history without silently trimming in fitAntigravityPrompt", () => {
 		const record = makeMultiStationRecord();
 		const handoff = formatLessonMemoryBlock(record, { includeHeader: true });
 		const bigBody = "详细历史正文。".repeat(2500);
@@ -430,8 +430,9 @@ describe("ZX-M30 structured lesson memory (L1 state board + L2 frozen stations)"
 			{ role: "user" as const, content: "请继续讲久期。", timestamp: 4 },
 		];
 		const fitted = fitAntigravityPrompt("system", messages, 20_000);
-		assert.ok(fitted.bytes <= 20_000);
+		assert.equal(fitted.trimmed, false);
 		assert.ok(fitted.prompt.includes(LESSON_MEMORY_HEADER));
+		assert.ok(fitted.prompt.includes(bigBody));
 		assert.ok(fitted.prompt.includes("请继续讲久期"));
 
 		const rebuilt = buildMemoryRebuildMessages(record, record.messages, record.messages.length - 2);

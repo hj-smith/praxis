@@ -512,7 +512,10 @@ class ClaudeProcess implements LiveProcess {
 		);
 		createInterface({ input: this.child.stdout }).on("line", (line) => {
 			try { this.handleLine(line); }
-			catch { this.fail("claude CLI emitted malformed stream output"); }
+			catch (error) {
+				const detail = error instanceof Error ? error.message : String(error);
+				this.fail(`claude CLI emitted malformed stream output: ${detail}`);
+			}
 		});
 		this.setSignal(signal);
 		if (!this.stopping) this.contextProbe.start();
@@ -679,8 +682,12 @@ class ClaudeProcess implements LiveProcess {
 
 	private handleLine(line: string): void {
 		if (this.stopping || !line.trim()) return;
-		if (this.contextProbe?.handle(JSON.parse(line))) return;
 		const event = parseCliLine(line);
+		if (event?.type === "malformed") {
+			this.fail(`claude CLI emitted malformed JSONL: ${event.error} (${event.line.slice(0, 200)})`);
+			return;
+		}
+		if (this.contextProbe?.handle(JSON.parse(line))) return;
 		if (!event) return;
 		if (event.type === "sessionInit") {
 			this.cliSessionId = event.sessionId;

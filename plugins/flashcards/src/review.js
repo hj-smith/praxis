@@ -81,11 +81,24 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
       if (practiceNote) root.append(practiceNote);
       container.append(root);
       let cardScope = null, timer = null, revealAction = null, rateAction = null, advanceAction = null, revealed = false;
+      let refreshScope = null, refreshNotice = null;
+      const clearRefreshError = () => { refreshScope?.abort(); refreshScope = null; refreshNotice?.remove(); refreshNotice = null; };
+      const showRefreshError = (cause, retryRefresh) => {
+        if (content.signal.aborted) return;
+        clearRefreshError();
+        refreshScope = lifetime(content.signal);
+        refreshNotice = el("div", "fc-refresh-error");
+        const alert = el("p", "fc-error", flashcardText("Grade saved, but refreshing the library failed: {value1}", { value1: message(cause) }));
+        alert.setAttribute("role", "alert");
+        refreshNotice.append(alert);
+        button(refreshNotice, flashcardText("Retry refresh"), retryRefresh, refreshScope.signal);
+        root.append(refreshNotice);
+      };
       const focusOwned = () => {
         if (!content.signal.aborted && root.contains(document.activeElement)) root.focus({ preventScroll: true });
       };
       const clearWait = () => { if (timer !== null) clearTimeout(timer); timer = null; };
-      const cleanup = () => { clearWait(); cardScope?.abort(); root.remove(); };
+      const cleanup = () => { clearWait(); clearRefreshError(); cardScope?.abort(); root.remove(); };
       content.signal.addEventListener("abort", cleanup, { once: true });
       function reset() {
         // Move focus before removing a currently focused control, never reclaim
@@ -209,7 +222,12 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
               ratingBusy = false;
               if (!cs.aborted && !accepted) ratingButtons.forEach(handle => handle.update({ disabled: false }));
             }
-            try { void Promise.resolve(onRated?.()).catch(() => {}); } catch { /* A refresh cannot undo an accepted grade. */ }
+            const triggerRefresh = () => Promise.resolve().then(() => onRated?.()).then(() => {
+              clearRefreshError();
+            }).catch(cause => {
+              showRefreshError(cause, triggerRefresh);
+            });
+            void triggerRefresh();
             if (!cs.aborted) await nextReview();
           };
           ratings.forEach((label, index) => ratingButtons.push(control(actions, ratingLabel(label, index, result.intervals), () => rateAction?.(index + 1), cs, String(index + 1), ratingOptions(label))));

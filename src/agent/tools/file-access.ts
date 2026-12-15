@@ -86,7 +86,10 @@ export function resolvePolicy(policy: FileAccessPolicy = fileAccessPolicy()): Re
 			if (folders.some((root) => isWithin(real, root))) continue;
 			for (let i = folders.length - 1; i >= 0; i--) if (isWithin(folders[i]!, real)) folders.splice(i, 1);
 			folders.push(real);
-		} catch { unavailable.push(`Unavailable allowed folder: ${folder}`); }
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			unavailable.push(`Unavailable allowed folder: ${folder} (${reason})`);
+		}
 	}
 	return { restricted: true, folders, unavailable };
 }

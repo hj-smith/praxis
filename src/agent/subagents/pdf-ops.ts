@@ -206,9 +206,10 @@ export function parsePageSpec(spec: string, total: number): number[] {
 
 export type PdfConversion =
 	| { kind: "converted"; pages: PdfPage[] }
+	/** @deprecated Retained in the union for callers that still switch on it; conversion no longer rejects by page count. */
 	| { kind: "too-long"; pageCount: number }
 	/** Broken, encrypted, or not a PDF at all: pdfjs could not read it. */
-	| { kind: "unreadable" };
+	| { kind: "unreadable"; reason?: string };
 
 function isAbortError(error: unknown): boolean {
 	return error instanceof Error && error.name === "AbortError";
@@ -217,7 +218,7 @@ function isAbortError(error: unknown): boolean {
 /** Server-internal loading-task seam for lifecycle tests, not a plugin capability.
  * Both injected and default loaders use the same conversion and cleanup path. */
 export function createPdfConverter(loadTask: PdfTaskLoader = loadBytes) {
-	return async (data: Uint8Array, maxPages: number, options?: { signal?: AbortSignal }): Promise<PdfConversion> => {
+	return async (data: Uint8Array, _maxPages: number, options?: { signal?: AbortSignal }): Promise<PdfConversion> => {
 		const signal = options?.signal;
 		let opened: Awaited<ReturnType<typeof openPdfBytes>> | undefined;
 		let result: PdfConversion | undefined;
@@ -225,9 +226,7 @@ export function createPdfConverter(loadTask: PdfTaskLoader = loadBytes) {
 		try {
 			opened = await openPdfBytes(data, signal, loadTask);
 			signal?.throwIfAborted();
-			result = opened.doc.numPages > maxPages
-				? { kind: "too-long", pageCount: opened.doc.numPages }
-				: { kind: "converted", pages: await documentToMarkdown(opened.doc, undefined, signal) };
+			result = { kind: "converted", pages: await documentToMarkdown(opened.doc, undefined, signal) };
 		} catch (error) {
 			failure = error;
 		} finally {
@@ -241,16 +240,18 @@ export function createPdfConverter(loadTask: PdfTaskLoader = loadBytes) {
 		// cancellation as a corrupt PDF, even when destroy rejects on abort.
 		signal?.throwIfAborted();
 		if (isAbortError(failure)) throw failure;
-		return result ?? { kind: "unreadable" };
+		if (result) return result;
+		const reason = failure instanceof Error ? failure.message : failure !== undefined ? String(failure) : undefined;
+		return reason ? { kind: "unreadable", reason } : { kind: "unreadable" };
 	};
 }
 
 const defaultPdfConverter = createPdfConverter();
 
-/** An uploaded PDF's pages as Markdown (the notes import's door). The page
- * cap is checked before any page is read. Cancellation is cooperative: pdfjs's
- * Node fake worker cannot interrupt synchronous parsing/formatting. The promise
- * waits for opening/conversion and best-effort destruction, not a hard deadline. */
+/** An uploaded PDF's pages as Markdown (the notes import's door). Cancellation
+ * is cooperative: pdfjs's Node fake worker cannot interrupt synchronous
+ * parsing/formatting. The promise waits for opening/conversion and best-effort
+ * destruction, not a hard deadline. */
 export async function convertPdf(data: Uint8Array, maxPages: number, options?: { signal?: AbortSignal }): Promise<PdfConversion> {
 	return defaultPdfConverter(data, maxPages, options);
 }
@@ -260,17 +261,31 @@ function pageMarkdown(page: PdfPage): string {
 	return page.kind === "text" ? page.markdown : "";
 }
 
-/** pdf_extract: Markdown of the requested pages, `--- Page N ---` headed. */
-export async function pdfExtract(filePath: string, pageSpec: string): Promise<string> {
+/** pdf_extract with structured per-page chunks so callers can track delivered pages accurately. */
+export async function pdfExtractPages(filePath: string, pageSpec: string): Promise<{
+	totalPages: number;
+	pages: Array<{ page: number; text: string }>;
+}> {
 	const { doc, task } = await openPdfFile(filePath);
 	try {
-		const pages = parsePageSpec(pageSpec, doc.numPages);
-		if (pages.length === 0) return "No pages selected — page spec matched nothing.";
-		const converted = await documentToMarkdown(doc, pages);
-		return converted.map((page) => `--- Page ${page.number} ---\n${pageMarkdown(page)}`).join("\n");
+		const totalPages = doc.numPages;
+		const selected = parsePageSpec(pageSpec, totalPages);
+		if (selected.length === 0) return { totalPages, pages: [] };
+		const converted = await documentToMarkdown(doc, selected);
+		return {
+			totalPages,
+			pages: converted.map((page) => ({ page: page.number, text: `--- Page ${page.number} ---\n${pageMarkdown(page)}` })),
+		};
 	} finally {
 		await task.destroy();
 	}
+}
+
+/** pdf_extract: Markdown of the requested pages, `--- Page N ---` headed. */
+export async function pdfExtract(filePath: string, pageSpec: string): Promise<string> {
+	const { pages } = await pdfExtractPages(filePath, pageSpec);
+	if (pages.length === 0) return "No pages selected — page spec matched nothing.";
+	return pages.map((p) => p.text).join("\n");
 }
 
 export interface PdfSearchHit {

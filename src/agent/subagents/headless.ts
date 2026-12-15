@@ -160,16 +160,22 @@ export function browserServiceSpawnEnv(
 	return out;
 }
 
+let lastBrowserServiceError: string | null = null;
+
 /** The helper binary: inside the packaged app the server runs under
  *  ELECTRON_RUN_AS_NODE so process.execPath IS the app binary; in dev
  *  (plain node) the electron package resolves to the dev binary path. */
 export function browserServiceBinary(): string | null {
+	lastBrowserServiceError = null;
 	if (process.versions.electron) return process.execPath;
 	try {
 		const req = createRequire(import.meta.url);
 		const p = req("electron") as unknown as string;
 		return typeof p === "string" && p.length > 0 ? p : null;
-	} catch {
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | undefined)?.code;
+		if (code === "MODULE_NOT_FOUND") return null;
+		lastBrowserServiceError = error instanceof Error ? error.message : String(error);
 		return null;
 	}
 }
@@ -675,7 +681,10 @@ export const realHeadless: HeadlessApi = {
 		return browserServiceBinary() !== null || resolveChromeExecutablePath() !== null;
 	},
 	unavailableReason() {
-		return browserServiceBinary() === null && resolveChromeExecutablePath() === null ? NO_CHROME_MESSAGE : null;
+		if (browserServiceBinary() !== null || resolveChromeExecutablePath() !== null) return null;
+		return lastBrowserServiceError
+			? `${NO_CHROME_MESSAGE} (electron load error: ${lastBrowserServiceError})`
+			: NO_CHROME_MESSAGE;
 	},
 	runDemo,
 	renderSvg,

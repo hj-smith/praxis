@@ -226,8 +226,6 @@ export const concludeInputObject = Type.Object({
 	retest: Type.Boolean({ description: "REQUIRED — true marks the problem for a fresh-surface retest before the session ends." }),
 });
 
-export type ConcludeInput = Static<typeof concludeInputObject>;
-
 export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInputObject> {
 	return {
 		name: "conclude",

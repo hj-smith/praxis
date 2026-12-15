@@ -10,8 +10,6 @@ import { verifyDeviceToken } from "./src/server/device-pairing.ts";
  * Internal self-HTTP still needs the desktop capability. */
 export function proxy(request: NextRequest) {
 	const path = request.nextUrl.pathname.replace(/\/$/, "");
-	const api = path === "/api" || path.startsWith("/api/");
-	if (!api) return NextResponse.next();
 	if (path.startsWith("/api/praxis-plugin/")) {
 		const start = path === "/api/praxis-plugin/start";
 		const host = path === "/api/praxis-plugin/host";
@@ -52,5 +50,5 @@ export function proxy(request: NextRequest) {
 
 export const config = {
 	// The streamed document endpoint checks access in its handler.
-	matcher: ["/api", "/api/((?!plugins/[^/]+/documents/markdown/?$).*)", "/((?!api(?:/|$)).*)"],
+	matcher: ["/api", "/api/((?!plugins/[^/]+/documents/markdown/?$).*)"],
 };

@@ -73,17 +73,16 @@ separately chosen location outside that folder.
 
 The default is the normal installed application's data folder:
 
-| OS | Data folder |
+| OS | Data folder (falls back to legacy `LearnHarness/data` if absent) |
 | --- | --- |
-| macOS | `~/Library/Application Support/LearnHarness/data` |
-| Windows | `%APPDATA%\LearnHarness\data` |
-| Linux | `$XDG_CONFIG_HOME/LearnHarness/data`, or `~/.config/LearnHarness/data` |
+| macOS | `~/Library/Application Support/Praxis/data` |
+| Windows | `%APPDATA%\Praxis\data` |
+| Linux | `$XDG_CONFIG_HOME/Praxis/data`, or `~/.config/Praxis/data` |
 
 This is the directory **containing** `chats/` and `graph/`, not their parent
-`LearnHarness/` profile directory. For a moved installation, backup, development
-copy, or an app configured with `LH_DATA_DIR`, use `--data-dir` explicitly. Readers
-print the selected directory and never create a missing folder or silently switch
-to another copy.
+`Praxis/` profile directory. For a moved installation, legacy copy, backup,
+development copy, or an app configured with `LH_DATA_DIR`, use `--data-dir`
+explicitly. Readers print the selected directory and never create a missing folder.
 
 ## Small readers
 
@@ -159,6 +158,9 @@ filename provides the session ID. Missing titles and dates are left blank, and
 legacy `parts` contribute their text to the transcript. Unrecognized messages are
 preserved with a label in the transcript and the usual artifact omissions apply.
 Unreadable files produce an error or a warning with the original reason.
-Graph ledgers support format 1 and treat an absent stamp as v1.
+Graph ledgers treat an absent format stamp as v1 and continue reading recognized
+records with a warning when a newer format version is encountered. Structural
+mutations in `graph/mutations.jsonl` (merges, edits, deletions, undos) are replayed
+in order so retired nodes and sources do not reappear.
 Files may change while the app runs: output is a read, not a cross-file atomic
 snapshot. Re-read, or ask the user to close the app when a stable snapshot matters.

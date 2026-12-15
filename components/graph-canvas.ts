@@ -610,26 +610,6 @@ export function arrowGeometry(
 }
 
 
-/** Nearest node within maxDist of a screen point (linear scan — µs at
- *  our scale; a spatial grid only earns its keep past ~10k nodes). */
-export function pickNearest<T extends { id: string; x: number; y: number }>(
-	nodes: T[],
-	px: number,
-	py: number,
-	maxDist: number,
-): T | null {
-	let best: T | null = null;
-	let bestD = maxDist * maxDist; // compare squared distances
-	for (const n of nodes) {
-		const d = (n.x - px) ** 2 + (n.y - py) ** 2;
-		if (d < bestD) {
-			bestD = d;
-			best = n;
-		}
-	}
-	return best;
-}
-
 // ─── Canvas text helpers (ported verbatim) ─────────────────────────────────
 
 /** "#rrggbb" + alpha → "rgba(...)". */

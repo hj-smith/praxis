@@ -117,16 +117,19 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     disabled: context => !editingPad(context),
     run(context) { editingPad(context)?.selectHand(); },
   };
+  const describe = (base: string, warning?: { value: unknown; error: string }) => warning
+    ? `${base} ${pluginText("Preserved non-standard stored value ({value}): {error}", { value: String(warning.value), error: warning.error })}`
+    : base;
   const rows = (value: Settings): PluginSettingsSchema["rows"] => [...([
     { key: "darkInkColor", label: pluginText("Dark mode ink color") },
     { key: "lightInkColor", label: pluginText("Light mode ink color") },
   ] as const).map(({ key, label }) => ({
     key, type: "text" as const, label, value: value[key],
-    description: pluginText("Six-digit hex color. Recolors all unsent ink when this app theme mode is active."), validate: colorError,
+    description: describe(pluginText("Six-digit hex color. Recolors all unsent ink when this app theme mode is active."), value.warnings?.[key]), validate: colorError,
     async onChange(color: string) { applySettings(await ctx.call("set-ink-color", { [key]: color })); },
   })), {
-    key: "imageScale", type: "number", label: pluginText("Image scale"), value: value.imageScale, min: 0, max: 100,
-    description: pluginText("Export percentage (default 50%). Applied before the fixed 2000 × 2000 pixel cap. Does not change the drawing surface."),
+    key: "imageScale", type: "number", label: pluginText("Image scale"), value: value.imageScale, min: 0,
+    description: describe(pluginText("Export percentage (default 50%). Does not change the drawing surface."), value.warnings?.imageScale),
     validate: imageScaleError,
     async onChange(imageScale) { applySettings(await ctx.call("set-image-scale", { imageScale })); },
   }];
@@ -230,12 +233,8 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
           sheets.observePoses(state, acceptedPoseKeys(context.messages));
           await refreshPoses(state, context.signal);
         }
-        // Pose reads and palette rendering are asynchronous. Recheck the live
-        // palette after the last await, immediately before freezing the attempt.
-        do {
-          await abortable(refreshPalette(), context.signal);
-          paletteController.signal.throwIfAborted();
-        } while (appPalette().key !== appliedPalette || (state.draft && state.draft.palette !== appliedPalette));
+        await abortable(refreshPalette(), context.signal);
+        paletteController.signal.throwIfAborted();
         context.signal.throwIfAborted();
         const captured = sheets.capture(state);
         if (!captured) return;

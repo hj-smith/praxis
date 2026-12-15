@@ -12,39 +12,32 @@ export function hasVisibleInk(canvas: HTMLCanvasElement): boolean {
   return pixels.some((value, index) => index % 4 === 3 && value > 0);
 }
 /** Observe only the plugin-owned reference and generic browser/ARIA readiness.
- * No native dock selectors, private Markdown classes, timer polling or timeouts. */
+ * Capture once when initial content is mounted rather than looping on mutations. */
 async function waitForReference(root: HTMLElement, slots: readonly HTMLElement[], signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
-  await new Promise<void>((resolve, reject) => {
-    let running = false, revision = 0, settled = false;
-    const cleanup = () => {
-      settled = true; observer.disconnect(); signal.removeEventListener("abort", abort);
-      root.removeEventListener("load", schedule, true); root.removeEventListener("error", schedule, true);
-    };
-    const fail = (error: unknown) => { cleanup(); reject(error); };
-    const abort = () => fail(signal.reason);
-    const check = async () => {
-      if (running || settled) return;
-      running = true;
-      try {
-        const before = revision;
-        await frame(signal);
-        if (slots.some(slot => !slot.hasChildNodes()) || root.querySelector('[aria-busy="true"]')) { running = false; return; }
-        await abortable(document.fonts.ready, signal);
-        await abortable(Promise.all([...root.querySelectorAll("img")].map(image => image.decode())), signal);
-        await frame(signal); await frame(signal);
-        running = false;
-        if (revision !== before) { schedule(); return; }
-        cleanup(); resolve();
-      } catch (error) { fail(error); }
-    };
-    const schedule = () => { if (!settled) void check(); };
-    const observer = new MutationObserver(() => { revision++; schedule(); });
-    observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
-    root.addEventListener("load", schedule, true); root.addEventListener("error", schedule, true);
-    signal.addEventListener("abort", abort, { once: true });
-    schedule();
-  });
+  await frame(signal);
+  if (slots.some(slot => !slot.hasChildNodes()) || root.querySelector('[aria-busy="true"]')) {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        settled = true; observer.disconnect(); signal.removeEventListener("abort", abort);
+      };
+      const abort = () => { cleanup(); reject(signal.reason); };
+      const check = () => {
+        if (settled) return;
+        if (!slots.some(slot => !slot.hasChildNodes()) && !root.querySelector('[aria-busy="true"]')) {
+          cleanup(); resolve();
+        }
+      };
+      const observer = new MutationObserver(check);
+      observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-busy"] });
+      signal.addEventListener("abort", abort, { once: true });
+      check();
+    });
+  }
+  await abortable(document.fonts.ready, signal);
+  await abortable(Promise.all([...root.querySelectorAll("img")].map(image => image.decode())), signal);
+  await frame(signal);
 }
 export async function captureBackground(root: HTMLElement | undefined, slots: readonly HTMLElement[], width: number, height: number,
   background: string, signal: AbortSignal, frozenSize?: { width: number; height: number; pixelRatio: number }): Promise<Omit<Draft, "id" | "revision" | "strokes" | "hasInk" | "color">> {
@@ -57,26 +50,15 @@ export async function captureBackground(root: HTMLElement | undefined, slots: re
   if (!context) throw new Error("Drawing is unavailable in this browser.");
   {
     await waitForReference(root, slots, signal);
-    const questionWidth = root.clientWidth, questionHeight = root.scrollHeight;
+    const questionWidth = frozenSize?.width ?? root.clientWidth, questionHeight = frozenSize?.height ?? root.scrollHeight;
     if (!questionWidth || !questionHeight) throw new Error("The question reference is not visible.");
-    let changed = false;
-    const observer = new MutationObserver(() => { changed = true; });
-    observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
-    let svg: string;
-    try {
-      do {
-        changed = false;
-        await waitForReference(root, slots, signal);
-        const fontEmbedCSS = await referenceFontCSS(root, signal);
-        const width = frozenSize?.width ?? root.clientWidth, height = frozenSize?.height ?? root.scrollHeight;
-        svg = await abortable(toSvg(root, { fontEmbedCSS, width, height,
-          style: { position: "static", left: "0", top: "0", width: `${width}px`, height: `${height}px`, maxHeight: "none", overflow: "visible" } }), signal);
-      } while (changed);
-    } finally { observer.disconnect(); }
-    const image = new Image(); image.src = svg!;
+    const fontEmbedCSS = await referenceFontCSS(root, signal);
+    const svg = await abortable(toSvg(root, { fontEmbedCSS, width: questionWidth, height: questionHeight,
+      style: { position: "static", left: "0", top: "0", width: `${questionWidth}px`, height: `${questionHeight}px`, maxHeight: "none", overflow: "visible" } }), signal);
+    const image = new Image(); image.src = svg;
     await abortable(image.decode(), signal);
     // Freeze the reference at its rendered CSS-pixel size. Never fit it to a viewport.
-    width = frozenSize?.width ?? root.clientWidth; height = frozenSize?.height ?? root.scrollHeight;
+    width = questionWidth; height = questionHeight;
     canvas.width = Math.max(1, Math.round(width * pixelRatio));
     canvas.height = Math.max(1, Math.round(height * pixelRatio));
     context.fillStyle = background; context.fillRect(0, 0, canvas.width, canvas.height);

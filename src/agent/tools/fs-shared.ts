@@ -187,19 +187,38 @@ export function resolveSourcePath(p?: string, policy?: ResolvedFileAccessPolicy)
 	return guardSourcePath(checkedSourcePath(resolved, sourcePathCheck(home)), policy);
 }
 
+/** Preserve real OS errors instead of turning permissions/IO failures into "Path not found". */
+export function formatPathError(target: string, error: unknown): Error {
+	const code = (error as NodeJS.ErrnoException | undefined)?.code;
+	if (code === "ENOENT") return new Error(`Path not found: ${target}`);
+	const reason = error instanceof Error ? error.message : String(error);
+	return new Error(`Cannot access ${target}: ${reason}`);
+}
+
 /** Explicit paths retain their HOME meaning. Only an omitted directory in
  * restricted mode selects the union of available roots, never home. */
 export function sourceSearchRoots(p?: string, policy: ResolvedFileAccessPolicy = resolvePolicy()): { roots: string[]; notices: string[]; multiRoot: boolean } {
 	if (p || !policy.restricted) return { roots: [resolveSourcePath(p, policy)], notices: [], multiRoot: false };
-	const notices = policy.unavailable.length ? [`Skipped ${policy.unavailable.length} unavailable allowed folder(s). Check File access settings`] : [];
+	const notices: string[] = [];
+	if (policy.unavailable.length) {
+		notices.push(`Skipped ${policy.unavailable.length} unavailable allowed folder(s): ${policy.unavailable.join("; ")}. Check File access settings`);
+	}
 	const roots: string[] = [];
-	let protectedRoots = 0;
+	const protectedErrors: string[] = [];
 	for (const folder of policy.folders) {
 		try { roots.push(resolveSourcePath(folder, policy)); }
-		catch { protectedRoots++; }
+		catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			protectedErrors.push(`${folder} (${reason})`);
+		}
 	}
-	if (protectedRoots) notices.push(`Skipped ${protectedRoots} protected allowed folder(s); sensitive-location denials cannot be overridden`);
-	if (!roots.length) throw new Error("Access denied: no accessible allowed folders. Add or repair folders in Settings → Agent → Tools → File access.");
+	if (protectedErrors.length) {
+		notices.push(`Skipped ${protectedErrors.length} protected allowed folder(s): ${protectedErrors.join("; ")}; sensitive-location denials cannot be overridden`);
+	}
+	if (!roots.length) {
+		const detail = notices.length ? ` (${notices.join("; ")})` : "";
+		throw new Error(`Access denied: no accessible allowed folders${detail}. Add or repair folders in Settings → Agent → Tools → File access.`);
+	}
 	return { roots, notices, multiRoot: true };
 }
 
@@ -208,17 +227,24 @@ export function formatSize(bytes: number): string {
 	return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)}KB` : `${bytes}B`;
 }
 
-/** Cap output to MAX_OUTPUT_BYTES on whole lines, pi's truncateHead idiom. */
-export function capOutput(lines: string[]): { content: string; truncated: boolean } {
+/** Cap output to MAX_OUTPUT_BYTES on whole lines, with optional line offset for continuation. */
+export function capOutput(lines: string[], offset = 0): { content: string; truncated: boolean; count: number; nextOffset: number | null } {
+	const start = Math.max(0, offset);
 	const out: string[] = [];
-	for (const line of lines) {
-		const candidate = [...out, line].join("\n");
-		if (Buffer.byteLength(candidate, "utf-8") > MAX_OUTPUT_BYTES) {
-			return { content: out.join("\n"), truncated: true };
+	let bytes = 0;
+	for (let i = start; i < lines.length; i++) {
+		const line = lines[i]!;
+		const lineBytes = Buffer.byteLength(line, "utf-8") + (out.length > 0 ? 1 : 0);
+		if (bytes + lineBytes > MAX_OUTPUT_BYTES && out.length > 0) {
+			return { content: out.join("\n"), truncated: true, count: out.length, nextOffset: i };
 		}
 		out.push(line);
+		bytes += lineBytes;
+		if (bytes >= MAX_OUTPUT_BYTES && i + 1 < lines.length) {
+			return { content: out.join("\n"), truncated: true, count: out.length, nextOffset: i + 1 };
+		}
 	}
-	return { content: out.join("\n"), truncated: false };
+	return { content: out.join("\n"), truncated: false, count: out.length, nextOffset: null };
 }
 
 /** Expand top-level brace alternatives: '*.{ts,tsx}' → ['*.ts', '*.tsx'].
@@ -298,11 +324,12 @@ export async function walkFiles(
 	visit: (filePath: string) => boolean | Promise<boolean>,
 	signal?: AbortSignal,
 	options: { policy?: ResolvedFileAccessPolicy; deadline?: number } = {},
-): Promise<{ timedOut: boolean; aborted: boolean }> {
+): Promise<{ timedOut: boolean; aborted: boolean; errors: Array<{ path: string; error: string }> }> {
 	const deadline = options.deadline ?? Date.now() + WALK_TIMEOUT_MS;
 	let timedOut = false;
 	let aborted = false;
-	if (signal?.aborted) return { timedOut: false, aborted: true };
+	const errors: Array<{ path: string; error: string }> = [];
+	if (signal?.aborted) return { timedOut: false, aborted: true, errors };
 	const denied = sourcePathCheck();
 	// A caller may supply an alias of home as its root. Start from the real
 	// root and compare descendants against the same canonical protected roots.
@@ -320,8 +347,9 @@ export async function walkFiles(
 		let entries: import("node:fs").Dirent[];
 		try {
 			entries = await fs.readdir(dir, { withFileTypes: true });
-		} catch {
-			return false; // unreadable dir (permissions): skip, keep walking
+		} catch (error) {
+			errors.push({ path: dir, error: error instanceof Error ? error.message : String(error) });
+			return false;
 		}
 		for (const entry of entries) {
 			if (Date.now() > deadline) {
@@ -346,7 +374,7 @@ export async function walkFiles(
 	};
 
 	await walkDir(realRoot);
-	return { timedOut, aborted };
+	return { timedOut, aborted, errors };
 }
 
 /** True if the first 8KB chunk contains a NUL byte — pi/rg's binary skip. */
@@ -361,8 +389,16 @@ export async function isBinaryFile(filePath: string): Promise<boolean> {
 	}
 }
 
-/** pi's GREP_MAX_LINE_LENGTH line truncation (no mid-word care, hard cap). */
-export function truncateGrepLine(line: string): { text: string; wasTruncated: boolean } {
+/** Truncate long grep lines around the match position when available so tail matches stay visible. */
+export function truncateGrepLine(line: string, matchIndex?: number): { text: string; wasTruncated: boolean } {
 	if (line.length <= GREP_MAX_LINE_LENGTH) return { text: line, wasTruncated: false };
+	if (matchIndex !== undefined && matchIndex >= 0 && matchIndex >= Math.floor(GREP_MAX_LINE_LENGTH / 2)) {
+		const half = Math.floor(GREP_MAX_LINE_LENGTH / 2);
+		const start = Math.max(0, Math.min(matchIndex - half, line.length - GREP_MAX_LINE_LENGTH));
+		const end = Math.min(line.length, start + GREP_MAX_LINE_LENGTH);
+		const prefix = start > 0 ? "…" : "";
+		const suffix = end < line.length ? "…" : "";
+		return { text: `${prefix}${line.slice(start, end)}${suffix} [truncated]`, wasTruncated: true };
+	}
 	return { text: `${line.slice(0, GREP_MAX_LINE_LENGTH)}… [truncated]`, wasTruncated: true };
 }

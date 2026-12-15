@@ -18,7 +18,6 @@ import {
 	boxBlurRound,
 	fitTransform,
 	labelAlpha,
-	pickNearest,
 	wrapRegionLabel,
 	zoomRatioOf,
 	LABELS_FADE_RATIO,
@@ -171,39 +170,6 @@ describe("isImpNodeId (the pure-geometry law, rendering arc 2026-09-30)", () => 
 	});
 });
 
-
-describe("pickNearest (distance-check picking)", () => {
-	const nodes = [
-		{ id: "a", x: 10, y: 10 },
-		{ id: "b", x: 50, y: 50 },
-		{ id: "c", x: 90, y: 10 },
-	];
-
-	test("picks the nearest node within the pad", () => {
-		assert.equal(pickNearest(nodes, 12, 12, 16)?.id, "a");
-		assert.equal(pickNearest(nodes, 48, 52, 16)?.id, "b");
-		assert.equal(pickNearest(nodes, 88, 8, 16)?.id, "c");
-	});
-
-	test("the picking pad extends the hitbox beyond the disc", () => {
-		// 20px away, only reachable because the pad covers it.
-		assert.equal(pickNearest(nodes, 28, 18, 25)?.id, "a");
-		// Beyond the pad: nothing.
-		assert.equal(pickNearest(nodes, 30, 40, 3), null);
-	});
-
-	test("ties resolve deterministically (first scanned wins)", () => {
-		const pair = [
-			{ id: "first", x: 0, y: 0 },
-			{ id: "second", x: 10, y: 0 },
-		];
-		assert.equal(pickNearest(pair, 5, 0, 10)?.id, "first");
-	});
-
-	test("empty node list picks nothing", () => {
-		assert.equal(pickNearest([], 0, 0, 100), null);
-	});
-});
 
 describe("sanitizeRegionTuning (dev number inputs)", () => {
 	test("defaults survive untouched; partial input keeps the rest", () => {

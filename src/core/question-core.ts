@@ -514,6 +514,8 @@ export interface AnswerAssessmentItem {
 	actual?: string;
 	expected: string[];
 	correct: boolean;
+	/** Optional diagnostic reasons (e.g. numeric deviation and unit mismatch). */
+	reasons?: string[];
 }
 
 export interface QuestionAnswerData {
@@ -965,11 +967,13 @@ function gradeStructuredAnswer(base: QuestionAnswerData, input: QuizAnswerSpec, 
 			const displayedDeviation = deviation === undefined ? "unanswered" : Number(deviation.toPrecision(8));
 			const expectedText = `${expected}${input.unit === undefined ? "" : ` ${input.unit}`}`;
 			const actual = deviation === undefined ? undefined : `${req.numericValue}${req.unit === undefined ? "" : ` ${req.unit}`}`;
-			items.push({ id: "numeric", actual, expected: [expectedText], correct: score === 1 });
+			const reasons = [`Absolute deviation: ${displayedDeviation}; percent deviation: ${percent}; allowed absolute deviation: ${bound}.`];
+			if (!unitCorrect) reasons.push(`Unit mismatch: learner "${req.unit === undefined ? "unanswered" : req.unit}"; expected "${input.unit}" (no unit conversion).`);
+			items.push({ id: "numeric", actual, expected: [expectedText], correct: score === 1, reasons });
 			tolerance = bound;
 			base.committed = `${expected}${input.unit === undefined ? "" : ` ${input.unit}`} (tolerance ±${bound})`;
-			feedback.push(`Learner: ${base.dontKnow || req.numericValue === undefined ? "unanswered" : `${req.numericValue}${req.unit === undefined ? "" : ` ${req.unit}`}`}; expected: ${expected}${input.unit === undefined ? "" : ` ${input.unit}`}. Absolute deviation: ${displayedDeviation}; percent deviation: ${percent}; allowed absolute deviation: ${bound}.`);
-			if (!unitCorrect) feedback.push(`Unit mismatch: learner "${req.unit === undefined ? "unanswered" : req.unit}"; expected "${input.unit}" (no unit conversion).`);
+			feedback.push(`Learner: ${base.dontKnow || req.numericValue === undefined ? "unanswered" : `${req.numericValue}${req.unit === undefined ? "" : ` ${req.unit}`}`}; expected: ${expected}${input.unit === undefined ? "" : ` ${input.unit}`}. ${reasons[0]}`);
+			if (!unitCorrect) feedback.push(reasons[1]!);
 			break;
 		}
 		case "ordering": {

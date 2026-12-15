@@ -298,9 +298,9 @@ describe("parseMermaidPlan (the constrained mermaid subset)", () => {
 		}
 	});
 
-	it("the first label wins when a node line repeats (relabeling mid-block is ignored)", () => {
+	it("a later explicit label updates a node's title", () => {
 		const res = parse("graph TD\n  a[First label]\n  a[Second label]\n");
-		assert.deepEqual(res.plan!.nodes, [{ id: "a", title: "First label" }]);
+		assert.deepEqual(res.plan!.nodes, [{ id: "a", title: "Second label" }]);
 	});
 });
 

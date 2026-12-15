@@ -105,6 +105,10 @@ function fixture(document) {
       if (operation === 'save-settings') { state.settings = { ...state.settings, ...input }; if (state.settings.thinkingOverride === null) delete state.settings.thinkingOverride; }
       if (operation === 'create-deck') state.decks.push({ id: `d${state.decks.length + 1}`, name: input.name.trim(), propositionIds: [], newLimit: 20, newToday: 0, due: 0 });
       if (operation === 'save-deck') Object.assign(state.decks.find(d => d.id === input.id), input);
+      if (operation === 'save-proposition') {
+        const p = state.propositions.find(p => p.id === input.id);
+        p.name = String(input.name ?? '').trim(); p.version++;
+      }
       if (operation === 'save-cue') {
         const p = state.propositions.find(p => p.id === input.propositionId);
         Object.assign(p.cues.find(c => c.id === input.cueId), { question: input.question, answer: input.answer }); p.version++;

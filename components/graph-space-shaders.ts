@@ -47,12 +47,12 @@ const ridgeInk = `
 	uniform vec3 fogInk;
 	uniform vec3 ridge;
 	uniform vec3 amber;
-	uniform vec3 financeInk;
+	uniform vec3 secondaryInk;
 	float painted(vec4 field) { return max(max(field.g, field.b), field.a); }
 	vec3 mountainInk(vec4 sampleValue) {
 		vec3 color = mix(fogInk, ridge, smoothstep(0.035, 0.34, sampleValue.r));
 		color = mix(color, green, smoothstep(0.04, 0.53, sampleValue.g));
-		color = mix(color, financeInk, smoothstep(0.03, 0.46, sampleValue.a));
+		color = mix(color, secondaryInk, smoothstep(0.03, 0.46, sampleValue.a));
 		return mix(color, amber, smoothstep(0.10, 0.70, sampleValue.b));
 	}
 `;

@@ -69,14 +69,13 @@ function layoutNodes(input: SpaceInput, ids: Map<string, number>, anatomy: Brain
 	const { nodes, regions } = input;
 	const { positions, normals, sides, domains, chart } = brain;
 	const continents = regions.filter(({ kind }) => kind === "continent").sort((a, b) => b.members.length - a.members.length || a.id.localeCompare(b.id));
-	const main = continents.findIndex((region) => region.name !== "货币金融");
 	const discipline = new Uint16Array(nodes.length);
 	const assigned = new Uint8Array(nodes.length);
 	for (const [i, region] of continents.entries()) for (const id of region.members) {
 		const index = ids.get(id);
 		if (index === undefined || assigned[index]) continue;
 		assigned[index] = 1;
-		discipline[index] = i === main ? 0 : i + Number(main < 0 || main > i);
+		discipline[index] = i;
 	}
 	const plates = new Map<string, Patch>();
 	for (const [i, node] of nodes.entries()) {

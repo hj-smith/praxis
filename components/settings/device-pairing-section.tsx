@@ -13,9 +13,26 @@ const SWITCH_LABEL = "让手机连接这台电脑";
 const timeFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 
 type NetworkSnapshot = NetworkAddressInfo & { listener: RemoteAccessListenerStatus };
+class PairingHttpError extends Error {
+	status: number;
+	constructor(status: number, message: string) {
+		super(message);
+		this.status = status;
+	}
+}
 async function requestPairing<T>(endpoint: string, init?: RequestInit): Promise<T> {
 	const response = await fetch(API + endpoint, init);
-	if (!response.ok) throw new Error(String(response.status));
+	if (!response.ok) {
+		const raw = await response.text().catch(() => "");
+		let message = raw.trim() || `HTTP ${response.status}`;
+		if (raw.trim()) {
+			try {
+				const body = JSON.parse(raw) as { error?: unknown };
+				if (typeof body?.error === "string" && body.error.trim()) message = body.error.trim();
+			} catch { /* keep raw body */ }
+		}
+		throw new PairingHttpError(response.status, message);
+	}
 	return response.json() as Promise<T>;
 }
 
@@ -38,9 +55,14 @@ export function DevicePairingSection() {
 	const [selectedUrl, setSelectedUrl] = useState("");
 	const [code, setCode] = useState<PairingCode>();
 	const [qrSvg, setQrSvg] = useState("");
+	const [qrError, setQrError] = useState("");
+	const [qrRetry, setQrRetry] = useState(0);
 	const [now, setNow] = useState(0);
 	const [busy, setBusy] = useState(false);
 	const [copied, setCopied] = useState<"code" | "url" | null>(null);
+	const [statusError, setStatusError] = useState("");
+	const [networkError, setNetworkError] = useState("");
+	const [statusRetry, setStatusRetry] = useState(0);
 	const [error, setError] = useState("");
 	const [unavailable, setUnavailable] = useState(false);
 	const enabled = state?.enabled;
@@ -50,12 +72,18 @@ export function DevicePairingSection() {
 	const loadNetwork = useCallback(async (signal?: AbortSignal) => {
 		try {
 			const snap = await requestPairing<NetworkSnapshot>("/network", { cache: "no-store", signal });
-			if (signal?.aborted || !snap || !Array.isArray(snap.urls)) return;
+			if (signal?.aborted) return;
+			if (!snap || !Array.isArray(snap.urls)) {
+				setNetworkError("连接地址响应格式无效。");
+				return;
+			}
+			setNetworkError("");
 			setNetwork(snap);
 			setPortInput(String(snap.listener?.port || snap.port || 3456));
 			setSelectedUrl((prev) => (prev && snap.urls.some((u) => u.url === prev) ? prev : (snap.urls[0]?.url ?? "")));
-		} catch {
-			// Handled by status check.
+		} catch (cause) {
+			if (signal?.aborted) return;
+			setNetworkError(`读取连接地址失败：${cause instanceof Error ? cause.message : String(cause)}`);
 		}
 	}, []);
 
@@ -65,14 +93,19 @@ export function DevicePairingSection() {
 		async function refresh() {
 			try {
 				const status = await requestPairing<PairingState>("/status", { signal: controller.signal });
-				if (controller.signal.aborted || !status || !Array.isArray(status.devices)) return;
+				if (controller.signal.aborted) return;
+				if (!status || !Array.isArray(status.devices)) {
+					setStatusError("配对状态响应格式无效。");
+					return;
+				}
+				setStatusError("");
 				setState(status);
 				if (!status.enabled) setCode(undefined);
 				await loadNetwork(controller.signal);
 			} catch (cause) {
 				if (controller.signal.aborted) return;
-				if (cause instanceof Error && cause.message === "403") setUnavailable(true);
-				else if (enabled === undefined) setError("读取手机连接设置失败，请重新打开设置。");
+				if (cause instanceof PairingHttpError && cause.status === 403) setUnavailable(true);
+				else setStatusError(`读取配对状态失败：${cause instanceof Error ? cause.message : String(cause)}`);
 			}
 		}
 		void refresh();
@@ -81,7 +114,7 @@ export function DevicePairingSection() {
 			controller.abort();
 			window.clearInterval(interval);
 		};
-	}, [busy, enabled, unavailable, loadNetwork]);
+	}, [busy, enabled, unavailable, loadNetwork, statusRetry]);
 
 	useEffect(() => {
 		if (!codeVisible) return;
@@ -92,27 +125,38 @@ export function DevicePairingSection() {
 	useEffect(() => {
 		if (!selectedUrl || !codeVisible || !code) {
 			setQrSvg("");
+			setQrError("");
 			return;
 		}
 		let cancelled = false;
+		setQrError("");
 		const payload = `praxis://pair?server=${encodeURIComponent(selectedUrl)}&code=${encodeURIComponent(code.code)}`;
 		void QRCode.toString(payload, { type: "svg", margin: 1, width: 156 })
 			.then((svg) => {
-				if (!cancelled) setQrSvg(svg);
+				if (!cancelled) {
+					setQrSvg(svg);
+					setQrError("");
+				}
 			})
-			.catch(() => {
-				if (!cancelled) setQrSvg("");
+			.catch((cause) => {
+				if (!cancelled) {
+					setQrSvg("");
+					setQrError(`生成配对二维码失败：${cause instanceof Error ? cause.message : String(cause)}`);
+				}
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [selectedUrl, codeVisible, code]);
+	}, [selectedUrl, codeVisible, code, qrRetry]);
 
 	async function change(action: () => Promise<void>, failure: string) {
 		setBusy(true);
 		setError("");
 		try { await action(); }
-		catch (cause) { setError(cause instanceof Error && cause.message !== "400" ? cause.message : failure); }
+		catch (cause) {
+			const message = cause instanceof Error ? cause.message : String(cause);
+			setError(cause instanceof PairingHttpError && cause.status === 400 ? `${failure}（${message}）` : message || failure);
+		}
 		finally { setBusy(false); }
 	}
 
@@ -166,8 +210,8 @@ export function DevicePairingSection() {
 		try {
 			await navigator.clipboard.writeText(value);
 			setCopied(kind);
-		} catch {
-			setError("复制失败，可以选中文本手动复制。");
+		} catch (cause) {
+			setError(`复制失败：${cause instanceof Error ? cause.message : String(cause)}（可以选中文本手动复制）`);
 		}
 	}
 
@@ -196,6 +240,13 @@ export function DevicePairingSection() {
 							onChange={(next) => applyRemoteSwitch(next)}
 						/>
 					</SettingsRow>
+
+					{statusError && (
+						<div role="alert" data-testid="pairing-status-error" className="flex flex-wrap items-center justify-between gap-2 text-xs text-error">
+							<span className="min-w-0 break-words">{statusError}</span>
+							<Button type="button" size="xs" variant="outline" onClick={() => setStatusRetry((n) => n + 1)}>重试状态</Button>
+						</div>
+					)}
 
 					{listener?.error && (
 						<p role="alert" className="text-xs text-error">
@@ -230,6 +281,12 @@ export function DevicePairingSection() {
 
 							<div className="space-y-1.5">
 								<p className="text-xs font-medium text-foreground">可用连接地址（点击选择要生成二维码的地址）</p>
+								{networkError && (
+									<div role="alert" data-testid="pairing-network-error" className="flex flex-wrap items-center justify-between gap-2 text-xs text-error">
+										<span className="min-w-0 break-words">{networkError}</span>
+										<Button type="button" size="xs" variant="outline" onClick={() => void loadNetwork()}>重试地址</Button>
+									</div>
+								)}
 								{network?.tailscaleError && <p role="alert" className="break-words text-xs text-destructive">Tailscale · {network.tailscaleError}</p>}
 								{network?.urls?.length ? (
 									<div className="flex flex-col gap-1.5">
@@ -281,7 +338,12 @@ export function DevicePairingSection() {
 										在手机 App「设置 → 电脑地址与配对配置」中扫码，或手动填入上方连接地址与 6 位配对码点「配对」。
 									</p>
 								</div>
-								{qrSvg && (
+								{qrError ? (
+									<div role="alert" data-testid="pairing-qr-error" className="max-w-52 space-y-1 text-xs text-error">
+										<p className="break-words">{qrError}</p>
+										<Button type="button" size="xs" variant="outline" onClick={() => setQrRetry((n) => n + 1)}>重试二维码</Button>
+									</div>
+								) : qrSvg && (
 									<div className="shrink-0 space-y-1 text-center" data-testid="pairing-qr-code">
 										<div className="inline-block rounded-sm border border-border bg-white p-1.5" dangerouslySetInnerHTML={{ __html: qrSvg }} />
 										<p className="text-[10px] text-muted-foreground">地址 + 配对码二维码</p>

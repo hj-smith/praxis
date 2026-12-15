@@ -99,7 +99,7 @@ export async function referenceFontCSS(root: HTMLElement, signal: AbortSignal): 
     seen.add(sheet);
     let rules: CSSRuleList;
     try { rules = sheet.cssRules; }
-    catch { throw new Error(`Could not inspect the font stylesheet ${sheet.href ?? "(inline)"}.`); }
+    catch { return; }
     visitRules(rules, sheet.href ?? document.baseURI);
   };
   for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets]) visitSheet(sheet);

@@ -5,7 +5,6 @@ import { Type } from "typebox";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { backgroundCaptureDir } from "../src/agent/background-capture.ts";
 import { piModels, piEngineForSpec } from "../src/agent/models.ts";
 import { chatGPTAbortController, chatGPTModels, refreshChatGPTModels } from "../src/agent/chatgpt-bridge.ts";
 import { chatGPTHistory, chatGPTPayload } from "../src/agent/chatgpt-stream.ts";
@@ -169,10 +168,9 @@ test("native identity/session/cache/fetch and awaited caller observers survive e
 
 test("ChatGPT sends the final transport body and awaits callbacks without writing a debug capture", async (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-chatgpt-capture-"));
-	const previousDir = backgroundCaptureDir.current, previousFlag = process.env.LH_BACKGROUND_CAPTURE;
-	backgroundCaptureDir.current = dir; process.env.LH_BACKGROUND_CAPTURE = "all";
+	const previousFlag = process.env.LH_BACKGROUND_CAPTURE;
+	process.env.LH_BACKGROUND_CAPTURE = "all";
 	t.after(() => {
-		backgroundCaptureDir.current = previousDir;
 		if (previousFlag === undefined) delete process.env.LH_BACKGROUND_CAPTURE; else process.env.LH_BACKGROUND_CAPTURE = previousFlag;
 		fs.rmSync(dir, { recursive: true, force: true });
 	});

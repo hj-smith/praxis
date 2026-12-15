@@ -1,4 +1,4 @@
-import { checkSource, TEX_TIMEOUT_MS } from "./contract.ts";
+import { checkSource } from "./contract.ts";
 import { boundTexError } from "./tex-diagnostics.ts";
 
 interface Job {
@@ -24,7 +24,7 @@ export class TexRunner {
     private readonly workerUrl: URL,
     private readonly resourcesUrl: URL,
     private readonly createWorker: (url: URL) => WorkerLike = url => new Worker(url, { type: "module" }),
-    private readonly timeoutMs = TEX_TIMEOUT_MS,
+    private readonly timeoutMs?: number,
   ) {}
 
   render(source: string, signal: AbortSignal): Promise<string> {
@@ -49,7 +49,9 @@ export class TexRunner {
     const job = this.queue.shift();
     if (!job) return;
     this.current = job;
-    this.timer = setTimeout(() => this.finish(undefined, new Error(`TeX rendering exceeded ${this.timeoutMs / 1000} seconds.`), true), this.timeoutMs);
+    if (this.timeoutMs !== undefined && Number.isFinite(this.timeoutMs) && this.timeoutMs > 0) {
+      this.timer = setTimeout(() => this.finish(undefined, new Error(`TeX rendering exceeded ${this.timeoutMs! / 1000} seconds.`), true), this.timeoutMs);
+    }
     try {
       if (!this.worker) {
         const worker = this.createWorker(this.workerUrl);

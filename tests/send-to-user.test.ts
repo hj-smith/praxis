@@ -42,7 +42,7 @@ const { SEND_TO_USER_TOOL, activeProblemOf, asAgentMessages, danglingQuestionOf,
 const { coverageOf, messageFingerprint, messageViewLines, teacherProseBlocks } = await import("../src/core/coverage.ts");
 const { projectView } = await import("../src/core/view.ts");
 const { sessionMarkdown } = await import("../src/core/session-markdown.ts");
-const { transcriptView } = await import("../src/agent/subagents/extraction.ts");
+const { proseView } = await import("../src/agent/subagents/extraction.ts");
 const { runSubagent } = await import("../src/agent/subagents/pi-run.ts");
 const { persistTurn } = await import("../src/server/turn-service.ts");
 const { runPiTurn } = await import("../src/server/pi/ui-stream.ts");
@@ -50,10 +50,12 @@ const { SessionModel } = await import("../components/session-core.ts");
 const { chatStore } = await import("../src/store/chats.ts");
 const { jobStore } = await import("../src/store/jobs.ts");
 
-function scripted(provider: string, id: string, steps: FauxResponseStep[] = []) {
+function scripted(provider: string, id: string, steps: FauxResponseStep[] = [], api?: string) {
 	const faux = createFauxCore({ provider, models: [{ id }] });
 	faux.setResponses(steps);
-	const engine: PiEngine = { model: faux.getModel(), streamFn: faux.streamSimple };
+	const baseModel = faux.getModel();
+	const model = api ? { ...baseModel, api: api as typeof baseModel.api } : baseModel;
+	const engine: PiEngine = { model, streamFn: faux.streamSimple };
 	return { engine, faux };
 }
 
@@ -82,23 +84,22 @@ function prose(messages: ReturnType<typeof projectView>): string[] {
 }
 
 describe("send_to_user model gate", () => {
-	for (const [provider, id, enabled] of [
-		["anthropic", "claude-opus-5-5", true],
-		["anthropic", "claude-haiku-4-5-20251001", true],
-		["openrouter", "anthropic/claude-opus-5.5", true],
-		["openrouter", "anthropic/claude-sonnet-5.5", true],
-		["amazon-bedrock", "us.anthropic.claude-opus-5-5-v1:0", true],
-		["fixture", "CLAUDE-fixture", true],
-		["claude-code", "opus", true],
-		["claude-code", "sonnet", true],
-		["claude-code", "haiku", true],
-		["claude-code", "fable", true],
-		["openrouter", "z-ai/glm-5.3-flash", false],
-		["openai", "gpt-4o-mini", false],
-		["anthropic", "opaque-alias", false],
+	for (const [provider, id, enabled, api] of [
+		["anthropic", "claude-opus-5-5", true, undefined],
+		["anthropic", "claude-haiku-4-5-20251001", true, undefined],
+		["anthropic", "opaque-alias", true, undefined],
+		["openrouter", "anthropic/claude-opus-5.5", true, "anthropic-messages"],
+		["amazon-bedrock", "us.anthropic.claude-opus-5-5-v1:0", true, "anthropic-messages"],
+		["claude-code", "opus", true, undefined],
+		["claude-code", "sonnet", true, undefined],
+		["claude-code", "haiku", true, undefined],
+		["claude-code", "fable", true, undefined],
+		["openrouter", "z-ai/glm-5.3-flash", false, undefined],
+		["openai", "gpt-4o-mini", false, undefined],
+		["fixture", "CLAUDE-fixture", false, undefined],
 	] as const) {
 		it(`${provider}/${id}: ${enabled ? "includes" : "omits"} teaching output, never adds it to practice`, () => {
-			const { engine } = scripted(provider, id);
+			const { engine } = scripted(provider, id, [], api);
 			for (const [kind, factory] of Object.entries(factories)) {
 				const agent = factory({ engine });
 				const offered = enabled && kind !== "practice";
@@ -218,7 +219,7 @@ describe("send_to_user extraction and Markdown", () => {
 		const md = sessionMarkdown(messages, { anchors: false });
 		assert.equal(md, "### Teacher\n\nFirst.\n\n### Teacher\n\nSecond.\n\n### Teacher\n\nThird.");
 		const record = chatStore.createChat("Synthetic extraction");
-		assert.equal(transcriptView({ ...record, messages }), "# Synthetic extraction\n\nTEACHER [a1] First.\n\nTEACHER [a1] Second.\n\nTEACHER [a1] Third.");
+		assert.equal(proseView(messages, record.title), "# Synthetic extraction\n\nTEACHER [a1] First.\n\nTEACHER [a1] Second.\n\nTEACHER [a1] Third.");
 		const legacy = assistant([fauxText("Old text."), fauxThinking("Old thinking.")], "legacy");
 		const oldFingerprint = createHash("sha256").update(JSON.stringify(["assistant", ["TEACHER [legacy] Old text."]])).digest("hex");
 		assert.equal(messageFingerprint(legacy), oldFingerprint, "no re-extraction/migration of legacy prose");
@@ -230,7 +231,7 @@ describe("send_to_user extraction and Markdown", () => {
 		assert.deepEqual(teacherProseBlocks(messages), ["Keep this."]);
 		assert.equal(sessionMarkdown(messages, { anchors: false }), "### Teacher\n\nKeep this.");
 		const record = chatStore.createChat("Failed output fixture");
-		assert.ok(!transcriptView({ ...record, messages }).includes("Do not treat"));
+		assert.ok(!proseView(messages, record.title).includes("Do not treat"));
 		const coverage = coverageOf([assistant([outputCall()]), ack("send-1", true)], [], "fixture");
 		assert.equal(coverage.uncoveredCount, 0);
 		assert.equal(coverage.uncoveredTokens, 0);
@@ -363,7 +364,7 @@ describe("send_to_user native flow (offline)", () => {
 				fauxThinking("Synthetic private thought."), outputCall(lesson),
 				fauxToolCall("quiz", quiz, { id: "quiz-1" }),
 			], { stopReason: "toolUse" }),
-		]);
+		], "anthropic-messages");
 		const chat = chatStore.createChat("Synthetic native output flow");
 		const user = newUserMessage("Explain synthetic arithmetic.");
 		chatStore.saveMessages(chat.id, [user]);

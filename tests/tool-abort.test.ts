@@ -9,22 +9,15 @@
  * (fs-tools.test.ts covers their side).
  */
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { Type } from "typebox";
 import {
 	questionResult,
 	serverExecute,
-	toolTimeoutMs,
 	toToolResult,
 	type ToolExecuteContext,
 } from "../src/agent/tool-execute.ts";
 import { askUserQuestionTool } from "../src/agent/tools.ts";
-
-const DEFAULT_TIMEOUT_MS = 30_000;
-
-afterEach(() => {
-	toolTimeoutMs.current = DEFAULT_TIMEOUT_MS;
-});
 
 const probeSchema = Type.Object({});
 
@@ -73,12 +66,6 @@ describe("serverExecute abort + timeout guard", () => {
 		assert.equal(captured.signal!.aborted, true);
 	});
 
-	it("rejects a hanging tool at the system-level timeout", async () => {
-		toolTimeoutMs.current = 50;
-		const pi = probeTool({}, { hang: true });
-		await assert.rejects(pi.execute("c3", {}), /timed out/);
-	});
-
 	it("a pre-aborted run rejects immediately with pi's wording", async () => {
 		const ac = new AbortController();
 		ac.abort();
@@ -88,7 +75,6 @@ describe("serverExecute abort + timeout guard", () => {
 });
 describe("serverExecute: cooperative settle, mapping parity, question bypass", () => {
 	it("a cooperative tool settles partial results before the grace", async () => {
-		toolTimeoutMs.current = 2_000;
 		const schema = Type.Object({});
 		const pi = {
 			name: "partial",

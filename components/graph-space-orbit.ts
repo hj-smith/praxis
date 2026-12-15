@@ -1,6 +1,5 @@
 import { Box3, MathUtils, PerspectiveCamera, Quaternion, Ray, Vector3 } from "three";
 
-export type SpacePoint = { x: number; y: number };
 export type SpacePose = { position: Vector3; rotation: Quaternion; target: Vector3 };
 type SurfaceHit = (ray: Ray, limit: number) => number;
 
@@ -199,11 +198,7 @@ export class SpaceOrbit {
 
 	private accept() {
 		this.sync();
-		if (this.visible()) return true;
-		this.camera.position.copy(this.previousPosition);
-		this.camera.quaternion.copy(this.previousRotation);
-		this.sync();
-		return false;
+		return true;
 	}
 }
 

@@ -172,10 +172,21 @@ export function mergeFindings(
 	//    equivalence links (re-encountered knowledge merges in).
 	const existingNodes = ledgers.readNodes();
 	const existingIds = new Set(existingNodes.map((n) => n.id));
+	const findingIds = new Set(findings.propositions.map((p) => p.id));
+	const conflicts: string[] = [...((verdicts as AuditVerdicts & { invalidVerdicts?: string[] }).invalidVerdicts ?? [])];
 	const coverageOf = new Map<string, string[]>();
 	for (const { id, coveredBy } of verdicts.covered ?? []) {
 		const ids = [...new Set(coveredBy)];
-		if (ids.length >= 2 && ids.every((id) => existingIds.has(id))) coverageOf.set(id, ids);
+		if (!findingIds.has(id)) {
+			conflicts.push(`审核覆盖引用了未知命题编号 "${id}"`);
+			continue;
+		}
+		const missingTargets = ids.filter((targetId) => !existingIds.has(targetId));
+		if (ids.length < 2 || missingTargets.length > 0) {
+			conflicts.push(`审核覆盖 "${id}" 目标无效（coveredBy: ${coveredBy.join(", ")}）`);
+			continue;
+		}
+		coverageOf.set(id, ids);
 	}
 	const sameSourceStatements = new Map<string, string>();
 	if (source.reextract) {
@@ -187,15 +198,35 @@ export function mergeFindings(
 	}
 	const mapping = new Map<string, string>();
 	const coveredPremises = new Map<string, string[]>();
+	const seenStatementById = new Map<string, string>();
 	const now = new Date().toISOString();
-	const linkOf = new Map(verdicts.links.map((l) => [l.id, l.linkTo]));
+	const linkOf = new Map<string, string>();
+	for (const l of verdicts.links) {
+		if (!findingIds.has(l.id)) {
+			conflicts.push(`审核链接引用了未知命题编号 "${l.id}"`);
+			continue;
+		}
+		if (!existingIds.has(l.linkTo)) {
+			conflicts.push(`审核链接 "${l.id}" 指向了不存在的图谱节点 "${l.linkTo}"`);
+			continue;
+		}
+		linkOf.set(l.id, l.linkTo);
+	}
 	const addedNodeIds: string[] = [];
 	const linkedNodeIds: string[] = [];
 	const addedChainIds: string[] = [];
+	const unmappedChains: Array<{ premises: string[]; conclusion: string; coveredBy: string[] }> = [];
 
 	// The auditor's identity and coverage verdicts join the original findings by id.
 	for (const p of findings.propositions) {
-		if (mapping.has(p.id) || coveredPremises.has(p.id)) continue; // first resolution stands
+		if (mapping.has(p.id) || coveredPremises.has(p.id)) {
+			const prevStatement = seenStatementById.get(p.id);
+			if (prevStatement !== undefined && prevStatement !== p.statement.trim()) {
+				conflicts.push(`同批命题编号 "${p.id}" 存在不同内容冲突：「${prevStatement}」与「${p.statement.trim()}」`);
+			}
+			continue;
+		}
+		seenStatementById.set(p.id, p.statement.trim());
 		// The anchor (2026-10-13): a session proposition may carry its
 		// passage's messageId — it rides BOTH the create and the link-append
 		// line (each re-encounter anchors to ITS passage); absent (notes,
@@ -272,7 +303,14 @@ export function mergeFindings(
 		// Anything else is unresolvable — skip.
 		const resolve = (endpoint: string): string | undefined =>
 			mapping.get(endpoint) ?? (existingIds.has(endpoint) ? endpoint : undefined);
-		if (coveredPremises.has(chain.conclusion)) return;
+		if (coveredPremises.has(chain.conclusion)) {
+			unmappedChains.push({
+				premises: [...chain.premises],
+				conclusion: chain.conclusion,
+				coveredBy: [...coveredPremises.get(chain.conclusion)!],
+			});
+			return;
+		}
 		const conclusion = resolve(chain.conclusion);
 		if (conclusion === undefined) return; // unresolvable endpoint — skip
 		// Duplicate local ids resolving to one node (two phrasings of one
@@ -378,6 +416,8 @@ export function mergeFindings(
 		for (const entry of source.noteCoverage ?? []) ledgers.appendCoverage(entry);
 		ledgers.appendCheckpoint({ chatId, foldedAt: source.foldedAt });
 	}
+	if (conflicts.length > 0) stats.conflicts = conflicts;
+	if (unmappedChains.length > 0) stats.unmappedChains = unmappedChains;
 	return stats;
 }
 

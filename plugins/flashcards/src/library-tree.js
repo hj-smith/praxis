@@ -19,7 +19,7 @@ const settingsIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 
 const plusIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
-export function mountLibraryTree({ ctx, container, signal, button, onReview, onPreview, onEdit, onDelete, onCreateCard, onCreateCue, onDeckSettings, onMemberships, onReorder, onRename, onSelection, onError }) {
+export function mountLibraryTree({ ctx, container, signal, button, onReview, onPreview, onEdit, onDelete, onCreateCard, onCreateCue, onDeckSettings, onMemberships, onReorder, onRename, onRenameProposition, onSelection, onError }) {
   const viewport = el('div', 'fc-tree-viewport');
   const inner = el('div', 'fc-tree-inner');
   const empty = el('p', 'fc-muted');
@@ -60,17 +60,20 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
     } };
   }
   const searchFolds = new Set();
-  function menuItems(record) {
+  function menuItems(record, startRename) {
     const { kind, deck, p, cue } = record;
     const items = kind === 'deck' ? [
       { key: 'settings', label: flashcardText("Deck settings"), onSelect: run(() => onDeckSettings(record.deck)) },
     ]
-      : kind === 'proposition' ? [{ key: 'memberships', label: flashcardText("Decks…"), onSelect: run(() => onMemberships(record.p)) }]
+      : kind === 'proposition' ? [
+        ...(p.origin === 'manual' && onRenameProposition && startRename ? [{ key: 'rename', label: flashcardText("Rename"), onSelect: startRename }] : []),
+        { key: 'memberships', label: flashcardText("Decks…"), onSelect: run(() => onMemberships(record.p)) },
+      ]
       : [{ key: 'edit', label: flashcardText("Edit"), onSelect: run(() => onEdit(record.p, record.cue)) }, { key: 'delete', label: flashcardText("Delete"), onSelect: run(() => onDelete(record.p, record.cue)) }];
     if (kind === 'proposition' && !deck) return items;
     const ids = kind === 'deck' ? state.decks.map(d => d.id) : kind === 'proposition' ? deck.propositionIds.filter(id => state.propositions.some(p => p.id === id && !p.archived)) : p.cues.filter(isActive).map(c => c.id);
     const id = kind === 'deck' ? deck.id : kind === 'proposition' ? p.id : cue.id;
-    for (const direction of [-1, 1]) items.push({ key: direction === -1 ? 'up' : 'down', label: direction === -1 ? flashcardText("Move up") : flashcardText("Move down"), disabled: !!query || ids.indexOf(id) + direction < 0 || ids.indexOf(id) + direction >= ids.length, onSelect: run(() => onReorder({ kind, id, ...(kind === 'proposition' ? { deckId: deck.id } : kind === 'cue' ? { propositionId: p.id } : {}), direction })) });
+    for (const direction of [-1, 1]) items.push({ key: direction === -1 ? 'up' : 'down', label: direction === -1 ? flashcardText("Move up") : flashcardText("Move down"), disabled: ids.indexOf(id) + direction < 0 || ids.indexOf(id) + direction >= ids.length, onSelect: run(() => onReorder({ kind, id, ...(kind === 'proposition' ? { deckId: deck.id } : kind === 'cue' ? { propositionId: p.id } : {}), direction })) });
     return items;
   }
   function content(key) {
@@ -82,26 +85,33 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
       root.dataset.fcOccurrence = key;
       root.append(icon(record.kind === 'archive' || record.kind === 'ungrouped' ? 'deck' : record.kind));
       const labelSlot = el('span', 'fc-tree-name'); root.append(labelSlot);
-      const label = el(record.kind === 'deck' || record.kind === 'cue' ? 'button' : 'span', 'fc-tree-label');
+      const canRename = record.kind === 'deck' || (record.kind === 'proposition' && record.p.origin === 'manual' && !!onRenameProposition);
+      const label = el(canRename || record.kind === 'cue' ? 'button' : 'span', 'fc-tree-label');
       if (label.tagName === 'BUTTON') label.type = 'button';
       labelSlot.append(label);
       const metadata = el('span', 'fc-tree-metadata'); root.append(metadata);
-      let draft, input, error;
-      if (record.kind === 'deck') {
-        if (!drafts.has(record.deck.id)) drafts.set(record.deck.id, { editing: false, value: '', saving: false, error: '' });
-        draft = drafts.get(record.deck.id);
-        input = el('input', 'fc-tree-rename'); input.type = 'text'; input.setAttribute('aria-label', flashcardText("Deck name"));
+      let draft, input, error, startRename;
+      if (canRename) {
+        const isDeck = record.kind === 'deck';
+        const draftKey = isDeck ? record.deck.id : `p:${record.p.id}`;
+        const currentName = () => isDeck ? record.deck.name : record.p.name;
+        const saveName = value => isDeck ? onRename(record.deck.id, value) : onRenameProposition(record.p.id, value);
+        if (!drafts.has(draftKey)) drafts.set(draftKey, { editing: false, value: '', saving: false, error: '' });
+        draft = drafts.get(draftKey);
+        input = el('input', 'fc-tree-rename'); input.type = 'text';
+        input.setAttribute('aria-label', flashcardText(isDeck ? "Deck name" : "Proposition name"));
         error = el('span', 'fc-tree-rename-error'); error.setAttribute('role', 'alert');
         const commit = async () => {
           if (!live() || mountSignal.aborted || !draft.editing || draft.saving) return;
           const value = draft.value.trim();
-          if (value === record.deck.name) { draft.editing = false; draft.error = ''; refresh(); return; }
+          if (value === currentName()) { draft.editing = false; draft.error = ''; refresh(); return; }
           draft.saving = true; refresh();
-          try { await onRename(record.deck.id, value); draft.editing = false; draft.error = ''; }
+          try { await saveName(value); draft.editing = false; draft.error = ''; }
           catch (cause) { draft.error = cause instanceof Error ? cause.message : String(cause); }
           finally { draft.saving = false; if (!mountSignal.aborted && live()) refresh(); }
         };
-        label.addEventListener('click', event => { event.stopPropagation(); draft.editing = true; draft.value = record.deck.name; draft.error = ''; refresh(); input.focus(); input.select?.(); }, { signal: mountSignal });
+        startRename = () => { draft.editing = true; draft.value = currentName(); draft.error = ''; refresh(); input.focus(); input.select?.(); };
+        label.addEventListener('click', event => { event.stopPropagation(); startRename(); }, { signal: mountSignal });
         input.addEventListener('input', () => { draft.value = input.value; }, { signal: mountSignal });
         input.addEventListener('blur', () => { void commit(); }, { signal: mountSignal });
         input.addEventListener('keydown', event => {
@@ -110,7 +120,7 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
           if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void commit(); }
         }, { signal: mountSignal });
         labelSlot.append(error);
-        button(root, flashcardText("Review"), run(() => onReview({ deckIds: [record.deck.id] })), mountSignal, { size: 'xs', variant: 'outline' });
+        if (isDeck) button(root, flashcardText("Review"), run(() => onReview({ deckIds: [record.deck.id] })), mountSignal, { size: 'xs', variant: 'outline' });
       } else if (record.kind === 'cue') {
         label.addEventListener('click', event => { event.stopPropagation(); onPreview(record.p, record.cue); }, { signal: mountSignal });
       }
@@ -122,12 +132,12 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
         }
         const label = record.kind === 'deck' ? flashcardText("Deck") : record.kind === 'proposition' ? flashcardText("Proposition") : flashcardText("Cue");
         const actionsLabel = flashcardText("{label} actions", { label });
-        button(more, actionsLabel, () => { ctx.ui.openMenu(more, { label: actionsLabel, items: menuItems(record) }, { signal: mountSignal }); }, mountSignal, { icon: settingsIcon, iconOnly: true, size: 'icon-sm', variant: 'ghost', title: actionsLabel });
+        button(more, actionsLabel, () => { ctx.ui.openMenu(more, { label: actionsLabel, items: menuItems(record, startRename) }, { signal: mountSignal }); }, mountSignal, { icon: settingsIcon, iconOnly: true, size: 'icon-sm', variant: 'ghost', title: actionsLabel });
       }
       function refresh() {
         const title = record.kind === 'deck' ? record.deck.name || flashcardText("Untitled") : record.kind === 'proposition' ? record.p.name || flashcardText("Untitled") : record.kind === 'cue' ? record.cue.question.replace(/\s+/g, ' ').trim() || flashcardText("Cue") : flashcardText(record.kind === 'archive' ? "Archive" : "Ungrouped");
         label.textContent = title;
-        label.title = record.kind === 'proposition' ? record.p.statement || title : record.kind === 'deck' ? flashcardText("Rename deck") : title;
+        label.title = record.kind === 'deck' ? flashcardText("Rename deck") : record.kind === 'proposition' ? (canRename ? flashcardText("Rename proposition") : record.p.statement || title) : title;
         metadata.textContent = record.kind === 'proposition' ? flashcardText("{value1} cues", { value1: record.p.cues.filter(isActive).length }) : record.kind === 'cue' && !record.cue.answer.trim() ? flashcardText("Draft") : '';
         if (draft) {
           label.hidden = draft.editing;

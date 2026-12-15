@@ -9,7 +9,7 @@ import { CONCLUDE_ACK_TEXT } from "../core/contracts/chat.ts";
  * execute), and this module owns the semantics the old LhTool wrapper
  * (lh-tool.ts, deleted) used to add around every execute:
  *
- * - the system-level per-call timeout + abort cascade (runWithAbortGuard),
+ * - the system-level abort cascade (runWithAbortGuard),
  * - the authoring-refinement failure shape (invalidInputResult —
  *   returned from execute as an isError result; pi 1.0's convention, the
  *   model sees the same retryable problem list it always did, and
@@ -31,29 +31,13 @@ import { CONCLUDE_ACK_TEXT } from "../core/contracts/chat.ts";
  * the top of the tool's own execute and throw ToolInputError.
  */
 
-/**
- * System-level per-call timeout (2026-09-19, the abort-cascade fix): pi
- * passes every run's AbortSignal to tool execute, but the signal only
- * lands at a step boundary — so a long-running local tool (the grep that
- * outlived its turn by minutes) could hold the turn hostage until the dev
- * server's memory restart killed the run mid-tool, freezing the record at
- * its write-ahead state (the "went back in time" rollback). The guard
- * races every execute against (a) the run's signal and (b) this timeout,
- * rejecting with pi's own wording ("Operation aborted") on abort and a
- * clear timeout message otherwise — pi turns the throw into an error tool
- * result the model can see.
- */
-const TOOL_TIMEOUT_MS = 30_000;
-/** Test seam (runner.ts's pdfModelOverride idiom). */
-export const toolTimeoutMs = { current: TOOL_TIMEOUT_MS };
-
-/** How long an aborted/timed-out call may take to settle on its own before
- *  the hard reject lands — cooperative tools poll the signal and return
- *  partial results within a tick or two (the fs tools check per file). */
+/** How long an aborted call may take to settle on its own before the hard
+ *  reject lands — cooperative tools poll the signal and return partial
+ *  results within a tick or two (the fs tools check per file). */
 const TOOL_ABORT_GRACE_MS = 250;
 
 function runWithAbortGuard<T>(
-	toolName: string,
+	_toolName: string,
 	run: (signal: AbortSignal) => T | Promise<T>,
 	parent: AbortSignal | undefined,
 ): Promise<T> {
@@ -63,12 +47,8 @@ function runWithAbortGuard<T>(
 		if (parent.aborted) controller.abort();
 		else parent.addEventListener("abort", forwardAbort, { once: true });
 	}
-	const timeoutMs = toolTimeoutMs.current;
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
-	const humanTimeout = timeoutMs >= 1_000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`;
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
 	const cleanup = () => {
-		clearTimeout(timer);
 		if (graceTimer) clearTimeout(graceTimer);
 		parent?.removeEventListener("abort", forwardAbort);
 	};
@@ -85,14 +65,7 @@ function runWithAbortGuard<T>(
 			// reject, so abort KILLS a stuck tool without racing away a
 			// graceful one's partial result.
 			graceTimer = setTimeout(
-				() =>
-					reject(
-						new Error(
-							parent?.aborted
-								? "Operation aborted"
-								: `Tool "${toolName}" timed out after ${humanTimeout} — the result was discarded`,
-						),
-					),
+				() => reject(new Error("Operation aborted")),
 				TOOL_ABORT_GRACE_MS,
 			);
 		};
@@ -180,15 +153,15 @@ export function toToolResult(result: unknown): AgentToolResult<unknown> {
 }
 
 /** What a server-executed tool's body receives: the call id + the guard's
- *  combined signal (run abort + per-call timeout) for cooperative polling. */
+ *  abort signal for cooperative polling. */
 export interface ToolExecuteContext {
 	toolCallId: string;
 	signal?: AbortSignal;
 }
 
 /**
- * Build a native AgentTool execute from a tool body — the guard (timeout +
- * abort cascade) plus the shared result mapping, byte-identical to the old
+ * Build a native AgentTool execute from a tool body — the abort guard
+ * plus the shared result mapping, byte-identical to the old
  * toPiTool pipeline for every server-side tool. Question tools do NOT use
  * this: their placeholder is instant (questionResult below) and their
  * refinement checks run before it.

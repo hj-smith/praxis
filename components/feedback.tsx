@@ -4,8 +4,11 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import dynamic from "next/dynamic";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { stripMountPrefix } from "@/lib/app-pathname";
+import type { FeedbackDraft } from "./feedback-dialog";
 
 const FeedbackDialog = dynamic(() => import("./feedback-dialog").then(module => module.FeedbackDialog), { ssr: false });
+
+const EMPTY_DRAFT: FeedbackDraft = { title: "", description: "", omitted: { lesson: true } };
 
 interface RequestDetails { error?: string; model?: string; ownerId?: string }
 interface Lesson { model?: string; transcript?: () => string }
@@ -14,6 +17,7 @@ const pages: Record<string, string> = { "/": "首页", "/read": "外文阅读", 
 
 export function FeedbackProvider({ children }: { children: ReactNode }) {
 	const [request, open] = useState<RequestDetails>();
+	const [draft, setDraft] = useState<FeedbackDraft>(EMPTY_DRAFT);
 	const lesson = useRef<Lesson>(undefined);
 	const error = useRef<string>(undefined);
 	const registerLesson = useCallback((value: Lesson) => {
@@ -21,6 +25,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 		return () => { if (lesson.current === value) lesson.current = undefined; };
 	}, []);
 	const rememberError = useCallback((value: string) => { error.current = value; }, []);
+	const clearDraft = useCallback(() => setDraft(EMPTY_DRAFT), []);
 	const [offline, setOffline] = useState(false);
 	useEffect(() => {
 		const update = () => setOffline(!navigator.onLine);
@@ -35,7 +40,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 			version: process.env.LH_VERSION, platform: window.lh?.platform === "win32" ? "Windows" : "网页",
 			page: request.ownerId ? "设置" : lesson.current?.transcript ? "课堂" : pages[stripMountPrefix(location.pathname)] ?? stripMountPrefix(location.pathname),
 			model: request.model ?? lesson.current?.model, error: request.error ?? error.current,
-		}} transcript={lesson.current?.transcript} ownerId={request.ownerId} close={() => open(undefined)} />}
+		}} transcript={lesson.current?.transcript} ownerId={request.ownerId} draft={draft} onDraftChange={setDraft} onClearDraft={clearDraft} close={() => open(undefined)} />}
 	</Context.Provider>;
 }
 

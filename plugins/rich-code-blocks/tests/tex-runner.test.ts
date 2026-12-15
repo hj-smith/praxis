@@ -15,7 +15,7 @@ class FakeWorker implements WorkerLike {
     this.onmessage?.call(this as unknown as Worker, new MessageEvent("message", { data: { id: this.messages.at(-1)!.id, ...value } }));
   }
 }
-function fixture(timeout = 1_000) {
+function fixture(timeout?: number) {
   const workers: FakeWorker[] = [];
   const runner = new TexRunner(new URL("http://local/assets/tex-worker.js"), new URL("http://local/assets/tex/"), () => {
     const worker = new FakeWorker(); workers.push(worker); return worker;

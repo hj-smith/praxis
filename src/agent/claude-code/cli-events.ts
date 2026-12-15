@@ -19,7 +19,8 @@ export type CliEvent =
 	| { type: "assistantError"; error: string; text: string }
 	| { type: "resultError"; text: string }
 	| { type: "resultSuccess"; sessionId?: string }
-	| { type: "toolResults"; ids: string[] };
+	| { type: "toolResults"; ids: string[] }
+	| { type: "malformed"; line: string; error: string };
 
 type RawUsage = {
 	input_tokens?: number | null;
@@ -159,14 +160,21 @@ function getResultErrorText(line: RawCliLine): string {
 }
 
 export function parseCliLine(text: string): CliEvent | null {
+	if (!text.trim()) return null;
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(text);
-	} catch {
-		return null;
+	} catch (error) {
+		return {
+			type: "malformed",
+			line: text,
+			error: error instanceof Error ? error.message : String(error),
+		};
 	}
 
-	if (typeof parsed !== "object" || parsed === null) return null;
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		return { type: "malformed", line: text, error: "Expected JSON object" };
+	}
 
 	const line = parsed as RawCliLine;
 

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, JsonValue, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { Value } from "typebox/value";
@@ -24,14 +24,20 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : S
 function identifier(id: string, label: string): void {
 	if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error(`Invalid ${label}`);
 }
+function requestIdentifier(id: string): void {
+	if (typeof id !== "string" || !id.trim() || /[\x00-\x1f]/.test(id)) throw new Error("Invalid request id");
+}
 function callIdentifier(id: string): void {
 	if (typeof id !== "string" || !id.length || id.length > 512 || /[\x00-\x1f]/.test(id)) throw new Error("Invalid tool call id");
 }
+function inputDigest(kind: "send" | "answer" | "run", payload: unknown): string {
+	return createHash("sha256").update(JSON.stringify([kind, payload])).digest("hex");
+}
 
-/** Find incomplete batches without fabricating tool answers. A later explicit user
- * input is a recovery boundary: the incomplete batch is omitted from model context,
- * but its native messages remain intact on disk. Genuine pending inputs cannot use
- * this escape hatch (send is rejected until they have all been answered). */
+/** Find incomplete batches without fabricating tool answers. When a later explicit
+ * user input establishes a recovery boundary, preserve any already-paired successful
+ * tool calls and their results from the batch, omit only the unresolved tool calls
+ * from the assistant block, and note which calls were left incomplete. */
 function modelHistory(messages: AgentMessage[]): AgentMessage[] {
 	const result: AgentMessage[] = [];
 	for (let i = 0; i < messages.length; i++) {
@@ -42,10 +48,28 @@ function modelHistory(messages: AgentMessage[]): AgentMessage[] {
 		let end = i + 1;
 		while (end < messages.length && messages[end]!.role === "toolResult") end++;
 		const results = messages.slice(i + 1, end) as ToolResultMessage[];
-		if (calls.every((c) => results.some((r) => r.toolCallId === c.id))) {
+		const answeredIds = new Set(results.map((r) => r.toolCallId));
+		if (calls.every((c) => answeredIds.has(c.id))) {
 			result.push(...messages.slice(i, end));
 		} else if (!messages.slice(end).some((m) => m.role === "user")) {
 			throw new Error("Unresolved tool calls: unsafe to resume; use .send(id, explicitPrompt, {requestId, purpose:'background'}) to establish a new task context");
+		} else {
+			const unresolved = calls.filter((c) => !answeredIds.has(c.id));
+			const keptContent = message.content.filter((block) => block.type !== "toolCall" || answeredIds.has(block.id));
+			const pairedIds = new Set(calls.filter((c) => answeredIds.has(c.id)).map((c) => c.id));
+			const pairedResults = results.filter((r) => pairedIds.has(r.toolCallId));
+			if (keptContent.length > 0) {
+				result.push({ ...message, content: keptContent });
+			}
+			if (pairedResults.length > 0) {
+				result.push(...pairedResults);
+			}
+			const names = unresolved.map((c) => `${c.name}(${c.id})`).join(", ");
+			result.push({
+				role: "user",
+				content: `[Earlier tool call(s) did not complete before the next user message: ${names}]`,
+				timestamp: message.timestamp ?? Date.now(),
+			});
 		}
 		i = end - 1;
 	}
@@ -57,13 +81,28 @@ interface Run {
 	agent?: Agent;
 	cancelled: boolean;
 }
+interface QueuedSend {
+	text: string;
+	purpose: PluginCallPurpose;
+	requestId: string;
+}
+type StoredPluginAgentRecord = PluginAgentRecord & {
+	acceptedInputDigests?: Record<string, string>;
+	accountingError?: string;
+};
+type ExtendedPluginAgentSnapshot = PluginAgentSnapshot & {
+	accountingError?: string;
+	queuedCount?: number;
+};
 interface Session {
-	record: PluginAgentRecord;
+	record: StoredPluginAgentRecord;
 	listeners: Set<(snapshot: PluginAgentSnapshot) => void>;
 	run?: Run;
 	partial?: AssistantMessage;
 	timer?: ReturnType<typeof setTimeout>;
 	notifyQueued?: boolean;
+	queuedSends: QueuedSend[];
+	accountingError?: string;
 }
 
 /** Native pi 1.4 Agent orchestration, independent of any transport or view.
@@ -76,7 +115,12 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 	const sessions = new Map<string, Session>();
 	let disposed = false;
 	const open = () => { if (disposed || deps.signal?.aborted) throw new Error("Plugin agent service unavailable: disposed or disabled"); };
-	const snapshot = (s: Session): PluginAgentSnapshot => clone({ ...s.record, ...(s.partial ? { partial: s.partial } : {}) });
+	const snapshot = (s: Session): ExtendedPluginAgentSnapshot => clone({
+		...s.record,
+		...(s.partial ? { partial: s.partial } : {}),
+		...(s.accountingError ? { accountingError: s.accountingError } : {}),
+		...(s.queuedSends.length ? { queuedCount: s.queuedSends.length } : {}),
+	});
 	const notify = (s: Session) => {
 		if (s.timer) clearTimeout(s.timer);
 		s.timer = undefined;
@@ -93,7 +137,7 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 			catch (error) { console.error("Plugin agent change listener failed", error); }
 		});
 	};
-	const commit = (s: Session, next: PluginAgentRecord) => {
+	const commit = (s: Session, next: StoredPluginAgentRecord) => {
 		if (disposed) throw new Error("Plugin agent service disposed");
 		const record = clone({ ...next, updatedAt: new Date().toISOString() });
 		try { deps.store.save(record); }
@@ -115,7 +159,7 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 		identifier(loaded.id, "session id");
 		identifier(loaded.definitionId, "definition id");
 		if (sessions.has(loaded.id)) throw new Error(`Duplicate plugin agent session: ${loaded.id}`);
-		const s: Session = { record: clone(loaded), listeners: new Set() };
+		const s: Session = { record: clone(loaded), listeners: new Set(), queuedSends: [] };
 		sessions.set(loaded.id, s);
 		if (loaded.status === "running") commit(s, { ...loaded, status: "interrupted", error: "Run interrupted by restart; tools were not replayed" });
 	}
@@ -138,6 +182,19 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 		run.agent?.abort();
 		s.partial = undefined;
 		commit(s, { ...s.record, status: s.record.pending.length ? "waiting" : "interrupted", error: "Run cancelled" });
+	};
+	const drainQueuedSend = (s: Session) => {
+		if (disposed || s.run || s.record.pending.length > 0 || s.queuedSends.length === 0) return;
+		const d = definitions.get(s.record.definitionId);
+		if (!d) return;
+		const next = s.queuedSends.shift()!;
+		commit(s, {
+			...s.record,
+			status: "running",
+			error: undefined,
+			messages: [...s.record.messages, { role: "user", content: next.text, timestamp: Date.now() }],
+		});
+		launch(s, d, next.purpose);
 	};
 	const launch = (s: Session, d: PluginAgentDefinition, purpose: PluginCallPurpose) => {
 		const run: Run = { controller: new AbortController(), cancelled: false };
@@ -221,10 +278,13 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 							if (new Set(ids).size !== ids.length) throw new Error("Duplicate tool call IDs in assistant response");
 							// This awaited native subscription is the side-effect write barrier.
 							if (m.stopReason !== "aborted" && usageWasAdmitted(m.usage)) {
-								try { deps.onUsage?.(clone(d.model), clone(m.usage)); } catch {
+								try { deps.onUsage?.(clone(d.model), clone(m.usage)); } catch (accountingErr) {
 									// Accounting cannot rewrite an already committed response, but
-									// failures must be visible. Never log callback errors/request data.
-									console.error("[plugin-agents] Plugin accounting failure", { definitionId: d.id, sessionId: s.record.id });
+									// surface the failure on the session snapshot so callers see it.
+									const reason = errorText(accountingErr);
+									s.accountingError = `Usage accounting failed for session ${s.record.id} (${d.id}): ${reason}`;
+									console.error("[plugin-agents] Plugin accounting failure", { definitionId: d.id, sessionId: s.record.id, error: reason });
+									try { commit(s, { ...s.record, accountingError: s.accountingError }); } catch { /* keep committed response */ }
 								}
 							}
 						} else if (m.role === "toolResult" && !inputs.has(m.toolCallId)) saveResult(m);
@@ -256,21 +316,41 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 				}
 			} finally {
 				if (s.run === run) s.run = undefined;
-				if (!disposed) { s.partial = undefined; notify(s); }
+				if (!disposed) {
+					s.partial = undefined;
+					if (!run.cancelled && s.record.pending.length === 0 && s.queuedSends.length > 0) {
+						try { drainQueuedSend(s); } catch (err) {
+							try { commit(s, { ...s.record, status: "error", error: errorText(err) }); } catch { /* ignore */ }
+						}
+					}
+					notify(s);
+				}
 			}
 		})();
 	};
-	const accept = (s: Session, options: PluginAgentInputOptions) => {
+	const accept = (s: Session, options: PluginAgentInputOptions, digest: string, allowWhenBusy = false) => {
 		open();
-		identifier(options?.requestId, "request id");
+		requestIdentifier(options?.requestId);
 		if (options.purpose !== undefined && options.purpose !== "user" && options.purpose !== "background") throw new Error("Invalid call purpose");
 		definition(s);
-		if (s.record.acceptedInputs.includes(options.requestId)) return false;
-		if (s.run) throw new Error("Plugin agent session is busy");
+		if (s.record.acceptedInputs.includes(options.requestId)) {
+			const recorded = s.record.acceptedInputDigests?.[options.requestId];
+			if (recorded !== undefined && recorded !== digest) {
+				throw new Error(`Request id "${options.requestId}" was already used with different input`);
+			}
+			return false;
+		}
+		if (!allowWhenBusy && s.run) throw new Error("Plugin agent session is busy");
 		return true;
 	};
-	const accepted = (s: Session, options: PluginAgentInputOptions, patch: Partial<PluginAgentRecord>) => {
-		commit(s, { ...s.record, ...patch, error: undefined, acceptedInputs: [...s.record.acceptedInputs, options.requestId] });
+	const accepted = (s: Session, options: PluginAgentInputOptions, digest: string, patch: Partial<StoredPluginAgentRecord>) => {
+		commit(s, {
+			...s.record,
+			...patch,
+			error: undefined,
+			acceptedInputs: [...s.record.acceptedInputs, options.requestId],
+			acceptedInputDigests: { ...(s.record.acceptedInputDigests ?? {}), [options.requestId]: digest },
+		});
 	};
 	const service: PluginAgentService = {
 		register(input) {
@@ -303,7 +383,7 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 			open(); identifier(definitionId, "definition id");
 			if (!definitions.has(definitionId)) throw new Error(`Plugin agent definition unavailable: ${definitionId}`);
 			const now = new Date().toISOString();
-			const s: Session = { listeners: new Set(), record: { version: 1, id: randomUUID(), definitionId,
+			const s: Session = { listeners: new Set(), queuedSends: [], record: { version: 1, id: randomUUID(), definitionId,
 				createdAt: now, updatedAt: now, messages: [], pending: [], status: "idle", acceptedInputs: [] } };
 			commit(s, s.record);
 			sessions.set(s.record.id, s);
@@ -313,24 +393,31 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 		get(id) { open(); return snapshot(session(id)); },
 		async send(id, text, options) {
 			const s = session(id);
-			if (!accept(s, options)) return snapshot(s);
+			const digest = inputDigest("send", text);
+			if (!accept(s, options, digest, true)) return snapshot(s);
 			if (typeof text !== "string" || !text.trim()) throw new Error("Explicit nonempty prompt required");
-			if (s.record.pending.length) throw new Error("External inputs are pending; answer all pending calls before sending");
-			accepted(s, options, { status: "running", messages: [...s.record.messages, { role: "user", content: text, timestamp: Date.now() }] });
-			launch(s, definition(s), options.purpose ?? "user");
+			const purpose = options.purpose ?? "user";
+			if (s.run || s.record.pending.length > 0) {
+				s.queuedSends.push({ text, purpose, requestId: options.requestId });
+				accepted(s, options, digest, {});
+				return snapshot(s);
+			}
+			accepted(s, options, digest, { status: "running", messages: [...s.record.messages, { role: "user", content: text, timestamp: Date.now() }] });
+			launch(s, definition(s), purpose);
 			return snapshot(s);
 		},
 		async answer(id, toolCallId, value, options) {
 			const s = session(id); callIdentifier(toolCallId);
-			if (!accept(s, options)) return snapshot(s);
+			const serialized = JSON.stringify(value);
+			if (serialized === undefined) throw new Error("Answer must be JSON serializable");
+			const digest = inputDigest("answer", { toolCallId, value: serialized });
+			if (!accept(s, options, digest)) return snapshot(s);
 			const pending = s.record.pending.find((p) => p.toolCallId === toolCallId);
 			if (!pending) throw new Error(`Pending input not found: ${toolCallId}`);
 			const d = definition(s);
 			const tool = d.tools?.find((t) => t.name === pending.toolName && t.kind === "input");
 			if (!tool) throw new Error(`Input tool unavailable: ${pending.toolName}`);
 			if (tool.resultSchema && !Value.Check(tool.resultSchema, value)) throw new Error(`Invalid answer for ${pending.toolName}`);
-			const serialized = JSON.stringify(value);
-			if (serialized === undefined) throw new Error("Answer must be JSON serializable");
 			const json: JsonValue = JSON.parse(serialized);
 			const result = tool.formatResult ? tool.formatResult(clone(json)) : { content: [{ type: "text" as const, text: serialized }], details: json };
 			if (result.isError || !Array.isArray(result.content)) throw new Error("Answer formatter must return a successful tool result");
@@ -344,17 +431,18 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 			const insertion = messages.findIndex((m, i) => i > start && m.role === "toolResult" && order.indexOf(m.toolCallId) > order.indexOf(toolCallId));
 			messages.splice(insertion < 0 ? messages.length : insertion, 0, { role: "toolResult", toolCallId, toolName: tool.name,
 				content: result.content, details: result.details === undefined ? undefined : JSON.parse(JSON.stringify(result.details)), usage: result.usage, isError: false, timestamp: Date.now() });
-			accepted(s, options, { messages, pending: remaining, status: remaining.length ? "waiting" : "running" });
+			accepted(s, options, digest, { messages, pending: remaining, status: remaining.length ? "waiting" : "running" });
 			if (!remaining.length) launch(s, d, options.purpose ?? "user");
 			return snapshot(s);
 		},
 		async run(id, options) {
 			const s = session(id);
-			if (!accept(s, options)) return snapshot(s);
+			const digest = inputDigest("run", null);
+			if (!accept(s, options, digest)) return snapshot(s);
 			if (s.record.pending.length) throw new Error("External inputs are pending; answer all pending calls before resuming");
 			modelHistory(s.record.messages); // Reject unsafe side-effect replay before acceptance.
 			if (!s.record.messages.length || s.record.messages.at(-1)?.role === "assistant") throw new Error("No runnable persisted input; use .send(id, explicitPrompt, {requestId, purpose:'background'}) to start a task");
-			accepted(s, options, { status: "running" });
+			accepted(s, options, digest, { status: "running" });
 			launch(s, definition(s), options.purpose ?? "background");
 			return snapshot(s);
 		},
@@ -373,6 +461,7 @@ export function createPluginAgentService(deps: PluginAgentServiceDeps): PluginAg
 				try { cancel(s); } catch (error) { failure ??= error; }
 				if (s.timer) clearTimeout(s.timer);
 				s.listeners.clear();
+				s.queuedSends.length = 0;
 			}
 			disposed = true;
 			definitions.clear();

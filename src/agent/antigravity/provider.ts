@@ -16,6 +16,10 @@ const BASE = {
 	maxTokens: 8192,
 } satisfies Omit<Model<Api>, "id" | "name" | "reasoning">;
 
+const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh)$/i;
+
+/** Known capability hints for common Antigravity models; unknown/dynamic IDs
+ *  are still accepted and resolved cleanly rather than rejected. */
 export const ANTIGRAVITY_MODELS: readonly Model<Api>[] = [
 	{ ...BASE, id: "gemini-4-neon", name: "Gemini 4 Neon", reasoning: true, thinkingLevelMap: EXTENDED },
 	{ ...BASE, id: "gemini-4-carbon", name: "Gemini 4 Carbon", reasoning: true, thinkingLevelMap: STANDARD },
@@ -27,19 +31,87 @@ export const ANTIGRAVITY_MODELS: readonly Model<Api>[] = [
 	{ ...BASE, id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", reasoning: true, thinkingLevelMap: STANDARD },
 ];
 
+const DYNAMIC_KEY = Symbol.for("lh.antigravity.dynamic-models");
+const dynamicGlobal = globalThis as typeof globalThis & { [DYNAMIC_KEY]?: Model<Api>[] };
+
+export function buildAntigravityModel(
+	id: string,
+	name?: string,
+	options?: { reasoning?: boolean; extendedThinking?: boolean },
+): Model<Api> {
+	const existing = ANTIGRAVITY_MODELS.find((m) => m.id === id);
+	if (existing && options === undefined) {
+		return name && name !== existing.name ? { ...existing, name } : existing;
+	}
+	const reasoning = options?.reasoning ?? !/orchestrator/i.test(id);
+	const thinkingLevelMap = reasoning ? (options?.extendedThinking ? EXTENDED : STANDARD) : undefined;
+	return {
+		...BASE,
+		id,
+		name: name || id,
+		reasoning,
+		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+	};
+}
+
+/** Merge dynamically discovered Antigravity CLI models (`agy models`) into the
+ *  runtime list so newly added models work without editing source code. */
+export function setAntigravityDynamicModels(models: readonly { id: string; label?: string; reasoning?: boolean; extendedThinking?: boolean }[]): void {
+	const seen = new Set<string>();
+	const next: Model<Api>[] = [];
+	for (const entry of models) {
+		const id = entry.id.trim();
+		if (!id || seen.has(id)) continue;
+		seen.add(id);
+		next.push(buildAntigravityModel(id, entry.label, entry.reasoning !== undefined || entry.extendedThinking !== undefined
+			? { reasoning: entry.reasoning, extendedThinking: entry.extendedThinking }
+			: undefined));
+	}
+	dynamicGlobal[DYNAMIC_KEY] = next;
+}
+
+export function getAntigravityModels(): readonly Model<Api>[] {
+	const dynamic = dynamicGlobal[DYNAMIC_KEY];
+	if (!dynamic?.length) return ANTIGRAVITY_MODELS;
+	const merged = new Map<string, Model<Api>>();
+	for (const model of ANTIGRAVITY_MODELS) merged.set(model.id, model);
+	for (const model of dynamic) merged.set(model.id, model);
+	return [...merged.values()];
+}
+
+export function resolveAntigravityModel(id: string): Model<Api> {
+	return getAntigravityModels().find((model) => model.id === id) ?? buildAntigravityModel(id);
+}
+
 export function antigravityModelArg(id: string, preferred?: ThinkingLevel): string {
-	const model = ANTIGRAVITY_MODELS.find((model) => model.id === id);
-	if (!model?.reasoning) return id;
-	const effort = clampThinkingLevel(model, preferred ?? "medium");
+	if (EFFORT_SUFFIX_RE.test(id)) return id;
+	const known = getAntigravityModels().find((model) => model.id === id);
+	if (known) {
+		if (!known.reasoning) return id;
+		const effort = clampThinkingLevel(known, preferred ?? "medium");
+		return `${id}-${effort}`;
+	}
+	// Unknown/dynamic model ID: pass through as-is when no thinking preference
+	// is specified; when a thinking preference is given on a non-orchestrator
+	// model, clamp to standard effort levels.
+	if (!preferred) return id;
+	const dynamicModel = buildAntigravityModel(id);
+	if (!dynamicModel.reasoning) return id;
+	const effort = clampThinkingLevel(dynamicModel, preferred);
 	return `${id}-${effort}`;
 }
 
 export function createAntigravityProvider(stream: StreamFunction<Api, SimpleStreamOptions>) {
-	return createProvider({
+	const base = createProvider({
 		id: ANTIGRAVITY_PROVIDER,
 		name: "Antigravity",
 		auth: { apiKey: { name: "Antigravity CLI", resolve: async () => ({ auth: {}, source: "agy CLI" }) } },
 		models: ANTIGRAVITY_MODELS,
 		api: { stream, streamSimple: stream },
 	});
+	return {
+		...base,
+		getModels: () => [...getAntigravityModels()],
+		getAllModels: () => [...getAntigravityModels()],
+	};
 }

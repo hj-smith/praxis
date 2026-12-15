@@ -1,7 +1,7 @@
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import { normalizeContext, type AssistantMessage, type Message, type Tool, type ToolResultMessage, type Usage } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
-import { APP_IDENTITY, piEngineFor, type PiEngine } from "../models.ts";
+import { APP_IDENTITY, piEngineFor, type PiEngine, type ThinkingLevel } from "../models.ts";
 import { usageWasAdmitted } from "../subscription-request-cycle.ts";
 import type { ModelRole } from "../../../config.ts";
 
@@ -36,6 +36,8 @@ export interface SubagentRunOptions {
 	onUsage?: (usage: Usage) => void;
 	/** Activity line per tool execution (job record progress). */
 	onToolStart?: (toolName: string, args: unknown) => void;
+	/** Called when a tool finishes executing (e.g. recording actually succeeded fetches). */
+	onToolEnd?: (toolName: string, args: unknown, resultText: string, isError: boolean) => void;
 	/** Awaited native checkpoint barrier, before other observers or tool execution. */
 	onEvent?: (event: AgentEvent) => void | Promise<void>;
 	/** Guard immediately before each native provider request. */
@@ -108,6 +110,7 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 	let step = 0;
 	let errorMessage: string | undefined;
 	let aborted = false;
+	const pendingArgs = new Map<string, unknown>();
 
 	try {
 		agent.subscribe(async (event: AgentEvent) => {
@@ -130,8 +133,21 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 					}
 					break;
 				case "tool_execution_start":
+					pendingArgs.set(event.toolCallId, event.args);
 					opts.onToolStart?.(event.toolName, event.args);
 					break;
+				case "tool_execution_end": {
+					const args = pendingArgs.get(event.toolCallId);
+					pendingArgs.delete(event.toolCallId);
+					if (opts.onToolEnd) {
+						const content = (event.result as { content?: Array<{ type?: string; text?: string }> } | undefined)?.content;
+						const resultText = Array.isArray(content)
+							? content.filter((c) => c?.type === "text" && typeof c.text === "string").map((c) => c.text!).join("")
+							: "";
+						opts.onToolEnd(event.toolName, args, resultText, Boolean(event.isError));
+					}
+					break;
+				}
 			}
 		});
 		if (opts.prompt !== undefined) await agent.prompt({
@@ -167,4 +183,34 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 				.join("")
 		: "";
 	return { newMessages, text };
+}
+
+/** One raw model call (no agent loop), shared by hand-rolled multimodal loops
+ *  (pdf-reader, visual-maker) that inject rendered images between turns. */
+export async function streamOnce(
+	engine: PiEngine,
+	systemPrompt: string,
+	messages: Message[],
+	tools: Tool[],
+	sessionId: string,
+	reasoning: ThinkingLevel | undefined,
+	abortSignal?: AbortSignal,
+): Promise<AssistantMessage> {
+	const stream = engine.streamFn(engine.model, normalizeContext({ systemPrompt, messages, tools }), {
+		sessionId,
+		reasoning: reasoning && reasoning !== "off" ? reasoning : undefined,
+		signal: abortSignal,
+	} as never);
+	for await (const event of stream) {
+		if (event.type === "done") return event.message;
+		if (event.type === "error") {
+			if (event.reason === "aborted") {
+				const err = new Error("aborted");
+				err.name = "AbortError";
+				throw err;
+			}
+			throw new Error(event.error.errorMessage ?? "the model call failed");
+		}
+	}
+	throw new Error("the model stream ended without a result");
 }

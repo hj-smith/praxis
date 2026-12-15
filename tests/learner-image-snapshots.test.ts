@@ -7,7 +7,6 @@ import { createCanvas } from "@napi-rs/canvas";
 import { loadLearnerImage } from "../src/agent/tools/learner-image.ts";
 import { checkImageDimensions, MAX_LEARNER_IMAGE_BYTES } from "../src/agent/tools/learner-image-dimensions.ts";
 import { createShowImageTool } from "../src/agent/tools/show-image.ts";
-import { annotationPlacementProblem } from "../src/agent/subagents/annotation-svg.ts";
 import { embedLearnerImage } from "../src/core/learner-image-svg.ts";
 import { chatStore } from "../src/store/chats.ts";
 import { jobTools } from "../src/agent/tools/jobs.ts";
@@ -213,42 +212,6 @@ describe("learner image source safety", () => {
 });
 
 describe("annotation placement protocol", () => {
-	it("counts actual image elements, not comments, CDATA, text, or lookalike attributes", () => {
-		assert.equal(annotationPlacementProblem(svg, 40, 30), null);
-		for (const impostor of ['<!-- <image href="learner-image"/> -->', '<text><![CDATA[<image href="learner-image"/>]]></text>', '<g data-href="learner-image"/>']) {
-			assert.match(annotationPlacementProblem(`<svg>${impostor}</svg>`, 40, 30)!, /exactly once/);
-		}
-		assert.match(annotationPlacementProblem(svg.replace('</svg>', '<image href="learner-image"/></svg>'), 40, 30)!, /found 2/);
-		assert.match(annotationPlacementProblem(svg.replace('width="40" height="30"/>', 'width="20" height="30"/>'), 40, 30)!, /natural/);
-		assert.match(annotationPlacementProblem(svg.replace('href="learner-image"', 'href="learner&#45;image"'), 40, 30)!, /literal/);
-		const spoofed = svg.replace('href="learner-image"', `href="learner&#45;image" data-note=' href="learner-image"'`);
-		assert.match(annotationPlacementProblem(spoofed, 40, 30)!, /literal/);
-	});
-
-	it("refuses executable markup and additional file/URL references", () => {
-		for (const markup of ['<script>alert(1)</script>', '<foreignObject/>', '<use href="file:///private.png"/>', '<path style="fill:url(https://example.invalid/image)"/>', '<g onclick="alert(1)"/>', '<set attributeName="href" to="file:///private.png"/>', '<g xml:base="file:///private/"/>', '<path style="fill:u\\\\72l(file:///private.png)"/>']) {
-			assert.ok(annotationPlacementProblem(svg.replace('</svg>', `${markup}</svg>`), 40, 30));
-		}
-		assert.ok(annotationPlacementProblem('<!DOCTYPE svg><svg/>', 40, 30));
-		assert.ok(annotationPlacementProblem('<?xml-stylesheet type="text/xsl" href="https://example.invalid/style.xsl"?>' + svg, 40, 30));
-	});
-
-	it("rejects qualified element and attribute aliases and namespace rebinding", () => {
-		for (const markup of [
-			'<s:script xmlns:s="http://www.w3.org/2000/svg">alert(1)</s:script>',
-			'<s:foreignObject xmlns:s="http://www.w3.org/2000/svg"/>',
-			'<s:animate xmlns:s="http://www.w3.org/2000/svg" attributeName="href" to="https://example.invalid"/>',
-			'<use xmlns:l="http://www.w3.org/1999/xlink" l:href="https://example.invalid"/>',
-			'<use l:href="https://example.invalid"/>',
-			'<g xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></g>',
-			'<g xmlns:xlink="https://example.invalid/namespace"/>',
-		]) assert.ok(annotationPlacementProblem(svg.replace('</svg>', `${markup}</svg>`), 40, 30), markup);
-		assert.ok(annotationPlacementProblem(svg.replace('<svg', '<svg xmlns:s="http://www.w3.org/2000/svg"'), 40, 30));
-		assert.ok(annotationPlacementProblem(svg.replace('href="learner-image"', 'xlink:href="learner-image"'), 40, 30));
-		const standardXlink = svg.replace('<svg', '<svg xmlns:xlink="http://www.w3.org/1999/xlink"').replace('href="learner-image"', 'xlink:href="learner-image"');
-		assert.equal(annotationPlacementProblem(standardXlink, 40, 30), null);
-	});
-
 	it("embedding preserves comments and replaces only the actual picture", () => {
 		const withComment = svg.replace('<image', '<!-- <image href="learner-image"/> --><image');
 		const result = embedLearnerImage(withComment, { mimeType: "image/png", data: "AAAA", width: 40, height: 30 });

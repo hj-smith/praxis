@@ -91,7 +91,7 @@ export function listSourceSegments(agent: PromptAgent, language = false): Array<
 	}
 	const sharedDir = path.join(PROMPTS_DIR, "shared");
 	if (fs.existsSync(sharedDir)) {
-		// The practice allowlist (owner, 2026-10-04 late): formatting only.
+		// Practice composes its curated shared subset (language, voice, accuracy, mental model, recall, side conversations, formatting).
 		const allow = agent === "practice" ? PRACTICE_SHARED_FRAGMENTS : null;
 		const sharedFragments = fs
 			.readdirSync(sharedDir)
@@ -114,28 +114,38 @@ export function listSourceSegments(agent: PromptAgent, language = false): Array<
 	return segments;
 }
 
+export type EffectivePromptSegmentInfo = PromptSegmentInfo & {
+	/** True when the settings switch requested an override but the override file is missing on disk. */
+	missingOverride?: boolean;
+};
+
 /**
  * The effective segment view for one agent — every segment with its source
  * text, override text, and effective switch state. `switches` is the
  * settings record's agent.prompts map (absent key = off); enabled =
- * switch on AND the override file exists.
+ * switch on AND the override file exists. When a switch is on but the
+ * override file is missing, `missingOverride: true` is reported explicitly
+ * instead of silently behaving as if the switch were off.
  */
 export function effectivePromptSegments(
 	agent: PromptAgent,
 	switches: Record<string, boolean>,
 	language = false,
-): PromptSegmentInfo[] {
+): EffectivePromptSegmentInfo[] {
 	return listSourceSegments(agent, language).map((segment) => {
 		const sourceText = segment.path === "system-prompt.md"
 			? fs.readFileSync(segment.file, "utf-8")
 			: readOptionalPrompt(segment.file) ?? "";
 		const overrideText = readPromptOverride(segment.path);
+		const requested = switches[segment.path] === true;
+		const missingOverride = requested && overrideText === null;
 		return {
 			path: segment.path,
 			sourceText,
 			overrideText,
-			enabled: switches[segment.path] === true && overrideText !== null,
+			enabled: requested && overrideText !== null,
 			shared: segment.shared,
+			...(missingOverride ? { missingOverride: true } : {}),
 		};
 	});
 }

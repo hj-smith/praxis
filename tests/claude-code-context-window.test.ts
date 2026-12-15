@@ -5,7 +5,7 @@ import { CLAUDE_CODE_MODELS } from "../src/agent/claude-code/provider.ts";
 import { asAgentMessages, cliContextWindowOf, toLlmMessages, type LhMessage } from "../src/core/native-messages.ts";
 import { catalogLimits } from "../components/model-picker.tsx";
 import { contextLimitForModel, formatContextMeasurement } from "../components/stats-bar.tsx";
-import { toModelDto } from "../src/server/model-catalog.ts";
+import { projectModelDto } from "../src/server/model-catalog.ts";
 
 function setup() {
 	const writes: { type: string; request_id: string; request: Record<string, string> }[] = [];
@@ -92,7 +92,7 @@ test("per-session metadata survives JSON persistence, never borrows older report
 });
 
 test("CLI catalog limits remain unknown and cannot create a global denominator", () => {
-	const models = CLAUDE_CODE_MODELS.map(toModelDto);
+	const models = CLAUDE_CODE_MODELS.map((m) => projectModelDto(m));
 	assert(models.every((model) => model.contextWindow === null && model.maxTokens === null));
 	assert.equal(catalogLimits({ models }).size, 0);
 });

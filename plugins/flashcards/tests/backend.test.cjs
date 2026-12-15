@@ -193,7 +193,7 @@ test('failed trash writes are atomic and a stale revision does not block trashin
   assert.equal(h.state().propositions[0].cues.length, 1);
 });
 
-test('legacy tombstones migrate independently of preserved review snapshots and obsolete creation/deletion receipts', async t => {
+test('legacy tombstones migrate independently of preserved review snapshots and obsolete creation/deletion receipts without deleting propositions', async t => {
   const h = harness(t); await h.generate(cards('p1', 'Keep active', 'LEGACY_SECRET_QUESTION'));
   await h.call('create-deck', { name: 'Manual deck' });
   const request = { deckId: h.state().decks[1].id, name: 'LEGACY_SECRET_TARGET', question: 'LEGACY_MANUAL_QUESTION', answer: 'LEGACY_MANUAL_ANSWER', requestId: 'legacy-create' };
@@ -206,9 +206,10 @@ test('legacy tombstones migrate independently of preserved review snapshots and 
   old.reviews[0].question = manual.question; old.reviews[0].answer = manual.answer;
   h.dispose(); fs.writeFileSync(path.join(h.directory, 'flashcards.json'), JSON.stringify(old)); h.activate();
   const migrated = h.disk();
-  assert.equal(migrated.propositions[created.propositionId], undefined);
+  assert.ok(migrated.propositions[created.propositionId], 'orphan proposition is preserved for manual purge rather than auto-deleted on open');
+  assert.deepEqual(migrated.propositions[created.propositionId].cues, []);
   assert.equal(migrated.creationReceipts, undefined); assert.equal(migrated.deletionReceipts, undefined);
-  assert.equal(h.state().propositions.length, 1); assert.deepEqual(migrated.reviews, old.reviews);
+  assert.equal(h.state().propositions.length, 2); assert.deepEqual(migrated.reviews, old.reviews);
   assert.equal(h.state().decks.some(d => d.id === request.deckId), true, 'migration does not remove containers');
   h.activate(); assert.deepEqual(h.disk(), migrated, 'migration runs only once');
 });
@@ -314,18 +315,18 @@ test('purging an emptied original file deck removes its source assets but preser
   assert.ok((await h.call('preflight-file', input)).id); assert.equal(h.state().decks.length, 1);
 });
 
-test('activation forgets legacy orphaned file sources rather than recreating deleted decks, without deleting moved targets', async t => {
+test('activation preserves detached file sources rather than auto-deleting them on open', async t => {
   const h = harness(t, graph()), input = fileInput(), { tasks, batch } = await h.startFile(input);
   await h.complete(tasks[0], fileResult(fileFact('Moved', 'Moved statement', 'Moved cue')));
   await h.call('create-deck', { name: 'Surviving deck' }); const keep = h.state().decks.find(d => d.id !== batch.deckId);
   const p = h.state().propositions[0]; await h.call('set-memberships', { propositionId: p.id, deckIds: [keep.id] });
   h.dispose(); const old = h.disk(); old.decks = old.decks.filter(d => d.id !== batch.deckId);
   fs.writeFileSync(path.join(h.directory, 'flashcards.json'), JSON.stringify(old)); h.activate();
-  assert.equal(h.disk().fileSources[batch.sourceId], undefined); assert.equal(h.disk().pendingSourceRemovals, undefined);
-  assert.equal(fs.existsSync(path.join(h.directory, 'sources', `${batch.sourceId}.md`)), false);
+  assert.ok(h.disk().fileSources[batch.sourceId], 'detached file source metadata is retained on open');
+  assert.equal(h.disk().pendingSourceRemovals, undefined);
+  assert.equal(fs.existsSync(path.join(h.directory, 'sources', `${batch.sourceId}.md`)), true);
   assert.equal(h.state().propositions[0].id, p.id); assert.equal(h.state().propositions[0].archived, false);
   assert.ok((await h.call('preflight-file', input)).id);
-  await assert.rejects(h.call('open-file-deck', { sourceId: batch.sourceId }), /File source not found/);
   assert.deepEqual(h.state().decks.map(d => d.id), [keep.id]);
 });
 
@@ -459,19 +460,45 @@ test('the same file can be generated again into a separate deck', async t => {
   assert.deepEqual(h.state().propositions.map(p => p.cues[0].question), ['First cue', 'Second cue']);
 });
 
-test('file preflight rechecks active batches after a deferred catalog resolves', async t => {
+test('manual propositions can be renamed, allow duplicate names, and keep review history', async t => {
+  const h = harness(t, graph()); await h.call('create-deck', { name: 'Handwritten' });
+  const deckId = h.state().decks[0].id;
+  const first = await h.call('create-card', { deckId, name: 'Original', question: 'Q1', answer: 'A1' });
+  const second = await h.call('create-card', { deckId, name: 'Duplicate', question: 'Q2', answer: 'A2' });
+  await h.grade({ propositionIds: [first.propositionId] }, 4);
+  const before = structuredClone(h.state().propositions.find(p => p.id === first.propositionId));
+  await h.call('save-proposition', { id: first.propositionId, name: '  Duplicate  ' });
+  const after = h.state().propositions.find(p => p.id === first.propositionId);
+  assert.equal(after.name, 'Duplicate');
+  assert.equal(after.id, first.propositionId);
+  assert.deepEqual(after.schedule, before.schedule);
+  assert.equal(h.state().propositions.filter(p => p.name === 'Duplicate').length, 2);
+  assert.equal(h.disk().reviews.length, 1);
+});
+
+test('file preflight and generation queue sequentially when another batch is active, and preflight survives 10+ min and learning setting edits', async t => {
+  let now = +new Date(2026, 0, 2, 12);
+  t.mock.method(Date, 'now', () => now);
   const h = harness(t, graph());
-  let release;
-  const deferred = new Promise(resolve => { release = resolve; });
-  h.resolveCatalog = () => h.catalogReads === 1 ? deferred : structuredClone(h.catalog);
-  const pending = h.call('preflight-file', fileInput());
-  assert.equal(h.catalogReads, 1);
-  await h.startFile({ name: 'other.md', markdown: 'A different file confirmed during the pending catalog request.' });
-  const before = h.disk(); assert.equal(h.state().batch.status, 'running');
-  release(structuredClone(h.catalog));
-  await assert.rejects(pending, /generation batch is already active/);
-  assert.deepEqual(h.disk(), before); assert.equal(h.workers.starts, 1);
-  assert.equal(h.state().decks.length, 1); assert.equal(Object.keys(h.disk().fileSources).length, 1);
+  const first = await h.startFile({ name: 'first.md', markdown: 'First file content.' });
+  assert.equal(h.state().batch.status, 'running');
+  assert.equal(h.workers.starts, 1);
+  const secondPlan = await h.call('preflight-file', { name: 'second.md', markdown: 'Second file content.' });
+  now += 20 * 60 * 1000;
+  await h.call('save-settings', { retention: 0.85, learningSteps: [5, 5, 1440], dayStart: 6 });
+  await h.call('start-generation', { preflightId: secondPlan.id, requestId: 'queued-second' });
+  await flush();
+  assert.equal(h.workers.starts, 1, 'queued batch waits for active batch to finish');
+  assert.equal(h.state().queuedBatches.length, 1);
+  await h.complete(first.tasks[0], fileResult(fileFact('First', 'First statement', 'First cue')));
+  await flush();
+  assert.equal(h.workers.starts, 2, 'queued batch dispatches automatically after first finishes');
+  assert.equal(h.state().batch.name, 'second.md');
+  assert.equal(h.state().batch.status, 'running');
+  const secondTask = h.workers.service.list().find(task => task.requestId === h.state().batch.chunks[0].requestId);
+  await h.complete(secondTask, fileResult(fileFact('Second', 'Second statement', 'Second cue')));
+  assert.equal(h.state().batch.status, 'completed');
+  assert.equal(h.state().propositions.length, 2);
 });
 
 test('file facts stay live in empty graphs for filtered review, limits, shared schedules, ordering and statistics', async t => {
@@ -513,7 +540,7 @@ test('a file worker skips a trashed destination and publishes a normal completio
   assert.equal(h.state().propositions.length, 0);
 });
 
-test('file duplicates are listed while distinct cues from repeated facts and later chunks are saved', async t => {
+test('file duplicates deduplicate by fact + question + answer, keeping same question with different facts or answers', async t => {
   const h = harness(t, graph()), input = chunkedFile();
   await h.call('save-settings', { chunkBudget: 300 });
   const { tasks } = await h.startFile(input); assert.ok(tasks.length > 1);
@@ -525,19 +552,30 @@ test('file duplicates are listed while distinct cues from repeated facts and lat
   await h.grade({ propositionIds: [p.id] });
   const before = h.state().propositions[0], history = h.disk().reviews;
   for (const task of tasks.slice(1)) await h.complete(task, fileResult(
-    fileFact('Do not rename', 'Shared statement', 'Manual cue', 'Deleted cue', 'New cue'),
+    { name: 'Do not rename', statement: 'Shared statement', cards: [
+      { question: 'Manual cue', answer: 'Manual answer' },
+      { question: 'Manual cue', answer: 'Alternative explanation' },
+      { question: 'Deleted cue', answer: 'Answer: Deleted cue' },
+      { question: 'New cue', answer: 'Answer: New cue' },
+    ] },
     fileFact('Repeated fact', 'Shared statement', 'Another new cue'),
     fileFact('Other fact', 'Different statement', 'New cue'),
   ));
-  assert.equal(h.state().propositions.length, 1);
+  assert.equal(h.state().propositions.length, 2, 'different fact with same question is preserved');
   p = h.state().propositions[0]; assert.equal(p.name, 'Original name'); assert.deepEqual(p.schedule, before.schedule); assert.deepEqual(p.cues.slice(0, 1), before.cues);
-  assert.deepEqual(p.cues.map(c => c.question), ['Manual cue', 'New cue', 'Another new cue']); assert.deepEqual(h.disk().reviews, history);
+  assert.deepEqual(p.cues.map(c => [c.question, c.answer]), [
+    ['Manual cue', 'Manual answer'],
+    ['Manual cue', 'Alternative explanation'],
+    ['New cue', 'Answer: New cue'],
+    ['Another new cue', 'Answer: Another new cue'],
+  ]);
+  assert.deepEqual(h.disk().reviews, history);
   assert.equal(h.state().trash.cards[0].question, 'Deleted cue');
-  assert.deepEqual(h.state().batch.chunks[1].duplicates, ['Manual cue', 'Deleted cue', 'Shared statement', 'New cue']);
+  assert.deepEqual(h.state().batch.chunks[1].duplicates, ['Manual cue', 'Deleted cue', 'Shared statement']);
   const changed = await h.startFile({ ...input, markdown: input.markdown + 'Changed.' });
   for (const task of changed.tasks) await h.complete(task, fileResult(fileFact('Independent', 'Shared statement', 'Other-source cue')));
-  assert.equal(Object.keys(h.disk().fileSources).length, 2); assert.equal(h.state().decks.length, 2); assert.equal(h.state().propositions.length, 2);
-  assert.notEqual(h.state().propositions[0].sourceId, h.state().propositions[1].sourceId);
+  assert.equal(Object.keys(h.disk().fileSources).length, 2); assert.equal(h.state().decks.length, 2); assert.equal(h.state().propositions.length, 3);
+  assert.notEqual(h.state().propositions[0].sourceId, h.state().propositions[2].sourceId);
 });
 
 test('file retries cover only failed source spans with current settings and cannot replay spans applied by any retry', async t => {
@@ -691,8 +729,28 @@ test('packing includes complete immediate chains and only active cues, never del
   assert.equal(input.sources[0].label, 'Source lesson');
   assert.throws(() => pack(g, [], state), /Select at least one/);
   assert.throws(() => pack(g, ['missing'], state), /no longer in the graph/);
-  assert.throws(() => pack({ ...g, propositions: g.propositions.filter(p => p.id !== 'b') }, ['c'], state), /Incomplete reasoning chain: b/);
+  const [partialChain] = pack({ ...g, propositions: g.propositions.filter(p => p.id !== 'b') }, ['c'], state);
+  assert.deepEqual(partialChain.chains.map(c => c.id), ['cd-e']);
+  assert.ok(partialChain.notices.some(n => n.includes('b')));
+  const sourceless = { ...g, propositions: [{ id: 's1', name: 'Handcrafted', statement: 'No source', provenance: [] }] };
+  const [noSourceChunk] = pack(sourceless, ['s1'], state);
+  assert.equal(noSourceChunk.sources[0].sourceId, null);
+  assert.ok(noSourceChunk.notices.some(n => n.includes('Handcrafted')));
   assert.deepEqual(pack(g, ['c'], { ...state, settings: { ...state.settings, chunkBudget: 1 } }), [input], 'an indivisible target rides alone, outside context does not consume its budget');
+});
+
+test('graph generation accepts propositions lacking birth sourceId into Ungrouped or a chosen deck', async t => {
+  const g = { propositions: [node('p1'), { id: 'p2', name: 'Manual node', statement: 'No provenance', provenance: [] }], chains: [], sessions: { source: 'Source lesson' }, fileSources: {} };
+  const h = harness(t, g);
+  const plan = await h.call('preflight', { propositionIds: ['p1', 'p2'] });
+  assert.ok(plan.notices.some(n => n.includes('Manual node')));
+  await h.call('start-generation', { preflightId: plan.id, requestId: 'mixed-sources' });
+  await flush();
+  const task = h.workers.service.list()[0];
+  await h.complete(task, result(cards('p1', 'Q1'), cards('p2', 'Q2')));
+  assert.equal(h.state().propositions.length, 2);
+  assert.deepEqual(h.state().propositions.find(p => p.id === 'p2').memberships, []);
+  assert.equal(h.state().propositions.find(p => p.id === 'p1').memberships.length, 1);
 });
 
 test('graph chunks budget selected target text only, independent of immediate chains and active card context', () => {
@@ -796,7 +854,14 @@ test('regeneration supplies active context only, reports duplicates and preserve
   assert.deepEqual(task.input.cards[0].active, [{ question: 'Manually edited', answer: 'Manual answer' }]);
   assert.equal(Object.hasOwn(task.input.cards[0], 'deleted'), false);
   assert.equal(JSON.stringify(task.input).includes('Do not recreate'), false);
-  await h.complete(task, result(cards('p1', 'Manually edited', 'Do not recreate', 'Distinct new cue'), cards('p1', 'Distinct new cue')));
+  await h.complete(task, result(
+    { propositionId: 'p1', cards: [
+      { question: 'Manually edited', answer: 'Manual answer' },
+      { question: 'Do not recreate', answer: 'Answer: Do not recreate' },
+      { question: 'Distinct new cue', answer: 'Answer: Distinct new cue' },
+    ] },
+    cards('p1', 'Distinct new cue'),
+  ));
   assert.deepEqual(h.state().batch.chunks[0].duplicates, ['Manually edited', 'Do not recreate', 'Distinct new cue']);
   const after = h.state().propositions[0];
   assert.deepEqual(after.schedule, before.schedule);
@@ -823,7 +888,9 @@ test('review can grade before reveal, keeps the answer private, and accepts idem
   assert.equal(h.disk().reviews.length, 1);
 });
 
-test('review tickets accept edits and account for changed scheduling settings', async t => {
+test('review tickets accept edits, setting changes, day rollovers and new-limit changes without rejecting an already presented card', async t => {
+  let now = +new Date(2026, 0, 2, 12);
+  t.mock.method(Date, 'now', () => now);
   const h = harness(t);
   await h.generate(cards('p1', 'Original question'));
   const { ticket } = await h.call('next-review');
@@ -833,8 +900,25 @@ test('review tickets accept edits and account for changed scheduling settings', 
   const next = (await h.call('next-review')).ticket;
   await h.call('reveal-review', { ticketId: next.id });
   await h.call('save-settings', { retention: .95 });
-  await assert.rejects(h.call('rate-review', { ticketId: next.id, rating: 4, requestId: randomUUID() }), /changed elsewhere/);
-  assert.equal(h.disk().reviews.length, 0);
+  await h.call('save-deck', { id: h.state().decks[0].id, newLimit: 0 });
+  now += 24 * 60 * 60 * 1000;
+  await h.call('rate-review', { ticketId: next.id, rating: 4, requestId: randomUUID() });
+  assert.equal(h.disk().reviews.length, 1);
+  assert.equal(h.disk().reviews[0].settings.retention, .95);
+});
+
+test('worker status lookup errors surface on the chunk instead of being swallowed', async t => {
+  const h = harness(t);
+  const [task] = await h.start(['p1']);
+  const origGet = h.workers.service.get;
+  h.workers.service.get = () => { throw new Error('Worker registry offline'); };
+  try {
+    assert.match(h.state().batch.chunks[0].error, /Worker registry offline/);
+  } finally {
+    h.workers.service.get = origGet;
+  }
+  await h.complete(task, result(cards('p1', 'Recovered')));
+  assert.equal(h.state().batch.status, 'completed');
 });
 
 test('shared schedules charge every containing deck but admission uses only the studied deck; due is uncapped', async t => {
@@ -936,7 +1020,7 @@ test('cue filters are strict for empty, unknown, deleted or archived selections 
   assert.deepEqual(h.disk(), before);
 });
 
-for (const mode of ['learning', 'relearning']) test(`${mode} cue filtering skips active excluded pins, including nextDue, but deleted pins fall back to selected cues`, async t => {
+for (const mode of ['learning', 'relearning']) test(`${mode} cue filtering allows explicitly selected cues even when another cue is pinned, while keeping pinned cue when included`, async t => {
   let now = +new Date(2026, 0, 2, 12);
   t.mock.method(Date, 'now', () => now);
   const h = harness(t, graph('p1', 'p2'));
@@ -951,18 +1035,17 @@ for (const mode of ['learning', 'relearning']) test(`${mode} cue filtering skips
   const p = h.state().propositions[0], due = p.schedule.due;
   assert.equal(p.schedule.state, mode === 'learning' ? 1 : 3);
   assert.equal(p.learningCueId, pinned.id);
-  assert.deepEqual(await h.call('next-review', { cueIds: [fallback.id] }), { ticket: null, remaining: 0 });
+  assert.equal((await h.call('next-review', { cueIds: [fallback.id] })).nextDue, due);
   assert.deepEqual(await h.call('next-review', { cueIds: [] }), { ticket: null, remaining: 0 });
   assert.equal((await h.call('next-review', { cueIds: [pinned.id] })).nextDue, due);
   assert.equal((await h.call('next-review', { propositionIds: ['p1'] })).nextDue, due);
   now = due;
   const before = h.disk();
-  assert.equal((await h.call('next-review', { cueIds: [fallback.id] })).ticket, null);
+  assert.equal((await h.call('next-review', { cueIds: [fallback.id] })).ticket.cueId, fallback.id);
   assert.equal((await h.call('next-review', { propositionIds: ['p1'] })).ticket.cueId, pinned.id);
   assert.equal((await h.call('next-review', { cueIds: [pinned.id, fallback.id] })).ticket.cueId, pinned.id);
-  assert.equal((await h.call('next-review', { cueIds: [fallback.id, other.cues[0].id] })).ticket.propositionId, 'p2');
+  assert.equal((await h.call('next-review', { cueIds: [fallback.id, other.cues[0].id] })).ticket.propositionId, 'p1');
   assert.deepEqual(h.disk(), before);
-  await h.call('delete-content', { cueIds: [pinned.id] });
   const ticket = await h.grade({ cueIds: [fallback.id] }, 1);
   assert.equal(ticket.cueId, fallback.id);
   const after = h.state().propositions[0];
@@ -1066,7 +1149,7 @@ test('remaining combines ready due and admissible new propositions, excluding fu
   const learning = h.state().propositions.find(p => p.id === 'learning');
   const alternate = learning.cues.find(c => c.id !== learning.learningCueId);
   const newCue = h.state().propositions.find(p => p.id === 'new1').cues[0];
-  assert.equal((await h.call('next-review', { cueIds: [alternate.id, future.cues[0].id, newCue.id] })).remaining, 1);
+  assert.equal((await h.call('next-review', { cueIds: [alternate.id, future.cues[0].id, newCue.id] })).remaining, 2);
   assert.deepEqual(await h.call('next-review', { cueIds: [] }), { ticket: null, remaining: 0 });
   assert.deepEqual(h.disk(), before);
   await h.call('delete-content', { cueIds: [learning.learningCueId] });
@@ -1218,11 +1301,16 @@ test('restart reconciles accepted durable results exactly once and never replays
   assert.equal(h.workers.starts, 2);
 });
 
-test('settings validate atomically and model resolution fails explicitly without a configured slot', async t => {
+test('settings align with scheduler domain, accept full valid ranges, validate atomically and fail explicitly without a configured slot', async t => {
   const h = harness(t);
+  await h.call('save-settings', { retention: .65, learningSteps: [10, 10, 1440], relearningSteps: [1440, 2880] });
+  assert.equal(h.state().settings.retention, .65);
+  assert.deepEqual(h.state().settings.learningSteps, [10, 10, 1440]);
+  await h.call('save-settings', { retention: 1 });
+  assert.equal(h.state().settings.retention, 1);
   const before = h.state();
-  for (const patch of [{ retention: .69 }, { retention: 1 }, { learningSteps: [] }, { relearningSteps: [10, 5] },
-    { learningSteps: [1440] }, { dayStart: 24 }, { chunkBudget: 0 }, { modelOverride: {} }, { thinkingOverride: 'invented' }, { unknown: true }]) {
+  for (const patch of [{ retention: 0 }, { retention: -0.1 }, { retention: 1.01 }, { retention: NaN }, { learningSteps: [] }, { relearningSteps: [0] },
+    { learningSteps: [-5] }, { dayStart: 24 }, { chunkBudget: 0 }, { modelOverride: {} }, { thinkingOverride: 'invented' }, { unknown: true }]) {
     await assert.rejects(h.call('save-settings', patch));
     assert.deepEqual(h.state(), before);
   }

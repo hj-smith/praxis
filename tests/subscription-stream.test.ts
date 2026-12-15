@@ -9,7 +9,6 @@ import { runSubagent } from "../src/agent/subagents/pi-run.ts";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { backgroundCaptureDir } from "../src/agent/background-capture.ts";
 
 const originalSend = Object.getOwnPropertyDescriptor(process, "send"), originalConnected = Object.getOwnPropertyDescriptor(process, "connected");
 const marker = process.env.LH_DESKTOP_SERVER, secret = process.env.LH_DESKTOP_API_SECRET;
@@ -46,10 +45,9 @@ test("logical subscription routes are separate catalog entries without rewriting
 });
 for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport keeps native identity, account auth and selected model before dispatch`, async (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-subscription-capture-"));
-	const previousDir = backgroundCaptureDir.current, previousFlag = process.env.LH_BACKGROUND_CAPTURE;
-	backgroundCaptureDir.current = dir; process.env.LH_BACKGROUND_CAPTURE = "researcher";
+	const previousFlag = process.env.LH_BACKGROUND_CAPTURE;
+	process.env.LH_BACKGROUND_CAPTURE = "researcher";
 	t.after(() => {
-		backgroundCaptureDir.current = previousDir;
 		if (previousFlag === undefined) delete process.env.LH_BACKGROUND_CAPTURE; else process.env.LH_BACKGROUND_CAPTURE = previousFlag;
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
@@ -78,12 +76,9 @@ for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport
 });
 test("native subscription delivers both text chunks with debugging flags enabled", async (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-subscription-stream-"));
-	const previousDir = backgroundCaptureDir.current;
 	const previousFlag = process.env.LH_BACKGROUND_CAPTURE;
-	backgroundCaptureDir.current = dir;
 	process.env.LH_BACKGROUND_CAPTURE = "all";
 	t.after(() => {
-		backgroundCaptureDir.current = previousDir;
 		if (previousFlag === undefined) delete process.env.LH_BACKGROUND_CAPTURE;
 		else process.env.LH_BACKGROUND_CAPTURE = previousFlag;
 		fs.rmSync(dir, { recursive: true, force: true });

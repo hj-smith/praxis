@@ -21,10 +21,7 @@ export function createRecallTool(search: RecallSearch): AgentTool<typeof recallI
 		parameters: recallInputSchema,
 		execute: async (_toolCallId, { query, limit = 6, deep = false }) => {
 			const found = deep ? await search(query, limit, true) : await search(query, limit);
-			const results = found.slice(0, limit).map((result) => ({
-				...result,
-				snippet: result.snippet.slice(0, 1200),
-			}));
+			const results = found.slice(0, limit);
 			return {
 				content: [{ type: "text", text: JSON.stringify(results) }],
 				details: { recallResults: results },

@@ -21,47 +21,68 @@ function migrate(state) {
     delete state[key]; changed = true;
   }
   for (const p of Object.values(state.propositions)) {
+    if (!Array.isArray(p?.cues)) continue;
     for (const cue of p.cues) if (cue.creation) {
       delete cue.creation; changed = true;
     }
     const active = p.cues.filter(c => !c.deleted);
-    if (active.length !== p.cues.length || (!active.length && !p.trashedAt)) {
+    if (active.length !== p.cues.length) {
       changed = true;
-      if (active.length) {
-        p.cues = active; p.version++;
-        if (!active.some(c => c.id === p.learningCueId)) p.learningCueId = null;
-      } else {
-        delete state.propositions[p.id];
-        for (const d of state.decks) d.propositionIds = d.propositionIds.filter(id => id !== p.id);
-      }
+      p.cues = active; p.version = (p.version ?? 0) + 1;
+      if (p.learningCueId && !active.some(c => c.id === p.learningCueId)) p.learningCueId = null;
     }
-  }
-  // Older deck-only deletion could leave an upload record that recreated the
-  // deleted deck. Source assets now belong strictly to an existing deck.
-  for (const source of Object.values(state.fileSources ?? {})) if (!state.decks.some(d => d.id === source.deckId)) {
-    delete state.fileSources[source.id];
-    state.pendingSourceRemovals ??= [];
-    if (!state.pendingSourceRemovals.includes(source.id)) state.pendingSourceRemovals.push(source.id);
-    changed = true;
   }
   return changed;
 }
 const defaults = () => ({ retention: 0.9, learningSteps: [1, 10], relearningSteps: [10], dayStart: 4, fuzz: false, chunkBudget: 4000, modelOverride: null });
+function isRecord(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
+function normalizeState(raw) {
+  if (!isRecord(raw)) throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
+  if (raw.decks !== undefined && !Array.isArray(raw.decks)) throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
+  if (raw.propositions !== undefined && !isRecord(raw.propositions)) throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
+  if (raw.reviews !== undefined && !Array.isArray(raw.reviews)) throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
+  if (raw.batches !== undefined && !Array.isArray(raw.batches)) throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
+  if (raw.settings !== undefined && !isRecord(raw.settings)) throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
+  const knownVersion = raw.version === undefined || raw.version === 1;
+  if (!knownVersion && raw.decks === undefined && raw.propositions === undefined) {
+    throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
+  }
+  const hasReadableContent = Array.isArray(raw.decks) || isRecord(raw.propositions);
+  if (!knownVersion && !hasReadableContent) {
+    throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
+  }
+  return {
+    knownVersion,
+    state: {
+      ...raw,
+      version: raw.version ?? 1,
+      revision: Number.isSafeInteger(raw.revision) ? raw.revision : 0,
+      settings: { ...defaults(), ...(raw.settings ?? {}) },
+      decks: raw.decks ?? [],
+      propositions: raw.propositions ?? {},
+      reviews: raw.reviews ?? [],
+      batches: raw.batches ?? [],
+    },
+  };
+}
 function openStore(directory) {
   fs.mkdirSync(directory, { recursive: true });
   const file = path.join(directory, 'flashcards.json');
-  let state;
-  try { state = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  let raw, existed = true;
+  try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (error) {
     if (error.code !== 'ENOENT') throw new Error(`Could not read Flashcards data: ${error.message}`);
-    state = { version: 1, revision: 0, settings: defaults(), decks: [], propositions: {}, reviews: [], batches: [] };
+    existed = false;
+    raw = { version: 1, revision: 0, settings: defaults(), decks: [], propositions: {}, reviews: [], batches: [] };
   }
-  if (state.version !== 1 || !Number.isSafeInteger(state.revision) || !Array.isArray(state.decks) || !Array.isArray(state.reviews) || !Array.isArray(state.batches) || !state.propositions || !state.settings) throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
-  const migrated = structuredClone(state);
-  if (migrate(migrated)) {
-    migrated.revision++;
-    atomicWrite(file, JSON.stringify(migrated));
-    state = migrated;
+  let { knownVersion, state } = normalizeState(raw);
+  if (existed && knownVersion) {
+    const migrated = structuredClone(state);
+    if (migrate(migrated)) {
+      migrated.revision++;
+      atomicWrite(file, JSON.stringify(migrated));
+      state = migrated;
+    }
   }
   const sourceFile = id => {
     if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('Invalid file source ID.');

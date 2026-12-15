@@ -8,11 +8,17 @@ import { acceptedPoseKeys } from "./poses.ts";
 /** The backend stores preferences only. Editable drawings never leave window memory. */
 export function activate(ctx: PluginBackendContext): () => void {
   const file = path.join(ctx.dataDirectory, "settings.json");
+  let stored: Record<string, unknown>;
   let settings: Settings;
-  try { settings = parseSettings(JSON.parse(fs.readFileSync(file, "utf8"))); }
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+    settings = parseSettings(raw);
+    stored = { ...(raw as Record<string, unknown>) };
+  }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     settings = { ...DEFAULT_SETTINGS };
+    stored = { ...DEFAULT_SETTINGS };
   }
   let disposed = false;
   const assertActive = () => {
@@ -29,19 +35,21 @@ export function activate(ctx: PluginBackendContext): () => void {
   });
   const persist = (change: Partial<Pick<Settings, "darkInkColor" | "lightInkColor" | "imageScale">>) => {
     assertActive();
-    if ((change.darkInkColor ?? settings.darkInkColor) === settings.darkInkColor &&
-      (change.lightInkColor ?? settings.lightInkColor) === settings.lightInkColor &&
-      (change.imageScale ?? settings.imageScale) === settings.imageScale) return { ...settings };
+    const unchanged = (Object.entries(change) as [keyof typeof change, unknown][]).every(([key, value]) =>
+      key in stored && !settings.warnings?.[key] && settings[key] === value);
+    if (unchanged) return { ...settings };
     // Advance at the number's precision so further edits still notify other windows.
     const current = settings.revision;
     const revision = current + 1 > current ? current + 1 : current + 2 ** (Math.floor(Math.log2(current)) - 52);
-    const next = { ...settings, ...change, revision };
+    const nextStored = { ...stored, ...change, revision };
+    const next = parseSettings(nextStored);
     fs.mkdirSync(ctx.dataDirectory, { recursive: true });
     const temporary = path.join(ctx.dataDirectory, `.settings-${randomUUID()}.tmp`);
     try {
-      fs.writeFileSync(temporary, JSON.stringify(next) + "\n", { flag: "wx", mode: 0o600 });
+      fs.writeFileSync(temporary, JSON.stringify(nextStored) + "\n", { flag: "wx", mode: 0o600 });
       fs.renameSync(temporary, file);
     } finally { fs.rmSync(temporary, { force: true }); }
+    stored = nextStored;
     settings = next;
     ctx.events.emit("settings-changed", { ...settings });
     return { ...settings };

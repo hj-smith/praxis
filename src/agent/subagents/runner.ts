@@ -383,12 +383,23 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 				// Money channel: each agent step is one model call — fold its
 				// usage into the record as it completes (progress write).
 				onUsage: (usage) => loop.onUsage(piUsageToStep(usage)),
-					onToolStart: (toolName, args) => {
+				onToolStart: (toolName, args) => {
 					const input = args as { query?: string; url?: string } | undefined;
-					if (typeof input?.url === "string" && (toolName === "web_fetch" || toolName === "web_fetch_pdf")) {
+					jobStore.updateJob(jobId, { activity: activityLine(toolName, input) });
+				},
+				onToolEnd: (toolName, args, resultText, isError) => {
+					if (isError) return;
+					const input = args as { url?: string } | undefined;
+					if (typeof input?.url !== "string") return;
+					const trimmed = resultText.trim();
+					if (!trimmed) return;
+					if (toolName === "web_fetch") {
+						if (trimmed.startsWith("web_fetch failed") || trimmed.startsWith("web_fetch: this URL is a PDF document")) return;
+						fetchedUrls.push(input.url);
+					} else if (toolName === "web_fetch_pdf") {
+						if (trimmed.startsWith("web_fetch_pdf failed")) return;
 						fetchedUrls.push(input.url);
 					}
-					jobStore.updateJob(jobId, { activity: activityLine(toolName, input) });
 				},
 			});
 			if (!brief.trim()) throw new Error("the researcher produced no text");
@@ -602,5 +613,5 @@ export function parseSources(brief: string, fetchedUrls: string[]): ResearchResu
 			sources.push({ title: hostOf(url), url });
 		}
 	}
-	return sources.slice(0, 10);
+	return sources;
 }

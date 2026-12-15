@@ -25,7 +25,7 @@
  *                     synonyms; chains a --> b --> c expand to pairs
  *   a[title] --> b[title] — inline labels anywhere an endpoint appears
  * Bare endpoints register as nodes; forward references are fine; duplicate
- * edges dedupe; the first label a node gets wins.
+ * edges dedupe; a later explicit label updates the node's title.
  */
 import type { PlanEdge, PlanNode } from "@/src/core";
 
@@ -88,7 +88,7 @@ export function parseMermaidPlan(mermaid: string): PlanParseResult {
 		problems.push(`line ${first + 1}: expected the header \`graph TD\` (or flowchart TD/TB) first, got \`${header}\`.`);
 	}
 
-	const nodes = new Map<string, string>(); // id → title (first label wins)
+	const nodes = new Map<string, string>(); // id → title (later explicit label updates)
 	const edges: PlanEdge[] = [];
 	const seenEdges = new Set<string>();
 
@@ -100,7 +100,7 @@ export function parseMermaidPlan(mermaid: string): PlanParseResult {
 			return;
 		}
 		if (!nodes.has(id)) nodes.set(id, label && label.length > 0 ? label : id);
-		else if (label && label.length > 0 && nodes.get(id) === id) nodes.set(id, label);
+		else if (label && label.length > 0) nodes.set(id, label);
 	};
 
 	for (let i = first + 1; i < lines.length; i++) {

@@ -89,6 +89,13 @@ export class Sheets {
     this.publish("sheet");
     return draft;
   }
+  setBackground(state: SessionSheet, sheet: Omit<Draft, "id" | "revision" | "strokes" | "hasInk" | "color">): Draft {
+    if (!state.draft) return this.create(state, sheet);
+    const draft = { ...state.draft, ...sheet, revision: state.draft.revision + 1 };
+    state.draft = draft;
+    this.publish("sheet");
+    return draft;
+  }
   update(state: SessionSheet, strokes: Stroke[]): void {
     if (!state.draft) return;
     state.draft = { ...state.draft, revision: state.draft.revision + 1, strokes, hasInk: visibleStrokes(strokes).length > 0 };

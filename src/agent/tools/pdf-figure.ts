@@ -8,7 +8,6 @@ import { learnerImageFromBytes, type LearnerImage } from "./learner-image.ts";
 const FIGURE_LONG_SIDE = 1600;
 /** A small crop stops gaining detail here instead of upscaling further. */
 const MAX_FIGURE_DPI = 300;
-export const MIN_CROP_SIDE = 16;
 
 /** A page or crop of the learner's PDF, stored like any learner image. */
 export interface PdfFigureImage extends LearnerImage {
@@ -110,11 +109,18 @@ export function cropFraction(box: CropBox, pageWidth: number, pageHeight: number
 	const top = clamp(box.y, pageHeight);
 	const right = clamp(box.x + box.width, pageWidth);
 	const bottom = clamp(box.y + box.height, pageHeight);
-	if (right - left < MIN_CROP_SIDE || bottom - top < MIN_CROP_SIDE) {
-		throw new Error(`the crop must cover at least ${MIN_CROP_SIDE}×${MIN_CROP_SIDE} px of the ${pageWidth}×${pageHeight} page`);
+	if (right <= left || bottom <= top) {
+		throw new Error(`the crop must cover a positive area inside the ${pageWidth}×${pageHeight} page`);
 	}
 	const round = (v: number) => Math.round(v * 10_000) / 10_000;
 	const x = round(left / pageWidth);
 	const y = round(top / pageHeight);
-	return { x, y, width: Math.min(round(right / pageWidth), 1) - x, height: Math.min(round(bottom / pageHeight), 1) - y };
+	const width = Math.min(round(right / pageWidth), 1) - x;
+	const height = Math.min(round(bottom / pageHeight), 1) - y;
+	return {
+		x,
+		y,
+		width: width > 0 ? width : Math.min(1 - x, (right - left) / pageWidth),
+		height: height > 0 ? height : Math.min(1 - y, (bottom - top) / pageHeight),
+	};
 }

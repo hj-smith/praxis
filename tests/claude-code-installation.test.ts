@@ -29,12 +29,19 @@ for (const [output, state, version] of [
 	["99999999999999999999999999.1.1", "version-unchecked", null],
 ] as const) test(`installation version output ${JSON.stringify(output)} gives ${state}`, async () => {
 	const status = await inspectClaudeInstallation(() => binary, async (path) => { assert.equal(path, binary); return output; });
-	assert.deepEqual(status, { state, version, minimumVersion: "2.1.259" });
+	assert.equal(status.state, state);
+	assert.equal(status.version, version);
+	assert.equal(status.minimumVersion, "2.1.259");
+	if (state === "version-unchecked") assert.ok(status.error && status.error.length > 0);
+	else assert.equal(status.error, undefined);
 });
 
-test("probe failures expose neither raw errors nor binary paths", async () => {
+test("probe failures surface original error details on version-unchecked", async () => {
 	const status = await inspectClaudeInstallation(() => binary, async () => { throw new Error("timeout /private/path secret-token"); });
-	assert.deepEqual(status, { state: "version-unchecked", version: null, minimumVersion: "2.1.259" });
+	assert.equal(status.state, "version-unchecked");
+	assert.equal(status.version, null);
+	assert.equal(status.minimumVersion, "2.1.259");
+	assert.match(status.error ?? "", /timeout/);
 });
 
 test("Windows npm shim starts with literal arguments even when the advisory version is unreadable", { skip: process.platform !== "win32" }, async t => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadBrainAnatomy } from "../src/core/graph-brain-anatomy.ts";
 import { BRAIN_FIBER_STEPS, brainWave, buildBrainCoverage } from "../src/core/graph-brain-kernel.ts";
-import { buildSpaceGeometry, buildSpaceTerrain, sampleSpaceTerrain, terrainExtent, type SpaceInput } from "../src/core/graph-space-kernel.ts";
+import { buildSpaceGeometry, buildSpaceTerrain, computeGraphSpaceLineage, sampleSpaceTerrain, terrainExtent, type SpaceInput } from "../src/core/graph-space-kernel.ts";
 
 const createdAt = "2026-12-01T00:00:00.000Z";
 const anatomy = await loadBrainAnatomy();
@@ -23,7 +23,8 @@ const input: SpaceInput = {
 	regions: [
 		{ id: "p1", name: "北", members: ["a", "b"], kind: "plate" },
 		{ id: "p2", name: "南", members: ["c", "d", "e"], kind: "plate" },
-		{ id: "f", name: "货币金融", members: ["d", "e"], kind: "continent" },
+		{ id: "c_main", name: "物理化学", members: ["a", "b", "c"], kind: "continent" },
+		{ id: "c_sub", name: "材料力学", members: ["d", "e"], kind: "continent" },
 	],
 	bridges: [{ id: "bridge_b_e", from: "b", to: "e" }],
 };
@@ -52,32 +53,31 @@ test("a historical ridge rises only once the recorded predecessors and conclusio
 	assert.equal(geometry.ridges.length / (169 * 6), 38);
 });
 
-test("ridge color follows active learning, due evidence and financial region membership", () => {
+test("ridge color follows active learning, due evidence and secondary continent membership", () => {
 	const geometry = buildSpaceGeometry(input, anatomy);
 	const learning = Float32Array.of(0, 0, 0.7, 0, 0), due = Float32Array.of(0, 0, 1, 0, 0);
 	const active = ["a", "b", "c", "d", "e"];
 	const field = buildSpaceTerrain({ geometry, active, chains: input.chains, learning, due });
-	let green = 0, amber = 0, blue = 0;
+	let green = 0, amber = 0, secondary = 0;
 	for (let i = 0; i < field.length; i += 4) {
 		green = Math.max(green, field[i + 1]!);
 		amber = Math.max(amber, field[i + 2]!);
-		blue = Math.max(blue, field[i + 3]!);
+		secondary = Math.max(secondary, field[i + 3]!);
 	}
-	assert.ok(green > 0.65 && amber > 0.95 && blue > 0.50);
+	assert.ok(green > 0.65 && amber > 0.95 && secondary > 0.50);
 	const early = buildSpaceTerrain({ geometry, active: ["a", "b"], chains: [], learning, due });
 	assert.ok(early.every((value) => value === 0));
 });
 
 
-test("cortex keeps the shared IDs, reserves an independent right lobe and joins halves through the center", () => {
-	const layout = buildSpaceGeometry({ ...input, regions: [...input.regions,
-		{ id: "physical", name: "物理化学", members: ["a", "b", "c"], kind: "continent" },
-	] }, anatomy);
+test("cortex keeps the shared IDs, reserves an independent right lobe by continent size and joins halves through the center", () => {
+	const layout = buildSpaceGeometry(input, anatomy);
 	const { brain, edges, ids } = layout;
 	assert.deepEqual(ids.slice(0, 5), input.nodes.map(({ id }) => id));
 	assert.equal(brain.sides.slice(0, 5).filter((side) => side === 1).length, 3);
 	assert.deepEqual([...brain.sides.slice(3, 5)], [1, 1]);
 	assert.deepEqual([...brain.domains], [0, 0, 0, 1, 1]);
+	assert.deepEqual([...layout.domains], [0, 0, 0, 1, 1]);
 	assert.ok(brain.positions.every(Number.isFinite));
 	const edge = edges.findIndex(({ kind }) => kind === "bridge");
 	const { from, to } = edges[edge]!;
@@ -85,6 +85,16 @@ test("cortex keeps the shared IDs, reserves an independent right lobe and joins 
 	assert.deepEqual(brain.fibers.slice(start, start + 3), brain.positions.slice(from * 3, from * 3 + 3));
 	assert.deepEqual(brain.fibers.slice(end, end + 3), brain.positions.slice(to * 3, to * 3 + 3));
 	assert.ok(Math.abs(brain.fibers[start + Math.floor(BRAIN_FIBER_STEPS / 2) * 3]!) < 11);
+});
+
+test("computeGraphSpaceLineage includes upstream, downstream and co-premises on arg_ junctions", () => {
+	const cone = computeGraphSpaceLineage("a", [
+		{ from: "a", to: "arg_abc" },
+		{ from: "b", to: "arg_abc" },
+		{ from: "arg_abc", to: "c" },
+		{ from: "c", to: "d" },
+	]);
+	assert.deepEqual([...cone].sort(), ["a", "arg_abc", "b", "c", "d"]);
 });
 
 test("only graded cortex coverage thickens and recorded review waves follow real premises", () => {

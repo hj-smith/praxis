@@ -32,6 +32,9 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
   const canvas = document.createElement("canvas"); canvas.className = "drawing-pad-ink";
   canvas.setAttribute("aria-label", pluginText("Draw with a mouse or pen; pan with Hand or a right mouse drag"));
   const status = document.createElement("div"); status.className = "drawing-pad-status"; status.setAttribute("role", "status");
+  const statusText = document.createElement("span");
+  const statusActions = document.createElement("span"); statusActions.className = "drawing-pad-status-actions";
+  status.append(statusText, statusActions);
   paper.append(background, canvas); viewport.append(paper, status); root.append(toolbar, viewport); container.append(root);
   const buttons: PluginWidgetHandle<PluginButtonProps>[] = [];
   let disposed = false, preparing = !state.draft, active: Stroke | undefined, activeDraftId: number | undefined;
@@ -67,7 +70,7 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
   const eraser = toolButton(pluginText("Eraser"), () => sheets.setTool(state, "eraser"), ERASER);
   const hand = toolButton(pluginText("Hand"), () => sheets.setTool(state, "hand"), HAND);
   const commitHistory = (strokes: Stroke[]) => sheets.update(state, strokes);
-  const editable = () => !disposed && !signal.aborted && !preparing && !failure && !!state.draft && pointerId === undefined;
+  const editable = () => !disposed && !signal.aborted && !preparing && !!state.draft && pointerId === undefined;
   const canUseEditingShortcuts = () => {
     if (!editable()) return false;
     const focused = document.activeElement;
@@ -81,26 +84,41 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
   const undo = toolButton(pluginText("Undo"), undoHistory, UNDO);
   const clear = toolButton(pluginText("Clear"), () => { if (pointerId === undefined && state.draft) commitHistory([]); });
   const sent = new Map<PluginWidgetHandle<PluginButtonProps>, Partial<PluginButtonProps>>();
-  const setButton = (handle: PluginWidgetHandle<PluginButtonProps>, props: Pick<PluginButtonProps, "variant" | "disabled">) => {
+  const setButton = (handle: PluginWidgetHandle<PluginButtonProps>, props: Partial<Pick<PluginButtonProps, "variant" | "disabled">>) => {
     const last = sent.get(handle);
     if (last && last.variant === props.variant && last.disabled === props.disabled) return;
     sent.set(handle, { ...last, ...props }); handle.update(props);
+  };
+  let retryButton: PluginWidgetHandle<PluginButtonProps> | undefined;
+  let blankButton: PluginWidgetHandle<PluginButtonProps> | undefined;
+  const clearFailureButtons = () => {
+    retryButton?.dispose(); retryButton = undefined;
+    blankButton?.dispose(); blankButton = undefined;
+    statusActions.replaceChildren();
   };
   const renderChrome = () => {
     if (disposed) return;
     const draft = state.draft;
     toolbar.setAttribute("aria-label", pluginText("Drawing tools. {tool} selected.", { tool: state.tool === "pen" ? pluginText("Pen") : state.tool === "eraser" ? pluginText("Eraser") : pluginText("Hand") }));
-    setButton(pen, { variant: state.tool === "pen" ? "secondary" : "outline", disabled: preparing || !!failure });
-    setButton(eraser, { variant: state.tool === "eraser" ? "secondary" : "outline", disabled: preparing || !!failure });
-    setButton(hand, { variant: state.tool === "hand" ? "secondary" : "outline", disabled: preparing || !!failure });
-    const historyDisabled = preparing || !!failure || pointerId !== undefined || !draft?.strokes.length;
+    setButton(pen, { variant: state.tool === "pen" ? "secondary" : "outline", disabled: preparing || !draft });
+    setButton(eraser, { variant: state.tool === "eraser" ? "secondary" : "outline", disabled: preparing || !draft });
+    setButton(hand, { variant: state.tool === "hand" ? "secondary" : "outline", disabled: preparing || !draft });
+    const historyDisabled = preparing || pointerId !== undefined || !draft?.strokes.length;
     setButton(undo, { disabled: historyDisabled });
     setButton(clear, { disabled: historyDisabled });
     canvas.style.cursor = panDrag ? "grabbing" : state.tool === "hand" ? "grab" : "default";
     status.hidden = !preparing && !failure;
     status.setAttribute("role", failure ? "alert" : "status");
-    status.textContent = failure ?? (preparing ? pluginText("Preparing drawing sheet…") : "");
-    paper.hidden = !draft || preparing || !!failure;
+    statusText.textContent = failure ?? (preparing ? pluginText("Preparing drawing sheet…") : "");
+    if (failure && !retryButton && !preparing) {
+      const retrySlot = document.createElement("span"), blankSlot = document.createElement("span");
+      statusActions.append(retrySlot, blankSlot);
+      retryButton = ctx.ui.mountButton(retrySlot, { label: pluginText("Retry background"), variant: "outline", size: "sm", onClick: () => { void prepare(); } }, { signal });
+      blankButton = ctx.ui.mountButton(blankSlot, { label: pluginText("Use blank paper"), variant: "ghost", size: "sm", onClick: () => { failure = undefined; renderChrome(); } }, { signal });
+    } else if (!failure || preparing) {
+      clearFailureButtons();
+    }
+    paper.hidden = !draft || preparing;
   };
   const layout = (): boolean => {
     const draft = state.draft;
@@ -211,7 +229,7 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
   };
   const down = (event: PointerEvent) => {
     const rightButton = event.pointerType === "mouse" && event.button === 2;
-    if (preparing || failure || !state.draft || pointerId !== undefined ||
+    if (preparing || !state.draft || pointerId !== undefined ||
       (event.pointerType !== "pen" && event.button !== 0 && !rightButton)) return;
     event.preventDefault(); viewport.focus({ preventScroll: true });
     pointerId = event.pointerId; canvas.setPointerCapture(event.pointerId);
@@ -224,7 +242,7 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
     else renderChrome();
   };
   const move = (event: PointerEvent) => {
-    if (preparing || failure || !state.draft || pointerId !== event.pointerId) return;
+    if (preparing || !state.draft || pointerId !== event.pointerId) return;
     if (panDrag) {
       // Releasing Right while another mouse button is held emits pointermove,
       // not pointerup. End this gesture before any unheld movement can pan.
@@ -284,18 +302,19 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
   const dispose = () => {
     if (disposed) return;
     disposed = true; flush(); pointerId = undefined; cancelInk();
-    unsubscribe(); resize.disconnect(); referenceMount?.dispose();
+    unsubscribe(); resize.disconnect(); referenceMount?.dispose(); clearFailureButtons();
     for (const button of buttons) button.dispose();
     signal.removeEventListener("abort", dispose); root.remove();
   };
   signal.addEventListener("abort", dispose, { once: true });
-  render();
-  if (preparing) void (async () => {
+  async function prepare() {
+    preparing = true; failure = undefined; render();
+    const content = referenceFor(input);
+    const backgroundColor = getComputedStyle(root).backgroundColor;
     try {
       await frame(signal);
       signal.throwIfAborted();
       const width = viewport.clientWidth, height = viewport.clientHeight;
-      const content = referenceFor(input);
       let slots: HTMLElement[] = [];
       if (content) {
         reference = document.createElement("div"); reference.className = "drawing-pad-reference";
@@ -305,20 +324,26 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
         root.append(reference);
         referenceMount = mountReference(reference, ctx, content, signal); slots = referenceMount.slots;
       }
-      let palette: string, sheet: Awaited<ReturnType<typeof captureBackground>>;
-      do {
-        palette = appPalette().key;
-        sheet = await captureBackground(reference, slots, width, height, getComputedStyle(root).backgroundColor, signal);
-      } while (palette !== appPalette().key);
+      const palette = appPalette().key;
+      const sheet = await captureBackground(reference, slots, width, height, getComputedStyle(root).backgroundColor, signal);
       if (disposed || signal.aborted) return;
       preparing = false;
-      sheets.create(state, { ...sheet, reference: content, palette });
+      sheets.setBackground(state, { ...sheet, reference: content, palette });
     } catch (error) {
       if (!disposed && !signal.aborted) {
-        preparing = false; failure = pluginText("Could not prepare the drawing background. {detail} Close and reopen Draw to try again.", { detail: error instanceof Error ? error.message : "" });
-        render();
+        preparing = false;
+        const detail = error instanceof Error ? error.message : String(error);
+        failure = pluginText("Could not prepare the drawing background: {detail}", { detail });
+        if (!state.draft) {
+          const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+          sheets.create(state, { background: "", backgroundColor, width: 0, height: 0, pixelRatio, reference: content, palette: appPalette().key });
+        } else {
+          render();
+        }
       }
-    } finally { referenceMount?.dispose(); reference?.remove(); }
-  })();
+    } finally { referenceMount?.dispose(); referenceMount = undefined; reference?.remove(); reference = undefined; }
+  }
+  render();
+  if (preparing) void prepare();
   return { flush, dispose, canUseEditingShortcuts, canUndo, undo: undoHistory, togglePenEraser, selectHand };
 }

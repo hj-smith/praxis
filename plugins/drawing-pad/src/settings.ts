@@ -1,13 +1,21 @@
 export const DEFAULT_DARK_INK_COLOR = "#ffffff";
 export const DEFAULT_LIGHT_INK_COLOR = "#000000";
 export const DEFAULT_IMAGE_SCALE = 50;
-export interface Settings { revision: number; darkInkColor: string; lightInkColor: string; imageScale: number }
+export interface SettingsWarning { value: unknown; error: string }
+export type SettingField = "darkInkColor" | "lightInkColor" | "imageScale";
+export interface Settings {
+  revision: number;
+  darkInkColor: string;
+  lightInkColor: string;
+  imageScale: number;
+  warnings?: Partial<Record<SettingField, SettingsWarning>>;
+}
 export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({ revision: 0,
   darkInkColor: DEFAULT_DARK_INK_COLOR, lightInkColor: DEFAULT_LIGHT_INK_COLOR, imageScale: DEFAULT_IMAGE_SCALE });
 
 export function imageScaleError(value: unknown): string | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 100
-    ? undefined : "Enter a percentage greater than 0 and at most 100.";
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? undefined : "Enter a percentage greater than 0.";
 }
 export function parseImageScale(value: unknown): number {
   const error = imageScaleError(value);
@@ -32,13 +40,21 @@ export function parseColor(value: unknown): string {
 export function parseSettings(value: unknown): Settings {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Drawing Pad settings.");
   const input = value as Record<string, unknown>;
-  const { revision, darkInkColor, lightInkColor, imageScale, ...additionalSettings } = input;
+  const { revision, darkInkColor, lightInkColor, imageScale, warnings: _ignoredWarnings, ...additionalSettings } = input;
+  const warnings: Partial<Record<SettingField, SettingsWarning>> = {};
+  const darkError = darkInkColor === undefined ? undefined : colorError(darkInkColor);
+  if (darkError) warnings.darkInkColor = { value: darkInkColor, error: darkError };
+  const lightError = lightInkColor === undefined ? undefined : colorError(lightInkColor);
+  if (lightError) warnings.lightInkColor = { value: lightInkColor, error: lightError };
+  const scaleError = imageScale === undefined ? undefined : imageScaleError(imageScale);
+  if (scaleError) warnings.imageScale = { value: imageScale, error: scaleError };
   return {
     ...additionalSettings,
     revision: typeof revision === "number" && Number.isInteger(revision) && revision >= 0 ? revision : DEFAULT_SETTINGS.revision,
-    darkInkColor: colorError(darkInkColor) ? DEFAULT_SETTINGS.darkInkColor : (darkInkColor as string).toLowerCase(),
-    lightInkColor: colorError(lightInkColor) ? DEFAULT_SETTINGS.lightInkColor : (lightInkColor as string).toLowerCase(),
-    imageScale: imageScaleError(imageScale) ? DEFAULT_SETTINGS.imageScale : imageScale as number,
+    darkInkColor: darkInkColor === undefined || darkError ? DEFAULT_SETTINGS.darkInkColor : (darkInkColor as string).toLowerCase(),
+    lightInkColor: lightInkColor === undefined || lightError ? DEFAULT_SETTINGS.lightInkColor : (lightInkColor as string).toLowerCase(),
+    imageScale: imageScale === undefined || scaleError ? DEFAULT_SETTINGS.imageScale : imageScale as number,
+    ...(Object.keys(warnings).length ? { warnings } : {}),
   };
 }
 export type ColorChange = { darkInkColor: string; lightInkColor?: never } | { lightInkColor: string; darkInkColor?: never };

@@ -59,14 +59,14 @@ it("GET projects practice kind without removing or rewriting sessions, historica
 
 it("rename/move operations persist independently without changing source IDs, paths, graph ledgers or usage", async () => {
 	const filePath = "Course/Sub/My_Notes.v2.pdf", id = sourceId(filePath);
-	sourceDirectory.registerImport(filePath);
+	sourceDirectory.registerImport(filePath, id);
 	stores.graphStore.upsertSource({ id, filePath, importedAt: "2026-10-30T00:00:00Z", extractions: [] });
 	const before = { nodes: stores.graphStore.readNodes(), chains: stores.graphStore.readChains(), source: stores.graphStore.readSources().find((s) => s.id === id) };
 	let directory = await (await GET()).json();
 	const sub = directory.organization.folders.find((f: { importPath?: string }) => f.importPath === "Course/Sub");
 	for (const action of [{ action: "rename-folder", id: sub.id, name: "Renamed directory" }, { action: "move", kind: "folder", id: sub.id, parentId: null }, { action: "rename-source", id, name: "Renamed book" }]) assert.equal((await change(action)).status, 200);
-	sourceDirectory.registerImport(filePath);
-	sourceDirectory.registerImport("Course/Sub/new.txt");
+	sourceDirectory.registerImport(filePath, id);
+	sourceDirectory.registerImport("Course/Sub/new.txt", sourceId("Course/Sub/new.txt"));
 	directory = await (await GET()).json();
 	assert.equal(directory.sources.find((s: { id: string }) => s.id === id).label, "Renamed book");
 	assert.equal(directory.organization.placements[sourceId("Course/Sub/new.txt")].folderId, sub.id);
@@ -82,7 +82,7 @@ it("session rename uses its existing title without activity churn; existing root
 	assert.equal(stores.chatStore.getChat(chat.id)?.title, "Edited session");
 	assert.equal(stores.chatStore.getChat(chat.id)?.updatedAt, chat.updatedAt);
 	const id = sourceId("Root/empty.md");
-	sourceDirectory.registerImport("Root/empty.md");
+	sourceDirectory.registerImport("Root/empty.md", id);
 	assert.equal(stores.sourceOrganizationStore.read().placements[id]?.folderId, null);
 	assert.ok(!stores.sourceOrganizationStore.read().folders.some((f) => f.importPath === "Root"));
 });

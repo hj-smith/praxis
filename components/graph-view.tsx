@@ -147,13 +147,11 @@ import {
 	toSliderPosition,
 } from "@/src/core";
 
-const GraphSpace3D = dynamic(() => import("./graph-space-3d").then((module) => module.GraphSpace3D), { ssr: false });
 const loadGraphPaperSpace = () => import("./graph-paper-space").then((module) => module.GraphPaperSpace);
 const GraphPaperSpace = dynamic(() => loadGraphPaperSpace(), {
 	ssr: false,
 	loading: () => <p role="status" className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs text-muted-foreground">正在铺开图谱</p>,
 });
-const LEGACY_SPACE_KEY = "lh.graph.legacy-space";
 
 function graphAnchorHref(anchor: NonNullable<GraphNodeDetail["sourceAnchors"]>[number], node: string) {
 	return "/read?" + new URLSearchParams({ sourceId: anchor.sourceId, page: String(anchor.page), highlight: String(anchor.paragraph),
@@ -184,21 +182,6 @@ export function isNodeVisible(node: Pick<GraphNode, "name" | "statement">, query
 	const q = query.trim().toLowerCase();
 	if (!q) return true;
 	return node.name.toLowerCase().includes(q) || node.statement.toLowerCase().includes(q);
-}
-
-/** Search alone retains its existing behavior. With an active folder filter,
- * a junction can only draw if every endpoint survives the combined view. */
-export function graphVisibleIds(snapshot: Pick<GraphSnapshot, "nodes" | "impLinks">, query: string, folderVisibleIds: ReadonlySet<string> | null): Set<string> {
-	const visible = new Set<string>();
-	for (const node of snapshot.nodes) {
-		if ((folderVisibleIds === null || folderVisibleIds.has(node.id)) && isNodeVisible(node, query)) visible.add(node.id);
-	}
-	if (folderVisibleIds !== null && query.trim()) {
-		for (const { id, premises, conclusion } of snapshot.impLinks) {
-			if (!visible.has(conclusion) || !premises.every((premise) => visible.has(premise))) visible.delete(id);
-		}
-	}
-	return visible;
 }
 
 /** In-place sessions patch for a live rename (rename-shuffle fix,
@@ -455,13 +438,9 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 function GraphSettingsControl({
 	settings,
 	changeSettings,
-	legacySpace,
-	onLegacySpace,
 }: {
 	settings: GraphRenderSettings;
 	changeSettings: (update: (cur: RenderSettings) => RenderSettings) => void;
-	legacySpace?: boolean;
-	onLegacySpace?: (value: boolean) => void;
 }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
@@ -504,10 +483,6 @@ function GraphSettingsControl({
 				// distance from the panel's right border.
 				<div ref={panelRef} style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }} className="lh-graph-tool-detail absolute right-0 top-full mt-2 flex max-h-[60vh] w-72 flex-col rounded-xl border bg-card/85 p-2.5 shadow-lg backdrop-blur">
 					<div className="flex flex-col gap-2 overflow-y-auto pr-2.5">
-						{onLegacySpace && <label className="flex min-h-9 items-center justify-between gap-2 border-b pb-2 text-xs">
-							使用旧版立体浏览
-							<input type="checkbox" checked={legacySpace} onChange={(event) => onLegacySpace(event.target.checked)} className="size-4 accent-primary" data-testid="graph-legacy-space" />
-						</label>}
 							{/* Size/zoom/region sliders: LADDER-mapped 0-100, step 10 (11
 							    stops, every DEFAULT dead-center at 50, every value a nice
 							    number — src/core/render-settings.ts). Physics keeps the
@@ -866,8 +841,6 @@ export function GraphChromeRow({
 	terrainControls,
 	onSearch,
 	searchChoices,
-	legacySpace,
-	onLegacySpace,
 }: {
 	isEmpty: boolean;
 	query: string;
@@ -884,12 +857,14 @@ export function GraphChromeRow({
 	 *  2026-09-29). */
 	onOpenChains: () => void;
 	terrainControls?: React.ReactNode;
-	onSearch?: () => void;
+	onSearch?: (index?: number) => void;
 	searchChoices?: readonly { id: string; name: string; select: () => void }[];
-	legacySpace?: boolean;
-	onLegacySpace?: (value: boolean) => void;
 }) {
 	const t = useT();
+	const [activeChoice, setActiveChoice] = useState(0);
+	const choiceCount = searchChoices?.length ?? 0;
+	useEffect(() => { setActiveChoice(0); }, [query, choiceCount]);
+	const boundedChoice = choiceCount ? Math.min(activeChoice, choiceCount - 1) : 0;
 	return (
 		<>
 			{!isEmpty && (
@@ -906,7 +881,20 @@ export function GraphChromeRow({
 							ref={searchInputRef}
 							value={query}
 							onChange={(e) => onQuery(e.target.value)}
-							onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) onSearch?.(); }}
+							onKeyDown={(event) => {
+								if (event.nativeEvent.isComposing) return;
+								if (event.key === "ArrowDown" && choiceCount > 0) {
+									event.preventDefault();
+									setActiveChoice((index) => (index + 1) % choiceCount);
+								} else if (event.key === "ArrowUp" && choiceCount > 0) {
+									event.preventDefault();
+									setActiveChoice((index) => (index - 1 + choiceCount) % choiceCount);
+								} else if (event.key === "Enter") {
+									const chosen = searchChoices?.[boundedChoice];
+									if (chosen) chosen.select();
+									else onSearch?.(boundedChoice);
+								}
+							}}
 							placeholder={t("graph.search.nodes2")}
 							aria-label={t("graph.search.nodes")}
 							spellCheck={false}
@@ -917,9 +905,13 @@ export function GraphChromeRow({
 					{noMatch && (
 						<div className="px-1.5 pt-1 text-[11px] text-muted-foreground">{t("graph.no.matching.nodes")}</div>
 					)}
-					{!!searchChoices?.length && <ul aria-label="图谱搜索结果" className="absolute inset-x-0 top-full mt-1 space-y-0.5 rounded-lg border bg-card p-1 shadow-lg">
-						{searchChoices.map(({ id, name, select }) => <li key={id}>
-							<button type="button" className="block w-full truncate rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent focus-visible:bg-accent" onClick={select} title={name}>{name}</button>
+					{!!searchChoices?.length && <ul role="listbox" aria-label="图谱搜索结果" className="absolute inset-x-0 top-full mt-1 max-h-72 space-y-0.5 overflow-y-auto rounded-lg border bg-card p-1 shadow-lg">
+						{searchChoices.map(({ id, name, select }, index) => <li key={id} role="option" aria-selected={index === boundedChoice}>
+							<button type="button"
+								className={`block w-full truncate rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent focus-visible:bg-accent ${index === boundedChoice ? "bg-accent font-medium" : ""}`}
+								onMouseEnter={() => setActiveChoice(index)}
+								onFocus={() => setActiveChoice(index)}
+								onClick={select} title={name}>{name}</button>
 						</li>)}
 					</ul>}
 				</div>
@@ -954,7 +946,7 @@ export function GraphChromeRow({
 				// is a plain shrink-0 flex child — the panel itself positions
 				// within GraphSettingsControl's own relative root, unaffected.
 				<div className="graph-chrome-fade-in shrink-0">
-					<GraphSettingsControl settings={settings} changeSettings={changeSettings} legacySpace={legacySpace} onLegacySpace={onLegacySpace} />
+					<GraphSettingsControl settings={settings} changeSettings={changeSettings} />
 				</div>
 			)}
 		</>
@@ -969,24 +961,6 @@ export function GraphChromeRow({
  *  overrides are what keep the card's own type. */
 const NODE_CARD_TYPE = "[--font-prose:var(--font-ui)] " +
 	"[&_[data-streamdown=inline-code]]:[font-size:inherit] [&_[data-streamdown=inline-code]]:[color:inherit]";
-export function NodeCardText({ name, statement }: Pick<GraphNode, "name" | "statement">) {
-	return (
-		<>
-			<ToolContentResponse
-				mode="static"
-				className={`${NODE_CARD_TYPE} font-medium [--lh-prose-size:var(--text-sm)] [--lh-prose-leading:1.375]`}
-			>
-				{name}
-			</ToolContentResponse>
-			<ToolContentResponse
-				mode="static"
-				className={`${NODE_CARD_TYPE} mt-1 text-muted-foreground [--lh-prose-size:var(--text-xs)] [--lh-prose-leading:1.625]`}
-			>
-				{statement}
-			</ToolContentResponse>
-		</>
-	);
-}
 
 /** Supply geometry for deleted objects while replay controls their visibility. */
 export function graphWithHistoricalNodes(snapshot: TerrainGraphSnapshot): TerrainGraphSnapshot {
@@ -1087,14 +1061,25 @@ export function GraphView({
 	const [renamingRegions, setRenamingRegions] = useState(false);
 	const [analogyError, setAnalogyError] = useState<string>();
 	const [perspective, setPerspective] = useState(false);
-	const [legacySpace, setLegacySpace] = useState(false);
 	const [paperWorker, setPaperWorker] = useState<Worker | null>(null);
+	const [paperWorkerError, setPaperWorkerError] = useState<string | null>(null);
+	const [paperRetryKey, setPaperRetryKey] = useState(0);
 	useEffect(() => {
-		if (legacySpace || typeof Worker === "undefined") return;
-		const job = new Worker(new URL("./graph-space.worker.ts", import.meta.url), { type: "module" });
-		setPaperWorker(job);
-		return () => job.terminate();
-	}, [legacySpace]);
+		if (typeof Worker === "undefined") {
+			setPaperWorker(null);
+			setPaperWorkerError("当前运行环境不支持 Web Worker，无法在后台构建三维图谱几何。");
+			return;
+		}
+		try {
+			const job = new Worker(new URL("./graph-space.worker.ts", import.meta.url), { type: "module" });
+			setPaperWorkerError(null);
+			setPaperWorker(job);
+			return () => job.terminate();
+		} catch (error) {
+			setPaperWorker(null);
+			setPaperWorkerError(`创建三维图谱工作线程失败：${error instanceof Error ? error.message : String(error)}`);
+		}
+	}, [paperRetryKey]);
 	const [spaceShape, setSpaceShape] = useState<SpaceShape>("stars");
 	const [spaceInk, setSpaceInk] = useState<SpaceInk>("stage");
 	const [spaceFocus, setSpaceFocus] = useState<{ id: string } | null>(null);
@@ -1102,12 +1087,7 @@ export function GraphView({
 	const [spaceBeat, setSpaceBeat] = useState<SpacePaint["beat"]>(null);
 	const [spaceArea, setSpaceArea] = useState<string[]>([]);
 	const [searchClosed, setSearchClosed] = useState(false);
-	const paperSpace = perspective && !legacySpace;
-	useEffect(() => { setLegacySpace(window.localStorage?.getItem(LEGACY_SPACE_KEY) === "1"); }, []);
-	function changeLegacySpace(value: boolean) {
-		setLegacySpace(value);
-		window.localStorage?.setItem(LEGACY_SPACE_KEY, value ? "1" : "0");
-	}
+	const paperSpace = perspective;
 	const [highlightedEvent, setHighlightedEvent] = useState<GraphHistoryEvent | null>(null);
 	const [present, setPresent] = useState(() => Date.now());
 	const [historicalTime, setHistoricalTime] = useState<number | null>(null);
@@ -2036,21 +2016,6 @@ export function GraphView({
 		rendererRef.current?.setPhysicsTuning(physicsTuning);
 	}, [physicsTuning, isEmpty]);
 
-	const spaceNodes = useMemo(() => {
-		if (!snapshot || !perspective || !legacySpace) return [];
-		const chains = new Map(snapshot.chains.map((chain) => [chain.id, chain]));
-		return snapshot.nodes.map((node) => {
-			const chain = chains.get(node.id);
-			const structural = chain ? {
-				level: elevations.get(chain.conclusion)?.level ?? 0,
-				elevation: ((elevations.get(chain.conclusion)?.elevation ?? 0)
-					+ Math.max(0, ...chain.premises.map((id) => elevations.get(id)?.elevation ?? 0))) / 2,
-			} : elevations.get(node.id) ?? { level: 0, elevation: 0 };
-			const point = snapshot.positions?.[node.id] ?? posRef.current?.get(node.id) ?? { x: 0, y: 0 };
-			return { id: node.id, label: node.name, x: point.x, y: point.y, ...structural,
-				memory: nodeMemoryBand(chain?.conclusion ?? node.id) };
-		});
-	}, [snapshot, elevations, nodeMemoryBand, perspective, legacySpace]);
 	const spaceInput = useMemo<SpaceInput | null>(() => {
 		if (!snapshot || !paperSpace) return null;
 		const plates = plateByNodeId(snapshot.regions);
@@ -2068,7 +2033,7 @@ export function GraphView({
 			bridges: snapshot.analogies ?? [],
 		};
 	}, [snapshot, paperSpace]);
-	const hasPaperGraph = !!snapshot?.propositions.length && !legacySpace;
+	const hasPaperGraph = !!snapshot?.propositions.length;
 	useEffect(() => {
 		if (hasPaperGraph) void loadGraphPaperSpace().catch(console.error);
 	}, [hasPaperGraph]);
@@ -2136,7 +2101,7 @@ export function GraphView({
 	const searchMatches = paperSpace && normalizedQuery ? historyGraph.nodes.filter(({ id }) => visibleIds.has(id)).sort((a, b) =>
 		Number(b.name.toLowerCase() === normalizedQuery) - Number(a.name.toLowerCase() === normalizedQuery)
 		|| Number(b.name.toLowerCase().startsWith(normalizedQuery)) - Number(a.name.toLowerCase().startsWith(normalizedQuery))
-		|| a.name.length - b.name.length).slice(0, 5) : [];
+		|| a.name.length - b.name.length) : [];
 	const flyToSearchResult = (id: string) => {
 		selectSpaceNode(id);
 		if (selectedId === id) setSpaceFocus({ id });
@@ -2486,26 +2451,17 @@ export function GraphView({
 							})}
 						</div>
 					</div>}
-					{perspective && <div className="absolute inset-0" data-testid="graph-space-container">
-						{spaceInput ? <GraphPaperSpace input={spaceInput} worker={paperWorker} paint={paint} shape={spaceShape} focus={spaceFocus} camera={paperCamera}
+					{perspective && spaceInput && <div className="absolute inset-0" data-testid="graph-space-container">
+						<GraphPaperSpace input={spaceInput} worker={paperWorker} workerError={paperWorkerError}
+							onRetry={() => setPaperRetryKey((n) => n + 1)}
+							paint={paint} shape={spaceShape} focus={spaceFocus} camera={paperCamera}
 							onShape={setSpaceShape} onInk={setSpaceInk} onSelect={selectSpaceNode} onUnavailable={() => setPerspective(false)}
 							viewingHistory={viewingHistory} due={brainDue} withJourney={spaceJourney}
 							onArea={(ids) => { setSelected(null); setSpaceArea(ids); }}
 							onContext={(id, anchor) => {
 								const node = snapshot!.nodes.find((candidate) => candidate.id === id);
 								setCtxNode(node ? { id, name: node.name, ...anchor } : null);
-							}} /> : <GraphSpace3D nodes={spaceNodes} edges={temporalEdges} visibleIds={visibleIds}
-							dark={typeof document !== "undefined" && document.documentElement.classList.contains("dark")}
-							selectedId={selected?.node.id ?? null} highlightedIds={displayHighlights}
-							onSelect={(id) => {
-								const node = snapshot!.nodes.find((candidate) => candidate.id === id);
-								if (node) setSelected({ node, sourceIds: snapshot!.nodeSessions[id] ?? [] });
-							}}
-							onContext={(id, anchor) => {
-								const node = snapshot!.nodes.find((candidate) => candidate.id === id);
-								setCtxNode(node ? { id: node.id, name: node.name, ...anchor } : null);
-							}}
-							onStageClick={() => setCtxNode(null)} onUnavailable={() => setPerspective(false)} />}
+							}} />
 						{areaLearning.length > 0 && <div className="lh-no-drag absolute left-3 top-28 z-20 space-y-2 rounded-lg border bg-card p-2 text-xs shadow-sm">
 							<div className="flex items-center justify-between gap-3">选中 {areaLearning.length} 个知识点
 								<button type="button" onClick={() => setSpaceArea([])} aria-label="清除框选" className="px-1">×</button>
@@ -2609,9 +2565,8 @@ export function GraphView({
 							isEmpty={isEmpty}
 							query={query}
 							onQuery={changeQuery}
-							onSearch={() => { if (searchMatches[0]) flyToSearchResult(searchMatches[0].id); }}
+							onSearch={(index = 0) => { const target = searchMatches[index] ?? searchMatches[0]; if (target) flyToSearchResult(target.id); }}
 							searchChoices={searchClosed ? undefined : searchMatches.map(({ id, name }) => ({ id, name, select: () => flyToSearchResult(id) }))}
-							legacySpace={legacySpace} onLegacySpace={changeLegacySpace}
 							noMatch={snapshot !== null && visibleIds.size === 0 && matchingIds !== undefined}
 							importing={importing}
 							searchInputRef={searchInputRef}

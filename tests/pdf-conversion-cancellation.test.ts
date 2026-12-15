@@ -175,7 +175,9 @@ describe("PDF conversion cooperative cancellation", () => {
 		await destroyStarted.promise;
 		assert.equal(settled(), false);
 		destroying.reject(new Error("best effort cleanup failed"));
-		assert.deepEqual(await result, { kind: "unreadable" });
+		const settledResult = await result;
+		assert.equal(settledResult.kind, "unreadable");
+		assert.match((settledResult as { reason?: string }).reason ?? "", /invalid PDF/);
 		assert.equal(destroys, 1);
 		assertNoListener(controller.signal);
 	});
@@ -222,9 +224,8 @@ describe("PDF conversion cooperative cancellation", () => {
 		const destroying = deferred<void>();
 		const destroyStarted = deferred<void>();
 		let destroys = 0;
-		let pages = 0;
 		const convert = createPdfConverter(() => ({
-			promise: Promise.resolve(fakeDoc(async () => { pages++; return emptyPage(1); }, 1001)),
+			promise: Promise.resolve(fakeDoc(async (n) => emptyPage(n), 2)),
 			destroy: () => { destroys++; destroyStarted.resolve(); return destroying.promise; },
 		}));
 		const result = convert(new Uint8Array(), 1000, { signal: controller.signal });
@@ -236,7 +237,6 @@ describe("PDF conversion cooperative cancellation", () => {
 		assert.equal(destroys, 1);
 		destroying.resolve();
 		await assert.rejects(result, (error) => error === controller.signal.reason);
-		assert.equal(pages, 0, "page cap still precedes extraction");
 		assertNoListener(controller.signal);
 	});
 
@@ -255,18 +255,20 @@ describe("PDF conversion cooperative cancellation", () => {
 			promise: Promise.resolve(fakeDoc(async () => { throw new Error("page unavailable"); })),
 			destroy: async () => { destroys++; },
 		}));
-		assert.deepEqual(await convert(new Uint8Array(), 1000, { signal: controller.signal }), { kind: "unreadable" });
+		const failed = await convert(new Uint8Array(), 1000, { signal: controller.signal });
+		assert.equal(failed.kind, "unreadable");
+		assert.match((failed as { reason?: string }).reason ?? "", /page unavailable/);
 		assert.equal(destroys, 1);
 		assertNoListener(controller.signal);
 	});
 
-	it("normal success/cap paths remove abort listeners and preserve old two-argument callers", async () => {
+	it("normal conversion paths remove abort listeners, ignore legacy maxPages cap, and surface unreadable reason", async () => {
 		for (const maxPages of [1, 2]) {
 			const controller = new AbortController();
 			let destroys = 0;
 			const convert = createPdfConverter(() => ({ promise: Promise.resolve(fakeDoc(async (n) => emptyPage(n))), destroy: async () => { destroys++; } }));
 			const result = await convert(new Uint8Array(), maxPages, { signal: controller.signal });
-			assert.equal(result.kind, maxPages === 1 ? "too-long" : "converted");
+			assert.equal(result.kind, "converted");
 			assert.equal(destroys, 1);
 			assertNoListener(controller.signal);
 			controller.abort();
@@ -282,8 +284,10 @@ describe("PDF conversion cooperative cancellation", () => {
 		const controller = new AbortController();
 		assert.deepEqual(await convertPdf(bytes.slice(), 1000, { signal: controller.signal }), result);
 		assertNoListener(controller.signal);
-		assert.deepEqual(await convertPdf(bytes.slice(), 2), { kind: "too-long", pageCount: 3 });
-		assert.deepEqual(await convertPdf(new TextEncoder().encode("not a PDF"), 1000), { kind: "unreadable" });
+		assert.deepEqual(await convertPdf(bytes.slice(), 2), result);
+		const invalid = await convertPdf(new TextEncoder().encode("not a PDF"), 1000);
+		assert.equal(invalid.kind, "unreadable");
+		assert.ok((invalid as { reason?: string }).reason, "preserves original pdfjs error reason");
 	});
 });
 

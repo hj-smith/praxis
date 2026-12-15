@@ -48,7 +48,7 @@ test("practice requires language and tests, shares the code schema and keeps the
   assert.match(practiceInstructions, /repeated submissions/);
   assert.match(practiceInstructions, /Only the existing conclude tool/);
   assert.match(practiceInstructions, /Never execute the model solution/);
-  assert.match(practiceInstructions, /30-second/);
+  assert.match(practiceInstructions, /timeoutMs/);
 });
 
 test("optional/empty starter code and arbitrary language, not a restricted language enum", () => {
@@ -84,6 +84,8 @@ test("grader recipe narrowing preserves literal strings/arguments and rejects un
   Object.freeze(recipe.args);
   Object.freeze(recipe);
   assert.deepEqual(readTests({ language: "anything", tests: recipe }), recipe);
+  assert.deepEqual(readTests({ language: "anything", tests: { ...recipe, timeoutMs: 60_000 } }), { ...recipe, timeoutMs: 60_000 });
+  assert.throws(() => readTests({ language: "anything", tests: { ...recipe, timeoutMs: 0 } }), /timeoutMs/);
   for (const payload of [undefined, null, [], {}, { tests: null }, { tests: false }, { tests: {} }, { tests: { ...recipe, program: " \n" } }, { tests: { ...recipe, args: [1] } }, { tests: { ...recipe, code: " \n" } }]) assert.throws(() => readTests(payload), /unavailable|invalid/);
 });
 

@@ -22,7 +22,7 @@ import { SubmittedImages } from "./submitted-images";
 import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { findSurfaceBoundary } from "./plugin-surface-targets";
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
-import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
+import { activeProblemOccurrenceOf, buildAnswer, failedOutputCallIds, toClientQuestion, userFacingTextOf, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
 import { isAnswerReady, validatePluginBuiltinSubmissionAnswer, type AnswerRequest } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -821,11 +821,14 @@ export function Chat({
 	const catalogRef = useRef(catalog);
 	catalogRef.current = catalog;
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
-	useFeedbackLesson(selectedModel, useCallback(() => nativeMessages.flatMap(message => {
-		if (message.role !== "user" && message.role !== "assistant") return [];
-		const body = typeof message.content === "string" ? message.content : message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
-		return body ? [`${message.role === "user" ? "学员" : "老师"}\n${body}`] : [];
-	}).join("\n\n"), [nativeMessages]));
+	useFeedbackLesson(selectedModel, useCallback(() => {
+		const failedOutputs = failedOutputCallIds(nativeMessages);
+		return nativeMessages.flatMap(message => {
+			if (message.role !== "user" && message.role !== "assistant") return [];
+			const body = userFacingTextOf(message.content, failedOutputs).join("\n");
+			return body ? [`${message.role === "user" ? "学员" : "老师"}\n${body}`] : [];
+		}).join("\n\n");
+	}, [nativeMessages]));
 	const recordSelectedModel = useCallback((model: string | undefined) => { submissionModel.observe(model); setSelectedModel(model); }, [submissionModel]);
 	const [setupOpen, setSetupOpen] = useState(false);
 	/** The last explicitly-sent draft (composer send): the

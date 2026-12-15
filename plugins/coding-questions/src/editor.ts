@@ -75,8 +75,11 @@ function createCodeView(container: HTMLElement, language: string, code: string, 
         ...(onChange && supportsSyntaxDiagnostics(languageDescription.name) ? [syntaxDiagnosticsExtension()] : []),
       ]) });
       status.textContent = "";
-    }).catch(() => {
-      if (!disposed) status.textContent = pluginText("Plain text");
+    }).catch(error => {
+      if (!disposed) {
+        const detail = error instanceof Error ? error.message : String(error);
+        status.textContent = pluginText("Syntax highlighting unavailable: {detail}", { detail });
+      }
     });
   }
 

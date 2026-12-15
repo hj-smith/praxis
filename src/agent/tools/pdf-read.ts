@@ -26,8 +26,16 @@ import { safeFetch } from "./safe-fetch.ts";
 const USER_AGENT =
 	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 const FETCH_TIMEOUT_MS = 60_000;
-/** PDFs run bigger than pages — arxiv papers routinely 5-20 MB. */
-const MAX_PDF_BYTES = 25 * 1024 * 1024;
+const PDF_HEADER = [0x25, 0x50, 0x44, 0x46, 0x2d] as const; // %PDF-
+
+/** PDF spec allows %PDF- anywhere within the first 1024 bytes. */
+function hasPdfSignature(bytes: Uint8Array): boolean {
+	const limit = Math.min(bytes.length, 1024) - PDF_HEADER.length;
+	for (let i = 0; i <= limit; i++) {
+		if (PDF_HEADER.every((b, offset) => bytes[i + offset] === b)) return true;
+	}
+	return false;
+}
 
 /** The pdf-reader doctrine's size classes, by page count. */
 function sizeClass(pageCount: number): "short" | "medium" | "long" {
@@ -40,7 +48,6 @@ function sizeClass(pageCount: number): "short" | "medium" | "long" {
 function flaggedPages(info: Awaited<ReturnType<typeof pdfInfo>>): number[] {
 	return info.pages
 		.filter((p) => p.math_density >= 0.03 || p.image_count > 0)
-		.slice(0, 30)
 		.map((p) => p.page);
 }
 
@@ -121,21 +128,19 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 					});
 					if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
 					const contentType = resp.headers.get("content-type") ?? "";
-					if (!/application\/pdf/i.test(contentType) && !/\.pdf(\?|$)/i.test(parsedPathname(url))) {
-						throw new Error(`Not a PDF (content-type ${contentType.split(";")[0] || "unknown"})`);
-					}
-					const declared = Number(resp.headers.get("content-length") ?? 0);
-					if (declared > MAX_PDF_BYTES) throw new Error("PDF too large (over 25 MB)");
 					const bytes = new Uint8Array(await resp.arrayBuffer());
 					if (bytes.length === 0) throw new Error("Empty response");
-					if (bytes.length > MAX_PDF_BYTES) throw new Error("PDF too large (over 25 MB)");
+					if (!hasPdfSignature(bytes)) {
+						throw new Error(`Not a PDF (missing %PDF- header; content-type ${contentType.split(";")[0] || "unknown"})`);
+					}
 					const filePath = path.join(dir, pdfFileName(url));
 					await fs.writeFile(filePath, bytes);
 					try {
 						await pdfProbe(filePath);
-					} catch {
+					} catch (probeErr) {
 						await fs.rm(filePath, { force: true });
-						throw new Error("The download is not a readable PDF");
+						const detail = probeErr instanceof Error ? probeErr.message : String(probeErr);
+						throw new Error(`The download is not a readable PDF: ${detail}`);
 					}
 					const info = await pdfInfo(filePath);
 					const summary: PdfFetchSummary = {
@@ -211,12 +216,4 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 			}),
 		},
 	};
-}
-
-function parsedPathname(url: string): string {
-	try {
-		return new URL(url).pathname;
-	} catch {
-		return "";
-	}
 }

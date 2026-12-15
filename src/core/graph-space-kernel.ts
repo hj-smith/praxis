@@ -29,8 +29,8 @@ export type SpaceGeometry = {
 	parents: Float32Array;
 	importance: Float32Array;
 	levels: Float32Array;
-	labels: { id: string; name: string; point: number; kind: "node" | SpaceRegion["kind"]; count: number; members?: number[]; finance?: boolean }[];
-	finance: Uint8Array;
+	labels: { id: string; name: string; point: number; kind: "node" | SpaceRegion["kind"]; count: number; members?: number[]; domain?: number }[];
+	domains: Uint16Array;
 	ids: string[];
 	edges: SpaceEdge[];
 	width: number;
@@ -82,7 +82,13 @@ export function buildSpaceGeometry(input: SpaceInput, anatomy: BrainAnatomy): Sp
 	const edges: SpaceEdge[] = [];
 	const plateByMember = new Map<number, string>();
 	const regionIndex = new Map<string, number>();
-	const finance = new Uint8Array(nodes.length);
+	const continentRank = new Map(
+		regions.filter(({ kind }) => kind === "continent")
+			.sort((a, b) => b.members.length - a.members.length || a.id.localeCompare(b.id))
+			.map((region, index) => [region.id, index] as const),
+	);
+	const domains = new Uint16Array(nodes.length);
+	const assignedDomain = new Uint8Array(nodes.length);
 	for (const region of regions) {
 		const members = region.members.flatMap((id) => nodeIndex.has(id) ? [nodeIndex.get(id)!] : []);
 		if (!members.length) continue;
@@ -95,9 +101,16 @@ export function buildSpaceGeometry(input: SpaceInput, anatomy: BrainAnatomy): Sp
 		positions.push(...center); parents.push(...center); levels.push(0);
 		ids.push(region.id);
 		regionIndex.set(region.id, point);
-		const financial = region.kind === "continent" && /货币|金融|finance|monetary|banking/i.test(region.name);
-		if (financial) for (const index of members) finance[index] = 1;
-		labels.push({ id: region.id, name: region.name, point, kind: region.kind, count: members.length, members, finance: financial });
+		const domain = region.kind === "continent" ? continentRank.get(region.id) : undefined;
+		if (domain !== undefined) {
+			for (const index of members) {
+				if (!assignedDomain[index]) {
+					assignedDomain[index] = 1;
+					domains[index] = domain;
+				}
+			}
+		}
+		labels.push({ id: region.id, name: region.name, point, kind: region.kind, count: members.length, members, ...(domain !== undefined ? { domain } : {}) });
 	}
 	const bundles = new Map<string, SpaceEdge>();
 	for (const chain of validChains) {
@@ -168,7 +181,7 @@ export function buildSpaceGeometry(input: SpaceInput, anatomy: BrainAnatomy): Sp
 	}
 	const brain = buildBrainGeometry(input, { ids, labels, edges }, birthParent, anatomy);
 	return { positions: Float32Array.from(positions), parents: Float32Array.from(parents), brain,
-		levels: Float32Array.from(levels), importance: Float32Array.from(importance), ids, edges, labels, finance, width, depth, maxLevel, ridges, washes };
+		levels: Float32Array.from(levels), importance: Float32Array.from(importance), ids, edges, labels, domains, width, depth, maxLevel, ridges, washes };
 }
 
 export type TerrainInput = {
@@ -198,7 +211,7 @@ export function buildSpaceTerrain({ geometry, active, chains, learning, due }: T
 		const y = (geometry.positions[i * 3 + 2]! + depth / 2) / stepY;
 		const centerX = Math.round(x), centerY = Math.round(y);
 		const level = elevation.level / Math.max(geometry.maxLevel, 1);
-		const learned = learning[i]!, amber = due[i]!, blue = geometry.finance[i] ? Math.max(0.55, learned) : 0;
+		const learned = learning[i]!, amber = due[i]!, secondary = geometry.domains[i] ? Math.max(0.55, learned) : 0;
 		for (let iy = Math.max(0, centerY - ry); iy <= Math.min(side - 1, centerY + ry); iy++) {
 			const dy = ((iy - y) * stepY / TERRAIN_RADIUS) ** 2;
 			for (let ix = Math.max(0, centerX - rx); ix <= Math.min(side - 1, centerX + rx); ix++) {
@@ -211,7 +224,7 @@ export function buildSpaceTerrain({ geometry, active, chains, learning, due }: T
 				field[at * 4]! += weight * (level ** 1.20);
 				field[at * 4 + 1] = Math.max(field[at * 4 + 1]!, inkWeight * learned);
 				field[at * 4 + 2] = Math.max(field[at * 4 + 2]!, inkWeight * amber);
-				field[at * 4 + 3] = Math.max(field[at * 4 + 3]!, inkWeight * blue);
+				field[at * 4 + 3] = Math.max(field[at * 4 + 3]!, inkWeight * secondary);
 			}
 		}
 	}
@@ -232,4 +245,52 @@ export function sampleSpaceTerrain(field: Float32Array, width: number, depth: nu
 	const a = field[offset]! * (1 - tx) + field[offset + 4]! * tx;
 	const b = field[offset + TERRAIN_SIZE * 4]! * (1 - tx) + field[offset + (TERRAIN_SIZE + 1) * 4]! * tx;
 	return (a * (1 - ty) + b * ty) * SPACE_HEIGHT;
+}
+
+const isJunction = (id: string) => id.startsWith("arg_");
+
+/** Pure upstream + downstream causal cone (including co-premises on traversed arg_ junctions). */
+export function computeGraphSpaceLineage(
+	selectedId: string,
+	edges: ReadonlyArray<{ from: string; to: string }>,
+): Set<string> {
+	const cone = new Set<string>([selectedId]);
+	const incoming = new Map<string, string[]>();
+	const outgoing = new Map<string, string[]>();
+	for (const { from, to } of edges) {
+		const inc = incoming.get(to) ?? [];
+		inc.push(from);
+		incoming.set(to, inc);
+		const out = outgoing.get(from) ?? [];
+		out.push(to);
+		outgoing.set(from, out);
+	}
+	const upQueue = [selectedId];
+	const seenUp = new Set<string>([selectedId]);
+	while (upQueue.length > 0) {
+		const cur = upQueue.shift()!;
+		for (const prev of incoming.get(cur) ?? []) {
+			cone.add(prev);
+			if (!seenUp.has(prev)) {
+				seenUp.add(prev);
+				upQueue.push(prev);
+			}
+		}
+	}
+	const downQueue = [selectedId];
+	const seenDown = new Set<string>([selectedId]);
+	while (downQueue.length > 0) {
+		const cur = downQueue.shift()!;
+		for (const next of outgoing.get(cur) ?? []) {
+			cone.add(next);
+			if (isJunction(next)) {
+				for (const coPremise of incoming.get(next) ?? []) cone.add(coPremise);
+			}
+			if (!seenDown.has(next)) {
+				seenDown.add(next);
+				downQueue.push(next);
+			}
+		}
+	}
+	return cone;
 }

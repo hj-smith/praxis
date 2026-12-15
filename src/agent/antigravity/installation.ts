@@ -5,6 +5,7 @@ import { posix, win32 } from "node:path";
 import { externalCliEnv } from "../../core/auth-env.ts";
 import type { AntigravityStatus } from "../../core/contracts/antigravity.ts";
 import { stopProcessTree } from "./process-tree.ts";
+import { setAntigravityDynamicModels } from "./provider.ts";
 
 export function resolveAntigravityBinary(
 	env: Record<string, string | undefined>,
@@ -37,7 +38,11 @@ export function parseAntigravityStatus({ ok, stdout, stderr, error }: ModelsOutp
 		const [id, label] = line.split("\t").map(field => field.trim());
 		return id && label ? [{ id, label }] : [];
 	});
-	return ok && models.length ? { state: "ready", models } : { state: "check-failed", ...(error || stderr.trim() ? { error: error || stderr.trim() } : {}) };
+	if (ok && models.length) {
+		setAntigravityDynamicModels(models);
+		return { state: "ready", models };
+	}
+	return { state: "check-failed", ...(error || stderr.trim() ? { error: error || stderr.trim() } : {}) };
 }
 
 function readModels(binary: string): Promise<ModelsOutput> {

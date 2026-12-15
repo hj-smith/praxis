@@ -410,23 +410,22 @@ async function nameRegions(
 
 	await runNamingPass(targetContinents, targetPlates);
 
-	// One targeted retry if the model omitted or produced an invalid label for any region
 	const missingContinents = targetContinents.filter(
 		(c) => !sanitizeRegionLabel(nextCache.continents[c.id]?.label ?? "") || nextCache.continents[c.id]?.namedBy !== "model",
 	);
 	const missingPlates = targetPlates.filter(
 		(p) => !sanitizeRegionLabel(nextCache.plates[p.id]?.label ?? "") || nextCache.plates[p.id]?.namedBy !== "model",
 	);
-	if ((missingContinents.length > 0 || missingPlates.length > 0) && !signal.aborted) {
-		try {
-			await runNamingPass(missingContinents, missingPlates);
-		} catch (err) {
-			console.warn("[graph-regions] missing-region retry pass failed:", err instanceof Error ? err.message : String(err));
-		}
-	}
 
 	stores.graphStore.writeRegionLabels(nextCache, locale);
-	namingRuntimeState().lastAttempt.delete(`${locale}:${regions.fingerprint}`);
+	if (missingContinents.length === 0 && missingPlates.length === 0) {
+		namingRuntimeState().lastAttempt.delete(`${locale}:${regions.fingerprint}`);
+	} else {
+		console.warn(
+			"[graph-regions] some regions still lack model labels (keeping cooldown; retry on demand):",
+			{ continents: missingContinents.map((c) => c.id), plates: missingPlates.map((p) => p.id) },
+		);
+	}
 	emit("record-changed", { chatId: "graph" });
 	return partitionFor({ ...input, cachedLabels: nextCache }, locale);
 }

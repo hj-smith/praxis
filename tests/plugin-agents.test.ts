@@ -82,8 +82,9 @@ test("send launches server-owned work promptly, preserves native content, dedupl
 	const accepted = await f.service.send(id, "Plugin-authored task", { requestId: "one", purpose: "background" });
 	assert.equal(accepted.status, "running");
 	assert.equal(f.store.get(id)?.messages[0]?.role, "user");
-	assert.equal((await f.service.send(id, "retry", { requestId: "one" })).messages.length, 1);
-	await assert.rejects(f.service.send(id, "concurrent", { requestId: "two" }), /busy/);
+	// Same requestId + same text deduplicates idempotently; same requestId + different text rejects.
+	assert.equal((await f.service.send(id, "Plugin-authored task", { requestId: "one" })).messages.length, 1);
+	await assert.rejects(f.service.send(id, "different text", { requestId: "one" }), /different input/);
 	let views = 0;
 	const detach = f.service.subscribe(id, (s) => { views++; s.messages.length = 0; });
 	detach();
@@ -116,12 +117,12 @@ test("mixed/multiple input calls persist no placeholders and wait for every vali
 	assert.equal(f.contexts.length, 1);
 	await assert.rejects(f.service.answer(id, "ask_b", { answer: 1 }, { requestId: "bad" }), /Invalid answer/);
 	assert(!f.service.get(id).acceptedInputs.includes("bad"));
-	await assert.rejects(f.service.send(id, "Skip", { requestId: "skip" }), /pending/);
 	await assert.rejects(f.service.run(id, { requestId: "resume" }), /pending/);
 	await f.service.answer(id, "ask_b", { answer: "B" }, { requestId: "b" });
 	assert.equal(f.service.get(id).status, "waiting");
 	assert.equal(f.contexts.length, 1);
-	await f.service.answer(id, "ask_b", { answer: "retry" }, { requestId: "b" });
+	await f.service.answer(id, "ask_b", { answer: "B" }, { requestId: "b" });
+	await assert.rejects(f.service.answer(id, "ask_b", { answer: "conflict" }, { requestId: "b" }), /different input/);
 	await f.service.answer(id, "ask_a", { answer: "A" }, { requestId: "a" });
 	const final = await settled(f.service, id);
 	assert.equal(final.status, "idle");
@@ -208,7 +209,10 @@ test("calls are persisted before side effects and completed siblings checkpoint 
 	await restarted.send(id, "Explicit plugin recovery task", { requestId: "recovery", purpose: "background" });
 	await settled(restarted, id);
 	assert.equal(executions, 2);
-	assert(!JSON.stringify(next.contexts[0]).includes('"toolCall"'), "incomplete old batch omitted only from model context");
+	const serializedContext = JSON.stringify(next.contexts[0]);
+	assert.ok(serializedContext.includes('"id":"quick"'), "already-paired completed tool call stays in model context");
+	assert.ok(!serializedContext.includes('"id":"slow"'), "unresolved tool call is omitted from assistant tool calls");
+	assert.ok(serializedContext.includes("slow(slow)"), "unresolved tool call is explicitly noted");
 	assert(restarted.get(id).messages.some((m) => m.role === "assistant" && m.content.some((c) => c.type === "toolCall")), "native history retained");
 });
 
@@ -412,8 +416,10 @@ test("identifier guards cover operations and store paths; corrupt records fail v
 		await assert.rejects(f.service.send(invalid, "Go", { requestId: "x" }), /Invalid/);
 		await assert.rejects(f.service.run(invalid, { requestId: "x" }), /Invalid/);
 		await assert.rejects(f.service.answer(invalid, "call", "answer", { requestId: "x" }), /Invalid/);
-		await assert.rejects(f.service.send(id, "Go", { requestId: invalid }), /Invalid/);
 		assert.throws(() => f.store.get(invalid), /Invalid/);
+	}
+	for (const badReqId of ["", "   ", "req\x00id"]) {
+		await assert.rejects(f.service.send(id, "Go", { requestId: badReqId }), /Invalid request id/);
 	}
 	assert.deepEqual(readdirSync(join(f.directory, "agents")), [`${id}.json`]);
 	const saved = readFileSync(join(f.directory, "agents", `${id}.json`), "utf8");

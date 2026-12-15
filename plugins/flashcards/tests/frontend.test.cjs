@@ -231,13 +231,13 @@ test('deck panel groups search, Create deck, selection and tree separately from 
   } finally { h.dispose(); }
 });
 
-test('file chooser is independent of graph selection, single-file unrestricted and cancellation never starts conversion', async () => {
+test('file chooser is independent of graph selection, multi-file enabled and cancellation never starts conversion', async () => {
   const h = await setup();
   try {
     const button = buttonNamed(h.app, fileButtonLabel); assert.ok(button); assert.equal(button.disabled, false);
     assert.equal(buttonNamed(h.app, 'Generate').disabled, true);
     const input = fileInput(h); assert.ok(input.hidden || input.closest('[hidden]'));
-    assert.equal(input.hasAttribute('multiple'), false); assert.equal(input.getAttribute('accept') || '', '');
+    assert.equal(input.multiple, true); assert.equal(input.getAttribute('accept') || '', '');
     let openings = 0; input.addEventListener('click', () => openings++);
     click(h, fileButtonLabel); assert.equal(openings, 1);
     input.dispatchEvent(new document.defaultView.Event('cancel')); chooseFiles(h, []); await flush();
@@ -247,13 +247,17 @@ test('file chooser is independent of graph selection, single-file unrestricted a
   } finally { h.dispose(); }
 });
 
-test('older hosts disable file conversion with an update hint but keep graph generation and review available', async () => {
+test('older hosts without PDF converter still allow text/Markdown file import and only reject PDF files', async () => {
   const h = await setup(h => { delete h.ctx.documents; });
   try {
-    const fileButton = buttonNamed(h.app, fileButtonLabel); assert.ok(fileButton); assert.ok(fileButton.disabled);
-    assert.match(`${fileButton.title} ${h.app.textContent}`, /update LearnHarness/i);
+    const fileButton = buttonNamed(h.app, fileButtonLabel); assert.ok(fileButton); assert.equal(fileButton.disabled, false);
+    chooseFiles(h, [new File(['# Plain notes\n\nBody'], 'Notes.md', { type: 'text/markdown' })]); await flush();
+    assert.equal(operationCalls(h, 'preflight-file').length, 1);
+    click(h, 'Cancel', document.querySelector('[role=dialog]')); await flush();
+    chooseFiles(h, [uploadedFile('Lecture.pdf')]); await flush();
+    assert.match(h.app.querySelector('[role=alert]').textContent, /update LearnHarness.*PDF/i);
     click(h, 'Pick nodes'); click(h, 'Generate'); await flush();
-    assert.equal(operationCalls(h, 'preflight').length, 1); assert.equal(operationCalls(h, 'preflight-file').length, 0);
+    assert.equal(operationCalls(h, 'preflight').length, 1);
     click(h, 'Cancel', document.querySelector('[role=dialog]'));
     click(h, 'Review', rowNode(h, 'deck:d1')); await flush();
     assert.equal(operationCalls(h, 'next-review').length, 1);
@@ -276,14 +280,18 @@ test('file loading disables both generation routes through refreshes, then recov
   } finally { h.dispose(); }
 });
 
-test('file conversion rejects multiple files before host conversion and remains reusable', async () => {
+test('file conversion supports multiple selected files sequentially and queues each on Start', async () => {
   const h = await setup();
   try {
-    chooseFiles(h, [uploadedFile('One.pdf'), uploadedFile('Two.pdf')]); await flush();
-    assert.equal(h.conversions.length, 0); assert.equal(operationCalls(h, 'preflight-file').length, 0);
-    assert.match(h.app.querySelector('[role=alert]').textContent, /one|single|1.*file/i);
+    chooseFiles(h, [uploadedFile('One.pdf'), uploadedFile('Two.pdf')]); await flush(); await flush();
+    assert.equal(h.conversions.length, 2);
+    assert.equal(operationCalls(h, 'preflight-file').length, 2);
+    const confirmation = document.querySelector('[role=dialog]'); assert.ok(confirmation);
+    assert.ok(confirmation.textContent.includes('One.pdf'));
+    assert.ok(confirmation.textContent.includes('Two.pdf'));
+    click(h, 'Start', confirmation); await flush();
+    assert.equal(operationCalls(h, 'start-generation').length, 2);
     assert.equal(buttonNamed(h.app, fileButtonLabel).disabled, false);
-    chooseFiles(h, [uploadedFile()]); await flush(); assert.equal(h.conversions.length, 1);
   } finally { h.dispose(); }
 });
 
@@ -879,11 +887,13 @@ test('settings parse minutes/hours, retain failed drafts and use acknowledged va
     assert.deepEqual(h.calls.find(([op]) => op === 'save-settings')[1].learningSteps, [1, 60]);
     assert.equal(find('learningSteps').value, '1m 60m');
     const { type, min, max, step } = find('retention');
-    assert.deepEqual({ type, min, max, step }, { type: 'slider', min: 70, max: 99, step: 1 });
-    await find('retention').onChange(min); assert.equal(h.state.settings.retention, .7);
-    await find('retention').onChange(max); assert.equal(h.state.settings.retention, .99);
+    assert.deepEqual({ type, min, max, step }, { type: 'slider', min: 1, max: 100, step: 1 });
+    await find('retention').onChange(65); assert.equal(h.state.settings.retention, .65);
+    await find('retention').onChange(max); assert.equal(h.state.settings.retention, 1);
+    await find('learningSteps').onChange('10m 10m 1d');
+    assert.deepEqual(h.calls.at(-1)[1].learningSteps, [10, 10, 1440]);
     const before = h.calls.filter(([op]) => op === 'save-settings').length;
-    await assert.rejects(find('learningSteps').onChange('10m 1m'), /increasing/);
+    await assert.rejects(find('learningSteps').onChange('0m'), /positive whole minutes/);
     assert.equal(h.calls.filter(([op]) => op === 'save-settings').length, before);
     h.overrides['save-settings'] = async () => { throw new Error('Disk full'); };
     await assert.rejects(find('dayStart').onChange(7), /Disk full/);
@@ -1225,16 +1235,37 @@ test('visible waiting review owns exactly one timer and clears it on host close 
   } finally { global.setTimeout = realSet; global.clearTimeout = realClear; h.dispose(); }
 });
 
-test('search keeps native hierarchy and disables ordering through menu items', async () => {
+test('search keeps native hierarchy and allows ordering within original list boundaries', async () => {
   const h = await setup();
   try {
     const search = h.app.querySelector('input[type=search]'); change(search, 'Fact');
-    for (const id of ['deck:d1', 'deck:d1:p:p1', 'deck:d1:p:p1:cue:c1']) {
-      const popup = menu(h, id); const controls = [...popup.querySelectorAll('button')].filter(button => /^Move (up|down)$/.test(button.textContent));
-      assert.equal(controls.length, 2); assert.ok(controls.every(button => button.disabled));
-      h.handles.findLast(handle => handle.kind === 'menu').dispose();
-    }
-    assert.equal(h.calls.some(([op]) => op === 'reorder'), false);
+    const deckPopup = menu(h, 'deck:d1');
+    const [deckUp, deckDown] = [...deckPopup.querySelectorAll('button')].filter(button => /^Move (up|down)$/.test(button.textContent));
+    assert.equal(deckUp.disabled, true, 'first deck still respects top boundary');
+    assert.equal(deckDown.disabled, false, 'search does not disable valid reorder');
+    deckDown.click(); await flush();
+    assert.deepEqual(h.calls.findLast(([op]) => op === 'reorder')[1], { kind: 'deck', id: 'd1', direction: 1 });
+  } finally { h.dispose(); }
+});
+
+test('manual propositions can be renamed inline and empty-answer cues can be practiced freely', async () => {
+  const h = await setup();
+  try {
+    click(h, 'Create card', rowNode(h, 'deck:d2'));
+    const dialog = document.querySelector('[role=dialog]');
+    const [name, question] = dialog.querySelectorAll('.fc-field .fc-input');
+    change(name, 'Open prompt'); change(question, 'Explain FSRS');
+    click(h, 'Save', dialog); await flush();
+    const manual = h.state.propositions.find(p => p.origin === 'manual');
+    const propRow = rowNode(h, `deck:d2:p:${manual.id}`);
+    click(h, 'Open prompt', propRow);
+    const input = propRow.querySelector('input[aria-label="Proposition name"]');
+    assert.ok(input);
+    change(input, 'Renamed prompt'); key(input, 'Enter'); await flush();
+    assert.deepEqual(operationCalls(h, 'save-proposition')[0][1], { id: manual.id, name: 'Renamed prompt' });
+    select(h, `deck:d2:p:${manual.id}:cue:${manual.cues[0].id}`);
+    click(h, 'Practice selected'); await flush();
+    assert.ok(surfaceRoot(h).querySelector('.fc-review-card').textContent.includes('Explain FSRS'));
   } finally { h.dispose(); }
 });
 

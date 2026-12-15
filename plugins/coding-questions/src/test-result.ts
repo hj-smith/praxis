@@ -3,6 +3,7 @@ export type CodingTests = {
   program: string;
   args: string[];
   code: string;
+  timeoutMs?: number;
 };
 
 /** A test-process observation, never a claim that the learner's code is correct. */

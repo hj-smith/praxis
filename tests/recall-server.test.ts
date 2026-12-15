@@ -220,16 +220,20 @@ describe("recall index and local feedback", () => {
 		assert.ok(f.cache.readFeedback()[0]!.tokens.length > 0);
 	});
 
-	it("does not recommend source chunks already represented in the graph", async () => {
+	it("ranks novel source chunks ahead of material already represented in the graph without excluding it", async () => {
 		const f = await fixture();
 		f.chat("环氧树脂固化");
 		await f.source("known.md", "# 交联收缩\n环氧树脂固化时，交联使分子靠近而体积收缩。");
+		await f.source("novel.md", "# 环氧树脂固化工艺\n环氧树脂固化时的升温阶梯与后固化保温时间。");
 		f.nodes.push({ id: "n_known", name: "交联收缩", statement: "交联使分子靠近而体积收缩", aliases: [],
 			createdAt: "2026-11-10T00:00:00Z", provenance: [] });
-		assert.deepEqual(await f.service.suggestions(), []);
+		const ranked = await f.service.suggestions();
+		assert.equal(ranked.length, 2);
+		assert.ok(ranked[0]!.id.startsWith("src_novel"), "novel source ranks first");
+		assert.ok(ranked.some((item) => item.id.startsWith("src_known")), "similar source remains reachable instead of hard-excluded");
 	});
 
-	it("fills the suggestions with distinct hits after skipping higher ranked material covered by the graph", async (t) => {
+	it("returns all ranked distinct suggestions beyond 3 while ranking novel material ahead of covered material", async (t) => {
 		const f = await fixture();
 		t.after(() => fs.rm(f.directory, { recursive: true, force: true }));
 		f.chat("fatigue resistance crack growth cyclic load stress");
@@ -240,13 +244,11 @@ describe("recall index and local feedback", () => {
 			await f.source(`covered-${id}.md`, "fatigue resistance fatigue resistance crack growth cyclic load stress");
 			await f.source(`novel-${id}.md`, `fatigue resistance additional method ${id}`);
 		}
-		const ranking = await f.service.recall("fatigue resistance crack growth cyclic load stress", 7);
-		assert.ok(ranking.filter((result) => result.kind === "source").slice(0, 3)
-			.every((result) => result.id.startsWith("src_covered")));
 		const suggestions = await f.service.suggestions();
-		assert.equal(suggestions.length, 3);
-		assert.equal(new Set(suggestions.map((result) => result.id)).size, 3);
-		assert.ok(suggestions.every((result) => result.id.startsWith("src_novel")));
+		assert.equal(suggestions.length, 6);
+		assert.equal(new Set(suggestions.map((result) => result.id)).size, 6);
+		const limited = await f.service.suggestions(3);
+		assert.equal(limited.length, 3);
 	});
 
 	it("removing a library source also excludes its imported origin while an explicit re-add restores it", async () => {

@@ -25,15 +25,14 @@ import {
 } from "../cli-sessions.ts";
 import { toClaudeInput } from "../claude-code/transcript.ts";
 import { BRIDGE_SERVER_NAME, createToolBridge, type PendingToolCall, type ToolBridge } from "../claude-code/tool-bridge.ts";
-import { parseAntigravityLine, type AntigravityUsage } from "./cli-events.ts";
+import { parseAntigravityLine, type AntigravityUsage, type AntigravityUsageField } from "./cli-events.ts";
 import { getAntigravityBinary } from "./installation.ts";
 import { stopProcessTree } from "./process-tree.ts";
 import { antigravityModelArg } from "./provider.ts";
 import {
-	ANTIGRAVITY_REBUILD_TARGET,
 	antigravityDeltaPrompt,
 	antigravityInputFrames,
-	fitAntigravityPrompt,
+	antigravityPrompt,
 	formatAntigravityConversation,
 	isAntigravitySessionLostError,
 } from "./input.ts";
@@ -107,9 +106,26 @@ class Turn {
 		this.start();
 		const block = this.message.content[this.textIndex];
 		const streamed = block?.type === "text" ? block.text : "";
-		if (response.startsWith(streamed)) this.text(response.slice(streamed.length));
+		if (response && response !== streamed) {
+			if (response.startsWith(streamed)) {
+				this.text(response.slice(streamed.length));
+			} else if (block?.type === "text") {
+				// Final response revised or replaced the streamed prefix — adopt the final text
+				// so delivered stream and persisted message stay identical.
+				block.text = response;
+				this.emittedOutput = true;
+			} else {
+				this.text(response);
+			}
+		}
 		this.endText();
-		Object.assign(this.message.usage, usage);
+		const usagePatch: Partial<AssistantMessage["usage"]> = {};
+		if (usage.input !== undefined) usagePatch.input = usage.input;
+		if (usage.output !== undefined) usagePatch.output = usage.output;
+		if (usage.cacheRead !== undefined) usagePatch.cacheRead = usage.cacheRead;
+		if (usage.cacheWrite !== undefined) usagePatch.cacheWrite = usage.cacheWrite;
+		if (usage.totalTokens !== undefined) usagePatch.totalTokens = usage.totalTokens;
+		Object.assign(this.message.usage, usagePatch);
 		this.done("stop");
 	}
 
@@ -185,7 +201,9 @@ export function createAntigravityStream(
 		let stderr = "";
 		const frames = antigravityInputFrames(prompt);
 		let frameIndex = 0;
-		const usage: AntigravityUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+		const usage: AntigravityUsage = {};
+		const missingUsage = new Set<AntigravityUsageField>();
+		const USAGE_FIELDS: readonly AntigravityUsageField[] = ["input", "output", "cacheRead", "cacheWrite"];
 		const finalFrame = () => frameIndex === frames.length - 1;
 		const sendFrame = () => {
 			const line = JSON.stringify({ event: "user", message: { role: "user", content: frames[frameIndex] } }) + "\n";
@@ -259,7 +277,11 @@ export function createAntigravityStream(
 			if (options?.signal?.aborted) { abort(); return; }
 			bridge = await createToolBridge(input.tools, {
 				onCall: publishCalls,
-				onError: () => { turn?.fail(FAILED); dispose(true); },
+				onError: (error) => {
+					const detail = error instanceof Error ? error.message : String(error);
+					turn?.fail(detail || FAILED);
+					dispose(true);
+				},
 			}, "antigravity");
 			const agents = join(cwd, ".agents");
 			const settings = join(cwd, "settings.json");
@@ -285,12 +307,20 @@ export function createAntigravityStream(
 			}
 			closed = new Promise<void>((resolve) => child!.once("close", resolve));
 			child.once("error", error => { turn?.fail(error.message); dispose(true); });
-			child.stdin.on("error", () => { /* The process exit supplies the failure. */ });
-			child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4096); });
+			child.stdin.on("error", (error) => {
+				const detail = error instanceof Error ? error.message : String(error);
+				stderr += (stderr ? "\n" : "") + `[stdin error] ${detail}`;
+			});
+			child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
 			const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
 			lines.on("line", (line) => {
 				const event = parseAntigravityLine(line);
 				if (!event || closing || result) return;
+				if (event.type === "malformed") {
+					turn?.fail(`Antigravity CLI emitted malformed JSONL: ${event.error} (${event.line.slice(0, 200)})`);
+					dispose(true);
+					return;
+				}
 				if (event.type === "start") {
 					if (event.conversationId) conversationId = event.conversationId;
 					turn?.start();
@@ -298,7 +328,14 @@ export function createAntigravityStream(
 				if (event.type === "text" && finalFrame()) turn?.text(event.text);
 				if (event.type === "result") {
 					if (event.conversationId) conversationId = event.conversationId;
-					for (const field of Object.keys(usage) as Array<keyof AntigravityUsage>) usage[field] += event.usage[field];
+					for (const field of USAGE_FIELDS) {
+						const val = event.usage[field];
+						if (val !== undefined) usage[field] = (usage[field] ?? 0) + val;
+						else missingUsage.add(field);
+					}
+					const knownTotal = USAGE_FIELDS.reduce((sum, f) => sum + (usage[f] ?? 0), 0);
+					if (USAGE_FIELDS.some((f) => usage[f] !== undefined)) usage.totalTokens = knownTotal;
+					if (missingUsage.size > 0) usage.missingFields = [...missingUsage];
 					if (!finalFrame()) {
 						if (!event.ok) {
 							result = event;
@@ -311,7 +348,7 @@ export function createAntigravityStream(
 					}
 					result = { ...event, usage };
 					exitTimer = setTimeout(() => {
-						turn?.fail(FAILED);
+						turn?.fail(`Antigravity CLI did not exit within ${EXIT_TIMEOUT / 1000}s after result.${stderr.trim() ? ` stderr: ${stderr.trim()}` : ""}`);
 						dispose(true);
 					}, EXIT_TIMEOUT);
 					exitTimer.unref();
@@ -339,11 +376,14 @@ export function createAntigravityStream(
 				const combinedError = `${result?.error ?? ""}\n${stderr}`;
 				// If a resumed CLI session disappeared (restart/expiry/purge) before
 				// any output reached the user, drop the stale cursor and rebuild a
-				// fresh CLI session transparently with the same model.
+				// fresh CLI session with the full conversation (chunked via frames).
 				if (resumeSessionId && options?.sessionId && turn && !turn.emittedOutput && isAntigravitySessionLostError(combinedError) && !options.signal?.aborted) {
-
+					console.warn(`[antigravity] resumed session ${resumeSessionId} not found (${combinedError.trim()}); rebuilding fresh session with full conversation history`);
 					store().delete("antigravity", options.sessionId);
-					const rebuilt = fitAntigravityPrompt(input.systemPrompt, latestMessages, ANTIGRAVITY_REBUILD_TARGET);
+					const fullPrompt = antigravityPrompt(
+						input.systemPrompt,
+						formatAntigravityConversation(latestMessages.filter((message) => message.role !== "system")),
+					);
 
 					const activeTurn = turn;
 					turn = undefined;
@@ -353,7 +393,7 @@ export function createAntigravityStream(
 						model,
 						input,
 						messages: latestMessages,
-						prompt: rebuilt.prompt,
+						prompt: fullPrompt,
 						configHash,
 						options,
 					}).catch(error => activeTurn.fail(error instanceof Error ? error.message : String(error)));
@@ -399,7 +439,7 @@ export function createAntigravityStream(
 
 			const prompt = matched
 				? antigravityDeltaPrompt(formatAntigravityConversation(context.messages.filter((message) => message.role !== "system").slice(matched.syncedCount)))
-				: fitAntigravityPrompt(input.systemPrompt, context.messages).prompt;
+				: antigravityPrompt(input.systemPrompt, formatAntigravityConversation(context.messages.filter((message) => message.role !== "system")));
 			void start({
 				turn,
 				model: modelArg,

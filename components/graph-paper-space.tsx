@@ -10,6 +10,8 @@ import type { SpaceWorkerReply, SpaceWorkerRequest } from "./graph-space.worker"
 type Props = {
 	input: SpaceInput;
 	worker: Worker | null;
+	workerError?: string | null;
+	onRetry?: () => void;
 	paint: SpacePaint;
 	shape: SpaceShape;
 	onShape: (shape: SpaceShape) => void;
@@ -41,6 +43,8 @@ export function GraphPaperSpace(props: Props) {
 	const renderer = useRef<PaperGraphSpace>(null);
 	const current = useRef(props);
 	const [ready, setReady] = useState(false);
+	const [renderError, setRenderError] = useState<string | null>(null);
+	const [retryAttempt, setRetryAttempt] = useState(0);
 	current.current = props;
 	const geometry = useRef<SpaceGeometry>(null);
 	const worker = useRef<Worker>(null);
@@ -76,6 +80,7 @@ export function GraphPaperSpace(props: Props) {
 
 	useEffect(() => {
 		if (!host.current || !labels.current || !dueCanvas.current) return;
+		setRenderError(null);
 		let view: PaperGraphSpace;
 		try {
 			view = new PaperGraphSpace(host.current, labels.current, dueCanvas.current, current.current.shape, {
@@ -83,18 +88,18 @@ export function GraphPaperSpace(props: Props) {
 				context: (id, point) => current.current.onContext(id, point),
 				lift: () => current.current.onShape("mountain"),
 				ready: () => setReady(true),
-				lost: () => current.current.onUnavailable(),
+				lost: () => setRenderError("三维渲染上下文已丢失（WebGL context lost），请重试或切回平面图。"),
 				area: (ids) => current.current.onArea(ids),
 			}, current.current.camera.current);
 		} catch (error) {
 			console.error(error);
-			current.current.onUnavailable();
+			setRenderError(`三维渲染初始化失败：${error instanceof Error ? error.message : String(error)}`);
 			return;
 		}
 		renderer.current = view;
 		view.setPaint(current.current.paint);
 		return () => { current.current.camera.current = view.getCamera(); renderer.current = null; view.dispose(); };
-	}, []);
+	}, [retryAttempt]);
 
 	useEffect(() => {
 		const job = props.worker;
@@ -104,7 +109,8 @@ export function GraphPaperSpace(props: Props) {
 		generation.current = expected;
 		const onError = (event: ErrorEvent) => {
 			console.error(event.error ?? event.message);
-			current.current.onUnavailable();
+			const message = event.error instanceof Error ? event.error.message : event.message || "三维图谱工作线程发生未知错误。";
+			setRenderError(`三维图谱几何构建失败：${message}`);
 		};
 		const onMessage = ({ data }: MessageEvent<SpaceWorkerReply>) => {
 			if (data.generation !== expected) return;
@@ -128,7 +134,7 @@ export function GraphPaperSpace(props: Props) {
 			job.removeEventListener("error", onError);
 			geometry.current = null; worker.current = null; pending.current = null; working.current = false;
 		};
-	}, [props.input, props.worker]);
+	}, [props.input, props.worker, retryAttempt]);
 	useEffect(() => { renderer.current?.setPaint(props.paint); queueTerrain(); }, [props.paint]);
 	useEffect(() => { renderer.current?.setShape(props.shape); }, [props.shape]);
 	useEffect(() => { if (props.focus) renderer.current?.flyTo(props.focus.id); }, [props.focus]);
@@ -167,12 +173,27 @@ export function GraphPaperSpace(props: Props) {
 	const spatial = props.shape !== "flat";
 	const brainLabelGuide = "远景显示脑区名，中景显示正面知识点名，近景也显示内部点名，悬停看任意点";
 	const colors = props.paint.dark ? ["#b8d6a0", "#efbd72", "#92ba87", "#8bb8a9", "#9ca89d"] : ["#235524", "#a95610", "#568347", "#396859", "#8b9b90"];
+	const activeError = renderError ?? props.workerError ?? (!props.worker ? "当前运行环境不支持 Web Worker，无法构建三维图谱。" : null);
 	return <div className="absolute inset-0" data-shape={props.shape} data-testid="graph-paper-space">
 		<div ref={host} className="absolute inset-0" data-testid="graph-paper-canvas">
 			<canvas ref={dueCanvas} hidden aria-hidden="true" className="lh-brain-due pointer-events-none absolute inset-0 h-full w-full" />
 			<canvas ref={labels} aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full" />
 		</div>
-		{!ready && <p role="status" className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs text-muted-foreground">正在铺开图谱</p>}
+		{activeError ? <div role="alert" data-testid="graph-space-error" className="lh-no-drag absolute inset-0 z-20 grid place-items-center bg-background/85 p-4 backdrop-blur-xs">
+			<div className="max-w-md space-y-3 rounded-xl border bg-card p-4 text-center shadow-lg">
+				<p className="text-sm font-medium text-foreground">三维图谱未能正常启动</p>
+				<p className="break-words text-xs text-destructive">{activeError}</p>
+				<div className="flex flex-wrap items-center justify-center gap-2">
+					<button type="button" className="lh-button lh-button-primary" onClick={() => {
+						setRenderError(null);
+						setReady(false);
+						setRetryAttempt((n) => n + 1);
+						props.onRetry?.();
+					}}>重试三维视图</button>
+					<button type="button" className="lh-button" onClick={props.onUnavailable}>切回平面图</button>
+				</div>
+			</div>
+		</div> : !ready && <p role="status" className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs text-muted-foreground">正在铺开图谱</p>}
 		{(props.shape === "stars" || props.shape === "brain") && props.paint.ink === "stage" && <ul data-graph-label-obstacle aria-label="学习阶段图例" className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] z-10 hidden flex-wrap gap-x-3 gap-y-1 rounded-md border bg-card/95 px-2.5 py-1.5 text-[11px] text-foreground lg:flex">
 			{STAGES.map(([key, label], i) => <li key={key} className="flex items-center gap-1.5"><span aria-hidden="true" className="size-2 rounded-full border" style={{ borderColor: colors[i], background: key === "frontier" ? "transparent" : key === "due" ? `radial-gradient(circle, ${colors[0]} 35%, transparent 40%)` : colors[i] }} />{label} {counts[key]}</li>)}
 			{props.shape === "brain" && <li className="basis-full text-muted-foreground">{brainLabelGuide}</li>}
@@ -189,7 +210,7 @@ export function GraphPaperSpace(props: Props) {
 			{dueOpen && !props.viewingHistory && <div id={dueList} className="mt-2 max-w-80 space-y-2 border-t pt-2">
 				{dueNode ? <>
 					<button type="button" className="block w-full text-left font-semibold text-foreground hover:underline" onClick={() => props.onSelect(dueNode.id)}>{dueNode.name}</button>
-					<NodeLearningActions key={dueNode.id} node={dueNode} due fromMap reviewOnly withJourney={(href) => props.withJourney(dueNode, href)} />
+					<NodeLearningActions key={dueNode.id} node={dueNode} due fromMap withJourney={(href) => props.withJourney(dueNode, href)} />
 					{props.due.length > 1 && <div className="flex items-center justify-between gap-2 text-muted-foreground">
 						<button type="button" className="min-h-7 hover:text-foreground disabled:opacity-40" disabled={duePosition === 0} onClick={() => stepDue(-1)}>上一个</button>
 						<span className="tabular-nums">{duePosition + 1} / {props.due.length}</span>

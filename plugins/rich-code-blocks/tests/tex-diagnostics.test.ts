@@ -40,3 +40,11 @@ test("diagnostics are bounded in UTF-8, remove control characters, and leave mar
   const message = texErrorMessage(failure("! " + "🙂".repeat(2000)), "");
   assert.ok(new TextEncoder().encode(message).length <= TEX_ERROR_BYTES);
 });
+
+test("locates actual TeX error even when package banners exceed 4096 bytes", () => {
+  const banner = Array.from({ length: 120 }, (_, i) => `(loading pgfplots/tikz/circuitikz library file ${i} ${"x".repeat(40)})`).join("\n");
+  assert.ok(banner.length > 6000);
+  const source = "\\usepackage{pgfplots}\n\\begin{document}\n\\badplotmacro\n\\end{document}";
+  const error = failure(`${banner}\n! Undefined control sequence.\nl.4 \\badplotmacro\n`);
+  assert.equal(texErrorMessage(error, source), "TeX compilation failed: Undefined control sequence. Line 3: \\badplotmacro");
+});

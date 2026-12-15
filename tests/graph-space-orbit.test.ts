@@ -41,13 +41,13 @@ test("zoom repeatedly approached a picked skin point without crossing it or leav
 	assert.ok(camera.position.z > 29, `camera pulled out to ${camera.position.z}`);
 });
 
-test("panning beyond the last visible point preserves the previous view", () => {
+test("panning stays within orbit bounds without snapping nodes back from the screen edge", () => {
 	const { camera, orbit } = view();
 	orbit.go(orbit.lookAt(vector(0, 0, 12), vector(0, 0, 0)));
 	for (let i = 0; i < 20; i++) orbit.pan(300, 200, 1190);
 	assert.ok(orbit.bounds.containsPoint(orbit.target));
-	const visible = vector(0, 0, 0).project(camera);
-	assert.ok(Math.max(Math.abs(visible.x), Math.abs(visible.y)) < 0.85);
+	const projected = vector(0, 0, 0).project(camera);
+	assert.ok(Math.max(Math.abs(projected.x), Math.abs(projected.y)) >= 0.85);
 });
 
 test("a permitted entry crosses a closed surface and can still turn", () => {

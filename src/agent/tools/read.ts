@@ -29,42 +29,80 @@ import { detectSupportedImageMimeTypeFromFile, processImage } from "../image-pro
  * always-on tools — read IS always-on, but its doctrine still lives here).
  */
 
-const MAX_LINES = 2000;
-const MAX_BYTES = 50 * 1024;
+const MAX_LINES = 4000;
+const MAX_BYTES = 200 * 1024;
 
 const readInput = Type.Object({
 	path: Type.String({ minLength: 1, description: "Path to the file to read (relative or absolute)" }),
 	offset: Type.Optional(Type.Integer({ minimum: 1, description: "Line number to start reading from (1-indexed)" })),
 	limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines to read" })),
+	charOffset: Type.Optional(Type.Integer({ minimum: 0, description: "Character offset within the starting line (0-indexed) for continuing a single long line" })),
 });
 
 function formatSize(bytes: number): string {
 	return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)}KB` : `${bytes}B`;
 }
 
-/** Slice + truncate the text body, pi's continuation-notice style. */
-function readTextSlice(text: string, offset: number | undefined, limit: number | undefined): string {
+/** Slice a single long line by UTF-8 byte budget without splitting surrogate pairs. */
+function sliceLineByBytes(line: string, startChar: number, maxBytes: number): { chunk: string; endChar: number } {
+	let end = startChar;
+	let bytes = 0;
+	while (end < line.length) {
+		const cp = line.codePointAt(end)!;
+		const charLen = cp > 0xffff ? 2 : 1;
+		const charBytes = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+		if (bytes + charBytes > maxBytes && end > startChar) break;
+		bytes += charBytes;
+		end += charLen;
+	}
+	return { chunk: line.slice(startChar, end), endChar: end };
+}
+
+/** Slice + paginate the text body; single lines exceeding MAX_BYTES paginate by character instead of returning 0 lines. */
+function readTextSlice(text: string, offset: number | undefined, limit: number | undefined, charOffset: number | undefined): string {
 	const allLines = text.split("\n");
 	const totalLines = allLines.length;
 	const startLine = offset ? Math.max(0, offset - 1) : 0;
 	if (startLine >= totalLines) {
 		throw new Error(`Offset ${offset} is beyond end of file (${totalLines} lines total)`);
 	}
+	const firstLine = allLines[startLine]!;
+	if (charOffset !== undefined || Buffer.byteLength(firstLine, "utf-8") > MAX_BYTES) {
+		const startChar = charOffset ?? 0;
+		if (startChar > firstLine.length || (startChar === firstLine.length && firstLine.length > 0)) {
+			throw new Error(`charOffset ${startChar} is beyond end of line ${startLine + 1} (${firstLine.length} chars total)`);
+		}
+		const { chunk, endChar } = sliceLineByBytes(firstLine, startChar, MAX_BYTES);
+		if (endChar < firstLine.length) {
+			return `${chunk}\n\n[Showing line ${startLine + 1} chars ${startChar}-${endChar} of ${firstLine.length} (${formatSize(MAX_BYTES)} limit). Use offset=${startLine + 1}, charOffset=${endChar} to continue this line.]`;
+		}
+		const remaining = totalLines - (startLine + 1);
+		if (remaining > 0) {
+			return `${chunk}\n\n[Finished line ${startLine + 1} (chars ${startChar}-${endChar} of ${firstLine.length}). ${remaining} more lines in file. Use offset=${startLine + 2} to continue.]`;
+		}
+		return chunk;
+	}
 	// honor an explicit limit first (never beyond EOF)
 	let selected = allLines.slice(startLine, limit !== undefined ? startLine + limit : totalLines);
-	// then the 2000-line ceiling
+	// then the default line ceiling when limit was not explicitly supplied
 	let truncatedBy: "lines" | "bytes" | null = null;
-	if (selected.length > MAX_LINES) {
+	if (limit === undefined && selected.length > MAX_LINES) {
 		selected = selected.slice(0, MAX_LINES);
 		truncatedBy = "lines";
 	}
-	// then the 50KB ceiling
-	if (Buffer.byteLength(selected.join("\n"), "utf-8") > MAX_BYTES) {
-		while (selected.length > 0 && Buffer.byteLength(selected.join("\n"), "utf-8") > MAX_BYTES) {
-			selected.pop();
+	// then the byte ceiling (always keep at least 1 line so pagination progresses)
+	let bytes = 0;
+	const fitted: string[] = [];
+	for (const line of selected) {
+		const nextBytes = bytes + Buffer.byteLength(line, "utf-8") + (fitted.length > 0 ? 1 : 0);
+		if (nextBytes > MAX_BYTES && fitted.length > 0) {
+			truncatedBy = "bytes";
+			break;
 		}
-		truncatedBy = "bytes";
+		fitted.push(line);
+		bytes = nextBytes;
 	}
+	selected = fitted;
 	if (truncatedBy === null) {
 		const remaining = totalLines - (startLine + selected.length);
 		if (remaining > 0) {
@@ -95,9 +133,9 @@ export function createReadTool(model?: ReadModel): AgentTool<typeof readInput> {
 	return {
 		name: "read",
 		label: "read",
-		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50.0KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete. File access settings and protected-location denials apply; use ls without a path to discover allowed folders when restricted.`,
+		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output paginates at ${MAX_LINES} lines or ${formatSize(MAX_BYTES)} (whichever is hit first); use offset/limit for multi-line files and charOffset to continue a single long line. File access settings and protected-location denials apply; use ls without a path to discover allowed folders when restricted.`,
 		parameters: readInput,
-		execute: serverExecute("read", readInput, async ({ path: rawPath, offset, limit }, { signal }): Promise<string | ImageFileResult> => {
+		execute: serverExecute("read", readInput, async ({ path: rawPath, offset, limit, charOffset }, { signal }): Promise<string | ImageFileResult> => {
 			const absolute = resolveSourcePath(rawPath);
 			const mime = await detectSupportedImageMimeTypeFromFile(absolute);
 			const buffer = await fs.readFile(absolute, { signal });
@@ -115,7 +153,7 @@ export function createReadTool(model?: ReadModel): AgentTool<typeof readInput> {
 					...(processed.ok ? { images: [{ data: processed.data, mimeType: processed.mimeType }] } : {}),
 				};
 			}
-			return readTextSlice(buffer.toString("utf-8"), offset, limit);
+			return readTextSlice(buffer.toString("utf-8"), offset, limit, charOffset);
 		}),
 	};
 }

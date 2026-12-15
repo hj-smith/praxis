@@ -181,61 +181,55 @@ test("an early closed stdin/EPIPE does not crash or replace a valid nonzero exit
   assert.equal(result.exitCode, 17);
 });
 
-test("captures only the first 64 KiB of each stream and drains much larger output", async (t) => {
+test("drains huge output while preserving both beginning and trailing assertions", async (t) => {
   const f = await fixture(t);
   const result = await runTests({ ...f, tests: nodeTests(`
 const {once} = require('node:events');
 (async () => {
   process.stdout.write('OUT:'); process.stderr.write('ERR:');
-  for (let i = 0; i < 128; i++) {
+  for (let i = 0; i < 32; i++) {
     if (!process.stdout.write('a'.repeat(65536))) await once(process.stdout, 'drain');
     if (!process.stderr.write('b'.repeat(65536))) await once(process.stderr, 'drain');
   }
+  process.stdout.write(':TAIL_ASSERTION_OUT');
+  process.stderr.write(':TAIL_ASSERTION_ERR');
 })().catch(() => process.exit(3));
 `) });
   assert.equal(result.status, "passed");
-  assert.equal(result.stdout, "OUT:" + "a".repeat(65532));
-  assert.equal(result.stderr, "ERR:" + "b".repeat(65532));
+  assert.ok(result.stdout.startsWith("OUT:"));
+  assert.ok(result.stdout.endsWith(":TAIL_ASSERTION_OUT"));
+  assert.match(result.stdout, /bytes omitted/);
+  assert.ok(result.stderr.startsWith("ERR:"));
+  assert.ok(result.stderr.endsWith(":TAIL_ASSERTION_ERR"));
+  assert.match(result.stderr, /bytes omitted/);
   assert.equal(result.stdoutTruncated, true);
   assert.equal(result.stderrTruncated, true);
 });
 
-test("exactly 64 KiB is not marked truncated", async (t) => {
+test("outputs over 64 KiB up to 256 KiB are preserved completely without truncation", async (t) => {
   const f = await fixture(t);
-  const result = await runTests({ ...f, tests: nodeTests("process.stdout.write('a'.repeat(65536)); process.stderr.write('b'.repeat(65536));") });
-  assert.equal(result.stdout.length, 65536);
-  assert.equal(result.stderr.length, 65536);
+  const size = 128 * 1024;
+  const result = await runTests({ ...f, tests: nodeTests(`process.stdout.write('a'.repeat(${size})); process.stderr.write('b'.repeat(${size}));`) });
+  assert.equal(result.stdout.length, size);
+  assert.equal(result.stderr.length, size);
   assert.equal(result.stdoutTruncated, false);
   assert.equal(result.stderrTruncated, false);
 });
 
-test("UTF-8 output caps drop only incomplete truncated suffixes and preserve complete Unicode at the cap", async (t) => {
+test("UTF-8 head/tail truncation preserves valid Unicode without replacement characters", async (t) => {
   const f = await fixture(t);
   for (const character of ["λ", "€", "😀"]) {
-    const width = Buffer.byteLength(character);
-    for (let retained = 1; retained < width; retained++) {
-      const prefix = "a".repeat(65536 - retained);
-      const output = prefix + character + "tail";
-      const result = await runTests({ ...f, tests: nodeTests(`const output = ${JSON.stringify(output)}; process.stdout.write(output); process.stderr.write(output);`) });
-      assert.equal(result.status, "passed");
-      for (const stream of [result.stdout, result.stderr]) {
-        assert.equal(stream, prefix);
-        assert.equal(stream.includes("\ufffd"), false);
-        assert.ok(Buffer.byteLength(stream) <= 65536);
-      }
-      assert.equal(result.stdoutTruncated, true);
-      assert.equal(result.stderrTruncated, true);
+    const unit = character.repeat(1000);
+    const result = await runTests({ ...f, tests: nodeTests(`const u = ${JSON.stringify(unit)}; for (let i = 0; i < 150; i++) { process.stdout.write(u); process.stderr.write(u); } process.stdout.write('END_OK'); process.stderr.write('ERR_OK');`) });
+    assert.equal(result.status, "passed");
+    for (const stream of [result.stdout, result.stderr]) {
+      assert.equal(stream.includes("\ufffd"), false);
+      assert.ok(stream.startsWith(character));
     }
-    const complete = "a".repeat(65536 - width) + character;
-    for (const suffix of ["", "extra"]) {
-      const result = await runTests({ ...f, tests: nodeTests(`const output = ${JSON.stringify(complete + suffix)}; process.stdout.write(output); process.stderr.write(output);`) });
-      assert.equal(result.stdout, complete);
-      assert.equal(result.stderr, complete);
-      assert.equal(Buffer.byteLength(result.stdout), 65536);
-      assert.equal(Buffer.byteLength(result.stderr), 65536);
-      assert.equal(result.stdoutTruncated, suffix !== "");
-      assert.equal(result.stderrTruncated, suffix !== "");
-    }
+    assert.ok(result.stdout.endsWith("END_OK"));
+    assert.ok(result.stderr.endsWith("ERR_OK"));
+    assert.equal(result.stdoutTruncated, true);
+    assert.equal(result.stderrTruncated, true);
   }
 });
 
@@ -304,16 +298,16 @@ test("abort settles and cleans its workspace even after an exited driver leaves 
   } finally { await cleanupEscaped(escapedPid!); }
 });
 
-test("fixed 30 second timeout settles with ordinary and escaped inherited-pipe descendants", { concurrency: true, timeout: 38_000 }, async (t) => {
+test("configurable per-question timeoutMs settles with ordinary and escaped inherited-pipe descendants", { concurrency: true, timeout: 10_000 }, async (t) => {
   await Promise.all([
-    t.test("kills the ordinary process tree and cleans only its attempt", async (t) => {
+    t.test("kills the ordinary process tree when configured timeoutMs expires and cleans only its attempt", async (t) => {
       const f = await fixture(t);
       const marker = path.join(f.root, "pids.json");
       const started = Date.now();
-      const result = await runTests({ ...f, tests: nodeTests(descendantSource, [marker]) });
-      assert.ok(Date.now() - started >= 29_900);
+      const result = await runTests({ ...f, tests: { ...nodeTests(descendantSource, [marker]), timeoutMs: 400 } });
+      assert.ok(Date.now() - started >= 350);
       assert.equal(result.status, "error");
-      assert.match(result.message!, /30 second timeout/);
+      assert.match(result.message!, /0\.4 second timeout/);
       for (const pid of JSON.parse(result.stdout)) assertDead(pid);
       assert.equal(await readFile(marker, "utf8"), result.stdout);
       await assertEmptyWorkspace(f.dataDirectory, f.questionId);
@@ -322,14 +316,14 @@ test("fixed 30 second timeout settles with ordinary and escaped inherited-pipe d
       const f = await fixture(t);
       const marker = path.join(f.root, "escaped-pids.json");
       const started = Date.now();
-      const running = within(runTests({ ...f, tests: nodeTests(escapedDescendantSource, [marker]) }), 33_000);
+      const running = within(runTests({ ...f, tests: { ...nodeTests(escapedDescendantSource, [marker]), timeoutMs: 400 } }), 4_000);
       const [rootPid, escapedPid]: number[] = JSON.parse(await waitForFile(marker));
       try {
         const result = await running;
-        assert.ok(Date.now() - started >= 29_900);
+        assert.ok(Date.now() - started >= 350);
         assert.equal(result.status, "error");
         assert.equal(result.exitCode, 0); // Driver exit observed before deadline.
-        assert.match(result.message!, /30 second timeout/);
+        assert.match(result.message!, /0\.4 second timeout/);
         assertDead(rootPid!);
         await assertEmptyWorkspace(f.dataDirectory, f.questionId);
         process.kill(escapedPid!, 0);

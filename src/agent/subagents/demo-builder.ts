@@ -165,19 +165,19 @@ function formatRunResult(result: DemoRunResult): string {
 	}
 	const sections: string[] = [`FAILED: ${summarizeCounts(result)}.`];
 	if (result.consoleErrors.length > 0)
-		sections.push(`Console errors:\n${result.consoleErrors.slice(0, 10).map((e) => `- ${e}`).join("\n")}`);
+		sections.push(`Console errors:\n${result.consoleErrors.map((e) => `- ${e}`).join("\n")}`);
 	if (result.pageErrors.length > 0)
-		sections.push(`Uncaught errors:\n${result.pageErrors.slice(0, 10).map((e) => `- ${e}`).join("\n")}`);
+		sections.push(`Uncaught errors:\n${result.pageErrors.map((e) => `- ${e}`).join("\n")}`);
 	if (result.failedRequests.length > 0)
-		sections.push(`Failed requests:\n${result.failedRequests.slice(0, 10).map((r) => `- ${r}`).join("\n")}`);
+		sections.push(`Failed requests:\n${result.failedRequests.map((r) => `- ${r}`).join("\n")}`);
 	sections.push("Fix the document (write_demo) and re-test (run_demo).");
 	return sections.join("\n");
 }
 
-/** Short summary of a run for failure notes. */
+/** Summary of a run for failure notes (keeps all recorded errors). */
 function failureSummary(result: DemoRunResult | null): string {
 	if (!result) return "never tested";
-	const details = [...result.consoleErrors, ...result.pageErrors, ...result.failedRequests].slice(0, 5);
+	const details = [...result.consoleErrors, ...result.pageErrors, ...result.failedRequests];
 	return details.length > 0 ? `${summarizeCounts(result)} — ${details.join(" | ")}` : summarizeCounts(result);
 }
 
@@ -216,7 +216,12 @@ export async function runDemoBuilder(input: DemoBuilderInput, opts: DemoBuilderO
 		finalText = result.text;
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
-		return { title, html: "", tested: true, notes: `FAILED: the builder crashed — ${msg}` };
+		return {
+			title,
+			html: state.html ?? "",
+			tested: Boolean(state.testedHtml && state.testedHtml === state.html),
+			notes: `FAILED: the builder crashed — ${msg}`,
+		};
 	}
 
 	// The model produced nothing.
@@ -225,11 +230,12 @@ export async function runDemoBuilder(input: DemoBuilderInput, opts: DemoBuilderO
 			title,
 			html: "",
 			tested: true,
-			notes: `FAILED: the builder never wrote a demo.${finalText ? ` (${finalText.slice(0, 300)})` : ""}`,
+			notes: `FAILED: the builder never wrote a demo.${finalText ? ` (${finalText})` : ""}`,
 		};
 	}
 
-	// Verify the final HTML with a browser whenever one is available.
+	// Verify the final HTML with a browser whenever one is available;
+	// keep state.html even if verification errors or fails so work is not discarded.
 	if (state.testedHtml !== state.html || !state.lastResult?.ok) {
 		if (headless.unavailableReason()) {
 			return { title, html: state.html, tested: false, notes: [DEMO_UNTESTED_NO_BROWSER, notes(finalText)].filter(Boolean).join("\n") };
@@ -240,15 +246,20 @@ export async function runDemoBuilder(input: DemoBuilderInput, opts: DemoBuilderO
 			verify = await headless.runDemo(state.html);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
-			return { title, html: "", tested: true, notes: `FAILED: final verification crashed — ${msg}` };
+			return {
+				title,
+				html: state.html,
+				tested: false,
+				notes: [`FAILED: final verification crashed — ${msg}`, notes(finalText)].filter(Boolean).join("\n"),
+			};
 		}
 		state.lastResult = verify;
 		if (!verify.ok) {
 			return {
 				title,
-				html: "",
+				html: state.html,
 				tested: true,
-				notes: `FAILED: the demo never passed headless verification (${failureSummary(verify)}).`,
+				notes: [`FAILED: the demo did not pass headless verification (${failureSummary(verify)}).`, notes(finalText)].filter(Boolean).join("\n"),
 			};
 		}
 	}

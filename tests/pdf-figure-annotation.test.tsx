@@ -290,9 +290,11 @@ describe("cropFraction", () => {
 		assert.ok(crop.y + crop.height <= 1);
 	});
 
-	it("refuses a box under 16 px or with non-numbers", () => {
-		assert.throws(() => cropFraction({ x: 10, y: 10, width: 10, height: 100 }, 800, 600), /at least 16×16 px of the 800×600 page/);
-		assert.throws(() => cropFraction({ x: 790, y: 0, width: 100, height: 100 }, 800, 600), /at least 16×16 px/);
+	it("allows narrow positive crops and refuses empty/out-of-bounds boxes or non-numbers", () => {
+		const narrow = cropFraction({ x: 10, y: 10, width: 10, height: 100 }, 800, 600);
+		assert.ok(narrow.width > 0 && narrow.height > 0);
+		assert.throws(() => cropFraction({ x: 10, y: 10, width: 0, height: 100 }, 800, 600), /positive area/);
+		assert.throws(() => cropFraction({ x: 800, y: 0, width: 100, height: 100 }, 800, 600), /positive area/);
 		assert.throws(() => cropFraction({ x: Number.NaN, y: 0, width: 100, height: 100 }, 800, 600), /must be numbers/);
 	});
 });
@@ -463,7 +465,7 @@ describe("visual maker with a PDF page (fake model + fake source)", () => {
 			fauxAssistantMessage([
 				fauxToolCall("crop_page", { x: 0, y: 0, width: 30, height: 30 }, { id: "superseded" }),
 				fauxToolCall("crop_page", { x: 40, y: 25, width: 40, height: 35 }, { id: "active" }),
-				fauxToolCall("crop_page", { x: 0, y: 0, width: 2, height: 2 }, { id: "invalid" }),
+				fauxToolCall("crop_page", { x: 0, y: 0, width: 0, height: 0 }, { id: "invalid" }),
 			], { stopReason: "toolUse" }),
 			fauxAssistantMessage([
 				fauxToolCall("write_svg", { svg: marked(40, 35) }, { id: "w1" }),
@@ -526,7 +528,7 @@ describe("visual maker with a PDF page (fake model + fake source)", () => {
 		const { source, crops } = await fakeSource();
 		const { engine, requests } = scripted([
 			fauxAssistantMessage(
-				[fauxToolCall("crop_page", { x: 0, y: 0, width: 5, height: 5 }, { id: "c1" }), fauxToolCall("crop_page", { x: "left" }, { id: "c2" })],
+				[fauxToolCall("crop_page", { x: 0, y: 0, width: 0, height: 5 }, { id: "c1" }), fauxToolCall("crop_page", { x: "left" }, { id: "c2" })],
 				{ stopReason: "toolUse" },
 			),
 			fauxAssistantMessage(
@@ -536,7 +538,7 @@ describe("visual maker with a PDF page (fake model + fake source)", () => {
 			fauxAssistantMessage([fauxText("Whole page.")]),
 		]);
 		const result = await runVisualMaker({ brief: "b", pdf: source }, { engine, headless: fakeHeadless() });
-		assert.match(text(requests[1]!), /ERROR: crop failed — the crop must cover at least 16×16 px of the 80×60 page/);
+		assert.match(text(requests[1]!), /ERROR: crop failed — the crop must cover a positive area inside the 80×60 page/);
 		assert.match(text(requests[1]!), /ERROR: expected numbers x, y, width and height/);
 		assert.equal(crops.length, 0);
 		assert.equal(result.image?.snapshotId, source.pageImage.snapshotId);

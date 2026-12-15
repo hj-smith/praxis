@@ -9,7 +9,7 @@ import type { AssistantMessage, Message, ToolResultMessage, Usage } from "@earen
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { ANTIGRAVITY_MODELS } from "../src/agent/antigravity/provider.ts";
 import { createAntigravityStream } from "../src/agent/antigravity/stream.ts";
-import { ANTIGRAVITY_REBUILD_TARGET, fitAntigravityPrompt } from "../src/agent/antigravity/input.ts";
+import { ANTIGRAVITY_REBUILD_TARGET, antigravityInputFrames, fitAntigravityPrompt } from "../src/agent/antigravity/input.ts";
 import { CLAUDE_CODE_MODELS } from "../src/agent/claude-code/provider.ts";
 import { createClaudeCodeStreamFunction } from "../src/agent/claude-code/stream.ts";
 import { createMemoryCliSessionStore } from "../src/agent/cli-sessions.ts";
@@ -276,7 +276,7 @@ test("ensureCompacted triggers on UTF-8 byte cap and chunks oversized history fo
 	assert.ok(marker, "compaction marker must be persisted");
 });
 
-test("fitAntigravityPrompt tightens multi-turn history into <=120 KB rebuild budget without switching models", () => {
+test("fitAntigravityPrompt preserves complete multi-turn history and antigravityInputFrames splits it cleanly", () => {
 	const messages: Message[] = [];
 	for (let i = 0; i < 20; i++) {
 		messages.push({ role: "user", content: `Question ${i}: ` + "宏".repeat(2500), timestamp: i });
@@ -291,9 +291,12 @@ test("fitAntigravityPrompt tightens multi-turn history into <=120 KB rebuild bud
 	}
 	messages.push({ role: "user", content: "利率下降为什么会导致债券涨价", timestamp: 999 });
 	const fitted = fitAntigravityPrompt("System instructions", messages, ANTIGRAVITY_REBUILD_TARGET);
-	assert.equal(fitted.trimmed, true);
-	assert.ok(fitted.bytes <= ANTIGRAVITY_REBUILD_TARGET, `expected <= ${ANTIGRAVITY_REBUILD_TARGET}, got ${fitted.bytes}`);
+	assert.equal(fitted.trimmed, false);
+	assert.match(fitted.prompt, /Question 0:/);
 	assert.match(fitted.prompt, /利率下降为什么会导致债券涨价/);
+	const frames = antigravityInputFrames(fitted.prompt);
+	assert.ok(frames.length > 1, "oversized prompt is chunked into multiple frames without dropping turns");
+	assert.match(frames[frames.length - 1]!, /利率下降为什么会导致债券涨价/);
 });
 
 test("sideChatLessonDocument caps uncompacted long lessons instead of dumping 100+ turns", () => {

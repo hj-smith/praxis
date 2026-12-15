@@ -60,6 +60,16 @@ export interface EmissionStats {
 	 * appends counted in chains. Omitted when none are removed; records without
 	 * this field contribute zero removals. */
 	droppedChains?: number;
+	/** True when an extraction for this source was already in flight. */
+	inProgress?: boolean;
+	/** Count of batches/jobs that failed while siblings may still have merged. */
+	failedBatches?: number;
+	/** Original error messages from failed batches. */
+	errors?: string[];
+	/** Duplicate conflicting local IDs or unknown/invalid auditor verdict IDs. */
+	conflicts?: string[];
+	/** Chains whose conclusion was covered by multiple existing nodes. */
+	unmappedChains?: Array<{ premises: string[]; conclusion: string; coveredBy: string[] }>;
 }
 
 /** Source location for a proposition or reasoning-chain assertion. A message

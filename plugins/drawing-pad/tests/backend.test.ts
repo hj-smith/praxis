@@ -31,15 +31,21 @@ it("accepts only six-digit hex colors and normalizes case", () => {
     assert.ok(colorError(value)); assert.throws(() => parseColor(value));
   }
 });
-it("reads recognized settings independently and keeps additional fields", () => {
+it("reads recognized settings independently, keeps additional fields and warns on non-standard stored values", () => {
   const colors = { darkInkColor: "#ABCDEF", lightInkColor: "#FEDCBA" };
   const parsed = parseSettings({ revision: 3, ...colors, version: 2, futureOption: true, imageScale: "25" });
-  assert.deepEqual(parsed, { version: 2, futureOption: true, revision: 3, darkInkColor: "#abcdef", lightInkColor: "#fedcba", imageScale: 50 });
+  assert.deepEqual(parsed, {
+    version: 2, futureOption: true, revision: 3, darkInkColor: "#abcdef", lightInkColor: "#fedcba", imageScale: 50,
+    warnings: { imageScale: { value: "25", error: "Enter a percentage greater than 0." } },
+  });
   for (const revision of [-1, .5, "1", Infinity]) assert.equal(parseSettings({ revision, ...colors }).revision, 0);
   assert.equal(parseSettings({ revision: Number.MAX_SAFE_INTEGER + 1, ...colors }).revision, Number.MAX_SAFE_INTEGER + 1);
   for (const [field, fallback] of [["darkInkColor", "#ffffff"], ["lightInkColor", "#000000"]] as const) {
     for (const value of ["#abc", "#ffffffff", "ffffff", "red", " #ffffff", "#ffffff;", 1, null, undefined]) {
-      assert.equal(parseSettings({ revision: 0, ...colors, [field]: value })[field], fallback);
+      const next = parseSettings({ revision: 0, ...colors, [field]: value });
+      assert.equal(next[field], fallback);
+      if (value === undefined) assert.equal(next.warnings, undefined);
+      else assert.equal(next.warnings?.[field]?.value, value);
       assert.throws(() => parseColorChange({ [field]: value }));
     }
   }
@@ -105,12 +111,32 @@ it("malformed stored preferences fail rather than silently overwrite user data",
     assert.throws(() => f.start()); assert.equal(fs.readFileSync(file, "utf8"), "broken");
   } finally { f.close(); }
 });
-it("validates a positive downscaling percentage, including fractions, without coercion", () => {
-  for (const value of [0, -1, 101, Infinity, NaN, "50", null, undefined]) {
+it("validates any positive export percentage, including fractions and values above 100, without coercion", () => {
+  for (const value of [0, -1, Infinity, NaN, "50", null, undefined]) {
     assert.ok(imageScaleError(value)); assert.throws(() => parseImageScale(value));
     assert.equal(parseSettings({ revision: 0, darkInkColor: "#ffffff", lightInkColor: "#000000", imageScale: value }).imageScale, 50);
   }
-  for (const value of [.5, 25, 50, 100]) assert.equal(parseImageScale(value), value);
+  for (const value of [.5, 25, 50, 100, 150, 200]) assert.equal(parseImageScale(value), value);
+});
+
+it("preserves untouched non-standard stored fields on disk when saving another setting", () => {
+  const f = fixture(); try {
+    fs.mkdirSync(f.directory); const file = path.join(f.directory, "settings.json");
+    const original = { revision: 2, darkInkColor: "#abcdef", lightInkColor: "red", imageScale: "25" };
+    fs.writeFileSync(file, JSON.stringify(original) + "\n"); f.start();
+    const loaded = f.call("get-settings") as { warnings?: Record<string, { value: unknown }> };
+    assert.equal(loaded.warnings?.lightInkColor?.value, "red");
+    assert.equal(loaded.warnings?.imageScale?.value, "25");
+    f.call("set-ink-color", { darkInkColor: "#123456" });
+    const onDisk = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(onDisk, { revision: 3, darkInkColor: "#123456", lightInkColor: "red", imageScale: "25" });
+    f.call("set-image-scale", { imageScale: 150 });
+    const updatedDisk = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(updatedDisk, { revision: 4, darkInkColor: "#123456", lightInkColor: "red", imageScale: 150 });
+    const afterScale = f.call("get-settings") as { warnings?: Record<string, { value: unknown }> };
+    assert.equal(afterScale.warnings?.imageScale, undefined);
+    assert.equal(afterScale.warnings?.lightInkColor?.value, "red");
+  } finally { f.close(); }
 });
 it("opens a newer settings file, fills missing colors and preserves its additional fields on save", () => {
   const f = fixture(); try {

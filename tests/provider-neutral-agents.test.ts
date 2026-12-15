@@ -19,8 +19,6 @@ import { runVisualMaker } from "../src/agent/subagents/visual-maker.ts";
 import { runPdfReaderAgent } from "../src/agent/subagents/pdf-reader.ts";
 import type { HeadlessApi } from "../src/agent/subagents/headless.ts";
 import { AUTH_PROVIDER_KEYS } from "../src/core/auth-keys.ts";
-import { providerEventsDir } from "../src/agent/provider-events.ts";
-import { backgroundCaptureDir } from "../src/agent/background-capture.ts";
 
 const OR_KEY = "dummy-openrouter-MUST-NOT-REACH-other-endpoints";
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20"><rect width="20" height="20" fill="white"/></svg>';
@@ -52,11 +50,7 @@ const TRANSPORTS: Transport[] = [
 async function isolated<T>(env: Record<string, string>, run: (dir: string) => Promise<T>): Promise<T> {
 	const previous = process.env;
 	const fetch = globalThis.fetch;
-	const previousEventsDir = providerEventsDir.current;
-	const previousCapturesDir = backgroundCaptureDir.current;
 	const eventsDir = mkdtempSync(path.join(tmpdir(), "lh-provider-neutral-"));
-	providerEventsDir.current = eventsDir;
-	backgroundCaptureDir.current = eventsDir;
 	globalThis.fetch = async () => { throw new Error("CLOSED: unexpected fetch"); };
 	process.env = { NODE_ENV: "test", HOME: "/nonexistent/provider-neutral-test-home", ...env };
 	try {
@@ -64,8 +58,6 @@ async function isolated<T>(env: Record<string, string>, run: (dir: string) => Pr
 	} finally {
 		process.env = previous;
 		globalThis.fetch = fetch;
-		providerEventsDir.current = previousEventsDir;
-		backgroundCaptureDir.current = previousCapturesDir;
 		rmSync(eventsDir, { recursive: true, force: true });
 	}
 }

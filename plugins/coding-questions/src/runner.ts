@@ -3,39 +3,71 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { CodingTestResult, CodingTests } from "./test-result.ts";
 
-const TIMEOUT_MS = 30_000;
-const OUTPUT_LIMIT = 64 * 1024;
+const HEAD_LIMIT = 64 * 1024;
+const TAIL_LIMIT = 192 * 1024;
+const OUTPUT_LIMIT = HEAD_LIMIT + TAIL_LIMIT;
 
 function checkAbort(signal?: AbortSignal): void {
   if (signal?.aborted) throw new DOMException("Test run aborted", "AbortError");
 }
 
+function trimUtf8End(buffer: Buffer): Buffer {
+  let end = buffer.length;
+  if (end === 0) return buffer;
+  let start = end - 1;
+  while (start > 0 && (buffer[start]! & 0xc0) === 0x80) start--;
+  const lead = buffer[start]!;
+  const width = lead >= 0xf0 && lead <= 0xf4 ? 4
+    : lead >= 0xe0 && lead <= 0xef ? 3
+    : lead >= 0xc2 && lead <= 0xdf ? 2 : 1;
+  if (end - start < width) end = start;
+  return buffer.subarray(0, end);
+}
+
+function trimUtf8Start(buffer: Buffer): Buffer {
+  let start = 0;
+  while (start < buffer.length && (buffer[start]! & 0xc0) === 0x80) start++;
+  return buffer.subarray(start);
+}
+
 function capture() {
-  const bytes = Buffer.alloc(OUTPUT_LIMIT);
-  let length = 0;
+  const chunks: Buffer[] = [];
+  let head: Buffer | undefined;
+  let tail = Buffer.alloc(0);
+  let totalBytes = 0;
   let truncated = false;
   return {
     append(chunk: Buffer) {
-      const remaining = OUTPUT_LIMIT - length;
-      const count = Math.min(remaining, chunk.length);
-      chunk.copy(bytes, length, 0, count);
-      length += count;
-      if (chunk.length > remaining) truncated = true;
+      if (!chunk.length) return;
+      totalBytes += chunk.length;
+      if (!truncated && totalBytes <= OUTPUT_LIMIT) {
+        chunks.push(Buffer.from(chunk));
+        return;
+      }
+      if (!truncated) {
+        truncated = true;
+        const combined = Buffer.concat([...chunks, chunk]);
+        chunks.length = 0;
+        head = Buffer.from(combined.subarray(0, HEAD_LIMIT));
+        tail = Buffer.from(combined.subarray(combined.length - TAIL_LIMIT));
+        return;
+      }
+      if (chunk.length >= TAIL_LIMIT) {
+        tail = Buffer.from(chunk.subarray(chunk.length - TAIL_LIMIT));
+      } else {
+        const keep = Math.min(tail.length, TAIL_LIMIT - chunk.length);
+        const next = Buffer.allocUnsafe(keep + chunk.length);
+        tail.copy(next, 0, tail.length - keep);
+        chunk.copy(next, keep);
+        tail = next;
+      }
     },
     text() {
-      let end = length;
-      if (truncated && end > 0) {
-        // A byte cap can split a valid UTF-8 character. Do not turn its
-        // incomplete prefix into a replacement character (which adds bytes).
-        let start = end - 1;
-        while (start > 0 && (bytes[start]! & 0xc0) === 0x80) start--;
-        const lead = bytes[start]!;
-        const width = lead >= 0xf0 && lead <= 0xf4 ? 4
-          : lead >= 0xe0 && lead <= 0xef ? 3
-          : lead >= 0xc2 && lead <= 0xdf ? 2 : 1;
-        if (end - start < width) end = start;
-      }
-      return bytes.subarray(0, end).toString("utf8");
+      if (!truncated) return Buffer.concat(chunks).toString("utf8");
+      const cleanHead = trimUtf8End(head!);
+      const cleanTail = trimUtf8Start(tail);
+      const omitted = Math.max(0, totalBytes - cleanHead.length - cleanTail.length);
+      return `${cleanHead.toString("utf8")}\n… (${omitted} bytes omitted) …\n${cleanTail.toString("utf8")}`;
     },
     truncated: () => truncated,
   };
@@ -112,7 +144,7 @@ async function observeProcess(
         try {
           await terminate();
           checkAbort(signal);
-          if (timedOut) resolve(result("error", exitCode, "Test process exceeded the 30 second timeout"));
+          if (timedOut) resolve(result("error", exitCode, `Test process exceeded the ${tests.timeoutMs! / 1000} second timeout`));
           else if (launchError) resolve(result("error", null, `Could not launch test process: ${launchError.message}`));
           else if (exitSignal !== null) resolve(result("error", exitCode, `Test process terminated by signal ${exitSignal}`));
           else if (exitCode === null) resolve(result("error", null, "Test process exited without an exit code"));
@@ -131,7 +163,9 @@ async function observeProcess(
       finalize();
     };
     const onAbort = () => { stop(); };
-    const timer = setTimeout(() => { timedOut = true; stop(); }, TIMEOUT_MS);
+    const timer = tests.timeoutMs !== undefined && Number.isFinite(tests.timeoutMs) && tests.timeoutMs > 0
+      ? setTimeout(() => { timedOut = true; stop(); }, tests.timeoutMs)
+      : undefined;
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (chunk: Buffer) => { stdout.append(chunk); });
     child.stderr.on("data", (chunk: Buffer) => { stderr.append(chunk); });

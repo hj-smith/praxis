@@ -8,7 +8,7 @@ import { StatsBar as StatsBarBase } from "../components/stats-bar.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 function StatsBar(props: React.ComponentProps<typeof StatsBarBase>) { return <InteractionLayersProvider><StatsBarBase {...props} /></InteractionLayersProvider>; }
 import { CLAUDE_CODE_MODELS } from "../src/agent/claude-code/provider.ts";
-import { toModelDto } from "../src/server/model-catalog.ts";
+import { projectModelDto } from "../src/server/model-catalog.ts";
 import type { ModelCatalogResponse, TurnUsage } from "../src/core/index.ts";
 
 const dom = parseHTML("<html><body></body></html>");
@@ -19,7 +19,7 @@ let root: Root | undefined, host: HTMLDivElement | undefined;
 afterEach(async () => { await act(async () => root?.unmount()); host?.remove(); root = undefined; globalThis.fetch = originalFetch; });
 
 test("compact CLI context is numeric only; effective-window explanation appears only in expanded session metadata", async () => {
-	const catalog: ModelCatalogResponse = { models: CLAUDE_CODE_MODELS.map(toModelDto), providers: [],
+	const catalog: ModelCatalogResponse = { models: CLAUDE_CODE_MODELS.map((m) => projectModelDto(m)), providers: [],
 		slots: { strong: null, cheap: null, vision: null }, defaults: null,
 		rolePins: { researcher: null, demoBuilder: null, visualMaker: null, extractor: null, auditor: null, sideQuestion: null } };
 	globalThis.fetch = (async (url) => {

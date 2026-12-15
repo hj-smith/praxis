@@ -29,7 +29,6 @@ export const INSTRUCTIONS: Record<Family, string> = {
     "Write explanations outside the block. Author notation, not raw SVG, JavaScript, or external resources.",
   ].join("\n\n"),
 };
-export const TEX_TIMEOUT_MS = 10_000;
 export const CACHE_ENTRIES = 32;
 export const CACHE_BYTES = 8 * 1024 * 1024;
 

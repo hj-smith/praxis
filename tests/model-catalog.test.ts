@@ -16,7 +16,7 @@ const {
 	clampModelsLevels,
 	modelCatalog,
 	rolePinsFor,
-	toModelDto,
+	projectModelDto,
 	validateChatSettings,
 	validateModelsSettings,
 } = await import("../src/server/model-catalog.ts");
@@ -142,9 +142,9 @@ describe("the model catalog projection", () => {
 		assert.deepEqual(bare, { model: { provider: "openrouter", id: "qwen/qwen3.8-flash" } });
 	});
 
-	it("toModelDto projects the raw catalog model verbatim", () => {
+	it("projectModelDto projects the raw catalog model verbatim", () => {
 		const raw = glmModel();
-		const dto = toModelDto(raw);
+		const dto = projectModelDto(raw);
 		assert.equal(dto.id, raw.id);
 		assert.equal(dto.name, raw.name);
 		assert.deepEqual(dto.supportedLevels, getSupportedThinkingLevels(raw));

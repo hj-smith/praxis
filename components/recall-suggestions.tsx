@@ -39,6 +39,7 @@ export function RecallSuggestions() {
 	const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
 	const [actionError, setActionError] = useState<ActionError | null>(null);
 	const [starting, setStarting] = useState<string | null>(null);
+	const [showAll, setShowAll] = useState(false);
 
 	const refresh = useCallback(async () => {
 		try {
@@ -87,7 +88,8 @@ export function RecallSuggestions() {
 		}
 	};
 
-	const visible = results.filter((result) => !dismissed.includes(result.id)).slice(0, 3);
+	const remaining = results.filter((result) => !dismissed.includes(result.id));
+	const visible = showAll ? remaining : remaining.slice(0, 3);
 	if (loadState.status === "ready" && visible.length === 0 && !actionError) return null;
 	return (
 		<section aria-label={t("recall.suggestions")} data-testid="recall-suggestions" className="mt-4 border-t border-border pt-3">
@@ -131,6 +133,15 @@ export function RecallSuggestions() {
 					</li>
 				))}
 			</ul>
+			{remaining.length > 3 && (
+				<button
+					type="button"
+					onClick={() => setShowAll((prev) => !prev)}
+					className="mt-1 min-h-9 rounded px-1 text-xs text-primary underline underline-offset-2"
+				>
+					{showAll ? "收起更多建议" : `查看更多建议（还有 ${remaining.length - 3} 条）`}
+				</button>
+			)}
 		</section>
 	);
 }

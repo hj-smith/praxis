@@ -16,7 +16,8 @@ const resultSchema = {
 };
 const estimate = (input) => Math.ceil(Buffer.byteLength(instructions + JSON.stringify(resultSchema) + promptFor(input), 'utf8') / 3) + 256;
 const fingerprint = (input) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
-const activeBatch = (s) => s.batches.findLast(b => ['running', 'cancelling'].includes(b.status));
+const activeBatches = (s) => s.batches.filter(b => ['running', 'queued', 'cancelling'].includes(b.status));
+const runningBatch = (s) => s.batches.find(b => ['running', 'cancelling'].includes(b.status));
 const activeDecks = s => s.decks.filter(d => !d.trashedAt);
 const memberships = (s, id) => activeDecks(s).filter(d => d.propositionIds.includes(id)).map(d => d.id);
 const activeCue = c => !c.deleted && !c.trashedAt;
@@ -27,7 +28,7 @@ const visibleReview = (s, r) => {
   return !p || (!trashedTarget(p) && !p.cues.find(c => c.id === r.cueId)?.trashedAt);
 };
 const isLocal = p => p.origin === 'file' || p.origin === 'manual';
-const reviewConfiguration = s => fingerprint({ retention: s.retention, learningSteps: s.learningSteps, relearningSteps: s.relearningSteps, dayStart: s.dayStart, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+const cardKey = (question, answer) => fingerprint([question.trim(), answer.trim()]);
 const fail = (message) => { throw new Error(message); };
 function requiredText(value, label) { if (typeof value !== 'string' || !value.trim()) fail(`${label} must not be blank.`); return value; }
 function validateSettings(patch, old) {
@@ -35,9 +36,9 @@ function validateSettings(patch, old) {
   for (const key of Object.keys(patch)) if (!allowed.has(key)) fail(`Unsupported setting: ${key}`);
   const s = { ...old, ...patch };
   if (s.thinkingOverride === null) delete s.thinkingOverride;
-  if (!Number.isFinite(s.retention) || s.retention < .7 || s.retention > .99) fail('Desired retention must be between 70% and 99%.');
+  if (!Number.isFinite(s.retention) || s.retention <= 0 || s.retention > 1) fail('Desired retention must be greater than 0% and at most 100%.');
   for (const key of ['learningSteps', 'relearningSteps']) {
-    if (!Array.isArray(s[key]) || !s[key].length || s[key].some((v, i, a) => !Number.isSafeInteger(v) || v < 1 || v >= 1440 || (i > 0 && v <= a[i - 1]))) fail('Use nonempty, increasing whole-minute steps shorter than one day.');
+    if (!Array.isArray(s[key]) || !s[key].length || s[key].some(v => !Number.isSafeInteger(v) || v < 1)) fail('Use nonempty positive whole-minute steps.');
   }
   if (!Number.isInteger(s.dayStart) || s.dayStart < 0 || s.dayStart > 23) fail('Study-day start must be a whole hour from 0 to 23.');
   if (!Number.isSafeInteger(s.chunkBudget) || s.chunkBudget < 1) fail('Input budget must be a positive safe whole number.');
@@ -67,14 +68,25 @@ function pack(graph, ids, state) {
   function assemble(selected) {
     const selectedSet = new Set(selected);
     const chains = graph.chains.filter(c => selectedSet.has(c.conclusion) || c.premises.some(id => selectedSet.has(id)));
-    const needed = new Set([...selected, ...chains.flatMap(c => [...c.premises, c.conclusion])]);
+    const validChains = [], missingChainNodes = new Set();
+    for (const c of chains) {
+      const missing = [...c.premises, c.conclusion].filter(id => !nodes.has(id));
+      if (missing.length) { for (const id of missing) missingChainNodes.add(id); }
+      else validChains.push(c);
+    }
+    const needed = new Set([...selected, ...validChains.flatMap(c => [...c.premises, c.conclusion])]);
     const propositions = [...needed].map(id => {
-      const n = nodes.get(id); if (!n) fail(`Incomplete reasoning chain: ${id}`);
+      const n = nodes.get(id);
       return { id, name: n.name, statement: n.statement };
     });
+    const notices = [];
+    for (const id of missingChainNodes) notices.push(`Skipped incomplete reasoning chain referencing missing node: ${id}`);
     const sources = selected.map(id => {
-      const node = nodes.get(id), sourceId = node.provenance[0]?.chatId;
-      if (!sourceId) fail(`No birth source is recorded for ${node.name}.`);
+      const node = nodes.get(id), sourceId = node.provenance?.[0]?.chatId ?? null;
+      if (!sourceId) {
+        notices.push(`No birth source is recorded for ${node.name}. Cards will be saved to Ungrouped unless a deck is selected.`);
+        return { propositionId: id, sourceId: null, label: null, node };
+      }
       const label = graph.sessions[sourceId] ?? (graph.fileSources[sourceId] ? path.basename(graph.fileSources[sourceId]) : sourceId);
       return { propositionId: id, sourceId, label, node };
     });
@@ -82,7 +94,7 @@ function pack(graph, ids, state) {
       const cues = state.propositions[id]?.cues ?? [];
       return { propositionId: id, active: cues.filter(activeCue).map(({ question, answer }) => ({ question, answer })) };
     });
-    return { targets: selected, propositions, chains: chains.map(({ id, premises, conclusion }) => ({ id, premises, conclusion })), cards, sources };
+    return { targets: selected, propositions, chains: validChains.map(({ id, premises, conclusion }) => ({ id, premises, conclusion })), cards, sources, ...(notices.length ? { notices } : {}) };
   }
   // Like core extraction, the chunk budget covers source material only.
   // Instructions, schema, chains and existing cards still count in estimate()
@@ -103,7 +115,7 @@ function pack(graph, ids, state) {
 function activate(ctx) {
   if (!ctx.workers?.register || !ctx.learning?.graph) fail('This app build does not provide the plugin capabilities required by Flashcards.');
   const store = openStore(ctx.dataDirectory);
-  const preflights = new Map(), tickets = new Map(), observers = new Map(), applicationErrors = new Map();
+  const preflights = new Map(), tickets = new Map(), observers = new Map(), applicationErrors = new Map(), queuedPlans = new Map();
   let disposed = false, sourceCleanupError = null;
   const alive = () => { if (disposed || ctx.signal.aborted) fail('Flashcards is disabled.'); };
   const notify = (topic = 'changed') => { if (!disposed && !ctx.signal.aborted) ctx.events.emit(topic); };
@@ -160,10 +172,14 @@ function activate(ctx) {
       cards: targets.flatMap(p => p.cues.filter(c => c.trashedAt).map(c => ({ ...c, propositionName: p.name }))),
       propositions: targets.filter(p => p.trashedAt),
     };
-    const b = s.batches.at(-1);
+    const b = runningBatch(s) ?? s.batches.find(x => x.status === 'queued') ?? s.batches.at(-1);
+    const queuedBatches = s.batches.filter(x => x.status === 'queued' && x.id !== b?.id).map(x => ({ id: x.id, kind: x.kind ?? 'graph', name: x.name, status: x.status, deckId: x.deckId, total: x.chunks.length }));
     const batch = b ? { ...b, kind: b.kind ?? 'graph', chunks: b.chunks.map(c => {
       if (applicationErrors.has(c.id)) return { ...c, error: applicationErrors.get(c.id) };
-      if (['queued', 'running'].includes(c.status) && c.taskId) { try { const t = ctx.workers.get(c.taskId); return { ...c, status: t.status === 'succeeded' ? 'saving' : t.status }; } catch { /* keep durable application status */ } }
+      if (['queued', 'running'].includes(c.status) && c.taskId) {
+        try { const t = ctx.workers.get(c.taskId); return { ...c, status: t.status === 'succeeded' ? 'saving' : t.status }; }
+        catch (error) { return { ...c, error: `Could not query worker task: ${error instanceof Error ? error.message : String(error)}` }; }
+      }
       return c;
     }), added: b.chunks.reduce((n, c) => n + (c.added || 0), 0), completed: b.chunks.filter(c => ['applied', 'failed', 'cancelled', 'interrupted'].includes(c.status)).length, total: b.chunks.length,
       failedTargetIds: b.chunks.filter(c => ['failed', 'cancelled', 'interrupted'].includes(c.status)).flatMap(c => c.targetIds ?? []),
@@ -171,9 +187,44 @@ function activate(ctx) {
       error: b.chunks.map(c => applicationErrors.get(c.id)).find(Boolean),
     } : null;
     const active = Object.fromEntries(propositions.map(p => [p.id, { ...p, cues: p.cues.filter(reviewableCue) }]));
-    return { revision: s.revision, settings: s.settings, decks, propositions, trash, batch,
+    return { revision: s.revision, settings: s.settings, decks, propositions, trash, batch, ...(queuedBatches.length ? { queuedBatches } : {}),
       statistics: statistics({ ...s, propositions: active, reviews: s.reviews.filter(r => visibleReview(s, r)) }, live, now),
       ...(sourceCleanupError ? { cleanupError: sourceCleanupError } : {}) };
+  }
+  function dispatchBatch(batchId, plan) {
+    queueMicrotask(() => {
+      if (disposed || ctx.signal.aborted) return;
+      const batch = store.get().batches.find(b => b.id === batchId);
+      if (!batch || batch.cancelRequested || batch.status !== 'running') return;
+      batch.chunks.forEach((chunk, index) => {
+        if (disposed || ctx.signal.aborted) return;
+        try {
+          if (store.get().batches.find(b => b.id === batchId)?.cancelRequested) return;
+          const p = plan.plans[index];
+          // Leave output sizing and context fit to native Pi/provider handling.
+          const task = ctx.workers.start(plan.kind === 'file' ? 'generate-file-facts-v1' : 'generate-cues-v1', { requestId: chunk.requestId, input: plan.kind === 'file' ? { ...p.input, sourceId: plan.sourceId } : p.input, prompt: p.prompt, model: plan.model, purpose: 'user', options: { timeoutMs: 120000, maxRetries: 0 } });
+          change(s => { const c = s.batches.find(b => b.id === batchId).chunks.find(c => c.id === chunk.id); c.taskId = task.id; c.status = 'queued'; }, 'batch-changed');
+          watch(batchId, chunk.id, task.id);
+        } catch (error) {
+          // If acceptance happened, the durable request ID is enough to recover it.
+          const accepted = ctx.workers.list().find(t => t.requestId === chunk.requestId);
+          if (accepted) { watch(batchId, chunk.id, accepted.id); applicationErrors.set(chunk.id, error.message); }
+          else { try { change(s => { const b = s.batches.find(b => b.id === batchId), c = b.chunks.find(c => c.id === chunk.id); c.status = 'failed'; c.error = error.message; finishBatch(s, b); }, 'batch-changed'); dispatchNextQueued(); } catch (failure) { applicationErrors.set(chunk.id, failure.message); } }
+        }
+      });
+    });
+  }
+  function dispatchNextQueued() {
+    if (disposed || ctx.signal.aborted) return;
+    const s = store.get();
+    if (runningBatch(s)) return;
+    const next = s.batches.find(b => b.status === 'queued');
+    if (!next) return;
+    const plan = queuedPlans.get(next.id);
+    if (!plan) return;
+    queuedPlans.delete(next.id);
+    change(state => { const b = state.batches.find(x => x.id === next.id); if (b && b.status === 'queued') b.status = 'running'; }, 'batch-changed');
+    dispatchBatch(next.id, plan);
   }
   function finishBatch(s, b) {
     if (b.chunks.some(c => !['applied', 'failed', 'cancelled', 'interrupted'].includes(c.status))) return;
@@ -194,10 +245,10 @@ function activate(ctx) {
         const duplicates = [];
         function addCards(p, cards, seen, target) {
           for (const card of cards) {
-            const question = card.question.trim();
-            if (seen.has(question)) { duplicates.push(card.question); continue; }
-            if (b.removedCues?.some(([id, hash]) => id === target && hash === fingerprint(question))) continue;
-            seen.add(question);
+            const key = cardKey(card.question, card.answer);
+            if (seen.has(key)) { duplicates.push(card.question); continue; }
+            if (b.removedCues?.some(([id, hash]) => id === target && hash === key)) continue;
+            seen.add(key);
             p.cues.push({ id: randomUUID(), question: card.question, answer: card.answer, latestRating: null });
             p.version++; added++;
           }
@@ -206,7 +257,7 @@ function activate(ctx) {
           const source = s.fileSources?.[b.sourceId], destination = s.decks.find(d => d.id === source?.deckId);
           if (destination && !destination.trashedAt) {
             const facts = new Map(Object.values(s.propositions).filter(p => p.origin === 'file' && p.sourceId === source.id).map(p => [p.statement.trim(), p]));
-            const seen = new Set([...facts.values()].flatMap(p => p.cues.map(c => c.question.trim())));
+            const seenByFact = new Map([...facts.entries()].map(([stmt, p]) => [stmt, new Set(p.cues.map(c => cardKey(c.question, c.answer)))]));
             const repeatedFacts = new Set();
             for (const row of task.result.facts) {
               const statement = row.statement.trim();
@@ -217,6 +268,8 @@ function activate(ctx) {
               repeatedFacts.add(statement);
               const fresh = !p;
               p ??= { id: `file:${randomUUID()}`, origin: 'file', sourceId: source.id, name: row.name, statement: row.statement, cues: [], schedule: scheduler.createSchedule(), firstReviewedAt: null, learningCueId: null, version: 0 };
+              let seen = seenByFact.get(statement);
+              if (!seen) { seen = new Set(p.cues.map(c => cardKey(c.question, c.answer))); seenByFact.set(statement, seen); }
               addCards(p, row.cards, seen, target);
               if (fresh && p.cues.length) {
                 facts.set(statement, p); s.propositions[p.id] = p; destination.propositionIds.push(p.id);
@@ -228,16 +281,24 @@ function activate(ctx) {
           let p = s.propositions[row.propositionId];
           if ((p && trashedTarget(p)) || b.removedTargets?.includes(row.propositionId)) continue;
           const fresh = !p;
-          let destination;
+          let destination = null;
           if (fresh) {
-            destination = s.decks.find(d => d.sourceId === source.sourceId && !d.trashedAt);
-            if (!destination && (s.decks.some(d => d.sourceId === source.sourceId && d.trashedAt) || b.removedSources?.includes(source.sourceId))) continue;
+            if (b.deckId) {
+              destination = s.decks.find(d => d.id === b.deckId && !d.trashedAt) ?? null;
+            } else if (source.sourceId) {
+              destination = s.decks.find(d => d.sourceId === source.sourceId && !d.trashedAt) ?? null;
+              if (!destination && (s.decks.some(d => d.sourceId === source.sourceId && d.trashedAt) || b.removedSources?.includes(source.sourceId))) continue;
+            }
             p = { id: row.propositionId, origin: 'graph', name: source.node.name, statement: source.node.statement, snapshot: source.node, cues: [], schedule: scheduler.createSchedule(), firstReviewedAt: null, learningCueId: null, version: 0 };
           }
-          addCards(p, row.cards, new Set(p.cues.map(c => c.question.trim())), row.propositionId);
+          addCards(p, row.cards, new Set(p.cues.map(c => cardKey(c.question, c.answer))), row.propositionId);
           if (fresh && p.cues.length) {
-            if (!destination) { destination = { id: randomUUID(), name: source.label, sourceId: source.sourceId, newLimit: 20, propositionIds: [] }; s.decks.push(destination); }
-            s.propositions[p.id] = p; destination.propositionIds.push(p.id);
+            if (!destination && !b.deckId && source.sourceId) {
+              destination = { id: randomUUID(), name: source.label, sourceId: source.sourceId, newLimit: 20, propositionIds: [] };
+              s.decks.push(destination);
+            }
+            s.propositions[p.id] = p;
+            if (destination) destination.propositionIds.push(p.id);
           }
         }
         c.status = 'applied'; c.added = added;
@@ -245,6 +306,7 @@ function activate(ctx) {
         finishBatch(s, b);
       }, 'batch-changed');
       applicationErrors.delete(chunkId);
+      dispatchNextQueued();
     } catch (error) { applicationErrors.set(chunkId, `Result could not be saved: ${error.message}`); notify('batch-changed'); }
   }
   function watch(batchId, chunkId, taskId) {
@@ -320,6 +382,13 @@ function activate(ctx) {
       for (const source of Object.values(s.fileSources ?? {})) if (source.deckId === d.id) { source.deckName = d.name; source.newLimit = d.newLimit; }
     }); return view();
   });
+  register('save-proposition', ({ id, name = '' }) => {
+    change(s => {
+      const p = prop(s, id);
+      p.name = String(name ?? '').trim();
+      p.version++;
+    }); return view();
+  });
   function contentSelection(input) {
     const ids = key => {
       const values = input[key] ?? [];
@@ -366,25 +435,25 @@ function activate(ctx) {
   register('purge-content', input => {
     const selection = contentSelection(input);
     change(s => {
-      const running = activeBatch(s);
+      const running = activeBatches(s);
       const removed = s.decks.filter(d => d.trashedAt && selection.decks.has(d.id));
       const removedIds = new Set(removed.map(d => d.id));
       s.decks = s.decks.filter(d => !removedIds.has(d.id));
-      if (running && running.kind !== 'file') for (const d of removed) if (d.sourceId) (running.removedSources ??= []).push(d.sourceId);
+      for (const b of running) if (b.kind !== 'file') for (const d of removed) if (d.sourceId) (b.removedSources ??= []).push(d.sourceId);
       for (const p of Object.values(s.propositions)) {
         const oldCount = p.cues.length;
-        const affectedBatch = running && (running.kind === 'file' ? running.sourceId === p.sourceId : !isLocal(p));
+        const affectedBatches = running.filter(b => b.kind === 'file' ? b.sourceId === p.sourceId : !isLocal(p));
         const target = p.origin === 'file' ? fingerprint(p.statement.trim()) : p.id;
         p.cues = p.cues.filter(c => {
           // Cards that entered the bin with a purged deck leave with it (like folder purge).
           if (c.trashedAt && (selection.cues.has(c.id) || removedIds.has(c.trashedWith))) {
-            if (affectedBatch) (running.removedCues ??= []).push([target, fingerprint(c.question.trim())]);
+            for (const b of affectedBatches) (b.removedCues ??= []).push([target, cardKey(c.question, c.answer)]);
             return false;
           }
           return true;
         });
         if (!p.cues.length && (oldCount || (p.trashedAt && (selection.targets.has(p.id) || removedIds.has(p.trashedWith))))) {
-          if (affectedBatch) (running.removedTargets ??= []).push(target);
+          for (const b of affectedBatches) (b.removedTargets ??= []).push(target);
           delete s.propositions[p.id];
           for (const d of s.decks) d.propositionIds = d.propositionIds.filter(id => id !== p.id);
         } else if (p.cues.length !== oldCount && p.learningCueId && !p.cues.some(c => c.id === p.learningCueId)) p.learningCueId = null;
@@ -425,31 +494,27 @@ function activate(ctx) {
       if (other >= 0 && other < positions.length) { const a = positions[index], b = positions[other]; [list[a], list[b]] = [list[b], list[a]]; }
     }); return view();
   });
-  register('preflight', async ({ propositionIds }) => {
+  register('preflight', async ({ propositionIds, deckId }) => {
     if (!Array.isArray(propositionIds) || propositionIds.some(id => typeof id !== 'string')) fail('Select proposition IDs.');
-    if (activeBatch(store.get())) fail('A generation batch is already active.');
+    if (deckId !== undefined) deck(store.get(), deckId);
     const resolved = await resolveModel(store.get().settings);
     const state = store.get(), chunks = pack(graphNow(), propositionIds, state);
     const plans = chunks.map(input => ({ input, prompt: promptFor(input), tokens: estimate(input) }));
+    const notices = [...new Set(chunks.flatMap(chunk => chunk.notices ?? []))];
     const id = randomUUID();
-    preflights.set(id, { kind: 'graph', settingsHash: fingerprint(state.settings), model: resolved.spec, plans, createdAt: Date.now() });
-    for (const [key, value] of preflights) if (Date.now() - value.createdAt > 600000) preflights.delete(key);
-    return { id, chunkCount: plans.length, propositionCount: new Set(propositionIds).size, estimatedTokens: plans.reduce((n, p) => n + p.tokens, 0), modelLabel: resolved.entry.name };
+    preflights.set(id, { kind: 'graph', ...(deckId ? { deckId } : {}), model: resolved.spec, plans, createdAt: Date.now() });
+    return { id, chunkCount: plans.length, propositionCount: new Set(propositionIds).size, estimatedTokens: plans.reduce((n, p) => n + p.tokens, 0), modelLabel: resolved.entry.name, ...(notices.length ? { notices } : {}) };
   });
   function rememberFilePlan(file, resolved, state, source, ranges, retryOf) {
     const plans = fileGeneration.prepareFileChunks({ name: file.name, markdown: file.markdown, chunkBudget: state.settings.chunkBudget, ...(ranges ? { ranges } : {}) });
     const id = randomUUID(), sourceId = source?.id ?? randomUUID(), deckId = source?.deckId ?? randomUUID();
-    preflights.set(id, { kind: 'file', file, sourceId, deckId, retryOf, settingsHash: fingerprint(state.settings), model: resolved.spec, plans, createdAt: Date.now() });
-    for (const [key, value] of preflights) if (Date.now() - value.createdAt > 600000) preflights.delete(key);
+    preflights.set(id, { kind: 'file', file, sourceId, deckId, retryOf, model: resolved.spec, plans, createdAt: Date.now() });
     return { id, kind: 'file', name: file.name, chunkCount: plans.length, estimatedTokens: plans.reduce((n, p) => n + p.tokens, 0), modelLabel: resolved.entry.name };
   }
   register('preflight-file', async input => {
     const file = fileGeneration.validateFileInput(input), state = store.get();
-    if (activeBatch(state)) fail('A generation batch is already active.');
     const resolved = await resolveModel(state.settings);
-    const latest = store.get();
-    if (activeBatch(latest)) fail('A generation batch is already active.');
-    return rememberFilePlan(file, resolved, latest);
+    return rememberFilePlan(file, resolved, store.get());
   });
   register('open-file-deck', ({ sourceId }) => {
     const source = fileSource(store.get(), sourceId);
@@ -459,7 +524,6 @@ function activate(ctx) {
   register('preflight-file-retry', async ({ batchId }) => {
     const state = store.get(), batch = state.batches.find(b => b.id === batchId);
     if (!batch || batch.kind !== 'file') fail('File generation batch not found.');
-    if (activeBatch(state)) fail('A generation batch is already active.');
     let ranges = batch.chunks.filter(c => ['failed', 'cancelled', 'interrupted'].includes(c.status)).map(({ start, end }) => ({ start, end }));
     // Old batch IDs cannot replay portions already accepted by a later retry.
     for (const b of state.batches.filter(b => b.sourceId === batch.sourceId)) for (const c of b.chunks.filter(c => c.status === 'applied')) {
@@ -479,7 +543,7 @@ function activate(ctx) {
     const resolved = await resolveModel(store.get().settings);
     const accepted = store.get().batches.find(b => b.requestId === requestId);
     if (accepted) { if (accepted.preflightId !== preflightId) fail('This request ID was already used for different work.'); return view(); }
-    if (plan.settingsHash !== fingerprint(store.get().settings) || fingerprint(plan.model) !== fingerprint(resolved.spec)) fail('The library or model changed. Run preflight again.');
+    if (fingerprint(plan.model) !== fingerprint(resolved.spec)) fail('The model changed. Run preflight again.');
     if (plan.kind === 'file') {
       const checked = fileGeneration.validateFileInput(plan.file);
       if (checked.fingerprint !== plan.file.fingerprint) fail('The file changed. Run preflight again.');
@@ -491,9 +555,10 @@ function activate(ctx) {
     const batchId = randomUUID();
     const newSource = plan.kind === 'file' && !Object.hasOwn(store.get().fileSources ?? {}, plan.sourceId);
     if (newSource) store.writeSource(plan.sourceId, plan.file.markdown);
+    let queued = false;
     try {
       change(s => {
-        if (activeBatch(s)) fail('A generation batch is already active.');
+        queued = !!runningBatch(s);
         if (plan.kind === 'file') {
           s.fileSources ??= {};
           s.fileSources[plan.sourceId] ??= { id: plan.sourceId, name: plan.file.name, fingerprint: plan.file.fingerprint, deckId: plan.deckId, deckName: plan.file.name, newLimit: 20 };
@@ -501,39 +566,23 @@ function activate(ctx) {
           if (newSource) s.decks.push({ id: source.deckId, name: source.deckName, newLimit: source.newLimit, propositionIds: [] });
           else deck(s, source.deckId);
         }
-        s.batches.push({ id: batchId, kind: plan.kind ?? 'graph', requestId, preflightId, status: 'running', cancelRequested: false, createdAt: Date.now(),
-          ...(plan.kind === 'file' ? { sourceId: plan.sourceId, deckId: plan.deckId, name: plan.file.name } : {}),
+        s.batches.push({ id: batchId, kind: plan.kind ?? 'graph', requestId, preflightId, status: queued ? 'queued' : 'running', cancelRequested: false, createdAt: Date.now(),
+          ...(plan.kind === 'file' ? { sourceId: plan.sourceId, deckId: plan.deckId, name: plan.file.name } : plan.deckId ? { deckId: plan.deckId } : {}),
           chunks: plan.plans.map(p => ({ id: randomUUID(), requestId: randomUUID(), ...(plan.kind === 'file' ? { start: p.start, end: p.end } : { targetIds: p.input.targets }), status: 'pending', taskId: null, added: 0 })) });
       }, 'batch-changed');
     } catch (error) { if (newSource && !Object.hasOwn(store.get().fileSources ?? {}, plan.sourceId)) store.removeSource(plan.sourceId); throw error; }
     preflights.delete(preflightId);
     // Dispatch is backend-owned; navigation cannot stop accepted work.
-    queueMicrotask(() => {
-      const chunks = store.get().batches.find(b => b.id === batchId).chunks;
-      chunks.forEach((chunk, index) => {
-        if (disposed || ctx.signal.aborted) return;
-        try {
-          if (store.get().batches.find(b => b.id === batchId).cancelRequested) return;
-          const p = plan.plans[index];
-          // Leave output sizing and context fit to native Pi/provider handling.
-          const task = ctx.workers.start(plan.kind === 'file' ? 'generate-file-facts-v1' : 'generate-cues-v1', { requestId: chunk.requestId, input: plan.kind === 'file' ? { ...p.input, sourceId: plan.sourceId } : p.input, prompt: p.prompt, model: plan.model, purpose: 'user', options: { timeoutMs: 120000, maxRetries: 0 } });
-          change(s => { const c = s.batches.find(b => b.id === batchId).chunks.find(c => c.id === chunk.id); c.taskId = task.id; c.status = 'queued'; }, 'batch-changed');
-          watch(batchId, chunk.id, task.id);
-        } catch (error) {
-          // If acceptance happened, the durable request ID is enough to recover it.
-          const accepted = ctx.workers.list().find(t => t.requestId === chunk.requestId);
-          if (accepted) { watch(batchId, chunk.id, accepted.id); applicationErrors.set(chunk.id, error.message); }
-          else { try { change(s => { const b = s.batches.find(b => b.id === batchId), c = b.chunks.find(c => c.id === chunk.id); c.status = 'failed'; c.error = error.message; finishBatch(s, b); }, 'batch-changed'); } catch (failure) { applicationErrors.set(chunk.id, failure.message); } }
-        }
-      });
-    });
+    if (queued) queuedPlans.set(batchId, plan);
+    else dispatchBatch(batchId, plan);
     return view();
   });
   register('cancel-generation', ({ batchId }) => {
     const b = store.get().batches.find(b => b.id === batchId) ?? fail('Batch not found.');
+    queuedPlans.delete(b.id);
     change(s => { const current = s.batches.find(x => x.id === b.id); current.cancelRequested = true; current.status = 'cancelling'; for (const c of current.chunks) if (c.status === 'pending') c.status = 'cancelled'; finishBatch(s, current); }, 'batch-changed');
     for (const c of b.chunks) { const t = ctx.workers.list().find(t => t.requestId === c.requestId); if (t && !['succeeded', 'failed', 'cancelled', 'interrupted'].includes(t.status)) ctx.workers.cancel(t.id); }
-    reconcile(); return view();
+    reconcile(); dispatchNextQueued(); return view();
   });
   register('resume-results', () => { reconcile(); return view(); });
 
@@ -553,23 +602,13 @@ function activate(ctx) {
     if (p.trashedAt) return [];
     const active = p.cues.filter(reviewableCue);
     if (scope.cueIds === undefined) return active;
-    const pinned = [1, 3].includes(p.schedule.state) && active.find(c => c.id === p.learningCueId);
-    // Do not switch away from an active learning cue just because it is unselected.
-    if (pinned && !scope.cueIds.includes(pinned.id)) return [];
     return active.filter(c => scope.cueIds.includes(c.id));
   }
-  function validTicket(id, now) {
+  function validTicket(id) {
     const t = tickets.get(id) ?? fail('This review expired. Load the next card.');
     const s = store.get(), p = prop(s, t.propositionId);
-    if (reviewConfiguration(s.settings) !== t.settingsHash || scheduler.studyDay(now, s.settings.dayStart) !== t.day) fail('This review changed elsewhere. Load the next card.');
-    if (!liveTarget(p, liveIds())) fail('The proposition is no longer in the graph.');
-    const { ids, decks } = scopeIds(s, t.scope);
-    if (!ids.includes(p.id)) fail('The review selection changed. Load the next card.');
-    const c = reviewCues(p, t.scope).find(c => c.id === t.cueId) ?? fail('This card is no longer available in the review selection.');
-    if (p.schedule.state === 0) {
-      const d = decks.find(d => d.id === t.admittingDeckId);
-      if (d && counts(s, now)[d.id] >= d.newLimit) fail('The new-proposition limit has been reached for this deck.');
-    } else if (!scheduler.isDue(p.schedule, now, s.settings.dayStart)) fail('This proposition is not due.');
+    if (p.trashedAt || !liveTarget(p, liveIds())) fail('The proposition is no longer available.');
+    const c = p.cues.find(c => c.id === t.cueId && activeCue(c)) ?? fail('This card is no longer available.');
     return { t, p, c, s };
   }
   const previewIntervals = (p, s, now) => {
@@ -609,12 +648,12 @@ function activate(ctx) {
     const active = reviewCues(p, scope);
     const chosen = ([1, 3].includes(p.schedule.state) && active.find(c => c.id === p.learningCueId)) || scheduler.chooseCue(active);
     const id = randomUUID();
-    tickets.set(id, { id, propositionId: p.id, cueId: chosen.id, settingsHash: reviewConfiguration(s.settings), day: scheduler.studyDay(now, s.settings.dayStart), scope: structuredClone(scope), admittingDeckId });
+    tickets.set(id, { id, propositionId: p.id, cueId: chosen.id, scope: structuredClone(scope), admittingDeckId });
     return { ticket: { id, propositionId: p.id, cueId: chosen.id, question: chosen.question, propositionName: p.name }, remaining, intervals: previewIntervals(p, s, now) };
   });
   register('reveal-review', ({ ticketId }) => {
     const now = Date.now();
-    const { p, c, s } = validTicket(ticketId, now);
+    const { p, c, s } = validTicket(ticketId);
     return { answer: c.answer, intervals: previewIntervals(p, s, now) };
   });
   register('rate-review', ({ ticketId, rating, requestId }) => {
@@ -622,7 +661,7 @@ function activate(ctx) {
     const previous = store.get().reviews.find(r => r.requestId === requestId);
     if (previous) { if (previous.ticketId !== ticketId || previous.rating !== rating) fail('This request ID was already used for different work.'); return { ok: true }; }
     if (![1, 2, 3, 4].includes(rating)) fail('Invalid rating.');
-    const now = Date.now(), { t } = validTicket(ticketId, now);
+    const now = Date.now(), { t } = validTicket(ticketId);
     change(s => {
       const p = prop(s, t.propositionId), c = p.cues.find(c => c.id === t.cueId);
       const before = p.schedule, introduced = p.firstReviewedAt == null;
@@ -633,7 +672,7 @@ function activate(ctx) {
     });
     tickets.delete(ticketId); return { ok: true };
   });
-  const cleanup = () => { disposed = true; for (const stop of observers.values()) stop(); observers.clear(); preflights.clear(); tickets.clear(); };
+  const cleanup = () => { disposed = true; for (const stop of observers.values()) stop(); observers.clear(); preflights.clear(); queuedPlans.clear(); tickets.clear(); };
   ctx.cleanup(cleanup);
 }
 module.exports = { activate, pack, validateResult, estimate, instructions, resultSchema, validateSettings };

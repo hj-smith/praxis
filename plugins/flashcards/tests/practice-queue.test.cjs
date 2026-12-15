@@ -51,3 +51,8 @@ test('practice copies only presentation strings/IDs and never mutates the librar
   cards[1].question = 'Practice-local change';
   assert.equal(s.propositions[0].cues[0].question, 'Question c1');
 });
+test('practice includes active cues with empty answers for open-ended practice', () => {
+  const s = state();
+  s.propositions[0].cues.push({ id: 'open', question: 'Open-ended prompt', answer: '' });
+  assert.deepEqual(ids(buildPracticeCards(s, { cueIds: ['open'] })), ['open']);
+});

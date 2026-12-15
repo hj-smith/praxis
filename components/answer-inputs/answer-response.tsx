@@ -6,7 +6,7 @@ import { normalizeOptions, parseQuizInput, type QuestionAnswerData } from "@/src
 import { FormulaPreview } from "./open";
 import { useT } from "@/lib/i18n";
 import { SpeechAnswerNotes } from "./spoken";
-import { assessmentItems } from "./assessment-items";
+import { assessmentDisplay } from "./assessment-items";
 
 export function AnswerResponse({ answer, input }: { answer: QuestionAnswerData; input?: unknown }) {
 	const t = useT();
@@ -17,7 +17,7 @@ export function AnswerResponse({ answer, input }: { answer: QuestionAnswerData; 
 	const right = normalizeOptions(spec?.rightOptions);
 	const optionLabel = (value: string) => options.find((option) => option.value === value)?.label ?? value;
 	const richInput = answer.answerType !== undefined && answer.answerType !== "single" && answer.answerType !== "multi";
-	const items = assessmentItems(answer, spec);
+	const { items, unparsedFeedback } = assessmentDisplay(answer, spec);
 	const itemLabel = (item: NonNullable<typeof items>[number]) => answer.answerType === "fill_blanks" ? t("lang.answer.blankNumber", { number: item.id })
 		: answer.answerType === "ordering" ? t("lang.answer.positionNumber", { number: item.id }) : item.label;
 	const itemCopy = answer.answerType === "ordering" ? "lang.answer.itemOrdered" : answer.answerType === "matching" ? "lang.answer.itemMatched" : "lang.answer.itemFilled";
@@ -58,16 +58,24 @@ export function AnswerResponse({ answer, input }: { answer: QuestionAnswerData; 
 		{answer.assessment && <div className="rounded-lg bg-muted px-3 py-2" data-testid="answer-assessment">
 			<p className="font-medium">{t("lang.answer.score")}: {answer.assessment.score} / {answer.assessment.maxScore}</p>
 			<ul aria-label={t("lang.answer.feedback")} className="mt-1 space-y-1 text-muted-foreground">
-				{items ? items.map((item) => {
-					const label = itemLabel(item);
-					const actual = item.actual ?? t("lang.answer.unanswered");
-					const text = label ? t(itemCopy, { label, answer: actual }) : `${t("lang.answer.yourAnswer")} · ${actual}`;
-					const result = item.correct ? text : `${text} · ${t("lang.answer.itemReference", { answer: item.expected[0] ?? "" })}`;
-					return <li key={item.id} className="flex items-baseline gap-2 [&_.lh-prose]:w-auto"><ToolContentResponse>{result}</ToolContentResponse>
-						{item.correct && <><CheckIcon aria-hidden className="size-4 shrink-0 self-center text-success" /><span className="sr-only">{t("lang.answer.itemCorrect")}</span></>}
-					</li>;
-				}) : answer.answerType === "multi" ? selectionNotes.map((note, index) => <li key={index}><ToolContentResponse>{note}</ToolContentResponse></li>)
-					: answer.answerType !== "numeric" && answer.assessment.feedback.map((feedback, index) => <li key={index}><ToolContentResponse>{feedback}</ToolContentResponse></li>)}
+				{items?.length ? <>
+					{items.map((item) => {
+						const label = itemLabel(item);
+						const actual = item.actual ?? t("lang.answer.unanswered");
+						const text = label ? t(itemCopy, { label, answer: actual }) : `${t("lang.answer.yourAnswer")} · ${actual}`;
+						const result = item.correct ? text : `${text} · ${t("lang.answer.itemReference", { answer: item.expected[0] ?? "" })}`;
+						return <li key={item.id} className="space-y-0.5">
+							<div className="flex items-baseline gap-2 [&_.lh-prose]:w-auto">
+								<ToolContentResponse>{result}</ToolContentResponse>
+								{item.correct && <><CheckIcon aria-hidden className="size-4 shrink-0 self-center text-success" /><span className="sr-only">{t("lang.answer.itemCorrect")}</span></>}
+							</div>
+							{item.reasons?.map((reason, idx) => <div key={idx} className="text-xs"><ToolContentResponse>{reason}</ToolContentResponse></div>)}
+						</li>;
+					})}
+					{unparsedFeedback.map((line, index) => <li key={`raw-${index}`}><ToolContentResponse>{line}</ToolContentResponse></li>)}
+				</> : answer.answerType === "multi" && selectionNotes.length > 0
+					? selectionNotes.map((note, index) => <li key={index}><ToolContentResponse>{note}</ToolContentResponse></li>)
+					: answer.assessment.feedback.map((feedback, index) => <li key={index}><ToolContentResponse>{feedback}</ToolContentResponse></li>)}
 			</ul>
 		</div>}
 		{richInput && showReference && <div className="rounded-lg bg-muted px-3 py-2" data-testid="answer-reference">

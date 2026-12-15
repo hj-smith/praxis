@@ -163,29 +163,17 @@ describe("pdf-reader loop (faux engine)", () => {
 		assert.deepEqual(result.pagesConsulted, [1, 2]);
 	});
 
-	it("the unread-finish gate: a brief with zero consultation is bounced, not delivered", async () => {
-		let nudged = false;
+	it("finishing with zero consultation reports incomplete state directly without fabricating a user nudge", async () => {
 		const engine = fauxEngine([
-			// first finish attempt with NOTHING read — the loop must inject the
-			// nudge and keep going rather than deliver invention
 			fauxAssistantMessage([fauxText("The answer is 42, trust me.")]),
-			// after the nudge: consult, then brief honestly
-			fauxAssistantMessage(
-				[fauxToolCall("pdf_search", { query: "integral", literal: false }, { id: "s1" })],
-				{ stopReason: "toolUse" },
-			),
-			fauxAssistantMessage([fauxText("Found it on page 1 (p. 1): the integral of x dx.")]),
 		]);
 		const result = await runPdfReaderAgent(
 			{ path: FIXTURE, question: "integral of x?" },
-			{ engine, onActivity: (line) => void (line && (nudged ||= line.startsWith("pdf_search"))) },
+			{ engine },
 		);
-		assert.match(result.brief, /Found it on page 1/);
-		assert.deepEqual(result.pagesRead, [], "search hits consult but do not read (the split)");
-		assert.deepEqual(result.pagesConsulted, [1]);
-		// and the gate lets it through: search hits ARE genuine consultation
-		// the first (invention) answer must NOT be the delivered brief
-		assert.notEqual(result.brief, "The answer is 42, trust me.");
+		assert.match(result.brief, /PDF incomplete: no pages were consulted/);
+		assert.deepEqual(result.pagesRead, []);
+		assert.deepEqual(result.pagesConsulted, []);
 	});
 
 	it("the render path: images ride a user message after tool results; pages counted", async () => {

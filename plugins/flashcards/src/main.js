@@ -27,11 +27,12 @@ function parseSteps(text) {
   const parts = text.trim().split(/[\s,]+/).filter(Boolean);
   if (!parts.length) throw new Error(flashcardText("Enter at least one learning step."));
   const values = parts.map(part => {
-    const match = /^(\d+)(m|h)?$/i.exec(part);
+    const match = /^(\d+)(m|h|d)?$/i.exec(part);
     if (!match) throw new Error(flashcardText("Use whole minutes, separated by spaces or commas (for example 1m 10m)."));
-    return Number(match[1]) * (match[2]?.toLowerCase() === 'h' ? 60 : 1);
+    const unit = match[2]?.toLowerCase();
+    return Number(match[1]) * (unit === 'd' ? 1440 : unit === 'h' ? 60 : 1);
   });
-  if (values.some((value, index) => !Number.isSafeInteger(value) || value <= 0 || value >= 1440 || (index > 0 && value <= values[index - 1]))) throw new Error(flashcardText("Steps must be increasing positive whole minutes, each shorter than one day."));
+  if (values.some(value => !Number.isSafeInteger(value) || value <= 0)) throw new Error(flashcardText("Steps must be positive whole minutes."));
   return values;
 }
 
@@ -43,17 +44,20 @@ export function activate(ctx) {
     snapshot = value; for (const observer of observers) observer(value);
   };
   const report = error => { for (const observer of observers) observer(null, message(error)); };
-  const refresh = () => {
+  const refresh = ({ throwOnError = false } = {}) => {
     if (!observers.size || ctx.signal.aborted) return Promise.resolve();
-    if (refreshing) { refreshAgain = true; return refreshing; }
-    refreshing = (async () => {
+    if (refreshing && !throwOnError) { refreshAgain = true; return refreshing; }
+    let failure = null;
+    const run = (async () => {
       do {
         refreshAgain = false;
-        try { const state = await ctx.call('get-state'); if (observers.size) publish(state); }
-        catch (error) { if (observers.size) report(error); }
+        try { const state = await ctx.call('get-state'); failure = null; if (observers.size) publish(state); }
+        catch (error) { failure = error; if (observers.size) report(error); }
       } while (refreshAgain && observers.size && !ctx.signal.aborted);
-    })().finally(() => { refreshing = null; });
-    return refreshing;
+      if (throwOnError && failure) throw failure;
+    })().finally(() => { if (refreshing === run) refreshing = null; });
+    refreshing = run;
+    return run;
   };
   const observe = (fn, signal) => {
     observers.add(fn); signal.addEventListener('abort', () => observers.delete(fn), { once: true });
@@ -108,19 +112,29 @@ export function activate(ctx) {
       const requestId = uuid();
       dialog(flashcardText("Generate flashcards"), signal, ({ root, actions, signal: ds, run, close }) => {
         root.append(el('p', 'fc-muted', generationSummary(flashcardText("{value1} propositions", { value1: preflight.propositionCount }), preflight.estimatedTokens)));
+        for (const notice of preflight.notices ?? []) root.append(el('p', 'fc-muted', notice));
         button(actions, flashcardText("Start"), run(async () => { if (await mutate('start-generation', { preflightId: preflight.id, requestId }, ds)) close(); }), ds, { variant: 'default' });
       });
     } catch (error) { if (!signal.aborted) showError(message(error)); }
   }
-  function confirmFileGeneration(preflight, notices, signal, onStarted) {
-    const requestId = uuid();
+  function confirmFileGeneration(items, signal, onStarted) {
+    const queue = Array.isArray(items) ? items : [items];
+    const requestIds = queue.map(() => uuid());
     dialog(flashcardText("Generate flashcards"), signal, ({ root, actions, signal: ds, run, close }) => {
-      root.append(el('p', 'fc-muted fc-file-name', generationSummary(preflight.name, preflight.estimatedTokens)));
-      for (const notice of notices) root.append(el('p', 'fc-muted', notice));
+      for (const { preflight, notices } of queue) {
+        root.append(el('p', 'fc-muted fc-file-name', generationSummary(preflight.name, preflight.estimatedTokens)));
+        for (const notice of notices) root.append(el('p', 'fc-muted', notice));
+      }
       button(actions, flashcardText("Start"), run(async () => {
-        const state = await ctx.call('start-generation', { preflightId: preflight.id, requestId });
-        if (ds.aborted) return;
-        publish(state); close(); onStarted(state);
+        let lastState = null;
+        for (let i = 0; i < queue.length; i++) {
+          const state = await ctx.call('start-generation', { preflightId: queue[i].preflight.id, requestId: requestIds[i] });
+          if (ds.aborted) return;
+          lastState = state;
+          publish(state);
+        }
+        close();
+        if (lastState) onStarted(lastState);
       }), ds, { variant: 'default' });
     });
   }
@@ -202,24 +216,24 @@ export function activate(ctx) {
     error.setAttribute('role', 'alert');
     const showError = text => { if (!signal.aborted) error.textContent = text; };
     const guarded = action => async () => { try { await action(); } catch (cause) { showError(message(cause)); } };
-    const review = createReviewController({ ctx, signal, button, markdown, onRated: () => { void refresh(); } });
+    const review = createReviewController({ ctx, signal, button, markdown, onRated: () => refresh({ throwOnError: true }) });
     const practice = scope => review.openPractice(buildPracticeCards(snapshot, scope));
     const pickerSlot = el('div', 'fc-picker'), fileInput = el('input'), fileStatus = el('p', 'fc-muted fc-file-status');
     const canConvertFiles = typeof ctx.documents?.toMarkdown === 'function';
-    fileInput.type = 'file'; fileInput.multiple = false; fileInput.hidden = true; fileInput.setAttribute('aria-label', flashcardText("Choose a file for flashcards"));
+    fileInput.type = 'file'; fileInput.multiple = true; fileInput.setAttribute('multiple', ''); fileInput.hidden = true; fileInput.setAttribute('aria-label', flashcardText("Choose a file for flashcards"));
     fileStatus.setAttribute('role', 'status');
     let generationIds = [], generationButton, fileButton, filePreparing = false, cleanupMessage = null;
     function updateGenerationButtons() {
-      const busy = filePreparing || !!activeBatch(snapshot?.batch);
+      const busy = filePreparing;
       generationButton?.update({ disabled: !generationIds.length || busy });
-      fileButton?.update({ disabled: !canConvertFiles || busy });
+      fileButton?.update({ disabled: busy });
     }
     const picker = widget(ctx.ui.mountKnowledgePicker(pickerSlot, { value: generationIds, onChange: ids => {
       generationIds = [...ids]; picker.update({ value: generationIds }); updateGenerationButtons();
     } }, { signal }), signal);
     toolbar.append(pickerSlot);
     generationButton = button(toolbar, flashcardText("Generate"), () => confirmGeneration(generationIds, signal, showError), signal, { disabled: true, variant: 'default' });
-    fileButton = button(toolbar, flashcardText("Generate from file…"), () => fileInput.click(), signal, { disabled: !canConvertFiles, title: canConvertFiles ? undefined : flashcardText("Update LearnHarness to generate flashcards from files.") });
+    fileButton = button(toolbar, flashcardText("Generate from file…"), () => fileInput.click(), signal);
     toolbar.append(fileInput);
     const deckPanel = el('section', 'fc-deck-panel'), deckToolbar = el('div', 'fc-deck-toolbar');
     deckPanel.setAttribute('aria-label', flashcardText("Decks"));
@@ -286,6 +300,7 @@ export function activate(ctx) {
       onCreateCue: (p, deck) => createCard(deck, p, signal, created => revealCreatedCard(created, deck?.id)),
       onDeckSettings: deck => editDeck(deck, signal), onMemberships: p => memberships(p, snapshot, signal),
       onReorder: input => mutate('reorder', input, signal), onRename: (id, name) => mutate('save-deck', { id, name }, signal),
+      onRenameProposition: (id, name) => mutate('save-proposition', { id, name }, signal),
       onSelection: value => { selection = value; updateSelection(); }, onError: showError,
     });
     const revealDeck = (id, propositionId) => {
@@ -300,38 +315,51 @@ export function activate(ctx) {
     };
     fileInput.addEventListener('change', async () => {
       const files = [...(fileInput.files || [])]; fileInput.value = '';
-      if (signal.aborted || !canConvertFiles || filePreparing || activeBatch(snapshot?.batch) || !files.length) return;
-      if (files.length !== 1) { showError(flashcardText("Choose one file at a time.")); return; }
+      if (signal.aborted || filePreparing || !files.length) return;
       filePreparing = true; error.textContent = ''; fileStatus.textContent = flashcardText("Converting file…"); updateGenerationButtons();
       try {
-        const file = files[0];
-        const signature = new TextDecoder().decode(await file.slice(0, 5).arrayBuffer());
-        const converted = /\.pdf$/i.test(file.name) || signature === '%PDF-'
-          ? await ctx.documents.toMarkdown(file, { signal })
-          : { name: file.name, markdown: await file.text(), notices: [] };
-        if (signal.aborted) return;
-        fileStatus.textContent = flashcardText("Preparing generation…");
-        const preflight = await ctx.call('preflight-file', { name: converted.name, markdown: converted.markdown });
-        if (signal.aborted) return;
-        confirmFileGeneration(preflight, converted.notices, signal, state => revealDeck(state.batch?.deckId));
+        const prepared = [];
+        const errors = [];
+        for (const file of files) {
+          if (signal.aborted) return;
+          try {
+            const signature = new TextDecoder().decode(await file.slice(0, 5).arrayBuffer());
+            const isPdf = /\.pdf$/i.test(file.name) || signature === '%PDF-';
+            if (isPdf && !canConvertFiles) throw new Error(flashcardText("Update LearnHarness to convert PDF files for flashcards."));
+            const converted = isPdf
+              ? await ctx.documents.toMarkdown(file, { signal })
+              : { name: file.name, markdown: await file.text(), notices: [] };
+            if (signal.aborted) return;
+            fileStatus.textContent = flashcardText("Preparing generation…");
+            const preflight = await ctx.call('preflight-file', { name: converted.name, markdown: converted.markdown });
+            if (signal.aborted) return;
+            prepared.push({ preflight, notices: converted.notices });
+          } catch (cause) {
+            if (files.length === 1) throw cause;
+            errors.push(`${file.name}: ${message(cause)}`);
+          }
+        }
+        if (errors.length && !signal.aborted) showError(errors.join('; '));
+        if (prepared.length && !signal.aborted) confirmFileGeneration(prepared, signal, state => revealDeck(state.batch?.deckId));
       } catch (cause) { if (!signal.aborted) showError(message(cause)); }
       finally { if (!signal.aborted) { filePreparing = false; fileStatus.textContent = ''; updateGenerationButtons(); } }
     }, { signal });
     const retryFileGeneration = async batchId => {
       try {
         const preflight = await ctx.call('preflight-file-retry', { batchId });
-        if (!signal.aborted) confirmFileGeneration(preflight, [], signal, state => revealDeck(state.batch?.deckId));
+        if (!signal.aborted) confirmFileGeneration({ preflight, notices: [] }, signal, state => revealDeck(state.batch?.deckId));
       } catch (cause) { if (!signal.aborted) showError(message(cause)); }
     };
     let batchScope = lifetime(signal);
-    function renderBatch(batch) {
+    function renderBatch(batch, queuedBatches = []) {
       batchScope.abort(); batchScope = lifetime(signal); batchArea.replaceChildren();
       const emptyFileResult = batch?.kind === 'file' && batch.status === 'completed' && batch.added === 0;
       const duplicates = batch?.chunks.flatMap(chunk => chunk.duplicates ?? []) ?? [];
-      if (!batch || (batch.status === 'completed' && !batch.error && !batch.chunks.some(chunk => chunk.error) && !emptyFileResult && !duplicates.length)) return;
+      if (!batch || (batch.status === 'completed' && !batch.error && !batch.chunks.some(chunk => chunk.error) && !emptyFileResult && !duplicates.length && !queuedBatches.length)) return;
       const bs = batchScope.signal, panel = el('section', 'fc-batch'); batchArea.append(panel);
       if (batch.kind === 'file') panel.append(el('p', 'fc-muted fc-file-name', batch.name));
       panel.append(el('p', '', flashcardText("Generation: {value1} · {value2}/{value3} chunks · {value4} cues added", { value1: flashcardText(batch.status), value2: batch.completed, value3: batch.total, value4: batch.added })));
+      if (queuedBatches.length) panel.append(el('p', 'fc-muted', flashcardText("{value1} queued", { value1: queuedBatches.length })));
       if (emptyFileResult) panel.append(el('p', '', flashcardText("No flashcards were generated from this file.")));
       if (duplicates.length) {
         const list = el('ul');
@@ -350,8 +378,8 @@ export function activate(ctx) {
       if (signal.aborted) return; if (loadError) { showError(loadError); return; }
       if (state.cleanupError) { cleanupMessage = state.cleanupError; showError(cleanupMessage); }
       else if (cleanupMessage && error.textContent === cleanupMessage) { error.textContent = ''; cleanupMessage = null; }
-      updateGenerationButtons(); renderBatch(state.batch); tree.update(state, search.value); renderTrash(state.trash);
-      hasPracticeCards = state.propositions.some(p => !p.archived && p.cues.some(c => !c.deleted && !c.trashedAt && c.answer.trim())); updateSelection();
+      updateGenerationButtons(); renderBatch(state.batch, state.queuedBatches); tree.update(state, search.value); renderTrash(state.trash);
+      hasPracticeCards = state.propositions.some(p => !p.archived && p.cues.some(c => !c.deleted && !c.trashedAt)); updateSelection();
       dashboard.update(state.statistics);
     }, signal);
     return () => { view.abort(); review.dispose(); tree.dispose(); dashboard.dispose(); root.remove(); };
@@ -372,7 +400,7 @@ export function activate(ctx) {
     const settingsRows = settings => {
       const row = (key, label, value, type, parse = value => value, extras = {}) => ({ key, label, value, type, ...extras, onChange: async value => { try { await save({ [key]: parse(value) }); } catch (cause) { showError(cause); throw cause; } } });
       return [
-        row('retention', flashcardText("Desired retention (%)"), settings.retention * 100, 'slider', value => Number(value) / 100, { min: 70, max: 99, step: 1 }),
+        row('retention', flashcardText("Desired retention (%)"), settings.retention * 100, 'slider', value => Number(value) / 100, { min: 1, max: 100, step: 1 }),
         row('learningSteps', flashcardText("Learning steps (minutes)"), settings.learningSteps.map(value => `${value}m`).join(' '), 'text', parseSteps),
         row('relearningSteps', flashcardText("Relearning steps (minutes)"), settings.relearningSteps.map(value => `${value}m`).join(' '), 'text', parseSteps),
         row('dayStart', flashcardText("Day starts at (hour)"), settings.dayStart, 'number', Number, { min: 0, max: 23, step: 1 }),

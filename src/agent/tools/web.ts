@@ -37,16 +37,21 @@ import TurndownService from "turndown";
 const USER_AGENT =
 	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 const FETCH_TIMEOUT_MS = 30_000;
-const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
-/** Keep the researcher's context sane — long pages truncate with a marker. */
-const MAX_CONTENT_CHARS = 40_000;
-const MIN_USEFUL_CONTENT = 200;
 
 const turndown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
 
-function truncate(text: string): string {
-	if (text.length <= MAX_CONTENT_CHARS) return text;
-	return `${text.slice(0, MAX_CONTENT_CHARS)}\n\n[Truncated at ${MAX_CONTENT_CHARS} characters]`;
+function sliceContent(text: string, offset?: number, maxChars?: number): string {
+	const start = offset ?? 0;
+	if (start >= text.length) {
+		return start === 0 ? text : `[Offset ${start} is beyond end of content (${text.length} characters total).]`;
+	}
+	if (maxChars === undefined) {
+		return start === 0 ? text : text.slice(start);
+	}
+	const end = start + maxChars;
+	const chunk = text.slice(start, end);
+	if (end >= text.length) return chunk;
+	return `${chunk}\n\n[Showing characters ${start}-${end} of ${text.length}. Use offset=${end} to continue.]`;
 }
 
 function htmlToMarkdown(html: string): { title: string; content: string } | null {
@@ -54,11 +59,11 @@ function htmlToMarkdown(html: string): { title: string; content: string } | null
 	const article = new Readability(document as unknown as Document).parse();
 	if (!article?.content) return null;
 	const markdown = turndown.turndown(article.content);
-	if (markdown.trim().length < MIN_USEFUL_CONTENT) return null;
+	if (markdown.trim().length === 0) return null;
 	return { title: article.title ?? "", content: markdown };
 }
 
-async function fetchAndExtract(url: string): Promise<string> {
+async function fetchAndExtract(url: string, offset?: number, maxChars?: number): Promise<string> {
 	const resp = await safeFetch(url, {
 		headers: {
 			"User-Agent": USER_AGENT,
@@ -83,16 +88,14 @@ async function fetchAndExtract(url: string): Promise<string> {
 	if (/image\/|audio\/|video\/|zip|octet-stream/.test(contentType)) {
 		throw new Error(`Unsupported content type: ${contentType.split(";")[0]}`);
 	}
-	const length = Number(resp.headers.get("content-length") ?? 0);
-	if (length > MAX_RESPONSE_BYTES) throw new Error("Response too large");
 
 	const text = await resp.text();
-	if (!contentType.includes("html")) return `${sourceLine}\n\n${truncate(text)}`; // plain text / markdown / code
+	if (!contentType.includes("html")) return `${sourceLine}\n\n${sliceContent(text, offset, maxChars)}`; // plain text / markdown / code
 
 	const extracted = htmlToMarkdown(text);
 	if (extracted) {
 		const header = extracted.title ? `# ${extracted.title}\n\n${sourceLine}\n\n---\n\n` : `${sourceLine}\n\n---\n\n`;
-		return header + truncate(extracted.content);
+		return header + sliceContent(extracted.content, offset, maxChars);
 	}
 	throw new Error("Could not extract readable content (the page may be JavaScript-rendered)");
 }
@@ -108,6 +111,8 @@ const webSearchInput = Type.Object({
 
 const webFetchInput = Type.Object({
 	url: Type.String({ description: "The URL to fetch" }),
+	offset: Type.Optional(Type.Integer({ minimum: 0, description: "Character offset to start reading from (0-indexed)" })),
+	maxChars: Type.Optional(Type.Integer({ minimum: 1, description: "Optional maximum characters to return; omit for full content" })),
 });
 
 export function createWebTools(search: () => SearchProvider | null): Record<string, AgentTool<any>> {
@@ -141,7 +146,7 @@ export function createWebTools(search: () => SearchProvider | null): Record<stri
 				"Fetch a web page and extract its readable content as markdown (Readability). " +
 				"Handles HTML and plain text served by the original site.",
 			parameters: webFetchInput,
-			execute: serverExecute("web_fetch", webFetchInput, async ({ url }): Promise<string> => {
+			execute: serverExecute("web_fetch", webFetchInput, async ({ url, offset, maxChars }): Promise<string> => {
 				try {
 					const parsed = new URL(url);
 					// URL.protocol carries a TRAILING COLON ("https:", WHATWG) — the
@@ -154,7 +159,7 @@ export function createWebTools(search: () => SearchProvider | null): Record<stri
 					return `web_fetch failed: invalid URL "${url}"`;
 				}
 				try {
-					return await fetchAndExtract(url);
+					return await fetchAndExtract(url, offset, maxChars);
 				} catch (err) {
 					return `web_fetch failed for ${url}: ${err instanceof Error ? err.message : String(err)}`;
 				}
@@ -162,8 +167,3 @@ export function createWebTools(search: () => SearchProvider | null): Record<stri
 		},
 	};
 }
-
-/** The provider-less backstop (tests pin the shape with it; the runner
- *  always injects the real seam — an absent seam reads as unavailable,
- *  never a crash and never a silent alternative engine). */
-export const webTools = createWebTools(() => null);

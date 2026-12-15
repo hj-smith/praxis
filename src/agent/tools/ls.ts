@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
-import { capOutput, formatSize, MAX_OUTPUT_BYTES, resolveSourcePath, sourceSearchRoots } from "./fs-shared.ts";
+import { capOutput, formatPathError, formatSize, MAX_OUTPUT_BYTES, resolveSourcePath, sourceSearchRoots } from "./fs-shared.ts";
 import { resolvePolicy } from "./file-access.ts";
 
 /**
@@ -23,21 +23,26 @@ const lsInput = Type.Object({
 	limit: Type.Optional(
 		Type.Integer({ description: "Maximum number of entries to return (default: 500)" }),
 	),
+	offset: Type.Optional(
+		Type.Integer({ minimum: 0, description: "Entry offset for continuing paginated listings (default: 0)" }),
+	),
 });
 
 export const lsTool: AgentTool<typeof lsInput> = {
 	name: "ls",
 	label: "ls",
-	description: `List directory contents, or list the allowed folder paths when restriction is enabled and no path is supplied. Inspect a listed folder by supplying its path. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to ${DEFAULT_LIMIT} entries or ${formatSize(MAX_OUTPUT_BYTES)} (whichever is hit first).`,
+	description: `List directory contents, or list the allowed folder paths when restriction is enabled and no path is supplied. Inspect a listed folder by supplying its path. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is paginated to ${DEFAULT_LIMIT} entries or ${formatSize(MAX_OUTPUT_BYTES)} (use offset to continue).`,
 	parameters: lsInput,
 	execute: serverExecute("ls", lsInput, async (input) => {
 		const policy = resolvePolicy();
+		const outputOffset = input.offset ?? 0;
 		if (!input.path && policy.restricted) {
 			const { roots, notices } = sourceSearchRoots(undefined, policy);
 			const limit = Math.max(0, input.limit ?? DEFAULT_LIMIT);
-			const { content, truncated } = capOutput(["Allowed folders:", ...roots.slice(0, limit)]);
-			if (roots.length > limit) notices.push(`${limit} entries limit`);
-			if (truncated) notices.push(`${formatSize(MAX_OUTPUT_BYTES)} limit`);
+			const slice = roots.slice(outputOffset, outputOffset + limit);
+			const { content, truncated, nextOffset } = capOutput(["Allowed folders:", ...slice]);
+			if (roots.length > outputOffset + limit) notices.push(`${limit} entries limit`);
+			if (truncated && nextOffset !== null) notices.push(`${formatSize(MAX_OUTPUT_BYTES)} limit. Use offset=${outputOffset + Math.max(0, nextOffset - 1)} to continue`);
 			return notices.length ? `${content}\n\n[${notices.join(". ")}]` : content;
 		}
 		const dirPath = resolveSourcePath(input.path, policy);
@@ -45,8 +50,8 @@ export const lsTool: AgentTool<typeof lsInput> = {
 		let stat;
 		try {
 			stat = await fs.stat(dirPath);
-		} catch {
-			throw new Error(`Path not found: ${dirPath}`);
+		} catch (error) {
+			throw formatPathError(dirPath, error);
 		}
 		if (!stat.isDirectory()) throw new Error(`Not a directory: ${dirPath}`);
 
@@ -62,26 +67,51 @@ export const lsTool: AgentTool<typeof lsInput> = {
 
 		const effectiveLimit = input.limit ?? DEFAULT_LIMIT;
 		const lines: string[] = [];
+		const entryErrors: string[] = [];
 		let entryLimitReached = false;
 		for (const entry of entries) {
-			if (lines.length >= effectiveLimit) {
+			if (lines.length >= effectiveLimit + outputOffset) {
 				entryLimitReached = true;
 				break;
 			}
+			let fullPath: string;
 			try {
-				const fullPath = policy.restricted ? resolveSourcePath(path.join(dirPath, entry), policy) : path.join(dirPath, entry);
+				fullPath = policy.restricted ? resolveSourcePath(path.join(dirPath, entry), policy) : path.join(dirPath, entry);
+			} catch (error) {
+				// Policy denials (protected locations or symlinks escaping allowed folders) are silently filtered
+				// so protected/outside paths are not leaked in directory listings.
+				const msg = error instanceof Error ? error.message : String(error);
+				if (!msg.startsWith("Access denied:")) {
+					entryErrors.push(`${entry}: ${msg}`);
+				}
+				continue;
+			}
+			try {
 				const entryStat = await fs.stat(fullPath);
 				lines.push(entryStat.isDirectory() ? `${entry}/` : entry);
-			} catch {
-				// pi: skip entries it cannot stat
+			} catch (error) {
+				entryErrors.push(`${entry}: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
 
-		const { content, truncated } = capOutput(lines);
-		if (lines.length === 0) return "Directory is empty";
 		const notices: string[] = [];
-		if (entryLimitReached) notices.push(`${effectiveLimit} entries limit`);
-		if (truncated) notices.push(`${formatSize(MAX_OUTPUT_BYTES)} limit`);
-		return notices.length > 0 ? `${content}\n\n[Truncated: ${notices.join(", ")}]` : content;
+		const truncNotices: string[] = [];
+		if (entryErrors.length > 0) {
+			notices.push(`Skipped ${entryErrors.length} unreadable entry(ies): ${entryErrors.join("; ")}`);
+		}
+		if (lines.length === 0) {
+			return notices.length > 0 ? `Directory has no readable entries\n\n[${notices.join(". ")}]` : "Directory is empty";
+		}
+		if (outputOffset >= lines.length) {
+			const msg = `Offset ${outputOffset} is beyond end of directory (${lines.length} entries total).`;
+			return notices.length > 0 ? `${msg}\n\n[${notices.join(". ")}]` : msg;
+		}
+		const { content, truncated, nextOffset } = capOutput(lines, outputOffset);
+		if (entryLimitReached) truncNotices.push(`${effectiveLimit} entries limit`);
+		if (truncated && nextOffset !== null) truncNotices.push(`${formatSize(MAX_OUTPUT_BYTES)} limit. Use offset=${nextOffset} to continue`);
+		const trailers: string[] = [];
+		if (truncNotices.length > 0) trailers.push(`[Truncated: ${truncNotices.join(", ")}]`);
+		if (notices.length > 0) trailers.push(`[${notices.join(". ")}]`);
+		return trailers.length > 0 ? `${content}\n\n${trailers.join("\n")}` : content;
 	}),
 };

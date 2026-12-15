@@ -57,8 +57,18 @@ it("frontend activates without browser globals and registers controlled color an
     }
     const scale = f.schema()!.rows[2]!;
     assert.ok(scale.validate?.(0 as never)); assert.equal(scale.validate?.(25 as never), undefined);
-    await scale.onChange(25 as never); assert.equal(f.schema()!.rows[2]!.value, 25);
+    assert.equal(scale.validate?.(150 as never), undefined);
+    await scale.onChange(150 as never); assert.equal(f.schema()!.rows[2]!.value, 150);
     assert.deepEqual(f.schema()!.rows.slice(0, 2).map(row => row.value), ["#123456", "#abcdef"]);
+  } finally { off(); }
+});
+it("surfaces non-standard stored setting warnings in descriptions without overwriting fields", async () => {
+  const f = fixture();
+  f.setRead(() => ({ revision: 1, darkInkColor: "#ffffff", lightInkColor: "red", imageScale: "25" }));
+  const off = await activate(f.ctx);
+  try {
+    assert.match(f.schema()!.rows[1]!.description ?? "", /red/);
+    assert.match(f.schema()!.rows[2]!.description ?? "", /25/);
   } finally { off(); }
 });
 it("older settings notifications/reads cannot replace a newer accepted value", async () => {

@@ -316,9 +316,9 @@ export function propositionCandidateBatch(
 		const proposition = byId.get(request.id)!;
 		const whole = search(proposition, request.hints);
 		const clauses = proposition.statement.split(/[；。]/u).map((clause) => clause.trim())
-			.filter((clause) => clause.replace(/\s/g, "").length >= 12);
+			.filter((clause) => clause.replace(/\s/g, "").length > 0);
 		const byClause = clauses.length >= 2 ? clauses.map((statement) =>
-			search({ id: proposition.id, name: "", statement, aliases: [] }, request.hints).slice(0, 3),
+			search({ id: proposition.id, name: "", statement, aliases: [] }, request.hints),
 		) : [];
 		const ranked = new Map<string, GraphNode>();
 		const matchedAliases = new Map<string, Set<string>>();
@@ -328,17 +328,19 @@ export function propositionCandidateBatch(
 			if (!matchedAliases.has(node.id)) matchedAliases.set(node.id, new Set());
 			matchedAliases.get(node.id)!.add(matchedAlias);
 		};
-		// Give each clause two chances before filling the page with whole-statement hits.
+		// Give each clause two chances before filling the page with whole-statement hits,
+		// then merge all remaining clause and whole-statement hits so later pages remain reachable.
 		for (const rank of [0, 1]) {
 			for (const hits of byClause) {
 				if (hits[rank]) add(hits[rank]);
 			}
 		}
 		for (const hit of whole.slice(0, 4)) add(hit);
-		for (const hits of byClause) {
-			if (hits[2]) add(hits[2]);
-		}
-		for (const hit of whole.slice(4)) add(hit);
+		const remaining = [
+			...byClause.flatMap((hits) => hits.slice(2)),
+			...whole.slice(4),
+		].sort((a, b) => b.score - a.score || a.node.id.localeCompare(b.node.id));
+		for (const hit of remaining) add(hit);
 		const offset = request.offset ?? 0;
 		const page = [...ranked.values()].slice(offset, offset + CANDIDATE_PAGE_SIZE);
 		for (const node of page) {

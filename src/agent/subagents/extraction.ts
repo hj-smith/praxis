@@ -117,14 +117,6 @@ import { runSubmitAgent } from "./submit-agent.ts";
  * it.
  */
 
-/** The whole-record view (used by callers that render a full session;
- *  the pipeline itself batches). TEACHER PROSE ONLY (owner, 2026-09-28),
- *  passages labeled with their message ids (2026-10-13).
- */
-export function transcriptView(record: ChatRecord): string {
-	return proseView(record.messages, record.title);
-}
-
 /** The extraction view under the teacher-prose ruling (owner, 2026-09-28):
  *  ONLY learner-facing teacher prose (text or send_to_user) — no learner
  *  messages, thinking, other tool calls/results, or quiz blocks — labeled with
@@ -134,7 +126,7 @@ export function transcriptView(record: ChatRecord): string {
  *  every proposition to the passage it came from (the session submit's
  *  required messageId). The shared markdown engine stays reserved for the
  *  future user-facing export. */
-function proseView(
+export function proseView(
 	messages: ReadonlyArray<LhMessage>,
 	title?: string,
 	failedOutputCalls: ReadonlySet<string> = failedOutputCallIds(messages),
@@ -331,7 +323,16 @@ function fillNotesFindings(raw: FindingsSubmit): FindingsSubmit {
  *  conclusion) chains are NOT errors — they dedupe silently at the
  *  merge (chainKey): restating an argument is a no-op. */
 function validateFindingsChains(value: FindingsSubmit, existingIds: ReadonlySet<string>): string | null {
-	const ids = new Set(value.propositions.map((p) => p.id));
+	const seenStatements = new Map<string, string>();
+	for (const p of value.propositions) {
+		const statement = p.statement.trim();
+		const previous = seenStatements.get(p.id);
+		if (previous !== undefined && previous !== statement) {
+			return `propositions: duplicate id "${p.id}" with different statements — assign a distinct local id to each distinct proposition.`;
+		}
+		seenStatements.set(p.id, statement);
+	}
+	const ids = new Set(seenStatements.keys());
 	for (const chain of value.chains) {
 		if (chain.premises.length === 0) {
 			return "chains: premises must name at least one proposition — a proposition with no argument stays in the propositions list alone.";
@@ -519,7 +520,7 @@ const digestWords = new Intl.Segmenter("zh", { granularity: "word" });
 const digestQuantities = /(?:\p{L}+\s*[≈=]\s*)?[+−-]?\d+(?:\.\d+)?[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]*(?:\s*(?:%|[a-zA-Zµμ°Å]+[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]*(?:[/·][a-zA-ZµμÅ]+[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]*)?))?/gu;
 
 function digestAliasHint(statement: string, aliases: readonly string[]): string {
-	if (aliases.length <= 2) return "";
+	if (aliases.length === 0) return "";
 	const normalize = (text: string) => text.normalize("NFKC").replace(/\s+/g, "").toLowerCase();
 	const main = normalize(statement);
 	const fragments = new Map<string, { text: string; count: number; quantity: boolean }>();
@@ -538,7 +539,7 @@ function digestAliasHint(statement: string, aliases: readonly string[]): string 
 			else fragments.set(key, { text, count: 1, quantity: quantities.includes(text) });
 		}
 	}
-	const selected = [...fragments.values()].filter(({ count, quantity }) => quantity || count > 1)
+	const selected = [...fragments.values()].filter(({ count, quantity }) => aliases.length <= 2 || quantity || count > 1)
 		.sort((a, b) => Number(b.quantity) - Number(a.quantity) || b.count - a.count);
 	const parts: string[] = [];
 	for (const { text } of selected) {
@@ -606,7 +607,7 @@ export function sourceDigest(graph: DerivedGraph, sourceId: string, passage = ""
 		return lines.join("\n");
 	};
 	const fits = () => Buffer.byteLength(render(), "utf8") <= 32_000;
-	while (!fits()) detailed.delete((related.pop() ?? recent.pop())!.id);
+	while (!fits()) detailed.delete((recent.pop() ?? related.pop())!.id);
 	const seeds = new Set(detailed.keys());
 	for (const chain of ourChains) {
 		const endpoints = [...new Set([...chain.premises, chain.conclusion])];
@@ -1161,14 +1162,20 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		const language = deps.getPropositionLanguage?.() ?? FACTORY_SETTINGS.graph.propositionLanguage;
 		const systemPrompt = `${AUDITOR_INSTRUCTIONS}\n\n${propositionLanguageInstruction(language)} Match equivalent propositions across languages without translating or rewriting existing graph records.`;
 		const byId = new Map<string, Pick<SessionFindings["propositions"][number], "id" | "name" | "statement" | "aliases">>();
+		const invalidVerdicts: string[] = [];
 		for (const { id, name, statement, aliases } of findings.propositions) {
-			if (!byId.has(id)) byId.set(id, { id, name, statement, aliases });
+			const existing = byId.get(id);
+			if (!existing) {
+				byId.set(id, { id, name, statement, aliases });
+			} else if (existing.statement.trim() !== statement.trim()) {
+				invalidVerdicts.push(`审核前发现同批重号冲突 "${id}"：「${existing.statement.trim()}」与「${statement.trim()}」`);
+			}
 		}
 		const propositions = [...byId.values()];
 		const antigravity = engine?.model.provider === ANTIGRAVITY_PROVIDER;
 		let step = 0;
 
-		async function reviewBatch(batch: typeof propositions): Promise<AuditVerdicts> {
+		async function reviewBatch(batch: typeof propositions): Promise<AuditVerdicts & { invalidVerdicts?: string[] }> {
 			signal?.throwIfAborted();
 			const review = prepareAuditorReview({ chatStore, graphStore, sourceOrganizationStore: deps.sourceOrganizationStore }, batch, sourceId);
 			const prompt = "Review these proposed findings against the supplied existing records. matches points from finding ids to candidateIds; candidates contains those records:\n\n"
@@ -1181,10 +1188,12 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 				const right = await reviewBatch(batch.slice(middle));
 				const covered = [...(left.covered ?? []), ...(right.covered ?? [])];
 				const analogies = [...(left.analogies ?? []), ...(right.analogies ?? [])];
+				const invalid = [...(left.invalidVerdicts ?? []), ...(right.invalidVerdicts ?? [])];
 				return {
 					links: [...left.links, ...right.links],
 					...(covered.length ? { covered } : {}),
 					...(analogies.length ? { analogies } : {}),
+					...(invalid.length ? { invalidVerdicts: invalid } : {}),
 				};
 			}
 			const result = await runAuditor(engine, sourceId, prompt, systemPrompt, signal, (usage, model, _step, finishReason, tools) => {
@@ -1192,15 +1201,34 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 				console.info(`[extraction] auditor step ${++step}: ${finishReason}, tools: ${tools}`);
 			}, review.tools);
 			const ids = new Set(batch.map(({ id }) => id));
-			const covered = result.covered?.filter(({ id }) => ids.has(id));
-			const analogies = result.analogies?.filter(({ from }) => ids.has(from));
+			const invalid: string[] = [];
+			const links = result.links.filter((item) => {
+				if (ids.has(item.id)) return true;
+				invalid.push(`审核链接返回了未知编号 "${item.id}" -> "${item.linkTo}"`);
+				return false;
+			});
+			const covered = result.covered?.filter((item) => {
+				if (ids.has(item.id)) return true;
+				invalid.push(`审核覆盖返回了未知编号 "${item.id}" -> [${item.coveredBy.join(", ")}]`);
+				return false;
+			});
+			const analogies = result.analogies?.filter((item) => {
+				if (ids.has(item.from)) return true;
+				invalid.push(`审核类比返回了未知来源编号 "${item.from}" -> "${item.to}"`);
+				return false;
+			});
+			if (invalid.length > 0) console.warn(`[extraction ${jobKey}] ignored invalid auditor verdicts:`, invalid);
 			return {
-				links: result.links.filter(({ id }) => ids.has(id)),
+				links,
 				...(covered?.length ? { covered } : {}),
 				...(analogies?.length ? { analogies } : {}),
+				...(invalid.length ? { invalidVerdicts: invalid } : {}),
 			};
 		}
 		const auditResult = await reviewBatch(propositions);
+		if (invalidVerdicts.length > 0) {
+			auditResult.invalidVerdicts = [...invalidVerdicts, ...(auditResult.invalidVerdicts ?? [])];
+		}
 		console.info(
 			`[extraction ${jobKey}] audit: ${findings.propositions.length} propositions through, ` +
 				`${auditResult.links.length} linked to existing nodes, ${auditResult.covered?.length ?? 0} covered`,
@@ -1271,6 +1299,9 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		const stats: EmissionStats = { nodes: 0, chains: 0 };
 		let aborted = false;
 		let failed = 0;
+		const errors: string[] = [];
+		const conflicts: string[] = [];
+		const unmappedChains: NonNullable<EmissionStats["unmappedChains"]> = [];
 		for (const result of settled) {
 			if (result.status === "fulfilled") {
 				stats.nodes += result.value.nodes;
@@ -1279,12 +1310,15 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 				// when nothing dropped (deep-equal pins read cleaner).
 				if (result.value.droppedChains)
 					stats.droppedChains = (stats.droppedChains ?? 0) + result.value.droppedChains;
+				if (result.value.conflicts?.length) conflicts.push(...result.value.conflicts);
+				if (result.value.unmappedChains?.length) unmappedChains.push(...result.value.unmappedChains);
 				continue;
 			}
 			const err = result.reason;
 			if (err instanceof Error && err.name === "AbortError") aborted = true;
 			else {
 				failed++;
+				errors.push(err instanceof Error ? err.message : String(err));
 				console.error(`[extraction ${sourceId}] job failed (isolated):`, err);
 			}
 		}
@@ -1292,13 +1326,18 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			console.info(
 				`[extraction ${sourceId}] aborted — merged chunks keep their coverage, the rest stay uncovered for the next run`,
 			);
-		if (failed > 0)
+		if (failed > 0) {
+			stats.failedBatches = failed;
+			stats.errors = errors;
 			console.error(`[extraction ${sourceId}] ${failed} job(s) failed; successful jobs still merged`);
+		}
+		if (conflicts.length > 0) stats.conflicts = conflicts;
+		if (unmappedChains.length > 0) stats.unmappedChains = unmappedChains;
 		return stats;
 	}
 
 	async function runExtraction(chatId: string, { reextract = false } = {}): Promise<EmissionStats> {
-		if (inFlight.has(chatId)) return { nodes: 0, chains: 0 };
+		if (inFlight.has(chatId)) return { nodes: 0, chains: 0, inProgress: true };
 		inFlight.add(chatId);
 		const t0 = performance.now();
 		// COVERAGE (vision-extraction-coverage.md, 2026-09-15): extract ONLY
@@ -1311,11 +1350,6 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		try {
 			const record = chatStore.getChat(chatId);
 			if (!record) throw new Error(`Chat not found: ${chatId}`);
-			// BYOK per-need gate (owner, 2026-09-22) + key presence
-			// (2026-09-25): the write channel needs extractor + auditor
-			// engines AND their providers' keys; a refusal lands BEFORE any
-			// stage runs (typed — the trigger skips, routes surface 503).
-			refuseIfStagesUnready();
 			const covered = coverageOf(record.messages, graphStore.readCoverage(), chatId);
 			const pending = reextract ? covered.slots.flatMap((slot, index) => slot.tokens > 0 ? [index] : []) : covered.uncovered;
 			const failedOutputCalls = failedOutputCallIds(record.messages);
@@ -1323,6 +1357,10 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 				console.info(`[extraction ${chatId}] nothing uncovered — no-op`);
 				return { nodes: 0, chains: 0 };
 			}
+			// BYOK per-need gate (owner, 2026-09-22) + key presence
+			// (2026-09-25): only check model readiness once there is actually
+			// uncovered content to extract (matches the notes path).
+			refuseIfStagesUnready();
 			const chunkTokens = deps.getChunkTokens?.() ?? FACTORY_SETTINGS.graph.extractionChunkTokens;
 			// The batcher's one rule (owner, Wave D): a tool-call message and
 			// its result message(s) are INSEPARABLE — one chunk, covered
@@ -1529,14 +1567,39 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 					if (/^--- Page \d+ ---$/.test(content)) { page = content; heading = ""; }
 					if (/^#{1,6}\s/.test(content)) heading = content;
 					const fp = content ? notesTextFingerprint(JSON.stringify([page, heading, content])) : undefined;
-					return { line, fp, page, heading };
+					return { line, content, fp, page, heading };
 				});
 				const pending = lines.filter(({ fp }) => fp && !covered.has(fp));
-				const anchor = pending[0];
-				const context = anchor && lines.some(({ fp }) => fp && covered.has(fp))
-					? [anchor.page, anchor.heading].filter((value) => value && !pending.some(({ line }) => line.trim() === value)) : [];
+				const hasCovered = lines.some(({ fp }) => fp && covered.has(fp));
+				let emittedLines: string[];
+				if (!hasCovered) {
+					emittedLines = lines.map(({ line }) => line);
+				} else {
+					emittedLines = [];
+					let currentPage = "";
+					let currentHeading = "";
+					for (const item of lines) {
+						if (!item.fp) {
+							emittedLines.push(item.line);
+							continue;
+						}
+						if (covered.has(item.fp)) continue;
+						if (item.page && item.page !== currentPage && item.content !== item.page) {
+							emittedLines.push(item.page);
+							currentPage = item.page;
+							currentHeading = "";
+						}
+						if (item.heading && item.heading !== currentHeading && item.content !== item.heading) {
+							emittedLines.push(item.heading);
+							currentHeading = item.heading;
+						}
+						emittedLines.push(item.line);
+						if (item.content === item.page) { currentPage = item.page; currentHeading = ""; }
+						if (item.content === item.heading) currentHeading = item.heading;
+					}
+				}
 				return {
-					text: [...context, ...lines.filter(({ fp }) => !fp || !covered.has(fp)).map(({ line }) => line)].join("\n"),
+					text: emittedLines.join("\n"),
 					coverage: pending.map(({ fp, line }) => ({ chatId: id, fp: fp!, tokens: Math.ceil(line.length / 4), foldedAt: input.importedAt })),
 				};
 			});

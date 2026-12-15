@@ -36,18 +36,18 @@ it("export is the union of complete reference and visible ink plus existing marg
 it("blank references export only the minimal ink region, not the origin or viewport", () => {
   assert.deepEqual(exportBounds(0, 0, [pen(-2000, 3000)]), { x: -2026, y: 2974, width: 52, height: 52 });
 });
-it("export raster preserves ordinary density and uniformly downsamples large crops", () => {
+it("export raster preserves configured scale without a 2000px cap or 100% ceiling", () => {
   assert.deepEqual(exportRaster({ x: -500, y: -100, width: 800, height: 500 }, 2, 100), { width: 1600, height: 1000 });
-  assert.deepEqual(exportRaster({ x: -20000, y: 9000, width: 10000, height: 5000 }, 2, 100), { width: 2000, height: 1000 });
-  assert.deepEqual(exportRaster({ x: 10, y: -50000, width: 2000, height: 10000 }, 1, 100), { width: 400, height: 2000 });
-  assert.deepEqual(exportRaster({ x: 0, y: 0, width: 1, height: 1e8 }, 2, 100), { width: 1, height: 2000 });
+  assert.deepEqual(exportRaster({ x: -20000, y: 9000, width: 10000, height: 5000 }, 2, 100), { width: 20000, height: 10000 });
+  assert.deepEqual(exportRaster({ x: 10, y: -50000, width: 2000, height: 10000 }, 1, 100), { width: 2000, height: 10000 });
+  assert.deepEqual(exportRaster({ x: 0, y: 0, width: 1000, height: 600 }, 1, 150), { width: 1500, height: 900 });
 });
-it("image scale applies before the fixed cap rather than shrinking an already capped image", () => {
+it("image scale applies directly to positive bounds and rejects non-positive scales", () => {
   assert.deepEqual(exportRaster({ x: 0, y: 0, width: 1000, height: 600 }, 1, 50), { width: 500, height: 300 });
-  assert.deepEqual(exportRaster({ x: 0, y: 0, width: 6000, height: 4000 }, 1, 50), { width: 2000, height: 1333 });
+  assert.deepEqual(exportRaster({ x: 0, y: 0, width: 6000, height: 4000 }, 1, 50), { width: 3000, height: 2000 });
   assert.deepEqual(exportRaster({ x: 0, y: 0, width: 6000, height: 4000 }, 1, 25), { width: 1500, height: 1000 });
   assert.deepEqual(exportRaster({ x: 0, y: 0, width: 1000, height: 600 }, 2, 50), { width: 1000, height: 600 });
-  for (const scale of [0, -1, 101, Infinity, NaN]) assert.throws(() => exportRaster({ x: 0, y: 0, width: 100, height: 100 }, 1, scale), /kept/);
+  for (const scale of [0, -1, Infinity, NaN]) assert.throws(() => exportRaster({ x: 0, y: 0, width: 100, height: 100 }, 1, scale), /kept/);
 });
 it("impossible export bounds fail closed before bitmap allocation", () => {
   for (const width of [0, -1, Infinity, NaN]) assert.throws(() => exportRaster({ x: 0, y: 0, width, height: 100 }, 1, 100), /kept/);

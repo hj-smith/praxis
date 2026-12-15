@@ -24,22 +24,66 @@ def strings(value):
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
-def valid_record(value, chain=False):
+def normalize_provenance(raw, location):
+    if raw is None:
+        warn(f"{location}: missing provenance; continuing with empty provenance")
+        return []
+    if not isinstance(raw, list):
+        warn(f"{location}: invalid provenance (expected list); continuing with empty provenance")
+        return []
+    points = []
+    for idx, point in enumerate(raw):
+        if not isinstance(point, dict) or not isinstance(point.get("chatId"), str):
+            warn(f"{location}: provenance[{idx}] missing valid chatId; entry skipped")
+            continue
+        message_id = point.get("messageId")
+        if not isinstance(message_id, str):
+            warn(f"{location}: provenance[{idx}] missing valid messageId; defaulting to empty")
+            message_id = ""
+        points.append({"chatId": point["chatId"], "messageId": message_id})
+    return points
+
+
+def normalize_record(value, location, chain=False):
     if not isinstance(value, dict):
-        return False
-    fields = ("id", "createdAt", "conclusion") if chain else ("id", "createdAt", "name", "statement")
-    if not all(isinstance(value.get(field), str) for field in fields):
-        return False
-    points = value.get("provenance")
-    if not isinstance(points, list) or not all(
-        isinstance(point, dict)
-        and isinstance(point.get("chatId"), str)
-        and isinstance(point.get("messageId"), str)
-        for point in points
-    ):
-        return False
-    items = value.get("premises" if chain else "aliases")
-    return strings(items) and (not chain or len(items) > 0)
+        return None
+    required = ("id", "conclusion") if chain else ("id", "name", "statement")
+    if not all(isinstance(value.get(field), str) for field in required):
+        return None
+    if chain:
+        raw_premises = value.get("premises")
+        if not isinstance(raw_premises, list):
+            return None
+        premises = [item for item in raw_premises if isinstance(item, str)]
+        if len(premises) != len(raw_premises):
+            warn(f"{location}: non-string premise entries ignored")
+        if not premises:
+            return None
+    else:
+        raw_aliases = value.get("aliases")
+        if raw_aliases is None:
+            warn(f"{location}: missing aliases; defaulting to empty list")
+            aliases = []
+        elif not isinstance(raw_aliases, list):
+            warn(f"{location}: invalid aliases (expected list); defaulting to empty list")
+            aliases = []
+        else:
+            aliases = [item for item in raw_aliases if isinstance(item, str)]
+            if len(aliases) != len(raw_aliases):
+                warn(f"{location}: non-string alias entries ignored")
+    created_at = value.get("createdAt")
+    if not isinstance(created_at, str):
+        warn(f"{location}: missing or invalid createdAt; defaulting to empty")
+        created_at = ""
+    provenance = normalize_provenance(value.get("provenance"), location)
+    out = dict(value)
+    out["createdAt"] = created_at
+    out["provenance"] = provenance
+    if chain:
+        out["premises"] = premises
+    else:
+        out["aliases"] = aliases
+    return out
 
 
 def reject_constant(value):
@@ -58,14 +102,78 @@ def read_ledger(root, relative, chain=False):
                 except ValueError:
                     warn(f"{relative}:{number}: malformed JSON; skipped (results may be incomplete)")
                     continue
-                if not valid_record(value, chain):
+                normalized = normalize_record(value, f"{relative}:{number}", chain=chain)
+                if normalized is None:
                     warn(f"{relative}:{number}: invalid record shape; skipped (results may be incomplete)")
                     continue
-                yield value
+                yield normalized
     except FileNotFoundError:
         return
     except (OSError, UnicodeError) as exc:
         raise DataError(f"Cannot read {relative}: {exc}") from exc
+
+
+def read_structure_patches(root):
+    """Read structural row changes from graph/mutations.jsonl in append order."""
+    path = safe_path(root, "graph/mutations.jsonl")
+    patches = []
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for number, line in enumerate(handle, 1):
+                if not line.strip():
+                    continue
+                try:
+                    value = json.loads(line, parse_constant=reject_constant)
+                except ValueError:
+                    warn(f"graph/mutations.jsonl:{number}: malformed JSON; skipped")
+                    continue
+                if isinstance(value, dict) and isinstance(value.get("changes"), dict):
+                    patches.append((number, value["changes"]))
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeError) as exc:
+        raise DataError(f"Cannot read graph/mutations.jsonl: {exc}") from exc
+    return patches
+
+
+def apply_row_changes(rows, changes_by_id):
+    """Mirror src/core/graph-refactor.ts applyRowChanges semantics."""
+    if not changes_by_id:
+        return list(rows)
+    replacements = {row_id: list(after) for row_id, after in changes_by_id.items()}
+    result = []
+    for row in rows:
+        row_id = row["id"]
+        if row_id not in replacements:
+            result.append(row)
+            continue
+        replacement = replacements[row_id]
+        replacements[row_id] = []
+        result.extend(replacement)
+    for remaining in replacements.values():
+        result.extend(remaining)
+    return result
+
+
+def collect_row_changes(patches, key, normalize_fn=None):
+    changes_by_id = {}
+    for number, changes in patches:
+        entries = changes.get(key)
+        if not isinstance(entries, list):
+            continue
+        for entry_idx, entry in enumerate(entries):
+            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not isinstance(entry.get("after"), list):
+                continue
+            after_rows = []
+            for row_idx, item in enumerate(entry["after"]):
+                if normalize_fn is not None:
+                    normalized = normalize_fn(item, f"graph/mutations.jsonl:{number}:{key}[{entry_idx}].after[{row_idx}]")
+                    if normalized is not None:
+                        after_rows.append(normalized)
+                elif isinstance(item, dict) and isinstance(item.get("id"), str):
+                    after_rows.append(item)
+            changes_by_id[entry["id"]] = after_rows
+    return changes_by_id
 
 
 def union_points(target, points):
@@ -78,16 +186,20 @@ def union_points(target, points):
 
 
 def load_graph(root):
-    """Merge ledger lines using getGraph's first-identity/union semantics."""
+    """Merge ledger lines using getGraph's first-identity/union semantics after replaying mutations."""
     stamp = read_json(root, "graph/format.json", missing=None)
     if stamp is not None:
         version = stamp.get("version") if isinstance(stamp, dict) else None
         if isinstance(version, bool) or not isinstance(version, (int, float)) or version % 1:
-            raise DataError("graph/format.json: invalid graph format version")
-        if version > 1:
-            raise DataError(f"Graph format version {version} is newer than supported version 1; upgrade this skill")
+            warn("graph/format.json: invalid graph format version; continuing with best-effort read")
+        elif version > 1:
+            warn(f"Graph format version {int(version)} is newer than v1; reading recognized fields best-effort")
+    patches = read_structure_patches(root)
+    raw_nodes = list(read_ledger(root, "graph/nodes.jsonl"))
+    node_changes = collect_row_changes(patches, "nodes", lambda item, loc: normalize_record(item, loc, chain=False))
+    effective_nodes = apply_row_changes(raw_nodes, node_changes)
     nodes = {}
-    for line in read_ledger(root, "graph/nodes.jsonl"):
+    for line in effective_nodes:
         existing = nodes.get(line["id"])
         if existing is None:
             nodes[line["id"]] = {**line, "aliases": list(line["aliases"]), "provenance": list(line["provenance"])}
@@ -96,8 +208,11 @@ def load_graph(root):
             if phrasing and phrasing not in existing["aliases"]:
                 existing["aliases"].append(phrasing)
         union_points(existing["provenance"], line["provenance"])
+    raw_chains = list(read_ledger(root, "graph/chains.jsonl", chain=True))
+    chain_changes = collect_row_changes(patches, "chains", lambda item, loc: normalize_record(item, loc, chain=True))
+    effective_chains = apply_row_changes(raw_chains, chain_changes)
     chains = {}
-    for line in read_ledger(root, "graph/chains.jsonl", chain=True):
+    for line in effective_chains:
         key = "+".join(sorted(line["premises"])) + ">" + line["conclusion"]
         existing = chains.get(key)
         if existing is None:
@@ -116,10 +231,18 @@ def load_metadata(root):
     sources = read_json(root, "graph/sources.json", missing={})
     if not isinstance(sources, dict):
         raise DataError("graph/sources.json: expected an object keyed by source id")
-    metadata = {}
+    raw_sources = []
     for source in sources.values():
         if not isinstance(source, dict) or not all(isinstance(source.get(key), str) for key in ("id", "filePath", "importedAt")):
             warn("graph/sources.json: invalid source metadata; skipped (labels may be incomplete)")
+            continue
+        raw_sources.append(source)
+    patches = read_structure_patches(root)
+    source_changes = collect_row_changes(patches, "sources")
+    effective_sources = apply_row_changes(raw_sources, source_changes)
+    metadata = {}
+    for source in effective_sources:
+        if not all(isinstance(source.get(key), str) for key in ("id", "filePath", "importedAt")):
             continue
         metadata[source["id"]] = {
             "id": source["id"], "name": source["filePath"], "kind": "file",

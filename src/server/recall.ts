@@ -493,9 +493,9 @@ export function createRecallService(deps: RecallDependencies) {
 		}
 	}
 
-	async function suggestions(): Promise<RecallResult[]> {
+	async function suggestions(limit?: number): Promise<RecallResult[]> {
 		const current = await readableIndex();
-		const recent = deps.chatStore.listChats().filter((chat) => chat.kind !== "practice").slice(0, 3);
+		const recent = deps.chatStore.listChats().filter((chat) => chat.kind !== "practice").slice(0, 10);
 		if (recent.length === 0) return [];
 		const sourceIndex = { documents: current.documents.filter((doc) => doc.kind === "source"), chains: [] };
 		const propositions: Array<{ label: string[]; statement: string[] }> = [];
@@ -507,34 +507,38 @@ export function createRecallService(deps: RecallDependencies) {
 		}
 		const candidates = new Map<string, RecallResult>();
 		const feedback = deps.cache.readFeedback();
-		const limit = 3;
 		for (const chat of recent) {
 			const record = deps.chatStore.getChat(chat.id)!;
 			const firstUser = record.messages.find((message) => message.role === "user");
 			const goal = [chat.title, firstUser ? userFacingTextOf(firstUser.content).join(" ") : ""].join(" ");
 			const embeddings = await queryEmbeddings({ ...current, ...sourceIndex }, goal);
 			const matches = await searchRecallAsync(sourceIndex, goal, sourceIndex.documents.length, feedback, embeddings, yieldTurn);
-			const accepted = new Set<string>();
 			for (const [i, result] of matches.entries()) {
 				if (i % 32 === 31) await yieldTurn();
-				if (accepted.has(result.id) || !result.reasons.some((reason) => reason.code === "match" || reason.code === "semantic")) continue;
+				if (!result.reasons.some((reason) => reason.code === "match" || reason.code === "semantic")) continue;
 				const tokens = new Set(tokenize(result.title + " " + result.snippet));
-				const represented = propositions.some(({ label, statement }) => {
-					if (label.length > 0 && label.every((token) => tokens.has(token))) return true;
-					let shared = 0;
-					for (const token of statement) if (tokens.has(token)) shared++;
-					return statement.length > 0 && shared / statement.length >= 0.7;
-				});
-				if (represented) continue;
-				result.reasons = [{ code: "match", detail: chat.title }, ...result.reasons.filter((r) => r.code !== "match")];
-				const existing = candidates.get(result.id);
-				if (!existing || result.score > existing.score) candidates.set(result.id, result);
-				// The source-only ranking uses the same score and ID order as the final merge.
-				accepted.add(result.id);
-				if (accepted.size === limit) break;
+				let maxOverlap = 0;
+				for (const { label, statement } of propositions) {
+					if (label.length > 0 && label.every((token) => tokens.has(token))) {
+						maxOverlap = Math.max(maxOverlap, 0.85);
+					}
+					if (statement.length > 0) {
+						let shared = 0;
+						for (const token of statement) if (tokens.has(token)) shared++;
+						maxOverlap = Math.max(maxOverlap, shared / statement.length);
+					}
+				}
+				const ranked: RecallResult = {
+					...result,
+					score: result.score * (1 - maxOverlap * 0.65),
+					reasons: [{ code: "match", detail: chat.title }, ...result.reasons.filter((r) => r.code !== "match")],
+				};
+				const existing = candidates.get(ranked.id);
+				if (!existing || ranked.score > existing.score) candidates.set(ranked.id, ranked);
 			}
 		}
-		return [...candidates.values()].sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, limit);
+		const sorted = [...candidates.values()].sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+		return limit === undefined ? sorted : sorted.slice(0, limit);
 	}
 
 	async function feedback(id: string): Promise<void> {

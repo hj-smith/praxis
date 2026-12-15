@@ -56,7 +56,7 @@ export function mountTestResult(container: HTMLElement, ui: Pick<PluginFrontendC
           }
           if (truncated) {
             const notice = document.createElement("p");
-            notice.textContent = pluginText("{label} truncated at 64 KiB.", { label });
+            notice.textContent = pluginText("{label} output was truncated (beginning and end preserved).", { label });
             body.append(notice);
           }
         }

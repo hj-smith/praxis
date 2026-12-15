@@ -118,8 +118,27 @@ export class RenderService {
         if (language === "smiles") output = [await smiles(block.source, controller.signal)];
         else if (language === "abc") output = await abc(block.source, controller.signal);
         else if (language === "tikz") {
-          this.tex ??= new TexRunner(new URL("./assets/tex-worker.js", import.meta.url), new URL("./assets/tex/", import.meta.url));
-          output = [await this.tex.render(block.source, controller.signal)];
+          const texController = new AbortController();
+          const forwardAbort = () => texController.abort();
+          controller.signal.addEventListener("abort", forwardAbort, { once: true });
+          const status = document.createElement("div");
+          status.className = "rich-code-blocks__status";
+          status.setAttribute("role", "status");
+          const label = document.createElement("span");
+          label.textContent = pluginText("Rendering TeX diagram…");
+          const cancel = document.createElement("button");
+          cancel.type = "button";
+          cancel.textContent = pluginText("Cancel");
+          cancel.addEventListener("click", () => texController.abort(), { signal: texController.signal });
+          status.append(label, cancel);
+          root.prepend(status);
+          try {
+            this.tex ??= new TexRunner(new URL("./assets/tex-worker.js", import.meta.url), new URL("./assets/tex/", import.meta.url));
+            output = [await this.tex.render(block.source, texController.signal)];
+          } finally {
+            controller.signal.removeEventListener("abort", forwardAbort);
+            status.remove();
+          }
         } else throw new Error(pluginText("Unsupported code-block language."));
       }
       if (this.disposed || controller.signal.aborted) { dispose(); return dispose; }

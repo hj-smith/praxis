@@ -21,7 +21,6 @@ import { parseQuestionInput } from "../src/core/tool-parts.ts";
 import { sessionMarkdown } from "../src/core/session-markdown.ts";
 import { serializeForSummary } from "../src/core/compaction.ts";
 import { dismissedAnswer, type QuestionAnswerData } from "../src/core/question-core.ts";
-import { questionLacksDeliveredProse } from "../src/agent/narration-guard.ts";
 import { reviewSnapshot, type ReviewItem } from "../src/core/review.ts";
 import type { ChatRecord, GraphNode } from "../src/core/contracts.ts";
 import type { RecallResult } from "../src/core/recall.ts";
@@ -66,7 +65,7 @@ function ports(search: RecallContextPorts["search"] = async () => [source]): Rec
 }
 
 describe("recall agent tool", () => {
-	it("passes query and limit through the injected callback and bounds text without losing reasons or locations", async () => {
+	it("passes query and limit through the injected callback and preserves full snippets without losing reasons or locations", async () => {
 		const calls: Array<[string, number | undefined]> = [];
 		const tool = createRecallTool(async (query, limit) => {
 			calls.push([query, limit]);
@@ -75,7 +74,7 @@ describe("recall agent tool", () => {
 		const output = await tool.execute("search-1", { query: "交联 Tg", limit: 2 });
 		assert.deepEqual(calls, [["交联 Tg", 2]]);
 		assert.equal(output.details.recallResults.length, 2);
-		assert.equal(output.details.recallResults[0]!.snippet.length, 1200);
+		assert.equal(output.details.recallResults[0]!.snippet.length, 2000);
 		assert.deepEqual(output.details.recallResults[0]!.location, source.location);
 		assert.deepEqual(output.details.recallResults[0]!.reasons, source.reasons);
 		assert.equal(output.terminate, undefined);
@@ -184,14 +183,6 @@ describe("recall agent tool", () => {
 		assert.equal(pendingQuestionOf([legacy, answer]), null);
 		assert.match(sessionMarkdown([legacy, answer]), /What is Tg/);
 		assert.equal(projectView([legacy, answer])[0]!.parts.find((part) => part.type === "tool-recall")!.state, "output-available");
-	});
-
-	it("does not treat retrieval after narration as an undelivered question", () => {
-		const message = fauxAssistantMessage([{
-			type: "thinking", thinking: "Search first", thinkingSignature: Buffer.from("narration").toString("base64"),
-		}]);
-		assert.equal(questionLacksDeliveredProse(message, "recall", false, { query: "Tg" }), false);
-		assert.equal(questionLacksDeliveredProse(message, "recall", false, { question: "Tg?", correctAnswer: "Temperature" }), true);
 	});
 });
 

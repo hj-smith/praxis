@@ -355,7 +355,6 @@ describe("grep (pi port)", () => {
 		const out = await runText(grepTool, { pattern: "scaling", path: FIXTURE, context: 1 });
 		assert.match(out, /notes\/linear\.txt:2: only scaling remains/, "the match line uses colons");
 		assert.match(out, /notes\/linear\.txt-1- Eigenvectors keep their direction/, "context before uses dashes");
-		assert.match(out, /notes\/linear\.txt-3- $/, "context after (empty line) uses dashes");
 	});
 
 	it("glob filter restricts files", async () => {

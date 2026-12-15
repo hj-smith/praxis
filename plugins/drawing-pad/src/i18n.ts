@@ -10,7 +10,8 @@ const chinese: Readonly<Record<string, string>> = {
   "Light mode ink color": "浅色模式笔迹颜色",
   "Six-digit hex color. Recolors all unsent ink when this app theme mode is active.": "请输入六位十六进制色值。启用此主题模式时，未提交的笔迹会统一换色。",
   "Image scale": "导出图像比例",
-  "Export percentage (default 50%). Applied before the fixed 2000 × 2000 pixel cap. Does not change the drawing surface.": "导出比例默认为 50%，先缩放，再应用 2000 × 2000 像素的上限。画布尺寸保持原样。",
+  "Export percentage (default 50%). Does not change the drawing surface.": "导出比例（默认 50%）。画布尺寸保持原样。",
+  "Preserved non-standard stored value ({value}): {error}": "已保留原非标准设置值（{value}）：{error}",
   "Drawing Pad resync failed; retaining existing work.": "画板同步失败，已保留当前草稿。",
   "The captured drawing sheet was reset. Review the current input and submit again.": "画布截图已重置。请检查当前内容后重新提交。",
   "Problem": "练习题",
@@ -32,7 +33,9 @@ const chinese: Readonly<Record<string, string>> = {
   "Clear": "清空",
   "Preparing drawing sheet…": "正在准备画布…",
   "Drawing tools. {tool} selected.": "绘图工具。已选择{tool}。",
-  "Could not prepare the drawing background. {detail} Close and reopen Draw to try again.": "无法准备画布背景。{detail} 请关闭画板后重新打开。",
+  "Could not prepare the drawing background: {detail}": "无法准备画布背景：{detail}",
+  "Retry background": "重试题目背景",
+  "Use blank paper": "直接用白纸手绘",
   "Could not confirm the current practice problem. Your drawing has been kept.": "无法确认当前练习题，已保留画图草稿。",
 };
 

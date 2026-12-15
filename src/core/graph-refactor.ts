@@ -17,7 +17,7 @@ export const graphEdit = z.discriminatedUnion("kind", [
 export const graphRefactorEdit = z.union([graphEdit, z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("cover"), from: id, coveredBy: z.array(id).min(2) }),
 	z.object({ kind: z.literal("merge-sources"), ...pair, filePath: id,
-		contentFp: z.string().regex(/^[a-f0-9]{64}$/), coveredTextFp: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+		contentFp: z.string().regex(/^[a-f0-9]{64}$/) }),
 ])]);
 export type GraphEdit = z.infer<typeof graphEdit>;
 export type GraphRefactorEdit = z.infer<typeof graphRefactorEdit>;
@@ -102,6 +102,7 @@ export function prepareRefactor(before: GraphRows, edits: readonly GraphRefactor
 		}
 	};
 	const retirements = new Set<string>();
+	const unmappedChains: GraphChain[] = [];
 	for (const edit of edits) {
 		if (edit.kind === "create") {
 			const added = mint(edit);
@@ -136,12 +137,12 @@ export function prepareRefactor(before: GraphRows, edits: readonly GraphRefactor
 			const to = sources?.find(({ id }) => id === edit.to);
 			if (!from || !to) throw new GraphRefactorError("Source not found", 404);
 			if (to.id === from.id) throw new GraphRefactorError("Choose two distinct sources");
-			if ([from.contentFp, to.contentFp].some((fp) => fp && fp !== edit.contentFp && fp !== edit.contentFp.slice(0, 16))) {
-				throw new GraphRefactorError("Source contents differ");
-			}
+			const preservedCoveredTextFp = to.contentFp === edit.contentFp ? to.coveredTextFp
+				: from.contentFp === edit.contentFp ? from.coveredTextFp
+				: undefined;
 			const merged: NotesSource = {
 				...to, filePath: edit.filePath, contentFp: edit.contentFp,
-				coveredTextFp: edit.coveredTextFp ?? to.coveredTextFp ?? from.coveredTextFp,
+				...(preservedCoveredTextFp ? { coveredTextFp: preservedCoveredTextFp } : { coveredTextFp: undefined }),
 				mergedSourceIds: [...new Set([...(to.mergedSourceIds ?? []), from.id, ...(from.mergedSourceIds ?? [])])],
 				extractions: [...(to.extractions ?? []), ...(from.extractions ?? [])].sort((a, b) => a.startedAt - b.startedAt),
 			};
@@ -160,7 +161,10 @@ export function prepareRefactor(before: GraphRows, edits: readonly GraphRefactor
 				nodes.push({ ...target, aliases: [], provenance });
 			}
 			chains = chains.flatMap((row) => {
-				if (row.conclusion === from.id) return [];
+				if (row.conclusion === from.id) {
+					unmappedChains.push(row);
+					return [];
+				}
 				if (!row.premises.includes(from.id)) return [row];
 				const premises = [...new Set(row.premises.flatMap((id) => id === from.id ? targets.map(({ id }) => id) : [id]))];
 				return premises.includes(row.conclusion) ? [] : [{ ...row, premises }];
@@ -193,9 +197,10 @@ export function prepareRefactor(before: GraphRows, edits: readonly GraphRefactor
 	const mutation: GraphMutationRecord = {
 		id: newGraphMutationId(), kind: "refactor", at, changes,
 		...(retired.length && { deletedNodes: retired }),
+		...(unmappedChains.length && { deletedChains: unmappedChains }),
 		note: edits.length === 1 ? edits[0]!.kind : "batch",
 	};
-	return { mutation, focus };
+	return { mutation, focus, ...(unmappedChains.length ? { unmappedChains } : {}) };
 }
 
 export function prepareGraphUndo(rows: GraphRows, ledger: GraphMutationRecord[], mutationId?: string, at = new Date().toISOString()) {

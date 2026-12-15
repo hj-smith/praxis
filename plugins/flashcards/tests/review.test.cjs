@@ -88,7 +88,7 @@ async function setup({ delayedMount = false } = {}) {
       return item;
     },
     markdown(parent, text, signal) { markdowns.push(text); return handle('markdown', parent, text, signal); },
-    onRated() { refreshed++; },
+    onRated() { refreshed++; return overrides.onRated?.(); },
   });
   return {
     document, window, controller, calls, surfaces, handles, markdowns, overrides, view, plugin,
@@ -874,5 +874,19 @@ test('practice preserves currently owned focus without stealing focus from Setti
     h.click('Next'); assert.equal(h.document.activeElement, settings);
     assert.equal(h.title, title);
     assert.deepEqual(h.calls, []);
+  } finally { h.dispose(); }
+});
+
+test('refresh failure after accepted rating surfaces visibly with retry without undoing the grade', async () => {
+  const h = await setup();
+  try {
+    h.overrides.onRated = async () => { throw new Error('Library refresh offline'); };
+    h.controller.open({}); await flush();
+    h.click('Good'); await flush();
+    assert.equal(h.calls.filter(([op]) => op === 'rate-review').length, 1);
+    assert.ok(h.root.textContent.includes('Library refresh offline'));
+    delete h.overrides.onRated;
+    h.click('Retry refresh'); await flush();
+    assert.equal(h.root.textContent.includes('Library refresh offline'), false);
   } finally { h.dispose(); }
 });

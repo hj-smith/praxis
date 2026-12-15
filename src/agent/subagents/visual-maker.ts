@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { AssistantMessage, Message, Tool, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
-import { normalizeContext } from "@earendil-works/pi-ai";
+import type { Message, Tool, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { processImage, type ProcessImageResult } from "../image-processing/index.ts";
 import { Type } from "typebox";
-import { piEngineFor, type PiEngine, type ThinkingLevel } from "../models.ts";
+import { piEngineFor, type PiEngine } from "../models.ts";
 import type { VisualResult } from "../../core/contracts.ts";
 import type { LearnerImage } from "../tools/learner-image.ts";
 import type { PdfFigureImage, PdfFigureSource } from "../tools/pdf-figure.ts";
 import { embedLearnerImage, LEARNER_IMAGE_HREF } from "../../core/learner-image-svg.ts";
 import { getHeadless, type HeadlessApi } from "./headless.ts";
+import { streamOnce } from "./pi-run.ts";
 
 /**
  * The visual-maker sub-agent (vision §2.5): authors ONE precise SVG from a
@@ -195,8 +195,6 @@ const LOOK_MESSAGE =
 	"Here is the current render of your SVG — inspect it critically (geometry, labels, clipping, readability):";
 const cropLookMessage = (width: number, height: number) =>
 	`Here is your crop (${width}×${height} px) — check it holds the whole figure the brief names, with nothing cut off:`;
-const UNLOOKED_FINISH_MESSAGE =
-	"You finished without looking at a render of your final SVG. Above is its render. If it is correct and clean, reply with just your notes; otherwise call write_svg with fixes and render again.";
 
 export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerOptions = {}): Promise<VisualResult> {
 	const headless = opts.headless ?? getHeadless();
@@ -264,8 +262,6 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 		return `missing <image href="${LEARNER_IMAGE_HREF}" …/>`;
 	};
 	let currentSvg: string | null = null;
-	/** The svg shown in the most recent render (null = never rendered). */
-	let renderedSvg: string | null = null;
 	let finalText = "";
 	const lifetime = new AbortController();
 	const signal = opts.abortSignal ? AbortSignal.any([opts.abortSignal, lifetime.signal]) : lifetime.signal;
@@ -294,35 +290,6 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 					.map((c) => c.text)
 					.join("")
 					.trim();
-				// Doctrine gate: never deliver an unlooked SVG. If the current SVG
-				// changed since its last render (or was never rendered), show it now
-				// and make the model look before accepting the finish.
-				if (currentSvg && renderedSvg !== currentSvg) {
-					let png: Buffer;
-					try {
-						png = await render(currentSvg);
-					} catch (err) {
-						const msg = err instanceof Error ? err.message : String(err);
-						return { svg: "", notes: `FAILED: rendering the final SVG failed — ${msg}` };
-					}
-					const image = await processImage(png, "image/png", { resizeOptions: engine.model.inputLimits?.images?.resize });
-					opts.abortSignal?.throwIfAborted();
-					if (!image.ok) return { svg: "", notes: `FAILED: inspecting the final SVG failed — ${image.message}` };
-					opts.onActivity?.("render_svg: inspecting final render");
-					renderedSvg = currentSvg;
-					messages = [
-						...messages,
-						{
-							role: "user",
-							content: [
-								{ type: "text", text: [UNLOOKED_FINISH_MESSAGE, ...image.hints].join("\n") },
-								{ type: "image", data: image.data, mimeType: image.mimeType },
-							],
-							timestamp: Date.now(),
-						},
-					];
-					continue;
-				}
 				return finish(currentSvg, finalText, learnerImage);
 			}
 
@@ -397,7 +364,6 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 						opts.abortSignal?.throwIfAborted();
 						if (!image.ok) throw new Error(image.message);
 						renderImage = image;
-						renderedSvg = currentSvg;
 						opts.onActivity?.("render_svg: inspecting render");
 						toolResults.push(toolText(call.id, call.name, "Rendered — the PNG follows in the next message. Look at it."));
 					} catch (err) {
@@ -422,7 +388,6 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 						const discarded = currentSvg !== null;
 						learnerImage = cropped;
 						currentSvg = null;
-						renderedSvg = null;
 						renderImage = null; // a render from earlier in this batch shows a discarded SVG
 						if (cropImage) {
 							const { width, height, resultIndex, discardedSvg } = cropImage;
@@ -485,16 +450,16 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 		}
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
-		return { svg: "", notes: `FAILED: the maker crashed — ${msg}` };
+		return finish(currentSvg, [`FAILED: the maker crashed — ${msg}`, finalText].filter(Boolean).join("\n"), learnerImage, true);
 	} finally {
 		lifetime.abort();
 	}
 
-	// Iteration limit: deliver the last written SVG only if it was looked at.
-	if (currentSvg && renderedSvg === currentSvg) {
-		return finish(currentSvg, finalText || "Iteration limit reached — delivering the last verified SVG.", learnerImage);
+	// Iteration limit: deliver the last written SVG if one exists.
+	if (currentSvg) {
+		return finish(currentSvg, finalText || `Iteration limit (${maxIterations}) reached — delivering the last written SVG.`, learnerImage);
 	}
-	return { svg: "", notes: `FAILED: iteration limit (${maxIterations}) reached without a verified SVG.` };
+	return { svg: "", notes: `FAILED: iteration limit (${maxIterations}) reached without an SVG.` };
 }
 
 function toolText(toolCallId: string, toolName: string, value: string): ToolResultMessage {
@@ -506,40 +471,6 @@ function toolText(toolCallId: string, toolName: string, value: string): ToolResu
 		isError: value.startsWith("ERROR:") || value.startsWith("RENDER ERROR"),
 		timestamp: Date.now(),
 	};
-}
-
-/** One raw model call (no agent loop): drain the event stream to the final
- *  AssistantMessage; provider errors and aborts throw so the loop's catch
- *  path keeps its old generateText semantics. */
-async function streamOnce(
-	engine: PiEngine,
-	systemPrompt: string,
-	messages: Message[],
-	tools: Tool[],
-	sessionId: string,
-	reasoning: ThinkingLevel | undefined,
-	abortSignal?: AbortSignal,
-): Promise<AssistantMessage> {
-	// 0.87.1: provider-facing contexts are TranscriptContexts — the prompt
-	// and tool declarations fold into a leading system message.
-	// normalizeContext is the library's only Context→TranscriptContext entry.
-	const stream = engine.streamFn(engine.model, normalizeContext({ systemPrompt, messages, tools }), {
-		sessionId,
-		reasoning: reasoning && reasoning !== "off" ? reasoning : undefined,
-		signal: abortSignal,
-	} as never);
-	for await (const event of stream) {
-		if (event.type === "done") return event.message;
-		if (event.type === "error") {
-			if (event.reason === "aborted") {
-				const err = new Error("aborted");
-				err.name = "AbortError";
-				throw err;
-			}
-			throw new Error(event.error.errorMessage ?? "the model call failed");
-		}
-	}
-	throw new Error("the model stream ended without a result");
 }
 
 /** A 3-line numbered context window around the closest fuzzy match for a
@@ -567,11 +498,13 @@ function snippetAround(svg: string, target: string): string {
 		.join("\n");
 }
 
-function finish(svg: string | null, finalText: string, image?: LearnerImage | PdfFigureImage): VisualResult {
+function finish(svg: string | null, finalText: string, image?: LearnerImage | PdfFigureImage, keepNotesVerbatim = false): VisualResult {
 	if (!svg) {
 		return {
 			svg: "",
-			notes: `FAILED: the maker never wrote an SVG.${finalText ? ` (${finalText.slice(0, 300)})` : ""}`,
+			notes: keepNotesVerbatim
+				? finalText
+				: `FAILED: the maker never wrote an SVG.${finalText ? ` (${finalText})` : ""}`,
 		};
 	}
 	if (!image) return { svg, notes: finalText || undefined };

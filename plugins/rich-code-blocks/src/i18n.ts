@@ -10,6 +10,8 @@ const chinese: Readonly<Record<string, string>> = {
   "Enable rendering": "开启渲染",
   "TeX rendering failed.": "TeX 渲染失败。",
   "TeX compilation failed: {value1}{context}": "TeX 编译失败：{value1}{context}",
+  "Rendering TeX diagram…": "正在渲染 TeX 图表…",
+  "Cancel": "取消",
 };
 
 export function pluginText(english: string, values?: Record<string, string | number>): string {

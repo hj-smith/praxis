@@ -59,8 +59,8 @@ import { LESSON_MEMORY_TOOL } from "../core/contracts/lesson-memory.ts";
  * without ever leaking into the model's prompt.
  */
 
-/** Which agent's prompt directory to compose. Practice (2026-10-04)
- *  composes ONLY its own directory — see prompt-segments.ts. */
+/** Which agent's prompt directory to compose. Practice composes its own
+ *  directory plus the curated PRACTICE_SHARED_FRAGMENTS in prompt-segments.ts. */
 export type AgentKind = "prober" | "teacher" | "practice";
 
 /** Reserve conversation builtins even when role/mechanics/settings gates hide them.
@@ -70,42 +70,44 @@ export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name, LESSON_MEMORY_TOOL,
 ] as const);
 
-// P2 (2026-09-19): segment discovery + override resolution live in ONE
-// canonical place now — src/store/prompt-overrides.ts (listSourceSegments
-// mirrors this loader's rules, shared/ included). The agent imports it for
-// the static-file seam; the local fragment discovery helpers are retired.
-
-/** Exported for tests: assert what composes into the model's prompt.
- *  Composition order: shared base → shared/ fragments (both agents, the
- *  sources-v1 seam for cross-agent doctrine) → the agent's own fragments.
- *
- *  P2 reconciliation (2026-09-19): composition is DELEGATED to the store
- *  module's effectivePromptSegments — one canonical segment-discovery
- *  rule (its listSourceSegments mirrors this loader's, now including
- *  shared/) — so per-segment OVERRIDES ride the same path: a segment
- *  whose switch is ON and whose override file exists composes the
- *  override text instead of the source. `switches` is the settings
- *  record's agent.prompts map (absent key = off), threaded per turn via
- *  AgentBuildOptions.promptSwitches; a switches-less call composes pure
- *  source (byte-identical to the pre-refactor loader — pinned in
- *  tests/prompt-overrides.test.ts). Overrides are a static-file read
- *  through config paths, not request state — the store import carries no
- *  chat/job machinery. */
-export function composeInstructions(kind: AgentKind, switches?: Record<string, boolean>, language?: LanguageContext): string {
+/** Compose instructions and return explicit diagnostics for any enabled
+ *  override switches whose override files are missing on disk. */
+export function composeInstructionsWithMeta(
+	kind: AgentKind,
+	switches?: Record<string, boolean>,
+	language?: LanguageContext,
+): { instructions: string; missingOverrides: string[] } {
 	const segments = effectivePromptSegments(kind, switches ?? {}, language !== undefined);
-	const instructions = segments
+	const missingOverrides = segments.filter((s) => s.missingOverride).map((s) => s.path);
+	const body = segments
 		.map((s) => (s.enabled ? s.overrideText! : s.sourceText))
 		.map((t) => t.trim())
 		.filter(Boolean)
 		.join("\n\n---\n\n");
-	if (language === undefined) return instructions;
+	if (language === undefined) return { instructions: body, missingOverrides };
 	const names = new Intl.DisplayNames(["en"], { type: "language" });
-	return [
-		`[LANGUAGE SESSION] Target language: ${language.target} (${names.of(language.target)}). ` +
-		`Learner's native language: ${language.native} (${names.of(language.native)}). ` +
-		"Use the target language for examples and character dialogue; the native language for explanations and coaching.",
-		instructions,
-	].join("\n\n---\n\n");
+	return {
+		instructions: [
+			`[LANGUAGE SESSION] Target language: ${language.target} (${names.of(language.target)}). ` +
+			`Learner's native language: ${language.native} (${names.of(language.native)}). ` +
+			"Use the target language for examples and character dialogue; the native language for explanations and coaching.",
+			body,
+		].join("\n\n---\n\n"),
+		missingOverrides,
+	};
+}
+
+/** Compose the system prompt for one agent via effectivePromptSegments
+ *  (src/agent/prompt-segments.ts). Composition order: shared base (except
+ *  practice) → the agent's own numeric fragments → shared/ appendix.
+ *  When `switches` requests an override whose file is missing on disk,
+ *  it falls back to the source text and logs a warning with the missing paths. */
+export function composeInstructions(kind: AgentKind, switches?: Record<string, boolean>, language?: LanguageContext): string {
+	const { instructions, missingOverrides } = composeInstructionsWithMeta(kind, switches, language);
+	if (missingOverrides.length > 0) {
+		console.warn(`[prompt-segments] Missing override file(s) for ${kind} (using built-in source): ${missingOverrides.join(", ")}`);
+	}
+	return instructions;
 }
 
 // The switch-free source composition, cached per kind (module-load once).

@@ -966,9 +966,10 @@ test("writes one user prompt after local-only control initialization and summary
 	assert(lines.slice(3).every((line) => JSON.parse(line).request.detail === "summary"));
 });
 
-test("parseCliLine ignores non-JSON, system, rate-limit and successful assistant lines", () => {
-	assert.equal(parseCliLine("not json"), null);
-	assert.equal(parseCliLine("null"), null);
+test("parseCliLine reports malformed JSONL and ignores unrelated valid events", () => {
+	assert.equal(parseCliLine("not json")?.type, "malformed");
+	assert.equal(parseCliLine("null")?.type, "malformed");
+	assert.equal(parseCliLine(""), null);
 	assert.equal(parseCliLine('{"type":"system","subtype":"init"}'), null);
 	assert.equal(parseCliLine('{"type":"system","subtype":"api_retry","attempt":1}'), null);
 	assert.equal(parseCliLine('{"type":"rate_limit_event"}'), null);

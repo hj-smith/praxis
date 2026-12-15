@@ -14,7 +14,7 @@ export function buildPracticeCards(state, scope = {}) {
     const p = byId.get(id);
     if (!p || (propositions && !propositions.has(id))) continue;
     for (const cue of p.cues) {
-      if (cue.deleted || cue.trashedAt || !cue.answer.trim() || (cues && !cues.has(cue.id))) continue;
+      if (cue.deleted || cue.trashedAt || (cues && !cues.has(cue.id))) continue;
       cards.push({ propositionId: p.id, cueId: cue.id, propositionName: p.name, question: cue.question, answer: cue.answer });
     }
   }

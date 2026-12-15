@@ -264,16 +264,56 @@ class GraphTests(unittest.TestCase):
         self.assertIn("incomplete", diagnostics)
         self.assertEqual(snapshot(self.root), before)
 
-    def test_future_format_refuses_without_partial_output_or_writes(self):
+    def test_future_format_warns_and_reads_recognized_records_without_writes(self):
         self.fixture()
         self.write_json("graph/format.json", {"version": 2})
         before = snapshot(self.root)
         for command in ("sessions", "propositions", "chains"):
             status, output, diagnostics = self.invoke(command)
-            self.assertNotEqual(status, 0)
-            self.assertEqual(output, "")
+            self.assertEqual(status, 0, diagnostics)
+            self.assertTrue(json.loads(output)["records"])
             self.assertIn("newer", diagnostics)
         self.assertEqual(snapshot(self.root), before)
+
+    def test_missing_optional_metadata_keeps_proposition_and_warns(self):
+        (self.root / "graph").mkdir(exist_ok=True)
+        (self.root / "graph" / "nodes.jsonl").write_text(
+            json.dumps({
+                "id": "n_partial",
+                "name": "Partial proposition",
+                "statement": "Readable claim without createdAt or aliases",
+                "provenance": [{"chatId": "chat_one"}, {"bad": True}],
+            }) + "\n",
+            encoding="utf-8",
+        )
+        status, output, diagnostics = self.invoke("propositions")
+        self.assertEqual(status, 0, diagnostics)
+        records = json.loads(output)["records"]
+        self.assertEqual([item["id"] for item in records], ["n_partial"])
+        self.assertEqual(records[0]["statement"], "Readable claim without createdAt or aliases")
+        self.assertEqual(records[0]["provenance"], [{"chatId": "chat_one", "messageId": ""}])
+        self.assertIn("warning:", diagnostics)
+
+    def test_replays_structural_mutations_without_resurrecting_retired_nodes_or_sources(self):
+        self.fixture()
+        mutation = {
+            "id": "mut_1",
+            "kind": "structure-rows",
+            "at": "2026-10-05T00:00:00Z",
+            "changes": {
+                "nodes": [
+                    {"id": "n_b", "before": [node("n_b")], "after": []},
+                ],
+                "chains": [],
+                "sources": [
+                    {"id": "src_1", "before": [], "after": []},
+                ],
+            },
+        }
+        (self.root / "graph" / "mutations.jsonl").write_text(json.dumps(mutation) + "\n", encoding="utf-8")
+        ids = [item["id"] for item in self.result("propositions")]
+        self.assertNotIn("n_b", ids)
+        self.assertIn("n_a", ids)
 
     def test_current_format_works_and_malformed_json_refuses(self):
         self.write_json("graph/format.json", {"version": 1})

@@ -10,7 +10,7 @@ export type CodingPayload = {
 };
 export type CodingQuestionPayload = CodingPayload & { modelSolution: string };
 
-const executionInstructions = "On submission the exact learner code is written to answer.txt in a fresh working directory, and tests.code is sent unchanged to the standard input of tests.program with tests.args. Choose arguments that read a program from stdin, such as python3 with ['-'], node with ['-'], or a shell with ['-s']; use the test code to load answer.txt, create any small driver files, compile if needed, and actually check the answer. Exit 0 only when the supplied tests pass; a nonzero exit means tests failed. Runtimes/compilers must already be installed; never install or download runtimes, compilers, or packages, or change machine configuration. Executables are resolved through the application's PATH or an explicit path. The run has a 30-second limit and captures at most 64 KiB each of stdout and stderr. Temporary files are removed afterward. Any language is permitted; highlighting depends on the bundled catalog. After submission, review the learner's exact code, separate thinking, and recorded test outcome. Tests passed/failed are observations, not proof of correctness.";
+const executionInstructions = "On submission the exact learner code is written to answer.txt in a fresh working directory, and tests.code is sent unchanged to the standard input of tests.program with tests.args. Choose arguments that read a program from stdin, such as python3 with ['-'], node with ['-'], or a shell with ['-s']; use the test code to load answer.txt, create any small driver files, compile if needed, and actually check the answer. Exit 0 only when the supplied tests pass; a nonzero exit means tests failed. Runtimes/compilers must already be installed; never install or download runtimes, compilers, or packages, or change machine configuration. Executables are resolved through the application's PATH or an explicit path. Optionally set tests.timeoutMs when a specific time limit is appropriate; otherwise the run stays cancellable without a fixed cutoff. Long stdout and stderr preserve both beginning and end so trailing failure assertions are retained. Temporary files are removed afterward. Any language is permitted; highlighting depends on the bundled catalog. After submission, review the learner's exact code, separate thinking, and recorded test outcome. Tests passed/failed are observations, not proof of correctness.";
 
 export const instructions = "When a teaching prediction or understanding check calls for writing or editing code, you may use coding_question. Specify the language, optionally supply starter code, and always supply tests:{program,args,code} and modelSolution. Write modelSolution as Markdown with the model code in a fenced code block and an optional explanation; author it with the question, not after seeing the learner's answer. It is preserved with the question and revealed only in the answered transcript, not executed or automatically checked. " + executionInstructions;
 
@@ -45,6 +45,7 @@ export const definition = {
           program: { type: "string", pattern: "\\S", description: "Installed executable name on the app's PATH or an explicit executable path. No implicit shell." },
           args: { type: "array", items: { type: "string" }, description: "Literal argument vector; include the program's stdin-reading option. No shell expansion is performed by the runner." },
           code: { type: "string", pattern: "\\S", description: "Complete test/driver code supplied to the program's stdin. Read the learner submission from answer.txt in the working directory. Exit 0 for tests passed; nonzero for tests failed. Handle any compilation in this code. No runtime/package installs or downloads." },
+          timeoutMs: { type: "number", exclusiveMinimum: 0, description: "Optional timeout in milliseconds for this test run. Omit for no automatic cutoff (cancellation still stops the run)." },
         },
         required: ["program", "args", "code"],
         additionalProperties: false,
@@ -88,7 +89,8 @@ export function readTests(payload: unknown): CodingTests {
   if (tests === null || typeof tests !== "object" || Array.isArray(tests)) throw new Error("Coding question test recipe is unavailable.");
   const recipe = tests as Record<string, unknown>;
   if (typeof recipe.program !== "string" || !/\S/.test(recipe.program) || !Array.isArray(recipe.args) || !recipe.args.every(arg => typeof arg === "string") || typeof recipe.code !== "string" || !/\S/.test(recipe.code)) throw new Error("Coding question test recipe is invalid.");
-  return { program: recipe.program, args: recipe.args, code: recipe.code };
+  if (recipe.timeoutMs !== undefined && (typeof recipe.timeoutMs !== "number" || !Number.isFinite(recipe.timeoutMs) || recipe.timeoutMs <= 0)) throw new Error("Coding question test timeoutMs must be a positive number.");
+  return { program: recipe.program, args: recipe.args, code: recipe.code, ...(recipe.timeoutMs === undefined ? {} : { timeoutMs: recipe.timeoutMs }) };
 }
 
 /** Readiness is not correctness, and must never trim the actual answer. */

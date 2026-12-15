@@ -44,8 +44,9 @@ test("maps thinking levels to available model slugs", () => {
 	assert.equal(antigravityModelArg("gemini-pro-orchestrator-neon", "high"), "gemini-pro-orchestrator-neon");
 });
 
-test("parses streamed text, result usage, diagnostic lines and error records", () => {
-	assert.equal(parseAntigravityLine("diagnostic"), null);
+test("parses streamed text, result usage, malformed JSONL lines and error records", () => {
+	const malformed = parseAntigravityLine("diagnostic");
+	assert.ok(malformed?.type === "malformed" && malformed.line === "diagnostic" && malformed.error.length > 0);
 	assert.deepEqual(parseAntigravityLine('{"event":"init"}'), { type: "start" });
 	assert.equal(parseAntigravityLine('{"event":"step_update","step_update":{"step_type":"tool","text_delta":"skip"}}'), null);
 	assert.deepEqual(parseAntigravityLine('{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"流式"}}'), { type: "text", text: "流式" });

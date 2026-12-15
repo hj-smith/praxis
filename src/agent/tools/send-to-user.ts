@@ -4,18 +4,21 @@ import { SEND_TO_USER_TOOL } from "../../core/native-messages.ts";
 import { CLAUDE_CODE_PROVIDER } from "../claude-code/constants.ts";
 import { serverExecute } from "../tool-execute.ts";
 
-/** Claude models get the output tool (their plain text may be summarized
- *  into thinking). Matches Claude across providers (including OpenRouter),
- *  not the API transport. The side-question agent uses this directly. */
-export function needsSendToUser(model: { provider: string; id: string }): boolean {
-	return model.provider === CLAUDE_CODE_PROVIDER || model.id.toLowerCase().includes("claude");
+/** Models whose provider/protocol may summarize ordinary prose into thinking
+ *  use the explicit send_to_user channel (checked by provider/api capability,
+ *  never by hardcoding model-id substrings). */
+export function needsSendToUser(model: { provider: string; id: string; api?: string; sendToUser?: boolean }): boolean {
+	if (typeof model.sendToUser === "boolean") return model.sendToUser;
+	return model.provider === CLAUDE_CODE_PROVIDER
+		|| model.provider === "anthropic"
+		|| model.api === "anthropic-messages";
 }
 
 /** One availability rule for the tool and its teacher-only delivery guard.
  * Practice uses ordinary final prose; explicit registries remain caller-owned. */
 export function sendToUserApplies(
 	kind: string,
-	model: { provider: string; id: string },
+	model: { provider: string; id: string; api?: string; sendToUser?: boolean },
 	toolsOverridden: boolean,
 ): boolean {
 	return (kind === "prober" || kind === "teacher") && !toolsOverridden && needsSendToUser(model);

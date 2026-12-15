@@ -183,12 +183,8 @@ function keyedProviderIds(): Set<string> {
 	return new Set(catalogProviders().filter((p) => p.keyPresent).map((p) => p.id));
 }
 
-/** Project one catalog model to the client DTO. */
-export function toModelDto(model: Model<Api>): ModelDto {
-	return projectModelDto(model, readModelServices(settingsStore.readSettings()));
-}
-
-function projectModelDto(model: Model<Api>, services: ModelServices): ModelDto {
+/** Project one catalog model to the client DTO against a pre-read ModelServices snapshot. */
+export function projectModelDto(model: Model<Api>, services: ModelServices = readModelServices(settingsStore.readSettings())): ModelDto {
 	const live = model.baseUrl ? liveGatewayModels(model.provider, model.baseUrl)?.find((m) => m.id === model.id) : undefined;
 	const saved = services.providers
 		.find((p) => p.id === model.provider)?.models

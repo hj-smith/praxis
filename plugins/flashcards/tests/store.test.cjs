@@ -87,12 +87,25 @@ test('legacy cleanup is atomic, retains review snapshots and removes old tombsto
   assert.deepEqual(openStore(dir).get(), migrated);
 });
 
-test('malformed and unsupported stores fail closed without overwriting original bytes', t => {
+test('malformed stores fail closed without overwriting; missing optional metadata or newer version with readable cards open without overwriting', t => {
   const dir = directory(t), file = path.join(dir, 'flashcards.json');
-  for (const bytes of ['{"broken":', JSON.stringify({ version: 99, revision: 0, decks: [], reviews: [], batches: [], propositions: {}, settings: {} })]) {
+  for (const bytes of ['{"broken":', '[]', JSON.stringify({ version: 99, decks: 'bad' })]) {
     fs.writeFileSync(file, bytes);
     assert.throws(() => openStore(dir), /Could not read Flashcards data|Unsupported or invalid/);
     assert.equal(fs.readFileSync(file, 'utf8'), bytes);
     assert.deepEqual(fs.readdirSync(dir), ['flashcards.json']);
   }
+  const minimal = JSON.stringify({ decks: [{ id: 'd1', name: 'Minimal', propositionIds: ['p1'], newLimit: 20 }], propositions: { p1: { id: 'p1', name: 'Fact', cues: [{ id: 'c1', question: 'Q', answer: 'A' }] } } });
+  fs.writeFileSync(file, minimal);
+  const opened = openStore(dir).get();
+  assert.equal(opened.decks[0].name, 'Minimal');
+  assert.equal(opened.propositions.p1.cues[0].question, 'Q');
+  assert.deepEqual(opened.batches, []);
+  assert.equal(opened.revision, 0);
+  assert.equal(fs.readFileSync(file, 'utf8'), minimal, 'opening missing optional fields does not overwrite original file');
+  const future = JSON.stringify({ version: 2, decks: [{ id: 'd1', name: 'Future', propositionIds: ['p1'], newLimit: 20 }], propositions: { p1: { id: 'p1', name: 'Fact', cues: [{ id: 'c1', question: 'Q', answer: 'A' }] } } });
+  fs.writeFileSync(file, future);
+  const futureOpened = openStore(dir).get();
+  assert.equal(futureOpened.decks[0].name, 'Future');
+  assert.equal(fs.readFileSync(file, 'utf8'), future, 'unrecognized version with readable cards does not overwrite original file');
 });

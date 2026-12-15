@@ -48,7 +48,7 @@ import {
 	createExtractionPipeline,
 	NotesImportError,
 	extractionStatuses,
-	transcriptView,
+	proseView,
 	sourceDigest,
 	EXTRACTION_CORE,
 	SESSION_PREAMBLE,
@@ -332,12 +332,12 @@ function silentModel(): PiEngine {
 	return fauxEngine([fauxAssistantMessage("I refuse to use tools"), fauxAssistantMessage("…")]);
 }
 
-// ─── transcriptView (pure) ───────────────────────────────────────────────────
+// ─── proseView (pure) ────────────────────────────────────────────────────────
 
-describe("transcriptView (pure — teacher prose only, owner 2026-09-28)", () => {
+describe("proseView (pure — teacher prose only, owner 2026-09-28)", () => {
 	it("renders ONLY the teacher's prose — no learner, no checks, no tool notes", () => {
 		const { record } = fixtureChat();
-		const view = transcriptView(record);
+		const view = proseView(record.messages, record.title);
 
 		// The document header is the session title; the body is the
 		// teacher's text blocks as labeled passages.
@@ -383,7 +383,8 @@ describe("transcriptView (pure — teacher prose only, owner 2026-09-28)", () =>
 				{ type: "text", text: "Prose survives." },
 			]),
 		].flat());
-		const view = transcriptView(chatStore.getChat(chat.id)!);
+		const saved = chatStore.getChat(chat.id)!;
+		const view = proseView(saved.messages, saved.title);
 		assert.match(view, /^TEACHER \[a1\] Prose survives\.$/m, "the surviving passage is labeled with its real id");
 		assert.doesNotMatch(view, /research/);
 		assert.doesNotMatch(view, /long brief/);
@@ -668,9 +669,11 @@ describe("the extraction pipeline (extractor → auditor → merger)", () => {
 			extractor: submitModel("submit_findings", FINDINGS),
 			auditor: silentModel(), // never submits the review
 		});
-		// The old run-level throw is gone: one failed job is absorbed at
-		// the fan-out — the run resolves with what actually merged (zeros).
-		assert.deepEqual(await pipeline.runExtraction(chatId), { nodes: 0, chains: 0 });
+		const failedAudit = await pipeline.runExtraction(chatId);
+		assert.equal(failedAudit.nodes, 0);
+		assert.equal(failedAudit.chains, 0);
+		assert.equal(failedAudit.failedBatches, 1);
+		assert.ok(failedAudit.errors && failedAudit.errors.length === 1);
 		assert.equal(ledgers.readNodes().length, 0);
 		assert.equal(ledgers.readCheckpoints().length, 0, "no checkpoint — the next trigger re-runs");
 		assert.equal(ledgers.readCoverage().length, 0);
@@ -681,7 +684,11 @@ describe("the extraction pipeline (extractor → auditor → merger)", () => {
 			extractor: silentModel(),
 			auditor: submitModel("submit_review", { links: [] }),
 		});
-		assert.deepEqual(await failingExtractor.runExtraction(chatId), { nodes: 0, chains: 0 });
+		const failedExtract = await failingExtractor.runExtraction(chatId);
+		assert.equal(failedExtract.nodes, 0);
+		assert.equal(failedExtract.chains, 0);
+		assert.equal(failedExtract.failedBatches, 1);
+		assert.ok(failedExtract.errors && failedExtract.errors.length === 1);
 		assert.equal(ledgers.readCheckpoints().length, 0);
 
 		// THE isolation pin: a two-batch chat whose SECOND extractor call
@@ -709,7 +716,11 @@ describe("the extraction pipeline (extractor → auditor → merger)", () => {
 					? fauxEngine([countingStep])
 						: submitModel("submit_review", { links: [] }),
 		});
-		assert.deepEqual(await mixed.runExtraction(chunkyId), { nodes: 2, chains: 1 }, "batch 1's merge survives batch 2's failure");
+		const mixedStats = await mixed.runExtraction(chunkyId);
+		assert.equal(mixedStats.nodes, 2, "batch 1's merge survives batch 2's failure");
+		assert.equal(mixedStats.chains, 1);
+		assert.equal(mixedStats.failedBatches, 1);
+		assert.ok(mixedStats.errors && mixedStats.errors.length === 1);
 		assert.equal(invocations, 2);
 		assert.equal(ledgers.readCoverage().length, 3, "batch 1 checkpointed its three messages");
 		assert.equal(
@@ -993,14 +1004,15 @@ describe("the extraction pipeline (extractor → auditor → merger)", () => {
 		});
 
 		const first = pipeline.runExtraction(chatId);
-		const second = await pipeline.runExtraction(chatId); // in-flight → zeros
-		assert.deepEqual(second, { nodes: 0, chains: 0 });
+		const second = await pipeline.runExtraction(chatId); // in-flight → explicit status
+		assert.deepEqual(second, { nodes: 0, chains: 0, inProgress: true });
 
 		release();
-		// The gated extractor never submits — an ISOLATED job failure now
-		// (per-chunk jobs, owner 2026-09-28): the run resolves with zeros
-		// instead of throwing.
-		assert.deepEqual(await first, { nodes: 0, chains: 0 });
+		const firstResult = await first;
+		assert.equal(firstResult.nodes, 0);
+		assert.equal(firstResult.chains, 0);
+		assert.equal(firstResult.failedBatches, 1);
+		assert.ok(firstResult.errors && firstResult.errors.length === 1);
 	});
 
 	it("registers runs on the process-wide registry (route-instance safety): a second pipeline instance sees the same single-flight state", async () => {
@@ -1046,10 +1058,14 @@ describe("the extraction pipeline (extractor → auditor → merger)", () => {
 		);
 		const g = globalThis as { __lhExtractionRuns?: { running: Map<string, unknown> } };
 		assert.ok(g.__lhExtractionRuns?.running.has(chatId), "the registry lives on globalThis — no module-instance split can hide runs");
-		assert.deepEqual(await observer.runExtraction(chatId), { nodes: 0, chains: 0 }, "single-flight spans pipeline instances");
+		assert.deepEqual(await observer.runExtraction(chatId), { nodes: 0, chains: 0, inProgress: true }, "single-flight spans pipeline instances");
 
 		release();
-		assert.deepEqual(await first, { nodes: 0, chains: 0 }, "isolated job failure — the run resolves zeros");
+		const firstDone = await first;
+		assert.equal(firstDone.nodes, 0);
+		assert.equal(firstDone.chains, 0);
+		assert.equal(firstDone.failedBatches, 1);
+		assert.ok(firstDone.errors && firstDone.errors.length === 1);
 		assert.ok(!extractionStatuses().some((run) => run.chatId === chatId), "the registry entry clears when the run ends (however it ends)");
 		assert.ok(!g.__lhExtractionRuns?.running.has(chatId), "nothing leaks into the global registry");
 	});
@@ -1105,7 +1121,11 @@ describe("message anchors (session propositions carry their passage's id)", () =
 			graphStore: ledgers,
 			engineFor: (role) => (role === "extractor" ? bare() : submitModel("submit_review", { links: [] })),
 		});
-		assert.deepEqual(await pipeline.runExtraction(chatId), { nodes: 0, chains: 0 });
+		const missingAnchorStats = await pipeline.runExtraction(chatId);
+		assert.equal(missingAnchorStats.nodes, 0);
+		assert.equal(missingAnchorStats.chains, 0);
+		assert.equal(missingAnchorStats.failedBatches, 1);
+		assert.ok(missingAnchorStats.errors && missingAnchorStats.errors.length === 1);
 		assert.equal(ledgers.readNodes().length, 0, "nothing merged");
 		assert.equal(ledgers.readCoverage().length, 0, "nothing checkpointed — the batch stays re-runnable");
 	});
@@ -1393,7 +1413,11 @@ describe("the extractor redesign (owner, 2026-09-30): chains are the deliverable
 			graphStore: ledgers,
 			engineFor: (role) => (role === "extractor" ? oldShape() : submitModel("submit_review", { links: [] })),
 		});
-		assert.deepEqual(await pipeline.runExtraction(chatId), { nodes: 0, chains: 0 });
+		const oldShapeStats = await pipeline.runExtraction(chatId);
+		assert.equal(oldShapeStats.nodes, 0);
+		assert.equal(oldShapeStats.chains, 0);
+		assert.equal(oldShapeStats.failedBatches, 1);
+		assert.ok(oldShapeStats.errors && oldShapeStats.errors.length === 1);
 	});
 
 	it("validate error-back: a chain referencing an UNKNOWN id is rejected, the model re-submits clean", async () => {
@@ -1686,7 +1710,11 @@ describe("the notes front door (importNotes — format-agnostic)", () => {
 		});
 		// Isolated job failure (per-chunk jobs, owner 2026-09-28): the run
 		// resolves zeros — no throw — and still nothing merged.
-		assert.deepEqual(await pipeline.runExtraction(chatId), { nodes: 0, chains: 0 });
+		const noChainsStats = await pipeline.runExtraction(chatId);
+		assert.equal(noChainsStats.nodes, 0);
+		assert.equal(noChainsStats.chains, 0);
+		assert.equal(noChainsStats.failedBatches, 1);
+		assert.ok(noChainsStats.errors && noChainsStats.errors.length === 1);
 		assert.equal(ledgers.readNodes().length, 0);
 		assert.equal(ledgers.readCoverage().length, 0, "nothing checkpointed — the messages stay re-runnable");
 	});

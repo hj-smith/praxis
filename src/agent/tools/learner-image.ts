@@ -4,7 +4,6 @@ import { Worker } from "node:worker_threads";
 import { createHash } from "node:crypto";
 import { resolveSourcePath } from "./fs-shared.ts";
 import { detectSupportedImageMimeType, detectSupportedImageMimeTypeFromFile, imageProcessingError, type ResizedImage } from "../image-processing/index.ts";
-import { MAX_LEARNER_IMAGE_BYTES } from "./learner-image-dimensions.ts";
 import type { ImageSnapshot } from "../../core/contracts.ts";
 
 /** One bounded, upright, metadata-free snapshot; path is provenance, not identity. */
@@ -28,7 +27,6 @@ export async function checkLearnerImage(rawPath: string): Promise<string> {
 }
 
 export async function normalizeLearnerImage(bytes: Uint8Array, signal?: AbortSignal): Promise<ResizedImage> { // [answers]
-	if (bytes.byteLength > MAX_LEARNER_IMAGE_BYTES) throw new Error("Image exceeds 25 MiB; provide a smaller image"); // [answers]
 	if (!detectSupportedImageMimeType(bytes)) throw new Error("Not a supported learner image"); // [answers]
 	return processLearnerImage(bytes, signal);
 }
