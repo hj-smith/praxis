@@ -106,7 +106,9 @@ describe("ZX-M52 Task 1: Antigravity terminal tool-use settle, usage backfill, r
 						emit({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: '先做一道题。' } });
 						const reply = await client.callTool({ name: 'quiz', arguments: { question: '1+1=?' } });
 						const ackText = reply.content?.[0]?.text || '';
-						if (!ackText.includes('turn is now complete')) throw new Error('missing terminal ack: ' + ackText);
+						if (!ackText.includes('this step is complete') || ackText.includes('Do not call any tools')) {
+							throw new Error('incorrect terminal ack: ' + ackText);
+						}
 						emit({
 							event: 'result',
 							result: {

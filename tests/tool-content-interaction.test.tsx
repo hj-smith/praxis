@@ -13,7 +13,7 @@ const dom = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { window: dom.window, document: dom.document, Element: dom.window.Element,
 	HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
 
-test("actual select → submit → saved result → historical Why uses source data and presentation-only recovery", async () => {
+test("submit and expand a saved explanation using source data and presentation-only recovery", async () => {
 	const question = String.raw`Find $\\nabla f$ for $\begin{pmatrix}a&b\\c&d\end{pmatrix}$.`;
 	const label = String.raw`$\\nabla f$`;
 	const explanation = String.raw`First paragraph.\n\nThe matrix is $\begin{pmatrix}p&q\\r&s\end{pmatrix}$ and $\\nabla f$ is its gradient.`;
@@ -46,13 +46,16 @@ test("actual select → submit → saved result → historical Why uses source d
 		assert.equal(persisted.details.explanation, explanation);
 		const saved = structuredClone(persisted.details);
 		await act(async () => root.render(<AnsweredCard answer={persisted.details} input={input} />));
-		const why = [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Why")!;
+		const why = [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "View full explanation")!;
+		assert.equal(why.getAttribute("aria-expanded"), "false");
+		const preview = host.querySelector('[data-testid="tucked-explanation"] p')!;
+		assert.equal(preview.textContent, "First paragraph.");
+		assert.ok(preview.parentElement!.classList.contains("[&>*:not(:first-child)]:hidden"));
 		await act(async () => why.click());
 		assert.equal(katexMatrixRows(host), 4, "question and revealed explanation retain their rows");
 		const paragraphs = host.querySelectorAll('[data-testid="tucked-explanation"] p');
-		assert.equal(paragraphs.length, 2, "recovered paragraphs remain distinct in Why");
-		assert.ok(paragraphs[0]!.parentElement!.classList.contains("[&>p:first-child]:inline"));
-		assert.ok(!paragraphs[0]!.parentElement!.classList.contains("[&_p]:inline"));
+		assert.equal(paragraphs.length, 2, "recovered paragraphs remain distinct");
+		assert.ok(!paragraphs[0]!.parentElement!.classList.contains("[&>*:not(:first-child)]:hidden"));
 		const annotations = [...host.querySelectorAll('.katex[data-tex]')].map(n => n.getAttribute('data-tex'));
 		assert.equal(annotations.filter(t => t === String.raw`\nabla f`).length, 3);
 		assert.deepEqual(persisted.details, saved);
