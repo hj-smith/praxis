@@ -1,4 +1,4 @@
-import { moveChat, compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
+import { moveChat, compactionInFlight, deleteChatSession, ensureQuestionPreparation, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
 import { pendingPluginQuestionOf, activeProblemOf, buildLessonMemoryView } from "@/src/core";
 import { isPluginHostError } from "@/src/server/plugin-host";
 import { storeFileErrorResponse } from "@/src/store/read-file";
@@ -59,6 +59,7 @@ async function readSession(req: Request, id: string) {
 	// (core/view.ts projectView). turnInFlight lets a returning client
 	// re-attach to a running turn; coverage is the chat view's ring meter.
 	// Snapshot bytes have a session-scoped endpoint; do not resend the whole image pool on every poll.
+	if (process.env.NODE_ENV !== "test") ensureQuestionPreparation(chat);
 	const { imageSnapshots: _imageSnapshots, ...record } = chat;
 	return Response.json({
 		...record,

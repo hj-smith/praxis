@@ -41,7 +41,7 @@ import {
 const ABORTED = "Request was aborted";
 const FAILED = "Antigravity CLI failed to complete the request.";
 const HELD_TOOL_TIMEOUT = 10 * 60_000;
-const SETTLE_TOOL_TIMEOUT = 15_000;
+const SETTLE_TOOL_TIMEOUT = 90_000;
 const EXIT_TIMEOUT = 5_000;
 const TERMINAL_TOOL_ACK =
 	"Question displayed to the learner; this step is complete. Reply OK to close this step.";

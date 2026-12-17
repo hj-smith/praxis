@@ -43,12 +43,16 @@ export function pendingPrediction(record: ChatRecord) {
 }
 
 export function predictionSnapshot(record: ChatRecord, prediction: Prediction, engine: Pick<PiEngine, "model" | "level">): PredictionSnapshot {
+	const relevantMisconceptions = (record.memory?.misconceptions ?? [])
+		.filter((m) => !m.nodeId || m.nodeId === prediction.nodeId)
+		.sort((a, b) => a.id.localeCompare(b.id))
+		.map((m) => `${m.id}:${m.status}:${m.updatedAt ?? ""}`).join("|");
 	return {
 		chatId: record.id,
 		toolCallId: prediction.toolCallId,
 		modelKey: `${engine.model.provider}:${engine.model.id}`,
 		thinkingLevel: engine.level ?? "off",
-		memoryVersion: `${record.tree?.version ?? 0}:${record.memory?.updatedAt ?? ""}`,
+		memoryVersion: `${record.tree?.version ?? 0}:${relevantMisconceptions}`,
 		sideChatCount: (record.sideChats ?? []).reduce((count, thread) => count + 1 + thread.messages.length, 0),
 		compactionId: activeCompactionOf(record.messages)?.id ?? "",
 	};
@@ -139,6 +143,10 @@ type PredictionState = { entries: Map<string, Entry>; running?: Entry };
 const key = Symbol.for("lh.predict-prep");
 const shared = globalThis as typeof globalThis & { [key]?: PredictionState };
 const state: PredictionState = (shared[key] ??= { entries: new Map() });
+
+export function hasPredictPrep(chatId: string, toolCallId: string): boolean {
+	return state.entries.get(chatId)?.snapshot.toolCallId === toolCallId;
+}
 
 export function samePredictionSnapshot(a: PredictionSnapshot, b: PredictionSnapshot | undefined): boolean {
 	return b !== undefined && (Object.keys(a) as (keyof PredictionSnapshot)[]).every((field) => a[field] === b[field]);

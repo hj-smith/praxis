@@ -96,7 +96,7 @@ import type { CallUsage, ChatRecord } from "../core/contracts.ts";
 import { normalizeSketchAnswer } from "../agent/tools/sketch-answer.ts"; // [answers]
 import { prefetchStationRecall, recallContextAppends } from "./recall-context.ts"; // [recall]
 import { recall } from "./recall.ts"; // [recall]
-import { awaitPreparedPrediction, invalidatePredictPrep, pendingPrediction, predictedAssistant, predictionSnapshot, samePredictionSnapshot, schedulePredictPrep, takePreparedPrediction, verifiedPredictionAnswer } from "./predict-prep.ts";
+import { awaitPreparedPrediction, hasPredictPrep, invalidatePredictPrep, pendingPrediction, predictedAssistant, predictionSnapshot, samePredictionSnapshot, schedulePredictPrep, takePreparedPrediction, verifiedPredictionAnswer } from "./predict-prep.ts";
 import { recordTeachingTiming, type TeachingTiming } from "./teaching-timing.ts";
 
 /**
@@ -130,6 +130,12 @@ function predictionEngine(record: ChatRecord): PiEngine | undefined {
 	if (!settings.agent.predictPrep || settings.agent.tools.explain || !spec || !connectionBackgroundAllowed(spec.provider)) return;
 	try { return piEngineForSpec(spec, true, undefined, retentionForSlot("strong")); }
 	catch { return undefined; }
+}
+
+export function ensureQuestionPreparation(record: ChatRecord): void {
+	if (isTurnRunning(record.id)) return;
+	const prediction = pendingPrediction(record);
+	if (prediction && !hasPredictPrep(record.id, prediction.toolCallId)) kickQuestionPreparation(record);
 }
 
 function kickQuestionPreparation(record: ChatRecord): void {

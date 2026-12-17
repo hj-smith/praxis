@@ -95,6 +95,28 @@ test("round-trips two MCP calls without Claude metadata, then finishes the origi
 	assert.equal(existsSync(dir), false);
 });
 
+test("held settlement allows 90 seconds by default and honors a caller timeout", async (t) => {
+	for (const timeoutMs of [undefined, 25]) {
+		const stream = createAntigravityStream((_args, cwd) => spawn(process.execPath, [fixture], { cwd, detached: process.platform !== "win32" }));
+		const options = { sessionId: "long-lesson" };
+		const tools: Tool[] = [{ name: "lookup", description: "lookup", parameters: { type: "object", properties: { query: { type: "string" } } } }];
+		const message = await stream(model, normalizeContext({ systemPrompt: "Use examples.", messages: [user], tools }), options).result();
+		assert.equal(message.stopReason, "toolUse", message.errorMessage);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const ack = stream.settleHeldTurn(options, { timeoutMs });
+		let settled = false;
+		void ack.then(() => { settled = true; });
+		t.mock.timers.tick((timeoutMs ?? 90_000) - 1);
+		await Promise.resolve();
+		assert.equal(settled, false);
+		t.mock.timers.tick(1);
+		await Promise.resolve();
+		assert.equal(settled, true);
+		assert.equal(await ack, null);
+		t.mock.timers.reset();
+	}
+});
+
 test("a check answered during the prediction ack rebuilds once with both answers and no late cursor overwrite", async () => {
 	const store = createMemoryCliSessionStore();
 	const tools: Tool[] = [{ name: "lookup", description: "lookup", parameters: { type: "object", properties: { query: { type: "string" } } } }];

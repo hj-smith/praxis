@@ -11,9 +11,12 @@ import { newMessageId, type LhMessage } from "../src/core/native-messages.ts";
 import { buildAnswer, toClientQuestion } from "../src/core/question-core.ts";
 import { questionDataFor } from "../src/core/question-data.ts";
 import { resolveConversationSpec } from "../src/core/settings-resolution.ts";
-import { handleChatInput } from "../src/server/chat-handler.ts";
+import { emit } from "../src/core/events.ts";
+import { emptyLessonMemory } from "../src/core/lesson-memory.ts";
+import { ensureQuestionPreparation, handleChatInput } from "../src/server/chat-handler.ts";
+import { beginTurn, endTurn } from "../src/server/turn-liveness.ts";
 import {
-	awaitPreparedPrediction, invalidatePredictPrep, pendingPrediction, predictionSnapshot, schedulePredictPrep, takePreparedPrediction,
+	awaitPreparedPrediction, hasPredictPrep, invalidatePredictPrep, pendingPrediction, predictionSnapshot, schedulePredictPrep, takePreparedPrediction,
 	validatePreparedPrediction, verifiedPredictionAnswer,
 } from "../src/server/predict-prep.ts";
 import { effectiveSettings } from "../src/server/stores.ts";
@@ -174,6 +177,80 @@ test("Neon consumes prepared material directly and sees both answers and the new
 const numeric = { type: "check", nodeId, question: "占比是多少？", answerType: "numeric", numericAnswer: 10,
 	absoluteTolerance: 0.01, unit: "%", explanation: "十分之一。" };
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+const misconception = { id: "m1", summary: "边界", learnerQuote: "乙", appearedAt: "1", updatedAt: "1", status: "open" } as const;
+
+test("freezing another station preserves running and ready preparation across repeated opens", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { record, prediction, engine, toolCallId } = fixture();
+	const memory = emptyLessonMemory("1");
+	record.memory = memory;
+	memory.misconceptions.push({ ...misconception, nodeId: "transfer" }, { ...misconception, id: "z" }, { ...misconception, id: "a", nodeId });
+	const current = () => predictionSnapshot(record, prediction, engine);
+	const snapshot = current();
+	let signal!: AbortSignal;
+	schedulePredictPrep(record, prediction, engine, current, () => true, async (_r, _p, _e, abort) => {
+		signal = abort;
+		return ready;
+	});
+	t.mock.timers.tick(0);
+	memory.updatedAt = "2";
+	memory.stationSummaries.push({ nodeId: "transfer", title: "迁移", covered: "条件", frozenAt: "2" });
+	memory.misconceptions[0]!.status = "recheck";
+	memory.misconceptions.reverse();
+	emit("record-changed", { chatId: record.id });
+	ensureQuestionPreparation(record);
+	assert.equal(signal.aborted, false);
+	await flush();
+	memory.updatedAt = "3";
+	memory.misconceptions.at(-1)!.updatedAt = "3";
+	emit("record-changed", { chatId: record.id });
+	ensureQuestionPreparation(record);
+	assert.deepEqual(current(), snapshot);
+	assert.equal(takePreparedPrediction(current()), ready);
+	assert.equal(hasPredictPrep(record.id, toolCallId), false);
+});
+
+test("current and global misconceptions and tree revisions immediately cancel preparation", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	for (const change of ["station", "global", "updated", "tree"]) {
+		const { record, prediction, engine, toolCallId, answer } = fixture();
+		const memory = emptyLessonMemory();
+		record.memory = memory;
+		memory.misconceptions.push({ ...misconception, nodeId });
+		const current = () => predictionSnapshot(record, prediction, engine);
+		let signal!: AbortSignal;
+		schedulePredictPrep(record, prediction, engine, current, () => true, async (_r, _p, _e, abort) => {
+			signal = abort;
+			return ready;
+		});
+		t.mock.timers.tick(0);
+		if (change === "tree") record.tree!.version++;
+		else if (change === "updated") memory.misconceptions[0]!.updatedAt = "2";
+		else if (change === "global") memory.misconceptions.push({ ...misconception, id: "g", status: "recheck" });
+		else memory.misconceptions[0]!.status = "recheck";
+		emit("record-changed", { chatId: record.id });
+		assert.equal(signal.aborted, true);
+		assert.equal(hasPredictPrep(record.id, toolCallId), false);
+		if (change === "station" || change === "global") assert.equal(verifiedPredictionAnswer(record, prediction, answer), undefined);
+		await flush();
+	}
+});
+
+test("reopening an idle predict or check schedules only the pending tool call", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	for (const quiz of [predict, check]) {
+		const { record, toolCallId } = fixture(undefined, quiz);
+		beginTurn(record.id);
+		ensureQuestionPreparation(record);
+		endTurn(record.id);
+		assert.equal(hasPredictPrep(record.id, toolCallId), false);
+		ensureQuestionPreparation(record);
+		assert.equal(hasPredictPrep(record.id, toolCallId), true);
+		assert.equal(hasPredictPrep(record.id, "another"), false);
+		invalidatePredictPrep(record.id);
+	}
+});
 
 test("check quizzes use the plan tree and allow either follow-up type at another station", async () => {
 	for (const [quiz, next] of [[numeric, predict], [check, check]] as const) {
