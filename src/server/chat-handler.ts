@@ -96,7 +96,7 @@ import type { CallUsage, ChatRecord } from "../core/contracts.ts";
 import { normalizeSketchAnswer } from "../agent/tools/sketch-answer.ts"; // [answers]
 import { prefetchStationRecall, recallContextAppends } from "./recall-context.ts"; // [recall]
 import { recall } from "./recall.ts"; // [recall]
-import { invalidatePredictPrep, pendingPrediction, predictedAssistant, predictionSnapshot, samePredictionSnapshot, schedulePredictPrep, takePreparedPrediction, verifiedPredictionAnswer } from "./predict-prep.ts";
+import { awaitPreparedPrediction, invalidatePredictPrep, pendingPrediction, predictedAssistant, predictionSnapshot, samePredictionSnapshot, schedulePredictPrep, takePreparedPrediction, verifiedPredictionAnswer } from "./predict-prep.ts";
 import { recordTeachingTiming, type TeachingTiming } from "./teaching-timing.ts";
 
 /**
@@ -304,7 +304,7 @@ export async function handleChatRequest(
 		}
 		throw err;
 	}
-	return handleChatInput(chatId, input, buildAgent, sideContext, appendRecall, enteredAt).catch((error) => turnErrorResponse(error));
+	return handleChatInput(chatId, input, buildAgent, sideContext, appendRecall, enteredAt, req.signal).catch((error) => turnErrorResponse(error));
 }
 
 /**
@@ -319,6 +319,7 @@ export async function handleChatInput(
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 	appendRecall: typeof recallContextAppends = recallContextAppends, // [recall]
 	enteredAt = performance.now(),
+	signal?: AbortSignal,
 ): Promise<Response> {
 	if (requestedInput.type !== "text") await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
@@ -403,11 +404,23 @@ export async function handleChatInput(
 	const prediction = input.type === "answer" ? pendingPrediction(record) : undefined;
 	const prepEngine = prediction && !compactionInFlight(chatId) ? predictionEngine(record) : undefined;
 	const prepSnapshot = prediction && prepEngine ? predictionSnapshot(record, prediction, prepEngine) : undefined;
-	const ready = prepSnapshot ? takePreparedPrediction(prepSnapshot) : undefined;
-	if (!prepSnapshot) invalidatePredictPrep(chatId);
+	let verified = prediction && input.type === "answer" ? verifiedPredictionAnswer(record, prediction, input.answer) : undefined;
+	let ready = prepSnapshot ? takePreparedPrediction(prepSnapshot) : undefined;
+	if (!ready && prepSnapshot && verified) {
+		ready = await awaitPreparedPrediction(prepSnapshot, 25_000, signal);
+		if (signal?.aborted) return new Response(null, { status: 499 });
+		if (ready && input.type === "answer") {
+			const fresh = stores.chatStore.getChat(chatId);
+			if (!fresh) return Response.json({ error: "Unknown chat" }, { status: 404 });
+			record = fresh;
+			const pending = pendingPrediction(record);
+			const engine = pending && predictionEngine(record);
+			if (!pending || !engine || !samePredictionSnapshot(prepSnapshot, predictionSnapshot(record, pending, engine))) ready = undefined;
+			else verified = verifiedPredictionAnswer(record, pending, input.answer);
+		}
+	} else if (!ready) invalidatePredictPrep(chatId);
 	if (timing && prepSnapshot) timing.predictPrep = "not-ready";
 	if (ready && prepEngine && prediction && input.type === "answer") {
-		const verified = verifiedPredictionAnswer(record, prediction, input.answer);
 		if (verified) {
 			const answer = inputAppends(record, { ...input, answer: verified });
 			const afterAnswer = [...record.messages, ...answer];
@@ -417,8 +430,8 @@ export async function handleChatInput(
 					stores.chatStore.saveMessages(chatId, [...afterAnswer, reply]);
 					if (prepEngine.model.provider === CLAUDE_CODE_PROVIDER) retireClaudeLiveProcesses(chatId);
 					if (prepEngine.model.provider === ANTIGRAVITY_PROVIDER) {
-						// Only the original prediction belongs to the CLI. Its answer and the
-						// prepared check must remain in the next turn's unsynced transcript.
+						// Only the original quiz belongs to the CLI. Its answer and the
+						// prepared follow-up remain in the next turn's unsynced transcript.
 						void settleAntigravityHeldTurn({ sessionId: chatId, toolCallIds: [prediction.toolCallId] });
 					}
 					if (timing) recordTeachingTiming({ ...timing, predictPrep: "direct", preflightMs: elapsed(), recallMs: 0, ttftMs: elapsed(), ttltMs: elapsed() });

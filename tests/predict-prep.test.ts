@@ -13,7 +13,7 @@ import { questionDataFor } from "../src/core/question-data.ts";
 import { resolveConversationSpec } from "../src/core/settings-resolution.ts";
 import { handleChatInput } from "../src/server/chat-handler.ts";
 import {
-	invalidatePredictPrep, pendingPrediction, predictionSnapshot, schedulePredictPrep, takePreparedPrediction,
+	awaitPreparedPrediction, invalidatePredictPrep, pendingPrediction, predictionSnapshot, schedulePredictPrep, takePreparedPrediction,
 	validatePreparedPrediction, verifiedPredictionAnswer,
 } from "../src/server/predict-prep.ts";
 import { effectiveSettings } from "../src/server/stores.ts";
@@ -35,7 +35,7 @@ const check = { ...predict, type: "check", question: "条件互换后如何判�
 const material = { explanation: "判断正确。只在边界条件成立时才能使用这条判据。", assumptions: ["条件独立"], checkQuiz: check };
 const ready = validatePreparedPrediction(material, nodeId)!;
 
-function fixture(model = { provider: "openrouter", id: "openrouter/free" }) {
+function fixture(model = { provider: "openrouter", id: "openrouter/free" }, quiz: Parameters<typeof fauxToolCall>[1] = predict) {
 	const chat = chatStore.createChat("预测题测试");
 	chatStore.saveSettings(chat.id, { model, thinkingLevel: "off" });
 	chatStore.saveTree(chat.id, { version: 1, nodes: [{ id: nodeId, title: "边界" }, { id: "transfer", title: "迁移" }], edges: [] });
@@ -45,13 +45,14 @@ function fixture(model = { provider: "openrouter", id: "openrouter/free" }) {
 	chatStore.saveMessages(chat.id, [
 		assistant([fauxToolCall("probe_done", { assessment: "可以开始讲课" }, { id: "probe-done" })]),
 		{ id: newMessageId(), role: "toolResult", toolName: "probe_done", toolCallId: "probe-done", content: [], details: { ok: true }, isError: false, timestamp: Date.now() },
-		assistant([fauxToolCall("quiz", predict, { id: toolCallId })]),
+		assistant([fauxToolCall("quiz", quiz, { id: toolCallId })]),
 	]);
 	const record = chatStore.getChat(chat.id)!;
 	const engine = piEngineForSpec(resolveConversationSpec(record.settings, effectiveSettings().models.strong)!);
 	const prediction = pendingPrediction(record)!;
 	const question = questionDataFor(toolCallId, "quiz", prediction.quiz);
-	const answer = buildAnswer(question, { values: ["right"], confidence: 80 }, "quiz");
+	const answer = buildAnswer(question, question.answerType === "numeric"
+		? { numericValue: 10, unit: "%", confidence: 70 } : { values: ["right"], confidence: 80 }, "quiz");
 	return { answer, engine, prediction, question, record, toolCallId };
 }
 
@@ -126,7 +127,10 @@ test("first response shows a real answer and pending check with no model call or
 		assert.equal(last?.content[0]?.type === "text" && last.content[0].text, material.explanation);
 		assert.equal(last?.content[1]?.type === "toolCall" && last.content[1].arguments.type, "check");
 		assert.deepEqual(cursors.get("claude-code", data.record.id), cursor);
-	} finally { configureCliSessionStore(previous); }
+	} finally {
+		invalidatePredictPrep(data.record.id);
+		configureCliSessionStore(previous);
+	}
 });
 
 test("Neon consumes prepared material directly and sees both answers and the new check on its next turn", async (t) => {
@@ -143,6 +147,7 @@ test("Neon consumes prepared material directly and sees both answers and the new
 		answer: { ...data.answer, confidence: 90 } }, () => assert.fail("unexpected teacher dispatch"));
 	assert.equal(response.status, 200);
 	assert.equal(recentTeachingTimings().at(-1)?.predictPrep, "direct");
+	invalidatePredictPrep(data.record.id);
 	const reply = chatStore.getChat(data.record.id)!.messages.at(-1);
 	assert.ok(reply?.role === "assistant" && reply.provider === "antigravity");
 	const call = reply.content[1];
@@ -166,18 +171,116 @@ test("Neon consumes prepared material directly and sees both answers and the new
 	assert.ok(last?.role === "assistant" && last.content[0]?.type === "text" && last.content[0].text.includes("互换后判断正确"));
 });
 
+const numeric = { type: "check", nodeId, question: "占比是多少？", answerType: "numeric", numericAnswer: 10,
+	absoluteTolerance: 0.01, unit: "%", explanation: "十分之一。" };
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("check quizzes use the plan tree and allow either follow-up type at another station", async () => {
+	for (const [quiz, next] of [[numeric, predict], [check, check]] as const) {
+		const { record, prediction, answer } = fixture(undefined, quiz);
+		assert.equal(verifiedPredictionAnswer(record, prediction, answer)?.correct, true);
+		const faux = createFauxCore({});
+		let prompt = "";
+		faux.setResponses([(context) => {
+			prompt = JSON.stringify(context.messages);
+			return fauxAssistantMessage([fauxText(JSON.stringify({ ...material, checkQuiz: { ...next, nodeId: "transfer" } }))]);
+		}]);
+		const engine: PiEngine = { model: faux.getModel(), streamFn: faux.streamSimple, level: "off" };
+		const snapshot = predictionSnapshot(record, prediction, engine);
+		schedulePredictPrep(record, prediction, engine, () => snapshot, () => true);
+		await wait(5);
+		const result = await awaitPreparedPrediction(snapshot);
+		assert.match(prompt, /Plan Tree/);
+		assert.equal(result?.checkQuiz.nodeId, "transfer");
+		assert.equal(result?.checkQuiz.type, next.type);
+		assert.equal(validatePreparedPrediction({ ...material, checkQuiz: { ...next, nodeId: "unknown" } }, nodeId, record.tree), undefined);
+	}
+});
+
+test("check regrades numeric units, values and multi-select answers, skipping practice, text and probes", () => {
+	const { record, prediction, answer } = fixture(undefined, numeric);
+	for (const response of [{ numericValue: 10, unit: "kg" }, { numericValue: 11, unit: "%" }])
+		assert.equal(verifiedPredictionAnswer(record, prediction, { ...answer, response, correct: true }), undefined);
+	const multi = fixture(undefined, { ...check, answerType: "multi", correctAnswer: ["right", "wrong"] });
+	const both = buildAnswer(multi.question, { values: ["wrong", "right"], confidence: 90 }, "quiz");
+	assert.equal(verifiedPredictionAnswer(multi.record, multi.prediction, both)?.correct, true);
+	assert.equal(verifiedPredictionAnswer(multi.record, multi.prediction, multi.answer), undefined);
+	assert.equal(pendingPrediction({ ...record, kind: "practice" }), undefined);
+	for (const tool of ["quiz", "probe"]) {
+		const args = tool === "probe" ? check : { type: "check", nodeId, question: "说明原因", answerType: "short_text",
+			referenceAnswer: "边界条件", explanation: "边界条件决定结果。" };
+		const message = { ...fauxAssistantMessage([fauxToolCall(tool, args)], { stopReason: "toolUse" }), id: newMessageId() };
+		assert.equal(pendingPrediction({ ...record, messages: [message] }), undefined);
+	}
+});
+
+test("verified answers wait for the running generation and dispatch live only after 25 seconds", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	for (const timeout of [false, true]) {
+		const { record, prediction, engine, toolCallId, answer } = fixture(undefined, numeric);
+		const snapshot = predictionSnapshot(record, prediction, engine);
+		let signal!: AbortSignal;
+		let finish!: () => void;
+		schedulePredictPrep(record, prediction, engine, () => snapshot, () => true, async (_r, _p, _e, abort) => {
+			signal = abort;
+			await new Promise<void>((resolve) => { finish = resolve; });
+			return ready;
+		});
+		t.mock.timers.tick(0);
+		assert.equal(signal.aborted, false);
+		let requests = 0;
+		const factory = scripted([() => { requests++; return fauxAssistantMessage([fauxText("本课已经讲完。")]); }]);
+		const response = handleChatInput(record.id, { type: "answer", toolCallId, answer }, factory, undefined, async () => []);
+		await flush();
+		t.mock.timers.tick(24_999);
+		assert.equal(signal.aborted, false);
+		if (timeout) t.mock.timers.tick(1);
+		else finish();
+		assert.equal((await response).status, 200);
+		const handle = runningTurn(record.id);
+		if (handle) await new Response(handle.subscribe()).text();
+		assert.equal(requests, timeout ? 1 : 0);
+		assert.equal(signal.aborted, timeout);
+		assert.equal(recentTeachingTimings().at(-1)?.predictPrep, timeout ? "not-ready" : "direct");
+		if (timeout) finish();
+		invalidatePredictPrep(record.id);
+		await flush();
+	}
+});
+
+test("a canceled request or invalidated snapshot releases a waiter even if generation ignores abort", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	for (const cancel of [true, false]) {
+		const { record, prediction, engine } = fixture();
+		const snapshot = predictionSnapshot(record, prediction, engine);
+		const controller = new AbortController();
+		let finish!: () => void;
+		schedulePredictPrep(record, prediction, engine, () => snapshot, () => true, async () => {
+			await new Promise<void>((resolve) => { finish = resolve; });
+			return ready;
+		});
+		t.mock.timers.tick(0);
+		const waiting = awaitPreparedPrediction(snapshot, 25_000, controller.signal);
+		if (cancel) controller.abort();
+		else invalidatePredictPrep(record.id);
+		assert.equal(await waiting, undefined);
+		finish();
+		await flush();
+		assert.equal(takePreparedPrediction(snapshot), undefined);
+	}
+});
+
 test("prediction runs up to 120 seconds and a completed item expires 60 minutes after readiness", async (t) => {
 	const { record, prediction, engine } = fixture();
 	const snapshot = predictionSnapshot(record, prediction, engine);
 	t.mock.timers.enable({ apis: ["setTimeout"] });
-	const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 	let signal!: AbortSignal;
 	schedulePredictPrep(record, prediction, engine, () => snapshot, () => true, async (_r, _p, _e, abort) => {
 		signal = abort;
 		await new Promise<void>((resolve) => abort.addEventListener("abort", () => resolve(), { once: true }));
 		return ready;
 	});
-	t.mock.timers.tick(2000);
+	t.mock.timers.tick(0);
 	t.mock.timers.tick(119_999);
 	assert.equal(signal.aborted, false);
 	t.mock.timers.tick(1);
@@ -186,7 +289,7 @@ test("prediction runs up to 120 seconds and a completed item expires 60 minutes 
 	assert.equal(takePreparedPrediction(snapshot), undefined);
 	for (const age of [60 * 60_000 - 1, 60 * 60_000]) {
 		schedulePredictPrep(record, prediction, engine, () => snapshot, () => true, async () => ready);
-		t.mock.timers.tick(2000);
+		t.mock.timers.tick(0);
 		await flush();
 		t.mock.timers.tick(age);
 		assert.equal(takePreparedPrediction(snapshot), age === 60 * 60_000 ? undefined : ready);
@@ -212,7 +315,7 @@ test("answers with thoughts use the main teacher once and pass the prepared mate
 	assert.equal(requests, 1);
 });
 
-test("an unfinished preparation is canceled and a plain-text teaching stop nudges once", async () => {
+test("wrong answers and thoughts skip waiting, cancel preparation and nudge a plain-text stop once", async () => {
 	for (const endsWithQuiz of [true, false]) {
 		const data = fixture();
 		const snapshot = predictionSnapshot(data.record, data.prediction, data.engine);
@@ -240,7 +343,8 @@ test("an unfinished preparation is canceled and a plain-text teaching stop nudge
 		]);
 		try {
 			const response = await handleChatInput(data.record.id, { type: "answer", toolCallId: data.toolCallId,
-				answer: data.answer }, factory, undefined, async () => []);
+				answer: endsWithQuiz ? { ...data.answer, thinking: "这是思路" }
+					: buildAnswer(data.question, { values: ["wrong"], confidence: 90 }, "quiz") }, factory, undefined, async () => []);
 			assert.equal(response.status, 200);
 			const handle = runningTurn(data.record.id);
 			if (handle) await new Response(handle.subscribe()).text();

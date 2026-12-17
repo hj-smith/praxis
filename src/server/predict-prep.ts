@@ -24,7 +24,7 @@ export interface PredictionSnapshot {
 }
 
 type Prediction = NonNullable<ReturnType<typeof pendingPrediction>>;
-type CheckQuiz = NonNullable<ReturnType<typeof parseQuizInput>> & { type: "check"; nodeId: string };
+type CheckQuiz = NonNullable<ReturnType<typeof parseQuizInput>> & { type: "predict" | "check"; nodeId: string };
 export interface PreparedPrediction {
 	explanation: string;
 	checkQuiz: CheckQuiz;
@@ -36,7 +36,9 @@ export function pendingPrediction(record: ChatRecord) {
 	if (record.kind === "practice" || pending?.tool !== "quiz") return;
 	const quiz = parseQuizInput(pending.input);
 	const nodeId = (pending.input as { nodeId?: unknown } | undefined)?.nodeId;
-	if (quiz?.type !== "predict" || typeof nodeId !== "string" || !record.tree?.nodes.some((node) => node.id === nodeId)) return;
+	if ((quiz?.type !== "predict" && quiz?.type !== "check") || typeof nodeId !== "string" || !record.tree?.nodes.some((node) => node.id === nodeId)) return;
+	// Numeric uses the text input surface but has a deterministic grader.
+	if (quiz.answerType !== "numeric" && questionDataFor(pending.toolCallId, "quiz", quiz).mode === "text") return;
 	return { toolCallId: pending.toolCallId, quiz, nodeId };
 }
 
@@ -52,14 +54,15 @@ export function predictionSnapshot(record: ChatRecord, prediction: Prediction, e
 	};
 }
 
-export function validatePreparedPrediction(value: unknown, nodeId: string): PreparedPrediction | undefined {
+export function validatePreparedPrediction(value: unknown, nodeId: string, plan?: ChatRecord["tree"]): PreparedPrediction | undefined {
 	if (!value || typeof value !== "object") return;
 	const { explanation, checkQuiz, assumptions } = value as Record<string, unknown>;
 	if (typeof explanation !== "string" || !explanation.trim() || !Array.isArray(assumptions) ||
 		!assumptions.length || !assumptions.every((item) => typeof item === "string" && item.trim())) return;
-	if (!Value.Check(quizInputObject, checkQuiz) || checkQuiz.type !== "check" || checkQuiz.nodeId !== nodeId) return;
+	if (!Value.Check(quizInputObject, checkQuiz)) return;
+	if (plan ? !plan.nodes.some((node) => node.id === checkQuiz.nodeId) : checkQuiz.type !== "check" || checkQuiz.nodeId !== nodeId) return;
 	const parsed = parseQuizInput(checkQuiz);
-	if (parsed) return { explanation: explanation.trim(), checkQuiz: { ...parsed, type: "check", nodeId }, assumptions };
+	if (parsed) return { explanation: explanation.trim(), checkQuiz: { ...parsed, type: checkQuiz.type, nodeId: checkQuiz.nodeId }, assumptions };
 }
 
 export function verifiedPredictionAnswer(record: ChatRecord, prediction: Prediction, answer: QuestionAnswerData): QuestionAnswerData | undefined {
@@ -72,6 +75,12 @@ export function verifiedPredictionAnswer(record: ChatRecord, prediction: Predict
 		answer.images?.thinking?.length || answer.images?.readingThinking?.length ||
 		record.memory?.misconceptions.some((item) => item.status === "recheck" && (!item.nodeId || item.nodeId === prediction.nodeId))) return;
 	const data = questionDataFor(prediction.toolCallId, "quiz", prediction.quiz);
+	if (data.answerType === "numeric") {
+		const response = { numericValue: answer.response?.numericValue, unit: answer.response?.unit, confidence: answer.confidence };
+		if (!isAnswerReady(prediction.quiz, response)) return;
+		const graded = buildAnswer(data, response, "quiz");
+		return graded.correct === true ? graded : undefined;
+	}
 	if (data.mode === "text") return;
 	const values = answer.answers.map((option) => option.value);
 	if (!isAnswerReady(prediction.quiz, { values }) || new Set(values).size !== values.length ||
@@ -83,11 +92,15 @@ export function verifiedPredictionAnswer(record: ChatRecord, prediction: Predict
 async function prepare(record: ChatRecord, prediction: Prediction, engine: PiEngine, signal: AbortSignal): Promise<PreparedPrediction | undefined> {
 	const references = prefetchedStations(record, prediction.toolCallId)
 		.find((entry) => (entry.details as { recallTrigger?: string }).recallTrigger === `station:${prediction.toolCallId}:${prediction.nodeId}`)?.content ?? "";
+	const plan = prediction.quiz.type === "check" ? record.tree : undefined;
+	const followUp = plan
+		? 'one next question, type "predict" or "check", using an exact nodeId from the plan tree. Advance to the next station when appropriate'
+		: 'one transfer question applying this mechanism, type "check", exact current nodeId';
 	const prompt = [
-		formatLessonMemoryBlock(record, { includeHeader: true, includePlanTree: false }),
+		formatLessonMemoryBlock(record, { includeHeader: true, includePlanTree: !!plan }),
 		serializeForSummary(record.messages.slice(-8)).slice(-14_000),
 		references,
-		`Current station ID: ${prediction.nodeId}\nPrediction question: ${JSON.stringify(prediction.quiz)}`,
+		`Current station ID: ${prediction.nodeId}\nCurrent question: ${JSON.stringify(prediction.quiz)}`,
 	].join("\n\n");
 	const isolated: PiEngine = { ...engine,
 		streamFn: (model, context, options) => engine.streamFn(model, context, {
@@ -107,9 +120,9 @@ async function prepare(record: ChatRecord, prediction: Prediction, engine: PiEng
 		}
 	}
 	const result = await promptModelJson(isolated, { signal, requireStop: true },
-		`Prepare optional teaching material for a Praxis prediction. Return only a JSON object with explanation (student-facing Markdown in the lesson language, beginning with brief acknowledgment of a correct prediction), assumptions (a nonempty array of the core premises), and checkQuiz (one transfer question applying this mechanism, type "check", exact current nodeId). Supply the question, stable options and values, value-keyed correctAnswer and explanation for multiple choice. Use the source figure references if relevant. The explanation must stand on its own and make no claims about the learner's reasoning. Quiz schema: ${JSON.stringify(quizInputObject)}`,
+		`Prepare optional teaching material for a Praxis quiz. Return only a JSON object with explanation (student-facing Markdown in the lesson language, beginning with brief acknowledgment of a correct answer), assumptions (a nonempty array of the core premises), and checkQuiz (${followUp}). Supply the question, stable options and values, value-keyed correctAnswer and explanation for multiple choice. Use the source figure references if relevant. The explanation must stand on its own and make no claims about the learner's reasoning. Quiz schema: ${JSON.stringify(quizInputObject)}`,
 		[{ type: "text", text: prompt }, ...figures]);
-	return validatePreparedPrediction(result, prediction.nodeId);
+	return validatePreparedPrediction(result, prediction.nodeId, plan);
 }
 
 type Current = () => PredictionSnapshot | undefined;
@@ -119,6 +132,8 @@ type Entry = {
 	timer: ReturnType<typeof setTimeout>;
 	unsubscribe: () => void;
 	ready?: PreparedPrediction;
+	promise: Promise<PreparedPrediction | undefined>;
+	startedAt?: number;
 };
 type PredictionState = { entries: Map<string, Entry>; running?: Entry };
 const key = Symbol.for("lh.predict-prep");
@@ -139,19 +154,19 @@ export function invalidatePredictPrep(chatId?: string): void {
 	state.entries.delete(chatId);
 	clearTimeout(entry.timer);
 	entry.unsubscribe();
-	entry.controller.abort();
+	if (!entry.ready) entry.controller.abort();
 }
 
 export function schedulePredictPrep(
 	record: ChatRecord, prediction: Prediction, engine: PiEngine, current: Current, canStart: () => boolean,
-	generate = prepare, delayMs = 2000,
+	generate = prepare, delayMs = 0,
 ): void {
 	const chatId = record.id;
 	invalidatePredictPrep(chatId);
 	if (state.entries.size >= 50) invalidatePredictPrep(state.entries.keys().next().value!);
 	const snapshot = predictionSnapshot(record, prediction, engine);
 	const entry: Entry = {
-		snapshot, controller: new AbortController(),
+		snapshot, controller: new AbortController(), promise: Promise.resolve(undefined),
 		unsubscribe: subscribe((event) => {
 			if (!("chatId" in event) || event.chatId !== chatId) return;
 			if (event.type === "side-chats-changed" || (event.type === "compaction-changed" && event.running) ||
@@ -163,19 +178,22 @@ export function schedulePredictPrep(
 				return;
 			}
 			state.running = entry;
+			entry.startedAt = Date.now();
 			entry.timer = setTimeout(() => invalidatePredictPrep(chatId), 120_000);
 			entry.timer.unref();
-			void generate(record, prediction, engine, entry.controller.signal).then((ready) => {
+			entry.promise = generate(record, prediction, engine, entry.controller.signal).then((ready) => {
 				if (state.entries.get(chatId) !== entry) return;
 				if (!ready || !samePredictionSnapshot(snapshot, current())) { invalidatePredictPrep(chatId); return; }
 				clearTimeout(entry.timer);
 				entry.ready = ready;
 				entry.timer = setTimeout(() => invalidatePredictPrep(chatId), 60 * 60_000);
 				entry.timer.unref();
+				return ready;
 			}).catch((error: unknown) => {
-				if (state.entries.get(chatId) !== entry) return;
+				if (state.entries.get(chatId) !== entry) return undefined;
 				console.warn("[predict-prep] preparation failed:", error instanceof Error ? error.name : typeof error);
 				invalidatePredictPrep(chatId);
+				return undefined;
 			}).finally(() => { if (state.running === entry) state.running = undefined; });
 		}, delayMs),
 	};
@@ -183,13 +201,36 @@ export function schedulePredictPrep(
 	state.entries.set(chatId, entry);
 }
 
-/** One-shot, synchronous read. A late generation loses its commit slot. */
+/** Consume a matching result once. Leave unfinished work for an eligible waiter. */
 export function takePreparedPrediction(snapshot: PredictionSnapshot): PreparedPrediction | undefined {
 	const entry = state.entries.get(snapshot.chatId);
 	if (!entry) return;
-	const ready = samePredictionSnapshot(entry.snapshot, snapshot) ? entry.ready : undefined;
+	const matches = samePredictionSnapshot(entry.snapshot, snapshot);
+	if (matches && !entry.ready) return;
 	invalidatePredictPrep(snapshot.chatId);
-	return ready;
+	return matches ? entry.ready : undefined;
+}
+
+export async function awaitPreparedPrediction(snapshot: PredictionSnapshot, maxWaitMs = 25_000, signal?: AbortSignal): Promise<PreparedPrediction | undefined> {
+	const { chatId } = snapshot;
+	const entry = state.entries.get(chatId);
+	if (!entry) return;
+	if (signal?.aborted || !samePredictionSnapshot(entry.snapshot, snapshot) || entry.startedAt === undefined) {
+		invalidatePredictPrep(chatId);
+		return;
+	}
+	if (entry.ready) return takePreparedPrediction(snapshot);
+	const canceled = signal ? AbortSignal.any([signal, entry.controller.signal]) : entry.controller.signal;
+	let stop!: () => void;
+	const interrupted = new Promise<undefined>((resolve) => { stop = () => resolve(undefined); });
+	const timer = setTimeout(stop, maxWaitMs);
+	canceled.addEventListener("abort", stop, { once: true });
+	const ready = await Promise.race([entry.promise, interrupted]);
+	clearTimeout(timer);
+	canceled.removeEventListener("abort", stop);
+	if (state.entries.get(chatId) !== entry) return;
+	invalidatePredictPrep(chatId);
+	return canceled.aborted ? undefined : ready;
 }
 
 export function predictedAssistant(engine: PiEngine, ready: PreparedPrediction): LhMessage & AssistantMessage {

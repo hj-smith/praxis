@@ -736,13 +736,13 @@ export function AgentSection({
 
 			<SettingsGroup label={t("settings.tools")} testid="group-tools">
 				<SettingsRow
-					label={locale === "zh-CN" ? "预测题后台预备" : "Prepare prediction follow-ups"}
-					hint={locale === "zh-CN" ? "在你思考时预备讲解和下一道检查题。" : "Prepare an explanation and a follow-up check while you think."}
+					label={locale === "zh-CN" ? "预测题与检验题后台预备" : "Prepare prediction and check follow-ups"}
+					hint={locale === "zh-CN" ? "单选、多选或数值题答对、把握度至少 70% 且未填写思路时，已备好的讲解和下一题会立即显示。" : "For single-choice, multiple-choice and numeric questions, see prepared follow-ups immediately when correct with at least 70% confidence and no reasoning attached."}
 					testid="predict-prep-row"
 				>
 					<Toggle
 						checked={agent?.predictPrep !== false}
-						label={locale === "zh-CN" ? "预测题后台预备" : "Prepare prediction follow-ups"}
+						label={locale === "zh-CN" ? "预测题与检验题后台预备" : "Prepare prediction and check follow-ups"}
 						onChange={(predictPrep) => onSectionChange({ ...agent, predictPrep })}
 					/>
 				</SettingsRow>
