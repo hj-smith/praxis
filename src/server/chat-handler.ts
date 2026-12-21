@@ -156,16 +156,42 @@ function kickQuestionPreparation(record: ChatRecord): void {
 
 const QUESTION_NUDGE = "请直接调用对应的出题工具给出刚才提到的题目，无需重复讲解正文。若本课或本站已讲完，正在等学员自由提问，简短说明即可。";
 const QUESTION_CLOSERS = new Set([...QUESTION_TOOLS, "problem", "conclude", "probe_done"]);
-const EXPLICIT_QUESTION_LEAD = /(?:下面|接下来|下一道|用一道|用这道|来做(?:一道|个)).{0,40}(?:题|检验|检查|预测)|(?:let.s|next|following).{0,70}(?:quiz|check|question|prediction)/is;
+const EXPLICIT_QUESTION_LEAD = /(?:(?:开讲前|进入下一站前|下面|接下来|下一道|用一道|用这道|来做(?:一道|个))[^。！？\n]{0,80}(?:配对题|题|检验|检查|预测|预判)|先判断下面这个场景|(?:let.s|next|following).{0,70}(?:quiz|check|question|prediction))[。！？:：…]*$/is;
 const FREE_QUESTIONS_CLOSE = /(?:本课|本节|本站|今天).{0,12}(?:讲完|结束|到这里|到此)|(?:有(?:什么|任何)问题|可以自由提问)|(?:that concludes|wraps up|any questions)/i;
 
-function lessonQuestionNudge(record: ChatRecord, message: AssistantMessage): boolean {
-	if (!record.tree?.nodes.length || message.stopReason !== "stop") return false;
+export function turnFollowsLearnerAnswer(input: TurnInput, messages: readonly LhMessage[]): boolean {
+	switch (input.type) {
+		case "answer":
+		case "plugin-question-answer":
+		case "thinking":
+		case "plugin-problem-submission":
+		case "retry-question":
+			return true;
+		case "retry":
+		case "continue":
+			for (let i = messages.length - 1; i >= 0; i--) {
+				const message = messages[i]!;
+				const customType = message.role === "custom" ? message.customType as string : undefined;
+				if (message.role === "custom" && customType !== "thinking" && customType !== "plugin-problem-submission") continue;
+				if (message.role === "toolResult") {
+					return (QUESTION_TOOLS as readonly string[]).includes(message.toolName) ||
+						(message.details as { kind?: unknown } | undefined)?.kind === "plugin-question";
+				}
+				return message.role === "custom" && (customType === "thinking" || customType === "plugin-problem-submission");
+			}
+			return false;
+		default:
+			return false;
+	}
+}
+
+export function lessonQuestionNudge(record: ChatRecord, message: AssistantMessage, allowProgressFallback: boolean): boolean {
+	if (message.stopReason !== "stop") return false;
 	const prose = userFacingTextOf(message.content).join("\n").trim();
 	if (!prose) return false;
 	const tail = prose.slice(-250);
 	if (EXPLICIT_QUESTION_LEAD.test(tail)) return true;
-	if (FREE_QUESTIONS_CLOSE.test(tail)) return false;
+	if (!allowProgressFallback || !record.tree?.nodes.length || FREE_QUESTIONS_CLOSE.test(tail)) return false;
 	const progress = deriveStationProgress(record.tree, record.messages);
 	return Boolean(progress?.nodes.some((node) => node.status !== "visited"));
 }
@@ -1042,15 +1068,15 @@ export async function handleChatInput(
 	try {
 		let nudged = false;
 		let closedQuestion = false;
-		const learnerAnswered = input.type === "answer" || input.type === "plugin-question-answer" || input.type === "thinking" || input.type === "plugin-problem-submission";
+		const allowProgressFallback = turnFollowsLearnerAnswer(input, baseAgentMessages);
 		constructed.subscribe((event) => {
 			if (event.type === "message_update" && timing && timing.ttftMs === undefined && event.message.role === "assistant" &&
 				userFacingTextOf(event.message.content).some((text) => text.trim())) timing.ttftMs = elapsed();
 			if (event.type !== "turn_end" || event.message.role !== "assistant") return;
 			if (timing && timing.ttftMs === undefined && userFacingTextOf(event.message.content).some((text) => text.trim())) timing.ttftMs = elapsed();
 			closedQuestion ||= event.message.content.some((block) => block.type === "toolCall" && QUESTION_CLOSERS.has(block.name));
-			if (!learnerAnswered || !teaching || nudged || closedQuestion || record.kind === "practice" ||
-				!lessonQuestionNudge(stores.chatStore.getChat(chatId) ?? record, event.message)) return;
+			if (input.type === "steers" || !teaching || nudged || closedQuestion || record.kind === "practice" ||
+				!lessonQuestionNudge(stores.chatStore.getChat(chatId) ?? record, event.message, allowProgressFallback)) return;
 			nudged = true;
 			const prompt: LhMarkerMessage = {
 				id: newMessageId(), role: "custom", customType: "teacher-continuation", content: QUESTION_NUDGE,

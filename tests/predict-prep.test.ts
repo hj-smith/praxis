@@ -13,7 +13,7 @@ import { questionDataFor } from "../src/core/question-data.ts";
 import { resolveConversationSpec } from "../src/core/settings-resolution.ts";
 import { emit } from "../src/core/events.ts";
 import { emptyLessonMemory } from "../src/core/lesson-memory.ts";
-import { ensureQuestionPreparation, handleChatInput } from "../src/server/chat-handler.ts";
+import { ensureQuestionPreparation, handleChatInput, lessonQuestionNudge, turnFollowsLearnerAnswer } from "../src/server/chat-handler.ts";
 import { beginTurn, endTurn } from "../src/server/turn-liveness.ts";
 import {
 	awaitPreparedPrediction, hasPredictPrep, invalidatePredictPrep, pendingPrediction, predictionSnapshot, schedulePredictPrep, takePreparedPrediction,
@@ -431,5 +431,74 @@ test("wrong answers and thoughts skip waiting, cancel preparation and nudge a pl
 			assert.equal(saved.messages.some((message) => message.role === "assistant" &&
 				message.content.some((part) => part.type === "toolCall" && part.id === "next-check")), endsWithQuiz);
 		} finally { invalidatePredictPrep(data.record.id); }
+	}
+});
+
+test("retry and continue recover an answered tail after omitted failures and custom markers", () => {
+	const marker = (customType: string): LhMessage => ({
+		id: newMessageId(), role: "custom", customType, content: "", display: false, details: {}, timestamp: Date.now(),
+	} as LhMessage);
+	const result = (toolName: string, details: unknown = {}): LhMessage => ({
+		id: newMessageId(), role: "toolResult", toolName, toolCallId: "answer-call", content: [], details, isError: false, timestamp: Date.now(),
+	} as LhMessage);
+	const omittedFailureTail = [result("quiz"), marker("teacher-continuation")];
+	assert.equal(turnFollowsLearnerAnswer({ type: "retry" }, omittedFailureTail), true);
+	assert.equal(turnFollowsLearnerAnswer({ type: "continue" }, omittedFailureTail), true);
+	assert.equal(turnFollowsLearnerAnswer({ type: "retry" }, [result("other")]), false);
+	assert.equal(turnFollowsLearnerAnswer({ type: "retry" }, [result("other"), marker("teacher-continuation")]), false);
+	assert.equal(turnFollowsLearnerAnswer({ type: "retry" }, [result("other", { kind: "plugin-question" })]), true);
+	assert.equal(turnFollowsLearnerAnswer({ type: "retry" }, [marker("thinking")]), true);
+	assert.equal(turnFollowsLearnerAnswer({ type: "retry" }, [marker("plugin-problem-submission")]), true);
+});
+
+test("explicit Chinese question leads nudge even without a plan tree, while ordinary explanation does not", () => {
+	const data = fixture();
+	const record = { ...data.record, tree: undefined };
+	for (const prose of [
+		"开讲前，先用下面这道题做个预判。",
+		"先判断下面这个场景。",
+		"进入下一站前，先做个预判。",
+		"下面用一道配对题……",
+	]) {
+		assert.equal(lessonQuestionNudge(record, fauxAssistantMessage([fauxText(prose)], { stopReason: "stop" }), false), true, prose);
+	}
+	for (const prose of [
+		"先判断浓度高低，再把数值代进公式即可。",
+		"这一步把浓度代入公式即可。",
+	]) {
+		assert.equal(lessonQuestionNudge(record, fauxAssistantMessage([fauxText(prose)], { stopReason: "stop" }), false), false, prose);
+	}
+});
+
+test("plain text explicit leads auto-continue once, ordinary text and free-question closes do not", async () => {
+	const cases = [
+		{ prose: "开讲前，先用下面这道题做个预判。", requests: 2 },
+		{ prose: "先判断浓度高低，再把数值代进公式即可。", requests: 1 },
+		{ prose: "本节讲完，可以自由提问。", requests: 1 },
+	] as const;
+	for (const current of cases) {
+		const data = fixture();
+		let requests = 0;
+		const factory = scripted([
+			() => {
+				requests++;
+				return fauxAssistantMessage([fauxText(current.prose)], { stopReason: "stop" });
+			},
+			(context) => {
+				requests++;
+				assert.match(JSON.stringify(context.messages), /请直接调用对应的出题工具/);
+				return fauxAssistantMessage([fauxToolCall("quiz", check, { id: "plain-text-next-check" })], { stopReason: "toolUse" });
+			},
+		]);
+		const response = await handleChatInput(data.record.id, { type: "text", text: "继续" }, factory, undefined, async () => []);
+		assert.equal(response.status, 200);
+		const handle = runningTurn(data.record.id);
+		if (handle) await new Response(handle.subscribe()).text();
+		assert.equal(requests, current.requests, current.prose);
+		if (current.requests === 2) {
+			const saved = chatStore.getChat(data.record.id)!;
+			assert.equal(saved.messages.some((message) => message.role === "assistant" &&
+				message.content.some((part) => part.type === "toolCall" && part.id === "plain-text-next-check")), true);
+		}
 	}
 });
