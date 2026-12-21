@@ -54,6 +54,7 @@ import {
 	extractionEnabled,
 	graphToolsEnabled,
 	resolveConversationSpec,
+	resolveGraphLanguage,
 	resolveRoleSpec,
 } from "../core/settings-resolution.ts";
 import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope, ROLE_SLOT, type ModelSlotName, type ProviderKeyMissing } from "../core/settings.ts";
@@ -240,8 +241,11 @@ export const extraction = createExtractionPipeline({
 		return indexImportedGraphSource(id, filePath, text);
 	},
 	...stores,
-	// [i18n] Resolve the graph language for each extraction/audit stage.
-	getPropositionLanguage: () => effectiveSettings().graph.propositionLanguage,
+	// [i18n] Resolve the effective graph language ("auto" -> interface language -> "en") for each extraction/audit stage.
+	getPropositionLanguage: () => {
+		const eff = effectiveSettings();
+		return resolveGraphLanguage(eff.graph.propositionLanguage, eff.appearance.language);
+	},
 	// Resolve fresh per stage, using strong when cheap is unpicked. The
 	// pipeline reports an empty chain with ModelsNotConfiguredError.
 	engineFor: (role) =>

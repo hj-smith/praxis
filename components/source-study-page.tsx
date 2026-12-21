@@ -62,6 +62,7 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 	}, [initialStudy, load]);
 	useServerEvent("turn-settled", load);
 	useServerEvent("sources-changed", load);
+	useServerEvent("graph-changed", load);
 
 	if (!data) return <StudyFrame>{error ? <div role="alert" className={styles.notice}>{error} <button onClick={load} className={styles.button}>重试</button></div>
 		: <p role="status" className={styles.notice}>正在读取资料学习进度…</p>}</StudyFrame>;

@@ -198,6 +198,12 @@ describe("parseGraphSettingsBody", () => {
 		assert.ok(r.ok);
 		assert.deepEqual(r.settings, { enabled: false });
 		assert.equal(parseGraphSettingsBody({}).ok, true);
+		for (const propositionLanguage of ["auto", "zh-CN", "en", "source"] as const) {
+			const lang = parseGraphSettingsBody({ propositionLanguage });
+			assert.ok(lang.ok, propositionLanguage);
+			assert.deepEqual(lang.settings, { propositionLanguage });
+		}
+		assert.equal(parseGraphSettingsBody({ propositionLanguage: "ja" }).ok, false);
 	});
 
 	it("rejects non-boolean switches and unknown bodies", () => {

@@ -11,11 +11,14 @@ import { graphStore } from "../store/graph.ts";
 import { listChatsWithRecords } from "../store/chats.ts";
 import { readLearnerProfile } from "../store/learner-profile.ts";
 import { companionReviewStore } from "../store/companion-review.ts";
+import { effectiveGraphLanguage, localizeNodesForLanguage } from "./graph-translations.ts";
 
-export function reviewEvidence() {
+export function reviewEvidence(locale?: string | null, acceptLanguage?: string | null) {
 	const graph = getGraph(graphStore);
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	const nodes = localizeNodesForLanguage(graph.nodes, targetLang);
 	const { summaries, chats } = listChatsWithRecords();
-	return { ...graph, summaries, chats };
+	return { ...graph, nodes, summaries, chats };
 }
 export function scheduledEvidence(
 	evidence: ReturnType<typeof reviewEvidence>, nowMs: number,

@@ -617,11 +617,12 @@ export function GraphSection({
 			    switch below arrived: off ≠ no graph, off = the graph stops
 			    growing. The testid keeps the old name's shape (row-enabled) so
 			    this stays one rename, not a test re-pin. */}
-			<SettingsRow label={t("settings.propositionLanguage")} testid="graph-row-proposition-language">
-				<ThinSelect value={graph?.propositionLanguage ?? "source"} ariaLabel={t("settings.propositionLanguage")} testid="select-proposition-language" onChange={(value) => onSectionChange({ ...graph, propositionLanguage: value as "source" | "en" | "zh-CN" })}>
-					<option value="source">{t("settings.languageSource")}</option>
-					<option value="en">English</option>
+			<SettingsRow label={t("settings.propositionLanguage")} hint={t("settings.propositionLanguageHint")} testid="graph-row-proposition-language">
+				<ThinSelect value={graph?.propositionLanguage ?? "auto"} ariaLabel={t("settings.propositionLanguage")} testid="select-proposition-language" onChange={(value) => onSectionChange({ ...graph, propositionLanguage: value as "auto" | "source" | "en" | "zh-CN" })}>
+					<option value="auto">{t("settings.languageFollowUi")}</option>
 					<option value="zh-CN">简体中文</option>
+					<option value="en">English</option>
+					<option value="source">{t("settings.languageSource")}</option>
 				</ThinSelect>
 			</SettingsRow>
 			<SettingsRow label={t("settings.extraction")} hint={t("settings.extractionHint")} testid="graph-row-enabled">

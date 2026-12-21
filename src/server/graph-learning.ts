@@ -18,6 +18,7 @@ import { SOURCE_LESSON_POINTS } from "../core/source-study.ts";
 import { listChatsWithRecords } from "../store/chats.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { reviewView } from "./review.ts";
+import { effectiveGraphLanguage, localizeNodesForLanguage } from "./graph-translations.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { sourceDisplayName, sourceDisplayNames } from "./source-name.ts";
 
@@ -25,14 +26,17 @@ const RECENT_COUNT = 3;
 const PREREQUISITE_COUNT = 5;
 const pick = ({ id, name, statement }: GraphNode) => ({ id, name, statement });
 
-export function nodeLesson(id: string, teach: boolean) {
-	const { nodes, chains } = getGraph(stores.graphStore);
+export function nodeLesson(id: string, teach: boolean, locale?: string | null, acceptLanguage?: string | null) {
+	const raw = getGraph(stores.graphStore);
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	const nodes = localizeNodesForLanguage(raw.nodes, targetLang);
+	const chains = raw.chains;
 	id = graphAliases(nodes).get(id) ?? id;
 	const target = nodes.find((node) => node.id === id);
 	if (!target) return null;
 	if (!teach) return { propositions: [pick(target)] };
 	const now = Date.now();
-	const memory = new Map(reviewView(now).scheduled.map((item) => [item.id, memoryBand(item, now)]));
+	const memory = new Map(reviewView(now, locale, acceptLanguage).scheduled.map((item) => [item.id, memoryBand(item, now)]));
 	const premises = new Set(chains.filter((chain) => chain.conclusion === id).flatMap((chain) => chain.premises));
 	const prerequisites = nodes.filter((node) => node.id !== id && premises.has(node.id) &&
 		memory.has(node.id) && memory.get(node.id) !== "stable" && memory.get(node.id) !== "unpracticed");
@@ -64,11 +68,14 @@ function matchingSession(sources: readonly NotesSource[], chats: readonly ChatRe
 	}));
 }
 
-export function graphSourceLesson(id: string) {
+export function graphSourceLesson(id: string, locale?: string | null, acceptLanguage?: string | null) {
 	const source = stores.graphStore.readSources().find((item) => item.id === id || item.mergedSourceIds?.includes(id));
 	if (!source) return null;
 	id = source.id;
-	const { nodes, chains } = getGraph(stores.graphStore);
+	const raw = getGraph(stores.graphStore);
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	const nodes = localizeNodesForLanguage(raw.nodes, targetLang);
+	const chains = raw.chains;
 	const matching = nodes.filter((node) => node.provenance.some((point) => point.chatId === id));
 	if (matching.length === 0) return null;
 	const elevations = computeElevations(nodes, chains);
@@ -133,8 +140,12 @@ export async function graphLearningCompletion(systemPrompt: string, content: str
 export async function graphLightAction(
 	input: z.infer<typeof graphLightInput>, signal: AbortSignal,
 	complete = graphLearningCompletion, learning = graphLearningStore,
+	locale?: string | null, acceptLanguage?: string | null,
 ) {
-	const { nodes, chains } = getGraph(stores.graphStore);
+	const raw = getGraph(stores.graphStore);
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	const nodes = localizeNodesForLanguage(raw.nodes, targetLang);
+	const chains = raw.chains;
 	const node = nodes.find(({ id }) => id === input.nodeId);
 	if (!node) return null;
 	if (input.action === "known") {

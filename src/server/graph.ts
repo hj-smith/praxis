@@ -7,7 +7,7 @@ import { companionReviewStore } from "../store/companion-review.ts";
 import { readLearnerProfile } from "../store/learner-profile.ts";
 import { graphLearningStore } from "../store/graph-learning.ts";
 import { readableGraphSources, previousGraphLesson } from "./graph-learning.ts";
-import { ANALOGIES_FILE, LEDGER_FILES, POSITIONS_FILE, REGIONS_FILE, SOURCES_FILE } from "../../config.ts";
+import { ANALOGIES_FILE, GRAPH_TRANSLATIONS_FILE, LEDGER_FILES, POSITIONS_FILE, REGIONS_FILE, SOURCES_FILE } from "../../config.ts";
 import type { GraphHistoryView, GraphNodeDetail, GraphNodeOutline, GraphOverview } from "../../app/api/graph/contract.ts";
 import { computeNodeLearnStates, createTerrainHistory, filterGraphAtTime, memoryAtTime, memoryBand, taughtNodeIds, type TerrainGraphSnapshot, type TerrainHistoryChat } from "../core/graph-terrain.ts";
 import type { GraphCostSummary } from "../core/cost-summary.ts";
@@ -29,8 +29,33 @@ import {
 import { listGraphTrash, purgeGraphTrash, restoreGraphTrash } from "../core/graph-trash.ts";
 import { readNotebook } from "./language-notebook.ts";
 import { deriveGraphRegions, graphRegionLocale, listGraphAnalogies } from "./graph-regions.ts";
+import {
+	effectiveGraphLanguage,
+	localizeNodeForLanguage,
+	localizeNodesForLanguage,
+	scheduleGraphTranslation,
+} from "./graph-translations.ts";
 import { stores } from "./stores.ts";
 import { callCost } from "./pricing.ts";
+import type { ResolvedGraphLanguage } from "../core/settings.ts";
+
+function localizedGraphStore(targetLang: ResolvedGraphLanguage) {
+	if (targetLang === "source") return stores.graphStore;
+	const rawNodes = getGraph(stores.graphStore).nodes;
+	const localizedById = new Map(localizeNodesForLanguage(rawNodes, targetLang).map((node) => [node.id, node]));
+	return {
+		...stores.graphStore,
+		readNodes: () => {
+			const seen = new Set<string>();
+			return stores.graphStore.readNodes().map((line) => {
+				if (seen.has(line.id)) return line;
+				seen.add(line.id);
+				const loc = localizedById.get(line.id);
+				return loc ? { ...line, name: loc.name, statement: loc.statement, aliases: [...loc.aliases] } : line;
+			});
+		},
+	};
+}
 
 /**
  * Server-side graph entry for the home view (GET /api/graph). A PURE READ:
@@ -38,16 +63,23 @@ import { callCost } from "./pricing.ts";
  * answers in sessions (turn-service), never from here — the home view
  * reflects whatever the pipeline has merged so far.
  */
-export function graphView(locale = graphRegionLocale()): TerrainGraphSnapshot {
+export function graphView(locale?: string | null, acceptLanguage?: string | null): TerrainGraphSnapshot {
+	const regionLocale = graphRegionLocale(locale, acceptLanguage);
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	if (targetLang !== "source") scheduleGraphTranslation(targetLang);
 	const fileSourceNames = { ...sourceDisplayNames(stores.graphStore.readSources()), ...sourceNames() };
-	const snapshot = graphSnapshot(stores, fileSourceNames, (_, nodes) => graphTerrain(listChatsWithRecords().chats, nodes));
+	const snapshot = graphSnapshot(
+		{ ...stores, graphStore: localizedGraphStore(targetLang) },
+		fileSourceNames,
+		(_, nodes) => graphTerrain(listChatsWithRecords().chats, nodes),
+	);
 	const regions = deriveGraphRegions(
 		{ nodes: snapshot.propositions, chains: snapshot.chains },
 		snapshot.logicalEdges,
 		snapshot.sessions,
 		snapshot.fileSources,
 		fileSourceNames,
-		{ triggerBackgroundNaming: true, locale },
+		{ triggerBackgroundNaming: true, locale: regionLocale },
 	);
 	const analogies = listGraphAnalogies(snapshot.propositions, regions);
 	return { ...snapshot, regions, analogies };
@@ -97,9 +129,13 @@ function graphTerrain(records: readonly TerrainHistoryChat[], nodes: readonly Gr
 
 /** The initial canvas needs only one set of nodes and present-day memory.
  *  Full review events, the timeline, and epistemic derivation are demand reads. */
-export function graphOverview(locale = graphRegionLocale()): GraphOverview {
+export function graphOverview(locale?: string | null, acceptLanguage?: string | null): GraphOverview {
+	const regionLocale = graphRegionLocale(locale, acceptLanguage);
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	if (targetLang !== "source") scheduleGraphTranslation(targetLang);
 	const names = sourceNames();
-	const graph = getGraph(stores.graphStore);
+	const rawGraph = getGraph(stores.graphStore);
+	const graph = { ...rawGraph, nodes: localizeNodesForLanguage(rawGraph.nodes, targetLang) };
 	const { nodes, ...geometry } = deriveView(graph);
 	const { sessions, fileSources, records, listed, sources } = graphSources(nodes);
 	const fileSourceNames = sourceDisplayNames(sources.filter(({ id }) => Object.hasOwn(fileSources, id)));
@@ -134,7 +170,7 @@ export function graphOverview(locale = graphRegionLocale()): GraphOverview {
 		sessions,
 		fileSources,
 		fileSourceNames,
-		{ triggerBackgroundNaming: true, locale },
+		{ triggerBackgroundNaming: true, locale: regionLocale },
 	);
 	const analogies = listGraphAnalogies(graph.nodes, regions);
 	return {
@@ -152,8 +188,9 @@ export function graphOverview(locale = graphRegionLocale()): GraphOverview {
 	};
 }
 
-export function graphHistoryView(): GraphHistoryView {
-	const nodeLines = stores.graphStore.readNodes();
+export function graphHistoryView(locale?: string | null, acceptLanguage?: string | null): GraphHistoryView {
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	const nodeLines = localizedGraphStore(targetLang).readNodes();
 	const chainLines = stores.graphStore.readChains();
 	const graph = getGraph({ readNodes: () => nodeLines, readChains: () => chainLines });
 	const { records, listed, sources } = graphSources(deriveView(graph).nodes);
@@ -162,6 +199,7 @@ export function graphHistoryView(): GraphHistoryView {
 	const mutations = stores.graphStore.readMutations?.() ?? [];
 	const epistemicLines = stores.graphStore.readEpistemic?.() ?? [];
 	const terrain = graphTerrain([...records.values()], graph.nodes);
+	const localizeOutline = (node: GraphNode) => graphNodeOutline(localizeNodeForLanguage(node, targetLang));
 	return {
 		terrain,
 		timeline: createGraphHistory({ nodeLines, chainLines, nodes: graph.nodes, chats: [...chats.values()], sources,
@@ -169,18 +207,19 @@ export function graphHistoryView(): GraphHistoryView {
 		mutations: mutations.filter(({ kind }) => kind !== "structure-rows")
 			.map(({ id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds, deletedNodes, deletedChains, changes }) => ({
 			id, kind, at, addedNodeIds, addedChainIds, restoredNodeIds, restoredChainIds,
-			deletedNodes: deletedNodes?.map(graphNodeOutline),
+			deletedNodes: deletedNodes?.map(localizeOutline),
 			deletedChains,
 			...(changes && { changes: {
-				nodes: changes.nodes.map(({ id, before, after }) => ({ id, before: before.map(graphNodeOutline), after: after.map(graphNodeOutline) })),
+				nodes: changes.nodes.map(({ id, before, after }) => ({ id, before: before.map(localizeOutline), after: after.map(localizeOutline) })),
 				chains: changes.chains,
 			} }),
 		})),
 	};
 }
 
-export function graphHistoryFrame(at: number) {
-	const graph = getGraph(stores.graphStore);
+export function graphHistoryFrame(at: number, locale?: string | null, acceptLanguage?: string | null) {
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	const graph = getGraph(localizedGraphStore(targetLang));
 	const historical = filterGraphAtTime(graph.nodes, graph.chains, at, stores.graphStore.readMutations?.());
 	const { logicalEdges } = deriveView(historical);
 	const { records } = graphSources(historical.nodes);
@@ -198,26 +237,37 @@ export function graphHistoryFrame(at: number) {
 	};
 }
 
-export function graphSearch(query: string): string[] {
+export function graphSearch(query: string, locale?: string | null, acceptLanguage?: string | null): string[] {
 	const q = query.trim().toLowerCase();
 	if (!q) return [];
-	const graph = getGraph(stores.graphStore);
-	const matches = (node: GraphNode) => node.name.toLowerCase().includes(q) || node.statement.toLowerCase().includes(q);
-	const ids = new Set(graph.nodes.filter(matches).map(({ id }) => id));
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	const rawGraph = getGraph(stores.graphStore);
+	const nodes = localizeNodesForLanguage(rawGraph.nodes, targetLang);
+	const matches = (node: GraphNode) =>
+		node.name.toLowerCase().includes(q)
+		|| node.statement.toLowerCase().includes(q)
+		|| node.aliases.some((alias) => alias.toLowerCase().includes(q));
+	const ids = new Set(nodes.filter(matches).map(({ id }) => id));
 	for (const mutation of stores.graphStore.readMutations?.() ?? []) {
-		for (const node of mutation.deletedNodes ?? []) if (matches(node)) ids.add(node.id);
+		for (const node of mutation.deletedNodes ?? []) {
+			const loc = localizeNodeForLanguage(node, targetLang);
+			if (matches(loc)) ids.add(loc.id);
+		}
 	}
 	return [...ids];
 }
 
 /** The chain table intentionally browses full statements and aliases. */
-export function graphChainTable(): Pick<GraphSnapshot, "propositions" | "chains"> {
+export function graphChainTable(locale?: string | null, acceptLanguage?: string | null): Pick<GraphSnapshot, "propositions" | "chains"> {
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
 	const { nodes, chains } = getGraph(stores.graphStore);
-	return { propositions: nodes, chains };
+	return { propositions: localizeNodesForLanguage(nodes, targetLang), chains };
 }
 
-export function graphNodeDetail(id: string): GraphNodeDetail | null {
-	const graph = getGraph(stores.graphStore);
+export function graphNodeDetail(id: string, locale?: string | null, acceptLanguage?: string | null): GraphNodeDetail | null {
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	const rawGraph = getGraph(stores.graphStore);
+	const graph = { ...rawGraph, nodes: localizeNodesForLanguage(rawGraph.nodes, targetLang) };
 	id = graphAliases(graph.nodes).get(id) ?? id;
 	const view = deriveView(graph);
 	const live = view.nodes.find((node) => node.id === id);
@@ -227,7 +277,7 @@ export function graphNodeDetail(id: string): GraphNodeDetail | null {
 		const names = new Map(graph.nodes.map((entry) => [entry.id, entry]));
 		for (const mutation of mutations) {
 			for (const deleted of mutation.deletedNodes ?? []) {
-				if (!names.has(deleted.id)) names.set(deleted.id, deleted);
+				if (!names.has(deleted.id)) names.set(deleted.id, localizeNodeForLanguage(deleted, targetLang));
 			}
 		}
 		node = names.get(id);
@@ -296,6 +346,7 @@ export function graphRevision(): number {
 		POSITIONS_FILE,
 		REGIONS_FILE,
 		ANALOGIES_FILE,
+		GRAPH_TRANSLATIONS_FILE,
 	]) {
 		try {
 			revision = Math.max(revision, fs.statSync(file).mtimeMs);

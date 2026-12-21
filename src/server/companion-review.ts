@@ -24,9 +24,9 @@ const facet = (item: ReviewItem): CompanionItem["facet"] => item.lastChannel ===
 	: item.lastChannel === "spoken" || item.language ? "speak" : "recall";
 const scoped = (item: ReviewItem, scope: "all" | "domain" | "language") => scope === "all" || (scope === "language" ? !!item.language : !item.language);
 
-export function learnerSnapshot(input: unknown, now = Date.now()) {
+export function learnerSnapshot(input: unknown, now = Date.now(), locale?: string | null, acceptLanguage?: string | null) {
 	const { scope } = snapshotInput.parse(input);
-	const evidence = reviewEvidence(), additionalEvents = companionReviewStore.events();
+	const evidence = reviewEvidence(locale, acceptLanguage), additionalEvents = companionReviewStore.events();
 	const languages = new Set(evidence.chats.filter((chat) => chat.language).map((chat) => chat.id));
 	const nodes = scope === "all" ? evidence.nodes : evidence.nodes.filter((node) => {
 		const language = node.provenance.some((p) => languages.has(p.chatId));
@@ -159,8 +159,8 @@ function pickItems(remaining: ReviewItem[], available: ReviewItem[], limit: numb
  return items;
 }
 
-export function getReviewQueue(raw: unknown, now = Date.now()) {
-	const { input, nodes, problems, remaining, available, excludedActiveCount } = eligibleItems(raw, now);
+export function getReviewQueue(raw: unknown, now = Date.now(), locale?: string | null, acceptLanguage?: string | null) {
+	const { input, nodes, problems, remaining, available, excludedActiveCount } = eligibleItems(raw, now, reviewEvidence(locale, acceptLanguage));
 	// P1 estimate: one minute per item; a sub-minute budget produces an empty round.
 	const limit = Math.min(input.max_items, Math.floor(input.budget_minutes));
 	const items = pickItems(remaining, available, limit, new Set(), input, nodes, problems);
@@ -268,9 +268,9 @@ async function correctReview(eventId: string, raw: unknown, now = Date.now()): P
 	});
 }
 
-export function exportOfflinePack(raw: unknown, now = Date.now()): ReviewEnvelope<OfflinePack> {
+export function exportOfflinePack(raw: unknown, now = Date.now(), locale?: string | null, acceptLanguage?: string | null): ReviewEnvelope<OfflinePack> {
  const options = packInput.parse(raw);
- const { input, nodes, problems, remaining, available } = eligibleItems({ budget_minutes: 120, modality: options.modality, max_items: 100, exclude_active_lessons: false }, now);
+ const { input, nodes, problems, remaining, available } = eligibleItems({ budget_minutes: 120, modality: options.modality, max_items: 100, exclude_active_lessons: false }, now, reviewEvidence(locale, acceptLanguage));
  const seen = new Set<string>(), items: CompanionItem[] = [], plan: OfflinePack["plan"] = [];
  const today = planDate(now);
  for (let d = 0; d < options.days; d++) {
@@ -345,6 +345,8 @@ function reviewFailure(error: unknown, invalid = false) {
 }
 
 export async function companionReviewResponse(request: Request, kind: "snapshot" | "queue" | "events" | "pack" | "sync" | { eventId: string }) {
+	const locale = new URL(request.url).searchParams.get("locale");
+	const acceptLanguage = request.headers.get("accept-language");
 	let input: unknown;
 	try {
 		input = kind === "snapshot" ? Object.fromEntries(new URL(request.url).searchParams) : await request.json();
@@ -353,8 +355,10 @@ export async function companionReviewResponse(request: Request, kind: "snapshot"
 	}
 	try {
 		const result = typeof kind === "object" ? await correctReview(kind.eventId, input)
-			: kind === "snapshot" ? learnerSnapshot(input) : kind === "queue" ? getReviewQueue(input)
-			: kind === "pack" ? exportOfflinePack(input) : kind === "sync" ? await syncEvents(input) : await recordReview(input);
+			: kind === "snapshot" ? learnerSnapshot(input, Date.now(), locale, acceptLanguage)
+			: kind === "queue" ? getReviewQueue(input, Date.now(), locale, acceptLanguage)
+			: kind === "pack" ? exportOfflinePack(input, Date.now(), locale, acceptLanguage)
+			: kind === "sync" ? await syncEvents(input) : await recordReview(input);
 		if (kind === "events" || kind === "sync" || typeof kind === "object") scheduleReviewPreparation();
 		return Response.json(result, { headers: { "Cache-Control": "no-store" } });
 	} catch (error) {

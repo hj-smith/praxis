@@ -1508,6 +1508,7 @@ export function GraphView({
 	}, [chainsOpen, liveSnapshot]);
 	useServerEvent("turn-settled", () => setRefreshTick((tick) => tick + 1));
 	useServerEvent("record-changed", () => setRefreshTick((tick) => tick + 1));
+	useServerEvent("graph-changed", () => setRefreshTick((tick) => tick + 1));
 
 	// Notes import (the format-agnostic front door): file picker → POST
 	// /api/graph/import; the runs surface in the status chips below, and the

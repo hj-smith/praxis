@@ -19,6 +19,8 @@ export interface ServerEvents {
 	"jobs-changed": { chatId?: string };
 	/** An extraction run changed phase (activity dock). */
 	"activity-changed": Record<string, never>;
+	/** Graph content or display translations changed; refetch graph views. */
+	"graph-changed": Record<string, never>;
 	/** The session list changed (create, delete, title). */
 	"chats-changed": Record<string, never>;
 	/** Source inventory, display names, or organizational folders changed. */
@@ -54,6 +56,7 @@ export const SERVER_EVENT_TYPES = [
 	"turn-settled",
 	"jobs-changed",
 	"activity-changed",
+	"graph-changed",
 	"chats-changed",
 	"sources-changed",
 	"profile-changed",

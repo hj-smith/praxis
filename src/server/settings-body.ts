@@ -346,8 +346,8 @@ export function parseGraphSettingsBody(body: unknown): SettingsBodyResult<GraphS
 	// sanitizer drops them; see sanitizeGraph).
 	const settings: GraphSettings = {};
 	if (raw.propositionLanguage !== undefined) {
-		if (raw.propositionLanguage !== "source" && raw.propositionLanguage !== "en" && raw.propositionLanguage !== "zh-CN") {
-			return { ok: false, error: 'propositionLanguage must be "source", "en" or "zh-CN"' };
+		if (raw.propositionLanguage !== "auto" && raw.propositionLanguage !== "source" && raw.propositionLanguage !== "en" && raw.propositionLanguage !== "zh-CN") {
+			return { ok: false, error: 'propositionLanguage must be "auto", "source", "en" or "zh-CN"' };
 		}
 		settings.propositionLanguage = raw.propositionLanguage;
 	}

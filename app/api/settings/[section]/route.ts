@@ -28,11 +28,12 @@
  * lands here.
  */
 
-import { CACHE_RETENTIONS, MODEL_PICK_SLOTS, isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ModelsSettings } from "@/src/core";
+import { CACHE_RETENTIONS, MODEL_PICK_SLOTS, emit, isBuiltinThemeId, resolveGraphLanguage, type AgentSettings, type AppearanceSettings, type ModelsSettings } from "@/src/core";
 import { invalidatePredictPrep } from "@/src/server/predict-prep";
 import {
 	SETTINGS_SECTIONS,
 	parseSettingsBody,
+	scheduleGraphTranslation,
 	storeFileErrorResponse,
 	allSegmentPaths,
 	clampModelsLevels,
@@ -158,6 +159,17 @@ async function putSection(request: Request, ctx: { params: Promise<{ section: st
 		throw error;
 	}
 	if (section === "models" || (section === "agent" && stored.agent?.predictPrep === false)) invalidatePredictPrep();
+	if (section === "graph" || section === "appearance") {
+		const targetLang = resolveGraphLanguage(
+			stored.graph?.propositionLanguage,
+			stored.appearance?.language,
+			request.headers.get("accept-language"),
+		);
+		if (targetLang === "zh-CN" || targetLang === "en") {
+			scheduleGraphTranslation(targetLang, { force: true });
+		}
+		emit("graph-changed", {});
+	}
 	const fileAccessError = fileAccessConfigurationError();
 	return Response.json({ settings: stored, ...(fileAccessError ? { fileAccessError } : {}) });
 }

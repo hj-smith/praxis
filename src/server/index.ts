@@ -10,6 +10,7 @@ export * from "./mobile-plugin-session.ts";
 export * from "./chats.ts";
 export { listChatsWithUnreadable } from "../store/chats.ts";
 export * from "./graph.ts";
+export * from "./graph-translations.ts";
 export {
 	addAnalogyBridge,
 	deleteAnalogyBridge,

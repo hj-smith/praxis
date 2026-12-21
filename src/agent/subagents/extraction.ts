@@ -15,6 +15,7 @@ import {
 	type ProviderKeyMissing,
 	type GraphSettings,
 } from "../../core/settings.ts";
+import { resolveGraphLanguage } from "../../core/settings-resolution.ts";
 import type { PiEngine } from "../models.ts";
 import { runSubagent } from "./pi-run.ts";
 import type {
@@ -634,12 +635,13 @@ export function sourceDigest(graph: DerivedGraph, sourceId: string, passage = ""
  *  anchor boundary: every submitted proposition's messageId must name
  *  one of them (validateSessionAnchors at the submit seam). */
 export function propositionLanguageInstruction(language: NonNullable<GraphSettings["propositionLanguage"]>): string {
+	const resolved = resolveGraphLanguage(language, undefined);
 	const instructions = {
 		source: "Write proposition names and statements in the language of the source conversation or notes, rather than the language of these instructions; preserve verbatim source aliases.",
-		en: "Write proposition names and statements in English; preserve verbatim source aliases.",
-		"zh-CN": "Write proposition names and statements in Simplified Chinese; preserve verbatim source aliases.",
+		en: "Write every proposition name and statement naturally and accurately in English. Keep domain abbreviations, chemical formulas, symbols, model names, and proper personal names verbatim (e.g., VTNA, Co-salen, GIAO, NMR, TsOH) without forcing awkward translations, and preserve verbatim source-language terms in aliases to support cross-language search and deduplication.",
+		"zh-CN": "Write every proposition name and statement naturally and accurately in Simplified Chinese. Keep domain abbreviations, chemical formulas, symbols, model names, and proper personal names verbatim (e.g., VTNA, Co-salen, GIAO, NMR, TsOH) without awkward literal translations, and preserve verbatim source-language terms in aliases to support cross-language search and deduplication.",
 	};
-	return instructions[language];
+	return instructions[resolved];
 }
 
 export function languageExtractionInstruction(language: LanguageContext): string {

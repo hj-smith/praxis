@@ -1,5 +1,16 @@
-import { deleteGraphNode, deleteWord, graphRevision, readNotebook, refactorGraph } from "@/src/server";
+import { deleteGraphNode, deleteWord, graphNodeDetail, graphRevision, readNotebook, refactorGraph } from "@/src/server";
 import { graphEdit, GraphRefactorError } from "@/src/core";
+
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+	const { id } = await params;
+	try {
+		const locale = new URL(req.url).searchParams.get("locale");
+		const detail = graphNodeDetail(id, locale, req.headers.get("accept-language"));
+		return detail ? Response.json(detail) : Response.json({ error: "No such node", code: "not_found" }, { status: 404 });
+	} catch (error) {
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+	}
+}
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;

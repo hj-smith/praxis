@@ -496,12 +496,15 @@ export const PROSE_FONT_RANGE = [10, 32] as const;
 export const HEADING_WEIGHT_RANGE = [100, 900] as const;
 export const TRANSCRIPT_WIDTH_RANGE = [30, 200] as const;
 
+export type GraphPropositionLanguage = "auto" | "zh-CN" | "en" | "source";
+export type ResolvedGraphLanguage = "zh-CN" | "en" | "source";
+
 /** Knowledge-graph settings — a strict dependency ladder (owner decision
  *  2026-09-19): graph → embedding → clustering → labeling, each rung only
  *  meaningful when its parent is on (the UI grays dependents out; stored
  *  values persist but resolve inert). All default true. */
 export interface GraphSettings {
-	propositionLanguage?: "source" | "en" | "zh-CN";
+	propositionLanguage?: GraphPropositionLanguage;
 	/** MASTER (and, since wave 7, ONLY): off = no extraction, no auditor.
 	 *  The wave-7 collapse (owner ruling 2026-09-23) deleted the three
 	 *  subordinate rungs — embedding/clustering/labeling — and the BYOK
@@ -630,7 +633,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		expandByDefault: { userThinking: true, why: false },
 		mdRendering: { headingWeight: 900, boldColor: null, italicColor: null },
 	},
-	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096, propositionLanguage: "source" },
+	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096, propositionLanguage: "auto" },
 	compaction: { thresholdTokens: 150_000, includeReasoning: false },
 };
 
@@ -921,7 +924,7 @@ function sanitizeGraph(raw: Record<string, unknown>): GraphSettings {
 	// budget — clamp-never-reject (the bd68486 discipline): a finite
 	// Fractions are rounded down to whole tokens.
 	const out: GraphSettings = {};
-	if (raw.propositionLanguage === "source" || raw.propositionLanguage === "en" || raw.propositionLanguage === "zh-CN") {
+	if (raw.propositionLanguage === "auto" || raw.propositionLanguage === "source" || raw.propositionLanguage === "en" || raw.propositionLanguage === "zh-CN") {
 		out.propositionLanguage = raw.propositionLanguage;
 	}
 	const enabled = boolOrDrop(raw.enabled);

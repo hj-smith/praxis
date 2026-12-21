@@ -10,6 +10,7 @@ import type { GraphNode, NotesSource } from "../core/contracts.ts";
 import { getGraph } from "../core/graph.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { sourceAttachment } from "./graph-learning.ts";
+import { effectiveGraphLanguage, localizeNodesForLanguage } from "./graph-translations.ts";
 import { indexHtmlSource, libraryTextMarkdown, splitTextPages, type LibraryPreviewPayload } from "./library-preview.ts";
 import { formatSourceFigureLines, readSourceFigures, type SourceFigure } from "./source-figures.ts";
 import { extractOfficePages } from "./office-ocr.ts";
@@ -92,8 +93,11 @@ export async function readGraphSourceText(source: Pick<NotesSource, "id" | "file
 	return content;
 }
 
-export async function graphStudyDetail(node: GraphNode) {
-	const { nodes } = getGraph(stores.graphStore);
+export async function graphStudyDetail(node: GraphNode, locale?: string | null, acceptLanguage?: string | null) {
+	const rawNodes = getGraph(stores.graphStore).nodes;
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
+	const nodes = localizeNodesForLanguage(rawNodes, targetLang);
+	const anchorNode = rawNodes.find((entry) => entry.id === node.id) ?? node;
 	const sources = new Map(stores.graphStore.readSources().map((source) => [source.id, source]));
 	const ids = new Set(node.provenance.map(({ chatId }) => chatId));
 	const anchors = await Promise.all([...ids].map(async (sourceId) => {
@@ -101,11 +105,11 @@ export async function graphStudyDetail(node: GraphNode) {
 		if (!source) return undefined;
 		const indexed = await readGraphSourceText(source);
 		if (!indexed) return undefined;
-		const match = matchGraphSource(node, indexed.passages);
+		const match = matchGraphSource(anchorNode, indexed.passages);
 		return match && { sourceId, ...match };
 	}));
 	return {
-		confusions: graphConfusions(nodes, reviewView().confusionPairs, node.id)
+		confusions: graphConfusions(nodes, reviewView(Date.now(), locale, acceptLanguage).confusionPairs, node.id)
 			.map(({ id, name, statement }) => ({ id, name, statement })),
 		sourceAnchors: anchors.filter((anchor) => anchor !== undefined),
 	};

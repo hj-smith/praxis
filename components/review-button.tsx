@@ -112,6 +112,7 @@ export function ReviewButton() {
 	useServerEvent("chats-changed", schedule);
 	useServerEvent("sources-changed", schedule);
 	useServerEvent("activity-changed", schedule);
+	useServerEvent("graph-changed", schedule);
 	useServerResync(() => void refresh());
 	useEffect(() => {
 		void refresh();

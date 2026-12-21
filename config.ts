@@ -103,6 +103,8 @@ export const POSITIONS_FILE = path.join(/* turbopackIgnore: true */ PATHS.graph,
 export const REGIONS_FILE = path.join(/* turbopackIgnore: true */ PATHS.graph, "regions.json");
 /** Cross-continent structural analogy bridges (separate from reasoning chains; zero layout spring force). */
 export const ANALOGIES_FILE = path.join(/* turbopackIgnore: true */ PATHS.graph, "analogies.json");
+/** Per-language display translations for existing graph nodes (never mutates nodes.jsonl). */
+export const GRAPH_TRANSLATIONS_FILE = path.join(/* turbopackIgnore: true */ PATHS.graph, "translations.json");
 
 /**
  * Graph render settings (the settings-panel controls): one small JSON blob,

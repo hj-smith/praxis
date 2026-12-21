@@ -142,6 +142,7 @@ export function RecentImportedSources() {
 	const [revision, setRevision] = useState(0);
 	useServerEvent("sources-changed", () => setRevision((value) => value + 1));
 	useServerEvent("turn-settled", () => setRevision((value) => value + 1));
+	useServerEvent("graph-changed", () => setRevision((value) => value + 1));
 	useEffect(() => {
 		let request: AbortController | undefined;
 		const load = () => {

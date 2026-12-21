@@ -33,9 +33,11 @@ import {
 	MODEL_SLOTS,
 	ROLE_SLOT,
 	type AgentSettings,
+	type AppearanceSettings,
 	type BackgroundModelRole,
 	type FactorySettings,
 	type GeneralSettings,
+	type GraphPropositionLanguage,
 	type DictationSettings,
 	type CompactionSettings,
 	type CustomModel,
@@ -43,6 +45,7 @@ import {
 	type GraphSettings,
 	type ModelSlot,
 	type ModelSlotName,
+	type ResolvedGraphLanguage,
 	type RoleModelOverride,
 	type UserSettings,
 } from "./settings.ts";
@@ -276,6 +279,32 @@ export function extractionEnabled(graph: { enabled: boolean }): boolean {
  */
 export function renderingEnabled(graph: { rendering: boolean }): boolean {
 	return graph.rendering;
+}
+
+/**
+ * Resolve the effective knowledge-graph display & extraction language:
+ * - Explicit "zh-CN" / "en" / "source" win directly.
+ * - "auto" (factory default) follows the interface language (generalLanguage)
+ *   when explicit, otherwise falls back to requestLocale (query param or
+ *   Accept-Language header), and finally defaults to "en".
+ */
+export function resolveGraphLanguage(
+	graphLanguage: GraphPropositionLanguage | undefined,
+	generalLanguage: AppearanceSettings["language"] | undefined,
+	requestLocale?: string | null,
+): ResolvedGraphLanguage {
+	if (graphLanguage === "zh-CN" || graphLanguage === "en" || graphLanguage === "source") {
+		return graphLanguage;
+	}
+	if (generalLanguage === "zh-CN" || generalLanguage === "en") {
+		return generalLanguage;
+	}
+	if (requestLocale) {
+		const primary = requestLocale.split(",")[0]?.split(";")[0]?.trim().toLowerCase() ?? "";
+		if (primary.startsWith("zh")) return "zh-CN";
+		if (primary.startsWith("en")) return "en";
+	}
+	return "en";
 }
 
 /**

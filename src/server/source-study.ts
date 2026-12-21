@@ -1,6 +1,7 @@
 import type { GraphContextPick } from "../core/native-messages.ts";
 import { computeConclusionMap, createRoutePlanner } from "../core/graph-route.ts";
 import { computeNodeLearnStates, taughtNodeIds, type NodeLearnMemory } from "../core/graph-terrain.ts";
+import { getGraph } from "../core/graph.ts";
 import {
 	chapterBlindSpots, emptyStudyCounts, SOURCE_LESSON_POINTS, SOURCE_STUDY_MASTERY, sourceStudyChapters,
 	sourceStudyStatus, studyAnswerCorrect, suggestSourceStudy,
@@ -16,16 +17,21 @@ import { sourceDisplayName } from "./source-name.ts";
 
 const pick = ({ id, name, statement }: GraphContextPick) => ({ id, name, statement });
 
-export async function graphSourceStudy(sourceId: string, at = Date.now()) {
+export async function graphSourceStudy(sourceId: string, at = Date.now(), locale?: string | null, acceptLanguage?: string | null) {
 	const source = stores.graphStore.readSources().find(({ id, mergedSourceIds }) => id === sourceId || mergedSourceIds?.includes(sourceId));
 	if (!source) return null;
 	sourceId = source.id;
-	const evidence = reviewEvidence();
+	const evidence = reviewEvidence(locale, acceptLanguage);
 	const { nodes, chains, chats } = evidence;
 	const matching = nodes.filter(({ provenance }) => provenance.some(({ chatId }) => chatId === sourceId));
+	const rawMatching = getGraph(stores.graphStore).nodes.filter(({ provenance }) => provenance.some(({ chatId }) => chatId === sourceId));
 	const sourceIds = new Set(matching.map(({ id }) => id));
 	const indexed = await readGraphSourceText(source);
-	const groups = sourceStudyChapters(matching, indexed?.passages ?? []);
+	const localizedById = new Map(matching.map((node) => [node.id, node]));
+	const groups = sourceStudyChapters(rawMatching, indexed?.passages ?? []).map((group) => ({
+		...group,
+		nodes: group.nodes.map((node) => localizedById.get(node.id) ?? node),
+	}));
 	const review = scheduledEvidence(evidence, at);
 	const events = new Map<string, ReviewEvent[]>();
 	for (const event of review.events) {

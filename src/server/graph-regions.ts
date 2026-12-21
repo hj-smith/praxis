@@ -16,6 +16,7 @@ import {
 	type RegionLabelCache,
 } from "../core/graph-regions.ts";
 import { resolveTaskModelCandidates } from "./dynamic-models.ts";
+import { effectiveGraphLanguage, localizeNodesForLanguage } from "./graph-translations.ts";
 import { sourceDisplayNames } from "./source-name.ts";
 import { stores } from "./stores.ts";
 
@@ -45,10 +46,13 @@ function namingRuntimeState(): RegionNamingRuntimeState {
 }
 
 export function graphRegionLocale(locale?: string | null, acceptLanguage?: string | null): RegionLocale {
+	const record = stores.settingsStore.readSettings();
+	const graphLang = record?.graph?.propositionLanguage ?? "auto";
+	if (graphLang === "zh-CN" || graphLang === "en") return graphLang;
+	const uiLang = record?.appearance?.language;
+	if (uiLang === "zh-CN" || uiLang === "en") return uiLang;
 	if (locale === "en") return "en";
 	if (locale === "zh" || locale === "zh-CN") return "zh-CN";
-	const selected = stores.settingsStore.readSettings()?.appearance?.language;
-	if (selected && selected !== "auto") return selected;
 	if (acceptLanguage) return acceptLanguage.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
 	return namingRuntimeState().locale ?? "zh-CN";
 }
@@ -222,11 +226,13 @@ export function scheduleRegionNamingCheck(): void {
 	state.checkTimer = setTimeout(() => {
 		state.checkTimer = undefined;
 		try {
-			const graph = getGraph(stores.graphStore);
-			if (graph.nodes.length === 0) return;
+			const rawGraph = getGraph(stores.graphStore);
+			if (rawGraph.nodes.length === 0) return;
+			const locale = graphRegionLocale();
+			const targetLang = effectiveGraphLanguage(locale);
+			const graph = { ...rawGraph, nodes: localizeNodesForLanguage(rawGraph.nodes, targetLang) };
 			const view = deriveView(graph);
 			const { organization, sessions, fileSources, fileSourceNames } = readSourceContext(graph.nodes);
-			const locale = graphRegionLocale();
 			const cachedLabels = stores.graphStore.readRegionLabels(locale) ?? undefined;
 			const input: BuildGraphRegionsInput = {
 				propositions: graph.nodes,
@@ -255,7 +261,7 @@ function ensureRegionNamingEventHooks(): void {
 	if (state.eventsWired) return;
 	state.eventsWired = true;
 	subscribe((event) => {
-		if (event.type === "activity-changed" || event.type === "sources-changed") {
+		if (event.type === "activity-changed" || event.type === "sources-changed" || event.type === "graph-changed") {
 			scheduleRegionNamingCheck();
 		}
 	});
@@ -301,10 +307,12 @@ export async function nameGraphRegionsNow(
 	complete?: RegionCompletionFn,
 	options?: { force?: boolean },
 ): Promise<GraphRegionsPayload> {
-	const graph = getGraph(stores.graphStore);
+	const rawGraph = getGraph(stores.graphStore);
+	const locale = zh ? "zh-CN" : "en";
+	const targetLang = effectiveGraphLanguage(locale);
+	const graph = { ...rawGraph, nodes: localizeNodesForLanguage(rawGraph.nodes, targetLang) };
 	const view = deriveView(graph);
 	const { organization, sessions, fileSources, fileSourceNames } = readSourceContext(graph.nodes);
-	const locale = zh ? "zh-CN" : "en";
 	const input: BuildGraphRegionsInput = {
 		propositions: graph.nodes,
 		chains: graph.chains,
@@ -471,7 +479,9 @@ export async function discoverCrossContinentAnalogies(
 	const complete: RegionCompletionFn =
 		options?.complete ?? ((sys, user, sig) => regionModelCompletion(sys, user, sig, "reasoning"));
 
-	const graph = getGraph(stores.graphStore);
+	const rawGraph = getGraph(stores.graphStore);
+	const targetLang = effectiveGraphLanguage(zh ? "zh-CN" : "en");
+	const graph = { ...rawGraph, nodes: localizeNodesForLanguage(rawGraph.nodes, targetLang) };
 	const view = deriveView(graph);
 	const { organization, sessions, fileSources, fileSourceNames } = readSourceContext(graph.nodes);
 	const regions = buildGraphRegions({
