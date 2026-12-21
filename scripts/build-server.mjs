@@ -268,18 +268,22 @@ function pruneStandalonePayload(standaloneDir) {
 }
 pruneStandalonePayload(STANDALONE);
 
-// 3) Sanity: the runtime-read prompt assets must be present (the teacher
-//    agent reads them from disk at request time).
+// 3) Sanity: runtime-read assets must be present, including prompts and
+//    PDF.js's WASM image resources, which are loaded on demand.
 for (const asset of [
 	path.join("scripts", "plugin-loader.cjs"),
+	path.join("src", "server", "session-query", "worker.cjs"),
+	path.join("src", "server", "session-query", "sqlite.cjs"),
+	path.join("src", "server", "session-query", "grep.cjs"),
 	path.join("public", "plugin-loader.js"),
 	path.join("src", "agent", "system-prompt.md"),
 	path.join("src", "agent", "prompts", "teacher", "20-teaching.md"),
 	path.join("src", "agent", "prompts", "side-chat", "00-base.md"),
 	path.join("src", "agent", "prompts", "side-chat", "90-style.md"),
+	...["jbig2.wasm", "openjpeg.wasm", "qcms_bg.wasm"].map((file) => path.join("node_modules", "pdfjs-dist", "wasm", file)),
 ]) {
 	if (!exists(path.join(STANDALONE, asset))) {
-		console.error(`[build-server] prompt asset missing from the trace: ${asset}`);
+		console.error(`[build-server] runtime asset missing from the trace: ${asset}`);
 		process.exit(1);
 	}
 }

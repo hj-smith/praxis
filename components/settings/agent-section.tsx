@@ -70,6 +70,7 @@ import {
 	clamp,
 	COMPACTION_THRESHOLD_FLOOR,
 	MODEL_PICK_SLOTS,
+	QUERY_SESSIONS_TOOL,
 	SEARCH_ENGINES,
 	resolveSettings,
 	isFileAccessFolder,
@@ -787,6 +788,17 @@ export function AgentSection({
 						</SettingsRow>
 					);
 				})()}
+				<SettingsRow
+					label={t("settings.querySessions")}
+					hint={t("settings.querySessionsHint")}
+					testid={`tool-row-${QUERY_SESSIONS_TOOL}`}
+				>
+					<Toggle
+						checked={agent?.tools?.[QUERY_SESSIONS_TOOL] ?? true}
+						label={t("settings.querySessionsAccessible")}
+						onChange={(on) => onSectionChange(composeTool(agent, QUERY_SESSIONS_TOOL, on))}
+					/>
+				</SettingsRow>
 				{TOGGLE_TOOLS.map((id) => (
 					<SettingsRow
 						key={id}

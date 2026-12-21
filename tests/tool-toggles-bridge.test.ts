@@ -81,10 +81,10 @@ describe("parseAgentSettingsBody: tool keys validate at write time", () => {
 		assert.deepEqual(r.ok && r.settings.tools, { research: false, pdf: false });
 	});
 
-	it("the quizzing-mechanics key (explain) is writable (owner 2026-09-27)", () => {
-		const r = parse({ explain: true });
+	it("the quizzing-mechanics key (explain) and saved-session key (query_sessions) are writable", () => {
+		const r = parse({ explain: true, query_sessions: false });
 		assert.equal(r.ok, true);
-		assert.deepEqual(r.ok && r.settings.tools, { explain: true });
+		assert.deepEqual(r.ok && r.settings.tools, { explain: true, query_sessions: false });
 	});
 
 	it("unknown keys are ignored without rejecting known overrides", () => {

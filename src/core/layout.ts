@@ -787,41 +787,90 @@ export function incrementalLayout(
 		if (from.startsWith(IMP_ID_PREFIX)) linkTo(from, to);
 		if (to.startsWith(IMP_ID_PREFIX)) linkTo(to, from);
 	}
-	const positioned = new Map(anchors);
-	const dependents = new Map<string, string[]>();
-	for (const [id, neighbors] of adjacency) for (const neighbor of neighbors) {
-		const waiting = dependents.get(neighbor) ?? [];
-		waiting.push(id);
-		dependents.set(neighbor, waiting);
+	// The rim radius derives from the CONNECTED core's mean radius — orphans
+	// never inflate it (a max-span-based radius feeds back: each batch's rim
+	// pushes the next batch's rim farther out). 1.7x matches the density the
+	// FA2-era settle produced.
+	let rimRadius = 0;
+	let connectedAnchored = 0;
+	for (const [id, a] of anchors) {
+		if ((adjacency.get(id)?.length ?? 0) === 0) continue;
+		connectedAnchored++;
+		rimRadius += Math.hypot(a.x - cx, a.y - cy);
 	}
-	const queued = [...anchors.keys()];
-	for (let i = 0; i < queued.length; i++) {
-		for (const id of dependents.get(queued[i]!) ?? []) {
-			if (positioned.has(id)) continue;
-			const near = adjacency.get(id)!.flatMap((neighbor) => positioned.get(neighbor) ?? []);
-			const rand = seededRandom(id);
-			positioned.set(id, {
-				x: near.reduce((sum, p) => sum + p.x, 0) / near.length + (rand() - 0.5) * LINK_DISTANCE,
-				y: near.reduce((sum, p) => sum + p.y, 0) / near.length + (rand() - 0.5) * LINK_DISTANCE,
-			});
-			queued.push(id);
+	if (connectedAnchored > 0) rimRadius = (rimRadius / connectedAnchored) * 1.7;
+	else if (hasCore) rimRadius = coreRadius * 1.15;
+	rimRadius += 4;
+
+	const seeds = new Map<string, Position>(anchors);
+	const rimSeed = (id: string): Position => {
+		const rand = seededRandom(id);
+		const angle = rand() * Math.PI * 2;
+		const radius = rimRadius + rand() * 8;
+		return { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius };
+	};
+	if (hasCore) {
+		const pending = new Set<string>();
+		for (const { id } of nodes) {
+			if (!anchors.has(id) && adjacency.has(id)) pending.add(id);
+		}
+		// Follow only the previous wave's edges to find candidates. Read
+		// seeds before publishing the next wave so peers cannot influence
+		// one another's seeds based on traversal order.
+		const seedConnected = (start: Iterable<string>): void => {
+			let frontier = start;
+			while (pending.size > 0) {
+				const wave: string[] = [];
+				for (const id of frontier) {
+					for (const neighbor of adjacency.get(id) ?? []) {
+						if (pending.delete(neighbor)) wave.push(neighbor);
+					}
+				}
+				if (wave.length === 0) break;
+				const positions = wave.map((id): Position => {
+					let sx = 0;
+					let sy = 0;
+					let found = 0;
+					for (const neighbor of adjacency.get(id)!) {
+						const seed = seeds.get(neighbor);
+						if (!seed) continue;
+						sx += seed.x;
+						sy += seed.y;
+						found++;
+					}
+					const rand = seededRandom(id);
+					return { x: sx / found + (rand() - 0.5) * 8, y: sy / found + (rand() - 0.5) * 8 };
+				});
+				wave.forEach((id, i) => seeds.set(id, positions[i]!));
+				frontier = wave;
+			}
+		};
+		seedConnected(anchors.keys());
+		// Each remaining linked group starts at one rim spot, chosen by its
+		// smallest id. Seed its neighbors without anchoring the group; the
+		// ordinary settle is free to move it.
+		for (const root of [...pending].sort()) {
+			if (!pending.delete(root)) continue;
+			seeds.set(root, rimSeed(root));
+			seedConnected([root]);
 		}
 	}
 
-	// Seeds for new connected nodes are free to settle. Only an orphan on
-	// its own region's rim has an intended rest position before simulation.
+	// Seeds for new connected nodes are free to settle. Only an edgeless orphan
+	// on its region's rim has an intended rest position before simulation.
 	const simNodes: LayoutNode[] = nodes.map((node) => {
-		const rand = seededRandom(node.id);
-		const seed = positioned.get(node.id);
-		if (seed) return { id: node.id, ...seed };
-		if (hasCore && !adjacency.has(node.id)) {
-			const angle = rand() * Math.PI * 2;
-			const radius = coreRadius + LINK_DISTANCE;
-			const point = { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius };
-			anchors.set(node.id, point);
-			return { id: node.id, ...point };
+		let seed = seeds.get(node.id);
+		if (!seed && hasCore) {
+			seed = rimSeed(node.id);
+			anchors.set(node.id, seed);
+		} else if (!seed) {
+			const rand = seededRandom(node.id);
+			seed = { x: (rand() - 0.5) * 100, y: (rand() - 0.5) * 100 };
 		}
-		return { id: node.id, x: cx + (rand() - 0.5) * 100, y: cy + (rand() - 0.5) * 100 };
+		let x = seed.x;
+		const y = seed.y;
+		if (x === 0 && y === 0) x = 0.5;
+		return { id: node.id, x, y };
 	});
 
 	const sim = createGraphSimulation(simNodes, edges, {

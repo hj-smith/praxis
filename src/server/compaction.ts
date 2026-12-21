@@ -38,6 +38,7 @@ import {
 	currentStationMessagesSinceFrozen,
 	estimateContextTokens,
 	estimateTokens,
+	isFailedAssistant,
 	newCompactionMarker,
 	planTreeToText,
 	serializeForSummary,
@@ -297,7 +298,9 @@ function chooseCompactionCut(
 			if (idx > latestFrozenIdx) latestFrozenIdx = idx;
 		}
 		if (latestFrozenIdx >= 0 && latestFrozenIdx + 1 < messages.length) {
-			cut = latestFrozenIdx + 1;
+			let candidate = latestFrozenIdx + 1;
+			while (candidate < messages.length && isFailedAssistant(messages[candidate]!)) candidate++;
+			if (candidate < messages.length) cut = candidate;
 		}
 	}
 	const targetBytes = deps.rebuildTargetBytes ?? (deps.maxInputBytes ? Math.floor(deps.maxInputBytes * 0.85) : undefined);

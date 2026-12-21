@@ -7,7 +7,7 @@ import { invalidInputResult, questionResult } from "./tool-execute.ts";
 import type { Usage } from "@earendil-works/pi-ai";
 import { PATHS } from "../../config.ts";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "./models.ts";
-import { effectivePromptSegments } from "./prompt-segments.ts";
+import { effectivePromptSegments, SAVED_SESSION_EVIDENCE_SEGMENT } from "./prompt-segments.ts";
 import {
 	askUserQuestionTool,
 	createProberTools,
@@ -20,9 +20,12 @@ import { practiceTools, createPracticeGate, type PracticeGate, type PracticeTool
 import { pluginProblemTools, isPluginProblemPoseAcknowledgment, type NativePluginProblemContribution } from "./plugin-problem-tools.ts";
 import { healToolRecord, withArgumentHeal } from "./tools/heal.ts";
 import { sendToUserApplies, sendToUserTool } from "./tools/send-to-user.ts";
+import { createQuerySessionsTool } from "./tools/query-sessions.ts";
+import { createGrepSessionsTool, GREP_SESSIONS_TOOL } from "./tools/grep-sessions.ts";
+import type { SessionMemory } from "../core/session-evidence.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
-import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, isQuestionToolCall, type EnabledTools } from "../core/pending.ts";
+import { QUERY_SESSIONS_TOOL, QUESTION_TOOLS, TOGGLEABLE_TOOLS, isQuestionToolCall, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
 import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/native-messages.ts";
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
@@ -66,7 +69,7 @@ export type AgentKind = "prober" | "teacher" | "practice";
 /** Reserve conversation builtins even when role/mechanics/settings gates hide them.
  * New builtin names must join this catalog; actual turn tools are reserved too. */
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
-	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
+	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, QUERY_SESSIONS_TOOL, GREP_SESSIONS_TOOL, "probe_done", "read", "ls", "find", "grep",
 	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name, LESSON_MEMORY_TOOL,
 ] as const);
 
@@ -76,8 +79,10 @@ export function composeInstructionsWithMeta(
 	kind: AgentKind,
 	switches?: Record<string, boolean>,
 	language?: LanguageContext,
+	hasSessionMemory = false,
 ): { instructions: string; missingOverrides: string[] } {
-	const segments = effectivePromptSegments(kind, switches ?? {}, language !== undefined);
+	const segments = effectivePromptSegments(kind, switches ?? {}, language !== undefined)
+		.filter((segment) => hasSessionMemory || segment.path !== SAVED_SESSION_EVIDENCE_SEGMENT);
 	const missingOverrides = segments.filter((s) => s.missingOverride).map((s) => s.path);
 	const body = segments
 		.map((s) => (s.enabled ? s.overrideText! : s.sourceText))
@@ -102,8 +107,13 @@ export function composeInstructionsWithMeta(
  *  practice) → the agent's own numeric fragments → shared/ appendix.
  *  When `switches` requests an override whose file is missing on disk,
  *  it falls back to the source text and logs a warning with the missing paths. */
-export function composeInstructions(kind: AgentKind, switches?: Record<string, boolean>, language?: LanguageContext): string {
-	const { instructions, missingOverrides } = composeInstructionsWithMeta(kind, switches, language);
+export function composeInstructions(
+	kind: AgentKind,
+	switches?: Record<string, boolean>,
+	language?: LanguageContext,
+	hasSessionMemory = false,
+): string {
+	const { instructions, missingOverrides } = composeInstructionsWithMeta(kind, switches, language, hasSessionMemory);
 	if (missingOverrides.length > 0) {
 		console.warn(`[prompt-segments] Missing override file(s) for ${kind} (using built-in source): ${missingOverrides.join(", ")}`);
 	}
@@ -161,6 +171,8 @@ export interface AgentBuildOptions {
 	 *  THE DEFINITIVE toggleable set is TOGGLEABLE_TOOLS (job tools only);
 	 *  the filtering is generic, but writes validate against the list). */
 	toolToggles?: EnabledTools;
+	/** Host read ports supplied together, only for main session turns. */
+	sessionMemory?: SessionMemory;
 	/** Per-segment system-prompt override SWITCHES (the settings record's
 	 *  agent.prompts map, absent key = off — same keys the settings routes
 	 *  and effectivePromptSegments use). Provided → the prompt composes
@@ -231,8 +243,25 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	// ("practice" is not a ModelRole) honest about that.
 	const engine = opts.engine ?? piEngineFor(kind as "prober" | "teacher");
 	const stopper = makeQuestionStopper(kind);
-	const composedPrompt = opts.promptSwitches || opts.language
-		? composeInstructions(kind, opts.promptSwitches, opts.language)
+	// Bind native read and preserve the kind/model-aware Claude output gate
+	// before resolving additive plugins. Explicit registries remain caller-owned.
+	const memory = opts.tools === undefined && opts.chatId && opts.toolToggles?.[QUERY_SESSIONS_TOOL] !== false
+		? opts.sessionMemory : undefined;
+	const builtinTools = [
+		...tools.map((tool) => tool.name === "read" && tool.execute === readTool.execute
+			? { ...tool, execute: createReadTool(engine.model).execute as AgentTool<any>["execute"] }
+			: tool),
+		...(sendToUserApplies(kind, engine.model, opts.tools !== undefined)
+			? [withArgumentHeal(sendToUserTool)]
+			: []),
+		...(memory ? [withArgumentHeal(createQuerySessionsTool(memory.query)), withArgumentHeal(createGrepSessionsTool(memory.grep))] : []),
+		...(opts.recall ? [withArgumentHeal(createRecallTool(opts.recall))] : []),
+		...(opts.illustrate && opts.tools === undefined ? [createIllustrateTool(opts.illustrate)] : []),
+		...(opts.lessonMemory && opts.tools === undefined ? [withArgumentHeal(createLessonMemoryTool(opts.lessonMemory))] : []),
+	];
+	const hasSessionMemory = builtinTools.some((tool) => tool.name === QUERY_SESSIONS_TOOL || tool.name === GREP_SESSIONS_TOOL);
+	const composedPrompt = opts.promptSwitches || opts.language || hasSessionMemory
+		? composeInstructions(kind, opts.promptSwitches, opts.language, hasSessionMemory)
 		: composedInstructions[kind]!;
 	const profileFile = path.join(PATHS.data, "profile.json"); // [review]
 	const profileSummary = existsSync(profileFile) // [review]
@@ -242,19 +271,6 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	// thinking; tell the teacher how its explanations reach the learner.
 	const builtinPrompt = kind === "teacher" && sendToUserApplies(kind, engine.model, opts.tools !== undefined)
 		? `${profiledPrompt}\n\n---\n\n${PROSE_DELIVERY}` : profiledPrompt;
-	// Bind native read and preserve the kind/model-aware Claude output gate
-	// before resolving additive plugins. Explicit registries remain caller-owned.
-	const builtinTools = [
-		...tools.map((tool) => tool.name === "read" && tool.execute === readTool.execute
-			? { ...tool, execute: createReadTool(engine.model).execute as AgentTool<any>["execute"] }
-			: tool),
-		...(sendToUserApplies(kind, engine.model, opts.tools !== undefined)
-			? [withArgumentHeal(sendToUserTool)]
-			: []),
-		...(opts.recall ? [withArgumentHeal(createRecallTool(opts.recall))] : []),
-		...(opts.illustrate && opts.tools === undefined ? [createIllustrateTool(opts.illustrate)] : []),
-		...(opts.lessonMemory && opts.tools === undefined ? [withArgumentHeal(createLessonMemoryTool(opts.lessonMemory))] : []),
-	];
 	const contributions = opts.tools === undefined && opts.chatId && opts.pluginContributions
 		? opts.pluginContributions({ chatId: opts.chatId, agent: kind }, [...CONVERSATION_TOOL_NAMES, ...builtinTools.map(tool => tool.name)])
 		: undefined;

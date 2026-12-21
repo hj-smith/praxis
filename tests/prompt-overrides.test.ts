@@ -202,6 +202,8 @@ describe("the source-derived segment list", () => {
 				"shared/10-voice.md",
 				"shared/15-accuracy.md",
 				"shared/16-mental-model.md",
+				"shared/17-learning-evidence.md",
+				"shared/18-saved-session-evidence.md",
 				"shared/20-question-tools.md",
 				"shared/25-confidence.md",
 				"shared/30-learner-files.md",
@@ -288,7 +290,7 @@ describe("the source-derived segment list", () => {
 describe("composeInstructions: override honoring + the byte-identical source path", () => {
 	const { composeInstructions, createTeacherAgent } = teacherAgent;
 
-	it("switches-less composition is byte-identical to the pre-refactor loader", () => {
+	it("source composition with session memory matches the plain loader's order", () => {
 		// The plain loader, rebuilt inline: base + the agent's own
 		// fragments + the shared/ appendix (the 2026-09-27 reorder),
 		// trimmed, empties dropped, joined with the separator.
@@ -307,8 +309,24 @@ describe("composeInstructions: override honoring + the byte-identical source pat
 				...fragmentsOf("src/agent/prompts/shared"),
 			].join("\n\n---\n\n");
 		};
-		assert.equal(composeInstructions("teacher"), oldLoader("teacher"));
-		assert.equal(composeInstructions("prober"), oldLoader("prober"));
+		assert.equal(composeInstructions("teacher", undefined, undefined, true), oldLoader("teacher"));
+		assert.equal(composeInstructions("prober", undefined, undefined, true), oldLoader("prober"));
+	});
+
+	it("a saved-session doctrine override is only composed with the memory tools", () => {
+		const segment = "shared/18-saved-session-evidence.md";
+		const text = "SYNTHETIC SAVED-SESSION DOCTRINE";
+		promptOverrides.writeOverride(segment, text);
+		try {
+			for (const kind of ["teacher", "prober", "practice"] as const) {
+				const active = composeInstructions(kind, { [segment]: true }, undefined, true);
+				assert.ok(active.includes(text));
+				assert.doesNotMatch(active, /## Evidence from saved sessions/);
+				assert.equal(composeInstructions(kind, { [segment]: true }), composeInstructions(kind));
+			}
+		} finally {
+			promptOverrides.deleteOverride(segment);
+		}
 	});
 
 	it("an enabled override swaps in; switch off or file absent composes source", () => {
@@ -466,6 +484,7 @@ describe("Practice settings API and effective prompt loading", () => {
 			"practice/00-base.md", "practice/10-doctrine.md", "practice/20-review-routing.md",
 			"shared/05-language.md", // [i18n] Practice explicitly includes learner-language guidance.
 			"shared/10-voice.md", "shared/15-accuracy.md", "shared/16-mental-model.md",
+			"shared/17-learning-evidence.md", "shared/18-saved-session-evidence.md",
 			"shared/35-recall.md", "shared/35-side-conversations.md", "shared/40-formatting.md",
 		]);
 		assert.ok(!view.practice.some((s: { path: string }) => s.path === "system-prompt.md"));
@@ -489,7 +508,9 @@ describe("Practice settings API and effective prompt loading", () => {
 				const row = view.practice.find((s: { path: string }) => s.path === segment);
 				assert.equal(row.enabled, on);
 				assert.equal(row.overrideText, text);
-				const expected = effectivePromptSegments("practice", {}).map((s) => (on && s.path === segment ? text : s.sourceText).trim()).filter(Boolean).join("\n\n---\n\n");
+				const expected = effectivePromptSegments("practice", {})
+					.filter((s) => s.path !== "shared/18-saved-session-evidence.md")
+					.map((s) => (on && s.path === segment ? text : s.sourceText).trim()).filter(Boolean).join("\n\n---\n\n");
 				assert.equal(loaded(), expected, "actual composed instructions replace exactly one source fragment");
 				for (const kind of ["teacher", "prober"] as const) {
 					assert.equal(teacherAgent.composeInstructions(kind, readSettingsRecord()?.agent?.prompts ?? {}), defaults[kind]);

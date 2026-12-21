@@ -33,6 +33,8 @@ export const PATHS = {
 	missions: path.join(/* turbopackIgnore: true */ DATA_ROOT, "missions"),
 	/** Cached 2D skeletal chemical structure renders (PubChem PNG/SVG cache). */
 	chemCache: path.join(/* turbopackIgnore: true */ DATA_ROOT, "chem-cache"),
+	/** Persistent stat-bound PDF parse/markdown cache (pdf-ops.ts). */
+	pdfCache: path.join(/* turbopackIgnore: true */ DATA_ROOT, "cache", "pdf"),
 	/** Generated (codex/gpt-image-2, gemini-3.1-flash-image) & retrieved educational illustrations. */
 	illustrations: path.join(/* turbopackIgnore: true */ DATA_ROOT, "illustrations"),
 	/** Debug artifacts (env-gated): data/debug/provider-events/<chatId>.jsonl

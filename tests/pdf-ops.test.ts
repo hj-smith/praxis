@@ -8,9 +8,13 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, it } from "node:test";
-import { parsePageSpec, pdfExtract, pdfInfo, pdfProbe, pdfSearch } from "../src/agent/subagents/pdf-ops.ts";
+import { after, describe, it } from "node:test";
 import { tinyPdf } from "./helpers/tiny-pdf.ts";
+
+const cacheDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-pdf-ops-data-"));
+process.env.LH_DATA_DIR = cacheDataDir;
+const { parsePageSpec, pdfExtract, pdfInfo, pdfProbe, pdfSearch } = await import("../src/agent/subagents/pdf-ops.ts");
+after(() => fs.rmSync(cacheDataDir, { recursive: true, force: true }));
 
 const FIXTURE = path.join(import.meta.dirname, "fixtures", "sample-3page.pdf");
 

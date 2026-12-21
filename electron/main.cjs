@@ -160,8 +160,19 @@ if (process.argv.includes("--browser-service")) {
 		app.quit();
 	} else {
 		// A stray error after startup is shown, not fatal: the windows stay open.
-		process.on("uncaughtException", (error) => reportMainError("Praxis 主进程出错", error));
-		process.on("unhandledRejection", (error) => reportMainError("Praxis 主进程出错", error));
+		process.on("uncaughtException", (error) => {
+			if (error?.code === "EPIPE") {
+				stopMirroringStdout(error);
+				stopMirroringStderr(error);
+				return;
+			}
+			log(`uncaught: ${error?.stack ?? error}`);
+			reportMainError("Praxis 主进程出错", error);
+		});
+		process.on("unhandledRejection", (error) => {
+			log(`unhandledRejection: ${error?.stack ?? error}`);
+			reportMainError("Praxis 主进程出错", error);
+		});
 		const boot = main().catch(fatalMainError);
 		app.on("second-instance", async () => {
 			const openWindow = await boot;
@@ -183,10 +194,47 @@ let remoteAccessState = { enabled: false, port: 3456, listening: false, error: n
 let desktopAPISecret = null;
 const trustedAppWindows = new Set();
 
+let stdoutState = "unobserved";
+let stderrState = "unobserved";
+
+function appendMainLog(stamp, line) {
+	try {
+		const logDir = path.join(app.getPath("userData"), "logs");
+		fs.mkdirSync(logDir, { recursive: true });
+		fs.appendFileSync(path.join(logDir, "main.log"), `[${stamp}] ${line}\n`);
+	} catch {
+		/* ignore */
+	}
+}
+
+function stopMirroringStdout(err) {
+	if (stdoutState === "broken") return;
+	stdoutState = "broken";
+	// The reader disappearing is normal. Keep other sink errors diagnosable
+	// without routing them back through the failed sink.
+	if (err?.code !== "EPIPE") log(`stdout failed: ${err?.stack ?? err}`);
+}
+
+function stopMirroringStderr(err) {
+	if (stderrState === "broken") return;
+	stderrState = "broken";
+	if (err?.code !== "EPIPE") log(`stderr failed: ${err?.stack ?? err}`);
+}
+
 function reportMainError(title, error) {
 	const frames = error?.stack?.split("\n").filter(line => /^\s+at /.test(line));
-	console.error(title, error?.name ?? "Error", ...(frames ?? []));
-	dialog.showErrorBox(title, error?.message ?? String(error));
+	if (stderrState !== "broken") {
+		try {
+			if (stderrState === "unobserved") {
+				process.stderr?.on?.("error", stopMirroringStderr);
+				stderrState = "mirroring";
+			}
+			console.error(title, error?.name ?? "Error", ...(frames ?? []));
+		} catch (err) {
+			stopMirroringStderr(err);
+		}
+	}
+	dialog?.showErrorBox?.(title, error?.message ?? String(error));
 }
 
 function fatalMainError(error) {
@@ -216,7 +264,24 @@ function freePort() {
  *  still win over the file inside the child (its documented rule). */
 
 function log(line) {
-	console.log(`[lh ${new Date().toISOString()}] ${line}`);
+	const stamp = new Date().toISOString();
+	if (stdoutState !== "broken") {
+		try {
+			if (stdoutState === "unobserved") {
+				// A failed pipe can emit an async error instead of throwing.
+				// Don't let uncaughtException log back to that pipe (#1512).
+				// Observe it only once we actually use the log mirror.
+				process.stdout?.on?.("error", stopMirroringStdout);
+				stdoutState = "mirroring";
+			}
+			console.log(`[lh ${stamp}] ${line}`);
+		} catch (err) {
+			stopMirroringStdout(err);
+		}
+	}
+	// Belt and braces: also append to userData/logs so a misbehaving child
+	// can be diagnosed after the window is gone. Best effort only.
+	appendMainLog(stamp, line);
 }
 
 function readRemoteAccessSetting() {

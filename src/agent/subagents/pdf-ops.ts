@@ -1,5 +1,8 @@
+import { createHash, randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { PATHS } from "../../../config.ts";
 import { documentToMarkdown, type PdfPage } from "./pdf-markdown.ts";
 
 /**
@@ -54,6 +57,87 @@ export function standardFontsDir(): string {
 	return path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "node_modules", "pdfjs-dist", "standard_fonts") + "/";
 }
 
+/** pdfjs's bundled WASM image decoders (jbig2.wasm for JBIG2/CCITT fax
+ *  and openjpeg.wasm for JPEG 2000; qcms_bg.wasm lives in the same dir).
+ *  Without this dir pdfjs cannot load those decoders in node and paints
+ *  the images as nothing, so scanned pages render blank. Same trailing
+ *  slash rule as standardFontsDir. */
+export function pdfWasmDir(): string {
+	return path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "node_modules", "pdfjs-dist", "wasm") + "/";
+}
+
+const PDF_CACHE_VERSION = 1;
+
+interface PdfCacheEntry {
+	version: number;
+	mtimeMs: number;
+	size: number;
+	pageCount: number;
+	info?: {
+		mean_text_length: number;
+		pages: PdfPageInfo[];
+	};
+	markdownPages?: Record<string, PdfPage>;
+	allMarkdownCached?: boolean;
+}
+
+function pdfCacheDir(): string {
+	return process.env.LH_DATA_DIR
+		? path.join(path.resolve(/* turbopackIgnore: true */ process.env.LH_DATA_DIR), "cache", "pdf")
+		: PATHS.pdfCache;
+}
+
+function pdfCachePath(filePath: string): string {
+	const resolved = path.resolve(filePath);
+	const key = createHash("sha256").update(resolved).digest("hex").slice(0, 32);
+	return path.join(pdfCacheDir(), `${key}.json`);
+}
+
+function statPdfFile(filePath: string): { mtimeMs: number; size: number } | null {
+	try {
+		const stat = fs.statSync(filePath);
+		if (!stat.isFile()) return null;
+		return { mtimeMs: stat.mtimeMs, size: stat.size };
+	} catch {
+		return null;
+	}
+}
+
+function readPdfCache(filePath: string, stat: { mtimeMs: number; size: number }): PdfCacheEntry | null {
+	try {
+		const raw = fs.readFileSync(pdfCachePath(filePath), "utf8");
+		const parsed = JSON.parse(raw) as Partial<PdfCacheEntry> | null;
+		if (
+			!parsed
+			|| typeof parsed !== "object"
+			|| parsed.version !== PDF_CACHE_VERSION
+			|| parsed.mtimeMs !== stat.mtimeMs
+			|| parsed.size !== stat.size
+			|| typeof parsed.pageCount !== "number"
+			|| !Number.isInteger(parsed.pageCount)
+			|| parsed.pageCount < 0
+		) {
+			return null;
+		}
+		return parsed as PdfCacheEntry;
+	} catch {
+		return null;
+	}
+}
+
+function writePdfCache(filePath: string, entry: PdfCacheEntry): void {
+	const target = pdfCachePath(filePath);
+	const dir = path.dirname(target);
+	const tmp = path.join(dir, `.${path.basename(target)}.tmp-${process.pid}-${randomUUID()}`);
+	try {
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(tmp, JSON.stringify(entry), "utf8");
+		fs.renameSync(tmp, target);
+	} catch {
+		try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+	}
+}
+
 /** Read local PDF ranges on demand instead of allocating a whole-file buffer.
  * Callers resolve and authorize the path before opening it. */
 export async function openPdfFile(filePath: string, signal?: AbortSignal) {
@@ -61,7 +145,7 @@ export async function openPdfFile(filePath: string, signal?: AbortSignal) {
 	const pdfjs = await loadPdfjs();
 	signal?.throwIfAborted();
 	const task = pdfjs.getDocument({
-		url: pathToFileURL(filePath), standardFontDataUrl: standardFontsDir(), verbosity: 0,
+		url: pathToFileURL(filePath), standardFontDataUrl: standardFontsDir(), wasmUrl: pdfWasmDir(), verbosity: 0,
 		disableStream: true, disableAutoFetch: true,
 	});
 	return openPdfTask(task, signal);
@@ -78,7 +162,7 @@ async function loadBytes(data: Uint8Array, signal?: AbortSignal): Promise<PdfLoa
 	// workerSrc needed); teardown is the loading task's destroy().
 	// verbosity 0 = errors only — scanned PDFs (JBIG2 XObjects) otherwise
 	// flood the log with per-page warnings (live-smoke finding 2026-09-19).
-	return pdfjs.getDocument({ data, standardFontDataUrl: standardFontsDir(), verbosity: 0 });
+	return pdfjs.getDocument({ data, standardFontDataUrl: standardFontsDir(), wasmUrl: pdfWasmDir(), verbosity: 0 });
 }
 
 /** Open caller-owned bytes (pdfjs may transfer them). The caller owns task destruction. */
@@ -155,6 +239,16 @@ export async function pdfProbe(filePath: string): Promise<void> {
 
 /** pdf_info: page count + per-page triage signals. ALWAYS run first. */
 export async function pdfInfo(filePath: string): Promise<PdfInfo> {
+	const stat = statPdfFile(filePath);
+	const cached = stat ? readPdfCache(filePath, stat) : null;
+	if (cached?.info) {
+		return {
+			path: filePath,
+			page_count: cached.pageCount,
+			mean_text_length: cached.info.mean_text_length,
+			pages: cached.info.pages.map((p) => ({ ...p })),
+		};
+	}
 	const pdfjs = await loadPdfjs(); // OPS constant for the operator-list scan
 	const { doc, task } = await openPdfFile(filePath);
 	try {
@@ -177,7 +271,19 @@ export async function pdfInfo(filePath: string): Promise<PdfInfo> {
 				math_density: Math.round(mathDensity(text) * 10000) / 10000,
 			});
 		}
-		return { path: filePath, page_count: doc.numPages, mean_text_length: Math.round(totalText / Math.max(doc.numPages, 1)), pages };
+		const mean_text_length = Math.round(totalText / Math.max(doc.numPages, 1));
+		if (stat) {
+			writePdfCache(filePath, {
+				version: PDF_CACHE_VERSION,
+				mtimeMs: stat.mtimeMs,
+				size: stat.size,
+				pageCount: doc.numPages,
+				info: { mean_text_length, pages },
+				...(cached?.markdownPages ? { markdownPages: cached.markdownPages } : {}),
+				...(cached?.allMarkdownCached ? { allMarkdownCached: cached.allMarkdownCached } : {}),
+			});
+		}
+		return { path: filePath, page_count: doc.numPages, mean_text_length, pages };
 	} finally {
 		await task.destroy();
 	}
@@ -261,17 +367,79 @@ function pageMarkdown(page: PdfPage): string {
 	return page.kind === "text" ? page.markdown : "";
 }
 
+function hasAllCachedPages(pages: Record<string, PdfPage> | undefined, totalPages: number): boolean {
+	if (!pages) return false;
+	for (let n = 1; n <= totalPages; n++) {
+		if (!pages[String(n)]) return false;
+	}
+	return true;
+}
+
 /** pdf_extract with structured per-page chunks so callers can track delivered pages accurately. */
 export async function pdfExtractPages(filePath: string, pageSpec: string): Promise<{
 	totalPages: number;
 	pages: Array<{ page: number; text: string }>;
 }> {
+	const stat = statPdfFile(filePath);
+	const cached = stat ? readPdfCache(filePath, stat) : null;
+	if (cached) {
+		const selected = parsePageSpec(pageSpec, cached.pageCount);
+		if (selected.length === 0) return { totalPages: cached.pageCount, pages: [] };
+		const stored = cached.markdownPages ?? {};
+		const missing = selected.filter((n) => !stored[String(n)]);
+		if (missing.length === 0) {
+			return {
+				totalPages: cached.pageCount,
+				pages: selected.map((n) => ({ page: n, text: `--- Page ${n} ---\n${pageMarkdown(stored[String(n)]!)}` })),
+			};
+		}
+		const { doc, task } = await openPdfFile(filePath);
+		try {
+			const converted = await documentToMarkdown(doc, missing);
+			const merged: Record<string, PdfPage> = { ...stored };
+			for (const page of converted) merged[String(page.number)] = page;
+			if (stat) {
+				writePdfCache(filePath, {
+					...cached,
+					pageCount: doc.numPages,
+					markdownPages: merged,
+					allMarkdownCached: cached.allMarkdownCached || hasAllCachedPages(merged, doc.numPages),
+				});
+			}
+			return {
+				totalPages: doc.numPages,
+				pages: selected.flatMap((n) => {
+					const page = merged[String(n)];
+					return page ? [{ page: n, text: `--- Page ${n} ---\n${pageMarkdown(page)}` }] : [];
+				}),
+			};
+		} finally {
+			await task.destroy();
+		}
+	}
 	const { doc, task } = await openPdfFile(filePath);
 	try {
 		const totalPages = doc.numPages;
 		const selected = parsePageSpec(pageSpec, totalPages);
-		if (selected.length === 0) return { totalPages, pages: [] };
+		if (selected.length === 0) {
+			if (stat) {
+				writePdfCache(filePath, { version: PDF_CACHE_VERSION, mtimeMs: stat.mtimeMs, size: stat.size, pageCount: totalPages });
+			}
+			return { totalPages, pages: [] };
+		}
 		const converted = await documentToMarkdown(doc, selected);
+		if (stat) {
+			const markdownPages: Record<string, PdfPage> = {};
+			for (const page of converted) markdownPages[String(page.number)] = page;
+			writePdfCache(filePath, {
+				version: PDF_CACHE_VERSION,
+				mtimeMs: stat.mtimeMs,
+				size: stat.size,
+				pageCount: totalPages,
+				markdownPages,
+				allMarkdownCached: hasAllCachedPages(markdownPages, totalPages),
+			});
+		}
 		return {
 			totalPages,
 			pages: converted.map((page) => ({ page: page.number, text: `--- Page ${page.number} ---\n${pageMarkdown(page)}` })),
@@ -314,12 +482,36 @@ export async function pdfSearch(
 			throw new Error(`Invalid regex: ${(err as Error).message}`);
 		}
 	}
-	const { doc, task } = await openPdfFile(filePath);
+	const stat = statPdfFile(filePath);
+	const cached = stat ? readPdfCache(filePath, stat) : null;
 	let converted: PdfPage[];
-	try {
-		converted = await documentToMarkdown(doc);
-	} finally {
-		await task.destroy();
+	if (cached?.allMarkdownCached && cached.markdownPages && hasAllCachedPages(cached.markdownPages, cached.pageCount)) {
+		converted = Array.from({ length: cached.pageCount }, (_, i) => cached.markdownPages![String(i + 1)]!);
+	} else {
+		const stored = cached?.markdownPages ?? {};
+		const missing = cached
+			? Array.from({ length: cached.pageCount }, (_, i) => i + 1).filter((n) => !stored[String(n)])
+			: undefined;
+		const { doc, task } = await openPdfFile(filePath);
+		try {
+			const fresh = await documentToMarkdown(doc, missing);
+			const merged: Record<string, PdfPage> = { ...stored };
+			for (const page of fresh) merged[String(page.number)] = page;
+			converted = Array.from({ length: doc.numPages }, (_, i) => merged[String(i + 1)]!).filter(Boolean);
+			if (stat) {
+				writePdfCache(filePath, {
+					version: PDF_CACHE_VERSION,
+					mtimeMs: stat.mtimeMs,
+					size: stat.size,
+					pageCount: doc.numPages,
+					...(cached?.info ? { info: cached.info } : {}),
+					markdownPages: merged,
+					allMarkdownCached: hasAllCachedPages(merged, doc.numPages),
+				});
+			}
+		} finally {
+			await task.destroy();
+		}
 	}
 	const hits: PdfSearchHit[] = [];
 	const pageTexts = new Map<number, string>();

@@ -74,6 +74,34 @@ function writeChat(record: ChatRecord): void {
 	chatCache.delete(file);
 }
 
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateParsedChat(id: string, file: string, parsed: unknown): ChatRecord {
+	if (!isJsonObject(parsed)) {
+		console.error(`[chat ${id}] expected a JSON object — refusing to read it`);
+		throw new StoreFileError(file, "内容格式不对：不是 JSON 对象");
+	}
+	const v = parsed.version;
+	if (typeof v === "number" && v > CURRENT_CHAT_VERSION) {
+		console.error(`[chat ${id}] record stamped with schema version ${v} > ${CURRENT_CHAT_VERSION} — refusing to read it`);
+		throw new StoreFileError(file, `版本过新（v${v} > v${CURRENT_CHAT_VERSION}）`);
+	}
+	if (!Array.isArray(parsed.messages)) {
+		console.error(`[chat ${id}] malformed messages: expected an array — refusing to read it`);
+		throw new StoreFileError(file, "messages 字段格式不对");
+	}
+	const { sideChats } = parsed;
+	if (sideChats !== undefined && (!Array.isArray(sideChats) || !sideChats.every((thread) =>
+		isJsonObject(thread) && Array.isArray(thread.messages) && thread.messages.every(isJsonObject)
+	))) {
+		console.error(`[chat ${id}] malformed sideChats: expected thread objects with arrays of message objects — refusing to read it`);
+		throw new StoreFileError(file, "sideChats 字段格式不对");
+	}
+	return parsed as unknown as ChatRecord;
+}
+
 function readChatCached(id: string): CachedChatEntry | null {
 	const file = chatFile(id);
 	let stat: fs.Stats;
@@ -88,16 +116,25 @@ function readChatCached(id: string): CachedChatEntry | null {
 	if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
 		return hit;
 	}
-	const parsed = readJsonIfExists(file);
+	let parsed: unknown;
+	try {
+		parsed = readJsonIfExists(file);
+	} catch (error) {
+		chatCache.delete(file);
+		throw error;
+	}
 	if (parsed === undefined) {
 		chatCache.delete(file);
 		return null;
 	}
-	if (parsed === null) {
+	let record: ChatRecord;
+	try {
+		record = validateParsedChat(id, file, parsed);
+	} catch (error) {
 		chatCache.delete(file);
-		throw new StoreFileError(file, "内容格式不对");
+		throw error;
 	}
-	const entry: CachedChatEntry = { mtimeMs: stat.mtimeMs, size: stat.size, record: parsed as ChatRecord };
+	const entry: CachedChatEntry = { mtimeMs: stat.mtimeMs, size: stat.size, record };
 	chatCache.set(file, entry);
 	return entry;
 }
@@ -107,10 +144,95 @@ function getChat(id: string): ChatRecord | null {
 	return entry ? { ...entry.record } : null;
 }
 
+/** Read canonical saved records for session evidence, without the list view's
+ * mkdir, UI folds, or cache side effects. Null is a coverage gap, not an empty
+ * chat. Do not follow symlinks or read anything referenced inside a record. */
+export async function* readSavedChatsForEvidence(
+	maxFileBytes: number,
+	signal: AbortSignal,
+	options?: { sessionId?: string; ordered?: boolean },
+): AsyncGenerator<ChatRecord | null> {
+	signal.throwIfAborted();
+	let directory: fs.Dir;
+	try {
+		const info = await fs.promises.lstat(/* turbopackIgnore: true */ PATHS.chats);
+		if (!info.isDirectory()) throw new Error("Saved sessions path is not a directory");
+		directory = await fs.promises.opendir(/* turbopackIgnore: true */ PATHS.chats);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+		throw error;
+	}
+	async function* candidates() {
+		for await (const entry of directory) {
+			signal.throwIfAborted();
+			if (!entry.name.endsWith(".json")) continue;
+			const id = entry.name.slice(0, -5);
+			if (options?.sessionId === undefined || id === options.sessionId) yield { id, isFile: entry.isFile() };
+		}
+	}
+	const entries = options?.ordered
+		? (await Array.fromAsync(candidates())).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+		: candidates();
+	for await (const { id, isFile } of entries) {
+		signal.throwIfAborted();
+		yield isFile && /^[A-Za-z0-9_-]+$/.test(id) ? await readEvidenceFile(id, maxFileBytes, signal) : null;
+	}
+}
+
+async function readEvidenceFile(id: string, maxFileBytes: number, signal: AbortSignal): Promise<ChatRecord | null> {
+	try {
+		const file = await fs.promises.open(
+			/* turbopackIgnore: true */ chatFile(id),
+			fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0),
+		);
+		try {
+			const stat = await file.stat();
+			if (!stat.isFile() || stat.size > maxFileBytes) return null;
+			const bytes = Buffer.allocUnsafe(stat.size + 1);
+			let length = 0;
+			while (length < bytes.length) {
+				signal.throwIfAborted();
+				const { bytesRead } = await file.read(bytes, length, bytes.length - length, length);
+				if (!bytesRead) break;
+				length += bytesRead;
+			}
+			if (length !== stat.size) return null;
+			signal.throwIfAborted();
+			const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length))) as unknown;
+			if (!isJsonObject(parsed)) return null;
+			const record = parsed as unknown as ChatRecord;
+			const { sideChats } = parsed;
+			if (
+				record.id !== id
+				|| typeof record.title !== "string"
+				|| typeof record.createdAt !== "string"
+				|| typeof record.updatedAt !== "string"
+				|| !Array.isArray(record.messages)
+				|| (record.version !== undefined && (!Number.isInteger(record.version) || record.version < 1 || record.version > CURRENT_CHAT_VERSION))
+				|| (sideChats !== undefined && (!Array.isArray(sideChats) || !sideChats.every((thread) =>
+					isJsonObject(thread) && Array.isArray(thread.messages) && thread.messages.every(isJsonObject)
+				)))
+			) {
+				return null;
+			}
+			return record;
+		} finally {
+			await file.close();
+		}
+	} catch {
+		signal.throwIfAborted();
+		return null;
+	}
+}
+
 function buildChatSummary(entry: CachedChatEntry, includeFileNames: boolean): ChatSummary {
 	if (includeFileNames && entry.summaryWithFiles) return { ...entry.summaryWithFiles };
 	if (!includeFileNames && entry.summary) return { ...entry.summary };
 	const record = entry.record;
+	if (typeof record.updatedAt !== "string") {
+		console.error(`[chat ${record.id}] expected updatedAt to be a string — skipping summary`);
+		throw new StoreFileError(chatFile(record.id), "updatedAt 字段不是字符串");
+	}
 	const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, memory: _memory, ...summary } = record;
 	const base: ChatSummary = {
 		...summary,
@@ -147,6 +269,7 @@ function summarizeChats(loadedRecords: ChatRecord[] | undefined, includeUnreadab
 				loadedRecords?.push({ ...entry.record });
 				return [result];
 			} catch (error) {
+				console.error(`[chat ${id}] summary read or projection failed:`, error);
 				if (!includeUnreadable) return [];
 				const file = path.join(PATHS.chats, filename);
 				const stat = fs.statSync(file, { throwIfNoEntry: false });

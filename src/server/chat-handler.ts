@@ -62,6 +62,7 @@ import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts"
 import { applyParkedDismissal } from "./dismissal-park.ts";
 import { sideConversationEntries } from "../core/side-chat.ts";
 import { sideChats, type SideChatService } from "./side-chat.ts";
+import { savedSessionMemory } from "./session-query/evidence.ts";
 import { sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
 import { registerTurn, rememberTurnFailure, unregisterTurn } from "./turn-runs.ts";
 import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-service.ts";
@@ -78,7 +79,7 @@ import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.
 import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, danglingQuestionOf, newMessageId, toLlmMessages, userFacingTextOf, type LhMarkerMessage, type LhMessage } from "../core/native-messages.ts";
-import { QUESTION_TOOLS } from "../core/pending.ts";
+import { QUERY_SESSIONS_TOOL, QUESTION_TOOLS } from "../core/pending.ts";
 import {
 	ChatInputError,
 	assertPluginQuestionInputAllowed,
@@ -556,7 +557,12 @@ export async function handleChatInput(
 	const contextWindow = catalogContextLimits().get(modelIdForCompaction)
 		?? (conversationEngine.model.provider !== CLAUDE_CODE_PROVIDER ? conversationEngine.model.contextWindow : undefined);
 	const thresholdTokens = effectiveThresholdTokens(effective.compaction?.thresholdTokens, contextWindow);
-	const composedPromptText = composeInstructions(record.kind === "practice" ? "practice" : "teacher");
+	const composedPromptText = composeInstructions(
+		record.kind === "practice" ? "practice" : "teacher",
+		undefined,
+		record.language,
+		effective.agent.tools[QUERY_SESSIONS_TOOL] !== false,
+	);
 	const systemPromptTokens = estimateTextTokens(composedPromptText);
 	const estimateModel = effective.compaction.includeReasoning ? conversationEngine.model : undefined;
 	const contextBudget = (messages: readonly LhMessage[]) => {
@@ -990,6 +996,7 @@ export async function handleChatInput(
 		},
 		onUsage: collectUsage,
 		toolToggles: effective.agent.tools,
+		sessionMemory: savedSessionMemory,
 		chatId,
 		lessonMemory: { chatId, chatStore: stores.chatStore },
 		// The prompt-override switches (P2, 2026-09-19): same resolution
@@ -1301,7 +1308,12 @@ export async function handleChatInput(
 						if (!freshRecord) return null;
 						const kickContextWindow = catalogContextLimits().get(kickModelId)
 							?? (kickEngine.model.provider !== CLAUDE_CODE_PROVIDER ? kickEngine.model.contextWindow : undefined);
-						const kickPromptText = composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher");
+						const kickPromptText = composeInstructions(
+							freshRecord.kind === "practice" ? "practice" : "teacher",
+							undefined,
+							freshRecord.language,
+							fresh.agent.tools[QUERY_SESSIONS_TOOL] !== false,
+						);
 						const kickIsAgy = kickEngine.model.provider === ANTIGRAVITY_PROVIDER;
 						return {
 							chatStore: stores.chatStore,

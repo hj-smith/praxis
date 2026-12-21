@@ -98,12 +98,15 @@ export const JOB_TOOLS = ["research", "demo", "visual"] as const;
  *  2026-09). */
 export const TOGGLEABLE_TOOLS = ["research", "demo", "visual", "pdf"] as const;
 
+/** Main-session read-only saved-session evidence tools share this toggle key. */
+export const QUERY_SESSIONS_TOOL = "query_sessions" as const;
+
 /** The keys the settings WRITE side accepts in agent.tools: the plain
  *  toggleables PLUS the quizzing-mechanics switch (`explain: true` arms
  *  free-recall quizzing and drops the MC quiz — see quizMechanics in
- *  agent/tools.ts; owner 2026-09-27). `quiz` itself stays unwritable:
- *  mechanics-managed, never individually toggleable. */
-export const WRITABLE_TOOL_KEYS = [...TOGGLEABLE_TOOLS, "explain"] as const;
+ *  agent/tools.ts; owner 2026-09-27) and the saved-session memory switch.
+ *  `quiz` itself stays unwritable: mechanics-managed, never individually toggleable. */
+export const WRITABLE_TOOL_KEYS = [...TOGGLEABLE_TOOLS, "explain", QUERY_SESSIONS_TOOL] as const;
 
 /** The resolved settings → factory seam shape (Platform wires chat-handler
  *  to pass this through from the settings record; storage and defaults are
@@ -183,6 +186,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
 	pdf: "Reading a PDF…",
 	plan_init: "Drawing up the plan…",
 	probe_done: "Concluding the assessment…",
+	query_sessions: "Querying saved sessions…",
+	grep_sessions: "Searching saved sessions…",
 };
 
 /** The activity label for ONE running tool (owner, streaming round

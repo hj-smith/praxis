@@ -46,9 +46,10 @@ function appWindow() {
 	const context = createContext({
 		require: (id: string) => {
 			if (id === "electron") return electron;
+			if (id === "node:fs") return { readFileSync: () => "{}", mkdirSync() {}, appendFileSync() {} };
 			return mainRequire(id);
 		},
-		process: { argv: [], env: {}, platform: "darwin", on() {}, stdout: { write() {} } },
+		process: { argv: [], env: {}, platform: "darwin", on() {}, stdout: { write() {}, on() {} } },
 		__dirname: path.dirname(mainFile), URL,
 		console: { log: (line: string) => logged.push(line) },
 	});
