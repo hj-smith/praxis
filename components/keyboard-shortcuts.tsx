@@ -38,6 +38,7 @@ import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-ques
 import { isDictationActive } from "@/components/dictation";
 import { dispatchFocusedPluginShortcut, hasLegacyInteractionForeground, isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
+import { getActiveRightPanel } from "@/components/right-panel-state";
 import { usePlugins } from "./plugins";
 import { dispatchPluginActionShortcut, pluginShortcutScopeLabel, usePluginShortcutRows } from "./plugin-shortcuts";
 
@@ -61,6 +62,33 @@ export function KeyboardShortcuts() {
 		openSettings: () => void;
 	}>({ router, setCheatOpen, openSettings });
 	handlersRef.current = { router, setCheatOpen, openSettings };
+	const heldPanelCloseKey = useRef<string | null>(null);
+
+	useEffect(() => {
+		const releaseClosePress = () => { heldPanelCloseKey.current = null; };
+		const physicalKey = (e: KeyboardEvent) => e.code || e.key.toLowerCase();
+		const onPress = (e: KeyboardEvent) => {
+			if (!e.repeat) releaseClosePress();
+			else if (heldPanelCloseKey.current !== null && !composingQuestionKey(e) && heldPanelCloseKey.current === physicalKey(e)) {
+				e.preventDefault();
+				e.stopImmediatePropagation();
+			}
+		};
+		const onRelease = (e: KeyboardEvent) => {
+			if (heldPanelCloseKey.current !== null && (heldPanelCloseKey.current === physicalKey(e)
+				|| e.key === "Control" || e.key === "Meta" || e.key === "Alt" || e.key === "Shift")) {
+				releaseClosePress();
+			}
+		};
+		window.addEventListener("keydown", onPress, true);
+		window.addEventListener("keyup", onRelease, true);
+		window.addEventListener("blur", releaseClosePress);
+		return () => {
+			window.removeEventListener("keydown", onPress, true);
+			window.removeEventListener("keyup", onRelease, true);
+			window.removeEventListener("blur", releaseClosePress);
+		};
+	}, []);
 
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
@@ -124,6 +152,25 @@ export function KeyboardShortcuts() {
 				case "cheat-sheet":
 					handlersRef.current.setCheatOpen(true);
 					break;
+				case "toggle-right-panel": {
+					const panel = getActiveRightPanel();
+					if (!panel) break;
+					e.preventDefault();
+					if (!e.repeat) panel.toggleVisible();
+					break;
+				}
+				case "close-right-panel-tab": {
+					const panel = getActiveRightPanel();
+					if (e.repeat || !panel || !panel.hasFocus()) break;
+					heldPanelCloseKey.current = e.code || e.key.toLowerCase();
+					e.preventDefault();
+					panel.closeActiveTab();
+					break;
+				}
+				case "toggle-session-notes":
+					e.preventDefault();
+					if (!e.repeat) window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
+					break;
 				case "toggle-question-thread":
 					// The chat view owns it (only while a question waits); claim the
 					// chord so a browser tab's own ⌘J (Downloads) never fires too.
@@ -162,6 +209,9 @@ function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 		"open-model-picker": "main.shortcut.open-model-picker",
 		"cycle-thinking": "main.shortcut.cycle-thinking",
 		"toggle-sidebar": "main.shortcut.toggle-sidebar",
+		"toggle-right-panel": "main.shortcut.toggle-right-panel",
+		"close-right-panel-tab": "main.shortcut.close-right-panel-tab",
+		"toggle-session-notes": "main.shortcut.toggle-session-notes",
 		"sessions-search": "main.shortcut.sessions-search",
 		"jump-graph": "main.shortcut.jump-graph",
 		"new-session": "main.shortcut.new-session",
@@ -180,9 +230,10 @@ function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 	} as const;
 	const headingId = useId();
 	const { rows: pluginRows } = usePluginShortcutRows();
-	const scopes = ["global", "chat", "graph"] as const;
+	const scopes = ["global", "right-panel", "chat", "graph"] as const;
 	const scopeLabels: Record<(typeof scopes)[number], string> = {
 		global: t("main.global"),
+		"right-panel": t("main.rightPanel"),
 		chat: t("main.chat"),
 		graph: t("main.graphView"),
 	};

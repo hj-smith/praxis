@@ -28,6 +28,8 @@ export const PATHS = {
 	data: DATA_ROOT,
 	/** Chat sessions (AI SDK UIMessage transcripts, one JSON file per chat). */
 	chats: path.join(/* turbopackIgnore: true */ DATA_ROOT, "chats"),
+	/** Per-session local Markdown notes (one <chatId>.md per chat, never sent to the model). */
+	sessionNotes: path.join(/* turbopackIgnore: true */ DATA_ROOT, "session-notes"),
 	graph: path.join(/* turbopackIgnore: true */ DATA_ROOT, "graph"),
 	/** Mission-driven deliverable studio records (one JSON file per mission). */
 	missions: path.join(/* turbopackIgnore: true */ DATA_ROOT, "missions"),

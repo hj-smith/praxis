@@ -360,20 +360,18 @@ describe("dispatch card rendering (the tool-call ack box)", () => {
 });
 
 describe("steer card rendering (the delivered artifact)", () => {
-	it("renders a sandboxed demo iframe (allow-scripts, NO allow-same-origin) with the bridge injected", () => {
+	it("renders a compact demo summary card by default without starting an iframe or showing verification notes", () => {
 		const steer = buildSubagentSteer(
 			{ id: "jd", kind: "demo", toolCallId: "cd" },
-			{ title: "Damped oscillator", html: DEMO_HTML, tested: true },
+			{ title: "Damped oscillator", html: DEMO_HTML, tested: true, notes: "Verification notes for teacher" },
 		);
 		const html = renderToStaticMarkup(<SubagentSteerCard message={projectNative([steer])[0] as never} />);
-		assert.match(html, /sandbox="allow-scripts"/);
-		assert.ok(!html.includes("allow-same-origin"), "never allow-same-origin");
-		assert.match(html, /demo-resize/);
-		assert.match(html, /demo-error/);
+		assert.match(html, /data-testid="demo-preview"/);
 		assert.match(html, /Damped oscillator/);
 		assert.match(html, /interactive demo/i);
-		// the model-facing protocol text never renders for the learner
+		assert.ok(!html.includes("<iframe"), "compact card does not auto-mount an iframe");
 		assert.ok(!html.includes("do NOT wait"), "no protocol glue in the bubble");
+		assert.ok(!html.includes("Verification notes for teacher"), "no verification notes in the bubble");
 	});
 
 	it("renders the demo failure note with no iframe when the build FAILED", () => {
@@ -514,7 +512,7 @@ describe("artifact chrome — scrollbar, invert toggles, downloads (release poli
 			await act(async () => root.render(
 				<ChatActionsContext.Provider value={{ chatId: "chat_artifacts", syncFromServer: async () => {}, sendText() {}, openSetup() {} }}>
 					<VisualOutputCard messageId="figure" output={{ svg: '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>' }} />
-					<DemoOutputCard messageId="demo" output={{ html: DEMO_HTML, title: "Wave interference" }} />
+					<DemoOutputCard messageId="demo" initialDisplay="inline" output={{ html: DEMO_HTML, title: "Wave interference" }} />
 				</ChatActionsContext.Provider>,
 			));
 			const [figure, demo] = [...dom.document.querySelectorAll('button[role="switch"]')];
@@ -537,18 +535,29 @@ describe("artifact chrome — scrollbar, invert toggles, downloads (release poli
 			for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
 		}
 	});
-	it("demo iframe: scrolling OFF (the bridge auto-sizes; a scrollable iframe traps the wheel) and the invert + download buttons render", () => {
-		const steer = buildSubagentSteer(
-			{ id: "jd3", kind: "demo", toolCallId: "cd3" },
-			{ title: "Wave interference", html: DEMO_HTML, tested: true },
-		);
-		const html = renderToStaticMarkup(<SubagentSteerCard message={projectNative([steer])[0] as never} />);
-		assert.match(html, /scrolling="no"/, "no internal scrollbar — the wheel chains to the session");
-		assert.match(html, /toggle-invert-demo-brightness/, "the invert switch (house Toggle)");
-		assert.match(html, /data-testid="demo-download"/);
-		assert.ok(!html.includes("hue-rotate"), "inversion is OFF by default — a manual toggle only");
-		assert.match(html, /interactive demo/, "the kind label lives in the caption header");
-		assert.match(html, /Wave interference/, "the title rides beside the kind label");
+	it("demo iframe (inline): scrolling OFF (the bridge auto-sizes; a scrollable iframe traps the wheel) and the invert + download buttons render", async () => {
+		const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+		const globals = { window: dom.window, document: dom.document, IS_REACT_ACT_ENVIRONMENT: true };
+		const saved = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+		Object.assign(globalThis, globals);
+		const root = createRoot(dom.document.querySelector("#root")!);
+		try {
+			await act(async () => root.render(
+				<DemoOutputCard messageId="jd3" initialDisplay="inline" output={{ title: "Wave interference", html: DEMO_HTML, tested: true }} />,
+			));
+			const html = dom.document.querySelector("#root")!.innerHTML;
+			assert.match(html, /sandbox="allow-scripts"/);
+			assert.ok(!html.includes("allow-same-origin"), "never allow-same-origin");
+			assert.match(html, /scrolling="no"/, "no internal scrollbar — the wheel chains to the session");
+			assert.match(html, /toggle-invert-demo-brightness/, "the invert switch (house Toggle)");
+			assert.match(html, /data-testid="demo-download"/);
+			assert.ok(!html.includes("hue-rotate"), "inversion is OFF by default — a manual toggle only");
+			assert.match(html, /interactive demo/i, "the kind label lives in the caption header");
+			assert.match(html, /Wave interference/, "the title rides beside the kind label");
+		} finally {
+			await act(async () => root.unmount());
+			for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
+		}
 	});
 
 	it("figure card: invert + download buttons; NO fullscreen button without a chat page (the context is null there)", () => {

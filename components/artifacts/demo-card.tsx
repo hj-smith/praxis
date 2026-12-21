@@ -1,31 +1,25 @@
 "use client";
-import { useT } from "@/lib/i18n";
 
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { DownloadIcon } from "lucide-react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { DownloadIcon, PanelRightIcon, Rows3Icon, SparklesIcon, XIcon } from "lucide-react";
+import { useT } from "@/lib/i18n";
 import { Toggle } from "@/components/settings/controls";
 import { InvertDiscIcon } from "@/components/artifacts/invert-disc";
 import { ChatActionsContext } from "@/components/chat";
 import { downloadFile, slugFilename } from "@/components/artifacts/download";
 import { DispatchCard } from "@/components/artifacts/dispatch-card";
 import { useArtifactInversion } from "@/components/artifacts/visual-card";
+import { moveNodePreservingState, useOptionalRightPanel } from "@/components/right-panel-state";
 import type { ArtifactPartProps, DemoResult } from "@/src/core";
 
 /**
- * Demo artifact card (W6): while the part is input-available, a job activity
- * card (the chat view's jobs feed — the job-card idiom); when output-available, the demo
- * runs in a SANDBOXED iframe (sandbox="allow-scripts", no allow-same-origin →
- * no access to app storage/cookies/DOM).
- *
- * The bridge script (contracts.ts "Demo iframe bridge") is auto-injected into
- * every demo by buildDemoSrcDoc — never the model's job: ResizeObserver →
- * postMessage {type:"demo-resize",height} (parent sizes the iframe) and
- * window.onerror → {type:"demo-error",message} (error chip on the card, with
- * a "Send to teacher" button that feeds the error back into the lesson — the
- * fix loop).
- *
- * Bridge message handling is a pure function (reduceDemoBridgeState) so
- * tests cover it without a DOM.
+ * Demo artifact card (W6 + ZX-M60): while the part is input-available, a job
+ * activity card; when delivered, defaults to a compact summary card in the
+ * transcript so tall interactive demos don't push the conversation away.
+ * Clicking opens the demo in an independent tab of the shared right panel
+ * (remembered per session), with one-click switching between inline and
+ * right-panel while preserving live demo state.
  */
 
 // ─── bridge injection + message handling (pure, testable) ───────────────────
@@ -80,27 +74,27 @@ export function reduceDemoBridgeState(state: DemoBridgeState, data: unknown): De
 	return state;
 }
 
+export function demoTabId(title: string, messageId?: string): string {
+	return `demo:${messageId || slugFilename(title)}`;
+}
+
 // ─── the demo card ──────────────────────────────────────────────────────────
 
-/** The demo tool-call box: the part's output is the dispatch ack — the box
- * is the DispatchCard (live status via the chat view's jobs feed). The demo
- * itself renders from the steer message via DemoOutputCard. */
 export function DemoCard({ part }: ArtifactPartProps) {
 	if (part.state !== "output-available") return null;
 	return <DispatchCard toolCallId={part.toolCallId} kind="demo" />;
 }
 
-/** The demo artifact — exported: the steer card renders the delivered
- *  result. `messageId` + `initialInverted` carry the PERSISTED invert
- *  switch (details.ui.inverted via the artifact-ui route, owner 2026-10-07). */
 export function DemoOutputCard({
 	output,
 	messageId,
 	initialInverted = false,
+	initialDisplay = "compact",
 }: {
 	output: unknown;
 	messageId?: string;
 	initialInverted?: boolean;
+	initialDisplay?: "compact" | "inline";
 }) {
 	const t = useT();
 	const result = output as DemoResult | undefined;
@@ -124,7 +118,215 @@ export function DemoOutputCard({
 		);
 	}
 	return (
-		<DemoFrame title={result.title} html={result.html} messageId={messageId} initialInverted={initialInverted} />
+		<DemoPresentation
+			title={result.title}
+			html={result.html}
+			messageId={messageId}
+			initialInverted={initialInverted}
+			initialDisplay={initialDisplay}
+		/>
+	);
+}
+
+const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+const noopSubscribe = () => () => {};
+
+function DemoPresentation({
+	title,
+	html,
+	messageId,
+	initialInverted,
+	initialDisplay,
+}: {
+	title: string;
+	html: string;
+	messageId?: string;
+	initialInverted: boolean;
+	initialDisplay: "compact" | "inline";
+}) {
+	const t = useT();
+	const rightPanel = useOptionalRightPanel();
+	const tabId = useMemo(() => demoTabId(title, messageId), [title, messageId]);
+	const [mode, setMode] = useState<"compact" | "panel" | "inline">(initialDisplay);
+	const [portalHost, setPortalHost] = useState<HTMLDivElement | null>(null);
+	const inlineSlotRef = useRef<HTMLDivElement | null>(null);
+	const restoredRef = useRef(false);
+
+	const panelSnapshot = useSyncExternalStore(
+		rightPanel ? rightPanel.subscribe : noopSubscribe,
+		() => rightPanel?.getSnapshot() ?? null,
+		() => null,
+	);
+	const panelSlot = useSyncExternalStore(
+		rightPanel ? rightPanel.subscribeSlots : noopSubscribe,
+		() => rightPanel?.getSlot(tabId) ?? null,
+		() => null,
+	);
+
+	const showInline = useCallback(() => {
+		if (rightPanel) rightPanel.closeTab(tabId, { silent: true });
+		setMode("inline");
+	}, [rightPanel, tabId]);
+
+	const openInRightPanel = useCallback((opts?: { activate?: boolean; show?: boolean }) => {
+		if (!rightPanel) {
+			setMode("inline");
+			return;
+		}
+		rightPanel.openTab({
+			id: tabId,
+			kind: "demo",
+			title,
+			headerAction: {
+				label: t("main.demoShowInline"),
+				title: t("main.demoShowInline"),
+				testId: "demo-show-inline",
+				onClick: showInline,
+			},
+		}, opts);
+		setMode("panel");
+	}, [rightPanel, tabId, title, t, showInline]);
+
+	const closeInline = useCallback(() => {
+		setMode("compact");
+	}, []);
+
+	// Keep the headerAction label fresh if locale changes while docked.
+	useEffect(() => {
+		if (mode !== "panel" || !rightPanel) return;
+		rightPanel.updateTab(tabId, {
+			title,
+			headerAction: {
+				label: t("main.demoShowInline"),
+				title: t("main.demoShowInline"),
+				testId: "demo-show-inline",
+				onClick: showInline,
+			},
+		});
+	}, [mode, rightPanel, tabId, title, t, showInline]);
+
+	// Restore previously open demo tabs for this session once hydrated.
+	useEffect(() => {
+		if (!rightPanel || !panelSnapshot?.hydrated || restoredRef.current) return;
+		restoredRef.current = true;
+		if (rightPanel.shouldRestoreTab(tabId)) {
+			const wasActive = rightPanel.getRestoredActiveTabId() === tabId;
+			openInRightPanel({ activate: wasActive, show: false });
+		}
+	}, [rightPanel, panelSnapshot?.hydrated, tabId, openInRightPanel]);
+
+	// Sync when the user closes this demo tab from the right panel (X or Ctrl+W).
+	useEffect(() => {
+		if (!rightPanel) return;
+		return rightPanel.onTabClosed((closed) => {
+			if (closed.id === tabId) setMode("compact");
+		});
+	}, [rightPanel, tabId]);
+
+	// Create one persistent portal host while live (panel or inline) so switching
+	// between panel and inline moves the live DOM node without unmounting React state.
+	useIsoLayoutEffect(() => {
+		if (mode === "compact") {
+			if (portalHost) {
+				portalHost.remove();
+				setPortalHost(null);
+			}
+			return;
+		}
+		if (!portalHost && typeof document !== "undefined") {
+			const div = document.createElement("div");
+			div.dataset.demoPortalHost = tabId;
+			div.className = "flex min-h-0 min-w-0 flex-1 flex-col";
+			setPortalHost(div);
+		}
+	}, [mode, portalHost, tabId]);
+
+	// Attach portalHost into either the right-panel slot or the inline slot.
+	useIsoLayoutEffect(() => {
+		if (!portalHost) return;
+		if (mode === "panel" && panelSlot) {
+			moveNodePreservingState(portalHost, panelSlot);
+		} else if (mode === "inline" && inlineSlotRef.current) {
+			moveNodePreservingState(portalHost, inlineSlotRef.current);
+		}
+	}, [portalHost, mode, panelSlot]);
+
+	// Clean up portalHost on unmount.
+	useEffect(() => {
+		return () => {
+			portalHost?.remove();
+		};
+	}, [portalHost]);
+
+	const openInPanelNow = mode === "panel";
+	const activeInPanel = openInPanelNow && panelSnapshot?.visible === true && panelSnapshot.activeTabId === tabId;
+
+	return (
+		<>
+			{mode === "inline" ? (
+				<div ref={inlineSlotRef} data-testid="demo-inline-host" className="w-full" />
+			) : (
+				<div
+					data-testid="demo-preview"
+					className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-4 py-3 text-card-foreground transition-colors ${
+						activeInPanel ? "border-primary/50" : "border-border hover:border-muted-foreground/50"
+					}`}
+				>
+					<button
+						type="button"
+						data-testid="demo-open-panel"
+						aria-label={t("main.demoOpenInPanelAria", { title })}
+						onClick={() => openInRightPanel({ activate: true, show: true })}
+						className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+					>
+						<span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent text-foreground">
+							<SparklesIcon className="size-3.5" aria-hidden="true" />
+						</span>
+						<span className="min-w-0 flex-1">
+							<span className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+								{t("graph.interactive.demo2")}
+								{openInPanelNow ? ` · ${t("main.demoOpenBadge")}` : ""}
+							</span>
+							<span className="block truncate text-sm font-medium text-foreground">{title}</span>
+						</span>
+					</button>
+					<div className="flex shrink-0 items-center gap-1.5">
+						<button
+							type="button"
+							data-testid="demo-preview-inline"
+							onClick={showInline}
+							className="inline-flex items-center gap-1 rounded-md border border-border/80 px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						>
+							<Rows3Icon className="size-3" aria-hidden="true" />
+							{t("main.demoShowInline")}
+						</button>
+						<button
+							type="button"
+							data-testid="demo-preview-panel"
+							onClick={() => openInRightPanel({ activate: true, show: true })}
+							className="inline-flex items-center gap-1 rounded-md border border-border bg-accent/60 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+						>
+							<PanelRightIcon className="size-3" aria-hidden="true" />
+							{openInPanelNow ? t("main.demoFocusPanel") : t("main.demoOpenRight")}
+						</button>
+					</div>
+				</div>
+			)}
+
+			{portalHost && createPortal(
+				<DemoFrame
+					title={title}
+					html={html}
+					messageId={messageId}
+					initialInverted={initialInverted}
+					docked={mode === "panel"}
+					canPin={rightPanel !== null}
+					onPinToSide={() => openInRightPanel({ activate: true, show: true })}
+					onCollapseInline={closeInline}
+				/>,
+				portalHost,
+			)}
+		</>
 	);
 }
 
@@ -133,11 +335,19 @@ function DemoFrame({
 	html,
 	messageId,
 	initialInverted = false,
+	docked = false,
+	canPin = false,
+	onPinToSide,
+	onCollapseInline,
 }: {
 	title: string;
 	html: string;
 	messageId?: string;
 	initialInverted?: boolean;
+	docked?: boolean;
+	canPin?: boolean;
+	onPinToSide?: () => void;
+	onCollapseInline?: () => void;
 }) {
 	const t = useT();
 	const actions = useContext(ChatActionsContext);
@@ -148,8 +358,6 @@ function DemoFrame({
 
 	useEffect(() => {
 		const onMessage = (event: MessageEvent) => {
-			// Only messages from THIS demo's iframe (the sandbox gives it an
-			// opaque origin; the window reference still matches).
 			if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
 			setState((prev) => reduceDemoBridgeState(prev, event.data));
 		};
@@ -157,71 +365,108 @@ function DemoFrame({
 		return () => window.removeEventListener("message", onMessage);
 	}, []);
 
+	const controls = (
+		<div className="flex shrink-0 items-center gap-1.5" data-testid="demo-actions">
+			{!docked && canPin && onPinToSide && (
+				<button
+					type="button"
+					data-testid="demo-pin-to-side"
+					title={t("main.demoPinToSide")}
+					onClick={onPinToSide}
+					className="inline-flex items-center gap-1 rounded-md border border-border/80 px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+				>
+					<PanelRightIcon className="size-3" aria-hidden="true" />
+					{t("main.demoPinToSide")}
+				</button>
+			)}
+			<Toggle
+				checked={inverted}
+				disabled={saving}
+				onChange={toggleInverted}
+				label={t("graph.invert.demo.brightness")}
+				title={t("graph.invert.colors")}
+				discIcon={<InvertDiscIcon className="size-3" />}
+			/>
+			<button
+				type="button"
+				aria-label={t("graph.download.demo.as.html")}
+				title={t("graph.download.as.html")}
+				onClick={() => downloadFile(`${slugFilename(title)}.html`, html, "text/html")}
+				data-testid="demo-download"
+				className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+			>
+				<DownloadIcon className="size-3.5" />
+			</button>
+			{!docked && onCollapseInline && (
+				<button
+					type="button"
+					aria-label={t("main.close")}
+					title={t("main.close")}
+					data-testid="demo-collapse-inline"
+					onClick={onCollapseInline}
+					className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+				>
+					<XIcon className="size-3.5" />
+				</button>
+			)}
+		</div>
+	);
+
 	return (
-		<div className="rounded-xl border bg-card p-4 text-card-foreground" data-testid="demo-card">
-			{/* Caption header (owner, 2026-10-07): kind label + title in the
-			   label's size/tracking (title normal-case, foreground) — the
-			   figure card's grammar plus a name. Switch + download far right. */}
-			<div className="flex items-center justify-between gap-2">
-				<div className="flex min-w-0 items-baseline gap-2">
-					<span className="shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-						{t("graph.interactive.demo2")}
-					</span>
-					<span className="truncate text-xs font-medium tracking-wide text-foreground">{title}</span>
+		<div
+			className={docked
+				? "flex min-h-0 flex-1 flex-col bg-background text-card-foreground"
+				: "rounded-xl border bg-card p-4 text-card-foreground"}
+			data-testid="demo-card"
+			data-demo-docked={docked ? "true" : "false"}
+		>
+			{!docked && (
+				<div className="flex items-center justify-between gap-2">
+					<div className="flex min-w-0 items-baseline gap-2">
+						<span className="shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+							{t("graph.interactive.demo2")}
+						</span>
+						<span className="truncate text-xs font-medium tracking-wide text-foreground">{title}</span>
+					</div>
+					{controls}
 				</div>
-				<div className="flex shrink-0 items-center gap-1.5">
-					<Toggle
-						checked={inverted}
-						disabled={saving}
-						onChange={toggleInverted}
-						label={t("graph.invert.demo.brightness")}
-						title={t("graph.invert.colors")}
-						discIcon={<InvertDiscIcon className="size-3" />}
-					/>
-					<button
-						type="button"
-						aria-label={t("graph.download.demo.as.html")}
-						title={t("graph.download.as.html")}
-						onClick={() => downloadFile(`${slugFilename(title)}.html`, html, "text/html")}
-						data-testid="demo-download"
-						className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-					>
-						<DownloadIcon className="size-3.5" />
-					</button>
-				</div>
-			</div>
+			)}
 			{state.error && (
-				<DemoErrorChip
-					title={title}
-					message={state.error}
-					onSend={actions ? () => actions.sendText(`The demo "${title}" threw an error: ${state.error}`) : undefined}
-				/>
+				<div className={docked ? "px-3 pt-2" : ""}>
+					<DemoErrorChip
+						title={title}
+						message={state.error}
+						onSend={actions ? () => actions.sendText(`The demo "${title}" threw an error: ${state.error}`) : undefined}
+					/>
+				</div>
 			)}
 			<iframe
 				ref={iframeRef}
 				title={title}
-				// allow-scripts ONLY — no allow-same-origin: the demo can run code
-				// but never touch the app's storage, cookies, or DOM.
 				sandbox="allow-scripts"
 				srcDoc={srcDoc}
-				// scrolling OFF (owner, 2026-10-07): the bridge auto-sizes the
-				// iframe to its content, so an internal scrollbar can only appear
-				// before the first resize lands — and a scrollable iframe TRAPS
-				// the wheel (session scrolling stalls over the demo). With
-				// scrolling disabled the wheel chains straight to the session.
-				scrolling="no"
-				className="mt-2 w-full rounded-lg border bg-white"
-				// content-box: the bridge reports the CONTENT height — with the
-				// preflight's border-box the 2px border would eat into it and clip
-				// the bottom of the demo (smoke finding, 2026-10-07).
+				scrolling={docked ? "auto" : "no"}
+				className={docked
+					? "min-h-0 w-full flex-1 border-0 bg-white"
+					: "mt-2 w-full rounded-lg border bg-white"}
 				style={{
-					height: state.height ?? 360,
-					boxSizing: "content-box",
+					height: docked ? undefined : state.height ?? 360,
+					boxSizing: docked ? undefined : "content-box",
 					filter: inverted ? "invert(1) hue-rotate(180deg)" : undefined,
 				}}
 				data-testid="demo-iframe"
 			/>
-			{saveError && <p role="alert" className="mt-1 break-words text-xs text-error">{t("graph.invert.saveFailed", { reason: saveError })}</p>}
+			{docked && (
+				<div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-3 py-1.5">
+					<span className="truncate text-xs text-muted-foreground">{title}</span>
+					{controls}
+				</div>
+			)}
+			{saveError && (
+				<p role="alert" className={docked ? "px-3 pb-2 break-words text-xs text-error" : "mt-1 break-words text-xs text-error"}>
+					{t("graph.invert.saveFailed", { reason: saveError })}
+				</p>
+			)}
 		</div>
 	);
 }

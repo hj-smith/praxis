@@ -92,8 +92,12 @@ import { PlanMarginalia, PlanWindow, planExists, usePlanProgressLabel } from "@/
 
 const ROUTE_PANEL_KEY = "lh.routePanel";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
-import { ArrowRightIcon, BookMarkedIcon, ChevronDownIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, BookMarkedIcon, ChevronDownIcon, DumbbellIcon, MessageCircleQuestionIcon, NotebookPenIcon, PanelRightOpenIcon, WaypointsIcon } from "lucide-react";
 import { LessonMemoryDialog } from "@/components/lesson-memory-dialog";
+import { RightPanel } from "@/components/right-panel";
+import { createRightPanelStore, registerActiveRightPanel, RightPanelContext } from "@/components/right-panel-state";
+import { SessionNotesPanel, type PendingNotesAppend } from "@/components/session-notes-panel";
+import { createAddToNotesAction } from "@/components/session-notes-actions";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
@@ -430,8 +434,46 @@ export function Chat({
 	const controller = useOptionalInteractionLayers();
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
 	const pathname = useAppPathname();
-	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === `/chat/${encodeURIComponent(chatId)}`, viewKey: chatId, bodyRef: sessionFindScopeRef });
-	const { manager: pluginManager } = usePlugins();
+	const rightPanel = useMemo(() => createRightPanelStore(chatId), [chatId]);
+	const rightPanelSnapshot = useSyncExternalStore(rightPanel.subscribe, rightPanel.getSnapshot, rightPanel.getSnapshot);
+	useEffect(() => {
+		rightPanel.hydrate();
+		return registerActiveRightPanel(rightPanel);
+	}, [rightPanel]);
+	useEffect(() => {
+		rightPanel.updateTab("notes", { title: t("main.sessionNotes") });
+	}, [rightPanel, t]);
+	const [pendingNotesAppend, setPendingNotesAppend] = useState<PendingNotesAppend | null>(null);
+	const notesAppendSeqRef = useRef(0);
+	const [notesFocusToken, setNotesFocusToken] = useState(0);
+	const openSessionNotes = useCallback((options?: { toggleIfActive?: boolean }) => {
+		const snap = rightPanel.getSnapshot();
+		if (options?.toggleIfActive && snap.visible && snap.activeTabId === "notes") {
+			rightPanel.hide();
+			return;
+		}
+		rightPanel.openTab({ id: "notes", kind: "notes", title: t("main.sessionNotes") }, { activate: true, show: true });
+		setNotesFocusToken((n) => n + 1);
+	}, [rightPanel, t]);
+	const handleAppendSelectionToNotes = useCallback((markdown: string) => {
+		const id = ++notesAppendSeqRef.current;
+		setPendingNotesAppend({ id, markdown });
+		rightPanel.openTab({ id: "notes", kind: "notes", title: t("main.sessionNotes") }, { activate: true, show: true });
+	}, [rightPanel, t]);
+	const handleAppendConsumed = useCallback((id: number) => {
+		setPendingNotesAppend((current) => (current?.id === id ? null : current));
+	}, []);
+	useEffect(() => {
+		const onToggleNotes = () => {
+			if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
+			openSessionNotes({ toggleIfActive: true });
+		};
+		window.addEventListener(kbdEventForChat("toggle-session-notes"), onToggleNotes);
+		return () => window.removeEventListener(kbdEventForChat("toggle-session-notes"), onToggleNotes);
+	}, [controller, openSessionNotes]);
+
+	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === `/chat/${encodeURIComponent(chatId)}`, viewKey: chatId, bodyRef: sessionFindScopeRef, rightPanel });
+	const { manager: pluginManager, snapshot: pluginsSnapshot } = usePlugins();
 	const [, submissionChanged] = useState(0);
 	const [recordSyncError, setRecordSyncError] = useState<string>();
 	const [statsSyncError, setStatsSyncError] = useState<string>();
@@ -1264,8 +1306,9 @@ export function Chat({
 	}, [toggleQuestionThread]);
 	// Advancing the lesson does not close or disable an old conversation.
 	const sideActions = useMemo(() => createSideQuestionActions({ open: openSideThread }, t), [openSideThread, t]);
+	const notesSelectionAction = useMemo(() => createAddToNotesAction({ onAdd: handleAppendSelectionToNotes }, t), [handleAppendSelectionToNotes, t]);
 	const wordActions = useMemo(() => createWordActions(t), [t]);
-	const selectionActions = useMemo(() => [citeAction, ...sideActions, ...wordActions], [citeAction, sideActions, wordActions]);
+	const selectionActions = useMemo(() => [citeAction, ...sideActions, notesSelectionAction, ...wordActions], [citeAction, sideActions, notesSelectionAction, wordActions]);
 	const router = useRouter();
 	const transcriptElementRef = useRef<HTMLElement | null>(null);
 	transcriptElementRef.current = transcriptElement;
@@ -1903,6 +1946,20 @@ export function Chat({
 
 	usePluginShortcutPage(`/chat/${encodeURIComponent(chatId)}`, captureActionContext);
 
+	// Restore pinned Drawing Pad automatically when returning to a session where it was pinned.
+	const restoredDrawingPadRef = useRef<object | null>(null);
+	const captureActionContextRef = useRef(captureActionContext);
+	captureActionContextRef.current = captureActionContext;
+	useEffect(() => {
+		if (!rightPanelSnapshot.hydrated || !rightPanelSnapshot.drawingPadPinned || !surfaceTarget || !pluginManager) return;
+		if (restoredDrawingPadRef.current === surfaceTarget) return;
+		const drawingPlugin = pluginsSnapshot.plugins.find(p => p.info.id === "drawing-pad" && p.info.enabled && p.phase === "active");
+		const drawAction = drawingPlugin?.actions.find(action => action.id === "draw");
+		if (!drawAction) return;
+		restoredDrawingPadRef.current = surfaceTarget;
+		void pluginManager.runAction("drawing-pad", drawAction, () => captureActionContextRef.current());
+	}, [rightPanelSnapshot.hydrated, rightPanelSnapshot.drawingPadPinned, surfaceTarget, pluginManager, pluginsSnapshot.plugins]);
+
 	return (
 		<ChatActionsContext.Provider
 			value={{
@@ -1912,6 +1969,7 @@ export function Chat({
 				openSetup: () => setSetupOpen(true),
 			}}
 		>
+		<RightPanelContext.Provider value={rightPanel}>
 		<SessionLanguageProvider chatId={chatId}>{/* [voice-ui] */}
 		<SceneSessionProvider chatId={chatId} messages={nativeMessages} // [voice-ui]
 			busy={status === "submitted" || status === "streaming"} // [voice-ui]
@@ -2049,6 +2107,38 @@ export function Chat({
 							<span>{t("main.lessonMemory")}</span>
 						</button>
 					</Hint>
+					<Hint label={t("main.sessionNotes")} action="toggle-session-notes" side="bottom">
+						<button
+							type="button"
+							data-testid="session-notes-chip"
+							aria-pressed={rightPanelSnapshot.visible && rightPanelSnapshot.activeTabId === "notes"}
+							onClick={(e) => {
+								blurAfterPointerClick(e);
+								openSessionNotes({ toggleIfActive: true });
+							}}
+							className={`lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground ${rightPanelSnapshot.visible && rightPanelSnapshot.activeTabId === "notes" ? "border-border bg-accent text-foreground" : "border-border/80"}`}
+						>
+							<NotebookPenIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+							<span>{t("main.sessionNotes")}</span>
+						</button>
+					</Hint>
+					{!rightPanelSnapshot.visible && rightPanelSnapshot.tabs.length > 0 && (
+						<Hint label={t("main.rightPanelShow")} action="toggle-right-panel" side="bottom">
+							<button
+								type="button"
+								data-testid="right-panel-expand"
+								aria-label={t("main.rightPanelShow")}
+								onClick={(e) => {
+									blurAfterPointerClick(e);
+									rightPanel.show();
+								}}
+								className="lh-no-drag flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border/80 px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+							>
+								<PanelRightOpenIcon className="size-3.5 shrink-0" aria-hidden />
+								<span>{rightPanelSnapshot.tabs.length}</span>
+							</button>
+						</Hint>
+					)}
 					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills
 					    with uncovered vs the chunk threshold, pulses while a run is in
 					    flight, vanishes when the graph is off. Click → the exact
@@ -2623,6 +2713,18 @@ export function Chat({
 				</SurfaceRegion>
 				</div>
 			</div>
+			<RightPanel
+				store={rightPanel}
+				onOpenNotes={() => openSessionNotes()}
+				renderNotes={() => (
+					<SessionNotesPanel
+						chatId={chatId}
+						pendingAppend={pendingNotesAppend}
+						onAppendConsumed={handleAppendConsumed}
+						autoFocusToken={notesFocusToken}
+					/>
+				)}
+			/>
 			{hasPlan ? (
 				routePanelOpen && <aside className="lh-route-panel hidden min-h-0 shrink-0 xl:flex" aria-label={t("main.plan")}>
 					<PlanWindow messages={messages} onOpen={() => setPlanOpen(true)} onClose={() => toggleRoutePanel(false)} nodeLink={planNodeLink} onFollowNode={followPlanNode} />
@@ -2653,6 +2755,7 @@ export function Chat({
 		/>
 		</SceneSessionProvider>{/* [voice-ui] */}
 		</SessionLanguageProvider>{/* [voice-ui] */}
+		</RightPanelContext.Provider>
 		</ChatActionsContext.Provider>
 	);
 }

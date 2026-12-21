@@ -1441,3 +1441,53 @@ body {
 @media (prefers-reduced-motion: reduce) {
 	.lh-brain-due:not([hidden]) { animation: none; opacity: 0.75; }
 }
+
+/* Shared right panel (ZX-M60): paint the left divider via ::before instead of
+   border-l + negative margin so fractional zoom (125%/150%) never leaks a 1px
+   horizontal page scrollbar when collapsed/hidden. */
+.lh-session-layout {
+	overflow-x: clip;
+}
+.lh-right-panel {
+	width: var(--lh-right-panel-width, 440px);
+	max-width: min(100%, 860px);
+}
+.lh-right-panel::before {
+	content: "";
+	position: absolute;
+	inset: 0 auto 0 0;
+	border-left: 1px solid var(--border);
+	pointer-events: none;
+	z-index: 1;
+}
+.lh-right-panel[hidden] {
+	display: none;
+	width: 0;
+	overflow: hidden;
+	opacity: 0;
+	pointer-events: none;
+}
+.lh-right-panel-resizer::after {
+	content: "";
+	position: absolute;
+	inset: 0 auto 0 3px;
+	width: 2px;
+	background: transparent;
+	transition: background-color 120ms ease;
+}
+.lh-right-panel-resizer:hover::after,
+.lh-right-panel-resizer:active::after {
+	background: var(--ring);
+}
+@media (width < 48rem) {
+	.lh-right-panel:not([hidden]) {
+		position: fixed;
+		inset: 0;
+		z-index: 45;
+		width: 100%;
+		max-width: 100vw;
+	}
+	.lh-right-panel::before {
+		display: none;
+	}
+}

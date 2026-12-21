@@ -297,23 +297,36 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
     else if (reason === "ink") { applyScheduledInk(); renderChrome(); syncInk(); }
     else render();
   };
+  let preparation: AbortController | undefined;
+  const isSheetVisible = () => !disposed && !signal.aborted && viewport.isConnected && viewport.clientWidth > 0 && viewport.clientHeight > 0 && !viewport.closest("[hidden],[inert]");
+  const visibility = typeof MutationObserver !== "undefined"
+    ? new MutationObserver(() => { if (preparing) prepareVisibleSheet(); })
+    : undefined;
+  if (preparing && visibility && root.ownerDocument?.documentElement) {
+    visibility.observe(root.ownerDocument.documentElement, { subtree: true, attributes: true, attributeFilter: ["hidden", "inert"] });
+  }
   const unsubscribe = sheets.onChange(changed);
-  const resize = new ResizeObserver(render); resize.observe(viewport);
+  const resize = new ResizeObserver(() => { render(); if (preparing) prepareVisibleSheet(); }); resize.observe(viewport);
   const dispose = () => {
     if (disposed) return;
-    disposed = true; flush(); pointerId = undefined; cancelInk();
-    unsubscribe(); resize.disconnect(); referenceMount?.dispose(); clearFailureButtons();
+    disposed = true; preparation?.abort(); flush(); pointerId = undefined; cancelInk();
+    unsubscribe(); resize.disconnect(); visibility?.disconnect(); referenceMount?.dispose(); clearFailureButtons();
     for (const button of buttons) button.dispose();
     signal.removeEventListener("abort", dispose); root.remove();
   };
   signal.addEventListener("abort", dispose, { once: true });
   async function prepare() {
+    if (preparation) return;
+    if (!isSheetVisible()) return;
+    const attempt = preparation = new AbortController();
+    const captureSignal = AbortSignal.any([signal, attempt.signal]);
     preparing = true; failure = undefined; render();
     const content = referenceFor(input);
     const backgroundColor = getComputedStyle(root).backgroundColor;
     try {
-      await frame(signal);
-      signal.throwIfAborted();
+      await frame(captureSignal);
+      captureSignal.throwIfAborted();
+      if (!isSheetVisible()) return;
       const width = viewport.clientWidth, height = viewport.clientHeight;
       let slots: HTMLElement[] = [];
       if (content) {
@@ -322,16 +335,18 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
         // independent of the viewport. Freeze that wrapping once for this sheet.
         reference.setAttribute("aria-hidden", "true");
         root.append(reference);
-        referenceMount = mountReference(reference, ctx, content, signal); slots = referenceMount.slots;
+        referenceMount = mountReference(reference, ctx, content, captureSignal); slots = referenceMount.slots;
       }
       const palette = appPalette().key;
-      const sheet = await captureBackground(reference, slots, width, height, getComputedStyle(root).backgroundColor, signal);
-      if (disposed || signal.aborted) return;
+      const sheet = await captureBackground(reference, slots, width, height, getComputedStyle(root).backgroundColor, captureSignal);
+      if (disposed || captureSignal.aborted || !isSheetVisible()) return;
       preparing = false;
+      visibility?.disconnect();
       sheets.setBackground(state, { ...sheet, reference: content, palette });
     } catch (error) {
-      if (!disposed && !signal.aborted) {
+      if (!disposed && !captureSignal.aborted && isSheetVisible()) {
         preparing = false;
+        visibility?.disconnect();
         const detail = error instanceof Error ? error.message : String(error);
         failure = pluginText("Could not prepare the drawing background: {detail}", { detail });
         if (!state.draft) {
@@ -341,9 +356,17 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
           render();
         }
       }
-    } finally { referenceMount?.dispose(); referenceMount = undefined; reference?.remove(); reference = undefined; }
+    } finally {
+      referenceMount?.dispose(); referenceMount = undefined; reference?.remove(); reference = undefined;
+      if (preparation === attempt) preparation = undefined;
+    }
+  }
+  function prepareVisibleSheet() {
+    if (!preparing || disposed || signal.aborted) return;
+    if (!isSheetVisible()) { preparation?.abort(); return; }
+    void prepare();
   }
   render();
-  if (preparing) void prepare();
+  if (preparing) prepareVisibleSheet();
   return { flush, dispose, canUseEditingShortcuts, canUndo, undo: undoHistory, togglePenEraser, selectHand };
 }

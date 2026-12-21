@@ -39,6 +39,7 @@ import { coreShortcutBindings, pluginShortcutScopeLabel, useKeymapRevision, useP
 
 const SCOPES: { scope: KeyScope; label: string }[] = [
 	{ scope: "global", label: "Global" },
+	{ scope: "right-panel", label: "Right panel" },
 	{ scope: "chat", label: "Chat" },
 	{ scope: "graph", label: "Graph" },
 ];
@@ -127,7 +128,7 @@ export function KeyboardSection() {
 				if (!actions.length) return null;
 				return (
 					<div key={scope} ref={scope === "global" ? rootRef : undefined} data-testid={`kbd-scope-${scope}`}>
-						<p className="mb-1 text-xs uppercase tracking-widest text-muted-foreground/70">{t(({ global: "settings.global", chat: "settings.chat", graph: "settings.graph" } as const)[scope])}</p>
+						<p className="mb-1 text-xs uppercase tracking-widest text-muted-foreground/70">{t(({ global: "settings.global", "right-panel": "settings.rightPanel", chat: "settings.chat", graph: "settings.graph" } as const)[scope])}</p>
 						<div className="flex flex-col gap-2">
 							{actions.map((def) => {
 								const effective = def.displayOnly ? def.binding : overrides[def.id] ?? def.binding;

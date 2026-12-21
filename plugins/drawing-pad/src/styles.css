@@ -4,7 +4,7 @@
 }
 .drawing-pad-tools {
   position: absolute; top: 0; left: 0; z-index: 1;
-  display: flex; width: max-content; max-width: calc(100% - 52px); gap: 6px; align-items: center;
+  display: flex; width: max-content; max-width: calc(100% - 148px); gap: 6px; align-items: center;
   min-height: 48px; padding: 8px 12px; overflow-x: auto; pointer-events: none;
 }
 .drawing-pad-tools > span { flex: 0 0 auto; pointer-events: auto; }

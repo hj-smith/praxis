@@ -4,22 +4,24 @@ import { useLayoutEffect, useState, useSyncExternalStore, type CSSProperties, ty
 import type { PluginSurfaceTarget } from "@/src/core";
 import { useInteractionLayers } from "./interaction-layers";
 import { findSurfaceBoundary, registerSurfaceBoundary } from "./plugin-surface-targets";
+import type { RightPanelStore } from "./right-panel-state";
 
 /** A re-entered (even hide-retained) view always receives a fresh target. */
-export function usePageSurfaceBoundary({ active, viewKey, bodyRef }: {
+export function usePageSurfaceBoundary({ active, viewKey, bodyRef, rightPanel }: {
 	active: boolean;
 	viewKey: string;
 	bodyRef: RefObject<HTMLElement | null>;
+	rightPanel?: RightPanelStore;
 }): PluginSurfaceTarget | undefined {
 	const controller = useInteractionLayers();
 	const [current, setCurrent] = useState<{ viewKey: string; target: PluginSurfaceTarget }>();
 	useLayoutEffect(() => {
 		if (!active || !bodyRef.current) return;
 		const lifetime = new AbortController();
-		const boundary = registerSurfaceBoundary(bodyRef.current, lifetime.signal, controller);
+		const boundary = registerSurfaceBoundary(bodyRef.current, lifetime.signal, controller, rightPanel);
 		setCurrent({ viewKey, target: boundary.target });
 		return () => lifetime.abort();
-	}, [active, viewKey, bodyRef, controller]);
+	}, [active, viewKey, bodyRef, controller, rightPanel]);
 	return active && current?.viewKey === viewKey && findSurfaceBoundary(current.target) ? current.target : undefined;
 }
 
