@@ -431,10 +431,15 @@ body {
 [data-session-surface] .lh-nobreak :is([data-streamdown="inline-code"], .katex) {
 	display: inline;
 }
+/* Scrollable inline-blocks fall back to their bottom edge in Chromium/WebKit,
+ * lifting short inline formulas (e.g. H2O, OH-, HA) above CJK text baselines.
+ * Inline flex keeps the true text baseline while still scrolling wide bases. */
 [data-session-surface] :is(
 	:not(.katex-display) > .katex:not(.lh-nobreak *):has(> .katex-html > .katex-base:only-child),
 	.lh-nobreak:has(> .katex:only-child > .katex-html > .katex-base:only-child, > :only-child .katex > .katex-html > .katex-base:only-child)
 ):not(:where([data-question-preview] *)) {
+	display: inline-flex;
+	align-items: baseline;
 	overflow-x: auto;
 	overflow-y: hidden;
 	white-space: nowrap;
@@ -443,6 +448,8 @@ body {
 	max-width: calc(100% + 0.4em);
 	&.lh-nobreak .katex {
 		white-space: nowrap;
+		padding: 0;
+		margin: 0;
 	}
 }
 [data-session-surface] [data-question-measure-unwrapped] :is([data-streamdown="inline-code"], :not(.katex-display) > .katex, .lh-nobreak) {
