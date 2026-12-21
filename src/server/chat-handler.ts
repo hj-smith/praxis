@@ -1161,9 +1161,20 @@ export async function handleChatInput(
 		// a streamed response, which never happens inside the constructor.
 		registerLiveAgent(chatId, constructed, input.type !== "steers" && input.type !== "continue",
 			input.type === "steers" ? new Set(appends.map((message) => message.id)) : undefined);
+		let repetitionAborted = false;
+		const clearCliResumeCursors = () => {
+			getCliSessionStore().delete("antigravity", chatId);
+			getCliSessionStore().delete("claude-code", chatId);
+			retireClaudeLiveProcesses(chatId);
+		};
 		const handle = runPiTurn({
 			agent: constructed,
 			requestCycle,
+			onRepetitionAbort: (info) => {
+				repetitionAborted = true;
+				console.warn(`[chat ${chatId}] repetition loop detected (${info.blockType}, ${info.reason}); aborting turn and clearing CLI resume cursors`);
+				clearCliResumeCursors();
+			},
 			// The next-turn SDK hook covers internal calls. The steering poll
 			// supplies the same fresh cargo on the first/recovery call, with
 			// normal lifecycle events and no extra provider request.
@@ -1230,15 +1241,20 @@ export async function handleChatInput(
 						steps,
 					});
 				}
+				let lastAssistantIdx = -1;
+				for (let i = stamped.length - 1; i >= 0; i--) {
+					if (stamped[i]!.role === "assistant") { lastAssistantIdx = i; break; }
+				}
+				const lastAssistant = lastAssistantIdx >= 0 ? (stamped[lastAssistantIdx] as LhMessage & AssistantMessage) : undefined;
+				const turnErrored = repetitionAborted || lastAssistant?.stopReason === "error";
+				if (turnErrored) {
+					// Never let a repetition-aborted or errored turn leave a polluted CLI --resume cursor behind.
+					clearCliResumeCursors();
+				}
 				// Terminal tool-use turns (quiz/probe/explain/ask/problem) leave Antigravity CLI
 				// waiting on the MCP bridge; finish it in the background without blocking the card
 				// so real usage backfills onto the persisted message and --resume cursor persists.
-				if (!isAborted) {
-					let lastAssistantIdx = -1;
-					for (let i = stamped.length - 1; i >= 0; i--) {
-						if (stamped[i]!.role === "assistant") { lastAssistantIdx = i; break; }
-					}
-					const lastAssistant = lastAssistantIdx >= 0 ? (stamped[lastAssistantIdx] as LhMessage & AssistantMessage) : undefined;
+				if (!isAborted && !turnErrored) {
 					if (lastAssistant && lastAssistant.provider === ANTIGRAVITY_PROVIDER && lastAssistant.stopReason === "toolUse") {
 						const toolCallIds = lastAssistant.content.flatMap((block) => block.type === "toolCall" ? [block.id] : []);
 						const stripMeta = (msg: LhMessage): Message => {
@@ -1299,7 +1315,7 @@ export async function handleChatInput(
 				// PRACTICE (owner, 2026-10-04): practice sessions write nothing —
 				// no extraction, no graph, no coverage (v1: the session itself
 				// is the deliverable).
-				if ((!requestCycle || requestCycle.dispatched) && record.kind !== "practice" && extractionEnabled(effective.graph)) {
+				if (!turnErrored && (!requestCycle || requestCycle.dispatched) && record.kind !== "practice" && extractionEnabled(effective.graph)) {
 					// Fresh per-turn read of the graph section's chunk budget
 					// (extraction-UX redesign, 2026-09-24): the trigger compares
 					// against it and the pipeline's batches share it.
@@ -1328,7 +1344,7 @@ export async function handleChatInput(
 				// ones stay parked for the chat's next run (the registry is the
 				// stranding safety net — the agent's undrained copy died above).
 				reconcileUserSteers(chatId, stamped);
-				if (saved && process.env.NODE_ENV !== "test") kickQuestionPreparation(saved);
+				if (saved && !turnErrored && process.env.NODE_ENV !== "test") kickQuestionPreparation(saved);
 				// THE SETTLE KICK (owner round 14): the turn settled — if the
 				// projection is now over threshold, the summary starts in the
 				// background, INSIDE the learner's reading/answering pause
@@ -1338,7 +1354,7 @@ export async function handleChatInput(
 				// beneath-threshold record is a silent no-op. Skipped under
 				// tests (the extraction precedent — scripted chats are
 				// fixtures; the service itself is pinned directly).
-				if (process.env.NODE_ENV !== "test" && (!requestCycle || requestCycle.dispatched)) {
+				if (!turnErrored && process.env.NODE_ENV !== "test" && (!requestCycle || requestCycle.dispatched)) {
 					kickStationMemoryFreeze(() => {
 						const fresh = effectiveSettings();
 						const spec = resolveConversationSpec(stores.chatStore.getChat(chatId)?.settings, fresh.models.strong);

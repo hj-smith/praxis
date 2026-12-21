@@ -713,7 +713,7 @@ class ClaudeProcess implements LiveProcess {
 		if (this.finishing) {
 			if (event.type === "resultSuccess") {
 				if (event.sessionId) this.cliSessionId = event.sessionId;
-				this.persistSessionCursor();
+				if (this.turn.getMessage().stopReason === "stop") this.persistSessionCursor();
 				this.stopChild();
 			}
 			return;

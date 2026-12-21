@@ -505,7 +505,7 @@ export function createAntigravityStream(
 				if (code === 0 && result?.ok) {
 					const activeTurn = turn;
 					activeTurn?.finish(result.response, result.usage);
-					if (activeTurn && options?.sessionId && conversationId) {
+					if (activeTurn && activeTurn.getMessage().stopReason === "stop" && options?.sessionId && conversationId) {
 						store().set({
 							provider: "antigravity",
 							key: options.sessionId,

@@ -2,6 +2,7 @@ import type { Agent, AgentEvent, AgentMessage } from "@earendil-works/pi-agent-c
 import { ToolCallIdUniquifier } from "./call-ids.ts";
 import type { ChatGPTRequestCycle } from "../../agent/chatgpt-request-cycle.ts";
 import { pluginQuestionLedgerFor } from "../../agent/plugin-question-tools.ts";
+import { createRepetitionStreamGuard, REPETITION_ABORT_MESSAGE } from "../../core/repetition-guard.ts";
 
 /**
  * THE NATIVE WIRE (Wave D, owner-approved 2026-09-26): one agent turn, streamed
@@ -103,6 +104,8 @@ export interface PiTurnSpec {
 	/** The coalescing window for update fan-out (COMPACTION LAW above).
 	 *  Defaults to 100ms; tests tighten it. */
 	updateFlushMs?: number;
+	/** Called immediately when the streaming repetition guard triggers and aborts the turn. */
+	onRepetitionAbort?: (info: { reason: string; trimIndex: number; blockType: "text" | "thinking" }) => void;
 }
 
 /** One view onto a running turn: push() replays/streams an event, done()
@@ -128,9 +131,54 @@ export interface PiTurnHandle {
 }
 
 export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
-	const { agent, onError, onFinish, onSettleError, onSettleFailure, usedToolCallIds, updateFlushMs = 100, requestCycle } = spec;
+	const { agent, onError, onFinish, onSettleError, onSettleFailure, onRepetitionAbort, usedToolCallIds, updateFlushMs = 100, requestCycle } = spec;
 	const uniquifier = usedToolCallIds ? new ToolCallIdUniquifier(usedToolCallIds) : undefined;
 	const questions = pluginQuestionLedgerFor(agent);
+
+	type AssistantContentBlock = { type: string; text?: string; thinking?: string };
+	interface RepetitionHitState {
+		blockIndex: number;
+		blockType: "text" | "thinking";
+		trimIndex: number;
+		reason: string;
+	}
+	const repetitionGuard = createRepetitionStreamGuard();
+	let repetitionHit: RepetitionHitState | undefined;
+
+	const applyRepetitionTrim = (message: AgentMessage, hit: RepetitionHitState, finalize: boolean): AgentMessage => {
+		const record = message as { role?: string; content?: unknown };
+		if (record.role !== "assistant" || !Array.isArray(record.content)) return message;
+		const blocks = record.content as AssistantContentBlock[];
+		const trimmedContent: unknown[] = [];
+		for (let i = 0; i <= Math.min(hit.blockIndex, blocks.length - 1); i++) {
+			const block = blocks[i]!;
+			if (i < hit.blockIndex) {
+				trimmedContent.push(block);
+			} else if (hit.blockType === "text" && block.type === "text" && typeof block.text === "string") {
+				trimmedContent.push({ ...block, text: block.text.slice(0, hit.trimIndex) });
+			} else if (hit.blockType === "thinking" && block.type === "thinking" && typeof block.thinking === "string") {
+				trimmedContent.push({ ...block, thinking: block.thinking.slice(0, hit.trimIndex) });
+			} else {
+				trimmedContent.push(block);
+			}
+		}
+		return {
+			...message,
+			content: trimmedContent,
+			...(finalize ? { stopReason: "error", errorMessage: REPETITION_ABORT_MESSAGE } : {}),
+		} as AgentMessage;
+	};
+
+	const sanitizeLastAssistant = (messages: readonly AgentMessage[], hit: RepetitionHitState): AgentMessage[] => {
+		const copy = [...messages];
+		for (let i = copy.length - 1; i >= 0; i--) {
+			if ((copy[i] as { role?: string }).role === "assistant") {
+				copy[i] = applyRepetitionTrim(copy[i]!, hit, true);
+				break;
+			}
+		}
+		return copy;
+	};
 
 	let settled = false;
 	let sawAbort = false;
@@ -235,7 +283,9 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 		try {
 			const settled_ = [...agent.state.messages].filter((m) => (m as { role?: string }).role !== "system");
 			const mapped = (uniquifier?.remapSettled(settled_) as AgentMessage[]) ?? settled_;
-			onFinish(questions?.settled(settled_, mapped) ?? mapped, sawAbort);
+			const withQuestions = questions?.settled(settled_, mapped) ?? mapped;
+			const finalMessages = repetitionHit ? sanitizeLastAssistant(withQuestions, repetitionHit) : withQuestions;
+			onFinish(finalMessages, sawAbort);
 		} catch (err) {
 			console.error("[turn] settlement failed:", err instanceof Error ? err.name : typeof err);
 			try { onSettleFailure?.(err, reportedErrorText); }
@@ -249,6 +299,37 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 
 	const handle = (event: AgentEvent) => {
 		if (settled) return;
+		if (event.type === "message_start") {
+			if (repetitionHit) return;
+			repetitionGuard.reset();
+		}
+		if (event.type === "message_update") {
+			// Drop any trailing provider chunks buffered after the repetition guard already aborted.
+			if (repetitionHit) return;
+			const msg = event.message as { role?: string; content?: unknown } | undefined;
+			if (msg?.role === "assistant" && Array.isArray(msg.content)) {
+				const blocks = msg.content as AssistantContentBlock[];
+				for (let i = 0; i < blocks.length; i++) {
+					const block = blocks[i]!;
+					const blockType = block.type === "text" ? "text" : block.type === "thinking" ? "thinking" : null;
+					const text = blockType === "text" ? block.text : blockType === "thinking" ? block.thinking : undefined;
+					if (!blockType || typeof text !== "string") continue;
+					const hit = repetitionGuard.checkBlock(i, blockType, text);
+					if (hit) {
+						repetitionHit = { blockIndex: i, blockType, trimIndex: hit.trimIndex, reason: hit.reason };
+						const mapped = uniquifier ? uniquifier.event(event) : event;
+						const uniqued = questions ? questions.wire(event, mapped) : mapped;
+						if (uniqued && uniqued.type === "message_update") {
+							send({ type: "message_update", message: applyRepetitionTrim(uniqued.message, repetitionHit, false) });
+						}
+						onRepetitionAbort?.({ reason: hit.reason, trimIndex: hit.trimIndex, blockType });
+						requestCycle?.abort();
+						agent.abort();
+						return;
+					}
+				}
+			}
+		}
 		// THE LACAN FIX: ids uniquify HERE, before any view — the one seam
 		// every consumer downstream shares. No uniquifier → verbatim.
 		const mapped = uniquifier ? uniquifier.event(event) : event;
@@ -256,13 +337,22 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 		// WIRE DIET: slim the one event pi double-stuffs — our views read
 		// `message`, never `assistantMessageEvent` (same full partial twice).
 		if (uniqued) {
-			const wire: TurnWireEvent = uniqued.type === "message_update"
+			let wire: TurnWireEvent = uniqued.type === "message_update"
 				? { type: "message_update", message: uniqued.message } : uniqued;
+			if (repetitionHit) {
+				if (wire.type === "message_end" && (wire.message as { role?: string }).role === "assistant") {
+					wire = { ...wire, message: applyRepetitionTrim(wire.message, repetitionHit, true) };
+				} else if (wire.type === "turn_end" && (wire.message as { role?: string }).role === "assistant") {
+					wire = { ...wire, message: applyRepetitionTrim(wire.message, repetitionHit, true) };
+				} else if (wire.type === "agent_end") {
+					wire = { ...wire, messages: sanitizeLastAssistant(wire.messages, repetitionHit) };
+				}
+			}
 			send(wire);
 		}
 		if (event.type === "message_end") {
 			const m = event.message as { role?: string; stopReason?: string } | undefined;
-			if (m?.role === "assistant" && m.stopReason === "aborted") sawAbort = true;
+			if (!repetitionHit && m?.role === "assistant" && m.stopReason === "aborted") sawAbort = true;
 		}
 		if (event.type === "agent_end") {
 			// Persist/report before the terminal closes every view to new frames.
@@ -289,7 +379,7 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 					handle({ type: "agent_end", messages: [...agent.state.messages] });
 					break;
 				}
-			} while (!sawAbort);
+			} while (!sawAbort && !repetitionHit);
 		} catch (err) {
 			// A loop-level failure (not a provider error — those ride the
 			// stream as stopReason "error"): surface, close, persist. If the
