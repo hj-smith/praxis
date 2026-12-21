@@ -127,10 +127,13 @@ export interface PlanWindowProps {
 	onOpen?: () => void;
 	/** Optional narrow-screen sheet close action, owned by the shell. */
 	onClose?: () => void;
+	/** Optional jump target for taught nodes. */
+	nodeLink?: (id: string) => { href: string; label: string } | undefined;
+	onFollowNode?: (href: string) => void;
 }
 
 /** Persistent session-side route. Pass the full transcript, never a windowed slice. */
-export function PlanWindow({ messages, className = "", onOpen, onClose }: PlanWindowProps) {
+export function PlanWindow({ messages, className = "", onOpen, onClose, nodeLink, onFollowNode }: PlanWindowProps) {
 	const { locale } = useI18n();
 	const labels = copy[locale];
 	const headingId = useId();
@@ -139,6 +142,12 @@ export function PlanWindow({ messages, className = "", onOpen, onClose }: PlanWi
 	const route = useMemo(() => tree ? layoutRoute(tree.nodes, tree.edges) : null, [tree]);
 	const selected = tree?.nodes.find((node) => node.id === (inspected ?? current))
 		?? tree?.nodes.find((node) => node.id === current);
+	const selectedLink = selected ? nodeLink?.(selected.id) : undefined;
+	const selectNode = (id: string) => {
+		setInspected(id);
+		const link = nodeLink?.(id);
+		if (link && onFollowNode) onFollowNode(link.href);
+	};
 	const currentNumber = route?.points.get(current ?? "")?.number;
 	const statusLabels: Record<PlanNodeStatus, string> = {
 		current: labels.current,
@@ -173,7 +182,7 @@ export function PlanWindow({ messages, className = "", onOpen, onClose }: PlanWi
 							statusOf={statusOf}
 							label={labels.map}
 							selectedNodeId={selected?.id}
-							onNodeSelect={setInspected}
+							onNodeSelect={selectNode}
 							statusLabels={statusLabels}
 						/>
 					</div>
@@ -181,7 +190,28 @@ export function PlanWindow({ messages, className = "", onOpen, onClose }: PlanWi
 						{(route.height > 336 || route.width > 360) && <span>{labels.scrollMap}</span>}
 						{onOpen && <button type="button" onClick={onOpen} className="ml-auto inline-flex items-center gap-1 rounded-sm px-1 py-1 font-medium text-foreground hover:bg-accent">{labels.openMap}<ArrowUpRight size={14} strokeWidth={1.7} aria-hidden="true" /></button>}
 					</div>
-					{selected && <section className="lh-control-detail" aria-label={selected.title} aria-live="polite" aria-atomic="true"><h4>{selected.title}</h4>{selected.summary && <p>{selected.summary}</p>}</section>}
+					{selected && (
+						<section className="lh-control-detail" aria-label={selected.title} aria-live="polite" aria-atomic="true">
+							<div className="flex items-start justify-between gap-2">
+								<h4>{selected.title}</h4>
+								{selectedLink && onFollowNode && (
+									<a
+										href={selectedLink.href}
+										onClick={(event) => {
+											if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+											event.preventDefault();
+											onFollowNode(selectedLink.href);
+										}}
+										className="inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-medium text-primary hover:bg-accent"
+									>
+										{selectedLink.label}
+										<ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
+									</a>
+								)}
+							</div>
+							{selected.summary && <p>{selected.summary}</p>}
+						</section>
+					)}
 					<div className="lh-control-descriptions">
 						<h3>{labels.controls}</h3>
 						<table className="lh-control-table">
@@ -193,7 +223,7 @@ export function PlanWindow({ messages, className = "", onOpen, onClose }: PlanWi
 									return (
 										<tr key={node.id} data-status={status} aria-current={status === "current" ? "step" : undefined}>
 											<td className="lh-control-number">{number}</td>
-											<th scope="row"><button type="button" onClick={() => setInspected(node.id)} aria-pressed={selected?.id === node.id} className={selected?.id === node.id ? "bg-accent text-foreground" : undefined}>{node.title}</button></th>
+											<th scope="row"><button type="button" onClick={() => selectNode(node.id)} aria-pressed={selected?.id === node.id} className={selected?.id === node.id ? "bg-accent text-foreground" : undefined}>{node.title}</button></th>
 											<td className="lh-control-status">
 												<span>{status === "visited" ? <Check size={13} strokeWidth={2} aria-hidden="true" /> : <Circle size={10} fill={status === "current" ? "currentColor" : "none"} strokeWidth={1.6} aria-hidden="true" />}{statusLabels[status]}</span>
 											</td>

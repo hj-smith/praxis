@@ -61,6 +61,7 @@ export * from "./math-delims.ts";
 export * from "./native-messages.ts";
 export * from "./compaction.ts";
 export * from "./lesson-memory.ts";
+export * from "./prompt-edit.ts";
 export * from "./input-events.ts";
 export { parseFilePaths, quoteFilePath, filePathLabel, isDirectoryReference, directoryReferencePath } from "./file-paths.ts";
 export type { SourceTrashEntry } from "./source-trash.ts";

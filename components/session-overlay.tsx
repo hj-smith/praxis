@@ -40,6 +40,8 @@ export interface SessionImage {
 	src: string;
 	width: number;
 	height: number;
+	label?: string;
+	opener?: HTMLButtonElement;
 }
 
 export const SessionMermaidContext = createContext<{
@@ -258,12 +260,16 @@ export function MermaidOverlay({
 			aria-label={`${mediaName} focus`}
 		>
 			<div className="mb-2 flex items-center gap-2">
-				<span className="text-sm font-medium">{t(image ? "graph.image" : "graph.diagram")}</span>
+				<span className="text-sm font-medium">{image?.label || t(image ? "graph.image" : "graph.diagram")}</span>
 				<span className="text-xs text-muted-foreground">{t("graph.from.this.lesson")}</span>
 				<Hint label={t("graph.close")} binding="escape" side="left">
 <button
 					type="button"
-					onClick={onClose}
+					onClick={() => {
+						onClose();
+						const opener = image?.opener;
+						if (opener?.isConnected) queueMicrotask(() => opener.focus({ preventScroll: true }));
+					}}
 					aria-label={t("graph.close")}
 					data-testid="mermaid-overlay-close"
 					className="ml-auto rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -312,7 +318,7 @@ export function MermaidOverlay({
 							{image ? (
 								// Reuse the figure viewport without re-encoding or inverting raster bytes.
 								// eslint-disable-next-line @next/next/no-img-element
-								<img src={image.src} alt={t("upstream.submittedImage")} draggable={false} className="block h-auto w-full" />
+								<img src={image.src} alt={image.label ?? t("upstream.submittedImage")} draggable={false} className="block h-auto w-full" />
 							) : rawSvg !== undefined ? (
 								<div
 									data-lh-overlay-chart

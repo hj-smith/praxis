@@ -39,6 +39,7 @@ import type { ChatSettings } from "./contracts/chat.ts";
 import { isSearchEngineId, type SearchEngineId } from "./search.ts";
 import { isDictationLanguage, type DictationLanguage } from "./dictation.ts";
 import type { FileAccessSettings, FileAccessSettingsResult } from "./file-access.ts";
+import type { KeyAction } from "./keyboard.ts";
 import { COLOR_OVERRIDE_KEYS, isThemeId, sanitizeBuiltinThemeSettings, type AppearanceColorOverrides, type ThemeColors } from "./themes.ts";
 
 /** The schema version this code understands. Bump ONLY for breaking shape
@@ -437,6 +438,15 @@ export interface MdRenderingSettings {
 	italicColor?: string | null;
 }
 
+export const DISCLOSURES = {
+	userThinking: { expandByDefault: true, action: "toggle-user-thinking", label: "Your thinking" },
+	why: { expandByDefault: false, action: "toggle-why", label: "Why & reference answers" },
+} as const satisfies Record<string, { expandByDefault: boolean; action: KeyAction; label: string }>;
+
+export type DisclosureKind = keyof typeof DISCLOSURES;
+export const DISCLOSURE_KINDS = Object.keys(DISCLOSURES) as DisclosureKind[];
+export type ExpandByDefaultSettings = Record<DisclosureKind, boolean>;
+
 /** Appearance settings — theme, color overrides, type, markdown emphasis. */
 export interface AppearanceSettings {
 	language?: "auto" | "en" | "zh-CN";
@@ -477,6 +487,7 @@ export interface AppearanceSettings {
 	/** Native questions adapt the bottom region's width/layout while
 	 *  expanded (wide content; question/answers side by side). Default true. */
 	adaptiveQuestions?: boolean;
+	expandByDefault?: Partial<ExpandByDefaultSettings>;
 	mdRendering?: MdRenderingSettings;
 }
 
@@ -588,6 +599,7 @@ export interface FactorySettings {
 		/** null = Full (no transcript cap). */
 		transcriptMaxWidth: number | null;
 		adaptiveQuestions: boolean;
+		expandByDefault: ExpandByDefaultSettings;
 		mdRendering: {
 			headingWeight: number;
 			boldColor: string | null;
@@ -615,6 +627,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		compactSessionList: false,
 		transcriptMaxWidth: null, // Full
 		adaptiveQuestions: true,
+		expandByDefault: { userThinking: true, why: false },
 		mdRendering: { headingWeight: 900, boldColor: null, italicColor: null },
 	},
 	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096, propositionLanguage: "source" },
@@ -883,6 +896,15 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	}
 	const adaptiveQuestions = boolOrDrop(raw.adaptiveQuestions);
 	if (adaptiveQuestions !== undefined) out.adaptiveQuestions = adaptiveQuestions;
+	if (raw.expandByDefault !== null && typeof raw.expandByDefault === "object" && !Array.isArray(raw.expandByDefault)) {
+		const next: Partial<ExpandByDefaultSettings> = {};
+		const record = raw.expandByDefault as Record<string, unknown>;
+		for (const kind of DISCLOSURE_KINDS) {
+			const flag = boolOrDrop(record[kind]);
+			if (flag !== undefined) next[kind] = flag;
+		}
+		if (Object.keys(next).length > 0) out.expandByDefault = next;
+	}
 	if (raw.mdRendering !== undefined) out.mdRendering = sanitizeMdRendering(raw.mdRendering);
 	return out;
 }

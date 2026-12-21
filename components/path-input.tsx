@@ -38,6 +38,8 @@ export type PathInputProps = Omit<React.HTMLAttributes<HTMLDivElement>, "childre
 	fileInsertion?: boolean;
 	/** Native text-input semantics: strip CR/LF and leave Enter to the caller. */
 	singleLine?: boolean;
+	/** Native paste hook invoked before plain-text paste handling. */
+	onPasteImages?: (event: ClipboardEvent) => void;
 };
 
 type Controller = {
@@ -57,12 +59,12 @@ export function pathInputClassName(singleLine: boolean): string {
 
 export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(function PathInput({
 	value, onValueChange, placeholder, autoFocus, defaultDropTarget = false, fileInsertion = true, singleLine = false, className,
-	onKeyDown, onFocus, onBlur, onInput, onPaste, onCopy, onCut,
+	onKeyDown, onFocus, onBlur, onInput, onPaste, onPasteImages, onCopy, onCut,
 	onCompositionStart, onCompositionEnd, ...props
 }, forwardedRef) {
 	const rootRef = React.useRef<HTMLDivElement>(null);
 	const controllerRef = React.useRef<Controller | null>(null);
-	const callbacks = React.useRef({ onValueChange, singleLine, fileInsertion });
+	const callbacks = React.useRef({ onValueChange, singleLine, fileInsertion, onPasteImages });
 	const composing = React.useRef(false);
 	const [chips, setChips] = React.useState<ChipHost[]>([]);
 	// Keep this text child immutable: SSR/hydration gets the complete draft,
@@ -70,7 +72,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 	const initial = React.useRef({ value: normalizePathInputValue(value, singleLine), autoFocus, singleLine });
 
 	React.useImperativeHandle(forwardedRef, () => rootRef.current!, []);
-	React.useLayoutEffect(() => { callbacks.current = { onValueChange, singleLine, fileInsertion }; }, [onValueChange, singleLine, fileInsertion]);
+	React.useLayoutEffect(() => { callbacks.current = { onValueChange, singleLine, fileInsertion, onPasteImages }; }, [onValueChange, singleLine, fileInsertion, onPasteImages]);
 
 	React.useLayoutEffect(() => {
 		const root = rootRef.current!;
@@ -227,6 +229,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			}
 		}
 		function paste(event: ClipboardEvent) {
+			callbacks.current.onPasteImages?.(event);
 			if (event.defaultPrevented) return;
 			event.preventDefault();
 			const text = event.clipboardData?.getData("text/plain") ?? "";

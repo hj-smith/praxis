@@ -34,6 +34,7 @@ import {
 	antigravityDeltaPrompt,
 	antigravityInputFrames,
 	antigravityPrompt,
+	extractAntigravityConversation,
 	formatAntigravityConversation,
 	isAntigravitySessionLostError,
 } from "./input.ts";
@@ -208,10 +209,10 @@ type StartParams = {
 	model: string;
 	input: Input;
 	messages: readonly Message[];
-	prompt: string;
 	configHash: string;
 	isolated?: boolean;
 	resumeSessionId?: string;
+	syncedCount?: number;
 	options?: SimpleStreamOptions;
 };
 
@@ -224,7 +225,7 @@ export function createAntigravityStream(
 	const store = () => sessionStore ?? getCliSessionStore();
 
 	async function start(params: StartParams): Promise<void> {
-		const { model, input, prompt, configHash, resumeSessionId, options, isolated } = params;
+		const { model, input, configHash, resumeSessionId, syncedCount, options, isolated } = params;
 		const cwd = await mkdtemp(join(tmpdir(), "praxis-agy-"));
 		let bridge: ToolBridge | undefined;
 		let child: ChildProcessWithoutNullStreams | null = null;
@@ -243,7 +244,7 @@ export function createAntigravityStream(
 		let result: Extract<ReturnType<typeof parseAntigravityLine>, { type: "result" }> | undefined;
 		let conversationId = resumeSessionId ?? "";
 		let stderr = "";
-		const frames = antigravityInputFrames(prompt);
+		let frames: string[] = [];
 		let frameIndex = 0;
 		const usage: AntigravityUsage = {};
 		const missingUsage = new Set<AntigravityUsageField>();
@@ -370,7 +371,12 @@ export function createAntigravityStream(
 			if (options?.signal?.aborted) { abort(); return; }
 			const agents = join(cwd, ".agents");
 			const settings = join(cwd, "settings.json");
+			const imagesDir = join(cwd, "images");
+			const nonSystem = latestMessages.filter((message) => message.role !== "system");
+			let prompt: string;
+			let hasImages = false;
 			if (isolated) {
+				prompt = [input.systemPrompt, formatAntigravityConversation(nonSystem)].join("\n\n");
 				await mkdir(join(agents, "agents"), { recursive: true });
 				await writeFile(join(agents, "agents", "praxis-predict.md"), PREDICT_AGENT, { mode: 0o600 });
 				await writeFile(settings, JSON.stringify({
@@ -378,6 +384,18 @@ export function createAntigravityStream(
 					permissions: { allow: [], deny: ["command(*)", "read(*)", "write(*)", "mcp(*/*)", "execute_url(*)", "read_url(*)"] },
 				}), { mode: 0o600 });
 			} else {
+				const slice = resumeSessionId ? nonSystem.slice(syncedCount ?? 0) : nonSystem;
+				const extracted = extractAntigravityConversation(slice, imagesDir);
+				hasImages = extracted.images.length > 0;
+				prompt = resumeSessionId
+					? antigravityDeltaPrompt(extracted.conversation, hasImages)
+					: antigravityPrompt(input.systemPrompt, extracted.conversation, hasImages);
+				if (hasImages) {
+					await mkdir(imagesDir, { recursive: true });
+					await Promise.all(extracted.images.map((image) =>
+						writeFile(image.filePath, Buffer.from(image.data, "base64"), { mode: 0o600 }),
+					));
+				}
 				bridge = await createToolBridge(input.tools, {
 					onCall: publishCalls,
 					onError: (error) => {
@@ -387,11 +405,13 @@ export function createAntigravityStream(
 					},
 				}, "antigravity");
 				await mkdir(agents);
+				const allow = hasImages ? [`mcp(${BRIDGE_SERVER_NAME}/*)`, "read_file"] : [`mcp(${BRIDGE_SERVER_NAME}/*)`];
 				await Promise.all([
 					writeFile(join(agents, "mcp_config.json"), bridge.mcpConfig, { mode: 0o600 }),
-					writeFile(settings, JSON.stringify({ permissions: { allow: [`mcp(${BRIDGE_SERVER_NAME}/*)`] } }), { mode: 0o600 }),
+					writeFile(settings, JSON.stringify({ permissions: { allow } }), { mode: 0o600 }),
 				]);
 			}
+			frames = antigravityInputFrames(prompt);
 			if (options?.signal?.aborted) { abort(); return; }
 
 			// The CLI's print-mode stdin protocol avoids Windows' argv limit.
@@ -399,6 +419,7 @@ export function createAntigravityStream(
 				"-p", "",
 				...(resumeSessionId ? ["--resume", resumeSessionId] : []),
 				...(isolated ? ["--sandbox", "--agent", "praxis-predict"] : []),
+				...(hasImages ? ["--add-dir", imagesDir] : []),
 				"--input-format", "stream-json", "--output-format", "stream-json",
 				"--model", model, "--settings", settings, "--disable-slash-commands", "--print-timeout", isolated ? "120s" : "30m",
 			];
@@ -506,10 +527,6 @@ export function createAntigravityStream(
 					console.warn(`[antigravity] resumed session ${resumeSessionId} not found (${combinedError.trim()}); rebuilding fresh session with full conversation history`);
 					store().delete("antigravity", options.sessionId);
 					noteCliDispatch(options.metadata, "cold");
-					const fullPrompt = antigravityPrompt(
-						input.systemPrompt,
-						formatAntigravityConversation(latestMessages.filter((message) => message.role !== "system")),
-					);
 
 					const activeTurn = turn;
 					turn = undefined;
@@ -519,7 +536,6 @@ export function createAntigravityStream(
 						model,
 						input,
 						messages: latestMessages,
-						prompt: fullPrompt,
 						configHash,
 						options,
 					}).catch(error => activeTurn.fail(error instanceof Error ? error.message : String(error)));
@@ -572,17 +588,14 @@ export function createAntigravityStream(
 			const matched = isolated || retire ? null : matchCliSession(store(), "antigravity", options?.sessionId, modelArg, configHash, messageHashes);
 			noteCliDispatch(options?.metadata, matched ? "incremental" : "cold");
 
-			const conversation = formatAntigravityConversation(context.messages.filter((message) => message.role !== "system").slice(matched?.syncedCount ?? 0));
-			const prompt = isolated ? [input.systemPrompt, conversation].join("\n\n")
-				: matched ? antigravityDeltaPrompt(conversation) : antigravityPrompt(input.systemPrompt, conversation);
 			void start({
 				turn,
 				model: modelArg,
 				input,
 				messages: context.messages,
-				prompt,
 				configHash,
 				resumeSessionId: matched?.cliSessionId,
+				syncedCount: matched?.syncedCount,
 				isolated,
 				options,
 			}).catch(error => turn.fail(error instanceof Error ? error.message : String(error)));

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { clearOpeningPrompt, readOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt } from "../components/opening-prompt.ts";
+import { clearOpeningPrompt, readOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, updateOpeningPromptAfterImageRemoval } from "../components/opening-prompt.ts";
+import { ClipboardImageDraft } from "../components/clipboard-images.ts";
 import { SessionStarter } from "../components/start-session.ts";
 
 const original = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
@@ -66,6 +67,25 @@ describe("opening message storage", () => {
 	it("does not accept a storage write that failed silently", () => {
 		storage.setItem = () => {};
 		assert.equal(stashOpeningPrompt("c1", "keep this"), false);
+	});
+
+	it("hands off pasted images in memory while keeping a storage count fallback for reload recovery", () => {
+		const draft = new ClipboardImageDraft();
+		draft.add([new File(["png"], "diagram.png", { type: "image/png" })]);
+		assert.equal(stashOpeningPrompt("img1", "Explain this", false, draft), true);
+		const live = readOpeningPromptEntry("img1");
+		assert.equal(live?.text, "Explain this");
+		assert.equal(live?.attempted, false);
+		assert.equal(live?.imageDraft, draft);
+		// Storage carries imageCount without raw image bytes
+		const raw = JSON.parse(data.get("lh.openingPrompt.img1")!);
+		assert.equal(raw.imageCount, 1);
+		assert.equal(raw.attempted, true);
+
+		// Removing the last image clears the image-only handoff
+		draft.remove(new Set(draft.images.map((item) => item.id)));
+		updateOpeningPromptAfterImageRemoval("img1", "", draft);
+		assert.equal(readOpeningPromptEntry("img1"), undefined);
 	});
 });
 

@@ -374,12 +374,17 @@ export function createQuestionProbe(parts: QuestionParts, host: HTMLElement = pa
 	 *  the result carries 1px of slack: scrollWidth/clientWidth are rounded
 	 *  integers, the content's real width is fractional (more so at 2x). */
 	const unbreakable = (box: HTMLElement, start: number) => {
-		const o1 = overflowAt(box, start);
-		if (o1 <= 0) return start;
-		const w2 = Math.ceil(start + o1) + 1;
-		const o2 = overflowAt(box, w2);
-		if (o2 <= 0) return w2;
-		return o2 < o1 ? Math.ceil(w2 + o2) + 1 : start;
+		box.dataset.questionMeasureUnwrapped = "";
+		try {
+			const o1 = overflowAt(box, start);
+			if (o1 <= 0) return start;
+			const w2 = Math.ceil(start + o1) + 1;
+			const o2 = overflowAt(box, w2);
+			if (o2 <= 0) return w2;
+			return o2 < o1 ? Math.ceil(w2 + o2) + 1 : start;
+		} finally {
+			delete box.dataset.questionMeasureUnwrapped;
+		}
 	};
 	/** Natural width of diagrams and images, plus the column's own
 	 *  horizontal padding/border. Read from the LIVE part (clones of images

@@ -2,27 +2,19 @@
 import { useT, englishT, type T } from "@/lib/i18n";
 
 import { ChevronRight } from "lucide-react";
-import type { ArtifactPartProps } from "@/src/core";
+import { useMemo, useState, type KeyboardEvent } from "react";
+import type { ArtifactPartProps, LhViewPart } from "@/src/core";
+import { storedReadContent, toolResultImages } from "../stored-read-images";
+import { SubmittedImages } from "../submitted-images";
 
 /**
  * The generic tool-call card (sources v1, 2026-09-19): a quiet, collapsed
  * one-liner per synchronous tool call — the tool name plus the headline
- * argument — expandable to the full input and output. The user's spec:
- * "at least the tool name; for read, the file name; everything collapsed
- * by default; not distracting — background stuff." Unregistered tools
- * still render nothing (chat.tsx's registry default); this card is only
- * for the learner-filesystem set (read/ls/find/grep) where the call IS
- * worth a trace in the transcript.
+ * argument — expandable to the full input and output. Saved READ tool calls
+ * also preview attached raster images when expanded.
  */
 
-interface ToolCallPart {
-	type: string;
-	state: string;
-	toolCallId: string;
-	input?: unknown;
-	output?: unknown;
-	errorText?: string;
-}
+type ToolCallPart = ArtifactPartProps["part"] & Pick<LhViewPart, "errorText">;
 
 /** The collapsed headline argument per tool: path for read/ls/show_image, pattern for
  *  find/grep — shown as given, never resolved (the absolute path lands in
@@ -34,18 +26,13 @@ function headlineArg(tool: string, input: unknown): string {
 		return p;
 	}
 	if (typeof inp.pattern === "string") return inp.pattern;
-	// list_propositions: the session id is the call's subject — the
-	// collapsed line reads "list_propositions chat_…". Shown as given
-	// (the id is exactly what list_sessions reported to the model).
 	if (tool === "list_propositions" && typeof inp.session === "string" && inp.session.length > 0) {
 		return inp.session;
 	}
 	return "";
 }
 
-/** Render a tool result body: plain strings verbatim, image-bearing read
- *  results show their text + an attachment note (the image itself is the
- *  model's — the learner sees only that it happened). */
+/** Render a tool result body without interpreting output text as an image. */
 function outputText(output: unknown, t: T = englishT): string | null {
 	if (output == null) return null;
 	if (typeof output === "string") return output;
@@ -81,20 +68,54 @@ export function toolLabel(tool: string, t: T): string {
 	}
 }
 
+/** Tab remains the app's field-cycle shortcut. Walk the opened READ previews
+ * locally from its summary instead, without sending keys to a waiting check. */
+function readTraceKey(event: KeyboardEvent<HTMLDetailsElement>) {
+	if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+	const summary = event.currentTarget.querySelector("summary");
+	if (!summary) return;
+	const controls = [summary, ...event.currentTarget.querySelectorAll("button")];
+	const index = controls.findIndex(control => control === event.target);
+	if (index < 0) return;
+	if (event.key === "Enter" || event.key === " ") {
+		event.stopPropagation();
+		return;
+	}
+	if (controls.length === 1 || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+	event.preventDefault();
+	event.stopPropagation();
+	controls[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+}
+
 export function ToolCallCard({ part }: ArtifactPartProps) {
+	const tool = part.type.replace(/^tool-/, "");
+	const arg = headlineArg(tool, part.input);
+	return <ToolCallTrace key={tool === "read" ? JSON.stringify([part.toolCallId, arg]) : undefined} part={part} tool={tool} arg={arg} />;
+}
+
+function ToolCallTrace({ part: p, tool, arg }: { part: ToolCallPart; tool: string; arg: string }) {
 	const t = useT();
-	const p = part as ToolCallPart;
-	const tool = p.type.replace(/^tool-/, "");
-	const arg = headlineArg(tool, p.input);
-	const out = outputText(p.output, t);
+	const [open, setOpen] = useState(false);
 	const failed = p.state === "output-error" || typeof p.errorText === "string";
+	const readContent = tool === "read" && !failed && p.state === "output-available" ? storedReadContent(p) : undefined;
+	const hasReadImage = Array.isArray(readContent) && readContent.some(block => block?.type === "image");
+	const images = useMemo(() => open ? toolResultImages(readContent) : [], [open, readContent]);
+	const filename = arg && arg !== "~" ? arg.split(/[\\/]/).pop() || t("graph.image") : t("graph.image");
+	const out = outputText(p.output, t) ?? (images.length > 0
+		? readContent?.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join("\n") || null
+		: null);
 	return (
 		<details
 			data-testid="tool-call-card"
 			data-tool={tool}
 			className="group my-1 w-full max-w-2xl select-none"
+			onToggle={tool === "read" ? (event) => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); } : undefined}
+			onKeyDown={hasReadImage ? readTraceKey : undefined}
 		>
-			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
+			<summary
+				aria-keyshortcuts={images.length > 0 ? "ArrowDown ArrowUp" : undefined}
+				className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden"
+			>
 				<span className={`font-medium uppercase tracking-wide ${failed ? "text-error" : ""}`}>
 					{toolLabel(tool, t)}
 					{failed ? ` · ${t("shell.tool.failed")}` : ""}
@@ -122,14 +143,22 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 							{p.errorText}
 						</pre>
 					</div>
-				) : out != null ? (
-					<div>
+				) : (out != null || images.length > 0) ? (
+					<div className="space-y-2">
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">
 							{t("graph.output")}
 						</div>
-						<pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">
-							{out}
-						</pre>
+						{images.length > 0 && (
+							<SubmittedImages
+								images={images}
+								labels={images.map((_, index) => images.length > 1 ? `${filename} (${index + 1})` : filename)}
+							/>
+						)}
+						{out != null && (
+							<pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">
+								{out}
+							</pre>
+						)}
 					</div>
 				) : (
 					p.state !== "output-available" && (

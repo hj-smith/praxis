@@ -62,6 +62,7 @@ import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts"
 import { applyParkedDismissal } from "./dismissal-park.ts";
 import { sideConversationEntries } from "../core/side-chat.ts";
 import { sideChats, type SideChatService } from "./side-chat.ts";
+import { PromptEditConflictError, pruneOrphanedSideThreads, verifyAndPlanPromptEdit } from "../core/prompt-edit.ts";
 import { savedSessionMemory } from "./session-query/evidence.ts";
 import { sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
 import { registerTurn, rememberTurnFailure, unregisterTurn } from "./turn-runs.ts";
@@ -415,6 +416,19 @@ export async function handleChatInput(
 		}
 	}
 
+	if (input.type === "edit-prompt") {
+		if (isTurnRunning(chatId) || compactionInFlight(chatId)) {
+			return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
+		}
+		try {
+			verifyAndPlanPromptEdit(record.messages, input);
+		} catch (err) {
+			if (err instanceof PromptEditConflictError) return Response.json({ error: err.message }, { status: 409 });
+			if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
+			throw err;
+		}
+	}
+
 	// THE UNIVERSAL TURN GATE (BYOK, owner, 2026-09-22): a turn needs the
 	// CONVERSATION chain — the chat's own model override over the strong
 	// slot — and there is no factory floor; when both are empty the turn
@@ -599,7 +613,7 @@ export async function handleChatInput(
 		hasLessonMemoryContent(record) || unfrozenVisitedStations(record).length > 0
 	);
 	const compactionStarted = performance.now();
-	if (needsMemoryRebuild && process.env.NODE_ENV !== "test" && unfrozenVisitedStations(record).length > 0) {
+	if (input.type !== "edit-prompt" && needsMemoryRebuild && process.env.NODE_ENV !== "test" && unfrozenVisitedStations(record).length > 0) {
 		await freezeVisitedStations(
 			{
 				chatStore: stores.chatStore,
@@ -612,7 +626,7 @@ export async function handleChatInput(
 		);
 		record = stores.chatStore.getChat(chatId) ?? record;
 	}
-	const compactedThisTurn = await ensureCompacted(
+	const compactedThisTurn = input.type === "edit-prompt" ? false : await ensureCompacted(
 		{
 			chatStore: stores.chatStore,
 			engine: compactionEngine,
@@ -804,6 +818,24 @@ export async function handleChatInput(
 	}
 
 	turnClaimed = true;
+	let editMerged: LhMessage[] | undefined;
+	if (input.type === "edit-prompt") {
+		if (compactionInFlight(chatId)) {
+			return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
+		}
+		const latestForEdit = stores.chatStore.getChat(chatId);
+		if (!latestForEdit) return Response.json({ error: "Unknown chat" }, { status: 404 });
+		let editPlan;
+		try {
+			editPlan = verifyAndPlanPromptEdit(latestForEdit.messages, input);
+		} catch (err) {
+			if (err instanceof PromptEditConflictError) return Response.json({ error: err.message }, { status: 409 });
+			if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
+			throw err;
+		}
+		record = latestForEdit;
+		editMerged = editPlan.messages;
+	}
 	const recallStarted = performance.now();
 	if (timing) timing.preflightMs = elapsed();
 	const answerResult = (appends as LhMessage[]).find((message) => message.role === "toolResult");
@@ -842,7 +874,7 @@ export async function handleChatInput(
 	// Only the learner/automatic input is write-ahead. Raw exchanges are
 	// already durable in sideChats; their delivery entries join the SDK
 	// request at its preparation boundary, and publish only if admitted.
-	const merged = [...record.messages, ...appends];
+	const merged = editMerged ?? [...record.messages, ...appends];
 	// Retry preserves every persisted attempt. Pi needs a non-assistant
 	// tail to start continue(), so its temporary history omits the trailing
 	// failures only. Count that SAME temporary prefix at settlement, or the
@@ -852,7 +884,8 @@ export async function handleChatInput(
 	// fresh L1+L2 checkpoint, prepend/rebuild with the latest L1 state board + L2
 	// station summaries + recent verbatim tail (transiently, without mutating WAL).
 	const latestCompaction = activeCompactionOf(baseAgentMessages);
-	const needsTransientMemoryHandoff = needsMemoryRebuild
+	const needsTransientMemoryHandoff = input.type !== "edit-prompt"
+		&& needsMemoryRebuild
 		&& !compactedThisTurn
 		&& hasLessonMemoryContent(record)
 		&& (!latestCompaction
@@ -889,6 +922,24 @@ export async function handleChatInput(
 	} catch (err) {
 		console.error(`[chat ${chatId}] write-ahead persist failed:`, err instanceof Error ? err.name : typeof err);
 		return turnErrorResponse(err);
+	}
+	if (input.type === "edit-prompt") {
+		if (record.sideChats?.length) {
+			try {
+				const kept = stores.chatStore.updateSideChats(chatId, (threads) => pruneOrphanedSideThreads(threads, merged));
+				if (kept && kept.length !== record.sideChats.length) {
+					sideChats.stopAll(chatId);
+					emit("side-chats-changed", { chatId });
+				}
+			} catch (sideErr) {
+				console.error(`[chat ${chatId}] side-thread prune after edit-prompt failed:`, sideErr instanceof Error ? sideErr.message : sideErr);
+			}
+		}
+		invalidatePredictPrep(chatId);
+		getCliSessionStore().delete("antigravity", chatId);
+		getCliSessionStore().delete("claude-code", chatId);
+		retireClaudeLiveProcesses(chatId);
+		emit("record-changed", { chatId });
 	}
 	// Visibility bookkeeping is not the canonical save. Its failure must
 	// neither misreport a saved input as lost nor prevent the turn running.

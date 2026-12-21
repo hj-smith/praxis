@@ -7,6 +7,8 @@ import { GlyphMark } from "@/components/ui/glyph-mark";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SubmittedImages } from "./submitted-images";
 import { ThinkingBlock } from "@/components/thinking-block";
+import { useDisclosure } from "@/components/disclosure-store";
+import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { PathText } from "@/components/file-path-chip";
 import { cn } from "@/lib/utils";
 import { ToolContentResponse } from "@/components/ai-elements/message";
@@ -39,13 +41,15 @@ const copy = {
 		awaitingReview: "Awaiting review", skipped: "skipped", thinking: "YOUR THINKING",
 		probe: "Probe", recall: "Recall", prediction: "Prediction", check: "Check", explain: "Explain", question: "Question",
 		didntKnow: "didn't know", correct: "correct", incorrect: "incorrect", answeredDontKnow: "Answered “I don't know”.",
-		hideWhy: "Hide explanation", why: "View full explanation", referencePrefix: "The answer: ",
+		hideWhy: "Hide explanation", why: "View full explanation",
+		answer: "Answer", hideAnswer: "Hide answer", referencePrefix: "Answer: ",
 	},
 	"zh-CN": {
 		awaitingReview: "等待评价", skipped: "已跳过", thinking: "你的思路",
 		probe: "摸底", recall: "回忆", prediction: "预测", check: "检查", explain: "解释", question: "提问",
 		didntKnow: "尚不清楚", correct: "正确", incorrect: "不正确", answeredDontKnow: "已回答“我不知道”。",
-		hideWhy: "收起解析", why: "查看完整解析", referencePrefix: "参考答案：",
+		hideWhy: "收起解析", why: "查看完整解析",
+		answer: "参考答案", hideAnswer: "收起参考答案", referencePrefix: "参考答案：",
 	},
 };
 
@@ -63,7 +67,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, inline = 
 	const labels = copy[useI18n().locale];
 	const answer = answerForPresentation(savedAnswer, input);
 	const optionLetters = answeredOptionLetters(savedAnswer, input);
-	const [whyOpen, setWhyOpen] = useState(false);
+	const [whyOpen, setWhyOpen] = useDisclosure("why");
 
 	// ADAPT QUESTION LAYOUT on the record (owner, session-appearance-layout):
 	// an answered question gets two columns exactly when its question card
@@ -260,7 +264,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, inline = 
 										{(key || sel) && <GlyphMark kind={key ? "check" : "x"} className="size-3.5" />}
 									</span>
 								)}
-								<span data-answered-option-label="" className={cn(!sel && "text-muted-foreground")}>
+								<span data-answered-option-label="" className={cn("min-w-0", !sel && "text-muted-foreground")}>
 									<ToolContentResponse>{opt.label}</ToolContentResponse>
 									{descByIndex.get(opt.index) && (
 										// Ask-option subtext (owner, 2026-10-12): same markdown path
@@ -347,7 +351,10 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, inline = 
 						<button
 							type="button"
 							aria-expanded={whyOpen}
-							onClick={() => setWhyOpen(!whyOpen)}
+							onClick={(event) => {
+								setWhyOpen((open) => !open);
+								blurAfterPointerClick(event);
+							}}
 							className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
 						>
 							{whyOpen ? labels.hideWhy : labels.why}
@@ -356,13 +363,27 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, inline = 
 				</div>
 			)}
 
-			{/* The explain reveal (owner ruling 2026-09-27): the committed answer
-			    — one field, reasoning included — shown on submit; no verdict,
-			    the model's next reply IS the grading. */}
-			{isExplain && answer.committed && (
-				<div className="mt-3 rounded-lg bg-muted py-2 text-sm text-muted-foreground">
-					<span className="font-medium text-foreground">{labels.referencePrefix}</span>
-					<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{answer.committed}</ToolContentResponse>
+			{/* Recall / explain reference answer tucked into the same Why disclosure
+			    so it follows the default-expand setting and Ctrl+Y / ⌘Y toggle. */}
+			{(isExplain || answer.tool === "recall") && typeof answer.committed === "string" && answer.committed.trim() && (
+				<div className="mt-2" data-testid="tucked-answer">
+					<button
+						type="button"
+						aria-expanded={whyOpen}
+						onClick={(event) => {
+							setWhyOpen((open) => !open);
+							blurAfterPointerClick(event);
+						}}
+						className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+					>
+						{whyOpen ? labels.hideAnswer : labels.answer}
+					</button>
+					{whyOpen && (
+						<div className="mt-1.5 rounded-lg bg-muted p-2 text-sm text-muted-foreground">
+							<span className="font-medium text-foreground">{labels.referencePrefix}</span>
+							<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{answer.committed}</ToolContentResponse>
+						</div>
+					)}
 				</div>
 			)}
 		</div>

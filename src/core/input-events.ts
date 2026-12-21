@@ -30,6 +30,7 @@
 
 import type { QuestionAnswerData } from "./question-core.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { PromptEditFingerprint } from "./prompt-edit.ts";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
 import type { LhMessage } from "./native-messages.ts";
 import {
@@ -82,7 +83,10 @@ export type ChatInput =
 	 *  explicit go-ahead during the between-problems pause — the Next
 	 *  chip or Enter on an empty composer. Practice sessions only, and
 	 *  only with nothing active (mid-problem input rides the dock). */
-	| { type: "next" };
+	| { type: "next" }
+	/** Atomic in-place edit of a previously sent learner prompt, truncating
+	 *  later history after CAS fingerprint verification. */
+	| { type: "edit-prompt"; messageId: string; text: string; fingerprint: PromptEditFingerprint };
 
 /** A wake-pipeline steer delivery — same turn composition, server-origin.
  *  Wave C (2026-09-26): the idle wake carries EVERY queued marker as its
@@ -196,7 +200,7 @@ export class ChatInputError extends Error {}
  * require canonical server validation; this guard is not answer validation. */
 export function assertPluginQuestionInputAllowed(messages: readonly LhMessage[], input: unknown): void {
 	const type = input && typeof input === "object" ? (input as { type?: unknown }).type : undefined;
-	if (type === "text" || type === "plugin-question-answer" || type === "dismiss-plugin-question") return;
+	if (type === "text" || type === "edit-prompt" || type === "plugin-question-answer" || type === "dismiss-plugin-question") return;
 	if (pluginQuestionCallsOf(messages).some(call => call.status === "answerable" || call.status === "unreadable")) {
 		throw new ChatInputError("Answer or dismiss the pending plugin question first");
 	}
@@ -301,6 +305,38 @@ export function parseChatInput(input: unknown): ChatInput | ParsedPluginSubmissi
 		}
 		case "next":
 			return { type: "next" };
+		case "edit-prompt": {
+			if (typeof i.messageId !== "string" || !i.messageId.trim()) {
+				throw new ChatInputError("edit-prompt input requires messageId");
+			}
+			if (typeof i.text !== "string" || !i.text.trim()) {
+				throw new ChatInputError("edit-prompt input requires non-empty text");
+			}
+			const fp = i.fingerprint;
+			if (!fp || typeof fp !== "object") {
+				throw new ChatInputError("edit-prompt input requires a valid fingerprint");
+			}
+			const r = fp as Record<string, unknown>;
+			if (
+				typeof r.expectedText !== "string"
+				|| typeof r.tailCount !== "number" || !Number.isSafeInteger(r.tailCount) || r.tailCount < 0
+				|| typeof r.lastMessageId !== "string"
+				|| typeof r.tailHash !== "string" || !r.tailHash
+			) {
+				throw new ChatInputError("edit-prompt input requires a valid fingerprint");
+			}
+			return {
+				type: "edit-prompt",
+				messageId: i.messageId,
+				text: i.text,
+				fingerprint: {
+					expectedText: r.expectedText,
+					tailCount: r.tailCount,
+					lastMessageId: r.lastMessageId,
+					tailHash: r.tailHash,
+				},
+			};
+		}
 		default:
 			throw new ChatInputError(`unknown input type: ${String(i.type)}`);
 	}
@@ -381,6 +417,8 @@ export function inputAppends(
 			}
 			return [...dismissalConclusion(record), newNextMessage()];
 		}
+		case "edit-prompt":
+			return [];
 	}
 }
 

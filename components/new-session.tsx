@@ -7,6 +7,7 @@ import { useAppPathname } from "@/lib/app-pathname";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { Conversation, ConversationContent, ConversationEmptyState } from "@/components/ai-elements/conversation";
 import { Composer } from "@/components/composer";
+import type { CaptureClipboardSubmission } from "@/components/plugin-submission-adapters";
 import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -55,9 +56,11 @@ export async function startDraftSession(
 	starter = new SessionStarter(),
 	settingsIdentity?: string,
 	language?: LanguageContext,
+	files: readonly File[] = [],
+	signal?: AbortSignal,
 ): Promise<string | null> {
 	const t = text.trim();
-	if (!t) return null;
+	if (!t && !files.length) return null;
 	// THE PICKS RIDE THE CREATE (owner round 10): a practice draft seeded
 	// from the pick bar creates its session WITH the graph context — the
 	// same contract as the home screen's practice send (the marker with
@@ -68,7 +71,7 @@ export async function startDraftSession(
 		...(mode === "practice" && picks && picks.length > 0 ? { graphContext: { propositions: picks } } : {}),
 		...(language ? { language } : {}),
 	};
-	return starter.start(body, fetchLike, settingsIdentity);
+	return starter.start(body, fetchLike, settingsIdentity, t, files, signal);
 }
 
 /** The pure shell (no router) — the render-test seam: the draft view's
@@ -96,7 +99,7 @@ export function DraftShell({
 	busy: boolean;
 	text: string;
 	onChange: (v: string) => void;
-	onSend: () => void;
+	onSend: (captureImages?: CaptureClipboardSubmission) => void;
 	startError?: boolean;
 	pickerError?: string | null;
 	/** The practice draft (owner, 2026-10-04): ?mode=practice — the
@@ -151,12 +154,12 @@ export function DraftShell({
 	 * last finals land through onChange, THEN call the parent's send —
 	 * which reads its REF mirror, so the post-await timing of React's
 	 * re-render cannot eat the dictated tail. */
-	const handleSend = () => {
+	const handleSend = (captureImages?: CaptureClipboardSubmission) => {
 		if (dictation.active) {
-			void dictation.finish().then(onSend);
+			void dictation.finish().then(() => onSend(captureImages), () => {});
 			return;
 		}
-		onSend();
+		onSend(captureImages);
 	};
 	/* Run end focuses the composer (owner, 2026-10-01): the hands are on
 	 * the keyboard from the stop — falling edge of `active` only. */
@@ -216,12 +219,14 @@ export function DraftShell({
 								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{t("main.openingFailure")}</p>}
 								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
 									<Composer
-										busy={busy}
+										busy={false}
+										starting={busy}
 										value={text}
 										onChange={onChange}
 										onSend={handleSend}
 										onStop={() => {}}
 										canSend={canSend}
+										sendLabel={t("main.startSession")}
 										inputRef={composerInputRef}
 										autoFocus
 										onEscape={dictation.active ? dictation.cancel : undefined}
@@ -234,7 +239,7 @@ export function DraftShell({
 									/>
 								</div>
 								<StatsBar
-									dictationSlot={<DictationBar dictation={dictation} />}
+									dictationSlot={<DictationBar dictation={dictation} disabled={busy} />}
 									turns={[]}
 								/>
 							</div>
@@ -280,9 +285,10 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 		setText(v);
 	};
 	const [busy, setBusy] = useState(false);
-	const startingRef = useRef(false);
+	const startingRef = useRef<AbortController | null>(null);
 	const starterRef = useRef(new SessionStarter());
 	const [startError, setStartError] = useState(false);
+	useEffect(() => () => { startingRef.current?.abort(); }, []);
 	// THE PICK BAR (owner round 10): the draft's lifted pick set + the
 	// snapshot the standalone chain-table picker reads. Lazy — the graph
 	// is fetched on FIRST open only, then reused.
@@ -314,19 +320,14 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const [setupOpen, setSetupOpen] = useState(false);
 
-	const send = useCallback(() => {
+	const send = useCallback((captureImages?: CaptureClipboardSubmission) => {
 		const draft = textRef.current.trim();
-		if (!draft || startingRef.current) return;
+		const files = captureImages?.().files ?? [];
+		if ((!draft && !files.length) || startingRef.current) return;
 		if (!configured) {
 			setSetupOpen(true);
 			return;
 		}
-		// The pre-send KEY guards (owner interlude, no-orphan-chats): guard
-		// BEFORE startDraftSession creates the record — a refused first
-		// send would otherwise leave an orphan error-shell chat in the
-		// sidebar. Zero providers opens connection setup; an unavailable
-		// selection with another provider opens the ordinary Strong picker.
-		// The server's admission gate remains the belt.
 		if (zeroKeys) {
 			setSetupOpen(true);
 			return;
@@ -336,22 +337,24 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 			openModelPicker();
 			return; // The learner replaces it explicitly, then sends again.
 		}
-		startingRef.current = true;
+		const start = new AbortController();
+		startingRef.current = start;
 		setBusy(true);
 		setStartError(false);
 		void startDraftSession(
 			draft, fetch, mode === "practice" ? "practice" : undefined,
 			mode === "practice" ? picksRef.current : undefined,
-			starterRef.current, JSON.stringify(catalog?.slots.strong), language,
+			starterRef.current, JSON.stringify(catalog?.slots.strong), language, files, start.signal,
 		)
 			.then((target) => {
+				start.signal.throwIfAborted();
 				if (target) router.push(target);
-				else { startingRef.current = false; setBusy(false); }
+				else { startingRef.current = null; setBusy(false); }
 			})
 			.catch(() => {
-				startingRef.current = false;
+				startingRef.current = null;
 				setBusy(false);
-				setStartError(true);
+				if (!start.signal.aborted) setStartError(true);
 			});
 	}, [router, configured, zeroKeys, catalog, mode, language]);
 

@@ -34,6 +34,7 @@ import { useT, useI18n, type Language, englishT, type T, type TranslationKey } f
  */
 
 import { useEffect, useRef, useState } from "react";
+import { applyExpandByDefault } from "@/components/disclosure-store";
 import { isHexColor } from "@/src/core/settings";
 import {
 	clamp,
@@ -559,6 +560,19 @@ export function AppearanceSection({
 					checked={resolved.adaptiveQuestions}
 					label={t("upstream.adaptQuestions")}
 					onChange={(on) => onSectionChange({ ...appearance, adaptiveQuestions: on })}
+				/>
+			</SettingsRow>
+			<SettingsRow label={t("settings.expandWhyByDefault")} testid="row-expand-why">
+				<Toggle
+					checked={resolved.expandByDefault.why}
+					label={t("settings.expandWhyByDefault")}
+					onChange={(on) => {
+						applyExpandByDefault("why", on);
+						return onSectionChange({
+							...appearance,
+							expandByDefault: { ...appearance?.expandByDefault, why: on },
+						});
+					}}
 				/>
 			</SettingsRow>
 			<div className="mt-6 flex justify-end">

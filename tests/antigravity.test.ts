@@ -11,7 +11,7 @@ import { parseAntigravityLine } from "../src/agent/antigravity/cli-events.ts";
 import {
 	inspectAntigravityInstallation, parseAntigravityStatus, resolveAntigravityBinary,
 } from "../src/agent/antigravity/installation.ts";
-import { ANTIGRAVITY_MODELS, antigravityModelArg } from "../src/agent/antigravity/provider.ts";
+import { ANTIGRAVITY_MODELS, antigravityModelArg, buildAntigravityModel } from "../src/agent/antigravity/provider.ts";
 import { createAntigravityStream } from "../src/agent/antigravity/stream.ts";
 import { createMemoryCliSessionStore } from "../src/agent/cli-sessions.ts";
 
@@ -229,4 +229,99 @@ test("aborting a running CLI closes it and removes its workspace", { timeout: 10
 	assert.equal((await stream.result()).stopReason, "aborted");
 	for (let attempt = 0; attempt < 50 && existsSync(dir); attempt++) await sleep(20);
 	assert.equal(existsSync(dir), false);
+});
+
+test("Antigravity models advertise image input capability for static and dynamic entries", () => {
+	for (const entry of ANTIGRAVITY_MODELS) {
+		assert.deepEqual(entry.input, ["text", "image"]);
+	}
+	assert.deepEqual(buildAntigravityModel("gemini-helium").input, ["text", "image"]);
+});
+
+test("materializes ImageContent into cwd/images with --add-dir, read_file permission, resume support, and full cleanup", async () => {
+	const store = createMemoryCliSessionStore();
+	const pngBytes = Buffer.from("89504e470d0a1a0a00000000", "hex");
+	const jpgBytes = Buffer.from("ffd8ffe00010", "hex");
+	const dirs: string[] = [];
+	const seenArgs: string[][] = [];
+	const seenAllow: string[][] = [];
+	const seenFiles: Array<{ path: string; size: number }> = [];
+
+	const stream = createAntigravityStream((args, cwd) => {
+		dirs.push(cwd);
+		seenArgs.push([...args]);
+		const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8"));
+		seenAllow.push(settings.permissions.allow);
+		const addDirIndex = args.indexOf("--add-dir");
+		const expectedImagesDir = join(cwd, "images");
+		if (addDirIndex >= 0) {
+			assert.equal(args[addDirIndex + 1], expectedImagesDir);
+		}
+		return spawn(process.execPath, ["-e", `
+			const fs = require("node:fs");
+			let line = "";
+			process.stdin.on("data", chunk => line += chunk).on("end", () => {
+				const content = JSON.parse(line).message.content;
+				const match = content.match(/Call read_file with Path "([^"]+)"/);
+				let extra = "no-image";
+				if (match) {
+					const p = match[1];
+					const buf = fs.readFileSync(p);
+					extra = p + "::" + buf.toString("hex");
+				}
+				console.log(JSON.stringify({ event: "result", result: {
+					conversation_id: "conv-img", status: "SUCCESS", response: extra,
+				}}));
+			});
+		`], { cwd });
+	}, store);
+
+	const options = { sessionId: "vision-session" };
+	// Turn 1: text only — must not pass --add-dir or read_file
+	const turn1Msg: Message = { role: "user", content: "Hello without image", timestamp: 1 };
+	const res1 = await stream(model, normalizeContext({ systemPrompt: "Teach.", messages: [turn1Msg] }), options).result();
+	assert.equal(res1.stopReason, "stop", res1.errorMessage);
+	assert.equal(res1.content[0]?.type === "text" ? res1.content[0].text : "", "no-image");
+	assert.equal(seenArgs[0]!.includes("--add-dir"), false);
+	assert.equal(seenAllow[0]!.includes("read_file"), false);
+
+	// Turn 2: --resume delta with an attached PNG image
+	const turn2Msg: Message = {
+		role: "user",
+		content: [
+			{ type: "text", text: "What color is this?" },
+			{ type: "image", mimeType: "image/png", data: pngBytes.toString("base64") },
+		],
+		timestamp: 2,
+	};
+	const res2 = await stream(model, normalizeContext({ systemPrompt: "Teach.", messages: [turn1Msg, res1, turn2Msg] }), options).result();
+	assert.equal(res2.stopReason, "stop", res2.errorMessage);
+	assert.equal(seenArgs[1]!.includes("--resume"), true);
+	assert.equal(seenArgs[1]!.includes("--add-dir"), true);
+	assert.equal(seenAllow[1]!.includes("read_file"), true);
+	const out2 = res2.content[0]?.type === "text" ? res2.content[0].text : "";
+	assert.ok(out2.includes("/images/img-1.png::" + pngBytes.toString("hex")), out2);
+	seenFiles.push({ path: out2.split("::")[0]!, size: pngBytes.length });
+
+	// Turn 3: cold start with JPEG image
+	const turn3Msg: Message = {
+		role: "user",
+		content: [
+			{ type: "text", text: "Inspect photo" },
+			{ type: "image", mimeType: "image/jpeg", data: jpgBytes.toString("base64") },
+		],
+		timestamp: 3,
+	};
+	const res3 = await stream(model, normalizeContext({ systemPrompt: "Teach.", messages: [turn3Msg] }), { sessionId: "vision-cold" }).result();
+	assert.equal(res3.stopReason, "stop", res3.errorMessage);
+	assert.equal(seenArgs[2]!.includes("--add-dir"), true);
+	assert.equal(seenAllow[2]!.includes("read_file"), true);
+	const out3 = res3.content[0]?.type === "text" ? res3.content[0].text : "";
+	assert.ok(out3.includes("/images/img-1.jpg::" + jpgBytes.toString("hex")), out3);
+
+	for (const dir of dirs) {
+		for (let attempt = 0; attempt < 50 && existsSync(dir); attempt++) await sleep(20);
+		assert.equal(existsSync(dir), false, `expected temp dir ${dir} to be removed`);
+	}
+	assert.equal(seenFiles.length, 1);
 });

@@ -305,6 +305,8 @@ export function PlanDiagram({
 	naturalSize,
 	monochrome,
 	fill,
+	nodeLink,
+	onNodeClick,
 }: {
 	/** usePlanLayout's result for these same nodes + edges. */
 	layout: PlanLayout;
@@ -334,6 +336,9 @@ export function PlanDiagram({
 	 *  dock band's marginalia mode, where the diagram must fit BOTH the
 	 *  flank's width and the band's height rather than run width-first. */
 	fill?: boolean;
+	/** Only the live popup provides navigation; frozen plan blocks stay diagrams. */
+	nodeLink?: (id: string) => { href: string; label: string } | undefined;
+	onNodeClick?: (href: string, event: React.MouseEvent<Element>) => void;
 }) {
 	const t = useT();
 	// Pad only the full-extent render — the plan window's override viewBox is
@@ -362,7 +367,7 @@ export function PlanDiagram({
 						? { width: `${vbW}px` }
 						: {}),
 			}}
-			role="img"
+			role={nodeLink ? "group" : "img"}
 			aria-label={t("main.planDiagram")}
 		>
 			<defs>
@@ -436,7 +441,8 @@ export function PlanDiagram({
 				const h = layout.nodeH.get(n.id) ?? 0;
 				const w = layout.nodeW.get(n.id) ?? NODE_W_MIN;
 				const y0 = (h - lines.length * layout.lineH) / 2 + layout.lineH / 2;
-				return (
+				const link = nodeLink?.(n.id);
+				const node = (
 					<g
 						key={n.id}
 						transform={`translate(${layout.x.get(n.id) ?? 0}, ${layout.y.get(n.id) ?? 0})`}
@@ -447,7 +453,7 @@ export function PlanDiagram({
 						<rect
 							width={w}
 							height={h}
-							className={monochrome ? MONO_BOX : BOX[status]}
+							className={cn(monochrome ? MONO_BOX : BOX[status], link && "transition-colors group-hover/plan-node:fill-accent group-focus-visible/plan-node:stroke-ring group-focus-visible/plan-node:stroke-2")}
 							strokeWidth={STROKE_W}
 						/>
 						{glow && (
@@ -475,6 +481,17 @@ export function PlanDiagram({
 						))}
 					</g>
 				);
+				return link ? (
+					<a
+						key={n.id}
+						href={link.href}
+						aria-label={`${n.title}: ${link.label}`}
+						className="group/plan-node cursor-pointer"
+						onClick={(event) => onNodeClick?.(link.href, event)}
+					>
+						{node}
+					</a>
+				) : node;
 			})}
 		</svg>
 	);
@@ -567,7 +584,12 @@ const POPUP_PAD = GLOW_REACH;
  * territory. Surface 80% + blur (owner decision): the transcript ghosts
  * through while the focus owns the session area.
  */
-export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessage[]; onClose: () => void }) {
+export function PlanPopup({ messages, onClose, nodeLink, onFollowNode }: {
+	messages: readonly PopupMessage[];
+	onClose: () => void;
+	nodeLink?: (id: string) => { href: string; label: string } | undefined;
+	onFollowNode?: (href: string) => void;
+}) {
 	const t = useT();
 	const tree = useMemo(() => latestTree(messages), [messages]);
 	const statuses = useMemo(
@@ -649,32 +671,51 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 	// current computed value, so chained wheel ticks stay fluid). Panning is
 	// per-frame — the transition is off while dragging or it rubber-bands.
 	const [panning, setPanning] = useState(false);
-	const dragRef = useRef<{ px: number; py: number; x: number; y: number; moved: boolean } | null>(null);
+	const dragRef = useRef<{ pointerId: number; px: number; py: number; x: number; y: number; link: Element | null; moved: boolean } | null>(null);
+	const draggedLinkRef = useRef<Element | null>(null);
 	const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
 		if (e.button !== 0) return;
-		if ((e.target as HTMLElement).closest("button")) return;
-		if (atFloor) return;
-		dragRef.current = { px: e.clientX, py: e.clientY, x: view.x, y: view.y, moved: false };
-		setPanning(true);
-		e.currentTarget.classList.add("cursor-grabbing");
-		e.currentTarget.setPointerCapture(e.pointerId);
+		const target = e.target as Element;
+		if (target.closest("button")) return;
+		draggedLinkRef.current = null;
+		const link = target.closest("a");
+		// At fit there is nothing to pan, but a drag still isn't a link click.
+		if (atFloor && !link) return;
+		dragRef.current = { pointerId: e.pointerId, px: e.clientX, py: e.clientY, x: view.x, y: view.y, link, moved: false };
+		if (!atFloor) {
+			setPanning(true);
+			e.currentTarget.classList.add("cursor-grabbing");
+		}
+		(link ?? e.currentTarget).setPointerCapture(e.pointerId);
 	};
 	const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
 		const d = dragRef.current;
-		if (!d) return;
+		if (!d || d.pointerId !== e.pointerId) return;
+		const dx = e.clientX - d.px, dy = e.clientY - d.py;
+		if (d.link && !d.moved && dx === 0 && dy === 0) return;
 		d.moved = true;
-		setView((v) =>
-			v.zoom <= fitZoom + 1e-9 ? v : { ...v, x: d.x + (e.clientX - d.px), y: d.y + (e.clientY - d.py) },
-		);
+		setView((v) => v.zoom <= fitZoom + 1e-9 ? v : { ...v, x: d.x + dx, y: d.y + dy });
 	};
 	const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
 		const d = dragRef.current;
-		if (d) {
-			dragRef.current = null;
-			if (d.moved) userAdjustedRef.current = true;
+		if (!d || d.pointerId !== e.pointerId) return;
+		dragRef.current = null;
+		if (d.moved) {
+			draggedLinkRef.current = d.link;
+			if (!atFloor) userAdjustedRef.current = true;
 		}
 		setPanning(false);
 		e.currentTarget.classList.remove("cursor-grabbing");
+	};
+	const clickNode = (href: string, e: React.MouseEvent<Element>) => {
+		if (e.detail !== 0 && draggedLinkRef.current === e.currentTarget) {
+			draggedLinkRef.current = null;
+			e.preventDefault();
+			return;
+		}
+		if (!onFollowNode || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+		e.preventDefault();
+		onFollowNode(href);
 	};
 	const stepZoom = (factor: number) => {
 		userAdjustedRef.current = true;
@@ -722,6 +763,7 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 			</div>
 			<div
 				ref={viewportRef}
+				data-plan-viewport=""
 				className={cn(
 					"relative min-h-0 flex-1 touch-none overflow-hidden rounded-xl border select-none",
 					atFloor ? "cursor-default" : "cursor-grab",
@@ -757,6 +799,8 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 								glowId={statuses?.current ?? null}
 								markerId={markerId}
 								pad={POPUP_PAD}
+								nodeLink={nodeLink}
+								onNodeClick={clickNode}
 								naturalSize
 							/>
 						</div>

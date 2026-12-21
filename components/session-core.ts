@@ -29,11 +29,13 @@ import {
 	newThinkingMessage,
 	newUserMessage,
 	projectView,
+	verifyAndPlanPromptEdit,
 	type ChatInput,
 	type LhMarkerMessage,
 	type LhMessage,
 	type LhViewMessage,
 	type LiveExecution,
+	type PromptEditFingerprint,
 	type QuestionAnswerData,
 	type QuestionDraft,
 	type TurnUsage,
@@ -44,6 +46,7 @@ import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "../src/core/inde
 import { pluginQuestionOccurrenceKey, samePluginQuestionOccurrence, type PluginQuestionAnswerState, type PluginQuestionSnapshot, type PluginQuestionOccurrence } from "../src/core/index.ts";
 
 import type { PluginProblemSnapshot, PluginProblemSubmissionState } from "../src/core/index.ts";
+import { bindStoredReadContents } from "./stored-read-images.ts";
 
 export interface PluginProblemAvailability { problemId: string; status: "available" | "unavailable" }
 export interface PluginProblemDraft { submission: PluginProblemSubmissionState; thinking: string }
@@ -381,8 +384,10 @@ export class SessionModel {
 			!this.incompleteUsageIds.has(latest.id) && (!live || latest.id === this.liveFailureId)
 				? { message: latest.errorMessage ?? "An error occurred." }
 				: null;
+		const view = projectView(messages, live);
+		bindStoredReadContents(view, this.base);
 		return {
-			messages: projectView(messages, live),
+			messages: view,
 			nativeMessages: messages,
 			canonicalMessages: this.base,
 			hasConfirmedConversation: this.base.some(m => m.role === "user" || m.role === "assistant"),
@@ -584,7 +589,7 @@ export class SessionModel {
 			finally { onPostPending?.(false); }
 		};
 		let response = await post();
-		if (input.type === "plugin-question-answer" || input.type === "plugin-problem-submission") return response;
+		if (input.type === "plugin-question-answer" || input.type === "plugin-problem-submission" || input.type === "edit-prompt") return response;
 		let waited = 0;
 		while (response.status === 409) {
 			await response.body?.cancel().catch(() => {});
@@ -865,6 +870,57 @@ export class SessionModel {
 			});
 			this.setError(!allowRecovery && err instanceof StreamReadError ? STREAM_DROPPED : (err as Error).message);
 			this.setStatus("error");
+		}
+	}
+
+	/** Atomically edit a previously sent user prompt and regenerate from that point.
+	 *  Never optimistically truncates before server CAS confirmation: a 409/400
+	 *  leaves the transcript untouched so the inline editor can show the error. */
+	async editPrompt(
+		messageId: string,
+		text: string,
+		fingerprint: PromptEditFingerprint,
+	): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+		if (this.reconciliationValue !== "ready" || (!this.readyRef && this.statusValue !== "error")) {
+			return { ok: false, status: 409, error: "A turn is already running for this session" };
+		}
+		const trimmed = text.trim();
+		if (!trimmed) {
+			return { ok: false, status: 400, error: "Edited message cannot be empty." };
+		}
+		const input: ChatInput = { type: "edit-prompt", messageId, text: trimmed, fingerprint };
+		this.consumeAbort?.abort();
+		const controller = new AbortController();
+		this.consumeAbort = controller;
+		this.latestRequest = controller;
+		try {
+			const res = await this.postInputEvent(input);
+			if (!res.ok) {
+				let message = (await res.text()) || `Edit failed (${res.status}).`;
+				try {
+					const parsed = JSON.parse(message) as { error?: unknown } | null;
+					if (typeof parsed?.error === "string" && parsed.error.length > 0) message = parsed.error;
+				} catch { /* keep raw error text */ }
+				return { ok: false, status: res.status, error: message };
+			}
+			await res.text().catch(() => {});
+			if (this.latestRequest === controller) this.invalidateCanonicalReads();
+			this.automaticContinuationBlocked = false;
+			this.setError(null);
+			try {
+				const plan = verifyAndPlanPromptEdit(this.base, { messageId, text: trimmed, fingerprint });
+				this.mutate(() => {
+					this.base = [...plan.messages];
+					this.tail = [];
+					this.streamingMessageId = null;
+					this.incompleteUsageIds.clear();
+				});
+			} catch { /* canonical refetch on resumeStream will adopt server truth */ }
+			this.setStatus("submitted");
+			if (this.consumeAbort === controller) void this.resumeStream(true);
+			return { ok: true };
+		} catch (err) {
+			return { ok: false, status: 0, error: err instanceof Error ? err.message : String(err) };
 		}
 	}
 

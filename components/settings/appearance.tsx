@@ -63,6 +63,10 @@ export function resolveAppearance(delta: AppearanceSettings | undefined) {
 		compactSessionList: delta?.compactSessionList ?? f.compactSessionList,
 		transcriptMaxWidth: delta?.transcriptMaxWidth ?? f.transcriptMaxWidth,
 		adaptiveQuestions: delta?.adaptiveQuestions ?? f.adaptiveQuestions,
+		expandByDefault: {
+			userThinking: delta?.expandByDefault?.userThinking ?? f.expandByDefault.userThinking,
+			why: delta?.expandByDefault?.why ?? f.expandByDefault.why,
+		},
 		mdRendering: {
 			headingWeight: delta?.mdRendering?.headingWeight ?? f.mdRendering.headingWeight,
 			boldColor: delta?.mdRendering?.boldColor ?? f.mdRendering.boldColor,

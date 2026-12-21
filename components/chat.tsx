@@ -16,7 +16,9 @@ import { useAppPathname } from "@/lib/app-pathname";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
 import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
-import { encodeClipboardImages, submissionImages, type BuiltinSubmissionCapture, type PrepareBuiltinSubmission, type PrepareThinkingSubmission, type PreparePluginQuestionSubmission, type PreparePluginProblemSubmission } from "./plugin-submission-adapters";
+import { encodeClipboardImages, submissionImages, type BuiltinSubmissionCapture, type CaptureClipboardSubmission, type PrepareBuiltinSubmission, type PrepareThinkingSubmission, type PreparePluginQuestionSubmission, type PreparePluginProblemSubmission } from "./plugin-submission-adapters";
+import { ClipboardImageDraft } from "./clipboard-images";
+import { useLearnerImageClipboard } from "./learner-image-clipboard";
 import { useQuestionImageClipboard } from "./question-image-clipboard";
 import { SubmittedImages } from "./submitted-images";
 import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
@@ -48,10 +50,12 @@ import { MalformedQuestion } from "@/components/malformed-question";
 import { SubagentSteerCard } from "@/components/artifacts/steer-card";
 import { useComposerDraft } from "@/components/composer-draft";
 import { ChatSessionComposer } from "@/components/composer";
+import { PromptEditButton, PromptEditor } from "@/components/prompt-editor";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { dockStateKey } from "@/components/dock-state-key";
-import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt } from "@/components/opening-prompt";
+import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, updateOpeningPromptAfterImageRemoval } from "@/components/opening-prompt";
+import { toggleAllDisclosures } from "@/components/disclosure-store";
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
 import { MOBILE_VIEWPORT_QUERY } from "@/components/mobile-viewport";
 import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
@@ -68,11 +72,14 @@ import { readBackgroundJson, refreshBackgroundView, syncErrorText } from "@/comp
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import {
 	isProviderKeyRefusal,
+	findEditablePrompt,
 	firstSourceTextParts,
+	firstTeachingStepByNode,
 	cliContextWindowOf,
 	messageAnchorId,
 	sideEntryPoints,
 	sideSegmentId,
+	sourceTextJumpId,
 	textPartMessageId,
 	kbdEventForAction as kbdEventForChat,
 	type ChatInput,
@@ -416,8 +423,9 @@ export function Chat({
 	// (core/view.ts projectView); sends are ONE explicit input event each
 	// ({chatId, input} — the stash indirection died with the SDK), and the
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
-	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, nativeMessages, hasConfirmedConversation, contextTokens, estimatedContextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
+	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, nativeMessages, hasConfirmedConversation, contextTokens, estimatedContextTokens, send, editPrompt, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
 		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight });
+	const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
 
 	const controller = useOptionalInteractionLayers();
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
@@ -691,9 +699,9 @@ export function Chat({
 
 	const renderSourcePassage = (part: LhViewPart, key: React.Key) => {
 		const sourceId = textPartMessageId(part.id);
-		const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
+		const jumpId = sourceTextJumpId(part, sourceTextParts);
 		return (
-			<div key={key} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
+			<div key={key} id={jumpId ? messageAnchorId(jumpId) : undefined} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
 				<MessageResponse>{part.text}</MessageResponse>
 			</div>
 		);
@@ -779,6 +787,7 @@ export function Chat({
 	const [readingThinkingSeed, setReadingThinkingSeed] = useState({ questionId: null as string | null, value: "", revision: 0 });
 	const readingThinkingRef = useRef("");
 
+	const { appearance } = useAppearance();
 	// ⌘T (toggle-user-thinking, owner round 2026-10-07): set EVERY user
 	// thinking row to one state — transcript rows default open, so the
 	// first press collapses everything, the second re-expands.
@@ -789,6 +798,18 @@ export function Chat({
 		window.addEventListener(kbdEventForChat("toggle-user-thinking"), onToggle);
 		return () => window.removeEventListener(kbdEventForChat("toggle-user-thinking"), onToggle);
 	}, [controller]);
+
+	// ⌘Y / Ctrl+Y (toggle-why): flip every quiz Why and recall/explain reference
+	// answer together for this page load.
+	useEffect(() => {
+		const onToggleWhy = () => {
+			if (isInteractionScopeEligible(sessionFindScopeRef.current, controller)) {
+				toggleAllDisclosures("why", appearance.expandByDefault.why);
+			}
+		};
+		window.addEventListener(kbdEventForChat("toggle-why"), onToggleWhy);
+		return () => window.removeEventListener(kbdEventForChat("toggle-why"), onToggleWhy);
+	}, [controller, appearance.expandByDefault.why]);
 	const applyReadingThinking = useCallback((v: string) => {
 		readingThinkingRef.current = v;
 	}, []);
@@ -838,12 +859,19 @@ export function Chat({
 	 *  opens recovery with no replay. */
 	const draftRef = useRef<string | null>(null);
 	const openingDraftRef = useRef<string | null>(null);
-	const [openingError, setOpeningError] = useState(false);
+	const [composerImageDraft, setComposerImageDraft] = useState(() => new ClipboardImageDraft());
+	const composerImageDraftRef = useRef(composerImageDraft);
+	composerImageDraftRef.current = composerImageDraft;
+	const composerClipboard = useLearnerImageClipboard(true, composerImageDraft, () => {
+		updateOpeningPromptAfterImageRemoval(chatId, textRef.current.trim(), composerImageDraft);
+	});
+	const [openingError, setOpeningError] = useState<"failure" | "imagesLost" | null>(null);
 	const openingMountedRef = useRef(false);
 	useEffect(() => {
 		openingMountedRef.current = true;
 		return () => { openingMountedRef.current = false; };
 	}, []);
+	useEffect(() => () => { composerImageDraftRef.current.clear(); }, []);
 
 	const builtinTarget = (question: QuestionData): Extract<PluginSubmissionTarget, { type: "answer" }> | undefined => {
 		if (!surfaceTarget || !pending) return;
@@ -955,35 +983,56 @@ export function Chat({
 			}, attempt.accepted, undefined, attempt.refused);
 		});
 	};
-	const prepareText = (supplied?: string, openingAccepted?: () => void, beforePost?: (captured: string) => boolean) => {
+	const prepareText = (
+		supplied?: string,
+		openingAccepted?: () => void,
+		beforePost?: (captured: string) => boolean,
+		captureImages?: CaptureClipboardSubmission,
+	) => {
 		const target = textTarget();
 		if (!target || pendingRef.current || (pluginOwnsDock && busyRef.current) || activeProblemRef.current || compacting) return Promise.resolve(false);
 		if (!busyRef.current && zeroKeys) { setSetupOpen(true); return Promise.resolve(false); }
 		if (!busyRef.current && selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return Promise.resolve(false); }
 		let captured = "", capturedRevision = 0;
-		return runSubmission(target, () => { capturedRevision = composerEditRevision.current; return { type: "text", content: { text: captured = supplied ?? textRef.current.trim(), images: [] } }; }, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
+		const clipboard = (captureImages ?? composerClipboard.capture)();
+		return runSubmission(target, async (signal) => {
+			capturedRevision = composerEditRevision.current;
+			return {
+				type: "text",
+				content: {
+					text: captured = supplied ?? textRef.current.trim(),
+					images: await encodeClipboardImages(clipboard.files, signal),
+				},
+			};
+		}, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
 			if (prepared.type !== "text") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error(t("upstream.chatNeedMessage"));
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
 			draftRef.current = captured;
-			const accepted = () => { clearSentComposerText(captured, capturedRevision); openingAccepted?.(); attempt.accepted(); };
+			const accepted = () => {
+				clearSentComposerText(captured, capturedRevision);
+				clipboard.accepted();
+				openingAccepted?.();
+				attempt.accepted();
+			};
 			attempt.deliver();
 			if (busyRef.current) return steer(prepared.content.text, prepared.content.images, accepted, attempt.refused);
 			return send({ type: "text", text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, accepted, undefined, attempt.refused);
 		});
 	};
 
-	const deliverOpeningPrompt = (prompt: string, captureNative = false) => {
+	const deliverOpeningPrompt = (prompt: string, captureNative = false, imageDraft?: ClipboardImageDraft) => {
+		const activeImages = imageDraft ?? composerImageDraftRef.current;
 		let submitted = prompt;
 		openingDraftRef.current = prompt;
 		// Persist uncertainty BEFORE the POST: another mount must restore,
 		// not race the still-arriving request. No storage means no auto-send.
-		if (!stashOpeningPrompt(chatId, prompt, true)) {
-			applyText(prompt);
-			setOpeningError(true);
+		if (!stashOpeningPrompt(chatId, prompt, true, activeImages)) {
+			if (prompt) applyText(prompt);
+			setOpeningError("failure");
 			return;
 		}
-		setOpeningError(false);
+		setOpeningError(null);
 		draftRef.current = prompt; // The existing 503 flow must restore it too.
 		void prepareText(captureNative ? undefined : prompt, () => {
 			clearOpeningPrompt(chatId);
@@ -991,11 +1040,11 @@ export function Chat({
 			if (draftRef.current === submitted) draftRef.current = null;
 		}, captured => {
 			submitted = captured; openingDraftRef.current = captured;
-			const saved = stashOpeningPrompt(chatId, captured, true);
-			if (!saved) setOpeningError(true);
+			const saved = stashOpeningPrompt(chatId, captured, true, activeImages);
+			if (!saved) setOpeningError("failure");
 			return saved;
-		}).then(accepted => {
-			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt && !textRef.current) {
+		}, imageDraft ? () => imageDraft.capture(() => setComposerImageDraft(prev => prev)) : undefined).then(accepted => {
+			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt && !textRef.current && prompt) {
 				applyText(prompt);
 			}
 		});
@@ -1009,18 +1058,28 @@ export function Chat({
 			() => {
 				sentInitial.current = true;
 				const entry = readOpeningPromptEntry(chatId);
-				const prompt = initialPrompt || entry?.text; // Legacy links still work.
-				if (!initialPromptOwed(initialMessages, prompt)) {
+				const prompt = initialPrompt || entry?.text || ""; // Legacy links still work.
+				const hasImages = Boolean(entry?.imageDraft?.images.length || entry?.imageCount);
+				if (!initialPromptOwed(initialMessages, prompt, hasImages)) {
 					if (initialMessages.some(m => m.role === "user" || m.role === "assistant")) clearOpeningPrompt(chatId);
 					return;
 				}
-				openingDraftRef.current = prompt!;
+				openingDraftRef.current = prompt;
+				if (entry?.imageDraft) {
+					setComposerImageDraft(entry.imageDraft);
+					composerImageDraftRef.current = entry.imageDraft;
+				}
 				if (textRef.current) return; // A saved edit takes precedence over the opening seed.
-				if (entry?.attempted || initiallyInFlight) {
-					applyText(prompt!); // Interrupted start: the learner explicitly resends.
+				if (entry?.imageCount && !entry.imageDraft) {
+					if (prompt) applyText(prompt);
+					setOpeningError("imagesLost");
 					return;
 				}
-				deliverOpeningPrompt(prompt!);
+				if (entry?.attempted || initiallyInFlight) {
+					if (prompt) applyText(prompt); // Interrupted start: the learner explicitly resends.
+					return;
+				}
+				deliverOpeningPrompt(prompt, false, entry?.imageDraft);
 			},
 		);
 	}, [chatId, initialPrompt, initialMessages, initiallyInFlight, surfaceTarget, deliverOpeningPrompt, applyText]);
@@ -1034,7 +1093,7 @@ export function Chat({
 		if (opening !== null && textRef.current === opening) clearSentComposerText(opening.trim(), composerEditRevision.current);
 		if (draftRef.current === opening) draftRef.current = null;
 		openingDraftRef.current = null;
-		setOpeningError(false);
+		setOpeningError(null);
 	}, [chatId, hasConfirmedConversation, clearSentComposerText, composerEditRevision, textRef]);
 
 	// THE BYOK REFUSAL (owner, 2026-09-22): a send that lands the server's
@@ -1424,6 +1483,19 @@ export function Chat({
 	// The wide-screen route panel is on demand (owner, 2026-11-18): closed by
 	// default, opened from the top-bar progress chip, remembered per device.
 	const [routePanelOpen, setRoutePanelOpen] = useState(false);
+	const planTeachingSteps = useMemo(
+		() => (planOpen || routePanelOpen) ? firstTeachingStepByNode(messages) : null,
+		[planOpen, routePanelOpen, messages],
+	);
+	const planNodeLink = (nodeId: string) => {
+		const step = planTeachingSteps?.get(nodeId);
+		if (step) return { href: `#${encodeURIComponent(messageAnchorId(step))}`, label: t("main.goToTeachingStep") };
+	};
+	const followPlanNode = (href: string) => {
+		setPlanOpen(false);
+		if (window.location.hash === href) window.dispatchEvent(new HashChangeEvent("hashchange"));
+		else window.location.hash = href;
+	};
 	useEffect(() => {
 		try { setRoutePanelOpen(localStorage.getItem(ROUTE_PANEL_KEY) === "open"); } catch { /* per-device convenience */ }
 	}, []);
@@ -1449,6 +1521,68 @@ export function Chat({
 	// guess so the static paint has a sane tail. The first layout effect
 	// replaces it with the measured truth before paint.
 	const [dockReserve, setDockReserve] = useState(208);
+	const [dockExitFloor, setDockExitFloor] = useState(0);
+	const transcriptColumnRef = useRef<HTMLDivElement>(null);
+	const reportDockReserve = useCallback((height: number, exitFloor?: number) => {
+		setDockReserve(height);
+		if (exitFloor !== undefined) setDockExitFloor(floor => Math.max(floor, exitFloor));
+	}, []);
+	const reclaimDockExit = (!localStream && !turnInFlight) || status === "error";
+	// Release without moving the viewport as soon as growth, scrolling, or
+	// a resize makes it safe. At settle, only a learner actually at the
+	// bottom should move with the remainder of an undersized reply's floor.
+	useIsoLayoutEffect(() => {
+		const column = transcriptColumnRef.current;
+		const content = column?.parentElement;
+		if (!dockExitFloor || !transcriptElement || !column || !content) return;
+		const clearFloor = () => setDockExitFloor(0);
+		let animation: Animation | undefined;
+		const cancelReclaim = () => {
+			if (!animation) return;
+			animation.onfinish = null;
+			animation.cancel();
+			animation = undefined;
+		};
+		const bottomTolerance = 2;
+		const updateFloor = () => {
+			const { scrollTop, scrollHeight, clientHeight } = transcriptElement;
+			const viewportEnd = Math.ceil(scrollTop + clientHeight);
+			const naturalHeight = column.getBoundingClientRect().height + dockReserve;
+			const reading = reclaimDockExit && scrollHeight - viewportEnd > bottomTolerance;
+			if (reading) {
+				cancelReclaim();
+				scrollContextRef.current?.stopScroll();
+			}
+			if (scrollTop <= 0 || naturalHeight >= viewportEnd) { clearFloor(); return; }
+			if (!reclaimDockExit) return;
+			if (reading) {
+				const retainedFloor = viewportEnd + bottomTolerance + 1;
+				if (retainedFloor < dockExitFloor) setDockExitFloor(retainedFloor);
+				return;
+			}
+			if (animation) return;
+			if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || typeof content.animate !== "function") {
+				clearFloor();
+				return;
+			}
+			animation = content.animate([
+				{ minHeight: `${dockExitFloor}px` },
+				{ minHeight: `${Math.max(clientHeight, naturalHeight)}px` },
+			], { duration: 120, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "forwards" });
+			animation.onfinish = clearFloor;
+		};
+		const observer = new ResizeObserver(updateFloor);
+		observer.observe(column);
+		observer.observe(transcriptElement);
+		if (reclaimDockExit) observer.observe(content);
+		transcriptElement.addEventListener("scroll", updateFloor, { passive: true });
+		updateFloor();
+		return () => {
+			observer.disconnect();
+			transcriptElement.removeEventListener("scroll", updateFloor);
+			cancelReclaim();
+		};
+	}, [dockExitFloor, dockReserve, reclaimDockExit, transcriptElement]);
 	const statsRequest = useRef<AbortController | null>(null);
 	const syncTurns = useCallback(async () => {
 		statsRequest.current?.abort();
@@ -1724,10 +1858,10 @@ export function Chat({
 		void syncFromServer();
 	});
 
-	const onSend = () => {
+	const onSend = (captureImages?: CaptureClipboardSubmission) => {
 		if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller) || submissionRunner.occupied) return;
 		if (openingDraftRef.current !== null) { deliverOpeningPrompt(textRef.current.trim(), true); return; }
-		void prepareText();
+		void prepareText(undefined, undefined, undefined, captureImages);
 	};
 
 	/* STEER VS SEND (owner arc 2026-10-03): a send while a turn runs steers
@@ -1962,8 +2096,12 @@ export function Chat({
 				<Conversation className="lh-session-conversation h-full min-w-0 flex-1" initial="instant" contextRef={scrollContextRef}>
 					<SessionMessageNavigation />
 					<TranscriptElementReporter onElement={setTranscriptElement} />
-					<ConversationContent className="min-h-full gap-0 p-0" scrollClassName="lh-session-scroll">
-						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
+					<ConversationContent
+						className="min-h-full gap-0 p-0"
+						scrollClassName="lh-session-scroll"
+						style={dockExitFloor ? { minHeight: `max(100%, ${dockExitFloor}px)` } : undefined}
+					>
+						<div ref={transcriptColumnRef} data-session-find-root="" className={`${COLUMN} flex ${dockExitFloor ? "flex-none" : "flex-1"} flex-col gap-4 pt-4`}>
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
 									title={t("main.newSession")}
@@ -2071,6 +2209,7 @@ export function Chat({
 										    Rendered WITHOUT the Message wrapper — that is the bubble. */
 											<div
 										data-testid="user-message"
+										data-transcript-row=""
 										data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}
 										/* THE DOCUMENT, ALL-IN (owner rounds two+three, 2026-10-07):
 										    no chat side — the user message is a full-width card-color
@@ -2084,14 +2223,36 @@ export function Chat({
 												{/* The rail GROUPS (owner round 4, 2026-10-05): the YOU heading
 												    sits INSIDE the rail, same mono-xs register and same 1ch
 												    rail as the thinking rows — one quote geometry. */}
-												<div className="font-medium uppercase tracking-wide text-muted-foreground">{t("main.you")}</div>
-												<div className="lh-prose whitespace-pre-wrap text-foreground">
-													<PathText text={localizeSystemUserPrompt(m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n"), locale)} />
-												</div>
+												{(() => {
+													const canEdit = !busy && !turnInFlight && !compacting && reconciliation === "ready";
+													const editTarget = canEdit ? findEditablePrompt(canonicalMessages, m.id) : null;
+													const isEditing = editingMessageId === m.id && editTarget !== null;
+													return (
+														<>
+															<div className="flex items-center justify-between gap-2">
+																<div className="font-medium uppercase tracking-wide text-muted-foreground">{t("main.you")}</div>
+																{editTarget && !isEditing && (
+																	<PromptEditButton onClick={() => setEditingMessageId(m.id)} />
+																)}
+															</div>
+															{isEditing ? (
+																<PromptEditor
+																	target={editTarget}
+																	onCancel={() => setEditingMessageId(null)}
+																	onSubmit={editPrompt}
+																/>
+															) : (
+																<div className="lh-prose whitespace-pre-wrap text-foreground">
+																	<PathText text={localizeSystemUserPrompt(m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n"), locale)} />
+																</div>
+															)}
+														</>
+													);
+												})()}
 												<SubmittedImages images={m.parts.filter((part) => part.type === "image").map(part => ({ type: "image" as const, data: part.data as string, mimeType: part.mimeType as string }))} />
 											</div>
 									) : (
-									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
+									<Message from="assistant" className="max-w-full" data-transcript-row="" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 									<MessageContent className="w-full">
 											{m.parts.map((part, pi) => {
 												if (practiceHistory?.moved.has(part)) return null;
@@ -2148,6 +2309,7 @@ export function Chat({
 														);
 													case "step-start":
 														return <Fragment key={`step-${pi}`}>
+															{part.sourceMessageId && !sourceTextParts.has(part.sourceMessageId) && <span id={messageAnchorId(part.sourceMessageId)} />}
 															{renderSideEntry(sideEntries.get(m.id)?.get(pi))}
 															{teachBoundary ? <PhaseDivider phase="teach" /> : pi > 0 ? <Separator className="my-3" /> : null}
 														</Fragment>;
@@ -2233,7 +2395,11 @@ export function Chat({
 							{recordSyncError && <div role="alert" className="break-words text-xs text-destructive">{t("main.recordSyncFailed", { reason: recordSyncError })} <FeedbackEntry error={recordSyncError} model={selectedModel} /></div>}
 							{statsSyncError && <p role="alert" className="break-words text-xs text-destructive">{t("main.statsSyncFailed", { reason: statsSyncError })}</p>}
 							{jobsSyncError && <p role="alert" className="break-words text-xs text-destructive">{t("main.jobsSyncFailed", { reason: jobsSyncError })}</p>}
-							{openingError && <p role="alert" className="text-sm text-destructive">{t("main.openingFailure")}</p>}
+							{openingError && (
+								<p role="alert" className="text-sm text-destructive">
+									{openingError === "imagesLost" ? t("main.openingImagesLost") : t("main.openingFailure")}
+								</p>
+							)}
 							{error && (
 								<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
 									<span className="min-w-0 break-words">{t("main.somethingWrong")} {error.message}</span>
@@ -2314,7 +2480,7 @@ export function Chat({
 					estimatedContextTokens={estimatedContextTokens}
 					cliContextWindow={cliContextWindowOf(nativeMessages)}
 					pricing={pricing}
-					onReserve={setDockReserve}
+					onReserve={reportDockReserve}
 					dictationSlot={<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />}
 					dictationCancel={dictation.cancel}
 					queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
@@ -2360,6 +2526,7 @@ export function Chat({
 							nextProblem={nextReady}
 							onNext={sendNext}
 							placeholder={nextReady ? t("main.practicePlaceholder") : undefined}
+							clipboard={composerClipboard}
 						/>
 					</>}
 					onSubmitAnswer={(output) => {
@@ -2435,7 +2602,7 @@ export function Chat({
 						onClose={() => setFigureFocus(null)}
 					/>
 				)}
-				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
+				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} nodeLink={planNodeLink} onFollowNode={followPlanNode} />}
 				{memoryOpen && <LessonMemoryDialog chatId={chatId} onClose={() => setMemoryOpen(false)} />}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				<WordTools source={{ chatId }} />
@@ -2458,7 +2625,7 @@ export function Chat({
 			</div>
 			{hasPlan ? (
 				routePanelOpen && <aside className="lh-route-panel hidden min-h-0 shrink-0 xl:flex" aria-label={t("main.plan")}>
-					<PlanWindow messages={messages} onOpen={() => setPlanOpen(true)} onClose={() => toggleRoutePanel(false)} />
+					<PlanWindow messages={messages} onOpen={() => setPlanOpen(true)} onClose={() => toggleRoutePanel(false)} nodeLink={planNodeLink} onFollowNode={followPlanNode} />
 				</aside>
 			) : hasPracticeScope ? (
 				<aside className="lh-route-panel hidden min-h-0 shrink-0 xl:flex" aria-label={locale === "zh-CN" ? "练习范围与进度" : t("upstream.chatPracticeScope")}>
@@ -2539,8 +2706,8 @@ export type EscAbortTarget = "side-thread" | "mermaid" | "plan" | "setup" | "que
  * (owner report, 2026-10-04: the turn went dead behind it — the old
  * `length === 0` check saw the marker and refused to fire).
  */
-export function initialPromptOwed(messages: readonly { role: string }[], prompt: string | undefined): boolean {
-	if (!prompt) return false;
+export function initialPromptOwed(messages: readonly { role: string }[], prompt: string | undefined, hasImages = false): boolean {
+	if (!prompt && !hasImages) return false;
 	return !messages.some((m) => m.role === "user" || m.role === "assistant");
 }
 
@@ -2710,9 +2877,10 @@ export function DockOverlay({
 	/** The model control's pass-through (the stats bar hosts it). */
 	chatId: string;
 	onModelChange: (model: string | undefined) => void;
-	/** Reports the dock's settled height (block + gradient) — ChatView's
-	 *  dockReserve state feeds the transcript's spacer from it. */
-	onReserve: (h: number) => void;
+	/** Reports the dock's settled height (block + gradient), and on a
+	 *  shrinking exit from a docked question/problem, the current viewport's
+	 *  lower edge in transcript coordinates. */
+	onReserve: (height: number, exitFloor?: number) => void;
 	/** The plan marginalia's content (the bare diagram) — rendered only
 	 *  while a question owns the band. Null until a plan exists. */
 	plan?: React.ReactNode;
@@ -2934,15 +3102,26 @@ export function DockOverlay({
 	// practice problem owns the dock: shrinking flow space could pin a nearby
 	// learner back to the bottom. Composer mode may give space back.
 	const reserveRef = useRef(0);
+	const ownsDockOverlay = ownsDock && !inlineTarget;
+	const previousOwner = useRef(ownsDockOverlay);
+	const measuringExit = useRef(false);
+	useIsoLayoutEffect(() => {
+		measuringExit.current = previousOwner.current && !ownsDockOverlay;
+		previousOwner.current = ownsDockOverlay;
+	}, [ownsDockOverlay]);
 	const offer = useCallback((blockH: number) => {
 		const next = blockH + GRADIENT_H;
-		if (next <= reserveRef.current + 0.5 && pendingRef.current) return;
+		const prev = reserveRef.current;
+		if (next <= prev + 0.5 && pendingRef.current) return;
+		const scroll = measuringExit.current && next < prev ? scrollRef.current : null;
+		const exitFloor = scroll && scroll.scrollTop > 0 ? Math.ceil(scroll.scrollTop + scroll.clientHeight) : undefined;
+		measuringExit.current = false;
 		// Stamp growth at the source, including child-only field resizes, so
 		// stick-to-bottom's catch-up is not mistaken for the learner leaving.
-		if (shouldStampGeometryMute(next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
+		if (shouldStampGeometryMute(next, prev, pendingRef.current)) geometryAtRef.current = Date.now();
 		reserveRef.current = next;
-		onReserve(next);
-	}, [onReserve]);
+		onReserve(next, exitFloor);
+	}, [onReserve, scrollRef]);
 
 	// The overlay must not paint over the scroller's scrollbar (owner, scroll
 	// round 2): the scroller reserves symmetric gutters (scrollbar-gutter:

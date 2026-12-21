@@ -79,6 +79,7 @@ type Worker = {
 	child: ChildProcessWithoutNullStreams;
 	closed: Promise<void>;
 	model: string;
+	configured: boolean;
 	turns: number;
 	idle?: NodeJS.Timeout;
 };
@@ -87,8 +88,19 @@ const launch = (binary: string, args: string[], cwd: string) => spawn(binary, ar
 	cwd, env: externalCliEnv(), windowsHide: true, detached: process.platform !== "win32", stdio: "pipe",
 });
 
+function defaultConfiguredModel(): string {
+	const configured = readModelServices(readSettings()).defaults.language;
+	return process.env.PRAXIS_SPEECH_ANTIGRAVITY_MODEL?.trim() || (configured?.provider === ANTIGRAVITY_PROVIDER ? configured.id : "");
+}
+
 export function createAntigravitySpeechWorker({
-	findBinary = getAntigravityBinary, spawnCli = launch, inspectModels = inspectAntigravityInstallation, timeoutMs = 45_000, idleMs = 600_000, maxTurns = 20,
+	findBinary = getAntigravityBinary,
+	spawnCli = launch,
+	inspectModels = inspectAntigravityInstallation,
+	getConfiguredModel = defaultConfiguredModel,
+	timeoutMs = 45_000,
+	idleMs = 600_000,
+	maxTurns = 20,
 } = {}) {
 	let worker: Worker | undefined;
 	let closing: Promise<void> | undefined;
@@ -115,17 +127,17 @@ export function createAntigravitySpeechWorker({
 		return closing;
 	}
 
-	async function start(): Promise<Worker> {
-		const binary = findBinary();
-		if (!binary) throw failed("Standalone Antigravity CLI was not found");
-		const configured = readModelServices(readSettings()).defaults.language;
-		let model = process.env.PRAXIS_SPEECH_ANTIGRAVITY_MODEL?.trim() || (configured?.provider === ANTIGRAVITY_PROVIDER ? configured.id : "");
-		if (!model) {
-			const status = await inspectModels(() => binary);
-			if (status.state === "not-signed-in") throw new DirectAudioError("antigravity_not_signed_in", "Antigravity CLI 未登录");
-			if (status.state !== "ready") throw failed(status.state === "check-failed" ? status.error ?? "Antigravity 模型列表为空" : "找不到 Antigravity CLI");
-			model = status.models[0]!.id;
-		}
+	async function resolveDesiredModel(binary: string, current?: Worker): Promise<{ model: string; configured: boolean }> {
+		const configured = getConfiguredModel().trim();
+		if (configured) return { model: configured, configured: true };
+		if (current && !current.configured) return { model: current.model, configured: false };
+		const status = await inspectModels(() => binary);
+		if (status.state === "not-signed-in") throw new DirectAudioError("antigravity_not_signed_in", "Antigravity CLI 未登录");
+		if (status.state !== "ready") throw failed(status.state === "check-failed" ? status.error ?? "Antigravity 模型列表为空" : "找不到 Antigravity CLI");
+		return { model: status.models[0]!.id, configured: false };
+	}
+
+	async function start(binary: string, model: string, configured: boolean): Promise<Worker> {
 		const cwd = await mkdtemp(join(tmpdir(), "praxis-agy-speech-"));
 		const audioDir = join(cwd, "audio"), settings = join(cwd, "settings.json");
 		try {
@@ -138,7 +150,7 @@ export function createAntigravitySpeechWorker({
 			child.on("error", () => { /* close is emitted even if spawn fails */ });
 			child.stdin.on("error", () => { /* each pending write handles its own error */ });
 			const closed = new Promise<void>((resolve) => child.once("close", resolve));
-			const current: Worker = { cwd, audioDir, child, closed, model, turns: 0 };
+			const current: Worker = { cwd, audioDir, child, closed, model, configured, turns: 0 };
 			children.add(current);
 			void closed.then(() => {
 				if (worker === current) void close(current, false).catch(console.error);
@@ -205,7 +217,15 @@ export function createAntigravitySpeechWorker({
 		signal.throwIfAborted();
 		if (epoch !== generation) throw failed("Antigravity audio worker is stopping");
 		const ext = audioExtension(input.audio);
-		const current = worker ?? (worker = await start());
+		const binary = findBinary();
+		if (!binary) throw failed("Standalone Antigravity CLI was not found");
+		const desired = await resolveDesiredModel(binary, worker);
+		if (worker && worker.model !== desired.model) {
+			await close(worker, false);
+		}
+		signal.throwIfAborted();
+		if (epoch !== generation) throw failed("Antigravity audio worker is stopping");
+		const current = worker ?? (worker = await start(binary, desired.model, desired.configured));
 		clearTimeout(current.idle);
 		const file = join(current.audioDir, randomUUID() + ext);
 		let force = false;

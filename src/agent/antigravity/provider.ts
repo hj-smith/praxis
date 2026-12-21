@@ -9,7 +9,7 @@ const BASE = {
 	api: "antigravity-cli",
 	provider: ANTIGRAVITY_PROVIDER,
 	baseUrl: "",
-	input: ["text"],
+	input: ["text", "image"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	// Default 1M context window and 64k max output for Antigravity CLI models; users can override per model in Settings -> Model Services.
 	contextWindow: 1_000_000,

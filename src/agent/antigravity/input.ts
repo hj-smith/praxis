@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import { toClaudeInput } from "../claude-code/transcript.ts";
 
@@ -5,6 +6,32 @@ export const ANTIGRAVITY_INPUT_BUDGET = 175_000;
 export const ANTIGRAVITY_COMPACT_THRESHOLD = 140_000;
 export const ANTIGRAVITY_REBUILD_TARGET = 120_000;
 const QUESTION_HANDOFF = "When you introduce a learner question in a teaching response, call the corresponding quiz, probe, ask_user_question, or problem tool in that same response. Pose the question before ending the step.";
+
+const IMAGE_EXTENSIONS: Record<string, string> = {
+	"image/png": ".png",
+	"image/jpeg": ".jpg",
+	"image/jpg": ".jpg",
+	"image/webp": ".webp",
+	"image/gif": ".gif",
+	"image/bmp": ".bmp",
+	"image/svg+xml": ".svg",
+	"image/avif": ".avif",
+	"image/tiff": ".tiff",
+};
+
+export type MaterializedAntigravityImage = {
+	filePath: string;
+	displayPath: string;
+	mimeType: string;
+	data: string;
+};
+
+function imageExtensionForMime(mimeType: string): string {
+	const normalized = mimeType.split(";")[0]!.trim().toLowerCase();
+	if (IMAGE_EXTENSIONS[normalized]) return IMAGE_EXTENSIONS[normalized];
+	const subtype = normalized.startsWith("image/") ? normalized.slice("image/".length).split("+")[0] : "";
+	return subtype && /^[a-z0-9]+$/.test(subtype) ? `.${subtype}` : ".png";
+}
 
 export function antigravityInputFrames(prompt: string): string[] {
 	if (Buffer.byteLength(prompt, "utf8") <= ANTIGRAVITY_REBUILD_TARGET) return [prompt];
@@ -32,10 +59,13 @@ export function antigravityInputFrames(prompt: string): string[] {
 	});
 }
 
-export function antigravityPrompt(systemPrompt: string, conversation: string): string {
+export function antigravityPrompt(systemPrompt: string, conversation: string, hasImages = false): string {
+	const accessRule = hasImages
+		? "Do not read global collaboration manuals, workspace instructions, or unrelated local files. Call read_file only for the explicit image file paths listed in the conversation below; use the learnharness MCP tools for Praxis actions, attachments and learner questions."
+		: "Do not read global collaboration manuals, workspace instructions, or other local files. Use the learnharness MCP tools for Praxis actions, attachments and learner questions.";
 	return [
 		"You are running a Praxis learning session. Use the Praxis instructions and conversation below.",
-		"Do not read global collaboration manuals, workspace instructions, or other local files. Use the learnharness MCP tools for Praxis actions, attachments and learner questions.",
+		accessRule,
 		QUESTION_HANDOFF,
 		"[Praxis instructions]", systemPrompt,
 		"[Praxis conversation]", conversation,
@@ -43,19 +73,38 @@ export function antigravityPrompt(systemPrompt: string, conversation: string): s
 }
 
 /** Incremental turn payload for an already-initialized Antigravity CLI session. */
-export function antigravityDeltaPrompt(conversation: string): string {
+export function antigravityDeltaPrompt(conversation: string, hasImages = false): string {
 	return [
 		"[Praxis conversation update]",
+		...(hasImages ? ["Call read_file only for the explicit image file paths listed below to inspect the attached images."] : []),
 		QUESTION_HANDOFF,
 		conversation,
 	].join("\n\n");
 }
 
-export function formatAntigravityConversation(messages: readonly Message[]): string {
+export function extractAntigravityConversation(
+	messages: readonly Message[],
+	imagesDir?: string,
+): { conversation: string; images: MaterializedAntigravityImage[] } {
 	const input = toClaudeInput(messages as Message[]);
-	return input.userContent
-		.map((part) => part.type === "text" ? part.text : "[Image available only through compatible Praxis attachment tools.]")
+	const images: MaterializedAntigravityImage[] = [];
+	const conversation = input.userContent
+		.map((part) => {
+			if (part.type === "text") return part.text;
+			if (!imagesDir) return "[Image available only through compatible Praxis attachment tools.]";
+			const index = images.length + 1;
+			const ext = imageExtensionForMime(part.source.media_type);
+			const filePath = join(imagesDir, `img-${index}${ext}`);
+			const displayPath = filePath.replaceAll("\\", "/");
+			images.push({ filePath, displayPath, mimeType: part.source.media_type, data: part.source.data });
+			return `[Image ${index}: saved locally at ${JSON.stringify(displayPath)}. Call read_file with Path ${JSON.stringify(displayPath)} to inspect this image.]`;
+		})
 		.join("\n");
+	return { conversation, images };
+}
+
+export function formatAntigravityConversation(messages: readonly Message[]): string {
+	return extractAntigravityConversation(messages).conversation;
 }
 
 export function antigravityFullPromptBytes(systemPrompt: string, messages: readonly Message[]): number {

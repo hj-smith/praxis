@@ -111,3 +111,44 @@ it("reports login and refuses a result without a matching file read", async () =
 		await worker.shutdown();
 	}
 });
+
+it("hot-switches the speech worker immediately when the desired language model changes", async () => {
+	let desired = "gemini-helium-medium";
+	const launchedModels: string[] = [];
+	const dirs: string[] = [];
+	const worker = createAntigravitySpeechWorker({
+		findBinary: () => process.execPath,
+		getConfiguredModel: () => desired,
+		inspectModels: async () => ({ state: "ready", models: [{ id: "fallback-model", label: "Fallback" }] }),
+		timeoutMs: 3_000,
+		maxTurns: 10,
+		spawnCli(binary, args, cwd) {
+			launchedModels.push(args[args.indexOf("--model") + 1]!);
+			dirs.push(cwd);
+			return spawn(binary, ["-e", fakeCli], { cwd, detached: process.platform !== "win32", windowsHide: true });
+		},
+	});
+	const analyze = () => worker.analyze({
+		audio: new File(["recorded audio"], "answer.webm", { type: "audio/webm" }),
+		lang: "en",
+		signal: new AbortController().signal,
+	});
+	try {
+		const first = await analyze();
+		assert.equal(first.model, "gemini-helium-medium");
+		const second = await analyze();
+		assert.equal(second.model, "gemini-helium-medium");
+		assert.equal(second.verbatimTranscript, first.verbatimTranscript);
+		assert.deepEqual(launchedModels, ["gemini-helium-medium"]);
+
+		desired = "gemini-helium-high";
+		const third = await analyze();
+		assert.equal(third.model, "gemini-helium-high");
+		assert.notEqual(third.verbatimTranscript, second.verbatimTranscript);
+		assert.deepEqual(launchedModels, ["gemini-helium-medium", "gemini-helium-high"]);
+		assert.equal(existsSync(dirs[0]!), false);
+	} finally {
+		await worker.shutdown();
+	}
+	assert.ok(dirs.every((cwd) => !existsSync(cwd)));
+});

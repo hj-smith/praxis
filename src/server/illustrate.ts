@@ -657,6 +657,8 @@ function sanitizeSvgFencesInMarkdown(markdown: string): string {
 	});
 }
 
+const TRANSIENT_VISUAL_ERROR_RE = /\b(?:404\s+page\s+not\s+found|429|500|502|503|504|bad\s+gateway|service\s+unavailable|gateway\s+timeout|econnreset|etimedout|socket\s+hang\s+up|fetch\s+failed)\b/i;
+
 async function lightModelText(
 	systemPrompt: string,
 	userPrompt: string,
@@ -671,11 +673,16 @@ async function lightModelText(
 	if (!candidates.length) throw new Error("未找到可用的图示模型，请在「设置 → 模型服务 → 默认模型分配」中选择图示模型。");
 	let error: unknown;
 	for (const spec of candidates) {
-		try {
-			return await runVisualModel(spec, systemPrompt, userPrompt, timeoutMs, opts?.signal, image);
-		} catch (cause) {
-			opts?.signal?.throwIfAborted();
-			error = cause;
+		for (let attempt = 0; attempt < 2; attempt++) {
+			try {
+				return await runVisualModel(spec, systemPrompt, userPrompt, timeoutMs, opts?.signal, image);
+			} catch (cause) {
+				opts?.signal?.throwIfAborted();
+				error = cause;
+				const msg = cause instanceof Error ? cause.message : String(cause);
+				if (attempt === 0 && TRANSIENT_VISUAL_ERROR_RE.test(msg)) continue;
+				break;
+			}
 		}
 	}
 	throw error;

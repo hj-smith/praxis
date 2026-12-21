@@ -9,7 +9,12 @@ export type SessionScrollContext = Pick<StickToBottomContext, "scrollRef" | "sto
 /** Scroll only the session's own containers (including tall question/code
  * areas), never sidebar/chrome. Inner containers move first, then the main
  * transcript. stopScroll releases the sticky-bottom animation BEFORE jumping. */
-export function scrollSessionTarget(target: Range | HTMLElement, scope: HTMLElement, context: SessionScrollContext | null): void {
+export function scrollSessionTarget(
+	target: Range | HTMLElement,
+	scope: HTMLElement,
+	context: SessionScrollContext | null,
+	behavior: ScrollBehavior = "instant",
+): void {
 	const node = "startContainer" in target ? target.startContainer : target;
 	const main = context?.scrollRef.current;
 	if (main?.contains(node)) context!.stopScroll();
@@ -19,7 +24,7 @@ export function scrollSessionTarget(target: Range | HTMLElement, scope: HTMLElem
 		if (element !== main && (!style || !/(auto|scroll)/.test(style.overflowY) || element.scrollHeight <= element.clientHeight)) continue;
 		const rect = target.getBoundingClientRect();
 		const container = element.getBoundingClientRect();
-		element.scrollTo({ top: element.scrollTop + rect.top - container.top - 16, behavior: "instant" });
+		element.scrollTo({ top: element.scrollTop + rect.top - container.top - 16, behavior });
 	}
 }
 
@@ -53,7 +58,7 @@ export function SessionMessageNavigation() {
 	/** Synchronous arrival: release the bottom-follow lock, scroll every
 	 * session container so the passage sits near the top, flash it. Returns
 	 * true when this hash is (now) jumped-to. */
-	const jump = useCallback((): boolean => {
+	const jump = useCallback((behavior: ScrollBehavior = "instant"): boolean => {
 		const { scrollRef, stopScroll } = contextRef.current;
 		const hash = window.location.hash;
 		const messageId = messageIdFromHash(hash);
@@ -62,7 +67,7 @@ export function SessionMessageNavigation() {
 		if (!main || !target || !main.contains(target)) return false;
 		if (lastJump.current?.hash === hash && lastJump.current.target === target) return true;
 		stopScroll();
-		scrollSessionTarget(target, main, { scrollRef, stopScroll });
+		scrollSessionTarget(target, main, { scrollRef, stopScroll }, behavior);
 		clearFlash();
 		target.classList.add("lh-source-highlight");
 		flash.current = { target, timer: window.setTimeout(clearFlash, 2_000) };
@@ -95,7 +100,7 @@ export function SessionMessageNavigation() {
 		const onHash = () => {
 			lastJump.current = null;
 			clearFlash();
-			jump();
+			jump("smooth");
 		};
 		window.addEventListener("hashchange", onHash);
 		window.addEventListener("popstate", onHash);
