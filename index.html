@@ -405,6 +405,118 @@
   }
   .l-opt-tag { font-size: 12px; color: #e2f5d5; font-weight: 700; opacity: 0; transition: opacity 0.3s; }
   .l-opt.picked .l-opt-tag { opacity: 1; }
+  .lesson-strip {
+    grid-column: 1 / -1;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
+    padding-top: 10px; border-top: 1px dashed var(--line);
+    font-size: 11.5px; font-weight: 700; color: var(--ink-soft);
+  }
+  .lesson-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .lesson-pill {
+    padding: 3px 9px; border-radius: 999px;
+    background: var(--paper); border: 1px solid var(--line);
+    color: var(--ink-soft); font-size: 11px; font-weight: 700;
+  }
+  .lesson-pill.fast { color: var(--purple); border-color: rgba(148, 35, 146, 0.32); background: var(--purple-soft); }
+  .lesson-pill.safe { color: var(--green); border-color: rgba(66, 105, 43, 0.3); background: var(--green-soft); }
+
+  /* Chapter 7: Learning Efficiency & Time-Cost Refactoring Stage */
+  .eff-stage {
+    width: min(95vw, 960px);
+    max-height: 100%;
+    padding: clamp(14px, 2.2vw, 24px);
+    border-radius: 20px;
+    background: var(--paper-card);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    display: grid; grid-template-columns: 1.15fr 0.95fr; gap: clamp(12px, 2.2vw, 22px);
+    align-items: stretch;
+    opacity: 0; transform: translateY(18px) scale(0.985);
+    transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
+    pointer-events: none;
+  }
+  .eff-stage.on { opacity: 1; transform: none; }
+  .eff-col {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: clamp(12px, 1.6vw, 18px);
+    display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+  }
+  .eff-hd {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; font-weight: 800; letter-spacing: 0.04em; color: var(--purple);
+  }
+  .eff-hd-sub { font-size: 11px; font-weight: 700; color: var(--ink-muted); }
+  .cap-pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .cap-pill {
+    padding: 7px 6px; border-radius: 10px; text-align: center;
+    background: var(--paper-solid); border: 1px solid var(--line);
+    font-size: 12px; font-weight: 800; color: var(--ink-soft);
+    transition: all 0.3s ease;
+  }
+  .cap-pill small { display: block; font-size: 10px; font-weight: 600; color: var(--ink-muted); margin-top: 1px; }
+  .cap-pill.active {
+    background: var(--purple); border-color: var(--purple); color: #ffffff;
+    box-shadow: 0 8px 20px rgba(148, 35, 146, 0.26);
+  }
+  .cap-pill.active small { color: rgba(255, 255, 255, 0.86); }
+  .cap-route {
+    background: var(--paper-solid); border: 1px solid rgba(148, 35, 146, 0.24);
+    border-radius: 10px; padding: 9px 11px;
+    font-size: 12.5px; line-height: 1.5; color: var(--ink);
+  }
+  .cap-route strong { color: var(--purple); }
+  .eff-bars { display: flex; flex-direction: column; gap: 8px; }
+  .eff-bar-row { display: flex; flex-direction: column; gap: 3px; }
+  .eff-bar-top {
+    display: flex; justify-content: space-between; align-items: baseline;
+    font-size: 11.5px; font-weight: 700; color: var(--ink-soft);
+  }
+  .eff-bar-val { font-family: var(--mono); font-size: 11.5px; color: var(--green); }
+  .eff-bar-val s { color: var(--crimson); opacity: 0.78; margin-right: 6px; font-weight: 600; }
+  .eff-track {
+    height: 8px; border-radius: 999px; background: rgba(31, 42, 31, 0.08);
+    position: relative; overflow: hidden;
+  }
+  .eff-fill-old {
+    position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px;
+    background: rgba(179, 52, 40, 0.25);
+  }
+  .eff-fill-new {
+    position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px;
+    background: linear-gradient(90deg, var(--green), var(--purple));
+    transition: width 0.55s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .tier-stack { display: flex; flex-direction: column; gap: 8px; }
+  .tier-card {
+    background: var(--paper-solid); border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 11px;
+    transition: all 0.35s ease;
+  }
+  .tier-card.lit {
+    border-color: var(--purple); background: #fdf8fd;
+    box-shadow: 0 8px 20px rgba(148, 35, 146, 0.12);
+  }
+  .tier-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; font-weight: 800; color: var(--ink);
+  }
+  .tier-badge {
+    font-family: var(--mono); font-size: 10.5px; font-weight: 700;
+    padding: 1.5px 7px; border-radius: 999px;
+    color: var(--green); background: var(--green-soft);
+  }
+  .tier-card.lit .tier-badge { color: #ffffff; background: var(--purple); }
+  .tier-desc { margin-top: 3px; font-size: 11.5px; line-height: 1.45; color: var(--ink-soft); }
+  .eff-foot-tags {
+    display: flex; flex-wrap: wrap; gap: 6px;
+  }
+  .eff-foot-tag {
+    font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px;
+    background: var(--paper-solid); border: 1px solid var(--line); color: var(--ink-soft);
+  }
 
   /* Chapter 6: FSRS Forgetting Curve Panel */
   .fsrs-panel {
@@ -595,6 +707,50 @@
   }
   .play-panel.on { display: block; opacity: 1; transform: none; }
   .play-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .play-mode-bar {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    margin-bottom: 12px; padding: 4px; border-radius: 12px;
+    background: var(--paper); border: 1px solid var(--line);
+  }
+  .play-mode-btn {
+    padding: 7px 10px; border-radius: 8px; border: 0;
+    background: transparent; color: var(--ink-soft);
+    font-family: var(--sans); font-size: 12.5px; font-weight: 800;
+    cursor: pointer; transition: all 0.2s;
+  }
+  .play-mode-btn.active {
+    background: var(--paper-solid); color: var(--purple);
+    box-shadow: 0 3px 10px rgba(31, 42, 31, 0.08);
+  }
+  .cap-demo-pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+  .cap-demo-btn {
+    padding: 9px 8px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--paper); color: var(--ink); font-family: var(--sans);
+    font-size: 13px; font-weight: 800; cursor: pointer; transition: all 0.2s;
+  }
+  .cap-demo-btn small { display: block; font-size: 10.5px; font-weight: 600; color: var(--ink-muted); margin-top: 2px; }
+  .cap-demo-btn.active { background: var(--purple); border-color: var(--purple); color: #ffffff; }
+  .cap-demo-btn.active small { color: rgba(255, 255, 255, 0.88); }
+  .cap-demo-plan {
+    background: var(--paper); border: 1px solid rgba(148, 35, 146, 0.24);
+    border-radius: 12px; padding: 11px 13px; margin-bottom: 12px;
+    font-size: 12.5px; line-height: 1.55; color: var(--ink-soft);
+  }
+  .cap-demo-plan strong { color: var(--ink); }
+  .cap-demo-meta {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11.5px; font-weight: 700; color: var(--amber); margin-bottom: 8px;
+  }
+  .cap-demo-esc {
+    margin-top: 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px;
+    font-size: 11.5px; color: var(--ink-muted);
+  }
+  .cap-esc-link {
+    background: none; border: 1px solid var(--line-strong); border-radius: 999px;
+    padding: 4px 11px; font-family: var(--sans); font-size: 11.5px; font-weight: 700;
+    color: var(--ink-soft); cursor: pointer;
+  }
+  .cap-esc-link:hover { border-color: var(--purple); color: var(--purple); }
   .play-tab {
     flex: 1; min-width: 110px;
     padding: 8px 10px; border-radius: 10px;
@@ -705,6 +861,16 @@
     .lesson-plot-wrap { padding: 10px; }
     #bayesCanvas { height: 184px; }
     .l-opt { padding: 8px 12px; }
+    .lesson-strip { padding-top: 7px; font-size: 10.5px; }
+    .eff-stage { grid-template-columns: 1fr; gap: 8px; padding: 11px; overflow-y: auto; }
+    .eff-col { padding: 10px; gap: 7px; }
+    .cap-route { font-size: 11.5px; padding: 7px 9px; }
+    .tier-desc { font-size: 10.5px; }
+    .eff-foot-tags { display: none; }
+    .cap-demo-plan { padding: 8px 10px; margin-bottom: 8px; font-size: 11.5px; line-height: 1.45; }
+    .cap-demo-pills { margin-bottom: 8px; }
+    .cap-demo-btn { padding: 7px 6px; font-size: 12px; }
+    .cap-demo-esc > span { display: none; }
     .sync-stage { flex-direction: column; align-items: center; gap: 12px; }
     .sync-top-row { width: 100%; justify-content: center; gap: 10px; }
     .hw-laptop { width: 172px; }
@@ -766,9 +932,9 @@
   <div class="ingest-strip" id="ingestStrip">
     <span class="ingest-chip">教材与书</span>
     <span class="ingest-chip">几百页 PDF</span>
-    <span class="ingest-chip">网页文章</span>
-    <span class="ingest-chip">视频字幕</span>
-    <span class="ingest-chip">课堂笔记照片</span>
+    <span class="ingest-chip">2 分钟核心结论快筛</span>
+    <span class="ingest-chip">章节一键跳过</span>
+    <span class="ingest-chip">全图谱统一语言</span>
   </div>
 </div>
 
@@ -786,6 +952,14 @@
         <div class="l-opt" id="lOptC"><span>C. 约 9%（10 ÷ 110）</span><span class="l-opt-tag">✓ 亲手答对</span></div>
       </div>
     </div>
+    <div class="lesson-strip">
+      <span>课堂右侧常驻 · 本地共享笔记与演示面板</span>
+      <div class="lesson-pills">
+        <span class="lesson-pill fast">太细了 · 快进</span>
+        <span class="lesson-pill fast">这里展开深挖</span>
+        <span class="lesson-pill safe">流式防复读熔断</span>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -793,6 +967,73 @@
 <div class="stage-layer" id="fsrsLayer">
   <div class="fsrs-panel" id="fsrsPanel">
     <canvas id="fsrsCanvas"></canvas>
+  </div>
+</div>
+
+<!-- Chapter 7: Learning Efficiency & Time-Cost Refactoring -->
+<div class="stage-layer" id="effLayer">
+  <div class="eff-stage" id="effStage">
+    <div class="eff-col">
+      <div class="eff-hd">
+        <span>时间胶囊路由 · 零等待轻复习</span>
+        <span class="eff-hd-sub">单位时间掌握密度优先</span>
+      </div>
+      <div class="cap-pills">
+        <div class="cap-pill active" id="effCap0">5 分钟<small>原子轻复习</small></div>
+        <div class="cap-pill" id="effCap1">15 分钟<small>速通 / 快筛</small></div>
+        <div class="cap-pill" id="effCap2">30 分钟<small>分段深推演</small></div>
+      </div>
+      <div class="cap-route" id="effRouteText"></div>
+      <div class="eff-bars">
+        <div class="eff-bar-row">
+          <div class="eff-bar-top">
+            <span>间隔复习单次耗时（禁手推长公式）</span>
+            <span class="eff-bar-val"><s>57–80 分</s>3–6 分钟</span>
+          </div>
+          <div class="eff-track"><div class="eff-fill-old" style="width:94%"></div><div class="eff-fill-new" id="effBar0" style="width:12%"></div></div>
+        </div>
+        <div class="eff-bar-row">
+          <div class="eff-bar-top">
+            <span>间隔复习单次完成率</span>
+            <span class="eff-bar-val"><s>9.1%</s>70–85%</span>
+          </div>
+          <div class="eff-track"><div class="eff-fill-old" style="width:10%"></div><div class="eff-fill-new" id="effBar1" style="width:82%"></div></div>
+        </div>
+        <div class="eff-bar-row">
+          <div class="eff-bar-top">
+            <span>长报告首次摸底（核心五条结论快筛）</span>
+            <span class="eff-bar-val"><s>314 分</s>25–40 分钟</span>
+          </div>
+          <div class="eff-track"><div class="eff-fill-old" style="width:96%"></div><div class="eff-fill-new" id="effBar2" style="width:15%"></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="eff-col">
+      <div class="eff-hd">
+        <span>三层延迟分层 · 双分支预备</span>
+        <span class="eff-hd-sub">消除 20% 静坐等待</span>
+      </div>
+      <div class="tier-stack">
+        <div class="tier-card lit" id="effTier0">
+          <div class="tier-top"><span>L1 异步零等待预生成</span><span class="tier-badge">0 秒首屏</span></div>
+          <div class="tier-desc">空闲后台备好 6 类原子微复习卡与资料核心五条结论，点开即答</div>
+        </div>
+        <div class="tier-card" id="effTier1">
+          <div class="tier-top"><span>L2 极速交互与开课预取</span><span class="tier-badge">免 18 秒空等</span></div>
+          <div class="tier-desc">服务端开课直注卡片上下文，摸底剪枝与旁路追问秒级响应</div>
+        </div>
+        <div class="tier-card" id="effTier2">
+          <div class="tier-top"><span>L3 深度推理与双分支预备</span><span class="tier-badge">命中即出</span></div>
+          <div class="tier-desc">同步预演「答对」与「典型误区」双分支，按难度动态升档算力</div>
+        </div>
+      </div>
+      <div class="eff-foot-tags">
+        <span class="eff-foot-tag">ARTS 反应时校准</span>
+        <span class="eff-foot-tag">保守单跳 FIRe</span>
+        <span class="eff-foot-tag">CMRR 留存均衡</span>
+        <span class="eff-foot-tag">底部克制切深练</span>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -827,7 +1068,7 @@
           <div class="hw-laptop-screen">
             <div class="dev-head"><span>桌面端 · 笔记本</span><span class="dev-sync-tag">同步中</span></div>
             <svg class="dev-mini-svg sync-svg" viewBox="0 0 240 120" fill="none"></svg>
-            <div class="dev-foot">接你自己的 AI · 资料留在本地</div>
+            <div class="dev-foot">跨历史课堂检索 · 资料留在本地</div>
           </div>
         </div>
         <div class="hw-laptop-base"><span class="hw-laptop-notch"></span></div>
@@ -841,7 +1082,7 @@
         <div class="hw-browser-body">
           <div class="dev-head"><span>网页版</span><span class="dev-sync-tag">同步中</span></div>
           <svg class="dev-mini-svg sync-svg" viewBox="0 0 240 120" fill="none"></svg>
-          <div class="dev-foot">打开浏览器即学 · 同一份进度</div>
+          <div class="dev-foot">共享笔记演示 · 全图谱统一语言</div>
         </div>
       </div>
     </div>
@@ -849,13 +1090,13 @@
     <div class="hw-phone">
       <div class="hw-phone-screen">
         <span class="hw-phone-island"></span>
-        <div class="dev-head"><span>手机 · 口语直答</span><span class="dev-sync-tag">开口答对</span></div>
+        <div class="dev-head"><span>手机 · 轻复习直答</span><span class="dev-sync-tag">开口答对</span></div>
         <svg class="dev-mini-svg sync-svg" viewBox="0 0 240 120" fill="none"></svg>
         <div class="voice-wave">
           <div class="voice-bars" id="voiceBars">
             <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
           </div>
-          <div class="voice-quote">“因为患病基数极低，假阳性人数远多于真阳性。”</div>
+          <div class="voice-quote">“患病基数极低，假阳性人数远多于真阳性。”</div>
         </div>
         <div class="hw-phone-home"></div>
       </div>
@@ -863,26 +1104,54 @@
   </div>
 </div>
 
-<!-- Chapter 10: Interactive Playable Finale -->
+<!-- Chapter 11: Interactive Playable Finale -->
 <div class="stage-layer" id="playLayer">
   <div class="play-panel" id="playPanel">
-    <div id="playQuizView">
-      <div class="play-tabs" id="playTabs"></div>
-      <div class="play-progress">
-        <span id="playStepText">第 1 / 3 颗星</span>
-        <div class="play-stars" id="playStars"><b></b><b></b><b></b></div>
-      </div>
-      <div class="play-q" id="playQ"></div>
-      <div class="play-opts" id="playOpts"></div>
-      <div class="play-fb" id="playFb"></div>
+    <div class="play-mode-bar">
+      <button class="play-mode-btn active" id="modeQuizBtn" type="button">亲手点亮星座</button>
+      <button class="play-mode-btn" id="modeCapBtn" type="button">时间胶囊与轻复习</button>
     </div>
-    <div id="playDoneView" class="cta-wrap" style="display:none">
-      <div class="cta-slogan">Praxis · 你的第二大脑，从此看得见</div>
-      <div class="cta-sub" id="playDoneSub">你已亲手点亮这片星图。接上你自己的 AI，把任何资料长成第二大脑与山脉。</div>
-      <div class="cta-actions">
-        <button class="cta-primary" id="btnStartStar" type="button">去 GitHub 项目主页，点亮你的第一颗星</button>
-        <button class="cta-ghost" id="btnTryOther" type="button">换一个领域再玩</button>
-        <button class="cta-ghost" id="btnReplayAll" type="button">重播全片</button>
+    <div id="playQuizWrap">
+      <div id="playQuizView">
+        <div class="play-tabs" id="playTabs"></div>
+        <div class="play-progress">
+          <span id="playStepText">第 1 / 3 颗星</span>
+          <div class="play-stars" id="playStars"><b></b><b></b><b></b></div>
+        </div>
+        <div class="play-q" id="playQ"></div>
+        <div class="play-opts" id="playOpts"></div>
+        <div class="play-fb" id="playFb"></div>
+      </div>
+      <div id="playDoneView" class="cta-wrap" style="display:none">
+        <div class="cta-slogan">Praxis · 你的第二大脑，从此看得见</div>
+        <div class="cta-sub" id="playDoneSub">你已亲手点亮这片星图。接上你自己的 AI，把任何资料长成第二大脑与山脉。</div>
+        <div class="cta-actions">
+          <button class="cta-primary" id="btnStartStar" type="button">去 GitHub 项目主页，点亮你的第一颗星</button>
+          <button class="cta-ghost" id="btnTryOther" type="button">换一个领域再玩</button>
+          <button class="cta-ghost" id="btnReplayAll" type="button">重播全片</button>
+        </div>
+      </div>
+    </div>
+    <div id="playCapWrap" style="display:none">
+      <div class="cap-demo-pills" id="capDemoPills">
+        <button class="cap-demo-btn active" data-cap="0" type="button">5 分钟<small>通勤零等待</small></button>
+        <button class="cap-demo-btn" data-cap="1" type="button">15 分钟<small>标准一课</small></button>
+        <button class="cap-demo-btn" data-cap="2" type="button">30 分钟<small>深度推演</small></button>
+      </div>
+      <div class="cap-demo-plan" id="capDemoPlan"></div>
+      <div class="cap-demo-meta">
+        <span id="capCardTag">零等待原子轻复习 · 扰动判断卡</span>
+        <span id="capRtTimer">反应时 0.0 s</span>
+      </div>
+      <div class="play-q" id="capCardQ" style="margin-bottom:10px;font-size:clamp(15px,1.65vw,19px)"></div>
+      <div class="play-opts" id="capCardOpts"></div>
+      <div class="play-fb" id="capCardFb"></div>
+      <div class="cap-demo-esc">
+        <span>拒绝手推长公式 · 秒出校准反馈</span>
+        <div>
+          <button class="cap-esc-link" id="btnNextAtom" type="button">换一张轻复习卡</button>
+          <button class="cap-esc-link" id="btnCapGitHub" type="button">去 GitHub 体验</button>
+        </div>
       </div>
     </div>
   </div>
@@ -896,20 +1165,21 @@
 <script>
 (() => {
   /* =====================================================================
-     1. CHAPTERS & TIMELINE (11 Chapters, ~133s; Hook includes AI Illusion Trap; Climax = 24s!)
+     1. CHAPTERS & TIMELINE (12 Chapters, ~147s; Includes Learning Efficiency Refactoring & 24s Climax)
      ===================================================================== */
   const CHAPTERS = [
     { name: '开场', dur: 26.6, cap: '', sub: '' },
     { name: '真会', dur: 9.5,  cap: '进度条只说真话', sub: '看过划过不算数，亲手答对才着色点亮，答错当场归零' },
-    { name: '星图', dur: 11.5, cap: '任何资料，几分钟长成一片知识图谱', sub: '书、PDF、网页、视频、笔记照片，通通拆成会亮的推理网络' },
-    { name: '摸底', dur: 9.5,  cap: '先摸底，只讲你不会的', sub: '熟的直接跳过，省下大把时间，精准标出真正盲区' },
-    { name: '精讲', dur: 12.0, cap: 'AI 私教一对一，讲到哪画到哪', sub: '一次只讲一步，随时打断追问，程序精确画图当场查' },
+    { name: '星图', dur: 11.5, cap: '任何资料，几分钟长成统一语言的知识图谱', sub: '书、PDF 与笔记拆成推理网络，2 分钟先筛核心结论、章节随时跳过' },
+    { name: '摸底', dur: 9.5,  cap: '先摸底剪枝，只讲你不会的', sub: '高阶桥接诊断跳过整片已会分支，速通、标准、精学三档节奏随心切' },
+    { name: '精讲', dur: 12.0, cap: 'AI 私教一对一，讲到哪画到哪', sub: '右侧共享笔记与演示面板常驻，课内随时快进或深挖，流式复读自动熔断' },
     { name: '点亮', dur: 10.5, cap: '别人在重读，你在点亮', sub: '答对一点、航线通电，纸面淡雾向四周散开' },
-    { name: '抗忘', dur: 11.0, cap: '在你快忘的那一刻，轻声拉你一把', sub: '琥珀环浮起提醒，复习一次，遗忘曲线就平缓一分' },
+    { name: '抗忘', dur: 11.5, cap: '在你快忘的那一刻，轻声拉你一把', sub: 'ARTS 反应时校准与保守单跳隐式复习，枢纽与普通节点按留存均衡调度' },
+    { name: '效率', dur: 13.5, cap: '每一分钟，都换来真正的掌握', sub: '5 / 15 / 30 分钟时间胶囊路由，3 分钟零等待原子轻复习，三层分层消除等待' },
     { name: '领域', dur: 14.0, cap: '同一张地图，装下任何世界', sub: '从小学太阳系、考证冲刺到前沿专业，自由变形' },
     { name: '大脑', dur: 24.0, cap: '一颗星，逐级长成你的庞大网络', sub: '多份资料自动融合，新知识自动接上旧知识' },
-    { name: '三端', dur: 9.5,  cap: '手机、电脑、网页，同一个大脑', sub: '地铁上开口就能答，接你自己的 AI，资料稳稳留在自己电脑' },
-    { name: '试玩', dur: 10.0, cap: '挑一个领域，亲手点亮你的星座', sub: '答对三道小题，感受知识在纸面上连线点亮' }
+    { name: '三端', dur: 9.5,  cap: '手机、电脑、网页，同一个大脑', sub: '随时跨历史课堂只读检索，地铁口语轻复习，资料稳稳留在自己电脑' },
+    { name: '试玩', dur: 10.0, cap: '点亮星座，或试一轮轻复习', sub: '答对三题点亮星图，或切时间胶囊体验反应时轻复习' }
   ];
   const CLIMAX_CAPS = [
     { cap: '一颗星，逐级长成你的庞大网络', sub: '多份资料自动融合，新知识自动接上旧知识' },
@@ -2203,10 +2473,10 @@
     const padL = 42, padR = 16, padT = 28, padB = 28;
     const cw = w - padL - padR, ch = h - padT - padB;
 
-    fCtx.font = '700 12.5px "Noto Sans SC", sans-serif';
+    fCtx.font = '700 12px "Noto Sans SC", sans-serif';
     fCtx.fillStyle = '#b36b0a';
     fCtx.textAlign = 'left';
-    fCtx.fillText('记忆留存率 · FSRS 间隔重复曲线', padL, 16);
+    fCtx.fillText('FSRS + ARTS 反应时 + 单跳 FIRe · CMRR 均衡（枢纽 88% / 普通 82%）', padL, 16);
 
     fCtx.strokeStyle = 'rgba(31,42,31,0.12)';
     fCtx.lineWidth = 1;
@@ -2219,8 +2489,8 @@
       fCtx.fillText(`${Math.round(v * 100)}%`, padL - 6, y + 3.5);
     });
 
-    const thrY = padT + 0.28 * ch;
-    fCtx.save(); fCtx.setLineDash([4, 4]); fCtx.strokeStyle = 'rgba(179, 107, 10, 0.55)';
+    const thrY = padT + 0.15 * ch;
+    fCtx.save(); fCtx.setLineDash([4, 4]); fCtx.strokeStyle = 'rgba(148, 35, 146, 0.52)';
     fCtx.beginPath(); fCtx.moveTo(padL, thrY); fCtx.lineTo(w - padR, thrY); fCtx.stroke(); fCtx.restore();
 
     const maxX = clamp(p * 1.08);
@@ -2250,14 +2520,14 @@
         fCtx.fillStyle = '#b36b0a';
         fCtx.beginPath(); fCtx.arc(x, padT + 2, 4.5, 0, Math.PI * 2); fCtx.fill();
         fCtx.fillStyle = '#7c4704';
-        fCtx.font = '700 11px "Noto Sans SC", sans-serif';
+        fCtx.font = '700 10.5px "Noto Sans SC", sans-serif';
         fCtx.textAlign = 'center';
-        fCtx.fillText(idx === 0 ? '第 1 次复习' : '第 2 次复习', x, padT + ch + 18);
+        fCtx.fillText(idx === 0 ? '3 分钟轻复习' : '单跳隐式巩固', x, padT + ch + 18);
       }
     });
     if (maxX > 0.78) {
-      fCtx.fillStyle = '#42692b'; fCtx.font = '700 12px "Noto Sans SC", sans-serif'; fCtx.textAlign = 'right';
-      fCtx.fillText('稳定掌握 ✓', w - padR, padT + 22);
+      fCtx.fillStyle = '#42692b'; fCtx.font = '700 11.5px "Noto Sans SC", sans-serif'; fCtx.textAlign = 'right';
+      fCtx.fillText('枢纽 88% / 普通 82% 均衡 ✓', w - padR, padT + 22);
       fCtx.fillStyle = '#b33428';
       fCtx.fillText('不复习一路滑落', w - padR, padT + ch - 6);
     }
@@ -2328,6 +2598,107 @@
   document.getElementById('btnTryOther').onclick = () => { playTrackIdx = (playTrackIdx + 1) % QUIZ_TRACKS.length; playStep = 0; playLitCount = 0; renderQuizUI(); };
   document.getElementById('btnStartStar').onclick = () => { window.open('https://github.com/hj-smith/praxis', '_blank', 'noopener'); };
   document.getElementById('btnReplayAll').onclick = () => { clock = 0; playing = true; syncPlayBtn(); };
+
+  /* Mode B: Interactive Time-Capsule Router + Zero-Wait Atomic Light Review (ARTS RT Calibration) */
+  const CAP_ROUTES = [
+    {
+      plan: '<strong>主动作 · 5 分钟零等待原子轻复习（6 张微卡）</strong><br>按单位时间掌握密度排优：先收 2 个枢纽概念（目标留存 88%），答对即触发保守单跳隐式复习，覆盖 3 个到期前驱节点。备选：2 分钟资料核心五条结论快筛。',
+      effRoute: '<strong>5 分钟主推 · 零等待原子轻复习</strong>：直出 6 张微卡，禁用手推长公式；秒答触发 ARTS 熟练度跃升，顺带单跳巩固关联前驱。'
+    },
+    {
+      plan: '<strong>主动作 · 15 分钟标准一课（5–7 站精炼路线）</strong><br>先做 3 题高阶桥接摸底跳过已会分支，常规步骤自动合并，只留 25%–35% 反直觉微预测；也可切资料学习页 2 分钟核心五条结论快筛并跳过次要章节。',
+      effRoute: '<strong>15 分钟主推 · 速通 / 标准节奏微课</strong>：桥接摸底剪枝已会分支，课内随时点「太细了·快进」或「这里展开深挖」，右侧同步记笔记。'
+    },
+    {
+      plan: '<strong>主动作 · 30 分钟分段深度推演（自动拆段）</strong><br>超过 10 站的长课题自动拆分为独立段落；L3 深度模型同步预演「答对」与「典型误区」双分支，命中即出并保持全通道流式防复读熔断。',
+      effRoute: '<strong>30 分钟主推 · 分段深度推演</strong>：超过 10 站自动拆段防疲劳，双分支预备消除等待黑洞，跨历史课堂随时只读检索过往推演。'
+    }
+  ];
+  const ATOM_CARDS = [
+    {
+      tag: '零等待原子卡 · 扰动判断（不手推公式）',
+      q: '如果把 Eyring 方程里的活化自由能垒 ΔG‡ 调高一点，反应速率常数 k 会怎么变？',
+      opts: ['指数级下降，因为 k ∝ exp(−ΔG‡ / RT)', '线性上升，温度越高涨得越慢', '基本不变，只取决于指前因子'],
+      ans: 0,
+      exp: '抓准方向与量级就够了：无需手推整套统计热力学公式，秒辨指数衰减即完成核心提取。'
+    },
+    {
+      tag: '零等待原子卡 · 边界条件判断',
+      q: '当某病基础患病率从 0.1% 升到 50% 时，同样 99% 准确率的阳性结果，真患病率会？',
+      opts: ['依然停留在 9% 左右', '飙升至约 99%，假阳性占比被大幅稀释', '降到 1% 以下'],
+      ans: 1,
+      exp: '基础率一变，先验比彻底翻转——1 分钟边界扰动比背十遍公式更防直觉陷阱。'
+    },
+    {
+      tag: '零等待原子卡 · 抓错诊断',
+      q: '同事说：「我的债券打算持有到期，所以央行加息对我毫无影响。」哪里漏算了？',
+      opts: ['没漏算，持有到期确实零风险', '忽略了期间市值回撤与锁定低票息的机会成本', '加息会让面值按比例打折'],
+      ans: 1,
+      exp: '票面现金流不变，但错失市场更高无风险利率的机会成本与中途流动性回撤真实存在。'
+    }
+  ];
+
+  const modeQuizBtn = document.getElementById('modeQuizBtn');
+  const modeCapBtn = document.getElementById('modeCapBtn');
+  const playQuizWrap = document.getElementById('playQuizWrap');
+  const playCapWrap = document.getElementById('playCapWrap');
+  const capDemoPills = [...document.querySelectorAll('#capDemoPills .cap-demo-btn')];
+  const capDemoPlan = document.getElementById('capDemoPlan');
+  const capCardTag = document.getElementById('capCardTag');
+  const capRtTimer = document.getElementById('capRtTimer');
+  const capCardQ = document.getElementById('capCardQ');
+  const capCardOpts = document.getElementById('capCardOpts');
+  const capCardFb = document.getElementById('capCardFb');
+  let capBudgetIdx = 0, atomIdx = 0, atomStartMs = performance.now(), atomAnswered = false;
+
+  function renderCapDemo() {
+    capDemoPills.forEach((b, i) => b.classList.toggle('active', i === capBudgetIdx));
+    capDemoPlan.innerHTML = CAP_ROUTES[capBudgetIdx].plan;
+  }
+  function renderAtomCard() {
+    const c = ATOM_CARDS[atomIdx];
+    atomStartMs = performance.now(); atomAnswered = false;
+    capCardTag.textContent = c.tag;
+    capRtTimer.textContent = '反应时 0.0 s';
+    capCardQ.textContent = c.q;
+    capCardFb.innerHTML = '';
+    capCardOpts.innerHTML = '';
+    c.opts.forEach((txt, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'play-btn'; btn.textContent = txt;
+      btn.onclick = () => {
+        const rt = Math.max(0.3, (performance.now() - atomStartMs) / 1000);
+        capRtTimer.textContent = `反应时 ${rt.toFixed(1)} s`;
+        if (i === c.ans) {
+          atomAnswered = true;
+          btn.classList.add('ok');
+          playBurstTime = performance.now() * 0.001;
+          const fluency = rt < 4.5
+            ? 'ARTS 校准：流畅秒答 · 间隔跃升 + 触发单跳隐式复习'
+            : 'ARTS 校准：沉思答对 · 稳步巩固并缩短下次提取阻力';
+          capCardFb.innerHTML = `<strong>${fluency}</strong><br>${c.exp}`;
+          [...capCardOpts.children].forEach(x => x.disabled = true);
+        } else {
+          btn.classList.add('wrong');
+          capCardFb.innerHTML = `<strong>轻提示（不罚推长公式）：</strong>${c.exp} 再选一次即可巩固。`;
+        }
+      };
+      capCardOpts.appendChild(btn);
+    });
+  }
+  capDemoPills.forEach((b, i) => { b.onclick = () => { capBudgetIdx = i; renderCapDemo(); }; });
+  document.getElementById('btnNextAtom').onclick = () => { atomIdx = (atomIdx + 1) % ATOM_CARDS.length; renderAtomCard(); };
+  document.getElementById('btnCapGitHub').onclick = () => { window.open('https://github.com/hj-smith/praxis', '_blank', 'noopener'); };
+  modeQuizBtn.onclick = () => {
+    modeQuizBtn.classList.add('active'); modeCapBtn.classList.remove('active');
+    playQuizWrap.style.display = 'block'; playCapWrap.style.display = 'none';
+  };
+  modeCapBtn.onclick = () => {
+    modeCapBtn.classList.add('active'); modeQuizBtn.classList.remove('active');
+    playQuizWrap.style.display = 'none'; playCapWrap.style.display = 'block';
+    renderCapDemo(); renderAtomCard();
+  };
+  renderCapDemo(); renderAtomCard();
 
   /* =====================================================================
      7. NAVIGATION: CHAPTER BAR, WHEEL, SWIPE, KEYBOARD
@@ -2425,6 +2796,11 @@
   const lessonCard = document.getElementById('lessonCard');
   const lOptA = document.getElementById('lOptA'), lOptB = document.getElementById('lOptB'), lOptC = document.getElementById('lOptC');
   const fsrsPanel = document.getElementById('fsrsPanel');
+  const effStage = document.getElementById('effStage');
+  const effCaps = [document.getElementById('effCap0'), document.getElementById('effCap1'), document.getElementById('effCap2')];
+  const effRouteText = document.getElementById('effRouteText');
+  const effBars = [document.getElementById('effBar0'), document.getElementById('effBar1'), document.getElementById('effBar2')];
+  const effTiers = [document.getElementById('effTier0'), document.getElementById('effTier1'), document.getElementById('effTier2')];
   const domainPill = document.getElementById('domainPill');
   const domainDot = document.getElementById('domainDot'), domainWho = document.getElementById('domainWho'), domainName = document.getElementById('domainName');
   const climaxCue = document.getElementById('climaxCue');
@@ -2499,9 +2875,9 @@
     });
 
     let climaxStage = 0;
-    if (ci === 8) {
+    if (ci === 9) {
       climaxStage = lp < 0.30 ? 0 : (lp < 0.64 ? 1 : 2);
-      setCaption(`8-${climaxStage}`, CLIMAX_CAPS[climaxStage].cap, CLIMAX_CAPS[climaxStage].sub);
+      setCaption(`9-${climaxStage}`, CLIMAX_CAPS[climaxStage].cap, CLIMAX_CAPS[climaxStage].sub);
     } else {
       setCaption(`${ci}`, CHAPTERS[ci].cap, CHAPTERS[ci].sub);
     }
@@ -2606,9 +2982,22 @@
     fsrsPanel.classList.toggle('on', ci === 6);
     if (ci === 6) drawFsrsChart(lp);
 
-    domainPill.classList.toggle('on', ci === 7);
-    let activeDomainIdx = 0;
+    effStage.classList.toggle('on', ci === 7);
     if (ci === 7) {
+      const capIdx = lp < 0.36 ? 0 : (lp < 0.70 ? 1 : 2);
+      effCaps.forEach((el, idx) => el.classList.toggle('active', idx === capIdx));
+      effRouteText.innerHTML = CAP_ROUTES[capIdx].effRoute;
+      const barK = easeOutCubic(seg(lp, 0.06, 0.42));
+      effBars[0].style.width = (8 + 8 * barK).toFixed(1) + '%';
+      effBars[1].style.width = (10 + 72 * barK).toFixed(1) + '%';
+      effBars[2].style.width = (8 + 10 * barK).toFixed(1) + '%';
+      const tierIdx = lp < 0.34 ? 0 : (lp < 0.68 ? 1 : 2);
+      effTiers.forEach((el, idx) => el.classList.toggle('lit', idx === tierIdx));
+    }
+
+    domainPill.classList.toggle('on', ci === 8);
+    let activeDomainIdx = 0;
+    if (ci === 8) {
       activeDomainIdx = Math.min(DOMAINS.length - 1, Math.floor(lp * DOMAINS.length));
       const d = DOMAINS[activeDomainIdx];
       domainDot.style.background = d.css;
@@ -2616,11 +3005,11 @@
       domainName.textContent = d.name; domainPill.style.borderColor = d.css + '66';
     }
 
-    climaxCue.classList.toggle('on', ci === 8);
-    if (ci === 8) cSteps.forEach((s, i) => s.classList.toggle('active', i === climaxStage));
+    climaxCue.classList.toggle('on', ci === 9);
+    if (ci === 9) cSteps.forEach((s, i) => s.classList.toggle('active', i === climaxStage));
 
-    syncStage.classList.toggle('on', ci === 9);
-    if (ci === 9) {
+    syncStage.classList.toggle('on', ci === 10);
+    if (ci === 10) {
       voiceBars.forEach((bar, i) => { bar.style.height = (6 + Math.abs(Math.sin(realT * 7.8 + i * 0.72)) * 18).toFixed(1) + 'px'; });
       const synced = lp > 0.34;
       syncStage.classList.toggle('sync-lit', synced);
@@ -2635,7 +3024,11 @@
       syncTags[2].textContent = synced ? '答对点亮 ✓' : '聆听回答…';
     }
 
-    playPanel.classList.toggle('on', ci === 10);
+    playPanel.classList.toggle('on', ci === 11);
+    if (ci === 11 && playCapWrap.style.display !== 'none' && !atomAnswered) {
+      const elap = Math.max(0, (now - atomStartMs) / 1000);
+      capRtTimer.textContent = `反应时 ${elap.toFixed(1)} s`;
+    }
 
     /* =====================================================================
        3D LIVING PAPER CARTOGRAPHY CHOREOGRAPHY
@@ -2654,10 +3047,10 @@
     const showGalaxy = ci >= 2;
     galaxyGroup.visible = showGalaxy;
 
-    const cGrow   = ci === 8 ? easeOutCubic(seg(lp, 0.02, 0.28)) : 1.0;
-    const cBrain  = ci === 8 ? easeInOutCubic(seg(lp, 0.28, 0.44)) * (1 - easeInOutCubic(seg(lp, 0.64, 0.76))) : 0.0;
-    const cLand   = ci === 8 ? easeInOutCubic(seg(lp, 0.64, 0.80)) : 0.0;
-    const cMtRise = ci === 8 ? easeOutCubic(seg(lp, 0.68, 0.94)) : 0.0;
+    const cGrow   = ci === 9 ? easeOutCubic(seg(lp, 0.02, 0.28)) : 1.0;
+    const cBrain  = ci === 9 ? easeInOutCubic(seg(lp, 0.28, 0.44)) * (1 - easeInOutCubic(seg(lp, 0.64, 0.76))) : 0.0;
+    const cLand   = ci === 9 ? easeInOutCubic(seg(lp, 0.64, 0.80)) : 0.0;
+    const cMtRise = ci === 9 ? easeOutCubic(seg(lp, 0.68, 0.94)) : 0.0;
 
     const galExpand = ci === 2 ? easeOutCubic(seg(lp, 0.12, 0.48)) : 1.0;
     const snapImmediate = !playing;
@@ -2665,8 +3058,8 @@
 
     for (let i = 0; i < GAL_N * 3; i++) {
       let want;
-      if (ci === 7) want = galMorphs[DOMAINS[activeDomainIdx].mode][i];
-      else if (ci === 8) {
+      if (ci === 8) want = galMorphs[DOMAINS[activeDomainIdx].mode][i];
+      else if (ci === 9) {
         const treeToBrain = easeInOutCubic(seg(lp, 0.26, 0.44));
         const pTree = galTree[i] * (0.2 + 0.8 * cGrow);
         const mid = pTree + (galBrain[i] - pTree) * treeToBrain;
@@ -2676,20 +3069,21 @@
     }
     galPosAttr.needsUpdate = true;
 
-    const galAlpha = !showGalaxy ? 0 : (ci === 2 ? seg(lp, 0.1, 0.25) : (ci === 4 ? 0.34 : (ci === 9 ? 0.28 : (ci === 8 ? (1.0 - cMtRise * 0.46) : 0.94))));
+    const galAlpha = !showGalaxy ? 0 : (ci === 2 ? seg(lp, 0.1, 0.25) : ((ci === 4 || ci === 7) ? 0.26 : (ci === 10 ? 0.28 : (ci === 9 ? (1.0 - cMtRise * 0.46) : 0.94))));
     galMat.uniforms.uTime.value = realT;
     galMat.uniforms.uAlpha.value = galAlpha;
-    const treeCut = (ci === 8 && lp < 0.30) ? (0.04 + cGrow * 1.06) : 1.6;
+    const treeCut = (ci === 9 && lp < 0.30) ? (0.04 + cGrow * 1.06) : 1.6;
     galMat.uniforms.uGrowCut.value = treeCut;
     galMat.uniforms.uBrainMode.value = cBrain;
     // Travelling ignition wave starting at frontal lobe spark and sweeping across the whole brain!
-    const brainWaveP = ci === 8 ? seg(lp, 0.34, 0.62) : 0;
+    const brainWaveP = ci === 9 ? seg(lp, 0.34, 0.62) : 0;
     galMat.uniforms.uBrainWave.value = easeOutCubic(brainWaveP) * 12.5;
-    galMat.uniforms.uActiveCap.value = (ci === 7) ? (domainActiveCounts[DOMAINS[activeDomainIdx].mode] - 0.5) : 999.0;
+    galMat.uniforms.uActiveCap.value = (ci === 8) ? (domainActiveCounts[DOMAINS[activeDomainIdx].mode] - 0.5) : 999.0;
 
-    if (ci === 7) targetTint.setHex(DOMAINS[activeDomainIdx].color);
-    else if (ci === 8) targetTint.setHex(climaxStage === 1 ? 0x243424 : 0x42692b);
-    else if (ci === 10) targetTint.setHex(QUIZ_TRACKS[playTrackIdx].color);
+    if (ci === 8) targetTint.setHex(DOMAINS[activeDomainIdx].color);
+    else if (ci === 9) targetTint.setHex(climaxStage === 1 ? 0x243424 : 0x42692b);
+    else if (ci === 11) targetTint.setHex(QUIZ_TRACKS[playTrackIdx].color);
+    else if (ci === 7) targetTint.setHex(0x942392);
     else if (ci === 6) targetTint.setHex(0xb36b0a);
     else targetTint.setHex(0x42692b);
     galMat.uniforms.uTint.value.lerp(targetTint, snapImmediate ? 1.0 : 0.12);
@@ -2721,18 +3115,18 @@
       layer.mat.opacity = op;
     };
 
-    // Show ONLY the exact matching line topology for each chapter — NEVER leak spiral lines into Ch7 or Ch8!
-    updateFilLayer(galFilLayer, (ci === 7 || ci === 8) ? 0 : galAlpha * 0.16);
+    // Show ONLY the exact matching line topology for each chapter — NEVER leak spiral lines into Ch8 or Ch9!
+    updateFilLayer(galFilLayer, (ci === 8 || ci === 9) ? 0 : galAlpha * 0.16);
     DOMAINS.forEach((d, di) => {
-      updateFilLayer(domainFilLayers[d.mode], (ci === 7 && di === activeDomainIdx) ? 0.56 : 0);
+      updateFilLayer(domainFilLayers[d.mode], (ci === 8 && di === activeDomainIdx) ? 0.56 : 0);
     });
-    const treeVis = ci === 8 ? galAlpha * (1 - cBrain) * (1 - cLand) : 0;
+    const treeVis = ci === 9 ? galAlpha * (1 - cBrain) * (1 - cLand) : 0;
     updateFilLayer(treeTrunkLayer, treeVis * 0.78, true);
     updateFilLayer(treeFilLayer,   treeVis * 0.44, true);
-    updateFilLayer(brainFilLayer,  ci === 8 ? cBrain * 0.48 : 0);
+    updateFilLayer(brainFilLayer,  ci === 9 ? cBrain * 0.48 : 0);
 
     // Stage 1 Seed Star + Gen-1 Hub Glow Sprites (makes origin star & primary branching unmistakable!)
-    seedGroup.visible = (ci === 8 && treeVis > 0.05);
+    seedGroup.visible = (ci === 9 && treeVis > 0.05);
     if (seedGroup.visible) {
       seedSprites.forEach((sp, k) => {
         const born = smoothstepJS(galTier[k] - 0.05, galTier[k] + 0.04, treeCut);
@@ -2745,7 +3139,7 @@
 
     // Stage 2 Serial Neural Impulse Trains flowing in glowing chains along anatomical gyri curves!
     brainTrains.forEach(tr => {
-      const show = (ci === 8 && cBrain > 0.12);
+      const show = (ci === 9 && cBrain > 0.12);
       tr.beads.forEach((sp, bi) => {
         sp.visible = show;
         if (!show) return;
@@ -2764,8 +3158,8 @@
       });
     });
 
-    // Quiet-Paper Orienteering Contour Mountains (Chapter 8 Stage 3)
-    mtGroup.visible = (ci === 8 && lp > 0.62);
+    // Quiet-Paper Orienteering Contour Mountains (Chapter 9 Stage 3)
+    mtGroup.visible = (ci === 9 && lp > 0.62);
     if (mtGroup.visible) {
       mtMat.uniforms.uRise.value = cMtRise; mtMat.uniforms.uTime.value = realT;
       mtMat.uniforms.uAlpha.value = easeOutCubic(seg(lp, 0.64, 0.78));
@@ -2800,8 +3194,8 @@
       });
     } else mtLabelEls.forEach(el => { el.style.opacity = '0'; });
 
-    if (ci === 8) galaxyGroup.rotation.y = climaxStage === 1 ? (snapImmediate ? 0.22 : Math.sin(realT * 0.45) * 0.26) : (climaxStage === 2 ? Math.sin(realT * 0.15) * 0.12 : Math.sin(realT * 0.25) * 0.12);
-    else galaxyGroup.rotation.y = ci === 7 ? Math.sin(realT * 0.35) * 0.18 : Math.sin(realT * 0.18) * 0.14;
+    if (ci === 9) galaxyGroup.rotation.y = climaxStage === 1 ? (snapImmediate ? 0.22 : Math.sin(realT * 0.45) * 0.26) : (climaxStage === 2 ? Math.sin(realT * 0.15) * 0.12 : Math.sin(realT * 0.25) * 0.12);
+    else galaxyGroup.rotation.y = ci === 8 ? Math.sin(realT * 0.35) * 0.18 : Math.sin(realT * 0.18) * 0.14;
 
     // Camera Flight Choreography
     const pDist = portrait ? 1.48 : 1.0;
@@ -2825,9 +3219,11 @@
       camX = -2.4; camY = portrait ? -0.4 : 0.2; camZ = (portrait ? 12.5 : 10.6) * pDist;
       lookX = portrait ? -1.4 : -0.2; lookY = portrait ? -2.4 : -1.4;
     } else if (ci === 7) {
+      camX = Math.sin(realT * 0.22) * 2.2; camY = 1.6; camZ = 17.5 * pDist;
+    } else if (ci === 8) {
       // Crisp front-elevated view so every domain silhouette (orbits, circle of fifths, timeline, AI layers) reads instantly!
       camX = Math.sin(realT * 0.3) * 1.6; camY = 1.6; camZ = (portrait ? 19.5 : 18.2) * pDist; lookY = portrait ? 0.4 : 0.1;
-    } else if (ci === 8) {
+    } else if (ci === 9) {
       if (lp < 0.30) {
         const g = easeInOutCubic(lp / 0.30);
         camX = Math.sin(g * 0.5) * 1.4; camY = 0.4 + g * 0.8; camZ = (9.0 + g * 11.2) * pDist; lookY = 0.25;
@@ -2841,15 +3237,15 @@
         camX = -2.8 + m * 5.8; camY = (portrait ? 12.8 : 9.4) - m * 2.2;
         camZ = (portrait ? 22.8 : 16.4) - m * 2.2; lookX = 0.2; lookY = portrait ? 0.8 : 0.2; lookZ = -0.4;
       }
-    } else if (ci === 9) {
-      camX = Math.sin(realT * 0.2) * 3.0; camY = 3.5; camZ = 19.5 * pDist;
     } else if (ci === 10) {
+      camX = Math.sin(realT * 0.2) * 3.0; camY = 3.5; camZ = 19.5 * pDist;
+    } else if (ci === 11) {
       camX = Math.sin(realT * 0.24) * 2.2; camY = 2.2; camZ = 14.5 * pDist; lookY = portrait ? -1.4 : -0.5;
     }
     camera.position.set(camX, camY, camZ); camera.lookAt(lookX, lookY, lookZ);
 
     // Hero Constellation
-    const showHero = (ci === 2 && lp > 0.45) || ci === 3 || ci === 5 || ci === 6 || ci === 10;
+    const showHero = (ci === 2 && lp > 0.45) || ci === 3 || ci === 5 || ci === 6 || ci === 11;
     heroGroup.visible = showHero;
     const heroAlpha = ci === 2 ? seg(lp, 0.48, 0.72) : (showHero ? 1.0 : 0.0);
 
@@ -2891,7 +3287,7 @@
       const isSkipBadge  = (ci === 3 && n.role === 'skip' && lp > 0.15);
       const isAmber = (n.role === 'amber'), isFog = (n.role === 'fog');
 
-      if (ci === 10) {
+      if (ci === 11) {
         const litThreshold = idx <= 2 ? 1 : (idx <= 5 ? 2 : 3);
         lit = clamp((playLitCount >= litThreshold ? 1.0 : 0.22) + quizBoost * 0.5);
       } else {
@@ -2934,7 +3330,7 @@
       }
 
       const el = labelEls[idx];
-      if (showHero && ci !== 10 && heroAlpha > 0.2 && shownLabelCount < maxLabels) {
+      if (showHero && ci !== 11 && heroAlpha > 0.2 && shownLabelCount < maxLabels) {
         tmpV.copy(ho.holder.position).applyMatrix4(galaxyGroup.matrixWorld).project(camera);
         if (tmpV.z < 1) {
           const sxRaw = (tmpV.x * 0.5 + 0.5) * vw, sy = (-tmpV.y * 0.5 + 0.5) * vh + (portrait ? 22 : 26);
@@ -2982,7 +3378,7 @@
       } else eo.pulse.visible = false;
     });
 
-    if (ci === 7) {
+    if (ci === 8) {
       const dom = DOMAINS[activeDomainIdx], domOcc = [];
       domLabelEls.forEach((el, k) => {
         if (k >= dom.anchors.length) { el.style.opacity = '0'; return; }
