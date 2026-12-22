@@ -153,3 +153,13 @@ export function derivePlanStatusesLh(tree: PlanTree, messages: readonly LhMessag
 	const visited = new Set(runs.slice(0, -1));
 	return { current, visited };
 }
+
+/** True when every authored plan node has appeared in the derived teaching
+ * route. The current node counts as visited for completion purposes. */
+export function isPlanCompleteLh(tree: PlanTree, messages: readonly LhMessage[]): boolean {
+	if (tree.nodes.length === 0) return false;
+	const statuses = derivePlanStatusesLh(tree, messages);
+	const seen = new Set(statuses.visited);
+	if (statuses.current) seen.add(statuses.current);
+	return tree.nodes.every((node) => seen.has(node.id));
+}

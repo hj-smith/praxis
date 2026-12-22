@@ -157,6 +157,7 @@ import {
 	isQuestionToolCall, // [recall]
 	questionNeedsReveal,
 } from "@/src/core";
+import { isPlanCompleteLh } from "@/src/core";
 import { ReadingThinkingField } from "@/components/reading-thinking";
 import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/thinking-block";
 
@@ -381,6 +382,7 @@ export function Chat({
 	lessonSourceId,
 	initiallyInFlight,
 	initiallyCompacting = false,
+	initialArchivedAt,
 	initialConfigured = false,
 	kind = "teach",
 }: {
@@ -404,6 +406,8 @@ export function Chat({
 	 * compaction-changed event already fired). The transcript spinner
 	 * and send gates key on it. */
 	initiallyCompacting?: boolean;
+	/** Saved list placement. Completed lessons remain quiet after archiving. */
+	initialArchivedAt?: string;
 	/** Whether the server record has a main conversation model. The persistent setup CTA keys on
 	 *  it (BYOK, owner 2026-09-22). The server gate stays the truth; this
 	 *  only decides whether the pill rides the composer. */
@@ -1320,6 +1324,24 @@ export function Chat({
 	const wordActions = useMemo(() => createWordActions(t), [t]);
 	const selectionActions = useMemo(() => [citeAction, ...sideActions, notesSelectionAction, ...wordActions], [citeAction, sideActions, notesSelectionAction, wordActions]);
 	const router = useRouter();
+	const [completionArchiveError, setCompletionArchiveError] = useState<string>();
+	const archiveCompletedLesson = useCallback(async () => {
+		setCompletionArchiveError(undefined);
+		try {
+			const response = await fetch(`/api/chats/${chatId}`, {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ action: "archive" }),
+			});
+			if (!response.ok) {
+				const text = await response.text().catch(() => "");
+				throw new Error(text.trim() || `HTTP ${response.status}`);
+			}
+			router.push("/today");
+		} catch (error) {
+			setCompletionArchiveError(error instanceof Error ? error.message : String(error));
+		}
+	}, [chatId, router]);
 	const transcriptElementRef = useRef<HTMLElement | null>(null);
 	transcriptElementRef.current = transcriptElement;
 	const citationActions = useMemo<CitationActions>(() => ({
@@ -1532,6 +1554,15 @@ export function Chat({
 	// The session's live plan (drives the top-bar chip; the marginalia
 	// derives its own from the same transcript).
 	const planTree = useMemo(() => latestTree(messages), [messages]);
+	const lessonCompleted = kind !== "practice"
+		&& Boolean(planTree?.nodes.length)
+		&& isPlanCompleteLh(planTree!, nativeMessages)
+		&& !pending
+		&& !activeProblem
+		&& !pluginOwnsDock
+		&& !initialArchivedAt
+		&& !compacting
+		&& !busy;
 	const planProgress = usePlanProgressLabel(messages);
 	// The wide-screen route panel is on demand (owner, 2026-11-18): closed by
 	// default, opened from the top-bar progress chip, remembered per device.
@@ -2611,6 +2642,23 @@ export function Chat({
 						)
 					}
 					composer={<>
+						{lessonCompleted && (
+							<div data-testid="lesson-completed-banner" className="mb-2 rounded-xl border border-border/70 bg-background/80 px-3 py-2.5">
+								<p className="text-sm text-muted-foreground">{t("main.lessonCompletedBanner")}</p>
+								<div className="mt-2 flex flex-wrap gap-1.5">
+									<button type="button" onClick={() => void archiveCompletedLesson()} className="rounded-md border border-border px-2.5 py-1.5 text-xs text-foreground transition-colors hover:bg-accent">
+										{t("main.archiveCompletedLesson")}
+									</button>
+									<Link href="/review?budget=5" className="rounded-md border border-border px-2.5 py-1.5 text-xs text-foreground transition-colors hover:bg-accent">
+										{t("main.goQuickReview")}
+									</Link>
+									<Link href="/today" className="rounded-md border border-border px-2.5 py-1.5 text-xs text-foreground transition-colors hover:bg-accent">
+										{t("main.returnHome")}
+									</Link>
+								</div>
+								{completionArchiveError && <p role="alert" className="mt-1.5 text-xs text-destructive">{completionArchiveError}</p>}
+							</div>
+						)}
 						{draftError && <p role="status" className="text-xs text-muted-foreground">{draftError === "read" ? "无法读取本地草稿" : "草稿未保存"}</p>}
 						<ChatSessionComposer
 							// Stop aborts ANY in-flight turn (stream-reattach wave): the

@@ -15,7 +15,7 @@ export function todayActionsResponse(request: Request, now = Date.now()) {
 	const result = planTodayActions({
 		budgetMinutes,
 		review,
-		pendingSessions: summaries,
+		pendingSessions: summaries.filter((summary) => !summary.completed),
 	});
 	return Response.json(result, { headers: { "Cache-Control": "no-store" } });
 }

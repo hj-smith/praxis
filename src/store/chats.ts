@@ -13,7 +13,7 @@ import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { CallUsage, ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, LessonMemory, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
+import { isLessonCompleted, type CallUsage, type ChatRecord, type ChatSettings, type ChatSummary, type ExtractionRunUsage, type ImageSnapshot, type LessonMemory, type PlanTree, type SideChatThread, type TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
@@ -241,6 +241,7 @@ function buildChatSummary(entry: CachedChatEntry, includeFileNames: boolean): Ch
 		phase: phaseAt3Lh(messages),
 		pendingQuestion: danglingQuestionOf(messages) !== null,
 		pendingProblem: activeProblemOf(messages) !== null,
+		completed: isLessonCompleted(record),
 	};
 	entry.summary = base;
 	if (!includeFileNames) return { ...base };

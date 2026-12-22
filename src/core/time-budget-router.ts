@@ -34,7 +34,7 @@ export interface TodayActionsResponse {
 export interface TodayActionPlanningInput {
 	budgetMinutes: TodayBudgetMinutes;
 	review?: Pick<ReviewSnapshot, "dueReviews" | "dueNew" | "scheduled">;
-	pendingSessions?: readonly Pick<ChatSummary, "id" | "title" | "updatedAt" | "pendingQuestion" | "pendingProblem">[];
+	pendingSessions?: readonly Pick<ChatSummary, "id" | "title" | "updatedAt" | "pendingQuestion" | "pendingProblem" | "completed">[];
 	sourceActions?: readonly TodayAction[];
 	microLessons?: readonly TodayAction[];
 	deepPractices?: readonly TodayAction[];
@@ -132,7 +132,7 @@ export function planTodayActions(input: TodayActionPlanningInput): TodayActionsR
 	const budgetMinutes: TodayBudgetMinutes = input.budgetMinutes === 15 || input.budgetMinutes === 30 ? input.budgetMinutes : 5;
 	const routedInput = { ...input, budgetMinutes };
 	const pending = [...(input.pendingSessions ?? [])]
-		.filter((session) => session.pendingQuestion || session.pendingProblem)
+		.filter((session) => !session.completed && (session.pendingQuestion || session.pendingProblem))
 		.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 	const primary = pending[0] ? resumeAction(pending[0]) : defaultAction(budgetMinutes, routedInput);
 	const alternatives = [

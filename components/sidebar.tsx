@@ -322,14 +322,19 @@ export function timeAgo(iso: string, now = new Date(), t: T = englishT): string 
  *  typography round 5): it informed no decision — clutter. messageCount
  *  still rides the API payload, so this is a one-line flip back if it's
  *  ever wanted. */
-function sessionMeta(chat: ChatListItem, t: T): string {
+export function sessionMeta(chat: ChatListItem, t: T): string {
 	if (chat.compacting) return t("main.compactingMeta", { time: timeAgo(chat.updatedAt, new Date(), t) });
+	if (chat.completed) return t("main.completedMeta");
 	if (chat.pendingQuestion) return t("main.waitingMeta", { time: timeAgo(chat.updatedAt, new Date(), t) });
 	if ((chat.kind ?? "teach") === "practice" && chat.pendingProblem) {
 		return t("main.problemMeta", { time: timeAgo(chat.updatedAt, new Date(), t) });
 	}
 	if (chat.busy) return t("main.working");
 	return timeAgo(chat.updatedAt, new Date(), t);
+}
+
+export function completedLessonCount(chats: readonly ChatListItem[] | null | undefined): number {
+	return chats?.filter((chat) => chat.completed && (chat.kind ?? "teach") !== "practice" && !chat.archivedAt && !chat.trashedAt).length ?? 0;
 }
 
 /**
@@ -695,6 +700,25 @@ function SessionsSidebar() {
 		}
 	};
 	const contextChat = chats?.find(c => c.id === ctxChatId);
+	const completedCount = completedLessonCount(chats);
+	const archiveCompleted = async () => {
+		const targets = chats?.filter((chat) => chat.completed && (chat.kind ?? "teach") !== "practice" && !chat.archivedAt && !chat.trashedAt) ?? [];
+		if (targets.length === 0) return;
+		setMoveError("");
+		const results = await Promise.allSettled(targets.map(async (chat) => {
+			const response = await fetch(`/api/chats/${chat.id}`, {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ action: "archive" }),
+			});
+			await readSessionResponse<unknown>(response);
+			return chat.id;
+		}));
+		const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+		if (failure) setMoveError(failure.reason instanceof Error ? failure.reason.message : t("main.moveFailed"));
+		await refresh();
+		if (targets.some((chat) => pathname === `/chat/${chat.id}`)) router.push("/");
+	};
 
 	// The menu contract (agent-section's): any pointerdown outside the menu
 	// or its row closes it; Esc is CLAIMED so it never also aborts a turn
@@ -1118,6 +1142,18 @@ function SessionsSidebar() {
 				{loadError !== null && <p role="alert" className="mx-3 mt-2 break-words text-xs text-destructive">{t("main.sessionsLoadFailed", { reason: loadError })}</p>}
 				{renameError !== null && <p role="alert" className="mx-3 mt-2 break-words text-xs text-destructive">{t("main.renameSessionFailed", { reason: renameError })}</p>}
 				{moveError && <p role="alert" className="mx-3 text-xs text-destructive">{moveError}</p>}
+				{sessionLocation === "active" && completedCount > 0 && (
+					<div className="mx-3 mt-2">
+						<button
+							type="button"
+								data-testid="archive-completed-lessons"
+								onClick={() => void archiveCompleted()}
+								className="rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						>
+							{t("main.archiveCompleted", { n: completedCount })}
+						</button>
+					</div>
+				)}
 
 				{folderFailure && (
 					<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-2 flex items-start gap-2 text-xs text-error">

@@ -42,6 +42,8 @@ import { setFileAccessPolicy } from "../agent/tools/file-access.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { collectToolCallIds } from "./pi/call-ids.ts";
 import { effectiveSettings, stores } from "./stores.ts";
+import { getGraph } from "../core/graph.ts";
+import { pregenerateQuickCards } from "./quick-review.ts";
 import { readSourceFigure } from "./source-figures.ts";
 import { runIllustrate } from "./illustrate.ts";
 import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
@@ -105,7 +107,7 @@ import {
 	type TurnInput,
 } from "../core/input-events.ts";
 import { normalizeLessonPacing, steerDelivered } from "../core/contracts.ts";
-import type { CallUsage, ChatRecord, ChatSettings, LessonPacing } from "../core/contracts.ts";
+import { isLessonCompleted, lessonExtractionChunkTokens, type CallUsage, type ChatRecord, type ChatSettings, type LessonPacing } from "../core/contracts.ts";
 import { normalizeSketchAnswer } from "../agent/tools/sketch-answer.ts"; // [answers]
 import { prefetchStationRecall, recallContextAppends } from "./recall-context.ts"; // [recall]
 import { recall } from "./recall.ts"; // [recall]
@@ -1672,7 +1674,28 @@ export async function handleChatInput(
 					// Fresh per-turn read of the graph section's chunk budget
 					// (extraction-UX redesign, 2026-09-24): the trigger compares
 					// against it and the pipeline's batches share it.
-					triggerExtraction(stores, extraction, chatId, effective.graph.extractionChunkTokens);
+					const completedBefore = isLessonCompleted(record);
+					const completedAfter = saved ? isLessonCompleted(saved) : false;
+					const completionTransition = Boolean(saved && !saved.archivedAt && !completedBefore && completedAfter);
+					const scheduleQuickCards = completionTransition
+						? () => {
+							const graph = getGraph(stores.graphStore);
+							const nodeIds = graph.nodes
+								.filter((node) => node.provenance.some((point) => point.chatId === chatId))
+								.map((node) => node.id);
+							if (nodeIds.length === 0) return;
+							void pregenerateQuickCards(nodeIds).catch((error: unknown) => {
+								console.warn(`[chat ${chatId}] quick review preparation failed:`, error instanceof Error ? error.message : String(error));
+							});
+						}
+						: undefined;
+					triggerExtraction(
+						stores,
+						extraction,
+						chatId,
+						lessonExtractionChunkTokens(completedBefore, completedAfter, effective.graph.extractionChunkTokens),
+						scheduleQuickCards,
+					);
 				}
 				// PARKED DISMISSAL (owner, 2026-10-04): a dismissal that arrived
 				// mid-turn was parked by the dismiss route (202); now that

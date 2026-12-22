@@ -6,9 +6,9 @@
  * master. Pure types + protocol docs + tiny pure helpers. See docs/archive/vision.md.
  */
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { LhMessage } from "../native-messages.ts";
+import { activeProblemOf, danglingQuestionOf, type LhMessage } from "../native-messages.ts";
 import type { Phase3 } from "../phases.ts";
-import type { PlanNodeStatus, PlanTree } from "./plan.ts";
+import { isPlanCompleteLh, type PlanNodeStatus, type PlanTree } from "./plan.ts";
 import type { EmissionStats } from "./graph.ts";
 import type { LanguageContext, SceneState } from "./language.ts";
 import type { LessonMemory } from "./lesson-memory.ts";
@@ -66,6 +66,24 @@ export interface ChatRecord {
 	 * supported version. Reads refuse records stamped newer than this build
 	 * so a downgraded app cannot rewrite an unsupported record. */
 	version?: number;
+}
+
+/** Derived lesson completion. It is intentionally absent from ChatRecord so
+ * old session files remain byte-for-byte compatible until another field is
+ * written. */
+export function isLessonCompleted(record: Pick<ChatRecord, "kind" | "tree" | "messages">): boolean {
+	return record.kind !== "practice"
+		&& Boolean(record.tree?.nodes.length)
+		&& isPlanCompleteLh(record.tree!, record.messages)
+		&& danglingQuestionOf(record.messages) === null
+		&& activeProblemOf(record.messages) === null;
+}
+
+/** The completion transition gets one extraction attempt with the smallest
+ * possible threshold. Once the summary was already complete, normal routing
+ * remains unchanged and cannot re-fire a completion-only extraction. */
+export function lessonExtractionChunkTokens(completedBefore: boolean, completedAfter: boolean, configured: number): number {
+	return !completedBefore && completedAfter ? 1 : configured;
 }
 
 /** The chat record format this build writes and understands. */
@@ -347,6 +365,8 @@ export interface ChatSummary {
 	pendingQuestion: boolean;
 	/** A practice problem is posed but not concluded. False on teaching sessions. */
 	pendingProblem: boolean;
+	/** Derived only at read time. Omitted by older/unreadable projections. */
+	completed?: boolean;
 	/** Saved per-session model/thinking choices included in the list payload. */
 	settings?: ChatSettings;
 }

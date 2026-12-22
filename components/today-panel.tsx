@@ -63,8 +63,9 @@ export function nextReviewTime(snapshot: ReviewSnapshot | null): Date | null {
 /** Pure: the session most worth returning to — one waiting on the learner
  *  first, otherwise the most recently active unfinished one. */
 export function sessionToContinue(chats: readonly ChatListItem[]): ChatListItem | null {
-	const waiting = chats.find((chat) => chat.pendingQuestion || chat.pendingProblem);
-	return waiting ?? chats.find((chat) => chat.messageCount > 0) ?? null;
+	const unfinished = chats.filter((chat) => !chat.completed);
+	const waiting = unfinished.find((chat) => chat.pendingQuestion || chat.pendingProblem);
+	return waiting ?? unfinished.find((chat) => chat.messageCount > 0) ?? null;
 }
 
 function whenLabel(date: Date, locale: string): string {

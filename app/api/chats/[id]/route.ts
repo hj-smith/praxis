@@ -1,5 +1,5 @@
 import { moveChat, compactionInFlight, deleteChatSession, ensureQuestionPreparation, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
-import { pendingPluginQuestionOf, activeProblemOf, buildLessonMemoryView } from "@/src/core";
+import { pendingPluginQuestionOf, activeProblemOf, buildLessonMemoryView, isLessonCompleted } from "@/src/core";
 import { isPluginHostError } from "@/src/server/plugin-host";
 import { storeFileErrorResponse } from "@/src/store/read-file";
 
@@ -73,6 +73,7 @@ async function readSession(req: Request, id: string) {
 		compacting: compactionInFlight(id),
 		coverage: sessionCoverage(id),
 		memoryView: buildLessonMemoryView(chat),
+		completed: isLessonCompleted(chat),
 	});
 }
 

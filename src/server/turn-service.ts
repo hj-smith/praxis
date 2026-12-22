@@ -111,13 +111,17 @@ export function triggerExtraction(
 	extraction: ExtractionPipeline,
 	chatId: string,
 	chunkTokens: number,
+	onSettled?: () => void,
 ): void {
 	if (process.env.NODE_ENV === "test") return;
 	try {
 		const record = deps.chatStore.getChat(chatId);
 		if (!record) return;
 		const covered = coverageOf(record.messages, deps.graphStore.readCoverage(), chatId);
-		if (covered.uncoveredTokens < chunkTokens) return;
+		if (covered.uncoveredTokens < chunkTokens) {
+			onSettled?.();
+			return;
+		}
 		void extraction.runExtraction(chatId).catch((err) => {
 			// BYOK (owner, 2026-09-22) + key presence (provider-key interlude,
 			// 2026-09-25): an unconfigured OR keyless write channel SKIPS (the
@@ -132,6 +136,8 @@ export function triggerExtraction(
 				return;
 			}
 			console.error(`[chat ${chatId}] extraction pipeline failed:`, err instanceof Error ? err.name : typeof err);
+		}).finally(() => {
+			onSettled?.();
 		});
 	} catch (err) {
 		console.error(`[chat ${chatId}] extraction trigger failed:`, err instanceof Error ? err.name : typeof err);
