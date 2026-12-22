@@ -21,7 +21,7 @@ import { Hint } from "@/components/ui/hint";
 import { DOOR } from "@/components/door-style";
 import { languageName } from "@/components/language/language-picker";
 
-import { reviewGroupsForStart, reviewLessonBody, type PreparedReview, type ReviewGroup } from "./review-session";
+import { quickReviewHref, reviewGroupsForStart, reviewLessonBody, type PreparedReview, type ReviewGroup } from "./review-session";
 export { reviewLessonBody, reviewSessionBody } from "./review-session";
 
 type ReviewView = ReviewSnapshot & { prepared?: PreparedReview | null };
@@ -137,7 +137,6 @@ export function ReviewButton() {
 	const groups = snapshot ? reviewGroupsForStart(snapshot) : [];
 	const available = groups.filter((group) => group.picks.length > 0);
 	const teaching = snapshot?.needsTeaching ?? [];
-	const prepared = snapshot?.prepared;
 
 	const start = async (group: { key: string }, preparedId?: string) => {
 		if (opening.current) return;
@@ -174,16 +173,7 @@ export function ReviewButton() {
 		data-testid="start-review"
 		disabled={busy}
 		aria-busy={busy}
-		onClick={(event) => {
-			if (prepared) {
-				event.preventDefault();
-				void start({ key: prepared.groupKey }, prepared.id);
-			} else if (!snapshot) void refresh();
-			else if (available.length === 1 && teaching.length === 0) {
-				event.preventDefault();
-				void start(available[0]!);
-			}
-		}}
+		onClick={() => router.push(quickReviewHref(5))}
 		className={DOOR}
 	>
 		<RepeatIcon className="size-4" />
@@ -203,17 +193,13 @@ export function ReviewButton() {
 		<div>
 		<Popover.Root open={open} onOpenChange={setOpen}>
 		<div className="flex items-center">
-			<Hint label={error ?? reviewHint(snapshot, t, locale)} side="right">
-				{prepared ? trigger : <Popover.Trigger asChild>{trigger}</Popover.Trigger>}
-			</Hint>
-			{prepared && (available.some((group) => group.key !== prepared.groupKey) || teaching.length > 0) && (
-				<Popover.Trigger asChild>
-					<button type="button" disabled={busy} aria-label={t("lang.review.choose")}
-						className="shrink-0 rounded-md p-2 text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
-						<ChevronDownIcon className="size-4" />
-					</button>
-				</Popover.Trigger>
-			)}
+			<Hint label={error ?? reviewHint(snapshot, t, locale)} side="right">{trigger}</Hint>
+			<Popover.Trigger asChild>
+				<button type="button" disabled={busy} aria-label={t("lang.review.choose")}
+					className="shrink-0 rounded-md p-2 text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+					<ChevronDownIcon className="size-4" />
+				</button>
+			</Popover.Trigger>
 		</div>
 		<Popover.Portal>
 			{/* The mobile sheet is viewport-fixed, so it needs no positioning box from Popper. */}
@@ -221,7 +207,7 @@ export function ReviewButton() {
 				<Popover.Content side={mobile ? "bottom" : "right"} align="start" sideOffset={8} collisionPadding={12}
 					aria-label={t("lang.review.choose")}
 					className="z-50 rounded-lg border bg-background p-2 text-foreground shadow-md sm:w-[min(18rem,calc(100vw-1.5rem))] max-sm:fixed max-sm:inset-x-3 max-sm:bottom-[max(12px,env(safe-area-inset-bottom))] max-sm:max-h-[70dvh] max-sm:overflow-y-auto max-sm:[&_button]:min-h-11">
-					{available.length > 0 && <ReviewGroups groups={groups} busy={busy} onSelect={(group) => void start(group)} />}
+					{available.length > 0 && <div><p className="px-2 py-2 text-xs font-medium text-muted-foreground">{t("review.deepPractice")}</p><ReviewGroups groups={groups} busy={busy} onSelect={(group) => void start(group)} /></div>}
 					{available.length === 0 && teaching.length === 0 && (
 						<p className="px-2 py-1 text-sm">{error ?? (snapshot ? reviewHint(snapshot, t, locale) : t("review.loading"))}</p>
 					)}

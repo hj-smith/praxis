@@ -4,12 +4,25 @@ import type { NodeLearnMemory, NodeLearnState } from "./graph-terrain.ts";
 import type { ReviewEvent } from "./review.ts";
 
 const THREE_DAYS = 3 * 86_400_000;
-export const SOURCE_LESSON_POINTS = 8;
 export const SOURCE_STUDY_MASTERY = 0.8;
 export const sourceStudyHref = (id: string) => `/sources/${encodeURIComponent(id)}`;
 
 export type SourceStudyStatus = "steady" | "fresh" | "taught" | "unseen" | "stuck";
 export const emptyStudyCounts = (): Record<SourceStudyStatus, number> => ({ steady: 0, fresh: 0, taught: 0, unseen: 0, stuck: 0 });
+
+export type SourceStudyPacing = "fast" | "standard" | "deep";
+export const SOURCE_LESSON_POINTS_FAST = 3;
+export const SOURCE_LESSON_POINTS = 4;
+export const SOURCE_LESSON_POINTS_DEEP = 8;
+export const SOURCE_POINT_MINUTES = 2.5;
+
+export function sourceLessonPointLimit(pacing: SourceStudyPacing = "standard"): number {
+	return pacing === "fast" ? SOURCE_LESSON_POINTS_FAST : pacing === "deep" ? SOURCE_LESSON_POINTS_DEEP : SOURCE_LESSON_POINTS;
+}
+
+export function estimateSourceLessonMinutes(points: number): number {
+	return Math.round(Math.max(1, points) * SOURCE_POINT_MINUTES * 10) / 10;
+}
 
 export const studyAnswerCorrect = ({ correct, grade }: ReviewEvent) => correct ?? grade >= 3;
 
@@ -83,16 +96,17 @@ export function sourceStudyChapters(nodes: readonly GraphNode[], passages: reado
 }
 
 export function suggestSourceStudy(
-	chapters: readonly { id: string; mastery: number; blindSpotNodeIds: readonly string[] }[],
+	chapters: readonly { id: string; mastery: number; blindSpotNodeIds: readonly string[]; parked?: boolean }[],
 	orderedReviewIds: readonly string[],
 ) {
 	const reviewNodeIds = orderedReviewIds.slice(0, 2);
 	const review = new Set(reviewNodeIds);
-	const chapter = chapters.find(({ mastery, blindSpotNodeIds }) => mastery < 80 && blindSpotNodeIds.some((id) => !review.has(id)));
+	const chapter = chapters.find(({ mastery, blindSpotNodeIds, parked }) => !parked && mastery < 80 && blindSpotNodeIds.some((id) => !review.has(id)));
 	const blindSpotNodeIds = chapter?.blindSpotNodeIds.filter((id) => !review.has(id)) ?? [];
 	if (!reviewNodeIds.length && !blindSpotNodeIds.length) return null;
+	const points = Math.min(SOURCE_LESSON_POINTS, blindSpotNodeIds.length + reviewNodeIds.length || 1);
 	return { chapterId: chapter?.id ?? null, reviewNodeIds, blindSpotNodeIds,
-		minutes: blindSpotNodeIds.length ? 6 + blindSpotNodeIds.length : 2 * reviewNodeIds.length };
+		minutes: estimateSourceLessonMinutes(points) };
 }
 
 export function chapterBlindSpots(

@@ -2,6 +2,14 @@ import type { ReviewItem, ReviewSnapshot } from "./review.ts";
 import type { TeachingPriorities } from "./capture.ts";
 import type { LearningCard } from "./learning-card.ts";
 import { clusterVersion } from "./learning-card.ts";
+export { planTodayActions } from "./time-budget-router.ts";
+export type {
+	TodayAction,
+	TodayActionKind,
+	TodayActionsResponse,
+	TodayActionPlanningInput,
+	TodayBudgetMinutes,
+} from "./time-budget-router.ts";
 export type PlanItemKind = "review" | "teach" | "inbox_followup";
 export type PlanItemStatus = "open" | "done" | "skipped";
 export interface PlanCaps { reviews: number; teach: number; followups: number }

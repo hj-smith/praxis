@@ -107,6 +107,7 @@ export function ChatSessionComposer({
 			nextProblem={nextProblem}
 			onNext={onNext}
 			clipboard={clipboard}
+			showPacingChips={!nextProblem && !busy}
 		/>
 	);
 }
@@ -130,6 +131,7 @@ export function Composer({
 	defaultDropTarget = true,
 	fileInsertion = true,
 	clipboard,
+	showPacingChips = false,
 }: {
 	busy: boolean;
 	value: string;
@@ -163,6 +165,7 @@ export function Composer({
 	fileInsertion?: boolean;
 	/** Learner composers paste by default; plugin-only composers opt out with false. */
 	clipboard?: LearnerImageClipboard | false;
+	showPacingChips?: boolean;
 }) {
 	const t = useT();
 	const controller = useOptionalInteractionLayers();
@@ -190,6 +193,12 @@ export function Composer({
 			}}
 		>
 			{images && <LearnerImageStrip clipboard={images} />}
+			{showPacingChips && <div className="flex flex-wrap gap-1 px-1" data-testid="pacing-chips">
+				<button type="button" className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					onClick={() => { onChange(t("main.pacingFastForward")); onSend(images?.capture); }}>{t("main.pacingFastForward")}</button>
+				<button type="button" className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					onClick={() => { onChange(t("main.pacingDeepDive")); onSend(images?.capture); }}>{t("main.pacingDeepDive")}</button>
+			</div>}
 			<div className="flex items-end gap-1.5">
 			<PathInput
 				ref={editorRef}

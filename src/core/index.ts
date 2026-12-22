@@ -136,6 +136,16 @@ export type { GraphSourceAnchor } from "./graph-source-anchor.ts";
 export { graphNeighbors, graphPins, type GraphNote, type GraphPin } from "./graph-learning.ts";
 export * from "./learner-profile.ts";
 export type { ReviewEvent, ReviewMissClass } from "./review.ts";
+export {
+	artsCalibratedGrade,
+	estimateExpectedSeconds,
+	selectTimeBudgetedReviewQueue,
+	selectConservativeFirePremises,
+} from "./review.ts";
+export type { LatencyHistoryEntry } from "./review.ts";
+export * from "./quick-review-card.ts";
+export * from "./time-budget-router.ts";
+export { computeRecommendedRetention } from "./fsrs-optimize.ts";
 export * from "./recall.ts"; // [recall]
 export type { GraphHistoryEvent, GraphHistoryPayload } from "./graph-history.ts";
 export * from "./graph-mutations.ts";

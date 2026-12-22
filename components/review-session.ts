@@ -10,6 +10,12 @@ export interface PreparedReview {
 	status: "preparing" | "ready";
 }
 
+export function quickReviewHref(budget: 5 | 15 | 30 = 5, groupKey?: string): string {
+	const params = new URLSearchParams({ budget: String(budget) });
+	if (groupKey) params.set("groupKey", groupKey);
+	return `/review?${params}`;
+}
+
 export function reviewGroupsForStart(snapshot: ReviewSnapshot): ReviewGroup[] {
 	return snapshot.groups.map((group) => {
 		if (group.picks.length > 0) return group;

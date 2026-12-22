@@ -27,7 +27,10 @@ import { createReadTool, readTool } from "./tools/read.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
 import { QUERY_SESSIONS_TOOL, QUESTION_TOOLS, TOGGLEABLE_TOOLS, isQuestionToolCall, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
-import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/native-messages.ts";
+import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL, type LhMessage } from "../core/native-messages.ts";
+import { normalizeLessonPacing, type LessonPacing } from "../core/contracts/chat.ts";
+import type { QuestionAnswerData } from "../core/question-core.ts";
+import { countUsedProbes, formatProbeBudgetNotice, probeBudgetLimit, wrapProbeToolWithBudget } from "./tools/probe.ts";
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
 import { PluginQuestionLedger, type NativePluginQuestionContribution } from "./plugin-question-tools.ts";
@@ -73,6 +76,129 @@ export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name, LESSON_MEMORY_TOOL,
 ] as const);
 
+export interface ComposePacingOptions {
+	pacing?: LessonPacing;
+	budgetMinutes?: number;
+	fastForward?: boolean;
+	skipRedundantProbe?: boolean;
+	probeUsed?: number;
+	probeMax?: number;
+	pacingDirective?: string;
+}
+
+const DEFAULT_BUDGET_RANGE: Readonly<Record<LessonPacing, string>> = {
+	fast: "5-8 min",
+	standard: "10-15 min",
+	deep: "20-30 min/section",
+};
+
+/** Detect whether the learner's last 2 answered `check` questions were both
+ *  correct, high-confidence (>=70), and fast (<45s), warranting silent step merging. */
+export function detectFluentFastForward(messages: readonly LhMessage[]): boolean {
+	const checkPoseTimestamps = new Map<string, number>();
+	for (const message of messages) {
+		if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+		for (const block of message.content) {
+			if (block.type !== "toolCall") continue;
+			if (block.name !== "quiz" && block.name !== "explain") continue;
+			const args = block.arguments as { type?: unknown } | undefined;
+			if (args?.type === "check" && typeof block.id === "string") {
+				checkPoseTimestamps.set(block.id, message.timestamp);
+			}
+		}
+	}
+	if (checkPoseTimestamps.size < 2) return false;
+	const recentChecks: Array<{ correct: boolean; confidence?: number; elapsedMs?: number }> = [];
+	for (const message of messages) {
+		if (message.role !== "toolResult" || message.isError) continue;
+		const poseTs = checkPoseTimestamps.get(message.toolCallId);
+		if (poseTs === undefined) continue;
+		const details = message.details as (QuestionAnswerData & { latencyMs?: number; latencySeconds?: number }) | null | undefined;
+		if (!details || details.dismissed) continue;
+		const elapsedMs = typeof details.latencyMs === "number" && Number.isFinite(details.latencyMs)
+			? details.latencyMs
+			: typeof details.latencySeconds === "number" && Number.isFinite(details.latencySeconds)
+				? details.latencySeconds * 1000
+				: Number.isFinite(message.timestamp) && Number.isFinite(poseTs)
+					? message.timestamp - poseTs
+					: undefined;
+		recentChecks.push({
+			correct: details.correct === true && !details.dontKnow,
+			confidence: details.confidence,
+			elapsedMs,
+		});
+	}
+	if (recentChecks.length < 2) return false;
+	return recentChecks.slice(-2).every((entry) =>
+		entry.correct
+		&& typeof entry.confidence === "number"
+		&& Number.isFinite(entry.confidence)
+		&& entry.confidence >= 70
+		&& typeof entry.elapsedMs === "number"
+		&& entry.elapsedMs >= 0
+		&& entry.elapsedMs < 45_000,
+	);
+}
+
+export function formatPacingInstructions(kind: AgentKind, options?: ComposePacingOptions): string {
+	if (!options) return "";
+	const hasExplicit = options.pacing !== undefined
+		|| options.budgetMinutes !== undefined
+		|| options.fastForward === true
+		|| options.skipRedundantProbe === true
+		|| options.probeMax !== undefined
+		|| Boolean(options.pacingDirective?.trim());
+	if (!hasExplicit) return "";
+	const pacing = normalizeLessonPacing(options.pacing);
+	const budgetLabel = typeof options.budgetMinutes === "number" && Number.isFinite(options.budgetMinutes) && options.budgetMinutes > 0
+		? `${Math.round(options.budgetMinutes)} min`
+		: DEFAULT_BUDGET_RANGE[pacing];
+	const lines: string[] = [
+		`[SESSION PACING & BUDGET] Active pacing: \`${pacing}\` | Time budget: ${budgetLabel}.`,
+	];
+	if (kind === "teacher") {
+		if (pacing === "fast") {
+			lines.push(
+				"- Scope to 3-4 core stations (core conclusions, governing mechanism, and failure boundaries).",
+				"- Skip `predict` questions completely; move directly from concise teaching to verification.",
+				"- Anti-pseudo-learning hard rule: retain at least 2 independent condition-perturbation or application `check` questions.",
+				"- Cap single-station repair at 2 rounds.",
+			);
+		} else if (pacing === "deep") {
+			lines.push(
+				"- Scope to 8-10 stations per section with full motivated derivations and Socratic discovery; split topics exceeding ~10 stations into sequential archived sections.",
+			);
+		} else {
+			lines.push(
+				"- Scope as a 5-7 station self-contained micro-lesson; split large topics into sequential archived sections.",
+				"- Pose `predict` selectively on only 25%-35% of stations (counter-intuitive or misconception-prone pivots).",
+				"- Cap single-station repair loops at 2 rounds before identifying the missing prerequisite or splitting.",
+			);
+		}
+		if (options.fastForward) {
+			lines.push(
+				"[FLUENT FAST-FORWARD] The learner answered the last 2 checks correctly with high confidence (>=70%) and fast response (<45s). Silently merge adjacent routine micro-steps and advance faster to higher-leverage mechanisms and boundaries without announcing the speedup, while still retaining independent checks.",
+			);
+		}
+	} else if (kind === "prober") {
+		const max = options.probeMax ?? probeBudgetLimit(pacing);
+		const used = options.probeUsed ?? 0;
+		lines.push(
+			`- KST top-down bridging first: ask a high-level bridging question and prune its prerequisite subtree when answered with sound reasoning.`,
+			`- ${formatProbeBudgetNotice(used, max)}`,
+		);
+		if (options.skipRedundantProbe) {
+			lines.push(
+				"[PREMISE GREEN-LIGHT] Upstream knowledge-graph prerequisites for the selected topic are >=70% solid (retrievability >= 0.80). Skip redundant baseline probing and call `probe_done` directly (or ask at most one brief goal-clarification question if the goal is still ambiguous).",
+			);
+		}
+	}
+	if (options.pacingDirective?.trim()) {
+		lines.push(options.pacingDirective.trim());
+	}
+	return lines.join("\n");
+}
+
 /** Compose instructions and return explicit diagnostics for any enabled
  *  override switches whose override files are missing on disk. */
 export function composeInstructionsWithMeta(
@@ -80,6 +206,7 @@ export function composeInstructionsWithMeta(
 	switches?: Record<string, boolean>,
 	language?: LanguageContext,
 	hasSessionMemory = false,
+	pacingOptions?: ComposePacingOptions,
 ): { instructions: string; missingOverrides: string[] } {
 	const segments = effectivePromptSegments(kind, switches ?? {}, language !== undefined)
 		.filter((segment) => hasSessionMemory || segment.path !== SAVED_SESSION_EVIDENCE_SEGMENT);
@@ -89,14 +216,16 @@ export function composeInstructionsWithMeta(
 		.map((t) => t.trim())
 		.filter(Boolean)
 		.join("\n\n---\n\n");
-	if (language === undefined) return { instructions: body, missingOverrides };
+	const pacingBlock = formatPacingInstructions(kind, pacingOptions);
+	const withPacing = pacingBlock ? `${body}\n\n---\n\n${pacingBlock}` : body;
+	if (language === undefined) return { instructions: withPacing, missingOverrides };
 	const names = new Intl.DisplayNames(["en"], { type: "language" });
 	return {
 		instructions: [
 			`[LANGUAGE SESSION] Target language: ${language.target} (${names.of(language.target)}). ` +
 			`Learner's native language: ${language.native} (${names.of(language.native)}). ` +
 			"Use the target language for examples and character dialogue; the native language for explanations and coaching.",
-			body,
+			withPacing,
 		].join("\n\n---\n\n"),
 		missingOverrides,
 	};
@@ -112,8 +241,9 @@ export function composeInstructions(
 	switches?: Record<string, boolean>,
 	language?: LanguageContext,
 	hasSessionMemory = false,
+	pacingOptions?: ComposePacingOptions,
 ): string {
-	const { instructions, missingOverrides } = composeInstructionsWithMeta(kind, switches, language, hasSessionMemory);
+	const { instructions, missingOverrides } = composeInstructionsWithMeta(kind, switches, language, hasSessionMemory, pacingOptions);
 	if (missingOverrides.length > 0) {
 		console.warn(`[prompt-segments] Missing override file(s) for ${kind} (using built-in source): ${missingOverrides.join(", ")}`);
 	}
@@ -183,6 +313,14 @@ export interface AgentBuildOptions {
 	chatId?: string;
 	/** Server-owned L1 lesson memory writer (mounted when tools are not overridden). */
 	lessonMemory?: LessonMemoryToolContext;
+	/** Session pacing tier (fast / standard / deep). */
+	pacing?: LessonPacing;
+	/** Optional target time budget in minutes. */
+	budgetMinutes?: number;
+	/** Signal that upstream graph prerequisites are already >=70% green (retrievability >= 0.80). */
+	skipRedundantProbe?: boolean;
+	/** Optional live pacing shift directive (e.g. from pacing chip clicks). */
+	pacingDirective?: string;
 }
 
 /**
@@ -260,8 +398,30 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		...(opts.lessonMemory && opts.tools === undefined ? [withArgumentHeal(createLessonMemoryTool(opts.lessonMemory))] : []),
 	];
 	const hasSessionMemory = builtinTools.some((tool) => tool.name === QUERY_SESSIONS_TOOL || tool.name === GREP_SESSIONS_TOOL);
-	const composedPrompt = opts.promptSwitches || opts.language || hasSessionMemory
-		? composeInstructions(kind, opts.promptSwitches, opts.language, hasSessionMemory)
+	const rawMessages = (opts.messages ?? []) as readonly LhMessage[];
+	const fastForward = kind === "teacher" && detectFluentFastForward(rawMessages);
+	const pacingOptions: ComposePacingOptions | undefined = (
+		opts.pacing !== undefined
+		|| opts.budgetMinutes !== undefined
+		|| opts.skipRedundantProbe === true
+		|| Boolean(opts.pacingDirective?.trim())
+		|| fastForward
+		|| (kind === "prober" && opts.chatId !== undefined)
+	)
+		? {
+			pacing: opts.pacing,
+			budgetMinutes: opts.budgetMinutes,
+			fastForward,
+			skipRedundantProbe: opts.skipRedundantProbe,
+			...(kind === "prober" ? {
+				probeUsed: countUsedProbes(rawMessages),
+				probeMax: probeBudgetLimit(opts.pacing),
+			} : {}),
+			pacingDirective: opts.pacingDirective,
+		}
+		: undefined;
+	const composedPrompt = opts.promptSwitches || opts.language || hasSessionMemory || pacingOptions
+		? composeInstructions(kind, opts.promptSwitches, opts.language, hasSessionMemory, pacingOptions)
 		: composedInstructions[kind]!;
 	const profileFile = path.join(PATHS.data, "profile.json"); // [review]
 	const profileSummary = existsSync(profileFile) // [review]
@@ -380,7 +540,16 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
  * handler keys teacher construction on.
  */
 export function createProberAgent(ctx: ProberToolContext, opts: AgentBuildOptions = {}) {
-	return baseAgentOptions("prober", opts, Object.values(createProberTools(ctx, opts.toolToggles)));
+	const record = ctx.chatStore.getChat(ctx.chatId);
+	const pacing = opts.pacing ?? record?.settings?.pacing;
+	const budgetMinutes = opts.budgetMinutes ?? record?.settings?.budgetMinutes;
+	const proberTools = createProberTools(ctx, opts.toolToggles);
+	const budgetedTools = Object.values(proberTools).map((tool) =>
+		tool.name === "probe" || tool.name === "explain"
+			? wrapProbeToolWithBudget(tool, ctx, pacing)
+			: tool,
+	);
+	return baseAgentOptions("prober", { ...opts, pacing, budgetMinutes }, budgetedTools);
 }
 
 /**

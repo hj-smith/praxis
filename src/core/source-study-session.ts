@@ -8,10 +8,11 @@ interface SourceStudyOpening {
 	propositions: readonly GraphContextPick[];
 	reviewCount?: number;
 	blindCount?: number;
+	pacing?: "fast" | "standard" | "deep";
 	probe?: { min: number; max: number; chapters: string[]; guide?: string[] };
 }
 
-export function sourceStudyOpening({ name, attachment, chapter, propositions, reviewCount = 0, blindCount = 0, probe }: SourceStudyOpening) {
+export function sourceStudyOpening({ name, attachment, chapter, propositions, reviewCount = 0, blindCount = 0, pacing = "standard", probe }: SourceStudyOpening) {
 	const scope = chapter ? `《${name}》 · ${chapter}` : `《${name}》`;
 	const grounded = attachment
 		? `优先使用会话带入的证据。需要核实时，只读原文 ${quoteFilePath(attachment)} 中与当前一题或知识点有关的段落、图表和数值。`
@@ -31,12 +32,13 @@ export function sourceStudyOpening({ name, attachment, chapter, propositions, re
 			grounded,
 		].join("\n");
 	}
+	const pace = { fast: "速通", deep: "精学", standard: "标准" }[pacing ?? "standard"];
+	const pointLimit = pacing === "fast" ? 3 : pacing === "deep" ? 8 : 4;
 	return [
-		`继续学${scope}，本节只围绕会话带入的 ${propositions.length} 个知识点。`,
-		reviewCount ? `先用 ${reviewCount} 题热身复习，依次考这几个点：${names(propositions.slice(0, reviewCount))}。直接出第一题。` : "直接切入本节核心结论。",
-		blindCount ? `再讲这 ${blindCount} 个盲区：${names(propositions.slice(reviewCount, reviewCount + blindCount))}。` : "根据热身结果讲清需要补的前提。",
-		"按专家复盘口吻讲：一般经验怎么看 → 报告的证据（原文图表数值）→ 哪个假设最脆弱。背景点一句话确认，不展开术语科普。",
-		"热身题的 probe.sourceNodeId、随堂检验题的计划节点与 quiz.nodeId 均使用所测知识点在会话中的 ID，题面只写自然语言。用一道应用或预测题确认理解，结束时提示我返回资料学习页。",
+		`继续学${scope}，本节只围绕会话带入的 ${Math.min(propositions.length, pointLimit)} 个知识点，采用${pace}节奏。`,
+		"直接切入本节核心结论，不先安排复习热身。按专家复盘口吻讲：一般经验怎么看 → 报告的证据（原文图表数值）→ 哪个假设最脆弱。背景点一句话确认，不展开术语科普。",
+		blindCount ? `重点补这 ${blindCount} 个盲区：${names(propositions.slice(0, blindCount))}。` : "根据会话中的作答结果讲清需要补的前提。",
+		"保留至少一道应用或预测题确认理解，结束时提示我返回资料学习页。题目的 probe.sourceNodeId、计划节点与 quiz.nodeId 均使用所测知识点在会话中的 ID，题面只写自然语言。",
 		grounded,
 	].join("\n");
 }

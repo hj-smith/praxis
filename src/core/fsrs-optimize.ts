@@ -36,6 +36,81 @@ const MIN_INITIAL_STABILITY = 0.1;
 const MAX_INITIAL_STABILITY = 100;
 const BIN_COUNT = 10;
 
+export interface RecommendedRetention {
+	hub: number;
+	standard: number;
+	cmrr?: number;
+}
+
+const CMRR_MIN = 0.78;
+const CMRR_MAX = 0.90;
+
+function clampRetention(value: number): number {
+	return Math.max(CMRR_MIN, Math.min(CMRR_MAX, value));
+}
+
+/**
+ * Estimate the conservative minimum-revision-retention point from the review
+ * ledger. The replay uses each node's evolving FSRS stability and observed
+ * answer latency. A low-data ledger deliberately stays on the fixed tiered
+ * defaults so a handful of early answers cannot move the learner's schedule.
+ */
+export function computeRecommendedRetention(
+	events: readonly ReviewEvent[],
+	weights: readonly number[] = default_w,
+): RecommendedRetention {
+	const eligible = events
+		.filter((event) => event.missClass !== "structural" && event.missClass !== "careless" && event.missClass !== "execution")
+		.toSorted((a, b) => a.at - b.at);
+	if (eligible.length < 150) return { hub: 0.88, standard: 0.82 };
+
+	const scores = (retention: number) => {
+		const algorithm = new FSRSAlgorithm(generatorParameters({
+			w: weights,
+			request_retention: retention,
+			enable_fuzz: false,
+			enable_short_term: false,
+		}));
+		const memories = new Map<string, Memory>();
+		let totalCost = 0;
+		let retained = 0;
+		for (const event of eligible) {
+			const previous = memories.get(event.nodeId);
+			const latency = Number.isFinite(event.latencySeconds) && event.latencySeconds! > 0 ? event.latencySeconds! : 20;
+			if (previous === undefined) {
+				memories.set(event.nodeId, { state: algorithm.next_state(null, 0, event.grade), at: event.at });
+				continue;
+			}
+			const elapsed = Math.max(0, Math.floor((event.at - previous.at) / DAY_MS));
+			const probability = algorithm.forgetting_curve(elapsed, previous.state.stability);
+			// A schedule that targets a higher recall accepts more review time when
+			// the simulated probability falls below that target. This is the cost
+			// term that gives the grid a measurable CMRR minimum.
+			totalCost += latency + Math.max(0, retention - probability) * latency;
+			retained += probability;
+			memories.set(event.nodeId, {
+				state: algorithm.next_state(previous.state, elapsed, event.grade, probability),
+				at: event.at,
+			});
+		}
+		return totalCost / Math.max(1, retained);
+	};
+
+	let best = CMRR_MIN;
+	let bestScore = Infinity;
+	for (let step = 0; step <= 12; step++) {
+		const candidate = Number((CMRR_MIN + step * 0.01).toFixed(2));
+		const score = scores(candidate);
+		if (score < bestScore) {
+			best = candidate;
+			bestScore = score;
+		}
+	}
+	const standard = clampRetention(best);
+	const hub = clampRetention(standard + 0.06);
+	return { cmrr: standard, hub, standard };
+}
+
 /** Replay in timestamp order, scoring an answer before it updates that node's memory.
  * The same long-term configuration is used by reviewSnapshot. */
 function predict(events: readonly ReviewEvent[], weights: readonly number[], scoreFrom: number): Observation[] {

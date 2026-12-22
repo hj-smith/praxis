@@ -1,4 +1,4 @@
-import { isLanguageContext, type GraphContextPick } from "@/src/core";
+import { isLanguageContext, isLessonPacing, type GraphContextPick, type LessonPacing } from "@/src/core";
 import {
 	backfillSessionTitles, compactionInFlight, createSeededSession, hiddenReviewId, isTurnRunning, listChatsWithUnreadable, stores,
 } from "@/src/server";
@@ -30,7 +30,15 @@ export async function GET(req?: Request) {
 }
 
 export async function POST(req: Request) {
-	let body: { title?: unknown; kind?: unknown; graphContext?: unknown; language?: unknown; lessonSourceId?: unknown };
+	let body: {
+		title?: unknown;
+		kind?: unknown;
+		graphContext?: unknown;
+		language?: unknown;
+		lessonSourceId?: unknown;
+		pacing?: unknown;
+		budgetMinutes?: unknown;
+	};
 	try {
 		const text = await req.text();
 		body = text === "" ? {} : JSON.parse(text);
@@ -39,6 +47,20 @@ export async function POST(req: Request) {
 	}
 	if (body.language !== undefined && !isLanguageContext(body.language)) {
 		return Response.json({ error: "Invalid language context" }, { status: 400 });
+	}
+	let pacing: LessonPacing | undefined;
+	if (body.pacing !== undefined) {
+		if (!isLessonPacing(body.pacing)) {
+			return Response.json({ error: "Invalid pacing" }, { status: 400 });
+		}
+		pacing = body.pacing;
+	}
+	let budgetMinutes: number | undefined;
+	if (body.budgetMinutes !== undefined) {
+		if (typeof body.budgetMinutes !== "number" || !Number.isFinite(body.budgetMinutes) || body.budgetMinutes <= 0 || body.budgetMinutes > 240) {
+			return Response.json({ error: "Invalid budgetMinutes" }, { status: 400 });
+		}
+		budgetMinutes = Math.round(body.budgetMinutes);
 	}
 	const title = typeof body.title === "string" ? body.title : "";
 	const kind = body.kind === "practice" ? "practice" : undefined;
@@ -53,7 +75,13 @@ export async function POST(req: Request) {
 		!stores.graphStore.readSources().some(({ id }) => id === lessonSourceId))) {
 		return Response.json({ error: "Invalid lesson source" }, { status: 400 });
 	}
-	const chat = createSeededSession(title, kind, body.language, picks,
-		typeof lessonSourceId === "string" ? lessonSourceId : undefined);
+	const chat = createSeededSession(
+		title,
+		kind,
+		body.language,
+		picks,
+		typeof lessonSourceId === "string" ? lessonSourceId : undefined,
+		pacing !== undefined || budgetMinutes !== undefined ? { pacing, budgetMinutes } : undefined,
+	);
 	return Response.json({ id: chat.id, title: chat.title });
 }

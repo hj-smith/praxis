@@ -1,7 +1,7 @@
 import { createProvider, type Api, type Model, type ProviderStreams, type StreamOptions } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
-import { readSettings } from "../store/settings.ts";
+import { settingsStore } from "../store/settings.ts";
 import { authStore } from "../store/auth.ts";
 import {
   readModelServices,
@@ -18,7 +18,7 @@ import { resolveSlot } from "../core/settings-resolution.ts";
 export { serviceKeyName };
 
 export const currentServicePolicy = (provider: string, id: string) =>
-  serviceModelPolicy(readModelServices(readSettings()), provider, id);
+  serviceModelPolicy(readModelServices(settingsStore.readSettings()), provider, id);
 
 export function applyServiceModel(
   model: Model<Api>,
@@ -158,14 +158,49 @@ export function managedServiceProvider(service: ModelService, live?: CustomModel
   });
 }
 
+export type RuntimeModelPurpose =
+  | keyof import("../core/model-services.ts").ModelServices["defaults"]
+  | "prober";
+
+const HIGH_THINKING_LEVELS = new Set(["high", "xhigh", "max", "ultra"]);
+
+export function capThinkingAtMedium<T extends string | undefined>(level: T): T | "medium" {
+  if (!level) return level;
+  return HIGH_THINKING_LEVELS.has(level) ? "medium" : level;
+}
+
+/** Auto-derive a fast L2 model from the user's configured `cheap` slot without
+ *  asking the user to fill extra purpose forms. */
+export function deriveFastL2Default(settings = settingsStore.readSettings()) {
+  const cheap = resolveSlot(settings?.models?.cheap);
+  if (!cheap) return undefined;
+  return {
+    provider: cheap.provider,
+    id: cheap.id,
+    thinkingLevel: (capThinkingAtMedium(cheap.thinkingLevel) ?? "medium") as
+      | (typeof serviceLevels)[number]
+      | undefined,
+  };
+}
+
 export function purposeDefault(
-  purpose: keyof import("../core/model-services.ts").ModelServices["defaults"],
+  purpose: RuntimeModelPurpose,
+  settings = settingsStore.readSettings(),
 ) {
-  return readModelServices(readSettings()).defaults[purpose];
+  const services = readModelServices(settings);
+  if (purpose === "prober") {
+    const rawProber = (services.defaults as Record<string, { provider: string; id: string; thinkingLevel?: (typeof serviceLevels)[number] } | undefined>).prober;
+    if (rawProber) return rawProber;
+    return services.defaults.review ?? deriveFastL2Default(settings);
+  }
+  const configured = services.defaults[purpose];
+  if (configured) return configured;
+  if (purpose === "review") return deriveFastL2Default(settings);
+  return undefined;
 }
 
 export function desktopAuxiliaryModel() {
-  const slots = readSettings()?.models;
+  const slots = settingsStore.readSettings()?.models;
   return [resolveSlot(slots?.cheap), resolveSlot(slots?.strong)]
     .find((spec) => spec && !isExternalCliProvider(spec.provider)) ?? undefined;
 }

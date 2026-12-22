@@ -22,6 +22,11 @@ import { RecallSuggestions } from "@/components/recall-suggestions"; // [recall]
 import { openLibrary } from "@/components/library-events"; // [recall]
 
 const COLLAPSED_KEY = "lh.today.collapsed";
+const BUDGET_KEY = "lh.today.budget";
+const BUDGETS = [5, 15, 30] as const;
+type TodayBudget = typeof BUDGETS[number];
+type TodayAction = { id: string; kind: string; title: string; reason: string; estimatedMinutes: number; href: string; chatId?: string; sourceId?: string };
+type TodayActionsResponse = { budgetMinutes: TodayBudget; primary: TodayAction | null; alternatives: TodayAction[]; dueCount: number; reviewEstimatedMinutes: number };
 
 export async function requestTodayData<T>(path: string, body?: unknown): Promise<T> {
 	const response = await fetch(path, {
@@ -77,6 +82,9 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 	const [review, setReview] = useState<ReviewSnapshot | null>(null);
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [refreshError, setRefreshError] = useState("");
+	const [budget, setBudget] = useState<TodayBudget>(5);
+	const [budgetActions, setBudgetActions] = useState<TodayActionsResponse>();
+	const [budgetError, setBudgetError] = useState("");
 
 	useEffect(() => {
 		try {
@@ -85,6 +93,26 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 			/* private windows: the panel simply starts open */
 		}
 	}, []);
+	useEffect(() => {
+		try {
+			const saved = Number(window.localStorage.getItem(BUDGET_KEY));
+			if (BUDGETS.includes(saved as TodayBudget)) setBudget(saved as TodayBudget);
+		} catch { /* first visit stays at five minutes */ }
+	}, []);
+	const loadBudgetActions = useCallback(async (nextBudget: TodayBudget) => {
+		try {
+			const response = await requestTodayData<TodayActionsResponse>(`/api/today/actions?budget=${nextBudget}&locale=${encodeURIComponent(locale)}`);
+			setBudgetActions(response);
+			setBudgetError("");
+		} catch (cause) {
+			setBudgetError(cause instanceof Error ? cause.message : String(cause));
+		}
+	}, [locale]);
+	useEffect(() => { void loadBudgetActions(budget); }, [budget, loadBudgetActions]);
+	const selectBudget = (nextBudget: TodayBudget) => {
+		setBudget(nextBudget);
+		try { window.localStorage.setItem(BUDGET_KEY, String(nextBudget)); } catch { /* still works for this visit */ }
+	};
 	const toggle = () => {
 		setCollapsed((value) => {
 			try {
@@ -156,6 +184,19 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 			</div>
 
 			{refreshError && <p role="alert" className="mt-2 break-words text-sm text-destructive">{t("shell.today.refreshFailed", { reason: refreshError })}</p>}
+
+			<div className="mt-3 flex gap-1.5" role="group" aria-label="学习时间">
+				{BUDGETS.map(value => <button key={value} type="button" aria-pressed={budget === value} data-today-budget={value}
+					onClick={() => selectBudget(value)} className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${budget === value ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:bg-accent"}`}>{value} {t("shell.today.minutes")}</button>)}
+			</div>
+			{budgetError && <p role="status" className="mt-2 break-words text-xs text-destructive">{budgetError}</p>}
+			{budgetActions?.primary && <section className="mt-3 rounded-lg border border-border bg-background p-3" data-testid="today-primary-action">
+				<p className="text-xs font-medium text-muted-foreground">{t("shell.today.recommended")}</p>
+				<h3 className="mt-1 text-sm font-semibold">{budgetActions.primary.title}</h3>
+				<p className="mt-1 text-sm text-muted-foreground">{budgetActions.primary.reason}</p>
+				<div className="mt-2 flex items-center justify-between gap-2"><span className="text-xs text-muted-foreground">{budgetActions.primary.estimatedMinutes} {t("shell.today.minutes")}</span><Link href={budgetActions.primary.href} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90">{t("shell.today.startRecommendation")}</Link></div>
+			</section>}
+			{(budgetActions?.alternatives?.length ?? 0) > 0 && <div className="mt-2 space-y-1" data-testid="today-alternatives">{budgetActions!.alternatives.slice(0, 2).map(action => <Link key={action.id} href={action.href} className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent"><span className="min-w-0 truncate">{action.title}</span><span className="shrink-0 text-xs text-muted-foreground">{action.estimatedMinutes} {t("shell.today.minutes")}</span></Link>)}</div>}
 
 			{review && <div className="mt-3">
 				{due > 0 ? (

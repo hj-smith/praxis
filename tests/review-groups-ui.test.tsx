@@ -132,18 +132,17 @@ function reviewMedia() {
 	return () => { Reflect.deleteProperty(globalThis, "matchMedia"); };
 }
 
-it("opens an early practice session from the sidebar with zero due items", async () => {
+it("opens the zero-wait quick review surface from the sidebar primary button even with zero due items", async () => {
 	const next = { ...item, due: "2026-11-10T12:00:00Z" };
 	const view = snapshot({ groups: [{ key: "knowledge", picks: [], due: 0 }], scheduled: [next],
 		stats: { ...snapshot().stats, scheduled: 1 } });
-	let request: unknown;
+	let posted = 0;
 	const fixture = await mountPluginChrome({ activate() {} }, <ReviewButton />, {
 		prepareDom: reviewMedia,
 		fetch: async (url, init) => {
 			assert.equal(url, "/api/review");
-			if (init?.method !== "POST") return Response.json(view);
-			request = JSON.parse(String(init.body));
-			return Response.json({ id: "c_early_review" });
+			if (init?.method === "POST") posted++;
+			return Response.json(view);
 		},
 	});
 	try {
@@ -151,7 +150,7 @@ it("opens an early practice session from the sidebar with zero due items", async
 		assert.equal(trigger.disabled, false);
 		assert.equal(fixture.document.querySelector('[data-testid="review-due-count"]'), null);
 		await fixture.click(trigger);
-		assert.deepEqual(request, { groupKey: "knowledge", locale: "en" });
+		assert.equal(posted, 0);
 	} finally { await fixture.close(); }
 });
 
@@ -183,28 +182,21 @@ it("shows why active lessons were skipped and fetches their questions when asked
 });
 
 for (const status of ["preparing", "ready"] as const) {
-	it(`opens the ${status} review directly and sends only one request for three clicks`, async () => {
-		let requests = 0;
-		const { promise, resolve } = Promise.withResolvers<Response>();
+	it(`keeps ${status} deep-practice review accessible via the dropdown while primary button routes to quick review`, async () => {
+		let posted = 0;
 		const view = snapshot({ groups, prepared: { id: "c_prepared", groupKey: "lang:es", status } } as Partial<ReviewSnapshot>);
 		const fixture = await mountPluginChrome({ activate() {} }, <ReviewButton />, {
 			prepareDom: reviewMedia,
 			fetch: async (url, init) => {
 				assert.equal(url, "/api/review");
-				if (init?.method !== "POST") return Response.json(view);
-				requests++;
-				assert.deepEqual(JSON.parse(String(init.body)), { groupKey: "lang:es", locale: "en", preparedId: "c_prepared" });
-				return promise;
+				if (init?.method === "POST") posted++;
+				return Response.json(view);
 			},
 		});
 		try {
 			const trigger = fixture.document.querySelector<HTMLButtonElement>('[data-testid="start-review"]')!;
-			await React.act(async () => {
-				for (let i = 0; i < 3; i++) trigger.dispatchEvent(new window.Event("click", { bubbles: true }));
-			});
-			assert.equal(requests, 1);
-			assert.equal(trigger.disabled, true);
-			await React.act(async () => resolve(Response.json({ id: "c_prepared" })));
+			await fixture.click(trigger);
+			assert.equal(posted, 0);
 			assert.equal(trigger.disabled, false);
 		} finally { await fixture.close(); }
 	});

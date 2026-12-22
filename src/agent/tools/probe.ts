@@ -1,9 +1,90 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
-import { probeDoneInputSchema, PROBE_DONE_ACK_TEXT } from "../../core/contracts.ts";
+import {
+	buildProbeHandoffSteer,
+	normalizeLessonPacing,
+	PROBE_DONE_ACK_TEXT,
+	probeDoneInputSchema,
+	type LessonPacing,
+	type SteerMessage,
+} from "../../core/contracts.ts";
 import { hasUnresolvedQuestion, hasProbeDone, type LhMessage } from "../../core/native-messages.ts";
 import type { ChatStore } from "../../core/ports.ts";
-import { buildProbeHandoffSteer, type SteerMessage } from "../../core/contracts.ts";
+
+/** Hard probe question caps per pacing tier (KST top-down pruning + budget). */
+export const PROBE_BUDGET_LIMITS: Readonly<Record<LessonPacing, number>> = {
+	fast: 2,
+	standard: 4,
+	deep: 6,
+};
+
+export function probeBudgetLimit(pacing?: LessonPacing): number {
+	return PROBE_BUDGET_LIMITS[normalizeLessonPacing(pacing)];
+}
+
+/** Count completed (non-error) probe questions in the current session transcript. */
+export function countUsedProbes(messages: readonly LhMessage[]): number {
+	const answered = new Set<string>();
+	for (const message of messages) {
+		if (
+			message.role === "toolResult"
+			&& !message.isError
+			&& (message.toolName === "probe" || message.toolName === "explain")
+		) {
+			answered.add(message.toolCallId);
+		}
+	}
+	return answered.size;
+}
+
+export function formatProbeBudgetNotice(used: number, max: number): string {
+	const clampedUsed = Math.max(0, used);
+	if (clampedUsed >= max) {
+		return `[Probe budget: ${clampedUsed}/${max}] Probe budget reached — on your next turn you MUST call probe_done and must NOT pose another probe question.`;
+	}
+	const remaining = max - clampedUsed;
+	return `[Probe budget: ${clampedUsed}/${max}] (${remaining} probe${remaining === 1 ? "" : "s"} remaining before mandatory probe_done).`;
+}
+
+/** Wrap a prober quizzing tool (`probe` / `explain`) with hard budget accounting:
+ *  - Every successful pose annotates `[Probe budget: used/max]` and warns when
+ *    the next turn must call `probe_done`.
+ *  - Once `used >= max`, further probe poses are refused (isError: true) so the
+ *    turn does not terminate and the prober immediately calls `probe_done`. */
+export function wrapProbeToolWithBudget<T extends AgentTool<any>>(
+	tool: T,
+	ctx: Pick<ProbeDoneContext, "chatId" | "chatStore">,
+	pacingOverride?: LessonPacing,
+): T {
+	return {
+		...tool,
+		execute: async (toolCallId, input, signal, onUpdate) => {
+			const record = ctx.chatStore.getChat(ctx.chatId);
+			const max = probeBudgetLimit(pacingOverride ?? record?.settings?.pacing);
+			const used = record ? countUsedProbes(record.messages) : 0;
+			if (used >= max) {
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text: `${formatProbeBudgetNotice(used, max)} Call probe_done now with your current assessment.`,
+						},
+					],
+					isError: true,
+					details: { ok: false, budgetExceeded: true, used, max },
+				};
+			}
+			const result = await tool.execute(toolCallId, input, signal, onUpdate);
+			if (result.isError) return result;
+			const notice = formatProbeBudgetNotice(used + 1, max);
+			const first = result.content[0];
+			const content = first?.type === "text"
+				? [{ ...first, text: `${first.text}\n${notice}` }, ...result.content.slice(1)]
+				: [...result.content, { type: "text" as const, text: notice }];
+			return { ...result, content };
+		},
+	};
+}
 
 /** What the probe_done tool closes over. */
 export interface ProbeDoneContext {

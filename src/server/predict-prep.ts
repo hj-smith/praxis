@@ -25,10 +25,32 @@ export interface PredictionSnapshot {
 
 type Prediction = NonNullable<ReturnType<typeof pendingPrediction>>;
 type CheckQuiz = NonNullable<ReturnType<typeof parseQuizInput>> & { type: "predict" | "check"; nodeId: string };
+
+export interface PreparedWrongBranch {
+	wrongValue: string;
+	correction: string;
+	followUpQuiz?: CheckQuiz;
+}
+
 export interface PreparedPrediction {
 	explanation: string;
 	checkQuiz: CheckQuiz;
 	assumptions: string[];
+	onCorrect?: {
+		explanation: string;
+		checkQuiz: CheckQuiz;
+	};
+	onTopWrong?: PreparedWrongBranch;
+}
+
+const QUESTION_NOTE_RE = /[?？]|为什么|怎么/;
+
+/** Brief non-question confirmation notes (< 30 chars, no question markers)
+ *  may still hit prepared material directly without forcing a live L3 wait. */
+export function isBriefConfirmationNote(note: string | undefined): boolean {
+	const trimmed = note?.trim();
+	if (!trimmed) return true;
+	return trimmed.length < 30 && !QUESTION_NOTE_RE.test(trimmed);
 }
 
 export function pendingPrediction(record: ChatRecord) {
@@ -58,26 +80,87 @@ export function predictionSnapshot(record: ChatRecord, prediction: Prediction, e
 	};
 }
 
-export function validatePreparedPrediction(value: unknown, nodeId: string, plan?: ChatRecord["tree"]): PreparedPrediction | undefined {
+function validateCheckQuiz(raw: unknown, nodeId: string, plan?: ChatRecord["tree"]): CheckQuiz | undefined {
+	if (!Value.Check(quizInputObject, raw)) return;
+	if (plan ? !plan.nodes.some((node) => node.id === raw.nodeId) : raw.type !== "check" || raw.nodeId !== nodeId) return;
+	const parsed = parseQuizInput(raw);
+	if (parsed) return { ...parsed, type: raw.type, nodeId: raw.nodeId };
+}
+
+function validateWrongBranch(
+	raw: unknown,
+	nodeId: string,
+	plan?: ChatRecord["tree"],
+	quiz?: Prediction["quiz"],
+): PreparedWrongBranch | undefined {
+	if (!raw || typeof raw !== "object") return;
+	const { wrongValue, correction, followUpQuiz } = raw as Record<string, unknown>;
+	if (typeof wrongValue !== "string" || !wrongValue.trim() || typeof correction !== "string" || !correction.trim()) return;
+	const value = wrongValue.trim();
+	if (quiz && Array.isArray(quiz.options) && quiz.options.length > 0) {
+		const optionValues = quiz.options.map((opt) => (opt.value?.trim() || opt.label.trim()));
+		const correctValues = Array.isArray(quiz.correctAnswer)
+			? quiz.correctAnswer.map(String)
+			: quiz.correctAnswer !== undefined
+				? [String(quiz.correctAnswer)]
+				: [];
+		if (!optionValues.includes(value) || correctValues.includes(value)) return;
+	}
+	const validatedFollowUp = followUpQuiz !== undefined ? validateCheckQuiz(followUpQuiz, nodeId, plan) : undefined;
+	return {
+		wrongValue: value,
+		correction: correction.trim(),
+		...(validatedFollowUp ? { followUpQuiz: validatedFollowUp } : {}),
+	};
+}
+
+export function validatePreparedPrediction(
+	value: unknown,
+	nodeId: string,
+	plan?: ChatRecord["tree"],
+	quiz?: Prediction["quiz"],
+): PreparedPrediction | undefined {
 	if (!value || typeof value !== "object") return;
-	const { explanation, checkQuiz, assumptions } = value as Record<string, unknown>;
+	const record = value as Record<string, unknown>;
+	const nestedCorrect = record.onCorrect && typeof record.onCorrect === "object"
+		? record.onCorrect as Record<string, unknown>
+		: undefined;
+	const explanation = nestedCorrect ? nestedCorrect.explanation : record.explanation;
+	const checkQuiz = nestedCorrect ? nestedCorrect.checkQuiz : record.checkQuiz;
+	const assumptions = record.assumptions;
 	if (typeof explanation !== "string" || !explanation.trim() || !Array.isArray(assumptions) ||
 		!assumptions.length || !assumptions.every((item) => typeof item === "string" && item.trim())) return;
-	if (!Value.Check(quizInputObject, checkQuiz)) return;
-	if (plan ? !plan.nodes.some((node) => node.id === checkQuiz.nodeId) : checkQuiz.type !== "check" || checkQuiz.nodeId !== nodeId) return;
-	const parsed = parseQuizInput(checkQuiz);
-	if (parsed) return { explanation: explanation.trim(), checkQuiz: { ...parsed, type: checkQuiz.type, nodeId: checkQuiz.nodeId }, assumptions };
+	const validatedQuiz = validateCheckQuiz(checkQuiz, nodeId, plan);
+	if (!validatedQuiz) return;
+	const trimmedExplanation = explanation.trim();
+	const onTopWrong = validateWrongBranch(record.onTopWrong, nodeId, plan, quiz);
+	return {
+		explanation: trimmedExplanation,
+		checkQuiz: validatedQuiz,
+		assumptions: assumptions.map((item) => item.trim()),
+		onCorrect: { explanation: trimmedExplanation, checkQuiz: validatedQuiz },
+		...(onTopWrong ? { onTopWrong } : {}),
+	};
+}
+
+function hasBlockingReasoningOrRecheck(record: ChatRecord, prediction: Prediction, answer: QuestionAnswerData): boolean {
+	const reasoning = (answer as QuestionAnswerData & { reasoning?: unknown }).reasoning;
+	return Boolean(
+		answer.dismissed || answer.dontKnow
+		|| answer.thinking?.trim()
+		|| !isBriefConfirmationNote(answer.note)
+		|| answer.readingThinking?.trim()
+		|| answer.response?.thinking?.trim()
+		|| answer.response?.readingThinking?.trim()
+		|| (typeof reasoning === "string" ? reasoning.trim() : reasoning !== undefined)
+		|| answer.text?.trim() || answer.other?.trim() || answer.response?.sketch
+		|| answer.images?.answer?.length || answer.images?.thinking?.length || answer.images?.readingThinking?.length
+		|| record.memory?.misconceptions.some((item) => item.status === "recheck" && (!item.nodeId || item.nodeId === prediction.nodeId)),
+	);
 }
 
 export function verifiedPredictionAnswer(record: ChatRecord, prediction: Prediction, answer: QuestionAnswerData): QuestionAnswerData | undefined {
-	const reasoning = (answer as QuestionAnswerData & { reasoning?: unknown }).reasoning;
-	if (answer.dismissed || answer.dontKnow || !Number.isFinite(answer.confidence) || answer.confidence! < 70 ||
-		answer.thinking?.trim() || answer.note?.trim() || answer.readingThinking?.trim() ||
-		answer.response?.thinking?.trim() || answer.response?.readingThinking?.trim() ||
-		(typeof reasoning === "string" ? reasoning.trim() : reasoning !== undefined) ||
-		answer.text?.trim() || answer.other?.trim() || answer.response?.sketch || answer.images?.answer?.length ||
-		answer.images?.thinking?.length || answer.images?.readingThinking?.length ||
-		record.memory?.misconceptions.some((item) => item.status === "recheck" && (!item.nodeId || item.nodeId === prediction.nodeId))) return;
+	if (!Number.isFinite(answer.confidence) || answer.confidence! < 50 || hasBlockingReasoningOrRecheck(record, prediction, answer)) return;
 	const data = questionDataFor(prediction.toolCallId, "quiz", prediction.quiz);
 	if (data.answerType === "numeric") {
 		const response = { numericValue: answer.response?.numericValue, unit: answer.response?.unit, confidence: answer.confidence };
@@ -91,6 +174,25 @@ export function verifiedPredictionAnswer(record: ChatRecord, prediction: Predict
 		values.some((value) => !data.options.some((option) => option.value === value))) return;
 	const graded = buildAnswer(data, { values, confidence: answer.confidence }, "quiz");
 	return graded.correct === true ? graded : undefined;
+}
+
+/** P2 dual-branch match: if the learner picked the single prepared top distractor
+ *  without complex reasoning or questions, return the regraded wrong answer for
+ *  instant targeted 3-sentence correction. All other misses fall back to live L3. */
+export function verifiedWrongPredictionAnswer(
+	record: ChatRecord,
+	prediction: Prediction,
+	answer: QuestionAnswerData,
+	onTopWrong?: PreparedWrongBranch,
+): QuestionAnswerData | undefined {
+	if (!onTopWrong || hasBlockingReasoningOrRecheck(record, prediction, answer)) return;
+	const data = questionDataFor(prediction.toolCallId, "quiz", prediction.quiz);
+	if (data.mode === "text" || data.answerType === "numeric") return;
+	const values = answer.answers.map((option) => option.value);
+	if (values.length !== 1 || values[0] !== onTopWrong.wrongValue) return;
+	if (!isAnswerReady(prediction.quiz, { values }) || !data.options.some((option) => option.value === values[0])) return;
+	const graded = buildAnswer(data, { values, confidence: answer.confidence }, "quiz");
+	return graded.correct === false ? graded : undefined;
 }
 
 async function prepare(record: ChatRecord, prediction: Prediction, engine: PiEngine, signal: AbortSignal): Promise<PreparedPrediction | undefined> {
@@ -124,9 +226,13 @@ async function prepare(record: ChatRecord, prediction: Prediction, engine: PiEng
 		}
 	}
 	const result = await promptModelJson(isolated, { signal, requireStop: true },
-		`Prepare optional teaching material for a Praxis quiz. Return only a JSON object with explanation (student-facing Markdown in the lesson language, beginning with brief acknowledgment of a correct answer), assumptions (a nonempty array of the core premises), and checkQuiz (${followUp}). Supply the question, stable options and values, value-keyed correctAnswer and explanation for multiple choice. Use the source figure references if relevant. The explanation must stand on its own and make no claims about the learner's reasoning. Quiz schema: ${JSON.stringify(quizInputObject)}`,
+		`Prepare optional dual-branch teaching material for a Praxis quiz. Return only a JSON object with:
+1. onCorrect: { explanation (student-facing Markdown in the lesson language, beginning with brief acknowledgment of a correct answer), checkQuiz (${followUp}) }
+2. assumptions: a nonempty array of the core premises
+3. onTopWrong (optional, for choice questions with distractors): { wrongValue (exact option value of the single most common distractor), correction (3 crisp sentences in the lesson language diagnosing that exact misconception and giving a minimal counterexample), followUpQuiz (optional short checkQuiz on the current station) }
+Supply the question, stable options and values, value-keyed correctAnswer and explanation for multiple choice. Use the source figure references if relevant. Both branches must stand on their own and make no claims about unstated learner reasoning. Quiz schema: ${JSON.stringify(quizInputObject)}`,
 		[{ type: "text", text: prompt }, ...figures]);
-	return validatePreparedPrediction(result, prediction.nodeId, plan);
+	return validatePreparedPrediction(result, prediction.nodeId, plan, prediction.quiz);
 }
 
 type Current = () => PredictionSnapshot | undefined;
@@ -244,12 +350,26 @@ export async function awaitPreparedPrediction(snapshot: PredictionSnapshot, maxW
 export function predictedAssistant(engine: PiEngine, ready: PreparedPrediction): LhMessage & AssistantMessage {
 	const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	const branch = ready.onCorrect ?? { explanation: ready.explanation, checkQuiz: ready.checkQuiz };
 	return {
 		id: newMessageId(), role: "assistant", model: engine.model.id, provider: engine.model.provider, api: engine.model.api,
 		timestamp: Date.now(), stopReason: "toolUse", usage,
 		content: [
-			{ type: "text", text: ready.explanation },
-			{ type: "toolCall", id: `call_${crypto.randomUUID().replaceAll("-", "")}`, name: "quiz", arguments: ready.checkQuiz },
+			{ type: "text", text: branch.explanation },
+			{ type: "toolCall", id: `call_${crypto.randomUUID().replaceAll("-", "")}`, name: "quiz", arguments: branch.checkQuiz },
 		],
+	};
+}
+
+export function predictedWrongAssistant(engine: PiEngine, branch: PreparedWrongBranch): LhMessage & AssistantMessage {
+	const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	const content: AssistantMessage["content"] = [{ type: "text", text: branch.correction }];
+	if (branch.followUpQuiz) {
+		content.push({ type: "toolCall", id: `call_${crypto.randomUUID().replaceAll("-", "")}`, name: "quiz", arguments: branch.followUpQuiz });
+	}
+	return {
+		id: newMessageId(), role: "assistant", model: engine.model.id, provider: engine.model.provider, api: engine.model.api,
+		timestamp: Date.now(), stopReason: branch.followUpQuiz ? "toolUse" : "stop", usage, content,
 	};
 }

@@ -71,6 +71,19 @@ export interface ChatRecord {
 /** The chat record format this build writes and understands. */
 export const CURRENT_CHAT_VERSION = 2;
 
+/** Per-session lesson pacing tier. Absent on legacy records → treated as "standard". */
+export type LessonPacing = "fast" | "standard" | "deep";
+
+export const LESSON_PACINGS = ["fast", "standard", "deep"] as const satisfies readonly LessonPacing[];
+
+export function isLessonPacing(value: unknown): value is LessonPacing {
+	return value === "fast" || value === "standard" || value === "deep";
+}
+
+export function normalizeLessonPacing(value: unknown): LessonPacing {
+	return isLessonPacing(value) ? value : "standard";
+}
+
 /** Per-session model and thinking choices for native conversation agents.
  * Each absent field falls back independently to the strong model slot; no
  * configured model means conversation work is unavailable. Choices resolve
@@ -82,6 +95,10 @@ export interface ChatSettings {
 	/** pi thinking level — must be in the chosen model's supported list
 	 *  (getSupportedThinkingLevels; enforced by the settings route). */
 	thinkingLevel?: ThinkingLevel;
+	/** Lesson pacing tier (default "standard" when omitted on legacy records). */
+	pacing?: LessonPacing;
+	/** Optional target time budget in minutes for this session. */
+	budgetMinutes?: number;
 }
 
 

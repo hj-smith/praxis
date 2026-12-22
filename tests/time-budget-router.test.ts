@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { planTodayActions } from "../src/core/time-budget-router.ts";
+import type { ReviewItem } from "../src/core/review.ts";
+
+const due: ReviewItem = {
+	id: "n1", name: "边界条件", statement: "statement", state: "review", due: "2026-12-20T00:00:00Z",
+	reps: 2, lapses: 0, stability: 2, retrievability: 0.4, expectedSeconds: 20,
+};
+
+describe("5/15/30 分钟 Today 路由", () => {
+	it("等待中的会话永远优先续接", () => {
+		const result = planTodayActions({
+			budgetMinutes: 5,
+			review: { dueReviews: [due], dueNew: [], scheduled: [due] },
+			pendingSessions: [{ id: "chat-1", title: "还没答完", updatedAt: "2026-12-21T10:00:00Z", pendingQuestion: true, pendingProblem: false }],
+		});
+		assert.equal(result.primary?.kind, "resume");
+		assert.equal(result.primary?.chatId, "chat-1");
+		assert.match(result.primary?.reason ?? "", /回答/);
+	});
+
+	it("没有等待会话时按预算选择轻复习、微课和深练", () => {
+		const input = { review: { dueReviews: [due], dueNew: [], scheduled: [due] }, pendingSessions: [] };
+		assert.equal(planTodayActions({ ...input, budgetMinutes: 5 }).primary?.kind, "light-review");
+		assert.equal(planTodayActions({ ...input, budgetMinutes: 15 }).primary?.kind, "micro-lesson");
+		assert.equal(planTodayActions({ ...input, budgetMinutes: 30 }).primary?.kind, "deep-practice");
+	});
+
+	it("每次只给一个主推和最多两个备选，理由是白话", () => {
+		const result = planTodayActions({ budgetMinutes: 15, review: { dueReviews: [due], dueNew: [], scheduled: [due] } });
+		assert.ok(result.primary);
+		assert.ok(result.alternatives.length <= 2);
+		assert.equal(result.dueCount, 1);
+		assert.equal(result.reviewEstimatedMinutes, 1);
+		for (const action of [result.primary!, ...result.alternatives]) {
+			assert.ok(action.reason.length > 5);
+			assert.doesNotMatch(action.reason, /密度|公式分|outDeg|retrievability/);
+		}
+	});
+});

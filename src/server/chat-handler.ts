@@ -1,4 +1,11 @@
 import { teachingPriorities } from "./capture.ts";
+import { reviewView } from "./review.ts";
+import { capThinkingAtMedium, purposeDefault } from "./model-service-runtime.ts";
+import { graphSessionIndex } from "../core/graph.ts";
+import { safeTeachingPriorities } from "../core/capture-safety.ts";
+import { countUsedProbes, formatProbeBudgetNotice, probeBudgetLimit } from "../agent/tools/probe.ts";
+import type { GraphChain } from "../core/contracts/graph.ts";
+import type { ReviewItem } from "../core/review.ts";
 import type { AssistantMessage, Message, Usage } from "@earendil-works/pi-ai";
 import {
 	createPracticeAgent,
@@ -56,6 +63,9 @@ import {
 	resolveConversationSpec,
 	resolveGraphLanguage,
 	resolveRoleSpec,
+	type EffectiveModelSpec,
+	type EffectiveSettings,
+	type EffectiveSlot,
 } from "../core/settings-resolution.ts";
 import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope, ROLE_SLOT, type ModelSlotName, type ProviderKeyMissing } from "../core/settings.ts";
 import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
@@ -94,12 +104,25 @@ import {
 	type ParsedTurnInput,
 	type TurnInput,
 } from "../core/input-events.ts";
-import { steerDelivered } from "../core/contracts.ts";
-import type { CallUsage, ChatRecord } from "../core/contracts.ts";
+import { normalizeLessonPacing, steerDelivered } from "../core/contracts.ts";
+import type { CallUsage, ChatRecord, ChatSettings, LessonPacing } from "../core/contracts.ts";
 import { normalizeSketchAnswer } from "../agent/tools/sketch-answer.ts"; // [answers]
 import { prefetchStationRecall, recallContextAppends } from "./recall-context.ts"; // [recall]
 import { recall } from "./recall.ts"; // [recall]
-import { awaitPreparedPrediction, hasPredictPrep, invalidatePredictPrep, pendingPrediction, predictedAssistant, predictionSnapshot, samePredictionSnapshot, schedulePredictPrep, takePreparedPrediction, verifiedPredictionAnswer } from "./predict-prep.ts";
+import {
+	awaitPreparedPrediction,
+	hasPredictPrep,
+	invalidatePredictPrep,
+	pendingPrediction,
+	predictedAssistant,
+	predictedWrongAssistant,
+	predictionSnapshot,
+	samePredictionSnapshot,
+	schedulePredictPrep,
+	takePreparedPrediction,
+	verifiedPredictionAnswer,
+	verifiedWrongPredictionAnswer,
+} from "./predict-prep.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -126,11 +149,283 @@ function connectionBackgroundAllowed(provider: string): boolean {
 	return subscriptionBackgroundAllowed(provider) && (!isExternalCliProvider(provider) || providerKeyPresent(provider));
 }
 
+function isUsingDefaultStrongModel(
+	chatSettings: ChatSettings | undefined,
+	strong: EffectiveSlot | null,
+	teachingDefault?: { provider: string; id: string },
+): boolean {
+	if (!chatSettings?.model) return true;
+	const matchesStrong = Boolean(strong && chatSettings.model.provider === strong.provider && chatSettings.model.id === strong.id);
+	const matchesTeaching = Boolean(teachingDefault && chatSettings.model.provider === teachingDefault.provider && chatSettings.model.id === teachingDefault.id);
+	return matchesStrong || matchesTeaching;
+}
+
+const FAST_CHIP_RE = /\[pacing:fast\]|太细了[·•・\s-]*快进|太慢了[·•・\s-]*快进|^(?:切到速通|加快节奏)/i;
+const DEEP_CHIP_RE = /\[pacing:deep\]|这里展开深挖|^(?:展开深挖|切到精学)/i;
+const STANDARD_CHIP_RE = /\[pacing:standard\]/i;
+
+/** Recognize mid-lesson pacing chip intents sent from the desktop/mobile composer. */
+export function detectPacingChipIntent(input: TurnInput): LessonPacing | undefined {
+	if (input.type !== "text") return undefined;
+	const text = input.text.trim();
+	if (!text) return undefined;
+	if (FAST_CHIP_RE.test(text)) return "fast";
+	if (DEEP_CHIP_RE.test(text)) return "deep";
+	if (STANDARD_CHIP_RE.test(text)) return "standard";
+	return undefined;
+}
+
+export function pacingChipDirective(intent: LessonPacing | undefined): string | undefined {
+	if (intent === "fast") {
+		return "[PACING SHIFT -> FAST] The learner clicked '太细了·快进'. Immediately merge remaining routine sub-steps, skip predictions, deliver the core mechanism and failure boundaries concisely, and keep >=2 independent perturbation/application checks across the lesson.";
+	}
+	if (intent === "deep") {
+		return "[PACING SHIFT -> DEEP] The learner clicked '这里展开深挖'. Escalate to deep derivation mode: unpack the first-principles mechanism, underlying assumptions, and edge cases thoroughly at high thinking depth.";
+	}
+	if (intent === "standard") {
+		return "[PACING SHIFT -> STANDARD] Returned to standard 10-15 min micro-lesson pacing (5-7 stations, selective 25%-35% predict).";
+	}
+	return undefined;
+}
+
+function turnHasWrongAnswer(input: TurnInput, messages: readonly LhMessage[]): boolean {
+	if (input.type === "answer") {
+		return input.answer.correct === false || input.answer.dontKnow === true;
+	}
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i]!;
+		if (message.role === "assistant") break;
+		if (message.role === "toolResult" && (message.toolName === "quiz" || message.toolName === "explain")) {
+			const details = message.details as { correct?: unknown; dontKnow?: unknown } | null | undefined;
+			if (details?.correct === false || details?.dontKnow === true) return true;
+		}
+	}
+	return false;
+}
+
+/** Per-turn dynamic L2/L3 engine selection:
+ *  - Respects explicit per-chat model swaps away from the default strong slot.
+ *  - Prober prefers fast L2 (`cheap` slot, thinking <= medium).
+ *  - Teacher lowers routine `high` steps to `medium`, automatically escalating
+ *    back to `high` for (1) first `plan_init` tree authoring, (2) wrong answers
+ *    needing deep diagnosis, (3) `pacing === "deep"`, or (4) deep-dive chip. */
+export function resolveDynamicTurnSpec(args: {
+	conversation: EffectiveModelSpec;
+	record: ChatRecord;
+	effective: EffectiveSettings;
+	phase: "prober" | "teacher" | "practice";
+	input: TurnInput;
+	messages: readonly LhMessage[];
+	chipIntent?: LessonPacing;
+	l2Spec?: EffectiveModelSpec;
+	teachingDefault?: { provider: string; id: string };
+	isProviderUsable?: (provider: string) => boolean;
+}): { spec: EffectiveModelSpec; slot: ModelSlotName; reason: string } {
+	const { conversation, record, effective, phase, input, messages, chipIntent, l2Spec, teachingDefault } = args;
+	const isUsable = args.isProviderUsable ?? ((provider: string) => providerKeyPresent(provider));
+	const defaultStrong = isUsingDefaultStrongModel(record.settings, effective.models.strong, teachingDefault);
+
+	if (phase === "prober") {
+		if (defaultStrong && l2Spec && isUsable(l2Spec.provider)) {
+			return {
+				spec: {
+					provider: l2Spec.provider,
+					id: l2Spec.id,
+					thinkingLevel: (capThinkingAtMedium(l2Spec.thinkingLevel) ?? "medium") as EffectiveModelSpec["thinkingLevel"],
+				},
+				slot: "cheap",
+				reason: "prober-l2",
+			};
+		}
+		const lowered = capThinkingAtMedium(conversation.thinkingLevel) as EffectiveModelSpec["thinkingLevel"];
+		return {
+			spec: lowered !== conversation.thinkingLevel ? { ...conversation, thinkingLevel: lowered } : conversation,
+			slot: "strong",
+			reason: "prober-thinking-cap",
+		};
+	}
+
+	if (phase === "teacher") {
+		const activePacing = normalizeLessonPacing(chipIntent ?? record.settings?.pacing);
+		const needsInitialPlan = !record.tree;
+		const needsErrorDiagnosis = turnHasWrongAnswer(input, messages);
+		const needsDeep = activePacing === "deep" || chipIntent === "deep";
+		if (needsInitialPlan || needsErrorDiagnosis || needsDeep) {
+			if (chipIntent === "deep" && (conversation.thinkingLevel === "medium" || conversation.thinkingLevel === "low" || conversation.thinkingLevel === undefined)) {
+				return {
+					spec: { ...conversation, thinkingLevel: "high" },
+					slot: "strong",
+					reason: "teacher-deep-chip-escalate",
+				};
+			}
+			return {
+				spec: conversation,
+				slot: "strong",
+				reason: needsInitialPlan ? "teacher-plan-init" : needsErrorDiagnosis ? "teacher-wrong-diagnosis" : "teacher-deep",
+			};
+		}
+		if (conversation.thinkingLevel === "high") {
+			return {
+				spec: { ...conversation, thinkingLevel: "medium" },
+				slot: "strong",
+				reason: "teacher-routine-medium",
+			};
+		}
+		return { spec: conversation, slot: "strong", reason: "teacher-default" };
+	}
+
+	return { spec: conversation, slot: "strong", reason: "practice" };
+}
+
+/** Pure upstream prerequisite check: if >=70% of direct upstream graph premises
+ *  for the selected nodes already have retrievability >= 0.80, skip redundant probing. */
+export function evaluatePremiseGreenLight(
+	pickedIds: readonly string[],
+	chains: readonly Pick<GraphChain, "premises" | "conclusion">[],
+	scheduled: readonly Pick<ReviewItem, "id" | "retrievability">[],
+): { upstreamCount: number; greenCount: number; ratio: number; skipRedundantProbe: boolean } {
+	if (pickedIds.length === 0) return { upstreamCount: 0, greenCount: 0, ratio: 0, skipRedundantProbe: false };
+	const pickedSet = new Set(pickedIds);
+	const upstreamIds = new Set<string>();
+	for (const chain of chains) {
+		if (!pickedSet.has(chain.conclusion)) continue;
+		for (const premiseId of chain.premises) {
+			if (!pickedSet.has(premiseId)) upstreamIds.add(premiseId);
+		}
+	}
+	if (upstreamIds.size === 0) return { upstreamCount: 0, greenCount: 0, ratio: 0, skipRedundantProbe: false };
+	const retrievabilityById = new Map<string, number>();
+	for (const item of scheduled) {
+		if (typeof item.retrievability === "number" && Number.isFinite(item.retrievability)) {
+			retrievabilityById.set(item.id, item.retrievability);
+		}
+	}
+	let greenCount = 0;
+	for (const id of upstreamIds) {
+		if ((retrievabilityById.get(id) ?? 0) >= 0.80) greenCount++;
+	}
+	const ratio = greenCount / upstreamIds.size;
+	return {
+		upstreamCount: upstreamIds.size,
+		greenCount,
+		ratio,
+		skipRedundantProbe: ratio >= 0.70,
+	};
+}
+
+function pickedGraphContextIds(messages: readonly LhMessage[]): string[] {
+	const ids: string[] = [];
+	for (const message of messages) {
+		if (message.role !== "custom" || message.customType !== "graph-context") continue;
+		const props = (message.details as { propositions?: Array<{ id?: unknown }> } | undefined)?.propositions;
+		if (!Array.isArray(props)) continue;
+		for (const prop of props) {
+			if (typeof prop?.id === "string" && prop.id) ids.push(prop.id);
+		}
+	}
+	return [...new Set(ids)];
+}
+
+/** Local server-side opening prefetch on turn 1 of a teach/probe session:
+ *  eliminates ~18s serial opening tool idling (`list_teaching_priorities` + `list_sessions`)
+ *  and checks upstream graph premise green-light status before probing. */
+export function buildOpeningPrefetchContext(
+	record: ChatRecord,
+	deps?: {
+		graphToolsOn?: boolean;
+		readPriorities?: typeof teachingPriorities;
+		readSessions?: () => ReturnType<typeof graphSessionIndex>;
+		readChains?: () => GraphChain[];
+		readScheduled?: () => ReviewItem[];
+	},
+): { content: string; skipRedundantProbe: boolean } {
+	const pickedIds = pickedGraphContextIds(record.messages);
+	const chains = pickedIds.length > 0 ? (deps?.readChains ?? (() => stores.graphStore.readChains()))() : [];
+	const scheduled = pickedIds.length > 0 && chains.length > 0
+		? (deps?.readScheduled ?? (() => reviewView().scheduled))()
+		: [];
+	const premiseCheck = evaluatePremiseGreenLight(pickedIds, chains, scheduled);
+	const sections: string[] = [];
+
+	if (premiseCheck.skipRedundantProbe) {
+		sections.push(
+			`[PREMISE GREEN-LIGHT] ${premiseCheck.greenCount}/${premiseCheck.upstreamCount} (${Math.round(premiseCheck.ratio * 100)}%) ` +
+			"upstream graph prerequisites for the selected points are already solid (retrievability >= 0.80). " +
+			"Skip redundant baseline probing and proceed directly to probe_done (or at most one brief goal check if ambiguous).",
+		);
+	}
+
+	if (deps?.graphToolsOn !== false) {
+		try {
+			const priorities = (deps?.readPriorities ?? teachingPriorities)();
+			const safe = safeTeachingPriorities(priorities);
+			const clusters = "clusters" in safe ? safe.clusters : [];
+			const topClusters = clusters.slice(0, 5);
+			if (topClusters.length > 0) {
+				const summary = JSON.stringify({ notice: safe.notice, clusters: topClusters, ...(clusters.length > 5 ? { omitted: clusters.length - 5 } : {}) }).slice(0, 2500);
+				sections.push(`Teaching priorities (preloaded locally): ${summary}`);
+			} else {
+				sections.push("Teaching priorities (preloaded locally): none open.");
+			}
+		} catch {
+			// Best-effort prefetch; tools remain available if local read fails.
+		}
+		try {
+			const sessions = (deps?.readSessions ?? (() => graphSessionIndex({ chatStore: stores.chatStore, graphStore: stores.graphStore })))();
+			if (sessions.length > 0) {
+				const lines = sessions.slice(0, 8).map((s, i) =>
+					`${i + 1}. ${s.name} (${s.kind}, ${s.propositions} props) — id: ${s.id}`,
+				);
+				sections.push(`Recent knowledge-graph sessions (preloaded locally, ${sessions.length} total):\n${lines.join("\n")}`);
+			} else {
+				sections.push("Recent knowledge-graph sessions (preloaded locally): knowledge graph is empty.");
+			}
+		} catch {
+			// Best-effort prefetch.
+		}
+	}
+
+	if (sections.length === 0) return { content: "", skipRedundantProbe: premiseCheck.skipRedundantProbe };
+	return {
+		skipRedundantProbe: premiseCheck.skipRedundantProbe,
+		content:
+			"[PRELOADED OPENING CONTEXT — server local prefetch]\n" +
+			"Use the preloaded priorities and graph summary below directly; do NOT waste opening turns calling list_teaching_priorities or list_sessions unless you specifically need a cluster_id or a session's full proposition list.\n\n" +
+			sections.join("\n\n"),
+	};
+}
+
+export function resolvePredictionSpec(
+	record: ChatRecord,
+	settings = effectiveSettings(),
+	l2Spec = purposeDefault("prober"),
+	teachingDefault = purposeDefault("teaching"),
+	isUsable = (provider: string) => providerKeyPresent(provider) && connectionBackgroundAllowed(provider),
+): { spec: EffectiveModelSpec; slot: ModelSlotName } | undefined {
+	const conversation = resolveConversationSpec(record.settings, settings.models.strong);
+	if (!settings.agent.predictPrep || settings.agent.tools.explain || !conversation) return undefined;
+	if (l2Spec && isUsingDefaultStrongModel(record.settings, settings.models.strong, teachingDefault) && isUsable(l2Spec.provider)) {
+		return {
+			spec: {
+				provider: l2Spec.provider,
+				id: l2Spec.id,
+				thinkingLevel: capThinkingAtMedium(l2Spec.thinkingLevel) as EffectiveModelSpec["thinkingLevel"],
+			},
+			slot: "cheap",
+		};
+	}
+	if (!connectionBackgroundAllowed(conversation.provider)) return undefined;
+	const lowered = capThinkingAtMedium(conversation.thinkingLevel) as EffectiveModelSpec["thinkingLevel"];
+	return {
+		spec: lowered !== conversation.thinkingLevel ? { ...conversation, thinkingLevel: lowered } : conversation,
+		slot: "strong",
+	};
+}
+
 function predictionEngine(record: ChatRecord): PiEngine | undefined {
-	const settings = effectiveSettings();
-	const spec = resolveConversationSpec(record.settings, settings.models.strong);
-	if (!settings.agent.predictPrep || settings.agent.tools.explain || !spec || !connectionBackgroundAllowed(spec.provider)) return;
-	try { return piEngineForSpec(spec, true, undefined, retentionForSlot("strong")); }
+	const resolved = resolvePredictionSpec(record);
+	if (!resolved) return undefined;
+	try { return piEngineForSpec(resolved.spec, true, undefined, retentionForSlot(resolved.slot)); }
 	catch { return undefined; }
 }
 
@@ -438,6 +733,14 @@ export async function handleChatInput(
 	// Placement is deliberate: BEFORE beginTurn (no liveness effects), the
 	// write-ahead persist (nothing durable changes), and every downstream
 	// resolution (jobs/extraction gate per-need on their own tiers).
+	const chipIntent = record.kind === "practice" ? undefined : detectPacingChipIntent(input);
+	const chipDirective = pacingChipDirective(chipIntent);
+	if (chipIntent !== undefined && record.settings?.pacing !== chipIntent) {
+		const updatedSettings: ChatSettings = { ...record.settings, pacing: chipIntent };
+		stores.chatStore.saveSettings(chatId, updatedSettings);
+		record = { ...record, settings: updatedSettings };
+	}
+
 	const effective = effectiveSettings();
 	const conversation = resolveConversationSpec(record.settings, effective.models.strong);
 	if (!conversation) {
@@ -465,12 +768,18 @@ export async function handleChatInput(
 		}
 	} else if (!ready) invalidatePredictPrep(chatId);
 	if (ready && prepEngine && prediction && input.type === "answer") {
-		if (verified) {
-			const answer = inputAppends(record, { ...input, answer: verified });
+		const verifiedWrong = !verified && ready.onTopWrong
+			? verifiedWrongPredictionAnswer(record, prediction, input.answer, ready.onTopWrong)
+			: undefined;
+		const matchedAnswer = verified ?? verifiedWrong;
+		if (matchedAnswer) {
+			const answer = inputAppends(record, { ...input, answer: matchedAnswer });
 			const afterAnswer = [...record.messages, ...answer];
 			if (!hasUnresolvedQuestion(afterAnswer) && beginTurn(chatId)) {
 				try {
-					const reply = predictedAssistant(prepEngine, ready);
+					const reply = verified
+						? predictedAssistant(prepEngine, ready)
+						: predictedWrongAssistant(prepEngine, ready.onTopWrong!);
 					stores.chatStore.saveMessages(chatId, [...afterAnswer, reply]);
 					if (prepEngine.model.provider === CLAUDE_CODE_PROVIDER) retireClaudeLiveProcesses(chatId);
 					if (prepEngine.model.provider === ANTIGRAVITY_PROVIDER) {
@@ -486,6 +795,28 @@ export async function handleChatInput(
 		}
 	}
 
+	const turnPhase: "prober" | "teacher" | "practice" = record.kind === "practice"
+		? "practice"
+		: hasProbeDone(record.messages)
+			? "teacher"
+			: "prober";
+	const l2Spec = turnPhase === "prober" ? purposeDefault("prober") : undefined;
+	const teachingDefault = purposeDefault("teaching");
+	const dynamicTurn = resolveDynamicTurnSpec({
+		conversation,
+		record,
+		effective,
+		phase: turnPhase,
+		input,
+		messages: record.messages,
+		chipIntent,
+		l2Spec,
+		teachingDefault,
+		isProviderUsable: (provider) => providerKeyPresent(provider) && (!isSubscriptionProvider(provider) || connectionBackgroundAllowed(provider)),
+	});
+	const activeSpec = dynamicTurn.spec;
+	const activeSlot = dynamicTurn.slot;
+
 	// THE KEY-PRESENCE GATE (provider-key interlude, owner, 2026-09-25): a
 	// pinned model is not enough — its PROVIDER's key must be present, or
 	// the turn dies mid-stream masked to a generic error. Truth is env-first
@@ -495,18 +826,18 @@ export async function handleChatInput(
 	// persist (nothing durable changes); wake-pipeline turns ride the same
 	// path. The affected tier is strong — the conversation chain's own tier
 	// (a chat.model override still resolves through it).
-	if (isSubscriptionProvider(conversation.provider)) {
-		try { await refreshConnectionCatalog(conversation.provider); }
+	if (isSubscriptionProvider(activeSpec.provider)) {
+		try { await refreshConnectionCatalog(activeSpec.provider); }
 		catch (error) {
 			const message = settlementErrorText(error);
-			return turnErrorResponse(error, 503, conversation.provider === "chatgpt" ? chatGPTStreamError(message) : nativeSubscriptionError(conversation.provider, message));
+			return turnErrorResponse(error, 503, activeSpec.provider === "chatgpt" ? chatGPTStreamError(message) : nativeSubscriptionError(activeSpec.provider, message));
 		}
-		if (input.type === "steers" && !connectionBackgroundAllowed(conversation.provider)) {
+		if (input.type === "steers" && !connectionBackgroundAllowed(activeSpec.provider)) {
 			return Response.json({ error: "Background use is off for this connection. Automatic follow-up remains deferred in its queue." }, { status: 403 });
 		}
 	}
-	if (!providerKeyPresent(conversation.provider)) {
-		const envelope = providerKeyMissingEnvelope(conversation.provider, ["strong"]);
+	if (!providerKeyPresent(activeSpec.provider)) {
+		const envelope = providerKeyMissingEnvelope(activeSpec.provider, ["strong"]);
 		console.info(`[chat ${chatId}] turn refused — ${JSON.stringify(envelope)}`);
 		return Response.json(envelope, { status: 503 });
 	}
@@ -534,13 +865,13 @@ export async function handleChatInput(
 	let conversationEngine: PiEngine;
 	let compactionEngine: PiEngine;
 	try {
-		conversationEngine = piEngineForSpec(conversation, () => callPurpose.background, lifecycle, retentionForSlot("strong"));
-		compactionEngine = piEngineForSpec(conversation, true, undefined, retentionForSlot("strong"));
+		conversationEngine = piEngineForSpec(activeSpec, () => callPurpose.background, lifecycle, retentionForSlot(activeSlot));
+		compactionEngine = piEngineForSpec(activeSpec, true, undefined, retentionForSlot(activeSlot));
 	}
 	catch (error) {
 		const message = settlementErrorText(error);
-		return turnErrorResponse(error, 503, conversation.provider === "chatgpt" ? chatGPTStreamError(message)
-			: isSubscriptionProvider(conversation.provider) ? nativeSubscriptionError(conversation.provider, message) : message);
+		return turnErrorResponse(error, 503, activeSpec.provider === "chatgpt" ? chatGPTStreamError(message)
+			: isSubscriptionProvider(activeSpec.provider) ? nativeSubscriptionError(activeSpec.provider, message) : message);
 	}
 	const capturedPolicy = submissionImagePolicyKey(conversationEngine);
 	const capturedConversation = JSON.stringify(conversation);
@@ -583,7 +914,7 @@ export async function handleChatInput(
 		// Retry's transient SDK prefix omits ALL tail failures. Keep the saved
 		// history in the metadata-only view so omission cannot revive a report
 		// invalidated by a genuine provider failure. New live responses win.
-		const saved = conversation.provider === CLAUDE_CODE_PROVIDER ? stores.chatStore.getChat(chatId)?.messages ?? [] : [];
+		const saved = activeSpec.provider === CLAUDE_CODE_PROVIDER ? stores.chatStore.getChat(chatId)?.messages ?? [] : [];
 		const savedIds = new Set(saved.map((message) => message.id));
 		const reportHistory = saved.length ? [...saved, ...live.filter((message) => !savedIds.has(message.id))] : live;
 		const window = sideContextWindow(reportHistory, conversationEngine.model, contextWindow, input.type === "retry");
@@ -596,8 +927,8 @@ export async function handleChatInput(
 		return projectedContextTokens(live, systemPromptTokens, estimateModel) <= (contextBudget(live) ?? Infinity);
 	};
 	const beforeCompaction = record.messages;
-	const isAntigravity = conversation.provider === ANTIGRAVITY_PROVIDER;
-	const isClaudeCode = conversation.provider === CLAUDE_CODE_PROVIDER;
+	const isAntigravity = activeSpec.provider === ANTIGRAVITY_PROVIDER;
+	const isClaudeCode = activeSpec.provider === CLAUDE_CODE_PROVIDER;
 	const existingClaudeCursor = isClaudeCode && input.type !== "retry"
 		? getCliSessionStore().get("claude-code", chatId)
 		: undefined;
@@ -686,9 +1017,22 @@ export async function handleChatInput(
 		if (record.createdAt !== capturedSession.createdAt || record.kind !== capturedSession.kind) return false;
 		try {
 			if (checkModel) {
-				const spec = resolveConversationSpec(record.settings, effectiveSettings().models.strong);
+				const latestEffective = effectiveSettings();
+				const spec = resolveConversationSpec(record.settings, latestEffective.models.strong);
 				if (!spec || JSON.stringify(spec) !== capturedConversation) return false;
-				const checked = piEngineForSpec(spec, () => callPurpose.background, lifecycle, retentionForSlot("strong"));
+				const checkedTurn = resolveDynamicTurnSpec({
+					conversation: spec,
+					record,
+					effective: latestEffective,
+					phase: turnPhase,
+					input,
+					messages: record.messages,
+					chipIntent,
+					l2Spec: turnPhase === "prober" ? purposeDefault("prober") : undefined,
+					teachingDefault: purposeDefault("teaching"),
+					isProviderUsable: (provider) => providerKeyPresent(provider) && (!isSubscriptionProvider(provider) || connectionBackgroundAllowed(provider)),
+				});
+				const checked = piEngineForSpec(checkedTurn.spec, () => callPurpose.background, lifecycle, retentionForSlot(checkedTurn.slot));
 				if (submissionImagePolicyKey(checked) !== capturedPolicy || checked.level !== conversationEngine.level) return false;
 			}
 			assertPluginQuestionInputAllowed(record.messages, input);
@@ -830,6 +1174,16 @@ export async function handleChatInput(
 		editMerged = editPlan.messages;
 	}
 	const answerResult = (appends as LhMessage[]).find((message) => message.role === "toolResult");
+	if (
+		record.kind !== "practice"
+		&& !hasProbeDone(record.messages)
+		&& answerResult?.role === "toolResult"
+		&& (answerResult.toolName === "probe" || answerResult.toolName === "explain")
+	) {
+		const usedProbes = countUsedProbes([...record.messages, ...appends]);
+		const maxProbes = probeBudgetLimit(record.settings?.pacing);
+		answerResult.content.push({ type: "text", text: formatProbeBudgetNotice(usedProbes, maxProbes) });
+	}
 	const references = await appendRecall(record, appends);
 	for (const marker of references) {
 		// Preserve the held CLI's assistant → tool-result adjacency.
@@ -901,7 +1255,25 @@ export async function handleChatInput(
 			];
 		}
 	}
-	const stagedAutomatic = isSubscriptionProvider(conversation.provider) && input.type === "steers";
+	const isOpeningProbeTurn = record.kind !== "practice"
+		&& !hasProbeDone(merged)
+		&& !record.messages.some((message) => message.role === "assistant");
+	const openingPrefetch = isOpeningProbeTurn
+		? buildOpeningPrefetchContext(record, { graphToolsOn: graphToolsEnabled(effective) })
+		: { content: "", skipRedundantProbe: false };
+	if (openingPrefetch.content) {
+		const prefetchMarker: LhMarkerMessage = {
+			id: `opening_prefetch_${baseAgentMessages.at(-1)?.id ?? "init"}`,
+			role: "custom",
+			customType: "teacher-continuation",
+			content: openingPrefetch.content,
+			display: false,
+			details: { openingPrefetch: true, skipRedundantProbe: openingPrefetch.skipRedundantProbe },
+			timestamp: Date.now(),
+		};
+		agentMessages = [prefetchMarker, ...agentMessages];
+	}
+	const stagedAutomatic = isSubscriptionProvider(activeSpec.provider) && input.type === "steers";
 	let persistBaseCount = stagedAutomatic ? record.messages.length : agentMessages.length;
 	try {
 		if (!stagedAutomatic) {
@@ -979,12 +1351,12 @@ export async function handleChatInput(
 	// enabled). The definitive toggleable set is TOGGLEABLE_TOOLS — the
 	// sub-agent JOB tools (research/demo/visual/pdf; adjudicated with the
 	// user: quiz/ask/fs/plan/probe_done are always-on).
-	if (isSubscriptionProvider(conversation.provider)) requestCycle = new SubscriptionRequestCycle({
+	if (isSubscriptionProvider(activeSpec.provider)) requestCycle = new SubscriptionRequestCycle({
 		initialMessages: asAgentMessages(agentMessages),
 		staged: stagedAutomatic ? asAgentMessages(appends) : undefined,
 		foregroundOwed: !callPurpose.background,
 		purpose: callPurpose,
-		scopeCurrent: (scope) => connectionScopeCurrent(conversation.provider, scope),
+		scopeCurrent: (scope) => connectionScopeCurrent(activeSpec.provider, scope),
 		commitStaged: () => {
 			stores.chatStore.saveMessages(chatId, merged);
 			persistBaseCount = agentMessages.length;
@@ -996,6 +1368,10 @@ export async function handleChatInput(
 		recall, // [recall] Closure injection keeps server/store imports out of agents.
 		illustrate: (input) => runIllustrate(input),
 		language: record.language,
+		pacing: record.settings?.pacing,
+		budgetMinutes: record.settings?.budgetMinutes,
+		skipRedundantProbe: openingPrefetch.skipRedundantProbe,
+		pacingDirective: chipDirective,
 		pluginContributions,
 		engine,
 		callPurpose,
@@ -1176,8 +1552,8 @@ export async function handleChatInput(
 			// callback reports exceptions thrown by the turn loop itself.
 			onError: (error) => {
 				const message = settlementErrorText(error);
-				if (conversation.provider === "chatgpt") return chatGPTStreamError(message);
-				if (isSubscriptionProvider(conversation.provider)) return nativeSubscriptionError(conversation.provider, message);
+				if (activeSpec.provider === "chatgpt") return chatGPTStreamError(message);
+				if (isSubscriptionProvider(activeSpec.provider)) return nativeSubscriptionError(activeSpec.provider, message);
 				return message;
 			},
 			onSettleError: settlementErrorText,

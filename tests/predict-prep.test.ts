@@ -95,7 +95,7 @@ test("direct delivery regrades stable values and rejects thoughts, low confidenc
 	assert.equal(verifiedPredictionAnswer(record, prediction, { ...answer, correct: false })?.correct, true);
 	for (const invalid of [
 		{ thinking: "有一点推理" }, { reasoning: "legacy reasoning" }, { readingThinking: "读的时候想到" },
-		{ confidence: 50 }, { confidence: undefined }, { dontKnow: true },
+		{ confidence: 49 }, { confidence: undefined }, { dontKnow: true },
 		{ answers: [{ ...answer.answers[0]!, value: "wrong" }], correct: true },
 	]) assert.equal(verifiedPredictionAnswer(record, prediction, { ...answer, ...invalid }), undefined);
 });

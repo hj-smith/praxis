@@ -365,12 +365,11 @@ describe("practice prompt composition (own directory + the formatting appendix)"
 		assert.match(teacher, /Rewriting is a normal, common event/);
 		// planning is the natural verification moment
 		assert.match(teacher, /planning is the natural moment for verification/);
-		// no size ceilings, and the detour keeps the pace (owner round, 2026-10-07)
-		assert.ok(!teacher.includes("Typically 5–15 nodes"), "the node-count cap is dead");
-		assert.match(teacher, /No size ceiling/);
-		assert.match(teacher, /never rush the repair/);
-		assert.match(teacher, /one and only pace/);
-		assert.match(teacher, /nothing to rush/, "the goal reiteration composes");
+		// time-budgeted pacing tiers replace open-ended marathon sessions
+		assert.match(teacher, /time budget/i);
+		assert.match(teacher, /3–4|5–7/);
+		assert.match(teacher, /repair/);
+		assert.match(teacher, /maximizing effective, durable mastery/i);
 	});
 
 	it("the prober brackets the learner's edge without a rigid question sequence or forced miss", () => {

@@ -53,6 +53,8 @@ export type ReviewSettings = {
 	newPerDay: number;
 	perSession: number;
 	firstReviewDelayMs: number;
+	/** Optional personalized CMRR values. Missing values use the tier defaults. */
+	recommendedRetention?: { hub: number; standard: number; cmrr?: number };
 };
 
 // ─── grading ─────────────────────────────────────────────────────────────────
@@ -102,6 +104,10 @@ export interface ReviewEvent {
 	source?: "practice" | "check" | "probe" | "xueban" | "graph-quiz";
 	client?: "web" | "mobile";
 	channel?: "spoken" | "heard" | "typed";
+	/** User-only answer time, excluding model and network waiting. */
+	latencySeconds?: number;
+	/** A conservative FIRe credit generated from a directly invoked premise. */
+	implicit?: boolean;
 	nodeId: string;
 	/** Epoch ms of the concluding assistant message. */
 	at: number;
@@ -204,6 +210,16 @@ export interface ReviewItem {
 	stability: number;
 	/** Probability of recall right now, 0–1 (undefined when never reviewed). */
 	retrievability?: number;
+	/** Estimated user answer time in seconds for a light-review card. */
+	expectedSeconds?: number;
+	/** Number of direct downstream conclusions supported by this node. */
+	graphCoverage?: number;
+	/** True when the node is a high-value graph hub. */
+	isHub?: boolean;
+	/** Value per expected answer second at the current snapshot. */
+	valueDensity?: number;
+	/** Target recall probability used by the tiered scheduler. */
+	targetRetention?: number;
 }
 
 export type DueEntry = { nodeId: string; due: number; doneAt?: number };
@@ -342,6 +358,147 @@ export function reviewRouting(event: ReviewEvent | undefined): ReviewItem["routi
 	return "recall";
 }
 
+export interface LatencyHistoryEntry {
+	cardKind?: string;
+	latencySeconds: number;
+}
+
+const CARD_TIME_PRIORS: Record<string, number> = {
+	perturbation: 20,
+	boundary: 22,
+	spot_error: 18,
+	discrimination: 24,
+	single_step: 17,
+	reverse_mechanism: 28,
+	recall_flip: 15,
+	recall: 20,
+};
+
+function median(values: readonly number[]): number | undefined {
+	const finite = values.filter((value) => Number.isFinite(value) && value >= 0).toSorted((a, b) => a - b);
+	if (finite.length === 0) return undefined;
+	const middle = Math.floor(finite.length / 2);
+	return finite.length % 2 === 1 ? finite[middle] : (finite[middle - 1]! + finite[middle]!) / 2;
+}
+
+/** Estimate the user-facing answer time from a card-kind prior and prior answers. */
+export function estimateExpectedSeconds(
+	cardKind: string,
+	latencyHistory: readonly (number | LatencyHistoryEntry)[] = [],
+): number {
+	const prior = CARD_TIME_PRIORS[cardKind] ?? 20;
+	const sameKind = latencyHistory.flatMap((entry) => {
+		if (typeof entry === "number") return [entry];
+		return entry.cardKind === undefined || entry.cardKind === cardKind ? [entry.latencySeconds] : [];
+	});
+	const observed = median(sameKind);
+	if (observed === undefined) return prior;
+	return Math.max(15, Math.min(45, observed));
+}
+
+/**
+ * Calibrate a light-card grade with ARTS-style answer time. The timer belongs
+ * to the learner's reading and answer interval, so model waiting never affects
+ * this decision. A deliberate low self-rating on a flip card remains intact.
+ */
+export function artsCalibratedGrade(input: {
+	grade: ReviewGrade;
+	correct: boolean;
+	latencySeconds: number;
+	usedHint?: boolean;
+	cardKind: string;
+}): ReviewGrade {
+	if (input.cardKind === "recall_flip" && input.grade < 3) return input.grade;
+	if (!input.correct) return 1;
+	if (input.usedHint) return Math.min(2, input.grade) as ReviewGrade;
+	if (!Number.isFinite(input.latencySeconds)) return input.grade;
+	if (input.latencySeconds < 8) return 4;
+	if (input.latencySeconds <= 25) return 3;
+	if (input.latencySeconds > 35) return 2;
+	return input.grade;
+}
+
+type ReviewQueueNode = Pick<GraphNode, "id" | "provenance">;
+type ReviewQueueChain = Pick<GraphChain, "premises" | "conclusion">;
+
+function directGraphStats(nodes: readonly ReviewQueueNode[], chains: readonly ReviewQueueChain[]) {
+	const nodeIds = new Set(nodes.map((node) => node.id));
+	const downstream = new Map<string, Set<string>>();
+	const upstream = new Map<string, Set<string>>();
+	for (const chain of chains) {
+		if (!nodeIds.has(chain.conclusion)) continue;
+		for (const premise of chain.premises) {
+			if (!nodeIds.has(premise) || premise === chain.conclusion) continue;
+			const downstreamSet = downstream.get(premise) ?? new Set<string>();
+			downstreamSet.add(chain.conclusion);
+			downstream.set(premise, downstreamSet);
+			const upstreamSet = upstream.get(chain.conclusion) ?? new Set<string>();
+			upstreamSet.add(premise);
+			upstream.set(chain.conclusion, upstreamSet);
+		}
+	}
+	return { downstream, upstream };
+}
+
+/** Select due review cards by value per user second, with source siblings spread out. */
+export function selectTimeBudgetedReviewQueue(input: {
+	items: readonly ReviewItem[];
+	nodes: readonly ReviewQueueNode[];
+	chains: readonly ReviewQueueChain[];
+	budgetMinutes: number;
+	latencyHistory?: readonly (number | LatencyHistoryEntry)[];
+}): { picked: ReviewItem[]; deferredCount: number; estimatedTotalSeconds: number } {
+	const { downstream, upstream } = directGraphStats(input.nodes, input.chains);
+	const itemById = new Map(input.items.map((item) => [item.id, item]));
+	const nodeById = new Map(input.nodes.map((node) => [node.id, node]));
+	const scored = input.items.map((item, order) => {
+		const outDeg = downstream.get(item.id)?.size ?? 0;
+		const dueAncestors = [...(upstream.get(item.id) ?? [])]
+			.filter((id) => Date.parse(itemById.get(id)?.due ?? "") <= Date.parse(item.due)).length;
+		const retrievability = item.retrievability ?? 0;
+		const expectedSeconds = item.expectedSeconds ?? estimateExpectedSeconds(item.routing ?? "recall", input.latencyHistory);
+		const valueDensity = (1 + Math.log1p(outDeg)) * (1 - retrievability) * (1 + 0.5 * dueAncestors)
+			/ Math.max(10, expectedSeconds);
+		const sourceKey = nodeById.get(item.id)?.provenance[0]?.chatId ?? "unknown";
+		return { item, order, sourceKey, expectedSeconds, valueDensity };
+	}).toSorted((a, b) => b.valueDensity - a.valueDensity || Date.parse(a.item.due) - Date.parse(b.item.due) || a.order - b.order);
+
+	const budgetSeconds = Math.max(0, input.budgetMinutes * 60);
+	const picked: ReviewItem[] = [];
+	let estimatedTotalSeconds = 0;
+	let previousSource: string | undefined;
+	const remaining = [...scored];
+	while (remaining.length > 0) {
+		const index = remaining.findIndex((candidate) => candidate.sourceKey !== previousSource);
+		const candidate = remaining.splice(index < 0 ? 0 : index, 1)[0]!;
+		if (estimatedTotalSeconds + candidate.expectedSeconds <= budgetSeconds) {
+			picked.push({ ...candidate.item, expectedSeconds: candidate.expectedSeconds, valueDensity: candidate.valueDensity });
+			estimatedTotalSeconds += candidate.expectedSeconds;
+			previousSource = candidate.sourceKey;
+		}
+	}
+	return { picked, deferredCount: input.items.length - picked.length, estimatedTotalSeconds };
+}
+
+/** Conservative one-hop FIRe credit. Only directly invoked, already-stable premises qualify. */
+export function selectConservativeFirePremises(input: {
+	nodeId: string;
+	invokedPremiseIds: readonly string[];
+	chains: readonly ReviewQueueChain[];
+	itemsById: ReadonlyMap<string, ReviewItem>;
+	correct: boolean;
+	usedHint: boolean;
+}): string[] {
+	if (!input.correct || input.usedHint) return [];
+	const direct = new Set(input.chains.filter((chain) => chain.conclusion === input.nodeId).flatMap((chain) => chain.premises));
+	return [...new Set(input.invokedPremiseIds)].filter((id) => {
+		if (!direct.has(id)) return false;
+		const item = input.itemsById.get(id);
+		return item !== undefined && item.state === "review"
+			&& (item.retrievability ?? 0) >= 0.70;
+	}).slice(0, 2);
+}
+
 /** When a proposition entered the queue: its birth — or, for one born in
  *  imported notes and taught later, the start of the earliest teaching
  *  session that mentions it (when that session's start is known). */
@@ -453,9 +610,10 @@ export function reviewSnapshotFromEvents(
 	teachStarts: ReadonlyMap<string, number> = new Map(),
 	chains?: readonly Pick<GraphChain, "id" | "premises" | "conclusion">[],
 ): ReviewSnapshot {
-	const scheduler = fsrs(
+	const graphStats = directGraphStats(nodes, chains ?? []);
+	const schedulerFor = (targetRetention: number) => fsrs(
 		generatorParameters({
-			request_retention: settings.requestRetention, enable_fuzz: false, enable_short_term: false,
+			request_retention: targetRetention, enable_fuzz: false, enable_short_term: false,
 			...(settings.weights === undefined ? {} : { w: settings.weights }),
 		}),
 	);
@@ -479,6 +637,17 @@ export function reviewSnapshotFromEvents(
 	const dueLog: DueEntry[] = [];
 
 	for (const node of nodes) {
+		const graphCoverage = graphStats.downstream.get(node.id)?.size ?? 0;
+		const isHub = graphCoverage >= 3;
+		const tierRetention = isHub
+			? settings.recommendedRetention?.hub ?? 0.88
+			: settings.recommendedRetention?.standard ?? 0.82;
+		// Preserve the old manual requestRetention knob as a smooth offset while
+		// making the default tier values exact at the new default setting.
+		const targetRetention = settings.requestRetention === REVIEW_DEFAULTS.requestRetention
+			? tierRetention
+			: Math.max(0.78, Math.min(0.90, tierRetention + settings.requestRetention - REVIEW_DEFAULTS.requestRetention));
+		const scheduler = schedulerFor(targetRetention);
 		const nodeEvents = eventsByNode.get(node.id) ?? [];
 		// A node enters on teaching birth — or on any practice review of it
 		// (a practiced imported-notes proposition is evidently being learned).
@@ -524,7 +693,18 @@ export function reviewSnapshotFromEvents(
 			lapses: card.lapses,
 			stability: reviewed ? card.stability : 0,
 			...(reviewed ? { retrievability: scheduler.get_retrievability(card, new Date(nowMs), false) } : {}),
+			expectedSeconds: estimateExpectedSeconds(reviewRouting(latest) ?? "recall"),
+			graphCoverage,
+			isHub,
+			targetRetention,
 		});
+	}
+	const itemById = new Map(items.map((item) => [item.id, item]));
+	for (const item of items) {
+		const dueAncestors = [...(graphStats.upstream.get(item.id) ?? [])]
+			.filter((id) => Date.parse(itemById.get(id)?.due ?? "") <= nowMs).length;
+		item.valueDensity = (1 + Math.log1p(item.graphCoverage ?? 0)) * (1 - (item.retrievability ?? 0))
+			* (1 + 0.5 * dueAncestors) / Math.max(10, item.expectedSeconds ?? 20);
 	}
 
 	items.sort((a, b) => Date.parse(a.due) - Date.parse(b.due));

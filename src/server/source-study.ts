@@ -3,11 +3,12 @@ import { computeConclusionMap, createRoutePlanner } from "../core/graph-route.ts
 import { computeNodeLearnStates, taughtNodeIds, type NodeLearnMemory } from "../core/graph-terrain.ts";
 import { getGraph } from "../core/graph.ts";
 import {
-	chapterBlindSpots, emptyStudyCounts, SOURCE_LESSON_POINTS, SOURCE_STUDY_MASTERY, sourceStudyChapters,
-	sourceStudyStatus, studyAnswerCorrect, suggestSourceStudy,
+	chapterBlindSpots, emptyStudyCounts, estimateSourceLessonMinutes, SOURCE_LESSON_POINTS, SOURCE_STUDY_MASTERY,
+	sourceStudyChapters, sourceStudyStatus, studyAnswerCorrect, suggestSourceStudy,
 } from "../core/source-study.ts";
 import type { ReviewEvent } from "../core/review.ts";
 import { graphLearningStore } from "../store/graph-learning.ts";
+import { sourceStudyPrefsStore } from "../store/source-study-prefs.ts";
 import { sourceAttachment } from "./graph-learning.ts";
 import { graphNotes } from "./graph-notes.ts";
 import { readGraphSourceText } from "./graph-source.ts";
@@ -21,6 +22,9 @@ export async function graphSourceStudy(sourceId: string, at = Date.now(), locale
 	const source = stores.graphStore.readSources().find(({ id, mergedSourceIds }) => id === sourceId || mergedSourceIds?.includes(sourceId));
 	if (!source) return null;
 	sourceId = source.id;
+	const prefs = sourceStudyPrefsStore.read(sourceId);
+	const parkedChapterIds = new Set(prefs.parkedChapterIds);
+	const parkedNodeIds = new Set(prefs.parkedNodeIds);
 	const evidence = reviewEvidence(locale, acceptLanguage);
 	const { nodes, chains, chats } = evidence;
 	const matching = nodes.filter(({ provenance }) => provenance.some(({ chatId }) => chatId === sourceId));
@@ -48,8 +52,8 @@ export async function graphSourceStudy(sourceId: string, at = Date.now(), locale
 	for (const id of graphLearningStore.knownIds()) taught.add(id);
 	const states = computeNodeLearnStates(nodes, chains, memories, taught, at);
 	const statuses = new Map(matching.map(({ id }) => [id, sourceStudyStatus(states.get(id), memories.get(id), events.get(id) ?? [])]));
-	const available = (id: string) => (states.get(id)?.mastery ?? 0) < SOURCE_STUDY_MASTERY;
-	const reviewIds = matching.filter(({ id }) => statuses.get(id) === "stuck" || states.get(id)?.dueRing)
+	const available = (id: string) => !parkedNodeIds.has(id) && (states.get(id)?.mastery ?? 0) < SOURCE_STUDY_MASTERY;
+	const reviewIds = matching.filter(({ id }) => !parkedNodeIds.has(id) && (statuses.get(id) === "stuck" || states.get(id)?.dueRing))
 		.sort((a, b) => Number(statuses.get(b.id) === "stuck") - Number(statuses.get(a.id) === "stuck") ||
 			(memories.get(a.id)?.due ?? "").localeCompare(memories.get(b.id)?.due ?? "") || a.id.localeCompare(b.id))
 		.map(({ id }) => id);
@@ -95,11 +99,13 @@ export async function graphSourceStudy(sourceId: string, at = Date.now(), locale
 			...ids.filter((id) => conclusions.has(id))])];
 		const primary = conclusionNodeIds[0];
 		const probeNodeIds = primary ? [primary, ...premises(primary).slice(-2), ...conclusionNodeIds, ...ids] : ids;
-		const blindSpotNodeIds = chapterBlindSpots(conclusionNodeIds, ids, premises, available);
+		const parked = parkedChapterIds.has(chapter.id);
+		const blindSpotNodeIds = parked ? [] : chapterBlindSpots(conclusionNodeIds, ids, premises, available);
 		return { ...chapter, order, ...summary(items), due: ids.filter((id) => due.has(id)).length,
-			doubts: ids.filter((id) => doubtIds.has(id)).length, blindSpotNodeIds, conclusionNodeIds,
-			lessonNodeIds: [...new Set([...blindSpotNodeIds, ...conclusionNodeIds, ...ids])].slice(0, SOURCE_LESSON_POINTS),
-			probeNodeIds: [...new Set(probeNodeIds)].slice(0, 5),
+			doubts: ids.filter((id) => doubtIds.has(id)).length, blindSpotNodeIds, conclusionNodeIds, parked,
+			lessonNodeIds: parked ? [] : [...new Set([...blindSpotNodeIds, ...conclusionNodeIds, ...ids])]
+				.filter((id) => !parkedNodeIds.has(id)).slice(0, SOURCE_LESSON_POINTS),
+			probeNodeIds: [...new Set(probeNodeIds)].filter((id) => !parkedNodeIds.has(id) && !parked).slice(0, 5),
 		};
 	});
 	const chapterByNode = new Map(groups.flatMap((group) => group.nodes.map(({ id }) => [id, group.id] as const)));
@@ -110,13 +116,34 @@ export async function graphSourceStudy(sourceId: string, at = Date.now(), locale
 			prerequisiteIds: upstream.filter(available).slice(-4), status: statuses.get(id)! };
 	});
 	const totals = summary(matching);
+	const topConclusionIds = [...new Set([
+		...sourceMap.map(({ id }) => id), ...conclusions, ...chapters.flatMap(({ conclusionNodeIds }) => conclusionNodeIds),
+	])].filter((id) => sourceIds.has(id));
+	const topConclusions = topConclusionIds.map((id) => {
+		const node = localizedById.get(id) ?? matching.find((item) => item.id === id);
+		if (!node) return null;
+		const upstream = premises(id);
+		const chapterId = chapterByNode.get(id) ?? null;
+		const chapter = groups.find((item) => item.id === chapterId);
+		const fragile = upstream.at(-1);
+		const coverageCount = upstream.length + 1;
+		return {
+			nodeId: id, title: node.name, statement: node.statement,
+			fragileAssumption: fragile ? `在“${(localizedById.get(fragile) ?? matching.find((item) => item.id === fragile))?.name ?? fragile}”成立时。` : "只在原文给定的适用条件下成立。",
+			chapterId, chapterTitle: chapter?.title ?? null, coverageCount,
+			estimatedMinutes: estimateSourceLessonMinutes(coverageCount), status: statuses.get(id) ?? "unseen",
+			parked: parkedNodeIds.has(id) || (chapterId ? parkedChapterIds.has(chapterId) : false),
+		};
+	}).filter((item): item is NonNullable<typeof item> => item !== null)
+		.sort((a, b) => b.coverageCount - a.coverageCount || a.nodeId.localeCompare(b.nodeId)).slice(0, 5);
 	return {
 		id: sourceId, name: sourceDisplayName(source.filePath),
 		...totals, conclusionCount: conclusions.size, stuck: totals.counts.stuck, chapters,
 		continue: suggestSourceStudy(chapters.map((chapter, i) => ({ ...chapter,
-			blindSpotNodeIds: chapterBlindSpots(chapter.conclusionNodeIds, groups[i]!.nodes.map(({ id }) => id), premises,
+			blindSpotNodeIds: chapter.parked ? [] : chapterBlindSpots(chapter.conclusionNodeIds, groups[i]!.nodes.map(({ id }) => id), premises,
 				(id) => !warmup.has(id) && available(id)),
-		})), reviewIds), doubtCount: doubts.length, doubts, defenses,
+		})), reviewIds), topConclusions, parkedChapterIds: [...parkedChapterIds], parkedNodeIds: [...parkedNodeIds],
+		doubtCount: doubts.length, doubts, defenses,
 		inference: Object.fromEntries(inference),
 		propositions: Object.fromEntries(nodes.filter(({ id }) => displayIds.has(id))
 			.map((node) => [node.id, { ...pick(node), status: statuses.get(node.id) ?? "unseen" as const }])),

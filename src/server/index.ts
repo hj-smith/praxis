@@ -118,6 +118,8 @@ export * from "./chem-render.ts";
 export * from "./illustrate.ts";
 export { backfillSessionTitles, requestSessionTitle, sessionProgress } from "./session-title.ts";
 export { companionReviewResponse } from "./companion-review.ts";
+export { getQuickReviewQueue, pregenerateQuickCards, quickReviewResponse, submitQuickReviewResult } from "./quick-review.ts";
+export type { QuickCardGenerator, QuickReviewQueueResponse, QuickReviewSubmitRequest, QuickReviewSubmitResponse } from "./quick-review.ts";
 
 export { captureRequest, teachingPriorities } from "./capture.ts";
 
@@ -125,6 +127,7 @@ export { organizeInbox, startInboxOrganizer } from "./inbox-organizer.ts";
 export { researchInbox, scheduleInboxResearch, researchRequest, learningCardsResponse } from "./inbox-research.ts";
 
 export { dailyPlanResponse, runPlanRequest, updatePlanItemRequest } from "./daily-plan.ts";
+export { todayActionsResponse } from "./today-actions.ts";
 
 export { dailyWrapupResponse, weeklyReviewResponse } from "./routines.ts";
 
