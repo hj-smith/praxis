@@ -67,9 +67,9 @@ test("Electron dev uses its narrow external-browser bridge, without attempting a
 });
 
 test("web notices identify the server machine and same-machine ChatGPT sign-in; desktop copy stays unchanged", async () => {
-	const { CHATGPT_NOTICE, chatGPTNotice } = await import("../components/settings/chatgpt-connection.tsx");
+	const { chatGPTNotice } = await import("../components/settings/chatgpt-connection.tsx");
 	const { subscriptionNotice, subscriptionDisconnectCopy } = await import("../components/settings/subscription-connections.tsx");
-	assert.equal(chatGPTNotice(), CHATGPT_NOTICE); assert(CHATGPT_NOTICE.includes("on this device"));
+	assert(chatGPTNotice().includes("on this device"));
 	assert(chatGPTNotice(true).includes("on the machine running Praxis"));
 	assert(chatGPTNotice(true).endsWith("Complete ChatGPT sign-in in a browser on that same machine."));
 	for (const label of ["GitHub Copilot", "Grok"]) {

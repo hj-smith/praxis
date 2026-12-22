@@ -100,7 +100,7 @@ export function DraftShell({
 	text: string;
 	onChange: (v: string) => void;
 	onSend: (captureImages?: CaptureClipboardSubmission) => void;
-	startError?: boolean;
+	startError?: boolean | string | null;
 	pickerError?: string | null;
 	/** The practice draft (owner, 2026-10-04): ?mode=practice — the
 	 *  created session carries kind:"practice" and the copy changes
@@ -216,7 +216,7 @@ export function DraftShell({
 									language={languageControl}
 								/>
 								{pickerError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{t("main.pickNodesReadError", { reason: pickerError })}</p>}
-								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{t("main.openingFailure")}</p>}
+								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{typeof startError === "string" ? startError : t("main.openingFailure")}</p>}
 								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
 									<Composer
 										busy={false}
@@ -287,7 +287,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef<AbortController | null>(null);
 	const starterRef = useRef(new SessionStarter());
-	const [startError, setStartError] = useState(false);
+	const [startError, setStartError] = useState<string | null>(null);
 	useEffect(() => () => { startingRef.current?.abort(); }, []);
 	// THE PICK BAR (owner round 10): the draft's lifted pick set + the
 	// snapshot the standalone chain-table picker reads. Lazy — the graph
@@ -340,7 +340,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 		const start = new AbortController();
 		startingRef.current = start;
 		setBusy(true);
-		setStartError(false);
+		setStartError(null);
 		void startDraftSession(
 			draft, fetch, mode === "practice" ? "practice" : undefined,
 			mode === "practice" ? picksRef.current : undefined,
@@ -351,12 +351,14 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				if (target) router.push(target);
 				else { startingRef.current = null; setBusy(false); }
 			})
-			.catch(() => {
+			.catch((cause: unknown) => {
 				startingRef.current = null;
 				setBusy(false);
-				if (!start.signal.aborted) setStartError(true);
+				if (!start.signal.aborted) {
+					setStartError(cause instanceof Error && cause.message ? cause.message : t("main.openingFailure"));
+				}
 			});
-	}, [router, configured, zeroKeys, catalog, mode, language]);
+	}, [router, configured, zeroKeys, catalog, mode, language, t]);
 
 	return (
 		<>

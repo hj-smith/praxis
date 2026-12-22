@@ -100,7 +100,7 @@ it("a covered Settings recorder ignores child keys/Escape, and resumes recording
 	await act(async () => openChild());
 	await f.key("k"); assert.deepEqual(loadOverrides(), {}); assert.equal(isArmed(), true);
 	const childTab = await f.key("Tab");
-	assert.equal(childTab.defaultPrevented, true); assert.deepEqual(loadOverrides(), {});
+	assert.equal(childTab.defaultPrevented, false); assert.deepEqual(loadOverrides(), {});
 	assert.equal(isArmed(), true); assert.equal(document.activeElement, byTest("child-heading"));
 	await f.key("Escape"); assert.equal(childCloses, 2); assert.equal(parentCloses, 0);
 	assert.equal(isArmed(), true);

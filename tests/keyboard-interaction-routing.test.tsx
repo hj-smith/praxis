@@ -96,7 +96,7 @@ it("one Escape closes only the cheat sheet's original owner and cannot reach abo
 	} finally { window.removeEventListener("lh:kbd-abort-turn", onAbort); }
 });
 
-it("Shift+Tab resolves a portaled plugin origin, while rebinding still receives and claims prevented Tab", async () => {
+it("Shift+Tab resolves a portaled plugin origin while native Tab remains available", async () => {
 	const f = fixture(); let thinking = 0, candidates = 0, fields = 0;
 	await f.render(<><Shortcuts /><div data-testid="plugin"><button data-testid="anchor" /></div><div data-testid="popup"><input data-testid="search" onKeyDown={event => {
 		if (event.key === "Tab" && !event.shiftKey) { candidates++; event.stopPropagation(); }
@@ -107,9 +107,9 @@ it("Shift+Tab resolves a portaled plugin origin, while rebinding still receives 
 	try {
 		get("search").focus();
 		const shiftTab = await f.key(get("search"), "Tab", { shiftKey: true });
-		assert.equal(shiftTab.defaultPrevented, true); assert.equal(thinking, 1); assert.equal(f.focus(), get("search"));
+		assert.equal(shiftTab.defaultPrevented, false); assert.equal(thinking, 1); assert.equal(f.focus(), get("search"));
 		const tab = await f.key(get("search"), "Tab");
-		assert.equal(tab.defaultPrevented, true); assert.equal(candidates, 1); assert.equal(fields, 0);
+		assert.equal(tab.defaultPrevented, false); assert.equal(candidates, 1); assert.equal(fields, 0);
 	} finally { window.removeEventListener("lh:kbd-cycle-fields", onFields); off(); remove(); }
 });
 

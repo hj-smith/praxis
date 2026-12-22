@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -186,6 +187,12 @@ describe("translation cache, sourceHash invalidation, and node localization", ()
 		const stored = readLanguageTranslations("zh-CN", targetFile);
 		assert.equal(stored.n_1?.name, "催化循环");
 		assert.equal(readLanguageTranslations("en", targetFile).n_1, undefined);
+	});
+
+	it("propagates non-ENOENT translation cache I/O errors", (t) => {
+		const error = Object.assign(new Error("disk I/O failed"), { code: "EIO" });
+		t.mock.method(fs, "statSync", () => { throw error; });
+		assert.throws(() => readGraphTranslations(join(fixture, "broken-translations.json")), /disk I\/O failed/);
 	});
 });
 

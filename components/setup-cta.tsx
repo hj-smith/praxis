@@ -18,27 +18,8 @@ import { useT } from "@/lib/i18n";
  */
 
 import { useEffect, useState } from "react";
-import { CUSTOM_PROVIDER, slotsConfigured, type AuthKeyStatus, type ModelCatalogResponse } from "@/src/core";
-import { classifyKeys, type ProviderKeyInfo } from "@/components/settings/keys-section";
+import { slotsConfigured, type ModelCatalogResponse } from "@/src/core";
 import { useModelCatalog } from "@/components/model-catalog";
-
-/** Pure: does a MODEL-PROVIDER key exist among the statuses? Reuses
- *  classifyKeys (the keys section's own classification — no drift):
- *  a status whose id is a provider env-var (or the pre-interlude
- *  fallback shape) with present=true counts, present or file-sourced,
- *  env-owned included (env wins but it EXISTS). Exported for pins. */
-export function hasProviderKey(
-	statuses: readonly AuthKeyStatus[],
-	providers: readonly ProviderKeyInfo[] | undefined,
-): boolean {
-	// A stored custom-endpoint key counts too: classifyKeys drops it from
-	// providerRows (it has its own dedicated row), but a connected custom
-	// endpoint IS a way to run inference, so it clears the zero-keys gate.
-	return (
-		classifyKeys(statuses, providers).providerRows.some((s) => s.present) ||
-		statuses.some((s) => s.id === CUSTOM_PROVIDER.envVar && s.present)
-	);
-}
 
 /** Completeness is saved identity, not current provider availability. */
 export function savedSlotsConfigured(slots: ModelCatalogResponse["slots"] | undefined): boolean {
@@ -65,16 +46,6 @@ export function selectedModelUnavailable(catalog: ModelCatalogResponse | undefin
 /** Reuse the ordinary control (also opened by the existing keyboard action). */
 export function openModelPicker(): void {
 	window.dispatchEvent(new CustomEvent("lh:kbd-open-model-picker"));
-}
-
-/** The zero-keys truth for the calling page: TRUE only after a
- *  successful read says no provider key exists (pending and failed
- *  reads render nothing — the pill must never flash on a gap, and a
- *  failed read claiming "zero keys" would be a lie the CTA flow then
- *  leans on). Re-reads on the keys signal. */
-export function useZeroKeys(): boolean {
-	const { catalog } = useModelCatalog();
-	return catalog ? !catalog.providers.some((provider) => provider.keyPresent) : false;
 }
 
 /** The pill itself — the models CTA's chrome and placement, the keys
@@ -105,13 +76,4 @@ export function strongKeyless(catalog: ModelCatalogResponse | undefined): boolea
 	const strong = catalog?.slots.strong;
 	if (!strong) return false;
 	return !catalog.providers.some((p) => p.id === strong.model.provider && p.keyPresent);
-}
-
-/** The strong-slot keyless truth for the PRE-SEND guard (home / /chat/new):
- *  the catalog seam with re-reads on BOTH signals that can flip it — "keys"
- *  (a provider key saved or deleted) and "models" (the strong slot
- *  re-pinned). Live-updates with the page, never mid-send. */
-export function useStrongKeyless(): boolean {
-	const { catalog } = useModelCatalog();
-	return strongKeyless(catalog);
 }

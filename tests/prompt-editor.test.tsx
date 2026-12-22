@@ -20,7 +20,7 @@ const sampleMessages: LhMessage[] = [
 	{ id: "a1", role: "assistant", content: [{ type: "text", text: "Reply" }], stopReason: "stop", timestamp: 2, provider: "openrouter", model: "test" } as LhMessage,
 ];
 
-test("PromptEditor disables save when unchanged/blank, shows truncate notice, and keeps editor open on 409 conflict", async () => {
+test("PromptEditor allows unchanged attachment-preserving resubmission, disables blank text, and keeps editor open on 409 conflict", async () => {
 	const target = findEditablePrompt(sampleMessages, "u1")!;
 	const host = document.createElement("div");
 	document.body.append(host);
@@ -44,7 +44,7 @@ test("PromptEditor disables save when unchanged/blank, shows truncate notice, an
 		assert.ok(host.querySelector('[data-testid="prompt-editor-truncate-notice"]'));
 		const textarea = host.querySelector<HTMLTextAreaElement>('[data-testid="prompt-editor-textarea"]')!;
 		const save = host.querySelector<HTMLButtonElement>('[data-testid="prompt-editor-save"]')!;
-		assert.equal(save.disabled, true, "disabled when unchanged");
+	assert.equal(save.disabled, false, "unchanged text can be resubmitted");
 
 		// Trigger React's controlled textarea onChange directly in linkedom
 		const reactPropsKey = Object.keys(textarea).find((k) => k.startsWith("__reactProps$"))!;

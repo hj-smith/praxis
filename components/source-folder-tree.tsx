@@ -23,9 +23,11 @@ export function folderDisplayName(name: string, locale: string): string {
 export async function changeFolderLocation(id: string, action: "trash" | "restore") {
 	const suffix = action === "restore" ? "/restore" : "";
 	const response = await fetch(`/api/graph/sources/folders/${encodeURIComponent(id)}${suffix}`, { method: action === "restore" ? "POST" : "DELETE" });
-	const body = await response.json() as SourceDirectory & { error?: string; trashedChatIds?: string[] };
-	if (!response.ok) throw new Error(body.error);
-	return body;
+	const text = await response.text();
+	let body: (SourceDirectory & { error?: string; trashedChatIds?: string[] }) | null = null;
+	try { body = JSON.parse(text) as SourceDirectory & { error?: string; trashedChatIds?: string[] }; } catch { /* plain text error */ }
+	if (!response.ok) throw new Error(body?.error || text.trim() || `HTTP ${response.status}`);
+	return body!;
 }
 
 export function FolderTrashActions({ id, onRestore, onPurge }: { id: string; onRestore: () => void; onPurge: () => void }) {
@@ -271,7 +273,10 @@ export function SourceFolderTree<T extends TreeSource>({ groups, directory, quer
 			if (!item || typeof item !== "object") return;
 			if ((item.kind !== "source" && item.kind !== "folder") || typeof item.id !== "string") return;
 			if (item.kind === "folder" && !canMoveFolder(state, item.id, parentId)) return;
-			void onAction({ action: "move", kind: item.kind, id: item.id, parentId }).catch(() => {});
+			setFolderFailure("");
+			void onAction({ action: "move", kind: item.kind, id: item.id, parentId })
+				.then((failure) => { if (typeof failure === "string" && failure) setFolderFailure(failure); })
+				.catch((error: unknown) => { setFolderFailure(error instanceof Error ? error.message : String(error)); });
 		},
 	} : {};
 	const renderLevel = (parentId: string | null, depth: number): ReactNode => {

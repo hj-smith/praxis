@@ -506,9 +506,8 @@ function CloneForm({ onSaved }: { onSaved: () => void }) {
 				setAudio({ blob: new Blob(chunks, { type: recorder.mimeType }), seconds: Math.round((Date.now() - started) / 1000) });
 			};
 			recorder.start();
-			const auto = setTimeout(() => recorder.state === "recording" && recorder.stop(), CLONE_MAX_SECONDS * 1_000);
 			setElapsed(0);
-			setRecording({ started, stop: () => { clearTimeout(auto); recorder.stop(); } });
+			setRecording({ started, stop: () => { recorder.stop(); } });
 		} catch (cause) {
 			const reason = (cause as { name?: string }).name;
 			setError(reason === "NotAllowedError" ? t("voice.micDenied") : t("voice.error", { reason: reason ?? String(cause) }));
@@ -624,12 +623,18 @@ function VoicesGroup({ voices, refresh }: { voices: SpeechVoice[]; refresh: () =
 	};
 	const remove = async (voice: SpeechVoice) => {
 		if (!window.confirm(t("voice.deleteConfirm", { name: voice.name ?? voice.id }))) return;
-		await fetch(`/api/speech/voices/${voice.id}`, { method: "DELETE" });
-		if (chosen === voice.id) {
-			setDefaultVoice("");
-			setChosen("");
+		setError(null);
+		try {
+			const response = await fetch(`/api/speech/voices/${encodeURIComponent(voice.id)}`, { method: "DELETE" });
+			if (!response.ok) throw new Error(await errorText(response));
+			if (chosen === voice.id) {
+				setDefaultVoice("");
+				setChosen("");
+			}
+			refresh();
+		} catch (cause) {
+			setError(t("voice.error", { reason: cause instanceof Error ? cause.message : String(cause) }));
 		}
-		refresh();
 	};
 
 	return (

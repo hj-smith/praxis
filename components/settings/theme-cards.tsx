@@ -129,6 +129,7 @@ export function ThemeCards({
 		const out = (await res.json().catch(() => ({}))) as { theme?: Theme; error?: string };
 		if (!res.ok || !out.theme) throw new Error(out.error ?? t("upstream.themeImportStatus", { value1: res.status }));
 		await onImported();
+		return out.theme;
 	};
 
 	const importFile = async (file: File) => {
@@ -174,14 +175,19 @@ export function ThemeCards({
 	};
 	const save = () => run(async () => {
 		if (!editor) return;
-		if (editor.id) {
+		const original = editor.id ? themes.find((theme) => theme.id === editor.id) : undefined;
+		const builtinMetaChanged = Boolean(
+			editor.builtin && original && (editor.name.trim() !== original.name || editor.mode !== original.mode),
+		);
+		if (editor.id && !builtinMetaChanged) {
 			if (!await mutate(editor.id, "", {
 				method: "PUT",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify(editor),
 			})) return;
 		} else {
-			await create(editor);
+			const created = await create({ name: editor.name, mode: editor.mode, colors: editor.colors });
+			if (builtinMetaChanged) onSelect(created.id);
 		}
 		setEditor(undefined);
 	});
@@ -213,7 +219,7 @@ export function ThemeCards({
 			{editor && (
 				<div className="space-y-3 rounded-lg border p-3" data-testid="theme-editor">
 					<h3 className="text-sm font-semibold">{editor.id ? `${editLabel} · ${editor.name}` : newLabel}</h3>
-					{!editor.builtin && <div className="grid grid-cols-2 gap-3">
+					<div className="grid grid-cols-2 gap-3">
 						<label className="text-xs">{zh ? "主题名称" : "Theme name"}
 							<input className="lh-field mt-1 w-full" value={editor.name} onChange={(event) => setEditor({ ...editor, name: event.target.value })} />
 						</label>
@@ -223,7 +229,7 @@ export function ThemeCards({
 								<option value="dark">{modeLabel("dark")}</option>
 							</select>
 						</label>
-					</div>}
+					</div>
 					<div className="grid grid-cols-2 gap-x-6 gap-y-2">
 						{THEME_COLOR_KEYS.map((color) => (
 							<label key={color} className="flex items-center justify-between gap-2 text-xs">

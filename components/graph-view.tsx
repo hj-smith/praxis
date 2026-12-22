@@ -173,17 +173,6 @@ const CAMERA_STORAGE_KEY = "lh.graph.camera.v1";
 
 type RenderSettings = GraphRenderSettings;
 
-/**
- * Pure filter predicate for the search panel: a node is visible when the
- * query is empty or matches its name or statement (case-insensitive).
- * Exported for tests; the visibility feed just consumes its verdict.
- */
-export function isNodeVisible(node: Pick<GraphNode, "name" | "statement">, query: string): boolean {
-	const q = query.trim().toLowerCase();
-	if (!q) return true;
-	return node.name.toLowerCase().includes(q) || node.statement.toLowerCase().includes(q);
-}
-
 /** In-place sessions patch for a live rename (rename-shuffle fix,
  *  2026-09-23). The OLD path built a fresh snapshot object, which
  *  flowed through the [snapshot]-keyed setData effect → geometry
@@ -1541,17 +1530,32 @@ export function GraphView({
 	// into one end-of-import reveal (the exact bug this rule exists to
 	// prevent — a chunk's row leaving IS its merge landing).
 	const [pipelineRuns, setPipelineRuns] = useState<{ id: string; chatId: string; title: string; phase: "queued" | "extracting" | "waiting" | "auditing" | "merging"; startedAt: number }[]>([]);
+	const [pipelineError, setPipelineError] = useState<string | null>(null);
 	const rowIdsRef = useRef<Set<string>>(new Set());
 	const readPipelineStatus = useCallback(() => {
 		fetch("/api/graph/status")
-			.then((res) => res.json() as Promise<{ runs: typeof pipelineRuns }>)
+			.then(async (res) => {
+				if (!res.ok) {
+					const text = await res.text().catch(() => "");
+					let detail = text.trim() || `HTTP ${res.status}`;
+					try {
+						const body = JSON.parse(text) as { error?: string };
+						if (body?.error) detail = body.error;
+					} catch { /* plain text response */ }
+					throw new Error(detail);
+				}
+				return res.json() as Promise<{ runs: typeof pipelineRuns }>;
+			})
 			.then(({ runs }) => {
+				setPipelineError(null);
 				setPipelineRuns(runs);
 				const ids = new Set(runs.map((r) => r.id));
 				if ([...rowIdsRef.current].some((id) => !ids.has(id))) setRefreshTick((t) => t + 1);
 				rowIdsRef.current = ids;
 			})
-			.catch(() => {}); // status is cosmetic — never surface read errors
+			.catch((err: unknown) => {
+				setPipelineError(err instanceof Error ? err.message : String(err));
+			});
 	}, []);
 	// PUSH (S7, 2026-10-02): the standing 2s poll is RETIRED — the
 	// extraction registry announces every phase transition and every
@@ -1584,11 +1588,28 @@ export function GraphView({
 	// without a manual reload. Best-effort: a fetch failure never blocks
 	// the view — the pill just stays on its last numbers.
 	const [costs, setCosts] = useState<GraphCostSummary | null>(null);
+	const [costsError, setCostsError] = useState<string | null>(null);
 	const refreshCosts = useCallback(() => {
 		fetch("/api/graph/costs")
-			.then((res) => res.json() as Promise<GraphCostSummary>)
-			.then(setCosts)
-			.catch(() => {});
+			.then(async (res) => {
+				if (!res.ok) {
+					const text = await res.text().catch(() => "");
+					let detail = text.trim() || `HTTP ${res.status}`;
+					try {
+						const body = JSON.parse(text) as { error?: string };
+						if (body?.error) detail = body.error;
+					} catch { /* plain text response */ }
+					throw new Error(detail);
+				}
+				return res.json() as Promise<GraphCostSummary>;
+			})
+			.then((summary) => {
+				setCostsError(null);
+				setCosts(summary);
+			})
+			.catch((err: unknown) => {
+				setCostsError(err instanceof Error ? err.message : String(err));
+			});
 	}, []);
 	useEffect(() => {
 		refreshCosts();
@@ -2602,6 +2623,11 @@ export function GraphView({
 				    the way the old bottom-left stack did; the whole top-right
 				    cluster is one column, right-aligned. */}
 				{costs && costs.runs.length > 0 && <div className="pointer-events-auto"><GraphCostControl costs={costs} /></div>}
+				{(pipelineError || costsError) && (
+					<div role="alert" data-testid="graph-meta-error" className="pointer-events-auto max-w-xs rounded-md border border-destructive/40 bg-card/95 px-2.5 py-1 text-xs text-destructive shadow-xs">
+						{pipelineError ?? costsError}
+					</div>
+				)}
 				{pipelineRuns.map(pipelineStatus)}
 				</div>
 				</div>

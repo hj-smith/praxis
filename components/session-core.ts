@@ -885,9 +885,6 @@ export class SessionModel {
 			return { ok: false, status: 409, error: "A turn is already running for this session" };
 		}
 		const trimmed = text.trim();
-		if (!trimmed) {
-			return { ok: false, status: 400, error: "Edited message cannot be empty." };
-		}
 		const input: ChatInput = { type: "edit-prompt", messageId, text: trimmed, fingerprint };
 		this.consumeAbort?.abort();
 		const controller = new AbortController();

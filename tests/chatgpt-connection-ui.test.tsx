@@ -7,7 +7,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { createRequire } from "node:module";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
-import { ChatGPTBackgroundAccess, ChatGPTConnection, ChatGPTUIProvider, CHATGPT_NOTICE, CHATGPT_DISCONNECT_COPY } from "../components/settings/chatgpt-connection.tsx";
+import { ChatGPTBackgroundAccess, ChatGPTConnection, ChatGPTUIProvider, chatGPTNotice } from "../components/settings/chatgpt-connection.tsx";
+import { englishT } from "../lib/i18n/index.ts";
 import { SettingsDialogBody } from "../components/settings/settings-dialog.tsx";
 import { KeysSection } from "../components/settings/keys-section.tsx";
 import { ModelControl } from "../components/model-picker.tsx";
@@ -113,7 +114,7 @@ test("first ChatGPT Connect starts OAuth immediately with the disclosure visible
  const trigger = byTest("chatgpt-login");
  assert.equal(trigger.textContent, "Connect");
  assert(byTest("chatgpt-connection").contains(byTest("chatgpt-privacy-notice")));
- assert.equal(byTest("chatgpt-privacy-notice").textContent, CHATGPT_NOTICE);
+ assert.equal(byTest("chatgpt-privacy-notice").textContent, chatGPTNotice());
  assert.match(trigger.className, /cursor-pointer/); assert.match(trigger.className, /hover:bg-accent/); assert.match(trigger.className, /focus-visible:ring/);
  await click(trigger);
  assert.deepEqual(f.calls.login, [undefined]);
@@ -245,7 +246,8 @@ test("email-only connected selector and Manage remain responsive; account select
 });
 
 test("Disconnect is the quiet red left-footer action below identity; confirmation Cancel never forgets", async () => {
- assert.deepEqual(CHATGPT_DISCONNECT_COPY, { title: "Disconnect account?", body: "This removes the saved account and its credentials from this device." });
+ const disconnectTitle = englishT("settings.disconnectTitle");
+ const disconnectBody = englishT("settings.disconnectBody");
  const f = fixture(connected()); await mount(); await click(button("Manage…"));
  assert.equal(byTest("chatgpt-account-actions").textContent, "Disconnect"); assert.match(byTest("chatgpt-disconnect").className, /text-error/);
  assert.equal(byTest("chatgpt-account-footer").firstElementChild, byTest("chatgpt-account-actions"));
@@ -253,8 +255,8 @@ test("Disconnect is the quiet red left-footer action below identity; confirmatio
  assert(!byTest("chatgpt-account-footer").contains(byTest("chatgpt-add-accounts")));
  await click(byTest("chatgpt-disconnect")); assert.equal(f.calls.disconnect.length, 0);
  assert.equal(byTest("chatgpt-account-dialog").querySelector("h2")?.textContent, "ChatGPT");
- assert(byTest("chatgpt-disconnect-confirmation").textContent?.includes(CHATGPT_DISCONNECT_COPY.title));
- assert(byTest("chatgpt-disconnect-confirmation").textContent?.includes(CHATGPT_DISCONNECT_COPY.body));
+ assert(byTest("chatgpt-disconnect-confirmation").textContent?.includes(disconnectTitle));
+ assert(byTest("chatgpt-disconnect-confirmation").textContent?.includes(disconnectBody));
  assert(!document.body.textContent?.includes("delete your OpenAI"));
  await click(button("Cancel", byTest("chatgpt-disconnect-confirmation"))); assert(byTest("chatgpt-disconnect")); assert.deepEqual(f.calls.disconnect, []);
  await click(button("Close")); assert(!document.querySelector('[data-testid="chatgpt-account-dialog"]'));
@@ -269,7 +271,7 @@ for (const count of [1, 3]) test(`Add accounts reuses the actual add flow with $
  assert.equal(byTest("chatgpt-add-accounts").parentElement, byTest("chatgpt-account-strip"));
  assert.match(byTest("chatgpt-add-accounts").className, /cursor-pointer/);
  await click(byTest("chatgpt-add-accounts"));
- assert(byTest("chatgpt-privacy-notice").textContent?.includes(CHATGPT_NOTICE)); assert(byTest("chatgpt-proceed"));
+ assert(byTest("chatgpt-privacy-notice").textContent?.includes(chatGPTNotice())); assert(byTest("chatgpt-proceed"));
  assert.equal(document.querySelector<HTMLSelectElement>('select[aria-label="Saved ChatGPT account"]')?.value, "");
  assert.equal(toggle().getAttribute("aria-checked"), String(before.allowBackgroundUse));
  assert.deepEqual(f.status, before); assert.deepEqual(f.calls.login, []); assert.deepEqual(f.calls.select, []); assert.deepEqual(f.calls.disconnect, []);

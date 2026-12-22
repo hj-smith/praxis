@@ -5,7 +5,8 @@ import { afterEach, test } from "node:test";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
-import { NativeSubscriptionConnection, NativeSubscriptionUIProvider, SubscriptionConnections, COPILOT_POLICY_NOTICE, emptySubscriptionStatus } from "../components/settings/subscription-connections.tsx";
+import { NativeSubscriptionConnection, NativeSubscriptionUIProvider, SubscriptionConnections, emptySubscriptionStatus } from "../components/settings/subscription-connections.tsx";
+import { englishT } from "../lib/i18n/index.ts";
 import { ChatGPTUIProvider } from "../components/settings/chatgpt-connection.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { installModalDom } from "./modal-dom.ts";
@@ -59,7 +60,7 @@ for (const [id, label] of [["github-copilot", "GitHub Copilot"], ["xai", "Grok"]
 	const f = fixture(); await mount();
 	assert(row(id).querySelector('[data-testid="subscription-privacy-notice"]'));
 	assert.equal(!!row(id).querySelector('[data-testid="copilot-policy-notice"]'), id === "github-copilot");
-	if (id === "github-copilot") assert(row(id).textContent?.includes(COPILOT_POLICY_NOTICE));
+	if (id === "github-copilot") assert(row(id).textContent?.includes(englishT("settings.copilotPolicy")));
 	await connectionStep(id);
 	assert.equal(dialog().querySelector("h2")?.textContent, label);
 	assert(!dialog().querySelector('[data-testid="subscription-privacy-notice"]'));

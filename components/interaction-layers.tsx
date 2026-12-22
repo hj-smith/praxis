@@ -359,7 +359,6 @@ export function createInteractionLayers() {
 			// a foreground must not expose the background to the same key.
 			snapshotEscape(event);
 			capturePluginQuestionKey(event);
-			if (event.key === "Tab") event.preventDefault();
 		},
 		getEventOwner(event: KeyEvent): InteractionLayer | null { return snapshotEscape(event).owner; },
 		isEscapeOwned(event: KeyEvent): boolean {

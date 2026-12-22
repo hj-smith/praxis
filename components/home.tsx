@@ -87,7 +87,7 @@ export function Home({
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef<AbortController | null>(null);
 	const starterRef = useRef(new SessionStarter());
-	const [startError, setStartError] = useState(false);
+	const [startError, setStartError] = useState<string | null>(null);
 	useEffect(() => () => { startingRef.current?.abort(); }, []);
 	/* Run end focuses the topic input (owner, 2026-10-01): the hands are on
 	 * the keyboard from the stop. Falling edge only; this surface's only
@@ -138,9 +138,9 @@ export function Home({
 	};
 	const begin = async (captureImages?: CaptureClipboardSubmission) => {
 		if (startingRef.current) return;
-		const t = topicRef.current.trim();
+		const trimmed = topicRef.current.trim();
 		const files = captureImages?.().files ?? [];
-		const hasPayload = Boolean(t || files.length);
+		const hasPayload = Boolean(trimmed || files.length);
 		if (hasPayload && !configured) {
 			setSetupOpen(true);
 			return;
@@ -157,19 +157,21 @@ export function Home({
 		const start = new AbortController();
 		startingRef.current = start;
 		setBusy(true);
-		setStartError(false);
+		setStartError(null);
 		try {
 			const target = await starterRef.current.start({
-				title: t,
+				title: trimmed,
 				...(mode === "practice" ? { kind: "practice" } : {}),
 				...(practiceProps.length > 0 ? { graphContext: { propositions: practiceProps } } : {}),
-			}, fetch, JSON.stringify(catalog?.slots.strong), t, files, start.signal);
+			}, fetch, JSON.stringify(catalog?.slots.strong), trimmed, files, start.signal);
 			start.signal.throwIfAborted();
 			router.push(target);
-		} catch {
+		} catch (cause) {
 			startingRef.current = null;
 			setBusy(false);
-			if (!start.signal.aborted) setStartError(true);
+			if (!start.signal.aborted) {
+				setStartError(cause instanceof Error && cause.message ? cause.message : t("main.openingFailure"));
+			}
 		}
 	};
 
@@ -268,7 +270,7 @@ export function Home({
 							)
 						)}
 					/>
-					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{t("main.openingFailure")}</p>}
+					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{startError}</p>}
 					<div data-attachment-composer="" className="rounded-2xl border bg-card shadow-lg">
 						<Composer
 							inputRef={topicInputRef}

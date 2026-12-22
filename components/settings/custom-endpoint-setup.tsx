@@ -66,7 +66,7 @@ export function CustomEndpointSetup({ onSaved }: { onSaved: () => void | Promise
 	const envKey = auth?.keySource === "env";
 	const changedTarget = normalizeBaseUrl(baseUrl) !== normalizeBaseUrl(initial.baseUrl);
 	const needsConsent = changedTarget || auth?.keyReuseRequired;
-	const newKey = authMode === "apiKey" && !envKey ? key.trim() : "";
+	const newKey = authMode === "apiKey" ? key.trim() : "";
 	const canConnect = Boolean(baseUrl.trim()) &&
 		(authMode === "keyless" || Boolean(auth && (newKey || (auth.keyPresent && (!needsConsent || reuseKey)))));
 
@@ -80,7 +80,7 @@ export function CustomEndpointSetup({ onSaved }: { onSaved: () => void | Promise
 				body: JSON.stringify({ baseUrl, authMode, reuseKey, manualModels, ...(newKey ? { key: newKey } : {}) }),
 			});
 			if (!response.ok) {
-				const body = await response.json();
+				const body = (await response.json().catch(() => ({}))) as { error?: string };
 				throw new Error(body.error ?? t("settings.connectStatus", { status: response.status }));
 			}
 			await onSaved();
@@ -111,7 +111,7 @@ export function CustomEndpointSetup({ onSaved }: { onSaved: () => void | Promise
 				</label>}
 				<input className="lh-field" type="password" aria-label={t("settings.customAPIKey")} data-testid="custom-key-input"
 					placeholder={auth?.keyPresent ? t("settings.keepKey") : t("settings.apiKey")} value={key}
-					disabled={saving || envKey} onChange={event => setKey(event.target.value)} />
+					disabled={saving} onChange={event => setKey(event.target.value)} />
 			</>}
 			<div className="flex gap-2">
 				<button type="button" className="lh-button lh-button-primary" data-testid="custom-save" disabled={saving || !canConnect}

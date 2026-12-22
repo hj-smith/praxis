@@ -5,6 +5,15 @@ import { clamp, DAILY_NEW_LIMIT_MIN, REQUEST_RETENTION_RANGE, type LearnerProfil
 import { useI18n, useT, type TranslationKey } from "@/lib/i18n";
 import { LEARNER_PROFILE_CHANGED, ProgressFitStatus } from "@/components/progress-fit-status";
 
+async function readProfileError(response: Response, fallback: string): Promise<string> {
+	const text = await response.text().catch(() => "");
+	try {
+		const body = JSON.parse(text) as { error?: string };
+		if (body?.error) return body.error;
+	} catch { /* plain text response */ }
+	return text.trim() || `${fallback} (HTTP ${response.status})`;
+}
+
 function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: ReviewSnapshot }) {
 	const t = useT();
 	const { locale } = useI18n();
@@ -15,7 +24,7 @@ function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: R
 	const [retention, setRetention] = useState(String(initial.manual.requestRetention));
 	const [busy, setBusy] = useState<"save" | "refit" | null>(null);
 	const [notice, setNotice] = useState<TranslationKey | null>(null);
-	const [error, setError] = useState<TranslationKey | null>(null);
+	const [error, setError] = useState<string | null>(null);
 	const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 });
 	const eligibleReviews = review.events.filter((event) =>
 		event.missClass !== "structural" && event.missClass !== "careless" && event.missClass !== "execution").length;
@@ -33,7 +42,7 @@ function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: R
 			const response = await fetch("/api/profile", {
 				method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
 			});
-			if (!response.ok) throw new Error(t("review.saveFailed"));
+			if (!response.ok) throw new Error(await readProfileError(response, t("review.saveFailed")));
 			const next = await response.json() as LearnerProfile;
 			setProfile(next);
 			setManual(next.manual);
@@ -42,8 +51,8 @@ function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: R
 			setRetention(String(next.manual.requestRetention));
 			setNotice("review.saved");
 			window.dispatchEvent(new Event(LEARNER_PROFILE_CHANGED));
-		} catch {
-			setError("review.saveFailed");
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : t("review.saveFailed"));
 		} finally {
 			setBusy(null);
 		}
@@ -54,12 +63,12 @@ function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: R
 		setError(null);
 		try {
 			const response = await fetch("/api/profile/refit", { method: "POST" });
-			if (!response.ok) throw new Error(t("review.refitFailed"));
+			if (!response.ok) throw new Error(await readProfileError(response, t("review.refitFailed")));
 			setProfile(await response.json() as LearnerProfile);
 			setNotice("review.refitDone");
 			window.dispatchEvent(new Event(LEARNER_PROFILE_CHANGED));
-		} catch {
-			setError("review.refitFailed");
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : t("review.refitFailed"));
 		} finally {
 			setBusy(null);
 		}
@@ -141,7 +150,7 @@ function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: R
 			<button type="submit" className="lh-button lh-button-primary w-full sm:w-auto" disabled={busy !== null}
 				data-testid="profile-save">{t(busy === "save" ? "review.saving" : "review.save")}</button>
 			{notice && <p role="status" className="text-sm" data-testid="profile-notice">{t(notice)}</p>}
-			{error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
+			{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 			<section className="space-y-3 border-t border-border pt-4">
 				<h3 className="font-semibold">{t("review.formats")}</h3>
 				{profile.automatic.questionTypes.length === 0 ? <p className="text-muted-foreground">{t("review.noEvidence")}</p>
@@ -180,20 +189,21 @@ function ProfileEditor({ initial, review }: { initial: LearnerProfile; review: R
 export function ProfileSection() {
 	const t = useT();
 	const [data, setData] = useState<{ profile: LearnerProfile; review: ReviewSnapshot } | null>(null);
-	const [error, setError] = useState(false);
+	const [error, setError] = useState<string | null>(null);
 	useEffect(() => {
 		Promise.all([fetch("/api/profile", { cache: "no-store" }), fetch("/api/review", { cache: "no-store" })])
 			.then(async ([profile, review]) => {
-				if (!profile.ok || !review.ok) throw new Error(t("review.loadFailed"));
+				if (!profile.ok) throw new Error(await readProfileError(profile, t("review.loadFailed")));
+				if (!review.ok) throw new Error(await readProfileError(review, t("review.loadFailed")));
 				setData({ profile: await profile.json() as LearnerProfile, review: await review.json() as ReviewSnapshot });
 			})
-			.catch(() => setError(true));
+			.catch((cause: unknown) => setError(cause instanceof Error && cause.message ? cause.message : t("review.loadFailed")));
 	}, [t]);
 	return (
 		<section className="min-w-0 px-4 py-5 sm:px-6" data-testid="section-profile">
 			<h2 className="text-sm font-semibold">{t("review.profile")}</h2>
 			<p className="mt-2 text-xs leading-relaxed text-muted-foreground">{t("review.profileHint")}</p>
-			<div className="mt-5">{error ? <p role="alert" className="text-sm text-destructive">{t("review.loadFailed")}</p>
+			<div className="mt-5">{error ? <p role="alert" className="text-sm text-destructive">{error}</p>
 				: data === null ? <p role="status" className="text-sm text-muted-foreground">{t("review.loading")}</p>
 					: <ProfileEditor initial={data.profile} review={data.review} />}</div>
 		</section>

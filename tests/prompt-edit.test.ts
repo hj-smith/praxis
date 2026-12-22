@@ -85,6 +85,14 @@ describe("prompt-edit pure core", () => {
 		);
 	});
 
+	it("allows an empty replacement when the original user message retains a non-text attachment", () => {
+		const image = { type: "image" as const, mimeType: "image/png", data: "AAAA" };
+		const messages: LhMessage[] = [user("u1", [{ type: "text", text: "Caption" }, image]), assistant("a1", "Reply")];
+		const target = findEditablePrompt(messages, "u1")!;
+		const plan = verifyAndPlanPromptEdit(messages, { messageId: "u1", text: "   ", fingerprint: target.fingerprint });
+		assert.deepEqual(plan.messages[0]?.content, [image]);
+	});
+
 	it("prunes only orphaned side threads whose anchor message was removed", () => {
 		const kept: LhMessage[] = [user("u1", "Topic"), assistant("a1", "Early explanation"), user("u2", "Edited")];
 		const thread = (id: string, anchorMessageId: string): SideChatThread => ({

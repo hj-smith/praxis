@@ -113,22 +113,26 @@ export function DeleteSessionDialog({
 		setFailure(null);
 		try {
 			const res = await fetch(`/api/chats/${chat.id}?mode=${mode}`, { method: "DELETE" });
-			const body = (await res.json()) as {
-				ok?: boolean;
-				error?: string;
-				code?: string;
-				graphRevision?: number;
-			};
+			const text = await res.text();
+			type DeleteSessionResponse = { ok?: boolean; error?: string; code?: string; graphRevision?: number };
+			let body: DeleteSessionResponse | null = null;
+			try { body = text ? JSON.parse(text) as DeleteSessionResponse : null; } catch { /* plain text response */ }
 			if (!res.ok) {
 				// 409 (turn/jobs running) and 503 (extraction winding down) are
 				// both retryable — keep the dialog open, show the server's line.
-				setFailure({ code: body.code ?? "error", error: body.error ?? t("graph.delete.failed", { status: res.status }) });
+				setFailure({
+					code: body?.code ?? "error",
+					error: body?.error || text.trim() || t("graph.delete.failed", { status: res.status }),
+				});
 				setBusy(false);
 				return;
 			}
-			onDeleted(chat.id, mode, body.graphRevision ?? 0);
-		} catch {
-			setFailure({ code: "network", error: t("graph.delete.failed.network.error.try.again") });
+			onDeleted(chat.id, mode, body?.graphRevision ?? 0);
+		} catch (cause) {
+			setFailure({
+				code: "network",
+				error: cause instanceof Error && cause.message ? cause.message : t("graph.delete.failed.network.error.try.again"),
+			});
 			setBusy(false);
 		}
 	};
@@ -284,15 +288,24 @@ export function DeleteFolderDialog({ folder, onClose, onDeleted }: {
 		setFailure(null);
 		try {
 			const res = await fetch(`/api/graph/sources/folders/${encodeURIComponent(folder.id)}?purge=1&mode=${mode}`, { method: "DELETE" });
-			const body = (await res.json()) as { error?: string; code?: string; graphRevision: number; deletedChatIds: string[] };
+			const text = await res.text();
+			type DeleteFolderResponse = { error?: string; code?: string; graphRevision?: number; deletedChatIds?: string[] };
+			let body: DeleteFolderResponse | null = null;
+			try { body = text ? JSON.parse(text) as DeleteFolderResponse : null; } catch { /* plain text response */ }
 			if (!res.ok) {
-				setFailure({ code: body.code ?? "error", error: body.error ?? `Delete failed (${res.status})` });
+				setFailure({
+					code: body?.code ?? "error",
+					error: body?.error || text.trim() || t("graph.delete.failed", { status: res.status }),
+				});
 				setBusy(false);
 				return;
 			}
-			onDeleted(body);
-		} catch {
-			setFailure({ code: "network", error: t("main.moveFailed") });
+			onDeleted({ deletedChatIds: body?.deletedChatIds ?? [], graphRevision: body?.graphRevision ?? 0 });
+		} catch (cause) {
+			setFailure({
+				code: "network",
+				error: cause instanceof Error && cause.message ? cause.message : t("main.moveFailed"),
+			});
 			setBusy(false);
 		}
 	};

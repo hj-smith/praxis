@@ -4,9 +4,8 @@
  * Keyboard shortcuts — window-bubble fallback and registry dispatch.
  * Shared interaction layers own early event snapshots and dismissal:
  *
- * - Tab is DEAD: browser tab-focus navigation is abandoned by owner decision
- *   (2026-09-17). Provider capture prevents native defaults without stopping
- *   leaf handlers. Explicit field/row and thinking cycles remain scoped.
+ * - Tab remains native unless a focused editor or an explicit field-cycle
+ *   handler claims it.
  * - Escape reaches dictation cancellation / turn abort only if no original
  *   layer or leaf editor owned it. Closing a layer never exposes this
  *   fallback to the same physical key.
@@ -94,8 +93,8 @@ export function KeyboardShortcuts() {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (pluginQuestionKeySuppressed(e) || composingQuestionKey(e)) return;
 			const action = actionForKeyEvent(e);
-			// Provider capture suppresses native Tab, leaving leaf handlers the
-			// first claim. If no binding owns it, plain Tab cycles text fields.
+			// Explicit field-cycle bindings remain scoped. Otherwise native Tab
+			// navigation is left to the focused editor and browser.
 			if (e.key === "Tab") {
 				if (!controller) e.preventDefault();
 				if (!action) {
@@ -168,20 +167,25 @@ export function KeyboardShortcuts() {
 					break;
 				}
 				case "toggle-session-notes":
-					e.preventDefault();
-					if (!e.repeat) window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
+					if (!e.repeat) {
+						const event = new CustomEvent(kbdEventForAction(action), { cancelable: true });
+						const dispatched = window.dispatchEvent(event);
+						if (!dispatched || event.defaultPrevented || document.querySelector('[data-testid="session-notes-chip"]')) e.preventDefault();
+					}
 					break;
 				case "toggle-question-thread":
-					// The chat view owns it (only while a question waits); claim the
-					// chord so a browser tab's own ⌘J (Downloads) never fires too.
-					e.preventDefault();
-					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
+					{
+						const event = new CustomEvent(kbdEventForAction(action), { cancelable: true });
+						const dispatched = window.dispatchEvent(event);
+						if (!dispatched || event.defaultPrevented || document.querySelector("[data-session-find-root]")) e.preventDefault();
+					}
 					break;
 				case "find":
-					// The mounted surface owns Find (session text / graph nodes).
-					// Claim Mod+F so Chromium's whole-window finder cannot open too.
-					e.preventDefault();
-					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
+					{
+						const event = new CustomEvent(kbdEventForAction(action), { cancelable: true });
+						const dispatched = window.dispatchEvent(event);
+						if (!dispatched || event.defaultPrevented || document.querySelector('[data-session-find-root], [data-testid="graph-stage"]')) e.preventDefault();
+					}
 					break;
 				default:
 					if (dispatchFocusedPluginShortcut(action, controller)) break;

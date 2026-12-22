@@ -33,6 +33,15 @@ interface PendingSceneTurn {
 	base: SceneState;
 }
 
+async function readSceneError(response: Response): Promise<string> {
+	const text = await response.text().catch(() => "");
+	try {
+		const body = JSON.parse(text) as { error?: string };
+		if (body?.error) return body.error;
+	} catch { /* plain text response */ }
+	return text.trim() || `HTTP ${response.status}`;
+}
+
 export function ScenePractice(props: ScenePracticeProps) {
 	return <ScenePracticeSession key={props.state.problemCallId} {...props} />;
 }
@@ -49,14 +58,14 @@ function ScenePracticeSession({
 	const [scene, setScene] = useState(state);
 	const [pending, setPending] = useState<PendingSceneTurn | null>(null);
 	const [sending, setSending] = useState(false);
-	const [sendFailed, setSendFailed] = useState(false);
+	const [sendError, setSendError] = useState<string | null>(null);
 	const [ending, setEnding] = useState(false);
-	const [endFailed, setEndFailed] = useState(false);
+	const [endError, setEndError] = useState<string | null>(null);
 	const [recording, setRecording] = useState(false);
 	const [autoRead, setAutoRead] = useState(true);
 	const [listenOnly, setListenOnly] = useState(false);
 	const [activeLine, setActiveLine] = useState<number | null>(null);
-	const [audioFailed, setAudioFailed] = useState(false);
+	const [audioError, setAudioError] = useState<string | null>(null);
 	const { voices, ready: voicesReady } = useSceneVoices(scene.spec.cast, lang);
 	const speech = useSpeech();
 	const heardCount = useRef(Math.max(0, state.lines.length - 1));
@@ -77,12 +86,12 @@ function ScenePracticeSession({
 
 	const playLine = useCallback(async (line: SceneLine, index: number, speed: number) => {
 		setActiveLine(index);
-		setAudioFailed(false);
+		setAudioError(null);
 		try {
 			await speech.speak(line.text, { lang, voice: voices[line.speaker!], speed });
 			return true;
 		} catch (error) {
-			if (!isSpeechCancelled(error)) setAudioFailed(true);
+			if (!isSpeechCancelled(error)) setAudioError(error instanceof Error && error.message ? error.message : String(error));
 			return false;
 		}
 	}, [lang, voices, speech.speak]);
@@ -105,17 +114,17 @@ function ScenePracticeSession({
 
 	const end = useCallback(async () => {
 		setEnding(true);
-		setEndFailed(false);
+		setEndError(null);
 		try {
 			await onEnd();
-		} catch {
+		} catch (error) {
 			setEnding(false);
-			setEndFailed(true);
+			setEndError(error instanceof Error && error.message ? error.message : String(error));
 		}
 	}, [onEnd]);
 	useEffect(() => {
-		if (scene.finished && !scene.concluded && !ending && !endFailed) void end();
-	}, [scene.finished, scene.concluded, ending, endFailed, end]);
+		if (scene.finished && !scene.concluded && !ending && !endError) void end();
+	}, [scene.finished, scene.concluded, ending, endError, end]);
 
 	useEffect(() => {
 		const scroller = scrollRef.current!;
@@ -129,14 +138,14 @@ function ScenePracticeSession({
 
 	const deliver = async (turn: PendingSceneTurn) => {
 		setSending(true);
-		setSendFailed(false);
+		setSendError(null);
 		try {
 			const response = await fetch(`/api/chats/${encodeURIComponent(chatId)}/scene`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify(turn.request),
 			});
-			if (!response.ok) throw new Error("Scene turn failed");
+			if (!response.ok) throw new Error(await readSceneError(response));
 			const result = await response.json() as SceneTurnResponse;
 			const next: SceneState = {
 				...turn.base,
@@ -148,8 +157,8 @@ function ScenePracticeSession({
 			setScene(next);
 			setPending(null);
 			onStateChange?.(next);
-		} catch {
-			setSendFailed(true);
+		} catch (error) {
+			setSendError(error instanceof Error && error.message ? error.message : String(error));
 		} finally {
 			setSending(false);
 		}
@@ -217,23 +226,23 @@ function ScenePracticeSession({
 						<LoaderCircleIcon aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
 						{t("lang.scene.waiting")}
 					</p>}
-					{sendFailed && <div role="alert" className="space-y-2 px-3 text-sm">
-						<p className="text-destructive">{t("lang.scene.sendFailed")}</p>
+					{sendError && <div role="alert" className="space-y-2 px-3 text-sm">
+						<p className="text-destructive">{t("lang.scene.sendFailed")} {sendError}</p>
 						<Button type="button" variant="outline" disabled={sending || disabled}
 							onClick={() => void deliver(pending!)} className="min-h-11">{t("lang.scene.retry")}</Button>
 					</div>}
 					{speech.fallback && <p role="status" className="px-3 text-xs text-muted-foreground">{t("lang.scene.browserVoice")}</p>}
-					{audioFailed && <p role="alert" className="px-3 text-sm text-destructive">{t("lang.scene.audioFailed")}</p>}
+					{audioError && <p role="alert" className="px-3 text-sm text-destructive">{t("lang.scene.audioFailed")} {audioError}</p>}
 					<SceneCoachNotes notes={coachNotes} busy={coachBusy} />
 					</>}
 				</div>
 				{!conclusion && <div
 					className="max-h-[48%] shrink-0 overflow-y-auto border-t bg-background px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-					{scene.finished || ending || scene.concluded || endFailed ? <div role="status" className="space-y-2 py-3 text-sm">
+					{scene.finished || ending || scene.concluded || endError ? <div role="status" className="space-y-2 py-3 text-sm">
 						{scene.finished && <p>{t("lang.scene.goalsComplete")}</p>}
-						{!scene.concluded && !endFailed && <p className="text-muted-foreground">{t("lang.scene.ending")}</p>}
-						{endFailed && <div className="space-y-2">
-							<p role="alert" className="text-destructive">{t("lang.scene.endFailed")}</p>
+						{!scene.concluded && !endError && <p className="text-muted-foreground">{t("lang.scene.ending")}</p>}
+						{endError && <div className="space-y-2">
+							<p role="alert" className="text-destructive">{t("lang.scene.endFailed")} {endError}</p>
 							<Button type="button" variant="outline" onClick={() => void end()} className="min-h-11">
 								{t("lang.scene.end")}
 							</Button>

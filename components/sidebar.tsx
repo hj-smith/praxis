@@ -458,12 +458,15 @@ export type SessionKindFilter = "teach" | "all" | "practice";
 const KIND_FILTER_KEY = "lh:session-kind-filter";
 
 async function readSessionResponse<T>(response: Response): Promise<T> {
+	const text = await response.text();
+	let body: (T & { error?: string }) | null = null;
+	try {
+		body = text ? JSON.parse(text) as T & { error?: string } : null;
+	} catch { /* plain text response */ }
 	if (!response.ok) {
-		const text = await response.text();
-		const body = response.headers.get("content-type")?.includes("application/json") ? JSON.parse(text) : null;
-		throw new Error(body?.error ?? (text || String(response.status)));
+		throw new Error(body?.error ?? (text.trim() || `HTTP ${response.status}`));
 	}
-	return response.json();
+	return body as T;
 }
 
 function SessionsSidebar() {
@@ -684,10 +687,12 @@ function SessionsSidebar() {
 			const response = await fetch(`/api/chats/${id}`, {
 				method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }),
 			});
-			if (!response.ok) throw new Error("move_failed");
+			await readSessionResponse<unknown>(response);
 			await refresh();
 			if ((action === "trash" || action === "archive") && pathname === `/chat/${id}`) router.push("/");
-		} catch { setMoveError(t("main.moveFailed")); }
+		} catch (error) {
+			setMoveError(error instanceof Error && error.message ? error.message : t("main.moveFailed"));
+		}
 	};
 	const contextChat = chats?.find(c => c.id === ctxChatId);
 

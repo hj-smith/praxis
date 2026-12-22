@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DraftShell, startDraftSession } from "../components/new-session.tsx";
 import { readPickerJson } from "../components/model-catalog.ts";
-import { clearOpeningPrompt, readOpeningPrompt, OPENING_PROMPT_FAILURE } from "../components/opening-prompt.ts";
+import { clearOpeningPrompt, readOpeningPromptEntry, OPENING_PROMPT_FAILURE } from "../components/opening-prompt.ts";
 
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
 beforeEach(() => {
@@ -77,11 +77,11 @@ describe("startDraftSession — the create-on-send contract", () => {
 			const target = await startDraftSession(text, f);
 			assert.equal(target, "/chat/c_long");
 			assert.equal(target!.includes("?"), false);
-			const stashed = readOpeningPrompt("c_long");
+			const stashed = readOpeningPromptEntry("c_long")?.text;
 			assert.equal(stashed?.length, text.length);
 			assert.equal(stashed, text);
 			clearOpeningPrompt("c_long");
-			assert.equal(readOpeningPrompt("c_long"), undefined);
+			assert.equal(readOpeningPromptEntry("c_long"), undefined);
 		} finally {
 			if (prev === undefined) delete holder.sessionStorage;
 			else Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: prev });

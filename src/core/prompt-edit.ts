@@ -96,7 +96,9 @@ function replaceUserMessageText(message: Extract<LhMessage, { role: "user" }>, n
 	const nonText = Array.isArray(message.content)
 		? message.content.filter((block): block is ImageContent => block?.type !== "text")
 		: [];
-	const content: (TextContent | ImageContent)[] = [{ type: "text", text: nextText }, ...nonText];
+	const content: (TextContent | ImageContent)[] = nextText.length > 0
+		? [{ type: "text", text: nextText }, ...nonText]
+		: nonText;
 	return { ...message, content, timestamp: Date.now() };
 }
 
@@ -105,11 +107,11 @@ export function verifyAndPlanPromptEdit(
 	input: { messageId: string; text: string; fingerprint: PromptEditFingerprint },
 ): PromptEditPlan {
 	const trimmed = input.text.trim();
-	if (!trimmed) throw new ChatInputError("Edited message cannot be empty.");
 	const index = messages.findIndex((message) => message.id === input.messageId);
 	if (index < 0) throw new PromptEditConflictError("The edited message is no longer present in this session.");
 	const target = messages[index]!;
 	if (target.role !== "user") throw new PromptEditConflictError("Only learner messages can be edited.");
+	if (!trimmed && !userMessageHasNonTextContent(target)) throw new ChatInputError("Edited message cannot be empty.");
 
 	const actual = computePromptEditFingerprint(messages, index);
 	if (

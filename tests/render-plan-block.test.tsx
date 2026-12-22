@@ -11,7 +11,6 @@ import {
 	blockLayout,
 	chartMeasure,
 	edgePathD,
-	topoFor,
 	GAP_X,
 	NODE_W_MIN,
 	PAD_X,
@@ -68,10 +67,8 @@ const cjk = fake(11, (s) => graphemesOf(s).reduce((w, g) => w + (/[\p{Script=Han
 
 describe("plan block layout (pure)", () => {
 	it("layers a chain top-down, one node per depth row", () => {
-		const { order, depth } = topoFor(CHAIN.nodes, CHAIN.edges);
-		assert.deepEqual(order.map((n) => n.id), ["a", "b", "c"]);
-		assert.equal(depth.get("c"), 2);
 		const layout = blockLayout(CHAIN.nodes, CHAIN.edges, chartMeasure);
+		assert.ok(layout.y.get("a")! < layout.y.get("b")! && layout.y.get("b")! < layout.y.get("c")!);
 		// Text-first sizing (owner, plan-hug round 2026-10-07): short titles
 		// hug to the minimum — no more fixed 160px slabs.
 		assert.equal(layout.nodeW.get("a"), NODE_W_MIN); // ≈ 50 wide → floored at the min

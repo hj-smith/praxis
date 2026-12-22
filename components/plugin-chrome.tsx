@@ -39,7 +39,10 @@ export function placedPluginActions(plugins: readonly FrontendPlugin[], context:
 export function pluginActionDisabled(action: PluginAction, context: PluginActionContext): boolean {
 	// Plugin callbacks are trusted, but a broken predicate must not break host chrome.
 	try { return typeof action.disabled === "function" ? action.disabled(context) : action.disabled === true; }
-	catch { return true; }
+	catch (error) {
+		console.error(`[plugin:${action.name}] disabled predicate failed`, error);
+		return false;
+	}
 }
 
 function ActionIcon({ action }: { action: PluginAction }) {

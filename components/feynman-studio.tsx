@@ -261,8 +261,19 @@ function segmentPath(x1: number, y1: number, x2: number, y2: number, startInset 
 	return `M${sx.toFixed(1)},${sy.toFixed(1)}L${ex.toFixed(1)},${ey.toFixed(1)}`;
 }
 
-async function speakText(text: string, lang: string, voice?: string): Promise<void> {
-	if (!text.trim() || typeof window === "undefined") return;
+async function readResponseError(res: Response): Promise<string> {
+	const text = await res.text().catch(() => "");
+	try {
+		const payload = JSON.parse(text) as { detail?: unknown; error?: unknown };
+		const reason = payload.detail ?? payload.error;
+		if (reason !== undefined) return typeof reason === "string" ? reason : JSON.stringify(reason);
+	} catch { /* plain text response */ }
+	return text.trim() || res.statusText || `HTTP ${res.status}`;
+}
+
+async function speakText(text: string, lang: string, voice?: string): Promise<string | null> {
+	if (!text.trim() || typeof window === "undefined") return null;
+	let ttsReason: string | null = null;
 	try {
 		const res = await fetch("/api/speech/tts", {
 			method: "POST",
@@ -278,10 +289,11 @@ async function speakText(text: string, lang: string, voice?: string): Promise<vo
 			} finally {
 				URL.revokeObjectURL(url);
 			}
-			return;
+			return null;
 		}
-	} catch {
-		// Fall back to browser speechSynthesis when local speech service is offline.
+		ttsReason = res.ok ? "Audio playback unavailable in this browser" : await readResponseError(res);
+	} catch (err) {
+		ttsReason = err instanceof Error ? err.message : String(err);
 	}
 	if (typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined") {
 		const utterance = new SpeechSynthesisUtterance(text);
@@ -289,6 +301,7 @@ async function speakText(text: string, lang: string, voice?: string): Promise<vo
 		window.speechSynthesis.cancel();
 		window.speechSynthesis.speak(utterance);
 	}
+	return ttsReason;
 }
 
 export function FeynmanStudio({
@@ -337,9 +350,16 @@ export function FeynmanStudio({
 
 	// Microphone recording state with graceful fallback to typing
 	const [recordingState, setRecordingState] = useState<"idle" | "recording" | "transcribing">("idle");
-	const [micFallback, setMicFallback] = useState<boolean>(false);
+	const [micFallback, setMicFallback] = useState<string | null>(null);
+	const [ttsNotice, setTtsNotice] = useState<string | null>(null);
 	const mediaRecorderRef = useRef<MediaRecorder | null>(null);
 	const mediaStreamRef = useRef<MediaStream | null>(null);
+
+	const speakWithNotice = useCallback(async (text: string, lang: string, voice?: string) => {
+		setTtsNotice(null);
+		const failure = await speakText(text, lang, voice);
+		if (failure) setTtsNotice(failure);
+	}, []);
 
 	const startFeynman = useCallback(
 		async (opts: { targetNodeId?: string; topic?: string }) => {
@@ -366,7 +386,7 @@ export function FeynmanStudio({
 				setSelectedTargetId(data.session.targetNodeId);
 				setSelectedMapNodeId(data.session.targetNodeId);
 				if (ttsEnabled && data.session.turns[0]) {
-					void speakText(data.session.turns[0].text, data.session.locale, data.session.persona.voiceHint);
+					void speakWithNotice(data.session.turns[0].text, data.session.locale, data.session.persona.voiceHint);
 				}
 			} catch (err) {
 				setError(err instanceof Error ? err.message : String(err));
@@ -374,7 +394,7 @@ export function FeynmanStudio({
 				setBusy(false);
 			}
 		},
-		[uiLocale, propositionNodes, chains, ttsEnabled],
+		[uiLocale, propositionNodes, chains, ttsEnabled, speakWithNotice],
 	);
 
 	useEffect(() => {
@@ -434,7 +454,7 @@ export function FeynmanStudio({
 				if (ttsEnabled) {
 					const lastTurn = updatedSession.turns[updatedSession.turns.length - 1];
 					if (lastTurn && lastTurn.speaker === "apprentice") {
-						void speakText(lastTurn.text, updatedSession.locale, updatedSession.persona.voiceHint);
+						void speakWithNotice(lastTurn.text, updatedSession.locale, updatedSession.persona.voiceHint);
 					}
 				}
 			} catch (err) {
@@ -443,11 +463,11 @@ export function FeynmanStudio({
 				setBusy(false);
 			}
 		},
-		[session, busy, draft, draftVia, ttsEnabled],
+		[session, busy, draft, draftVia, ttsEnabled, speakWithNotice],
 	);
 
-	const fallbackToTyping = useCallback(() => {
-		setMicFallback(true);
+	const fallbackToTyping = useCallback((reason: string) => {
+		setMicFallback(reason);
 		setRecordingState("idle");
 		textareaRef.current?.focus();
 	}, []);
@@ -462,10 +482,11 @@ export function FeynmanStudio({
 			!navigator.mediaDevices?.getUserMedia ||
 			typeof MediaRecorder === "undefined"
 		) {
-			fallbackToTyping();
+			fallbackToTyping("MediaRecorder / getUserMedia unavailable");
 			return;
 		}
 		setError(null);
+		setMicFallback(null);
 		try {
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
 			mediaStreamRef.current = stream;
@@ -491,7 +512,7 @@ export function FeynmanStudio({
 					form.set("lang", session?.locale ?? uiLocale);
 					const res = await fetch("/api/speech/stt", { method: "POST", body: form });
 					if (!res.ok) {
-						fallbackToTyping();
+						fallbackToTyping(await readResponseError(res));
 						return;
 					}
 					const recognised = (await res.json()) as { text?: string };
@@ -503,14 +524,14 @@ export function FeynmanStudio({
 					} else {
 						setRecordingState("idle");
 					}
-				} catch {
-					fallbackToTyping();
+				} catch (err) {
+					fallbackToTyping(err instanceof Error ? err.message : String(err));
 				}
 			};
 			recorder.start();
 			setRecordingState("recording");
-		} catch {
-			fallbackToTyping();
+		} catch (err) {
+			fallbackToTyping(err instanceof Error ? err.message : String(err));
 		}
 	}, [recordingState, fallbackToTyping, session?.locale, uiLocale]);
 
@@ -807,7 +828,7 @@ export function FeynmanStudio({
 													type="button"
 													aria-label={copy.playLine}
 													onClick={() =>
-														void speakText(turn.text, session.locale, session.persona.voiceHint)
+														void speakWithNotice(turn.text, session.locale, session.persona.voiceHint)
 													}
 													className="lh-icon-button min-h-11 min-w-11"
 												>
@@ -864,7 +885,12 @@ export function FeynmanStudio({
 									className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground"
 								>
 									<KeyboardIcon aria-hidden className="size-3.5 shrink-0" />
-									<span>{copy.micFallbackNotice}</span>
+									<span>{copy.micFallbackNotice} ({micFallback})</span>
+								</p>
+							)}
+							{ttsNotice && (
+								<p role="alert" data-testid="feynman-tts-error" className="mb-2 text-xs text-destructive">
+									{ttsNotice}
 								</p>
 							)}
 							{error && (

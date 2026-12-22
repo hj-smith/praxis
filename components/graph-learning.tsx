@@ -29,8 +29,18 @@ const buttonClass = "lh-no-drag inline-flex min-h-11 shrink-0 items-center justi
 
 async function readLesson<T>(query = "", signal?: AbortSignal): Promise<T> {
 	const response = await fetch(`/api/graph/learn${query}`, { cache: "no-store", signal });
-	if (!response.ok) throw new Error("Learning context unavailable");
+	if (!response.ok) throw new Error(await responseError(response, `HTTP ${response.status}`));
 	return response.json();
+}
+
+async function responseError(response: Response, fallback: string): Promise<string> {
+	const text = await response.text();
+	if (!text) return fallback;
+	try {
+		const parsed = JSON.parse(text) as { error?: unknown };
+		if (typeof parsed.error === "string" && parsed.error) return parsed.error;
+	} catch { /* preserve a non-JSON error body */ }
+	return text;
 }
 
 export function nodeSessionRequest(mode: Mode, propositions: Picks, title: string) {
@@ -188,7 +198,7 @@ async function lightAction<T>(action: LightAction, nodeId: string, signal: Abort
 		method: "POST", headers: { "Content-Type": "application/json" },
 		signal, body: JSON.stringify({ action, nodeId, ...fields }),
 	});
-	if (!response.ok) throw new Error("Learning action failed");
+	if (!response.ok) throw new Error(await responseError(response, `HTTP ${response.status}`));
 	return response.json();
 }
 
@@ -229,7 +239,7 @@ export function GraphLearningDrawer({ node, canLearn, known, knownBusy, routeOpe
 	const [question, setQuestion] = useState("");
 	const [answer, setAnswer] = useState("");
 	const [busy, setBusy] = useState<LightAction>();
-	const [error, setError] = useState<LightAction>();
+	const [error, setError] = useState<{ action: LightAction; message: string }>();
 	const [keyboard, setKeyboard] = useState<{ inset: number; height: number }>();
 	const request = useRef<AbortController | null>(null);
 	const tutor = useRef<HTMLButtonElement>(null);
@@ -257,8 +267,8 @@ export function GraphLearningDrawer({ node, canLearn, known, knownBusy, routeOpe
 		try {
 			const data = await lightAction<T>(action, node.id, controller.signal, fields);
 			if (!controller.signal.aborted) apply(data);
-		} catch {
-			if (!controller.signal.aborted) setError(action);
+		} catch (error) {
+			if (!controller.signal.aborted) setError({ action, message: error instanceof Error ? error.message : String(error) });
 		} finally {
 			request.current = null;
 			if (!controller.signal.aborted) setBusy(undefined);
@@ -343,9 +353,9 @@ export function GraphLearningDrawer({ node, canLearn, known, knownBusy, routeOpe
 						void run<Quiz>("quiz", { contrastId }, setQuiz);
 					}}>{t("graph.learn.quizAgain")}</button>
 				</div>}
-				{error === "quiz" && <button type="button" className={buttonClass} onClick={() => openPanel("quiz", contrastId)}>
+				{error?.action === "quiz" && <button type="button" className={buttonClass} onClick={() => openPanel("quiz", contrastId)}>
 					{t("graph.learn.quizRetry")}</button>}
-				{error === "answer" && <p role="alert" className="text-xs text-destructive">{t("graph.learn.lightError")}</p>}
+				{error?.action === "answer" && <p role="alert" className="text-xs text-destructive">{error.message}</p>}
 			</section>}
 			{canLearn && panel === "ask" && <section className="space-y-2 rounded-lg border bg-background p-3">
 				<form className="flex items-end gap-2" onSubmit={(e) => {
@@ -359,7 +369,7 @@ export function GraphLearningDrawer({ node, canLearn, known, knownBusy, routeOpe
 					<button type="submit" className={buttonClass} disabled={!!busy || !question.trim()}>{t("graph.learn.send")}</button>
 				</form>
 				{busy === "ask" && <p role="status" className="text-sm text-muted-foreground">{t("graph.learn.answering")}</p>}
-				{error === "ask" && <p role="alert" className="text-xs text-destructive">{t("graph.learn.lightError")}</p>}
+				{error?.action === "ask" && <p role="alert" className="text-xs text-destructive">{error.message}</p>}
 				{answer && <div data-testid="graph-quick-answer"><ToolContentResponse mode="static">{answer}</ToolContentResponse></div>}
 			</section>}
 			{canLearn && <GraphNodeNotes id={node.id} pins={pins} onSaved={() => onUpdated(false)} />}
@@ -410,13 +420,14 @@ export function GraphNodeNotes({ id, pins, onSaved, suggestQuestion }: { id: str
 	const [trash, setTrash] = useState<Array<GraphNote & { id: string; trashedAt: string }>>([]);
 	const [trashVersion, setTrashVersion] = useState(0);
 	const [trashError, setTrashError] = useState<string>();
+	const [saveError, setSaveError] = useState<string>();
 	const request = useRef<AbortController | null>(null);
 	useEffect(() => {
 		const controller = new AbortController();
 		void read().catch(() => { if (!controller.signal.aborted) setStatus("loadError"); });
 		async function read() {
 			const response = await fetch(href, { signal: controller.signal });
-			if (!response.ok) throw new Error("Node notes unavailable");
+			if (!response.ok) throw new Error(await responseError(response, `HTTP ${response.status}`));
 			const data: GraphNote = await response.json();
 			if (suggestQuestion && !data.pins.some((pin) => pin === "question" || pin === "verify")) data.pins.push("question");
 			if (!controller.signal.aborted) { setNote(data); setStatus("ready"); }
@@ -443,12 +454,13 @@ export function GraphNodeNotes({ id, pins, onSaved, suggestQuestion }: { id: str
 		const controller = new AbortController();
 		request.current = controller;
 		setStatus("saving");
+		setSaveError(undefined);
 		try {
 			const response = await fetch(restoreId ? `${href}?restore=${encodeURIComponent(restoreId)}` : href, {
 				method: restoreId ? "POST" : remove ? "DELETE" : "PUT", signal: controller.signal,
 				...(remove || restoreId ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(note) }),
 			});
-			if (!response.ok) throw new Error("Could not save node notes");
+			if (!response.ok) throw new Error(await responseError(response, `HTTP ${response.status}`));
 			if (!controller.signal.aborted) {
 				if (remove) setNote({ text: "", pins: [] });
 				if (restoreId) setNote(await response.json());
@@ -456,8 +468,11 @@ export function GraphNodeNotes({ id, pins, onSaved, suggestQuestion }: { id: str
 				setStatus("saved");
 				onSaved();
 			}
-		} catch {
-			if (!controller.signal.aborted) setStatus("saveError");
+		} catch (error) {
+			if (!controller.signal.aborted) {
+				setSaveError(error instanceof Error ? error.message : String(error));
+				setStatus("saveError");
+			}
 		} finally { request.current = null; }
 	};
 	return <section className="space-y-2" data-testid="graph-node-notes">
@@ -475,7 +490,7 @@ export function GraphNodeNotes({ id, pins, onSaved, suggestQuestion }: { id: str
 			<button type="button" className={buttonClass} disabled={busy || (!note.text && !note.pins.length)} onClick={() => void save(true)}>{t("graph.week2.clear")}</button>
 			<button type="button" className={buttonClass} aria-expanded={trashOpen} onClick={() => { setTrashError(undefined); setTrashOpen(!trashOpen); }}>{t("graph.week2.trash")}</button>
 			{status === "saved" && <span role="status" className="text-xs text-muted-foreground">{t("graph.week2.saved")}</span>}
-			{status === "saveError" && <span role="alert" className="text-xs text-destructive">{t("graph.learn.lightError")}</span>}
+			{status === "saveError" && <span role="alert" className="text-xs text-destructive">{saveError ?? t("graph.learn.lightError")}</span>}
 			{status === "loadError" && <button type="button" className={buttonClass} onClick={() => { setStatus("loading"); setReload((n) => n + 1); }}>
 				{t("graph.week2.retryNotes")}
 			</button>}
@@ -508,7 +523,7 @@ export function GraphDiagnostic({ candidates, litIds, remaining, overviewAt, onU
 	const [quiz, setQuiz] = useState<Quiz>();
 	const [result, setResult] = useState<QuizResult>();
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState(false);
+	const [error, setError] = useState<string>();
 	const [finished, setFinished] = useState(false);
 	const request = useRef<AbortController | null>(null);
 	useEffect(() => () => request.current?.abort(), []);
@@ -516,12 +531,12 @@ export function GraphDiagnostic({ candidates, litIds, remaining, overviewAt, onU
 		if (request.current) return;
 		const controller = new AbortController();
 		request.current = controller;
-		setError(false); setBusy(true);
+		setError(undefined); setBusy(true);
 		try {
 			const data = await lightAction<T>(action, id, controller.signal, fields);
 			if (!controller.signal.aborted) apply(data);
-		} catch {
-			if (!controller.signal.aborted) setError(true);
+		} catch (error) {
+			if (!controller.signal.aborted) setError(error instanceof Error ? error.message : String(error));
 		} finally {
 			request.current = null;
 			if (!controller.signal.aborted) setBusy(false);
@@ -535,9 +550,8 @@ export function GraphDiagnostic({ candidates, litIds, remaining, overviewAt, onU
 	const ready = finished && !!result && overviewAt >= result.event.at;
 	const newlyLit = baseline ? [...litIds].filter((id) => !baseline.lit.has(id)).length : 0;
 	return <section className="space-y-2 rounded-lg border bg-background p-3" data-testid="graph-diagnostic">
-		{!baseline && <button type="button" className={buttonClass} disabled={candidates.length < 3 || !next}
+		{!baseline && <button type="button" className={buttonClass} disabled={!next}
 			onClick={() => { setBaseline({ lit: litIds, remaining }); if (next) open(next.id); }}>{t("graph.week2.probe")}</button>}
-		{!baseline && candidates.length < 3 && <p className="text-xs text-muted-foreground">{t("graph.week2.probeMinimum")}</p>}
 		{baseline && !finished && <>
 			<h3 className="text-xs font-semibold text-muted-foreground">{t("graph.week2.probeQuestion", { n: result ? answers.length : answers.length + 1 })}</h3>
 			{quiz && nodeId && <GraphQuizChoices quiz={quiz} result={result} busy={busy} onAnswer={(selectedIndex) => {
@@ -548,7 +562,7 @@ export function GraphDiagnostic({ candidates, litIds, remaining, overviewAt, onU
 				});
 			}} />}
 			{busy && !quiz && <p role="status" className="text-sm text-muted-foreground">{t("graph.learn.preparing")}</p>}
-			{error && <p role="alert" className="text-xs text-destructive">{t("graph.learn.lightError")}</p>}
+			{error && <p role="alert" className="text-xs text-destructive">{error}</p>}
 			{error && !quiz && nodeId && <button type="button" className={buttonClass} onClick={() => open(nodeId)}>{t("graph.learn.quizRetry")}</button>}
 			{result && <div role="status" className="space-y-1 text-sm">
 				<strong>{t(result.event.correct ? "graph.learn.correct" : "graph.learn.incorrect")}</strong>

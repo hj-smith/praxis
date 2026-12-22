@@ -5,7 +5,7 @@ import { test, afterEach } from "node:test";
 import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { useModelCatalog, catalogLimits } from "../components/model-picker.tsx";
-import { useZeroKeys, useStrongKeyless } from "../components/setup-cta.tsx";
+import { strongKeyless, useModelSetup } from "../components/setup-cta.tsx";
 import { notifySettingsSaved } from "../components/settings-signal.ts";
 import { SidebarProvider } from "../components/sidebar.tsx";
 import { ChatGPTConnection, ChatGPTUIProvider } from "../components/settings/chatgpt-connection.tsx";
@@ -25,7 +25,8 @@ function body(id: string, ready = true): ModelCatalogResponse {
 let snapshots: Record<string, { catalog?: ModelCatalogResponse; zero: boolean; strong: boolean }> = {};
 function Reader({ id }: { id: string }) {
  const { catalog } = useModelCatalog();
- snapshots[id] = { catalog, zero: useZeroKeys(), strong: useStrongKeyless() };
+ const { zeroKeys } = useModelSetup(true);
+ snapshots[id] = { catalog, zero: zeroKeys, strong: strongKeyless(catalog) };
  return <span data-testid={id}>{catalog ? [...catalogLimits(catalog).keys()].join(",") : "unavailable"}</span>;
 }
 async function mount(children: React.ReactNode) { host = document.createElement("div"); document.body.append(host); root = createRoot(host); await act(async () => root!.render(<InteractionLayersProvider>{children}</InteractionLayersProvider>)); }

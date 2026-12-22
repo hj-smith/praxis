@@ -11,7 +11,8 @@ import { InteractionLayersProvider } from "../components/interaction-layers.tsx"
 import { installModalDom } from "./modal-dom.ts";
 import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
-import { UpdateSettings, updateStatusText, MANUAL_UPDATE_HINT, AUTO_UPDATE_HINT, type UpdateState } from "../components/settings/update-settings.tsx";
+import { UpdateSettings, updateStatusText, type UpdateState } from "../components/settings/update-settings.tsx";
+import { englishT } from "../lib/i18n/index.ts";
 import UpdateBanner from "../components/update-banner.tsx";
 import { SettingsDialogBody, SettingsDialogProvider } from "../components/settings/settings-dialog.tsx";
 import nextConfig from "../next.config.ts";
@@ -107,7 +108,7 @@ describe("General update rows", () => {
 		assert.equal(source?.textContent, "Source code (AGPL-3.0)");
 		assert.ok(html.includes(`${props.homepage}/releases/tag/v0.3.7`));
 		assert.ok(!html.includes("update-check")); assert.ok(!html.includes("row-auto-update"));
-		assert.ok(!html.includes(MANUAL_UPDATE_HINT)); assert.ok(!html.includes("update-status"));
+		assert.ok(!html.includes(englishT("settings.manualUpdateHint"))); assert.ok(!html.includes("update-status"));
 	});
 
 	it("Praxis's disabled updater shows only the version and makes no update check", async () => {
@@ -121,7 +122,7 @@ describe("General update rows", () => {
 		const host = await mount(<UpdateSettings {...props} onAutoUpdateChange={value => seen.push(value)} />);
 		assert.deepEqual([...host.children].map(el => el.getAttribute("data-testid")), ["row-version", "row-auto-update"]);
 		assert.ok(q(host, "row-version")!.contains(q(host, "update-check")));
-		assert.ok(host.textContent!.includes(MANUAL_UPDATE_HINT)); assert.ok(host.textContent!.includes(AUTO_UPDATE_HINT));
+		assert.ok(host.textContent!.includes(englishT("settings.manualUpdateHint"))); assert.ok(host.textContent!.includes(englishT("settings.autoUpdateHint")));
 		assert.equal(q(host, "update-status"), null); assert.equal(b.calls.check, 0);
 		await click(q(host, "toggle-auto-update")); assert.deepEqual(seen, [false]);
 		await click(q(host, "update-check")); assert.equal(b.calls.check, 1);

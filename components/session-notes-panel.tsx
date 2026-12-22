@@ -15,6 +15,41 @@ type SaveStatus = "loading" | "idle" | "dirty" | "saving" | "saved" | "error";
 
 const AUTOSAVE_DELAY_MS = 450;
 
+const noteBackupKey = (chatId: string) => `lh:session-notes:unsaved:${chatId}`;
+
+function readUnsavedNoteBackup(chatId: string): { content: string; reason: string } | null {
+	try {
+		const raw = window.localStorage.getItem(noteBackupKey(chatId));
+		if (!raw) return null;
+		const parsed = JSON.parse(raw) as { content?: unknown; reason?: unknown };
+		if (typeof parsed.content !== "string") return null;
+		return { content: parsed.content, reason: typeof parsed.reason === "string" ? parsed.reason : "" };
+	} catch {
+		return null;
+	}
+}
+
+function writeUnsavedNoteBackup(chatId: string, content: string, reason: string) {
+	try {
+		window.localStorage.setItem(noteBackupKey(chatId), JSON.stringify({ content, reason }));
+	} catch { /* localStorage unavailable or full */ }
+}
+
+function clearUnsavedNoteBackup(chatId: string) {
+	try {
+		window.localStorage.removeItem(noteBackupKey(chatId));
+	} catch { /* ignore */ }
+}
+
+async function readNotesError(res: Response): Promise<string> {
+	const text = await res.text().catch(() => "");
+	try {
+		const data = JSON.parse(text) as { error?: string };
+		if (data?.error) return data.error;
+	} catch { /* plain text response */ }
+	return text.trim() || `HTTP ${res.status}`;
+}
+
 export function SessionNotesPanel({
 	chatId,
 	pendingAppend,
@@ -50,6 +85,7 @@ export function SessionNotesPanel({
 			saveTimerRef.current = undefined;
 		}
 		if (nextContent === savedContentRef.current) {
+			clearUnsavedNoteBackup(chatId);
 			setStatus("saved");
 			setErrorMessage(null);
 			return;
@@ -63,23 +99,19 @@ export function SessionNotesPanel({
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ content: nextContent }),
 			});
-			if (!res.ok) {
-				let detail = `${res.status}`;
-				try {
-					const data = await res.json() as { error?: string };
-					if (data?.error) detail = data.error;
-				} catch { /* fallback to status */ }
-				throw new Error(detail);
-			}
+			if (!res.ok) throw new Error(await readNotesError(res));
 			savedContentRef.current = nextContent;
+			clearUnsavedNoteBackup(chatId);
 			if (seq === saveSeqRef.current) {
 				setStatus("saved");
 				setErrorMessage(null);
 			}
 		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			writeUnsavedNoteBackup(chatId, nextContent, detail);
 			if (seq === saveSeqRef.current) {
 				setStatus("error");
-				setErrorMessage(error instanceof Error ? error.message : String(error));
+				setErrorMessage(detail);
 			}
 		}
 	}, [chatId]);
@@ -104,12 +136,24 @@ export function SessionNotesPanel({
 		const load = async () => {
 			try {
 				const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/notes`, { cache: "no-store" });
-				if (!res.ok) throw new Error(`${res.status}`);
+				if (!res.ok) throw new Error(await readNotesError(res));
 				const data = await res.json() as { content?: string; exists?: boolean };
 				if (cancelled) return;
-				let initial = typeof data.content === "string" ? data.content : "";
-				savedContentRef.current = initial;
+				const serverContent = typeof data.content === "string" ? data.content : "";
+				savedContentRef.current = serverContent;
 				loadedRef.current = true;
+
+				let initial = serverContent;
+				let restoredReason: string | null = null;
+				const backup = readUnsavedNoteBackup(chatId);
+				if (backup) {
+					if (backup.content === serverContent) {
+						clearUnsavedNoteBackup(chatId);
+					} else {
+						initial = backup.content;
+						restoredReason = backup.reason || "上次保存未完成，已恢复本地草稿";
+					}
+				}
 
 				const queued = queuedAppendsRef.current.splice(0);
 				if (queued.length > 0) {
@@ -120,6 +164,11 @@ export function SessionNotesPanel({
 					contentRef.current = initial;
 					setContent(initial);
 					void persistNow(initial);
+				} else if (restoredReason !== null) {
+					contentRef.current = initial;
+					setContent(initial);
+					setStatus("error");
+					setErrorMessage(restoredReason);
 				} else {
 					contentRef.current = initial;
 					setContent(initial);
@@ -128,6 +177,11 @@ export function SessionNotesPanel({
 			} catch (error) {
 				if (cancelled) return;
 				loadedRef.current = true;
+				const backup = readUnsavedNoteBackup(chatId);
+				if (backup) {
+					contentRef.current = backup.content;
+					setContent(backup.content);
+				}
 				setStatus("error");
 				setErrorMessage(error instanceof Error ? error.message : String(error));
 			}
@@ -139,13 +193,25 @@ export function SessionNotesPanel({
 			if (saveTimerRef.current) {
 				clearTimeout(saveTimerRef.current);
 				saveTimerRef.current = undefined;
-				if (loadedRef.current && contentRef.current !== savedContentRef.current) {
-					void fetch(`/api/chats/${encodeURIComponent(chatId)}/notes`, {
-						method: "PUT",
-						headers: { "Content-Type": "application/json" },
-						body: JSON.stringify({ content: contentRef.current }),
-					}).catch(() => {});
-				}
+			}
+			if (loadedRef.current && contentRef.current !== savedContentRef.current) {
+				const pendingContent = contentRef.current;
+				writeUnsavedNoteBackup(chatId, pendingContent, "");
+				void fetch(`/api/chats/${encodeURIComponent(chatId)}/notes`, {
+					method: "PUT",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ content: pendingContent }),
+					keepalive: true,
+				}).then(async (res) => {
+					if (res.ok) {
+						clearUnsavedNoteBackup(chatId);
+						return;
+					}
+					const detail = await readNotesError(res);
+					writeUnsavedNoteBackup(chatId, pendingContent, detail);
+				}, (error: unknown) => {
+					writeUnsavedNoteBackup(chatId, pendingContent, error instanceof Error ? error.message : String(error));
+				});
 			}
 		};
 	}, [chatId, persistNow, onAppendConsumed]);

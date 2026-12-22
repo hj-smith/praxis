@@ -10,11 +10,8 @@ import { Toggle } from "./controls";
 import { useChatGPTBridge, isSubscriptionUnavailableError, subscriptionError, subscriptionStatusError } from "./subscription-client";
 import type { CloseOutcome } from "@/components/interaction-layers";
 
-export const CHATGPT_NOTICE = "Praxis stores your ChatGPT account details and credentials in an unencrypted local file on this device. When this connection is used, relevant conversation context, learning material, and tool results are sent directly to OpenAI. ChatGPT plan limits apply; any additional credits are authorized and managed in ChatGPT, not Praxis.";
 export function chatGPTNotice(web = false, t: T = englishT): string { return t(web ? "settings.chatGPTNoticeWeb" : "settings.chatGPTNotice"); }
-export const CHATGPT_BACKGROUND_HINT = "Background work counts toward your ChatGPT plan usage.";
 const REVOCATION_WARNING = "Account disconnected locally. Remote revocation could not be confirmed.";
-export const CHATGPT_DISCONNECT_COPY = { title: "Disconnect account?", body: "This removes the saved account and its credentials from this device." };
 const empty: ChatGPTStatus = { available: false, pending: false, allowBackgroundUse: true, activeId: null, accounts: [], error: null };
 type Account = ChatGPTStatus["accounts"][number];
 type Dialog = { kind: "connect" } | { kind: "manage"; accountId: string; account: Account; confirm?: boolean } | { kind: "warning" };

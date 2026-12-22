@@ -12,9 +12,6 @@ import { useSessionMermaid } from "./session-overlay";
 const labels = {
 	en: {
 		format: "Paste a PNG, JPEG, WebP, or GIF image.",
-		size: "Each pasted image must be 25 MiB or smaller.",
-		count: "You can attach up to 10 images per message.",
-		total: "Total pasted images exceed the 25 MiB request limit.",
 		heading: "Images to send",
 		pasted: (index: number) => `pasted image ${index}`,
 		preview: (name: string) => `Preview ${name}`,
@@ -22,9 +19,6 @@ const labels = {
 	},
 	"zh-CN": {
 		format: "请粘贴 PNG、JPEG、WebP 或 GIF 图片。",
-		size: "每张图片最多 25 MiB。",
-		count: "每条消息最多附上 10 张图片。",
-		total: "已粘贴图片总大小超过 25 MiB 限制。",
 		heading: "待发送的图片",
 		pasted: (index: number) => `粘贴的图片 ${index}`,
 		preview: (name: string) => `预览 ${name}`,
@@ -60,9 +54,6 @@ export function useLearnerImageClipboard(
 
 	const messages: ClipboardImageMessages = {
 		format: copy.format,
-		size: copy.size,
-		count: copy.count,
-		total: copy.total,
 	};
 
 	return {
@@ -86,6 +77,10 @@ export function useLearnerImageClipboard(
 }
 
 export function LearnerImageStrip({ clipboard }: { clipboard: LearnerImageClipboard }) {
+	return <ClipboardImageStrip clipboard={clipboard} />;
+}
+
+export function ClipboardImageStrip({ clipboard }: { clipboard: Pick<LearnerImageClipboard, "images" | "notice" | "remove"> }) {
 	const preview = useSessionMermaid()?.openImage;
 	const copy = labels[useI18n().locale];
 	return (

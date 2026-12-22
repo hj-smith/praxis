@@ -100,7 +100,6 @@ import { normalizeSketchAnswer } from "../agent/tools/sketch-answer.ts"; // [ans
 import { prefetchStationRecall, recallContextAppends } from "./recall-context.ts"; // [recall]
 import { recall } from "./recall.ts"; // [recall]
 import { awaitPreparedPrediction, hasPredictPrep, invalidatePredictPrep, pendingPrediction, predictedAssistant, predictionSnapshot, samePredictionSnapshot, schedulePredictPrep, takePreparedPrediction, verifiedPredictionAnswer } from "./predict-prep.ts";
-import { recordTeachingTiming, type TeachingTiming } from "./teaching-timing.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -324,7 +323,6 @@ export async function handleChatRequest(
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 	appendRecall: typeof recallContextAppends = recallContextAppends, // [recall] IO seam, like the injected agent factory.
 ): Promise<Response> {
-	const enteredAt = performance.now();
 	let body: { chatId?: unknown; input?: unknown };
 	try {
 		body = await req.json();
@@ -342,7 +340,7 @@ export async function handleChatRequest(
 		}
 		throw err;
 	}
-	return handleChatInput(chatId, input, buildAgent, sideContext, appendRecall, enteredAt, req.signal).catch((error) => turnErrorResponse(error));
+	return handleChatInput(chatId, input, buildAgent, sideContext, appendRecall, req.signal).catch((error) => turnErrorResponse(error));
 }
 
 /**
@@ -356,7 +354,6 @@ export async function handleChatInput(
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 	appendRecall: typeof recallContextAppends = recallContextAppends, // [recall]
-	enteredAt = performance.now(),
 	signal?: AbortSignal,
 ): Promise<Response> {
 	if (requestedInput.type !== "text") await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
@@ -449,9 +446,6 @@ export async function handleChatInput(
 		return Response.json(envelope, { status: 503 });
 	}
 
-	const timing: TeachingTiming | undefined = input.type === "answer" || input.type === "plugin-question-answer"
-		? { predictPrep: "skipped" } : undefined;
-	const elapsed = () => Math.round(performance.now() - enteredAt);
 	const prediction = input.type === "answer" ? pendingPrediction(record) : undefined;
 	const prepEngine = prediction && !compactionInFlight(chatId) ? predictionEngine(record) : undefined;
 	const prepSnapshot = prediction && prepEngine ? predictionSnapshot(record, prediction, prepEngine) : undefined;
@@ -470,7 +464,6 @@ export async function handleChatInput(
 			else verified = verifiedPredictionAnswer(record, pending, input.answer);
 		}
 	} else if (!ready) invalidatePredictPrep(chatId);
-	if (timing && prepSnapshot) timing.predictPrep = "not-ready";
 	if (ready && prepEngine && prediction && input.type === "answer") {
 		if (verified) {
 			const answer = inputAppends(record, { ...input, answer: verified });
@@ -485,7 +478,6 @@ export async function handleChatInput(
 						// prepared follow-up remain in the next turn's unsynced transcript.
 						void settleAntigravityHeldTurn({ sessionId: chatId, toolCallIds: [prediction.toolCallId] });
 					}
-					if (timing) recordTeachingTiming({ ...timing, predictPrep: "direct", preflightMs: elapsed(), recallMs: 0, ttftMs: elapsed(), ttltMs: elapsed() });
 				} finally { endTurn(chatId); }
 				const saved = stores.chatStore.getChat(chatId);
 				if (saved) kickQuestionPreparation(saved);
@@ -616,7 +608,6 @@ export async function handleChatInput(
 	const needsMemoryRebuild = (isModelSwitch || isClaudeColdRebuild) && hasSubstantialHistory && (
 		hasLessonMemoryContent(record) || unfrozenVisitedStations(record).length > 0
 	);
-	const compactionStarted = performance.now();
 	if (input.type !== "edit-prompt" && needsMemoryRebuild && process.env.NODE_ENV !== "test" && unfrozenVisitedStations(record).length > 0) {
 		await freezeVisitedStations(
 			{
@@ -675,7 +666,6 @@ export async function handleChatInput(
 		},
 		chatId,
 	);
-	if (timing) timing.compactionMs = Math.round(performance.now() - compactionStarted);
 	let pluginContributions: AgentBuildOptions["pluginContributions"];
 	if (!buildAgent) {
 		try { pluginContributions = await getPluginAgentContributions(); }
@@ -809,7 +799,6 @@ export async function handleChatInput(
 			return turnErrorResponse(err);
 		}
 		emit("record-changed", { chatId });
-		if (timing) recordTeachingTiming({ ...timing, preflightMs: elapsed(), ttltMs: elapsed() });
 		return settledTurnResponse(); // the cheap terminal — no beginTurn, no turn
 	}
 
@@ -840,8 +829,6 @@ export async function handleChatInput(
 		record = latestForEdit;
 		editMerged = editPlan.messages;
 	}
-	const recallStarted = performance.now();
-	if (timing) timing.preflightMs = elapsed();
 	const answerResult = (appends as LhMessage[]).find((message) => message.role === "toolResult");
 	const references = await appendRecall(record, appends);
 	for (const marker of references) {
@@ -852,7 +839,6 @@ export async function handleChatInput(
 			appends.push(marker);
 		}
 	}
-	if (timing) timing.recallMs = Math.round(performance.now() - recallStarted);
 	const materialRecord = ready && prepSnapshot ? stores.chatStore.getChat(chatId) : undefined;
 	const currentPrediction = materialRecord && pendingPrediction(materialRecord);
 	const currentPrepEngine = materialRecord && currentPrediction ? predictionEngine(materialRecord) : undefined;
@@ -863,7 +849,6 @@ export async function handleChatInput(
 				"Respond directly to the learner's reasoning or misconception first. Reuse this material only if its premises and the learner’s reasoning fit. If they expose a deeper misconception, address it and discard this candidate.\n\n" +
 				JSON.stringify(ready) + (references.length ? "\n\nUse the supplied source passages and figure references when pertinent." : ""),
 		});
-		if (timing) timing.predictPrep = "reuse";
 	}
 
 	// Write-ahead persistence: the input's native appends go on disk BEFORE
@@ -983,7 +968,7 @@ export async function handleChatInput(
 	// turn gate above (chat.model override → strong slot → refused) — the
 	// engine build is pure from here; thinking levels clamp natively.
 	// (Built once above the compaction gate; reused verbatim.)
-	const engine = stagedAutomatic || timing?.predictPrep === "reuse"
+	const engine = stagedAutomatic || (ready !== undefined && prepSnapshot !== undefined)
 		? conversationEngine : withQuotaBackup(conversationEngine, quotaBackupEngine).engine;
 	// Tests inject a factory: the agent is stateless per turn, so each
 	// request builds a fresh one off the record — the factory mirrors that
@@ -1008,7 +993,6 @@ export async function handleChatInput(
 		restoreAutomatic: (automaticIds, retainedIds) => restoreUncommittedAutomatic(chatId, constructed, automaticIds, retainedIds),
 	});
 	const agentOpts: AgentBuildOptions = {
-		onCliDispatch: timing ? (mode) => { if (timing.ttftMs === undefined) timing.cli = mode; } : undefined,
 		recall, // [recall] Closure injection keeps server/store imports out of agents.
 		illustrate: (input) => runIllustrate(input),
 		language: record.language,
@@ -1132,10 +1116,7 @@ export async function handleChatInput(
 		let closedQuestion = false;
 		const allowProgressFallback = turnFollowsLearnerAnswer(input, baseAgentMessages);
 		constructed.subscribe((event) => {
-			if (event.type === "message_update" && timing && timing.ttftMs === undefined && event.message.role === "assistant" &&
-				userFacingTextOf(event.message.content).some((text) => text.trim())) timing.ttftMs = elapsed();
 			if (event.type !== "turn_end" || event.message.role !== "assistant") return;
-			if (timing && timing.ttftMs === undefined && userFacingTextOf(event.message.content).some((text) => text.trim())) timing.ttftMs = elapsed();
 			closedQuestion ||= event.message.content.some((block) => block.type === "toolCall" && QUESTION_CLOSERS.has(block.name));
 			if (input.type === "steers" || !teaching || nudged || closedQuestion || record.kind === "practice" ||
 				!lessonQuestionNudge(stores.chatStore.getChat(chatId) ?? record, event.message, allowProgressFallback)) return;
@@ -1224,10 +1205,6 @@ export async function handleChatInput(
 				const admittedMessages = turnMessages.filter((message) => !tentativeSideIds.has((message as LhMessage).id) || admittedSideIds.has((message as LhMessage).id));
 				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted);
 				const saved = !isAborted ? stores.chatStore.getChat(chatId) : undefined;
-				if (timing) {
-					if (saved && danglingQuestionOf(saved.messages)) timing.ttltMs = elapsed();
-					recordTeachingTiming(timing);
-				}
 				noteSteersDurable(chatId, stores.chatStore.getChat(chatId)?.messages ?? stamped);
 				// Keep calls billed to the model that actually answered.
 				for (const [model, steps] of usageByModel) {

@@ -568,11 +568,10 @@ export function MissionStudio({
 	const loadTrash = useCallback(async () => {
 		try {
 			const res = await runFetch("/api/missions?scope=trash", { cache: "no-store" });
-			if (!res.ok) throw new Error("load_failed");
-			const payload = (await res.json()) as MissionOverviewData;
+			const payload = await readMissionResponse<MissionOverviewData>(res);
 			setTrashedMissions(payload.missions);
-		} catch {
-			setError(copy.loadError);
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : copy.loadError);
 		}
 	}, [runFetch, copy.loadError]);
 
@@ -818,7 +817,7 @@ export function MissionStudio({
 			const res = await runFetch(`/api/missions/${encodeURIComponent(targetId)}`, {
 				method: "DELETE",
 			});
-			if (!res.ok) throw new Error("delete_failed");
+			await readMissionResponse<unknown>(res);
 			const remaining = missions.filter((m) => m.id !== targetId);
 			setMissions((prev) => prev.filter((m) => m.id !== targetId));
 			setActiveMissionId(remaining[0]?.id ?? null);
@@ -826,16 +825,15 @@ export function MissionStudio({
 			setExportedMarkdown(null);
 			if (remaining.length === 0) setShowComposer(true);
 			await loadTrash();
-		} catch {
-			setError(copy.saveError);
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : copy.saveError);
 		}
 	};
 
 	const handleRestoreMission = async (id: string) => {
 		try {
 			const res = await runFetch(`/api/missions/${encodeURIComponent(id)}/restore`, { method: "POST" });
-			if (!res.ok) throw new Error("restore_failed");
-			const { mission } = (await res.json()) as { mission: MissionRecord };
+			const { mission } = await readMissionResponse<{ mission: MissionRecord }>(res);
 			setTrashedMissions((prev) => prev.filter((m) => m.id !== id));
 			setMissions((prev) => [mission, ...prev.filter((m) => m.id !== id)]);
 			setActiveMissionId(id);
@@ -843,8 +841,8 @@ export function MissionStudio({
 			setShowTrash(false);
 			setRenamingMission(null);
 			setExportedMarkdown(null);
-		} catch {
-			setError(copy.saveError);
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : copy.saveError);
 		}
 	};
 
@@ -852,10 +850,10 @@ export function MissionStudio({
 		if (!window.confirm(copy.confirmPurge)) return;
 		try {
 			const res = await runFetch(`/api/missions/${encodeURIComponent(id)}?purge=1`, { method: "DELETE" });
-			if (!res.ok) throw new Error("purge_failed");
+			await readMissionResponse<unknown>(res);
 			setTrashedMissions((prev) => prev.filter((m) => m.id !== id));
-		} catch {
-			setError(copy.saveError);
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : copy.saveError);
 		}
 	};
 
@@ -891,11 +889,14 @@ export function MissionStudio({
 	const handleCopyExport = async () => {
 		if (!exportedMarkdown) return;
 		try {
-			await navigator.clipboard?.writeText(exportedMarkdown);
+			if (!navigator.clipboard?.writeText) {
+				throw new Error(locale === "zh-CN" ? "当前浏览器环境不支持剪贴板写入" : "Clipboard writeText is unavailable in this environment");
+			}
+			await navigator.clipboard.writeText(exportedMarkdown);
 			setCopiedExport(true);
 			setTimeout(() => setCopiedExport(false), 1800);
-		} catch {
-			// Ignore clipboard permission errors in restricted environments
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : String(cause));
 		}
 	};
 

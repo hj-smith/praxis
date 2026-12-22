@@ -59,7 +59,7 @@ async function readSession(req: Request, id: string) {
 	// (core/view.ts projectView). turnInFlight lets a returning client
 	// re-attach to a running turn; coverage is the chat view's ring meter.
 	// Snapshot bytes have a session-scoped endpoint; do not resend the whole image pool on every poll.
-	if (process.env.NODE_ENV !== "test") ensureQuestionPreparation(chat);
+	ensureQuestionPreparation(chat);
 	const { imageSnapshots: _imageSnapshots, ...record } = chat;
 	return Response.json({
 		...record,

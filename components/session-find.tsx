@@ -9,7 +9,7 @@ import {
 } from "@/components/session-find-dom";
 import { scrollSessionTarget, type SessionScrollContext } from "@/components/session-navigation";
 import { useOptionalInteractionLayers } from "./interaction-layers";
-import { hasLegacyInteractionForeground, isInteractionScopeEligible } from "./plugin-input-focus";
+import { isInteractionScopeEligible } from "./plugin-input-focus";
 
 export const SESSION_FIND_HIGHLIGHT = "lh-session-find";
 export const SESSION_FIND_ACTIVE_HIGHLIGHT = "lh-session-find-active";
@@ -45,13 +45,6 @@ function publishHighlights(ranges: readonly Range[], index: number): void {
 	active.priority = 1;
 	if (ranges[index]) active.add(ranges[index]!);
 	CSS.highlights.set(SESSION_FIND_ACTIVE_HIGHLIGHT, active);
-}
-
-/** One-Esc law: a surfaced menu/dialog/cheat sheet outranks this non-modal
- * bar, regardless of where focus happened to be left. Closed Radix exits
- * must not block Find once they have stopped being a surfaced layer. */
-export function sessionFindHasForegroundLayer(doc: Document, scope?: HTMLElement | null): boolean {
-	return hasLegacyInteractionForeground(doc, scope);
 }
 
 /** Mounted for the lifetime of ONE Chat (which is keyed by chatId). Closing

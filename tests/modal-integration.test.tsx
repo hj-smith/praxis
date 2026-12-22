@@ -8,7 +8,6 @@ import { InteractionLayersProvider, useInteractionLayers, type InteractionLayers
 import { DeleteSessionDialog } from "../components/delete-session-dialog.tsx";
 import { GraphTrashPanel } from "../components/graph-trash-panel.tsx";
 import { I18nProvider } from "../lib/i18n/index.ts";
-import { AbortTurnDialog } from "../components/abort-turn-dialog.tsx";
 import { SetupDialog } from "../components/setup-dialog.tsx";
 import { createPluginUiStore, PluginUiHost } from "../components/plugin-ui-host.tsx";
 import { ChatGPTConnection, ChatGPTUIProvider } from "../components/settings/chatgpt-connection.tsx";
@@ -115,18 +114,6 @@ it("graph trash shows its count, Beijing time, and confirms only permanent delet
 	} finally {
 		if (prior) Object.defineProperty(window, "confirm", prior); else Reflect.deleteProperty(window, "confirm");
 	}
-});
-
-it("abort confirmation busy is informational and does not lock dismissal", async () => {
-	const f = fixture(); let closed = 0;
-	function Harness() {
-		const [open, setOpen] = React.useState(true);
-		return <AbortTurnDialog mode={open ? "question" : null} busy onClose={() => { closed++; setOpen(false); }} onConfirm={() => assert.fail("dismiss must not confirm")} />;
-	}
-	await f.render(<Harness />);
-	assert.equal(document.activeElement, byTest("abort-turn-title"));
-	assert.equal((byTest("abort-turn-cancel") as HTMLButtonElement).disabled, false);
-	await f.escape(); assert.equal(closed, 1); assert.equal(document.querySelector('[role="dialog"]'), null);
 });
 
 it("setup remains dismissible while saving without cancelling its accepted settings write", async () => {

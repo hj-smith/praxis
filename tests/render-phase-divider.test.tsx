@@ -12,7 +12,7 @@ import React from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PhaseChip, PhaseDivider, planNodeCount } from "../components/phase-divider.tsx";
+import { PhaseChip, PhaseDivider } from "../components/phase-divider.tsx";
 import { teachStepIndex } from "../src/core/phases.ts";
 
 describe("PhaseChip (header)", () => {
@@ -124,39 +124,5 @@ describe("teachStepIndex (WHERE teaching begins inside the flipping message — 
 			{ type: "tool-explain", input: { nodeId: "n2", topic: "t" } },
 		];
 		assert.equal(teachStepIndex(parts), 2);
-	});
-});
-
-describe("planNodeCount (the seam message's tree)", () => {
-	it("counts the first output-available plan tree in the message", () => {
-		const count = planNodeCount({
-			parts: [
-				{ type: "text", text: "Here's your plan." },
-				{
-					type: "tool-plan_init",
-					state: "output-available",
-					toolCallId: "p1",
-					output: { ok: true, tree: { nodes: [{ id: "a" }, { id: "b" }], edges: [], currentNodeId: null, doneNodeIds: [], version: 1 } },
-				},
-			],
-		});
-		assert.equal(count, 2);
-	});
-
-	it("skips streaming/failed parts (an empty or failed tree gives no count)", () => {
-		assert.equal(
-			planNodeCount({ parts: [{ type: "tool-plan_init", state: "input-streaming" }] }),
-			undefined,
-		);
-		assert.equal(
-			planNodeCount({
-				parts: [
-					{ type: "tool-plan_init", state: "output-available", toolCallId: "p1", output: { ok: false, tree: { nodes: [], edges: [], currentNodeId: null, doneNodeIds: [], version: 0 } } },
-				],
-			}),
-			undefined,
-			"an empty tree (failed init) carries no count",
-		);
-		assert.equal(planNodeCount({ parts: [{ type: "text" }] }), undefined);
 	});
 });

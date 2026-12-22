@@ -226,14 +226,25 @@ const ARENA_COPY: Record<ArenaLocale, ArenaCopy> = {
 	},
 };
 
+async function readResponseError(res: Response): Promise<string> {
+	const text = await res.text().catch(() => "");
+	try {
+		const payload = JSON.parse(text) as { detail?: unknown; error?: unknown };
+		const reason = payload.detail ?? payload.error;
+		if (reason !== undefined) return typeof reason === "string" ? reason : JSON.stringify(reason);
+	} catch { /* plain text response */ }
+	return text.trim() || res.statusText || `HTTP ${res.status}`;
+}
+
 async function speakArenaRole(
 	text: string,
 	lang: string,
 	role: Exclude<ArenaRole, "learner">,
 	voice?: string,
-): Promise<void> {
-	if (!text.trim() || typeof window === "undefined") return;
+): Promise<string | null> {
+	if (!text.trim() || typeof window === "undefined") return null;
 	const speed = role === "critic" ? 1.04 : 0.96;
+	let ttsReason: string | null = null;
 	try {
 		const res = await fetch("/api/speech/tts", {
 			method: "POST",
@@ -249,10 +260,11 @@ async function speakArenaRole(
 			} finally {
 				URL.revokeObjectURL(url);
 			}
-			return;
+			return null;
 		}
-	} catch {
-		// Fall back to browser speechSynthesis with distinct rate/pitch per counsel role.
+		ttsReason = res.ok ? "Audio playback unavailable in this browser" : await readResponseError(res);
+	} catch (err) {
+		ttsReason = err instanceof Error ? err.message : String(err);
 	}
 	if (typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined") {
 		const utterance = new SpeechSynthesisUtterance(text);
@@ -261,6 +273,7 @@ async function speakArenaRole(
 		utterance.pitch = role === "critic" ? 1.08 : 0.92;
 		window.speechSynthesis.speak(utterance);
 	}
+	return ttsReason;
 }
 
 export function EpistemicArena({
@@ -310,7 +323,8 @@ export function EpistemicArena({
 
 	// STT microphone state with graceful fallback
 	const [recordingState, setRecordingState] = useState<"idle" | "recording" | "transcribing">("idle");
-	const [micFallback, setMicFallback] = useState<boolean>(false);
+	const [micFallback, setMicFallback] = useState<string | null>(null);
+	const [ttsNotice, setTtsNotice] = useState<string | null>(null);
 	const mediaRecorderRef = useRef<MediaRecorder | null>(null);
 	const mediaStreamRef = useRef<MediaStream | null>(null);
 
@@ -366,16 +380,30 @@ export function EpistemicArena({
 		};
 	}, []);
 
+	const speakWithNotice = useCallback(
+		async (text: string, lang: string, role: Exclude<ArenaRole, "learner">, voice?: string) => {
+			setTtsNotice(null);
+			const failure = await speakArenaRole(text, lang, role, voice);
+			if (failure) setTtsNotice(failure);
+		},
+		[],
+	);
+
 	const playLatestClash = useCallback(
 		async (targetSession: ArenaSession) => {
+			setTtsNotice(null);
 			const adv = [...targetSession.turns].reverse().find((t) => t.speaker === "advocate");
 			const crt = [...targetSession.turns].reverse().find((t) => t.speaker === "critic");
+			const failures: string[] = [];
 			if (adv) {
-				await speakArenaRole(adv.text, targetSession.locale, "advocate", targetSession.advocateVoiceHint);
+				const failure = await speakArenaRole(adv.text, targetSession.locale, "advocate", targetSession.advocateVoiceHint);
+				if (failure) failures.push(failure);
 			}
 			if (crt) {
-				await speakArenaRole(crt.text, targetSession.locale, "critic", targetSession.criticVoiceHint);
+				const failure = await speakArenaRole(crt.text, targetSession.locale, "critic", targetSession.criticVoiceHint);
+				if (failure) failures.push(failure);
 			}
+			if (failures.length > 0) setTtsNotice(failures[0]!);
 		},
 		[],
 	);
@@ -495,8 +523,8 @@ export function EpistemicArena({
 		onVerdictCommitted,
 	]);
 
-	const fallbackToKeyboard = useCallback(() => {
-		setMicFallback(true);
+	const fallbackToKeyboard = useCallback((reason: string) => {
+		setMicFallback(reason);
 		setRecordingState("idle");
 		questionInputRef.current?.focus();
 	}, []);
@@ -511,9 +539,10 @@ export function EpistemicArena({
 			!navigator.mediaDevices?.getUserMedia ||
 			typeof MediaRecorder === "undefined"
 		) {
-			fallbackToKeyboard();
+			fallbackToKeyboard("MediaRecorder / getUserMedia unavailable");
 			return;
 		}
+		setMicFallback(null);
 		try {
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
 			mediaStreamRef.current = stream;
@@ -539,7 +568,7 @@ export function EpistemicArena({
 					form.set("lang", session?.locale ?? uiLocale);
 					const res = await fetch("/api/speech/stt", { method: "POST", body: form });
 					if (!res.ok) {
-						fallbackToKeyboard();
+						fallbackToKeyboard(await readResponseError(res));
 						return;
 					}
 					const data = (await res.json()) as { text?: string };
@@ -551,14 +580,14 @@ export function EpistemicArena({
 					} else {
 						setRecordingState("idle");
 					}
-				} catch {
-					fallbackToKeyboard();
+				} catch (err) {
+					fallbackToKeyboard(err instanceof Error ? err.message : String(err));
 				}
 			};
 			recorder.start();
 			setRecordingState("recording");
-		} catch {
-			fallbackToKeyboard();
+		} catch (err) {
+			fallbackToKeyboard(err instanceof Error ? err.message : String(err));
 		}
 	}, [recordingState, fallbackToKeyboard, session?.locale, uiLocale]);
 
@@ -743,7 +772,7 @@ export function EpistemicArena({
 								type="button"
 								aria-label={`${copy.playRoleAudio} (${copy.advocateBench})`}
 								onClick={() =>
-									void speakArenaRole(
+									void speakWithNotice(
 										session.advocatePosition,
 										session.locale,
 										"advocate",
@@ -777,7 +806,7 @@ export function EpistemicArena({
 								type="button"
 								aria-label={`${copy.playRoleAudio} (${copy.criticBench})`}
 								onClick={() =>
-									void speakArenaRole(
+									void speakWithNotice(
 										session.criticPosition,
 										session.locale,
 										"critic",
@@ -930,7 +959,7 @@ export function EpistemicArena({
 														type="button"
 														aria-label={copy.playRoleAudio}
 														onClick={() =>
-															void speakArenaRole(
+															void speakWithNotice(
 																turn.text,
 																session.locale,
 																turn.speaker as "advocate" | "critic",
@@ -979,7 +1008,12 @@ export function EpistemicArena({
 										className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground"
 									>
 										<KeyboardIcon aria-hidden className="size-3.5 shrink-0" />
-										<span>{copy.micFallbackNotice}</span>
+										<span>{copy.micFallbackNotice} ({micFallback})</span>
+									</p>
+								)}
+								{ttsNotice && (
+									<p role="alert" data-testid="arena-tts-error" className="mb-2 text-xs text-destructive">
+										{ttsNotice}
 									</p>
 								)}
 								{error && (

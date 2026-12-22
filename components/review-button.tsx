@@ -26,12 +26,21 @@ export { reviewLessonBody, reviewSessionBody } from "./review-session";
 
 type ReviewView = ReviewSnapshot & { prepared?: PreparedReview | null };
 
+async function readReviewError(response: Response, fallback: string): Promise<string> {
+	const text = await response.text().catch(() => "");
+	try {
+		const body = JSON.parse(text) as { error?: string };
+		if (body?.error) return body.error;
+	} catch { /* plain text response */ }
+	return text.trim() || `${fallback} (HTTP ${response.status})`;
+}
+
 export async function startReviewGroup(group: { key: string }, fetchLike: typeof fetch, t: T = englishT, locale: Locale = "en", preparedId?: string) {
 	const response = await fetchLike("/api/review", {
 		method: "POST", headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ groupKey: group.key, locale, preparedId }),
 	});
-	if (!response.ok) throw new Error(t("lang.review.startFailed"));
+	if (!response.ok) throw new Error(await readReviewError(response, t("lang.review.startFailed")));
 	const { id, openingPrompt } = await response.json() as { id: string; openingPrompt?: string };
 	if (openingPrompt !== undefined && !stashOpeningPrompt(id, openingPrompt)) throw new Error(t("lang.review.startFailed"));
 	return `/chat/${id}`;
@@ -92,14 +101,14 @@ export function ReviewButton() {
 		const ticket = ++latest.current;
 		try {
 			const res = await fetch("/api/review", { cache: "no-store", headers: { "Accept-Language": locale } });
-			if (!res.ok) throw new Error(t("lang.review.failed"));
+			if (!res.ok) throw new Error(await readReviewError(res, t("lang.review.failed")));
 			const next = (await res.json()) as ReviewView;
 			if (ticket === latest.current) {
 				setSnapshot(next);
 				setError(null);
 			}
-		} catch {
-			if (ticket === latest.current) setError(t("lang.review.failed"));
+		} catch (cause) {
+			if (ticket === latest.current) setError(cause instanceof Error && cause.message ? cause.message : t("lang.review.failed"));
 		}
 	}, [t, locale]);
 
@@ -139,8 +148,8 @@ export function ReviewButton() {
 			const target = await opening.current;
 			setOpen(false);
 			router.push(target);
-		} catch {
-			setError(t("lang.review.startFailed"));
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : t("lang.review.startFailed"));
 		} finally {
 			opening.current = null;
 			setBusy(false);
@@ -153,8 +162,8 @@ export function ReviewButton() {
 			const target = await new SessionStarter().start(reviewLessonBody(item, t), fetch);
 			setOpen(false);
 			router.push(target);
-		} catch {
-			setError(t("lang.review.startFailed"));
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : t("lang.review.startFailed"));
 		} finally {
 			setBusy(false);
 		}

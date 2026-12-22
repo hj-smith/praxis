@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { clearOpeningPrompt, readOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, updateOpeningPromptAfterImageRemoval } from "../components/opening-prompt.ts";
+import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, updateOpeningPromptAfterImageRemoval } from "../components/opening-prompt.ts";
 import { ClipboardImageDraft } from "../components/clipboard-images.ts";
 import { SessionStarter } from "../components/start-session.ts";
 
@@ -33,7 +33,7 @@ describe("opening message storage", () => {
 		assert.equal(stashOpeningPrompt("c1", text, true), true);
 		assert.deepEqual(readOpeningPromptEntry("c1"), { text, attempted: true });
 		assert.equal(clearOpeningPrompt("c1"), true);
-		assert.equal(readOpeningPrompt("c1"), undefined);
+		assert.equal(readOpeningPromptEntry("c1"), undefined);
 	});
 
 	it("treats a legacy raw-text stash conservatively as a possibly attempted send", () => {
@@ -45,21 +45,21 @@ describe("opening message storage", () => {
 		it(`reports unavailable storage (${unavailable}) instead of claiming a safe handover`, () => {
 			install(unavailable);
 			assert.equal(stashOpeningPrompt("c1", "keep this"), false);
-			assert.equal(readOpeningPrompt("c1"), undefined);
+			assert.equal(readOpeningPromptEntry("c1"), undefined);
 			assert.equal(clearOpeningPrompt("c1"), false);
 		});
 	}
 	it("catches a throwing storage getter", () => {
 		Object.defineProperty(globalThis, "sessionStorage", { configurable: true, get: fail });
 		assert.equal(stashOpeningPrompt("c1", "keep this"), false);
-		assert.equal(readOpeningPrompt("c1"), undefined);
+		assert.equal(readOpeningPromptEntry("c1"), undefined);
 		assert.equal(clearOpeningPrompt("c1"), false);
 	});
 	for (const method of ["getItem", "setItem", "removeItem"] as const) {
 		it(`contains ${method} exceptions without crashing a source or chat page`, () => {
 			storage[method] = fail;
 			assert.doesNotThrow(() => stashOpeningPrompt("c1", "keep this"));
-			assert.doesNotThrow(() => readOpeningPrompt("c1"));
+			assert.doesNotThrow(() => readOpeningPromptEntry("c1"));
 			assert.doesNotThrow(() => clearOpeningPrompt("c1"));
 			if (method !== "removeItem") assert.equal(stashOpeningPrompt("c1", "keep this"), false);
 		});
@@ -109,7 +109,7 @@ describe("new-session create and handover", () => {
 		storage.setItem = setItem;
 		assert.equal(await starter.start({ title: text }, fetchLike), "/chat/chat_1");
 		assert.equal(bodies.length, 1);
-		assert.equal(readOpeningPrompt("chat_1"), text);
+		assert.equal(readOpeningPromptEntry("chat_1")?.text, text);
 	});
 	it("reuses creation even when verifying the first storage write failed", async () => {
 		const starter = new SessionStarter();
@@ -131,7 +131,7 @@ describe("new-session create and handover", () => {
 		await starter.start(picked, fetchLike, "model-a");
 		await starter.start(picked, fetchLike, "model-b");
 		assert.equal(bodies.length, 5);
-		assert.equal(readOpeningPrompt("chat_1"), undefined);
+		assert.equal(readOpeningPromptEntry("chat_1"), undefined);
 	});
 	it("does not stash or navigate on a refused creation or invalid ID", async () => {
 		for (const response of [new Response("unavailable", { status: 503 }), Response.json({}), Response.json({ id: "../bad?prompt=leak" })]) {

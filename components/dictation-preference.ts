@@ -9,6 +9,15 @@ import { notifySettingsSaved, onSettingsSaved } from "@/components/settings-sign
 
 const INITIAL = { language: undefined as DictationLanguage | undefined, saving: false, error: null as string | null };
 
+async function readDictationError(res: Response): Promise<string> {
+	const text = await res.text().catch(() => "");
+	try {
+		const body = JSON.parse(text) as { error?: string };
+		if (body?.error) return body.error;
+	} catch { /* plain text response */ }
+	return text.trim() || `HTTP ${res.status}`;
+}
+
 /** One confirmed preference and one write in flight, shared by every surface.
  * The factory keeps transport tests isolated without a second persistence path.
  */
@@ -33,19 +42,20 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 		reading = Promise.resolve().then(async () => {
 			try {
 				const res = await request("/api/settings");
-				if (!res.ok) throw new Error();
+				if (!res.ok) throw new Error(await readDictationError(res));
 				const body = await res.json() as { settings: UserSettings | null };
-				if (!("settings" in body)) throw new Error();
+				if (!("settings" in body)) throw new Error("Missing settings field in response");
 				const record = sanitizeUserSettings(body.settings);
-				if (body.settings !== null && record === null) throw new Error();
+				if (body.settings !== null && record === null) throw new Error("Invalid dictation settings payload");
 				if (version !== revision) return getLanguage();
 				const language = record?.dictation?.language ?? FACTORY_SETTINGS.dictation.language;
 				needsRead = false;
 				publish({ language, error: null });
 				return language;
-			} catch {
+			} catch (cause) {
 				if (version !== revision) return getLanguage();
-				const message = "Could not load dictation language. Try again.";
+				const detail = cause instanceof Error && cause.message ? cause.message : String(cause);
+				const message = `Could not load dictation language: ${detail}`;
 				publish({ error: message });
 				throw new Error(message);
 			} finally {
@@ -66,16 +76,17 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 					method: "PUT", headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({ language }),
 				});
-				if (!res.ok) throw new Error();
+				if (!res.ok) throw new Error(await readDictationError(res));
 				const body = await res.json() as { settings: UserSettings };
 				const confirmed = body.settings?.dictation?.language;
-				if (!isDictationLanguage(confirmed)) throw new Error();
+				if (!isDictationLanguage(confirmed)) throw new Error("Invalid dictation language returned by server");
 				needsRead = false;
 				publish({ language: confirmed, error: null });
 				saved();
 				return true;
-			} catch {
-				publish({ error: "Could not save dictation language. Try again." });
+			} catch (cause) {
+				const detail = cause instanceof Error && cause.message ? cause.message : String(cause);
+				publish({ error: `Could not save dictation language: ${detail}` });
 				return false;
 			} finally {
 				writing = null;

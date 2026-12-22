@@ -367,7 +367,7 @@ function NodePicker({ label, nodes, value, exclude, onChange }: {
 		<input className={field} aria-label={`${label} · ${t("graph.refactor.search")}`} placeholder={t("graph.refactor.search")} value={search} onChange={(e) => setSearch(e.target.value)} />
 		<label className="block space-y-1 text-xs">{label}<select aria-label={label} className={field} value={value} onChange={(e) => onChange(e.target.value)}>
 			<option value="">{t("graph.refactor.pickNode")}</option>
-			{[nodes.find(({ id }) => id === value), ...matches.slice(0, 60)].flatMap((node) => node ? [
+			{[nodes.find(({ id }) => id === value), ...matches].flatMap((node) => node ? [
 				<option key={node.id} value={node.id}>{node.name || t("graph.refactor.untitled")}{node.statement ? ` · ${node.statement.slice(0, 45)}` : ""}</option>,
 			] : [])}
 		</select></label>

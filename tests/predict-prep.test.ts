@@ -24,7 +24,6 @@ import { runningTurn } from "../src/server/turn-runs.ts";
 import { chatStore } from "../src/store/chats.ts";
 import { jobStore } from "../src/store/jobs.ts";
 import { settingsStore } from "../src/store/settings.ts";
-import { recentTeachingTimings } from "../src/server/teaching-timing.ts";
 
 process.env.OPENROUTER_API_KEY ??= "test-key-presence-gate";
 
@@ -149,7 +148,6 @@ test("Neon consumes prepared material directly and sees both answers and the new
 	const response = await handleChatInput(data.record.id, { type: "answer", toolCallId: data.toolCallId,
 		answer: { ...data.answer, confidence: 90 } }, () => assert.fail("unexpected teacher dispatch"));
 	assert.equal(response.status, 200);
-	assert.equal(recentTeachingTimings().at(-1)?.predictPrep, "direct");
 	invalidatePredictPrep(data.record.id);
 	const reply = chatStore.getChat(data.record.id)!.messages.at(-1);
 	assert.ok(reply?.role === "assistant" && reply.provider === "antigravity");
@@ -318,7 +316,6 @@ test("verified answers wait for the running generation and dispatch live only af
 		if (handle) await new Response(handle.subscribe()).text();
 		assert.equal(requests, timeout ? 1 : 0);
 		assert.equal(signal.aborted, timeout);
-		assert.equal(recentTeachingTimings().at(-1)?.predictPrep, timeout ? "not-ready" : "direct");
 		if (timeout) finish();
 		invalidatePredictPrep(record.id);
 		await flush();

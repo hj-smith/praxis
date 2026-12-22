@@ -234,8 +234,9 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 
 	const [autoWalk, setAutoWalk] = useState(false);
 	const [autoMic, setAutoMic] = useState(true);
-	const [micBlocked, setMicBlocked] = useState(false);
-	const [sttNotice, setSttNotice] = useState(false);
+	const [micBlocked, setMicBlocked] = useState<string | null>(null);
+	const [sttError, setSttError] = useState<string | null>(null);
+	const [speechError, setSpeechError] = useState<string | null>(null);
 	const [isTranscribing, setIsTranscribing] = useState(false);
 	const [isEvaluating, setIsEvaluating] = useState(false);
 	const [typedDraft, setTypedDraft] = useState("");
@@ -249,8 +250,8 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 	autoWalkRef.current = autoWalk;
 	const autoMicRef = useRef(autoMic);
 	autoMicRef.current = autoMic;
-	const micBlockedRef = useRef(micBlocked);
-	micBlockedRef.current = micBlocked;
+	const micBlockedRef = useRef(Boolean(micBlocked));
+	micBlockedRef.current = Boolean(micBlocked);
 	const runTokenRef = useRef(0);
 
 	const speechLang = episode?.speechLang ?? (walkLocale === "zh-CN" ? "zh" : "en");
@@ -269,12 +270,21 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 		const controller = new AbortController();
 		void fetch("/api/speech/voices", { signal: controller.signal })
 			.then(async (res) => {
-				if (!res.ok) return;
+				if (!res.ok) {
+					const text = await res.text().catch(() => "");
+					let detail = text.trim() || `HTTP ${res.status}`;
+					try {
+						const payload = JSON.parse(text) as { detail?: string; error?: string };
+						if (payload.detail || payload.error) detail = payload.detail ?? payload.error!;
+					} catch { /* plain text response */ }
+					throw new Error(detail);
+				}
 				const list = (await res.json()) as WalkVoiceDescriptor[];
 				if (Array.isArray(list)) setAvailableVoices(list);
 			})
-			.catch(() => {
-				/* Offline speech service falls back to DEFAULT_WALK_VOICES / browser speech. */
+			.catch((err: unknown) => {
+				if (controller.signal.aborted) return;
+				setSpeechError(err instanceof Error ? err.message : String(err));
 			});
 		return () => controller.abort();
 	}, []);
@@ -301,7 +311,8 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 			setLitNodeIds(new Set());
 			setChatId(null);
 			setTypedDraft("");
-			setSttNotice(false);
+			setSttError(null);
+			setSpeechError(null);
 		} catch (error) {
 			setLoadError(error instanceof Error ? error.message : String(error));
 		} finally {
@@ -346,7 +357,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 		const attempt = existing ? existing.attempt : 1;
 		setIsEvaluating(true);
 		setLoadError(null);
-		setSttNotice(false);
+		setSttError(null);
 		const token = ++runTokenRef.current;
 
 		try {
@@ -407,7 +418,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 				});
 			} catch (err) {
 				if (!isSpeechCancelled(err)) {
-					/* Keep advancing even if audio output is unavailable. */
+					setSpeechError(err instanceof Error ? err.message : String(err));
 				}
 			}
 
@@ -425,6 +436,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 	}, [chatId, checkpointMap, episode, hostVoices, prefetchSpeech, speed, walkLocale]);
 
 	const startHandsFreeRecording = useCallback(async (checkpoint: WalkCheckpointSegment) => {
+		setSttError(null);
 		try {
 			const blob = await speech.record();
 			setIsTranscribing(true);
@@ -433,25 +445,28 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 				setIsTranscribing(false);
 				const spoken = transcript.text.trim();
 				if (!spoken) {
-					setSttNotice(true);
+					setSttError(walkLocale === "zh-CN" ? "未识别到语音内容" : "Empty transcript");
 					inputRef.current?.focus();
 					return;
 				}
 				setTypedDraft(spoken);
 				await submitCheckpointReply(checkpoint, spoken, "speech", false);
-			} catch {
+			} catch (err) {
 				setIsTranscribing(false);
-				setSttNotice(true);
+				setSttError(err instanceof Error ? err.message : String(err));
 				inputRef.current?.focus();
 			}
 		} catch (err) {
 			if (isSpeechCancelled(err)) return;
+			const reason = err instanceof Error ? err.message : String(err);
 			if (isMicrophoneUnavailable(err)) {
-				setMicBlocked(true);
+				setMicBlocked(reason);
 				inputRef.current?.focus();
+			} else {
+				setSttError(reason);
 			}
 		}
-	}, [speech, submitCheckpointReply]);
+	}, [speech, submitCheckpointReply, walkLocale]);
 	startHandsFreeRef.current = startHandsFreeRecording;
 
 	const speakSegmentAtIndex = useCallback(async (index: number, activeEpisode: WalkEpisode, continueChain: boolean) => {
@@ -471,6 +486,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 			});
 		} catch (err) {
 			if (isSpeechCancelled(err)) return;
+			setSpeechError(err instanceof Error ? err.message : String(err));
 		}
 		if (token !== runTokenRef.current) return;
 
@@ -740,6 +756,8 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 															lang: currentSegment.lang,
 															voice: hostVoices[currentSegment.speaker],
 															speed,
+														}).catch((err: unknown) => {
+															if (!isSpeechCancelled(err)) setSpeechError(err instanceof Error ? err.message : String(err));
 														});
 													}}
 												>
@@ -840,6 +858,8 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 																lang: currentSegment.lang,
 																voice: hostVoices[currentSegment.speaker],
 																speed,
+															}).catch((err: unknown) => {
+																if (!isSpeechCancelled(err)) setSpeechError(err instanceof Error ? err.message : String(err));
 															});
 														}}
 														className="lh-button inline-flex min-h-12 items-center justify-center gap-2 px-4 text-sm"
@@ -870,13 +890,13 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 
 												{micBlocked && (
 													<p role="status" className="text-xs leading-relaxed text-muted-foreground" data-testid="walk-mic-fallback">
-														{copy.micFallbackNotice}
+														{copy.micFallbackNotice} ({micBlocked})
 													</p>
 												)}
 
-												{sttNotice && (
-													<p role="status" className="text-xs leading-relaxed text-muted-foreground">
-														{copy.sttFailedNotice}
+												{sttError && (
+													<p role="alert" data-testid="walk-stt-error" className="text-xs leading-relaxed text-destructive">
+														{copy.sttFailedNotice} ({sttError})
 													</p>
 												)}
 
@@ -917,6 +937,11 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 									{prefetchSpeech.fallback && (
 										<p role="status" className="text-xs text-muted-foreground">
 											{copy.browserSpeechNotice}
+										</p>
+									)}
+									{speechError && (
+										<p role="alert" data-testid="walk-speech-error" className="text-xs text-destructive">
+											{speechError}
 										</p>
 									)}
 								</section>
@@ -980,7 +1005,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 								<button
 									type="button"
 									aria-pressed={autoMic && !micBlocked}
-									disabled={micBlocked}
+									disabled={Boolean(micBlocked)}
 									onClick={() => setAutoMic((v) => !v)}
 									data-testid="walk-automic-toggle"
 									className="lh-button inline-flex min-h-12 items-center gap-2 px-4 text-sm"

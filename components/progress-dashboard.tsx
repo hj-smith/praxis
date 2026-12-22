@@ -51,6 +51,15 @@ function PerformanceRows({ rows }: { rows: Array<LearnerPerformance & { id: stri
 	);
 }
 
+async function readProgressError(response: Response, fallback: string): Promise<string> {
+	const text = await response.text().catch(() => "");
+	try {
+		const body = JSON.parse(text) as { error?: string };
+		if (body?.error) return body.error;
+	} catch { /* plain text response */ }
+	return text.trim() || `${fallback} (HTTP ${response.status})`;
+}
+
 export function ProgressDashboard() {
 	const t = useT();
 	const { locale } = useI18n();
@@ -67,12 +76,13 @@ export function ProgressDashboard() {
 				fetch("/api/profile", { cache: "no-store" }),
 				fetch("/api/review", { cache: "no-store" }),
 			]);
-			if (!profileResponse.ok || !reviewResponse.ok) throw new Error(t("review.loadFailed"));
+			if (!profileResponse.ok) throw new Error(await readProgressError(profileResponse, t("review.loadFailed")));
+			if (!reviewResponse.ok) throw new Error(await readProgressError(reviewResponse, t("review.loadFailed")));
 			const profile = await profileResponse.json() as LearnerProfile;
 			const review = await reviewResponse.json() as ReviewSnapshot;
 			setData({ profile, review });
-		} catch {
-			setError(t("review.loadFailed"));
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : t("review.loadFailed"));
 		}
 	}, [t]);
 	useEffect(() => { void refresh(); }, [refresh]);
@@ -97,8 +107,8 @@ export function ProgressDashboard() {
 				...(item.language ? { language: item.language } : {}),
 			}, fetch);
 			router.push(path);
-		} catch {
-			setError(t("review.startFailed"));
+		} catch (cause) {
+			setError(cause instanceof Error && cause.message ? cause.message : t("review.startFailed"));
 		} finally {
 			setStarting(null);
 		}

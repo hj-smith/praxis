@@ -2,7 +2,7 @@ import { z } from "zod";
 import { InvalidSessionNoteIdError, readSessionNote, writeSessionNote } from "@/src/store/session-notes";
 
 const putNoteSchema = z.object({
-	content: z.string().max(1_000_000),
+	content: z.string(),
 });
 
 function errorResponse(error: unknown): Response {

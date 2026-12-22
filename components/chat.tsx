@@ -548,26 +548,36 @@ export function Chat({
 	const [titleText, setTitleText] = useState(title);
 	const [renaming, setRenaming] = useState(false);
 	const [titleDraft, setTitleDraft] = useState("");
+	const [renameError, setRenameError] = useState<string | null>(null);
 	const titleInputRef = useRef<HTMLInputElement | null>(null);
 
 	const commitRename = useCallback(
 		async (next: string) => {
 			setRenaming(false);
-			const t = next.trim();
-			if (t === titleText) return;
+			const trimmed = next.trim();
+			if (trimmed === titleText) return;
+			setRenameError(null);
 			try {
 				const res = await fetch(`/api/chats/${chatId}`, {
 					method: "PUT",
 					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ title: t }),
+					body: JSON.stringify({ title: trimmed }),
 				});
-				if (!res.ok) throw new Error(`rename failed: ${res.status}`);
-				setTitleText(t);
+				if (!res.ok) {
+					const text = await res.text().catch(() => "");
+					let detail = text.trim() || `HTTP ${res.status}`;
+					try {
+						const body = JSON.parse(text) as { error?: string };
+						if (body?.error) detail = body.error;
+					} catch { /* plain text response */ }
+					throw new Error(detail);
+				}
+				setTitleText(trimmed);
 				window.dispatchEvent(
-					new CustomEvent("lh:chat-renamed", { detail: { id: chatId, title: t } }),
+					new CustomEvent("lh:chat-renamed", { detail: { id: chatId, title: trimmed } }),
 				);
 			} catch (err) {
-				console.error("rename failed:", err); // keep the old title
+				setRenameError(err instanceof Error ? err.message : String(err));
 			}
 		},
 		[chatId, titleText],
@@ -2174,6 +2184,14 @@ export function Chat({
 						<ChevronDownIcon className="size-4" />
 					</button>
 				</TopBar>
+				{renameError && (
+					<div role="alert" data-testid="rename-error" className="flex items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
+						<span className="min-w-0 break-words">{renameError}</span>
+						<button type="button" onClick={() => setRenameError(null)} className="shrink-0 underline hover:opacity-80">
+							{t("settings.dismiss")}
+						</button>
+					</div>
+				)}
 				{graphJourney && <GraphJourneyBar journey={graphJourney} />}
 				{lessonSourceId && <nav className="lh-no-drag flex min-h-11 shrink-0 items-center border-b px-3 text-sm sm:px-5">
 					<Link href={sourceStudyHref(lessonSourceId)} className="flex min-h-11 items-center font-medium hover:underline" prefetch={false}>

@@ -11,8 +11,6 @@ import { Toggle } from "./controls";
 import { useNativeSubscriptionBridge, isSubscriptionUnavailableError, subscriptionError, subscriptionStatusError } from "./subscription-client";
 import type { CloseOutcome } from "@/components/interaction-layers";
 
-export const COPILOT_POLICY_NOTICE = "Pi's native Copilot sign-in may enable additional models whose policy is not yet configured. Models explicitly disabled by policy are not enabled. Organization restrictions still apply.";
-export const SUBSCRIPTION_BACKGROUND_HINT = "Allow Praxis helper agents and automatic follow-ups to use this connection.";
 export function subscriptionNotice(label: string, web = false, t: T = englishT): string { return t("settings.subscriptionNotice", { provider: label, location: t(web ? "settings.subscriptionWeb" : "settings.subscriptionLocal") }); }
 export function subscriptionDisconnectCopy(label: string, web = false, t: T = englishT): string { return t("settings.subscriptionDisconnect", { provider: label, location: t(web ? "settings.subscriptionMachine" : "settings.subscriptionDevice") }); }
 export function emptySubscriptionStatus(providerId: NativeSubscriptionProviderId): NativeSubscriptionStatus { return { providerId, available: false, connected: false, pending: false, allowBackgroundUse: true, connectionId: null, epoch: 0, authorityRevision: 0, revision: 0 }; }

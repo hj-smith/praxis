@@ -49,12 +49,12 @@ describe("explicit plugin chrome", () => {
 		assert.equal(placedPluginActions([p], own)[0]?.busy, true);
 	});
 
-	it("disabled callbacks get the exact context, booleans work, broken predicates fail closed", () => {
+	it("disabled callbacks get the exact context, booleans work, and broken predicates remain actionable", () => {
 		const p = plugin().actions[0]!;
 		assert.equal(pluginActionDisabled(p, sidebar), false);
 		assert.equal(pluginActionDisabled({ ...p, disabled: true }, sidebar), true);
 		assert.equal(pluginActionDisabled({ ...p, disabled: context => context === sidebar }, sidebar), true);
-		assert.equal(pluginActionDisabled({ ...p, disabled() { throw Error("broken"); } }, sidebar), true);
+		assert.equal(pluginActionDisabled({ ...p, disabled() { throw Error("broken"); } }, sidebar), false);
 	});
 
 	it("whole buttons adapt to actual width and reserve overflow; no count threshold", () => {

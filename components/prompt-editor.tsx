@@ -46,8 +46,7 @@ export function PromptEditor({
 	}, []);
 
 	const trimmed = draft.trim();
-	const unchanged = trimmed === target.text.trim();
-	const canSave = !submitting && trimmed.length > 0 && !unchanged;
+	const canSave = !submitting && (trimmed.length > 0 || target.hasAttachments);
 
 	const submit = async () => {
 		if (!canSave) return;

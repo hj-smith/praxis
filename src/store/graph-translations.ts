@@ -65,7 +65,7 @@ export function readGraphTranslations(file = GRAPH_TRANSLATIONS_FILE): GraphTran
 	} catch (error) {
 		fileCache().delete(file);
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, languages: {} };
-		return { version: 1, languages: {} };
+		throw error;
 	}
 	const cached = fileCache().get(file);
 	if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {

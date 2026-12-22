@@ -8,9 +8,9 @@ const candidate = (pluginId: string, actionId = "draw", scope: unknown = { sessi
 });
 const core = new Map([["mod+d", "Toggle dictation"]]);
 
-test("plugin shortcuts accept canonical modified single chords and function keys only", () => {
-	for (const binding of ["mod+d", "alt+shift+x", "mod+alt+shift+arrowdown", "f1", "f24", "shift+f3", "mod++", "mod+,", "mod+ "]) assert.equal(isPluginShortcutBinding(binding), true, binding);
-	for (const binding of ["", "d", "?", "arrowdown", "shift+d", "mod+enter", "alt+tab", "mod+escape", "Escape", "ctrl+d", "cmd+d", "mod+shift", "f25", "mod+d mod+x", "shift+mod+d", "mod+unidentified", "mod+space"]) assert.equal(isPluginShortcutBinding(binding), false, binding);
+test("plugin shortcuts accept canonical single keys, modified chords, and function keys while rejecting reserved keys", () => {
+	for (const binding of ["d", "?", "arrowdown", "shift+d", "mod+d", "alt+shift+x", "mod+alt+shift+arrowdown", "f1", "f24", "shift+f3", "mod++", "mod+,", "mod+ "]) assert.equal(isPluginShortcutBinding(binding), true, binding);
+	for (const binding of ["", "escape", "tab", "enter", "mod+enter", "alt+tab", "mod+escape", "Escape", "ctrl+d", "cmd+d", "mod+shift", "f25", "mod+d mod+x", "shift+mod+d", "mod+unidentified", "mod+space"]) assert.equal(isPluginShortcutBinding(binding), false, binding);
 });
 
 test("shortcut scope is explicit, validated and detached from author arrays", () => {
@@ -20,7 +20,7 @@ test("shortcut scope is explicit, validated and detached from author arrays", ()
 	assert.deepEqual(definition, { scope: { sessions: ["teaching"], views: ["board"] } });
 	assert.equal(Object.isFrozen(definition), false); assert.equal(Object.isFrozen(definition.scope), false);
 	assert.deepEqual(preparePluginShortcut({ scope: "app" }), { scope: "app" });
-	for (const value of [{}, { scope: {} }, { scope: { sessions: [] } }, { scope: "global" }, { scope: { sessions: ["quiz"] } }, { scope: { views: [""] } }, { scope: "app", defaultBinding: "d" }, { scope: "app", defaultBinding: "" }]) assert.throws(() => preparePluginShortcut(value), /shortcut/i);
+	for (const value of [{}, { scope: {} }, { scope: { sessions: [] } }, { scope: "global" }, { scope: { sessions: ["quiz"] } }, { scope: { views: [""] } }, { scope: "app", defaultBinding: "enter" }, { scope: "app", defaultBinding: "" }]) assert.throws(() => preparePluginShortcut(value), /shortcut/i);
 });
 
 test("scope overlap is static and plugin view IDs are owner-scoped", () => {

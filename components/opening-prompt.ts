@@ -6,7 +6,6 @@ import type { ClipboardImageDraft } from "./clipboard-images.ts";
  * count so a new document can explain the loss without sending a partial draft.
  */
 export const OPENING_PROMPT_FAILURE = "Couldn’t open the session. Your message is still here. Try sending again.";
-export const OPENING_IMAGES_LOST = "Your pasted images didn’t carry over. Paste them again to include them in your message.";
 
 export interface OpeningPrompt {
 	text: string;
@@ -70,10 +69,6 @@ function readStoredOpeningPrompt(id: string): OpeningPrompt | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-export function readOpeningPrompt(id: string): string | undefined {
-	return readOpeningPromptEntry(id)?.text;
 }
 
 export function clearOpeningPrompt(id: string): boolean {

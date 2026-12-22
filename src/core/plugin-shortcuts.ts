@@ -32,7 +32,6 @@ export function isPluginShortcutBinding(binding: unknown): binding is string {
 	const key = parts[4]!;
 	if (["escape", "tab", "enter"].includes(key)) return false;
 	const functionKey = /^f(?:[1-9]|1\d|2[0-4])$/.test(key);
-	if (!parts[1] && !parts[2]) return functionKey;
 	return functionKey || /^[!-~]$/.test(key) && key === key.toLowerCase() ||
 		["arrowup", "arrowdown", "arrowleft", "arrowright", "backspace", "delete", "home", "end", "pageup", "pagedown", "insert", " "].includes(key);
 }

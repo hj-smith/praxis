@@ -136,6 +136,7 @@ function WordCard({ request, source, lang, onClose }: { request: WordRequest; so
 	}, [request.rect, result, failed, saving, speech.error]);
 
 	const wordLang = target ?? result?.lang ?? lang;
+	const effectiveLang = wordLang || guessLanguage(word, target, locale) || locale;
 	const draftMeaning = meaning ?? (result?.meaning || result?.translation || "");
 	const save = async () => {
 		setMeaning(draftMeaning);
@@ -143,7 +144,7 @@ function WordCard({ request, source, lang, onClose }: { request: WordRequest; so
 		try {
 			await languageJson("/api/language/notebook", {
 				method: "POST", headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ word, lang: wordLang, meaning: draftMeaning, sentence, source, native: locale }),
+				body: JSON.stringify({ word, lang: effectiveLang, meaning: draftMeaning, sentence, source, native: locale }),
 			});
 			setSaving("done");
 		} catch (error) {
@@ -192,7 +193,7 @@ function WordCard({ request, source, lang, onClose }: { request: WordRequest; so
 					{saving === "error" && <p role="alert" className="text-destructive">{t("words.saveFailed")} {saveError}</p>}
 					<div className="flex justify-end gap-2">
 						<button type="button" className="lh-button" onClick={onClose}>{t("words.cancel")}</button>
-						<button type="button" className="lh-button lh-button-primary" data-testid="word-save" disabled={saving === "busy" || !wordLang} onClick={() => void save()}>
+						<button type="button" className="lh-button lh-button-primary" data-testid="word-save" disabled={saving === "busy"} onClick={() => void save()}>
 							{saving === "busy" ? t("words.saving") : t("words.saveButton")}
 						</button>
 					</div>
