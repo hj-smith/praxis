@@ -7,16 +7,18 @@ import type { ChatRecord } from "../core/contracts/chat.ts";
 import { planDate } from "../core/daily-plan.ts";
 import { emit, subscribe } from "../core/events.ts";
 import { activeProblemOf, needsContinuation, type GraphContextPick } from "../core/native-messages.ts";
-import { reviewEventsOf, type ReviewSnapshot } from "../core/review.ts";
+import type { QuickReviewCard } from "../core/quick-review-card.ts";
+import { REVIEW_DEFAULTS, reviewEventsOf, type ReviewSnapshot } from "../core/review.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { readJsonIfExists } from "../store/read-file.ts";
 import { moveChat } from "../store/chats.ts";
 import { handleChatRequest } from "./chat-handler.ts";
 import { providerKeyPresent } from "./keys.ts";
+import { pregenerateQuickCards, type QuickCardGenerator } from "./quick-review.ts";
 import { reviewEvidence, scheduledEvidence } from "./review-evidence.ts";
-import { createSeededSession, sessionModelDefault } from "./session-creation.ts";
+import { createSeededSession } from "./session-creation.ts";
 import { isReview } from "./session-title.ts";
-import { stores } from "./stores.ts";
+import { effectiveSettings, stores } from "./stores.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 
 interface ReviewSession {
@@ -38,6 +40,7 @@ const globals = globalThis as typeof globalThis & { __lhReviewPreparation?: {
 	locale?: Locale;
 	timer?: ReturnType<typeof setTimeout>;
 	starting: Map<string, Promise<Response>>;
+	preparing?: Promise<QuickReviewCard[]>;
 } };
 const worker: NonNullable<typeof globals.__lhReviewPreparation> = globals.__lhReviewPreparation ??= { starting: new Map() };
 
@@ -76,7 +79,7 @@ function answeredIn(chat: ChatRecord) {
 	});
 }
 
-function reconcile(snapshot: ReviewSnapshot, chats: ChatRecord[], now: number) {
+export function reconcile(snapshot: ReviewSnapshot, chats: ChatRecord[], now: number) {
 	const entries = sessions();
 	const byId = new Map(entries.map((entry) => [entry.id, entry]));
 	const today = planDate(now);
@@ -210,28 +213,29 @@ export async function openReview(groupKey: string | undefined, locale: Locale, p
 	return { id: entry.id };
 }
 
-export async function prepareReview(submit = handleChatRequest) {
-	const now = Date.now();
-	const evidence = reviewEvidence();
-	const snapshot = scheduledEvidence(evidence, now);
-	const { entries, currentEntries } = reconcile(snapshot, evidence.chats, now);
-	const hidden = entries.find((entry) => !entry.opened);
-	// A protected overnight preparation still occupies the one hidden slot.
-	if (hidden && !currentEntries.includes(hidden)) return;
-	const group = snapshot.groups.find((candidate) => candidate.due > 0 && candidate.picks.length > 0
-		&& (hidden ? candidate.key === hidden.groupKey : !currentEntries.some((entry) => entry.groupKey === candidate.key)));
-	if (!group || (hidden && (worker.starting.has(hidden.id) || isTurnRunning(hidden.id)))) return;
-	const chat = hidden && stores.chatStore.getChat(hidden.id);
-	const resume = resumeOpening(chat);
-	if (chat?.messages.some((message) => message.role === "user") && !resume) return;
-	const model = hidden ? chat?.settings?.model : sessionModelDefault("practice", group.language)?.model;
-	if (!model || !connectionBackgroundAllowed(model.provider) || !providerKeyPresent(model.provider)) return;
-	const locale = resolveLocale(stores.settingsStore.readSettings()?.appearance?.language ?? "auto",
-		worker.locale ?? Intl.DateTimeFormat().resolvedOptions().locale);
-	const entry = hidden ?? createReview(entries, group, locale, false);
-	const start = startOpening(entry, submit, resume);
-	if (!hidden) emit("chats-changed", {});
-	await start;
+/** Warm up atomic quick-review cards for the top due nodes without creating legacy dialogue sessions. */
+export async function prepareReview(options: { generate?: QuickCardGenerator } = {}): Promise<QuickReviewCard[]> {
+	if (worker.preparing) return worker.preparing;
+	const run = (async () => {
+		const now = Date.now();
+		const evidence = reviewEvidence();
+		const snapshot = scheduledEvidence(evidence, now);
+		reconcile(snapshot, evidence.chats, now);
+		const dueNodeIds = [...snapshot.dueReviews, ...snapshot.dueNew]
+			.map((item) => item.id)
+			.filter((id, index, all) => all.indexOf(id) === index)
+			.slice(0, REVIEW_DEFAULTS.perSession);
+		if (dueNodeIds.length === 0) return [];
+		if (!options.generate) {
+			const model = effectiveSettings().models.cheap;
+			if (!model || !connectionBackgroundAllowed(model.provider) || !providerKeyPresent(model.provider)) return [];
+		}
+		return pregenerateQuickCards(dueNodeIds, options);
+	})().finally(() => {
+		if (worker.preparing === run) worker.preparing = undefined;
+	});
+	worker.preparing = run;
+	return run;
 }
 
 export function scheduleReviewPreparation() {

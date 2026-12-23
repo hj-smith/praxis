@@ -207,7 +207,30 @@ export function ReviewButton() {
 				<Popover.Content side={mobile ? "bottom" : "right"} align="start" sideOffset={8} collisionPadding={12}
 					aria-label={t("lang.review.choose")}
 					className="z-50 rounded-lg border bg-background p-2 text-foreground shadow-md sm:w-[min(18rem,calc(100vw-1.5rem))] max-sm:fixed max-sm:inset-x-3 max-sm:bottom-[max(12px,env(safe-area-inset-bottom))] max-sm:max-h-[70dvh] max-sm:overflow-y-auto max-sm:[&_button]:min-h-11">
-					{available.length > 0 && <div><p className="px-2 py-2 text-xs font-medium text-muted-foreground">{t("review.deepPractice")}</p><ReviewGroups groups={groups} busy={busy} onSelect={(group) => void start(group)} /></div>}
+					{available.length > 0 && (
+						<div>
+							<p className="px-2 py-2 text-xs font-medium text-muted-foreground">{t("review.deepPractice")}</p>
+							<ReviewGroups
+								groups={groups}
+								busy={busy}
+								onSelect={(group) => {
+									setOpen(false);
+									router.push(quickReviewHref(5, group.key));
+								}}
+							/>
+							<div className="mt-1 border-t border-border pt-1">
+								<button
+									type="button"
+									disabled={busy}
+									data-testid="review-dialogue-fallback"
+									onClick={() => void start(available[0]!)}
+									className="w-full rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+								>
+									{t("review.switchToDialogue")}
+								</button>
+							</div>
+						</div>
+					)}
 					{available.length === 0 && teaching.length === 0 && (
 						<p className="px-2 py-1 text-sm">{error ?? (snapshot ? reviewHint(snapshot, t, locale) : t("review.loading"))}</p>
 					)}

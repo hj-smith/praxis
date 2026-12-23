@@ -34,7 +34,7 @@ export interface TodayActionsResponse {
 export interface TodayActionPlanningInput {
 	budgetMinutes: TodayBudgetMinutes;
 	review?: Pick<ReviewSnapshot, "dueReviews" | "dueNew" | "scheduled">;
-	pendingSessions?: readonly Pick<ChatSummary, "id" | "title" | "updatedAt" | "pendingQuestion" | "pendingProblem" | "completed">[];
+	pendingSessions?: readonly (Pick<ChatSummary, "id" | "title" | "updatedAt" | "pendingQuestion" | "pendingProblem" | "completed"> & Partial<Pick<ChatSummary, "kind">>)[];
 	sourceActions?: readonly TodayAction[];
 	microLessons?: readonly TodayAction[];
 	deepPractices?: readonly TodayAction[];
@@ -127,25 +127,41 @@ function fallbackAlternatives(budget: TodayBudgetMinutes, input: TodayActionPlan
 	return [light, source].slice(0, 2);
 }
 
+function isLegacySpacedReviewSession(session: { title?: string; kind?: string }): boolean {
+	const title = (session.title ?? "").trim();
+	if (/^(间隔复习|Spaced review)/i.test(title)) return true;
+	return session.kind === "practice" && title.includes("间隔复习");
+}
+
 /** Route one small time budget to one finishable action and at most two alternatives. */
 export function planTodayActions(input: TodayActionPlanningInput): TodayActionsResponse {
 	const budgetMinutes: TodayBudgetMinutes = input.budgetMinutes === 15 || input.budgetMinutes === 30 ? input.budgetMinutes : 5;
 	const routedInput = { ...input, budgetMinutes };
+	const dueCount = dueItems(routedInput).length;
 	const pending = [...(input.pendingSessions ?? [])]
 		.filter((session) => !session.completed && (session.pendingQuestion || session.pendingProblem))
 		.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-	const primary = pending[0] ? resumeAction(pending[0]) : defaultAction(budgetMinutes, routedInput);
+	const deferLegacyReview = budgetMinutes === 5 && dueCount > 0;
+	const primaryCandidate = pending.find((session) => !deferLegacyReview || !isLegacySpacedReviewSession(session));
+	const demotedLegacy = primaryCandidate
+		? []
+		: pending.filter((session) => deferLegacyReview && isLegacySpacedReviewSession(session));
+	const primary = primaryCandidate ? resumeAction(primaryCandidate) : defaultAction(budgetMinutes, routedInput);
 	const alternatives = [
+		...demotedLegacy.map(resumeAction),
 		...fallbackAlternatives(budgetMinutes, routedInput),
 		...(input.microLessons ?? []),
 		...(input.deepPractices ?? []),
-	].filter((action, index, all) => action.id !== primary.id && all.findIndex((candidate) => candidate.id === action.id) === index)
+	].filter((action, index, all) =>
+		action.id !== primary.id
+		&& !(primary.kind === "light-review" && action.kind === "light-review")
+		&& all.findIndex((candidate) => candidate.id === action.id) === index)
 		.slice(0, 2);
 	return {
 		budgetMinutes,
 		primary,
 		alternatives,
-		dueCount: dueItems(input).length,
+		dueCount,
 		reviewEstimatedMinutes: reviewMinutes(input),
 	};
 }

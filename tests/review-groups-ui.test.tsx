@@ -5,9 +5,21 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
-import { ReviewButton, ReviewGroups, reviewHint, reviewSessionBody, reviewLessonBody, startReviewGroup } from "../components/review-button.tsx";
-import { ReviewRound } from "../components/companion/review-round.tsx";
-import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
+const prevDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+const prevWin = Object.getOwnPropertyDescriptor(globalThis, "window");
+if (!globalThis.document) {
+	const bootDom = parseHTML("<!doctype html><html><body></body></html>");
+	Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: bootDom.document });
+	if (!globalThis.window) Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: bootDom.window });
+}
+const { ReviewButton, ReviewGroups, reviewHint, reviewSessionBody, reviewLessonBody, startReviewGroup } = await import("../components/review-button.tsx");
+const { ReviewRound } = await import("../components/companion/review-round.tsx");
+const { mountPluginChrome } = await import("./helpers/plugin-chrome.tsx");
+if (prevDoc) Object.defineProperty(globalThis, "document", prevDoc);
+else Reflect.deleteProperty(globalThis, "document");
+if (prevWin) Object.defineProperty(globalThis, "window", prevWin);
+else Reflect.deleteProperty(globalThis, "window");
 import type { CompanionItem } from "../src/core/companion-review.ts";
 import { createT, I18nProvider } from "../lib/i18n/index.ts";
 import type { ReviewItem, ReviewSnapshot } from "../src/core/index.ts";
@@ -128,8 +140,16 @@ it("shows the next scheduled review time when nothing is due", () => {
 });
 
 function reviewMedia() {
-	Object.assign(globalThis, { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
-	return () => { Reflect.deleteProperty(globalThis, "matchMedia"); };
+	const prevResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+	Object.assign(globalThis, {
+		matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+		ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+	});
+	return () => {
+		Reflect.deleteProperty(globalThis, "matchMedia");
+		if (prevResizeObserver) Object.defineProperty(globalThis, "ResizeObserver", prevResizeObserver);
+		else Reflect.deleteProperty(globalThis, "ResizeObserver");
+	};
 }
 
 it("opens the zero-wait quick review surface from the sidebar primary button even with zero due items", async () => {
@@ -201,6 +221,46 @@ for (const status of ["preparing", "ready"] as const) {
 		} finally { await fixture.close(); }
 	});
 }
+
+it("routes dropdown group clicks to quick review and keeps dialogue practice as a bottom fallback", async () => {
+	const pushed: string[] = [];
+	let postBody: unknown = null;
+	const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push(href: string) { pushed.push(href); }, replace() {}, async prefetch() {} };
+	const view = snapshot({ groups });
+	const fixture = await mountPluginChrome({ activate() {} }, <I18nProvider initialLocale="zh-CN">
+		<AppRouterContext.Provider value={router}><ReviewButton /></AppRouterContext.Provider>
+	</I18nProvider>, {
+		prepareDom: reviewMedia,
+		fetch: async (url, init) => {
+			assert.equal(url, "/api/review");
+			if (init?.method === "POST") {
+				postBody = JSON.parse(String(init.body));
+				return Response.json({ id: "c_dialogue" });
+			}
+			return Response.json(view);
+		},
+	});
+	try {
+		const chevron = fixture.document.querySelector<HTMLButtonElement>(`button[aria-label="${createT("zh-CN")("lang.review.choose")}"]`)!;
+		await fixture.click(chevron);
+		const bodyText = fixture.document.body.textContent ?? "";
+		assert.match(bodyText, /按分组轻复习（3–5 分钟短卡）/);
+		assert.doesNotMatch(bodyText, /深度专项演练（原对话练习）/);
+
+		const groupButton = fixture.document.querySelector<HTMLButtonElement>('[data-review-group="lang:zh-CN"]')!;
+		await fixture.click(groupButton);
+		assert.deepEqual(pushed, ["/review?budget=5&groupKey=lang%3Azh-CN"]);
+		assert.equal(postBody, null);
+		assert.equal(fixture.document.querySelector('[data-testid="review-groups"]'), null);
+
+		await fixture.click(chevron);
+		const fallback = fixture.document.querySelector<HTMLButtonElement>('[data-testid="review-dialogue-fallback"]')!;
+		assert.match(fallback.textContent ?? "", /改用对话式专项演练/);
+		await fixture.click(fallback);
+		assert.deepEqual(postBody, { groupKey: "lang:zh-CN", locale: "zh-CN" });
+		assert.deepEqual(pushed, ["/review?budget=5&groupKey=lang%3Azh-CN", "/chat/c_dialogue"]);
+	} finally { await fixture.close(); }
+});
 
 it("starts another round with an unsaved question and PATCHes a saved grade and miss reason", async () => {
 	let rounds = 0, recorded = 0, eventId = "";

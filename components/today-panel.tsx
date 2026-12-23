@@ -61,9 +61,17 @@ export function nextReviewTime(snapshot: ReviewSnapshot | null): Date | null {
 }
 
 /** Pure: the session most worth returning to — one waiting on the learner
- *  first, otherwise the most recently active unfinished one. */
+ *  first, otherwise the most recently active unfinished one. Legacy spaced-review
+ *  dialogue sessions are skipped here so learners return to normal lessons or
+ *  use the zero-wait quick review deck instead. */
 export function sessionToContinue(chats: readonly ChatListItem[]): ChatListItem | null {
-	const unfinished = chats.filter((chat) => !chat.completed);
+	const unfinished = chats.filter((chat) => {
+		if (chat.completed) return false;
+		const title = (chat.title ?? "").trim();
+		if (/^(?:间隔复习|spaced review)\b/i.test(title)) return false;
+		if (chat.kind === "practice" && title.includes("间隔复习")) return false;
+		return true;
+	});
 	const waiting = unfinished.find((chat) => chat.pendingQuestion || chat.pendingProblem);
 	return waiting ?? unfinished.find((chat) => chat.messageCount > 0) ?? null;
 }

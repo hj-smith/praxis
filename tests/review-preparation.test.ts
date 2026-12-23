@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, it } from "node:test";
-import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { seedCompanionReview } from "./helpers/companion-review-fixture.ts";
 import type { GraphContextPick, LhMessage } from "../src/core/native-messages.ts";
 import type { ChatRecord } from "../src/core/contracts/chat.ts";
@@ -19,15 +19,12 @@ const { GET: readChat } = await import("../app/api/chats/[id]/route.ts");
 const { GET: readDetail } = await import("../app/api/graph/nodes/[id]/detail/route.ts");
 const { chatStore, moveChat } = await import("../src/store/chats.ts");
 const { writeSettings } = await import("../src/store/settings.ts");
-const { handleChatRequest } = await import("../src/server/chat-handler.ts");
 const { reviewView } = await import("../src/server/review.ts");
-const { prepareReview } = await import("../src/server/review-preparation.ts");
-const { runningTurn } = await import("../src/server/turn-runs.ts");
+const { getQuickReviewQueue } = await import("../src/server/quick-review.ts");
+const { quickReviewCardStore } = await import("../src/store/quick-review-cards.ts");
+const { prepareReview, reconcile } = await import("../src/server/review-preparation.ts");
 const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
-const { createPracticeAgent } = await import("../src/agent/teacher-agent.ts");
-const { createT } = await import("../lib/i18n/translate.ts");
-const { reviewSessionBody } = await import("../components/review-session.ts");
-const { activeProblemOf, newGraphContextMessage, newThinkingMessage } = await import("../src/core/native-messages.ts");
+const { newGraphContextMessage, newThinkingMessage } = await import("../src/core/native-messages.ts");
 
 const model = { provider: "openai", id: "gpt-4" };
 writeSettings({ version: 1, appearance: { language: "zh-CN" }, models: { strong: { model, thinkingLevel: "off" } } });
@@ -43,105 +40,80 @@ const open = async (preparedId?: string) => {
 	return response.json();
 };
 
-function scriptedReview(target: string, beforeAdmission?: Promise<void>) {
-	const faux = createFauxCore({});
-	faux.setResponses([fauxAssistantMessage([fauxToolCall("problem", {
-		statement: "用自己的话解释这个知识点。", mode: "recall", target: [target], modelSolution: "给出定义和一个例子。",
-	})], { stopReason: "toolUse" })]);
-	const requests: { chatId: string; input: { text: string } }[] = [];
-	const submit = async (request: Request) => {
-		const body = await request.clone().json() as typeof requests[number];
-		requests.push(body);
-		await beforeAdmission;
-		return handleChatRequest(request, (opts) => createPracticeAgent({ chatId: body.chatId, chatStore }, {
-			...opts, engine: { model: faux.getModel(), streamFn: faux.streamSimple },
-		}), undefined, async () => []);
+function fakeCardGenerator(seen: string[]) {
+	return async (node: { id: string; name: string }) => {
+		seen.push(node.id);
+		return {
+			cards: [
+				{
+					kind: "perturbation",
+					prompt: `如果改变了 ${node.name} 的一个前提，结论会如何变化？`,
+					answer: "前提失效时原结论不再成立。",
+					takeaways: ["先核对成立前提", "注意边界条件"],
+					estimatedSeconds: 20,
+					invokedPremiseIds: [],
+				},
+				{
+					kind: "boundary",
+					prompt: `${node.name} 在极端条件下是否仍然适用？`,
+					answer: "超出适用边界后需要改用对应近似。",
+					takeaways: ["区分适用域", "避免越界外推"],
+					estimatedSeconds: 20,
+					invokedPremiseIds: [],
+				},
+			],
+		};
 	};
-	return { requests, submit };
 }
 
-async function settled(id: string) {
-	const handle = runningTurn(id);
-	if (handle) await new Response(handle.subscribe()).text();
-}
-
-it("does not start a turn without due propositions", async () => {
-	const fake = scriptedReview("n_review_0");
-	await prepareReview(fake.submit);
-	assert.equal(fake.requests.length, 0);
+it("does not generate cards or create sessions without due propositions", async () => {
+	const seen: string[] = [];
+	const cards = await prepareReview({ generate: fakeCardGenerator(seen) });
+	assert.deepEqual(cards, []);
+	assert.deepEqual(seen, []);
 	assert.equal((await get()).prepared, null);
 	assert.deepEqual(await listed(true), []);
 });
 
-it("prepares exactly once, persists the same opening and context, and reveals the ready chat on click", async () => {
-	const { nodes } = seedCompanionReview(data, 2);
-	const group = reviewView().groups[0]!;
-	const body = reviewSessionBody(group, createT("zh-CN"), "zh-CN");
-	const fake = scriptedReview(nodes[0]!.id);
-	await Promise.all([prepareReview(fake.submit), prepareReview(fake.submit), prepareReview(fake.submit)]);
-	assert.equal(fake.requests.length, 1);
-	const { chatId, input } = fake.requests[0]!;
-	await settled(chatId);
-	assert.equal(input.text, body.title);
-	const record = chatStore.getChat(chatId)!;
-	assert.deepEqual(record.settings, { model, thinkingLevel: "off" });
-	const marker = record.messages[0]!;
-	assert.ok(marker.role === "custom");
-	assert.deepEqual(marker.details, { propositions: body.graphContext.propositions, chains: ["Topic 0 (no premises)", "Topic 1 (no premises)"] });
-	assert.ok(activeProblemOf(record.messages), "the real practice record has a clean posed problem");
-	assert.deepEqual((await get()).prepared, { id: chatId, groupKey: "knowledge", status: "ready" });
-	assert.ok(!(await listed()).includes(chatId));
-	assert.ok(!(await listed(true)).includes(chatId));
+it("warms up atomic quick-review cards for top 8 due nodes without creating legacy dialogue sessions", async () => {
+	const { nodes } = seedCompanionReview(data, 10);
+	const expectedIds = nodes.slice(0, 8).map((node) => node.id);
+	const seen: string[] = [];
+	await Promise.all([
+		prepareReview({ generate: fakeCardGenerator(seen) }),
+		prepareReview({ generate: fakeCardGenerator(seen) }),
+		prepareReview({ generate: fakeCardGenerator(seen) }),
+	]);
+	assert.equal(seen.length, 8);
+	assert.deepEqual([...seen].sort(), [...expectedIds].sort());
+	assert.equal(quickReviewCardStore.read().length, 16);
+	const queue = getQuickReviewQueue({ budgetMinutes: 5 });
+	assert.ok(queue.cards.length > 0);
+	assert.ok(queue.cards.every((card) => expectedIds.includes(card.nodeId) ? card.source === "prepared" : true));
+	assert.equal((await get()).prepared, null);
+	assert.deepEqual((await listed(true)).sort(), ["language", "topic-a", "topic-b"]);
+	assert.equal(chatStore.listChats().filter((chat) => chat.kind === "practice").length, 0);
 
-	// One selected proposition was reviewed elsewhere. The intersection still has one due proposition.
-	fs.writeFileSync(file, `${JSON.stringify(nodes[0])}\n`);
-	await prepareReview(fake.submit);
-	assert.equal(fake.requests.length, 1);
-	assert.deepEqual(await open(chatId), { id: chatId });
-	assert.ok((await listed()).includes(chatId));
-	assert.equal(chatStore.getChat(chatId)?.trashedAt, undefined);
-	chatStore.deleteChat(chatId);
+	// Already cached nodes (2 cards each) are not regenerated on a subsequent run.
+	const secondRun: string[] = [];
+	await prepareReview({ generate: fakeCardGenerator(secondRun) });
+	assert.deepEqual(secondRun, []);
+	fs.rmSync(quickReviewCardStore.file, { force: true });
+	fs.rmSync(file, { force: true });
+	for (const id of ["topic-a", "topic-b", "language"]) chatStore.deleteChat(id);
 });
 
-it("recycles a fully stale batch and sends three concurrent clicks into its replacement", async () => {
+it("coalesces explicit POST /api/review calls on demand without background dialogue preparation", async () => {
 	const { nodes } = seedCompanionReview(data, 2);
-	fs.writeFileSync(file, `${JSON.stringify(nodes[0])}\n`);
-	const old = scriptedReview(nodes[0]!.id);
-	await prepareReview(old.submit);
-	const stale = old.requests[0]!.chatId;
-	await settled(stale);
-	fs.writeFileSync(file, `${JSON.stringify(nodes[1])}\n`);
-	const admission = Promise.withResolvers<void>();
-	const fresh = scriptedReview(nodes[1]!.id, admission.promise);
-	const requested = Promise.withResolvers<void>();
-	const preparing = prepareReview((request) => {
-		requested.resolve();
-		return fresh.submit(request);
-	});
-	await requested.promise;
-	const now = (await get()).prepared;
-	assert.equal(now.status, "preparing");
-	assert.notEqual(now.id, stale);
-	assert.ok(chatStore.getChat(stale)?.trashedAt);
-	assert.ok((await listed(true)).includes(stale));
-	assert.ok(!(await listed()).includes(stale));
-	const clicks = Promise.all([open(stale), open(now.id), open()]);
-	admission.resolve();
-	assert.deepEqual(await clicks, [{ id: now.id }, { id: now.id }, { id: now.id }]);
-	await preparing;
-	await settled(now.id);
-	assert.ok(activeProblemOf(chatStore.getChat(now.id)!.messages));
-	assert.equal(fresh.requests.length, 1);
-	assert.equal(chatStore.listChats().filter((chat) => chat.kind === "practice" && !chat.trashedAt).length, 1);
-	chatStore.deleteChat(now.id);
-});
-
-it("coalesces the fallback start when there is no prepared session", async () => {
 	writeSettings({ version: 1 });
 	const targets = await Promise.all([open(), open(), open()]);
 	assert.ok(targets[0].openingPrompt);
 	assert.deepEqual(targets, [targets[0], targets[0], targets[0]]);
 	assert.equal(chatStore.listChats().filter((chat) => chat.kind === "practice" && !chat.trashedAt).length, 1);
+	const created = chatStore.getChat(targets[0].id)!;
+	const marker = created.messages[0];
+	assert.ok(marker?.role === "custom");
+	assert.deepEqual((marker.details as { propositions: GraphContextPick[] }).propositions.map(({ id }) => id), nodes.map(({ id }) => id));
 	chatStore.deleteChat(targets[0].id);
 });
 
@@ -255,57 +227,21 @@ it("retires unfinished sessions from yesterday and preserves review history, cur
 	}
 });
 
-it("drops yesterday's hidden preparation at Shanghai midnight and prepares a fresh group", async (t) => {
-	const beforeMidnight = Date.parse("2026-12-04T13:55:00Z"); // 21:55 in Shanghai.
-	t.mock.timers.enable({ apis: ["Date"], now: beforeMidnight });
-	writeSettings({ version: 1, models: { strong: { model, thinkingLevel: "off" } } });
-	const { nodes } = seedCompanionReview(data, 2, beforeMidnight);
-	fs.writeFileSync(file, JSON.stringify(nodes[0]) + "\n");
-	const old = scriptedReview(nodes[0]!.id);
-	await prepareReview(old.submit);
-	const stale = old.requests[0]!.chatId;
-	await settled(stale);
-	assert.equal((await get()).prepared.id, stale);
-
-	t.mock.timers.setTime(Date.parse("2026-12-04T16:00:00Z"));
-	assert.equal((await get()).prepared, null);
-	fs.writeFileSync(file, JSON.stringify(nodes[1]) + "\n");
-	const fresh = scriptedReview(nodes[1]!.id);
-	await prepareReview(fresh.submit);
-	const next = fresh.requests[0]!.chatId;
-	await settled(next);
-	assert.notEqual(next, stale);
-	assert.ok(chatStore.getChat(stale)?.trashedAt);
-	assert.equal((await get()).prepared.id, next);
-	assert.deepEqual(await open(stale), { id: next });
-	const marker = chatStore.getChat(next)?.messages[0];
-	assert.ok(marker?.role === "custom");
-	assert.deepEqual((marker.details as { propositions: GraphContextPick[] }).propositions.map(({ id }) => id), [nodes[1]!.id]);
-	chatStore.deleteChat(next);
-});
-
-it("keeps a recent hidden batch protected across midnight without reopening it", async (t) => {
-	const beforeMidnight = Date.parse("2026-12-04T15:59:00Z");
-	t.mock.timers.enable({ apis: ["Date"], now: beforeMidnight });
-	const { nodes } = seedCompanionReview(data, 1, beforeMidnight);
-	const fake = scriptedReview(nodes[0]!.id);
-	await prepareReview(fake.submit);
-	const stale = fake.requests[0]!.chatId;
-	await settled(stale);
-
-	t.mock.timers.setTime(beforeMidnight + 2 * 60_000);
-	assert.equal((await get()).prepared, null);
-	await prepareReview(fake.submit);
-	assert.equal(fake.requests.length, 1);
-	assert.equal(chatStore.getChat(stale)?.trashedAt, undefined);
-	assert.ok(!(await listed()).includes(stale));
-
-	writeSettings({ version: 1 });
-	const opened = await open(stale);
-	assert.ok(opened.openingPrompt);
-	assert.notEqual(opened.id, stale);
-	t.mock.timers.setTime(beforeMidnight + 61 * 60_000);
-	await prepareReview(fake.submit);
-	assert.ok(chatStore.getChat(stale)?.trashedAt);
-	assert.equal(chatStore.getChat(opened.id)?.trashedAt, undefined);
+it("reconcile cleans up a legacy hidden entry whose picks are no longer due without creating new chats", async () => {
+	const now = Date.parse("2026-12-04T12:00:00Z");
+	const { nodes } = seedCompanionReview(data, 2, now);
+	fs.writeFileSync(file, `${JSON.stringify(nodes[1])}\n`);
+	const staleHidden = writeReviewChat("stale_hidden", now, [nodes[0]!]);
+	fs.writeFileSync(path.join(data, "review-preparation.json"), JSON.stringify([
+		{ id: staleHidden.id, groupKey: "knowledge", pickIds: [nodes[0]!.id], wasDue: true, prompt: "Spaced review: start", opened: false },
+	]));
+	try {
+		const snapshot = reviewView(now);
+		const result = reconcile(snapshot, chatStore.listChats().map((s) => chatStore.getChat(s.id)!).filter(Boolean), now);
+		assert.equal(result.entries.length, 0);
+		assert.ok(chatStore.getChat(staleHidden.id)?.trashedAt);
+		assert.equal((await get()).prepared, null);
+	} finally {
+		chatStore.deleteChat(staleHidden.id);
+	}
 });

@@ -9,7 +9,8 @@ import { describe, it } from "node:test";
 
 import type { GraphNode } from "../src/core/contracts/graph.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
-import { gradeForConclude, reviewEventsOf, reviewSnapshot, REVIEW_DEFAULTS } from "../src/core/review.ts";
+import { createT } from "../lib/i18n/translate.ts";
+import { gradeForConclude, reviewEventsOf, reviewOpeningPrompt, reviewSnapshot, REVIEW_DEFAULTS } from "../src/core/review.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.parse("2026-11-01T09:00:00Z");
@@ -161,5 +162,21 @@ describe("reviewSnapshot", () => {
 		const snap = reviewSnapshot(nodes, chats, T0 + 2 * DAY);
 		assert.equal(snap.stats.totalReviews, 0);
 		assert.equal(snap.scheduled[0]!.reps, 0);
+	});
+});
+
+describe("reviewOpeningPrompt & main.reviewOpening", () => {
+	it("constrains spaced review dialogue prompts to 1–2 min short conceptual/boundary checks without unrequested derivations", () => {
+		const enPrompt = reviewOpeningPrompt(4);
+		assert.match(enPrompt, /^Spaced review: 4 propositions are due\./);
+		assert.match(enPrompt, /1–2 minutes/);
+		assert.match(enPrompt, /conceptual discrimination|condition perturbation|boundary judgment|error-spotting/);
+		assert.match(enPrompt, /never ask for full hand-derived long formulas/i);
+
+		const zhPrompt = createT("zh-CN")("main.reviewOpening", { n: 4 });
+		assert.match(zhPrompt, /^间隔复习：有 4 个命题到期。/);
+		assert.match(zhPrompt, /1–2 分钟/);
+		assert.match(zhPrompt, /概念辨析.*条件扰动.*边界判断.*隐蔽找错/);
+		assert.match(zhPrompt, /严禁要求手推长公式/);
 	});
 });

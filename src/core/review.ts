@@ -794,6 +794,8 @@ export function reviewOpeningPrompt(count: number): string {
 	return (
 		`Spaced review: ${count} proposition${count === 1 ? " is" : "s are"} due. ` +
 		"Pose one problem per proposition from the session context (vary the surface; don't name the proposition), " +
-		"and tag every problem's target with its id so the result is scheduled."
+		"and tag every problem's target with its id so the result is scheduled. " +
+		"Focus on brief conceptual discrimination, condition perturbation, boundary judgment, or subtle error-spotting answerable in 1–2 minutes; " +
+		"unless the learner explicitly asks, never ask for full hand-derived long formulas, multi-step analytical derivations, or multi-part comprehensive problems."
 	);
 }
