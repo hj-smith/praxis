@@ -139,16 +139,11 @@ export function planTodayActions(input: TodayActionPlanningInput): TodayActionsR
 	const routedInput = { ...input, budgetMinutes };
 	const dueCount = dueItems(routedInput).length;
 	const pending = [...(input.pendingSessions ?? [])]
-		.filter((session) => !session.completed && (session.pendingQuestion || session.pendingProblem))
+		.filter((session) => !session.completed && !isLegacySpacedReviewSession(session) && (session.pendingQuestion || session.pendingProblem))
 		.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-	const deferLegacyReview = budgetMinutes === 5 && dueCount > 0;
-	const primaryCandidate = pending.find((session) => !deferLegacyReview || !isLegacySpacedReviewSession(session));
-	const demotedLegacy = primaryCandidate
-		? []
-		: pending.filter((session) => deferLegacyReview && isLegacySpacedReviewSession(session));
+	const primaryCandidate = pending[0];
 	const primary = primaryCandidate ? resumeAction(primaryCandidate) : defaultAction(budgetMinutes, routedInput);
 	const alternatives = [
-		...demotedLegacy.map(resumeAction),
 		...fallbackAlternatives(budgetMinutes, routedInput),
 		...(input.microLessons ?? []),
 		...(input.deepPractices ?? []),

@@ -227,20 +227,19 @@ it("retires unfinished sessions from yesterday and preserves review history, cur
 	}
 });
 
-it("reconcile cleans up a legacy hidden entry whose picks are no longer due without creating new chats", async () => {
+it("reconcile cleans up any unopened legacy hidden entry even when its picks are still due", async () => {
 	const now = Date.parse("2026-12-04T12:00:00Z");
 	const { nodes } = seedCompanionReview(data, 2, now);
-	fs.writeFileSync(file, `${JSON.stringify(nodes[1])}\n`);
 	const staleHidden = writeReviewChat("stale_hidden", now, [nodes[0]!]);
 	fs.writeFileSync(path.join(data, "review-preparation.json"), JSON.stringify([
 		{ id: staleHidden.id, groupKey: "knowledge", pickIds: [nodes[0]!.id], wasDue: true, prompt: "Spaced review: start", opened: false },
 	]));
 	try {
 		const snapshot = reviewView(now);
+		assert.equal((await get()).prepared, null);
 		const result = reconcile(snapshot, chatStore.listChats().map((s) => chatStore.getChat(s.id)!).filter(Boolean), now);
 		assert.equal(result.entries.length, 0);
 		assert.ok(chatStore.getChat(staleHidden.id)?.trashedAt);
-		assert.equal((await get()).prepared, null);
 	} finally {
 		chatStore.deleteChat(staleHidden.id);
 	}

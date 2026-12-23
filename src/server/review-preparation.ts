@@ -6,7 +6,7 @@ import { connectionBackgroundAllowed } from "../agent/subscription-connections.t
 import type { ChatRecord } from "../core/contracts/chat.ts";
 import { planDate } from "../core/daily-plan.ts";
 import { emit, subscribe } from "../core/events.ts";
-import { activeProblemOf, needsContinuation, type GraphContextPick } from "../core/native-messages.ts";
+import { needsContinuation, type GraphContextPick } from "../core/native-messages.ts";
 import type { QuickReviewCard } from "../core/quick-review-card.ts";
 import { REVIEW_DEFAULTS, reviewEventsOf, type ReviewSnapshot } from "../core/review.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
@@ -109,13 +109,15 @@ export function reconcile(snapshot: ReviewSnapshot, chats: ChatRecord[], now: nu
 		expired.add(chat.id);
 		available.delete(chat.id);
 	}
+	const chatById = new Map(chats.map((chat) => [chat.id, chat]));
 	const due = dueIds(snapshot);
 	const remaining = entries.filter((entry) => {
 		if (!available.has(entry.id)) return false;
 		if (!current.has(entry.id)) return true;
 		if (worker.starting.has(entry.id) || isTurnRunning(entry.id)) return true;
 		if (!entry.opened) {
-			if (entry.pickIds.some((id) => due.has(id))) return true;
+			const chat = chatById.get(entry.id);
+			if (chat && answeredIn(chat)) return true;
 			moveChat(entry.id, "trash");
 			expired.add(entry.id);
 			return false;
@@ -137,17 +139,8 @@ export function reconcile(snapshot: ReviewSnapshot, chats: ChatRecord[], now: nu
 
 export function preparedReview(snapshot: ReviewSnapshot, locale?: Locale): PreparedReview | null {
 	if (locale) worker.locale = locale;
-	const due = dueIds(snapshot);
-	const entry = sessions().find((candidate) => !candidate.opened && candidate.pickIds.some((id) => due.has(id)));
-	if (!entry) {
-		if (due.size > 0) scheduleReviewPreparation();
-		return null;
-	}
-	const { id, groupKey } = entry;
-	const chat = stores.chatStore.getChat(id);
-	if (!chat || chat.trashedAt || chat.archivedAt || sessionDate(chat) !== planDate()) return null;
-	if (worker.starting.has(id) || isTurnRunning(id)) return { id, groupKey, status: "preparing" };
-	return activeProblemOf(chat.messages) ? { id, groupKey, status: "ready" } : null;
+	if (dueIds(snapshot).size > 0) scheduleReviewPreparation();
+	return null;
 }
 
 function createReview(entries: ReviewSession[], group: ReviewGroup, locale: Locale, opened: boolean): ReviewSession {

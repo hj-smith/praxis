@@ -27,49 +27,53 @@ describe("5/15/30 分钟 Today 路由", () => {
 		assert.equal(planTodayActions({ ...input, budgetMinutes: 30 }).primary?.kind, "deep-practice");
 	});
 
-	it("5 分钟预算且有到期复习时，旧式间隔复习会话不抢占 5 分钟轻复习首选", () => {
-		const result = planTodayActions({
-			budgetMinutes: 5,
-			review: { dueReviews: [due], dueNew: [], scheduled: [due] },
-			pendingSessions: [{
-				id: "chat-legacy-review",
-				title: "间隔复习 · 第 1/8 题",
-				kind: "practice",
-				updatedAt: "2026-12-21T10:00:00Z",
-				pendingQuestion: false,
-				pendingProblem: true,
-			}],
-		});
-		assert.equal(result.primary?.kind, "light-review");
-		assert.equal(result.primary?.href, "/review?budget=5");
-		assert.ok(result.alternatives.some((action) => action.kind === "resume" && action.chatId === "chat-legacy-review"));
+	it("5/15/30 分钟预算均跳过旧式间隔复习会话，不让其抢占主推或备选", () => {
+		const legacy = {
+			id: "chat-legacy-review",
+			title: "间隔复习 · 第 1/8 题",
+			kind: "practice" as const,
+			updatedAt: "2026-12-21T10:00:00Z",
+			pendingQuestion: false,
+			pendingProblem: true,
+		};
+		for (const [budgetMinutes, expectedKind] of [[5, "light-review"], [15, "micro-lesson"], [30, "deep-practice"]] as const) {
+			const result = planTodayActions({
+				budgetMinutes,
+				review: { dueReviews: [due], dueNew: [], scheduled: [due] },
+				pendingSessions: [legacy],
+			});
+			assert.equal(result.primary?.kind, expectedKind);
+			assert.ok(!result.alternatives.some((action) => action.chatId === "chat-legacy-review"));
+		}
 	});
 
-	it("5 分钟预算存在其他待答会话时，跳过旧式间隔复习并优先续接普通会话", () => {
-		const result = planTodayActions({
-			budgetMinutes: 5,
-			review: { dueReviews: [due], dueNew: [], scheduled: [due] },
-			pendingSessions: [
-				{
-					id: "chat-legacy-en",
-					title: "Spaced review: 8 propositions",
-					kind: "practice",
-					updatedAt: "2026-12-21T11:00:00Z",
-					pendingQuestion: false,
-					pendingProblem: true,
-				},
-				{
-					id: "chat-teach",
-					title: "普通讲课会话",
-					kind: "teach",
-					updatedAt: "2026-12-21T10:00:00Z",
-					pendingQuestion: true,
-					pendingProblem: false,
-				},
-			],
-		});
-		assert.equal(result.primary?.kind, "resume");
-		assert.equal(result.primary?.chatId, "chat-teach");
+	it("任意预算档位存在其他待答会话时，跳过旧式间隔复习并优先续接普通会话", () => {
+		for (const budgetMinutes of [5, 15, 30] as const) {
+			const result = planTodayActions({
+				budgetMinutes,
+				review: { dueReviews: [due], dueNew: [], scheduled: [due] },
+				pendingSessions: [
+					{
+						id: "chat-legacy-en",
+						title: "Spaced review: 8 propositions",
+						kind: "practice",
+						updatedAt: "2026-12-21T11:00:00Z",
+						pendingQuestion: false,
+						pendingProblem: true,
+					},
+					{
+						id: "chat-teach",
+						title: "普通讲课会话",
+						kind: "teach",
+						updatedAt: "2026-12-21T10:00:00Z",
+						pendingQuestion: true,
+						pendingProblem: false,
+					},
+				],
+			});
+			assert.equal(result.primary?.kind, "resume");
+			assert.equal(result.primary?.chatId, "chat-teach");
+		}
 	});
 
 	it("每次只给一个主推和最多两个备选，理由是白话", () => {
