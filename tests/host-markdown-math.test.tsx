@@ -84,3 +84,23 @@ it("keeps variables, fractions, scripts, and display quantities as KaTeX", () =>
   assert.equal(doc.querySelectorAll(".katex .katex-base").length, 5);
   assert.equal(doc.querySelector(".katex-display .katex")?.getAttribute("data-tex"), display);
 });
+
+it("promotes bare chemistry/physics script formulas (including user-reported t[cat]_T^n) to KaTeX without touching code identifiers or URLs", () => {
+  const source = [
+    "要把 t[cat]_T^n 当作积分浓度–时间函数中的单一合并参数，且 `[cat]_T^n` 可分离。",
+    "翻盘能垒 ΔG‡_翻盘 = G(TS_Y) − G(X)，观测速率常数 k_obs 与体积 V_后 有关。",
+    "标识符 spot_error、node_id 与链接 https://example.com/a_1 保持原样。",
+  ].join("\n\n");
+  const doc = render(source);
+  assert.equal(doc.querySelector(".katex-error"), null);
+  const texList = annotations(doc);
+  assert.ok(texList.includes(String.raw`t[\text{cat}]_T^n`), `got ${JSON.stringify(texList)}`);
+  assert.ok(texList.includes(String.raw`[\text{cat}]_T^n`), `got ${JSON.stringify(texList)}`);
+  assert.ok(texList.includes(String.raw`\Delta G^\ddagger_{\text{翻盘}}`), `got ${JSON.stringify(texList)}`);
+  assert.ok(texList.includes(String.raw`G(\text{TS}_Y)`), `got ${JSON.stringify(texList)}`);
+  assert.ok(texList.includes(String.raw`k_{\text{obs}}`), `got ${JSON.stringify(texList)}`);
+  assert.ok(texList.includes(String.raw`V_{\text{后}}`), `got ${JSON.stringify(texList)}`);
+  assert.ok(doc.body.textContent?.includes("spot_error"));
+  assert.ok(doc.body.textContent?.includes("node_id"));
+  assert.ok(!texList.some((tex) => tex?.includes("spot") || tex?.includes("node") || tex?.includes("a_1")));
+});

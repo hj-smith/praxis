@@ -128,8 +128,88 @@ export function healOverescapedCommands(text: string): string {
 	return text.includes("\\\\") ? mapMathContent(text, recoverCommandRuns) : text;
 }
 
+const SHORT_SUBSCRIPT_WORDS = /^(?:obs|max|min|eq|eff|tot|cat|rxn|avg|std|net|rel|abs|int|ext|rev|fwd|deg|gel|sol|liq|gas|ads|des|TS|H2O|N2)$/i;
+
+function formatScriptAtom(raw: string): string {
+	if (raw.startsWith("{") && raw.endsWith("}")) return raw;
+	if (/^[\u4e00-\u9fff]+$/.test(raw)) return `{\\text{${raw}}}`;
+	if (raw === "H2O") return `{\\text{H}_2\\text{O}}`;
+	if (raw === "N2") return `{\\text{N}2}`;
+	if (raw.length > 1) return `{\\text{${raw}}}`;
+	return raw;
+}
+
+function formatScriptPair(script: string): string {
+	return script.replace(/([_^])(\{[^}\s]+\}|[\u4e00-\u9fff]{1,4}|[A-Za-z0-9]+)/g, (_m, op: string, atom: string) =>
+		`${op}${formatScriptAtom(atom)}`);
+}
+
+function safeInlineTex(tex: string, raw: string): string {
+	return canParseTex(tex, false) ? `$${tex}$` : raw;
+}
+
+function wrapBareMathInProse(prose: string): string {
+	if (!/[_^]/.test(prose)) return prose;
+	// 1. Concentration-time / bracketed species with scripts, e.g. t[cat]_T^n, [cat]_T^n, [A]_0
+	let out = prose.replace(
+		/(?<![A-Za-z0-9_/$\\])([A-Za-z]?)\[([A-Za-z0-9+\-·]{1,6})\]((?:[_^](?:\{[^}\s]+\}|[\u4e00-\u9fff]{1,4}|[A-Za-z0-9]{1,4})){1,2})(?![A-Za-z0-9_])/g,
+		(raw, lead: string, inner: string, scripts: string) => {
+			const species = /^[A-Za-z]{2,}$/.test(inner) ? `\\text{${inner}}` : inner;
+			return safeInlineTex(`${lead}[${species}]${formatScriptPair(scripts)}`, raw);
+		},
+	);
+	// 2. Free-energy / thermodynamic delta symbols with scripts, e.g. ΔG‡_翻盘, ΔG‡_max
+	out = out.replace(
+		/(?<![A-Za-z0-9_/$\\])([Δ∆])([GHSAEF])(‡)?((?:[_^](?:\{[^}\s]+\}|[\u4e00-\u9fff]{1,4}|[A-Za-z0-9]{1,6})){1,2})(?![A-Za-z0-9_])/g,
+		(raw, _delta: string, sym: string, dagger: string | undefined, scripts: string) => {
+			const tex = `\\Delta ${sym}${dagger ? "^\\ddagger" : ""}${formatScriptPair(scripts)}`;
+			return safeInlineTex(tex, raw);
+		},
+	);
+	// 3. Function-wrapped transition state terms, e.g. G(TS_Y), G(TS_X)
+	out = out.replace(
+		/(?<![A-Za-z0-9_/$\\])([GHSEAF])\(TS_([A-Za-z0-9]{1,4})\)(?![A-Za-z0-9_])/g,
+		(raw, fn: string, sub: string) => safeInlineTex(`${fn}(\\text{TS}_${formatScriptAtom(sub)})`, raw),
+	);
+	// 4. Standalone transition-state symbols, e.g. TS_X, TS_Y, TS_1
+	out = out.replace(
+		/(?<![A-Za-z0-9_/$\\])TS_([A-Za-z0-9]{1,4})(?![A-Za-z0-9_])/g,
+		(raw, sub: string) => safeInlineTex(`\\text{TS}_${formatScriptAtom(sub)}`, raw),
+	);
+	// 5. Single-letter math/phys-chem symbols with scripts (strictly excluding snake_case code words & URLs)
+	out = out.replace(
+		/(?<![A-Za-z0-9_./$\\:])([A-Za-z])((?:[_^](?:\{[^}\s]+\}|[\u4e00-\u9fff]{1,3}|[A-Za-z0-9]{1,4})){1,2})(?![A-Za-z0-9_./])/g,
+		(raw, sym: string, scripts: string) => {
+			// Guard against multi-letter lowercase words or non-scientific abbreviations after underscore
+			const subMatch = /^_([A-Za-z0-9]{2,})$/.exec(scripts);
+			if (subMatch && !SHORT_SUBSCRIPT_WORDS.test(subMatch[1]!) && !/^\d+$/.test(subMatch[1]!)) return raw;
+			return safeInlineTex(`${sym}${formatScriptPair(scripts)}`, raw);
+		},
+	);
+	return out;
+}
+
+/** Promote unescaped ASCII chemistry/physics script formulas (e.g. t[cat]_T^n,
+ * G(TS_Y), ΔG‡_翻盘) in prose — and inline backtick spans that clearly wrap a
+ * bare concentration/thermodynamic formula — to standard inline KaTeX.
+ * Fenced code, existing math, URLs and snake_case identifiers stay untouched. */
+export function wrapBareMathFormulas(text: string): string {
+	if (!/[_^]/.test(text)) return text;
+	return readContentSpans(text).map((span) => {
+		if (span.kind === "prose") return wrapBareMathInProse(span.raw);
+		if (span.kind === "code" && span.raw.startsWith("`") && !span.raw.startsWith("```") && span.raw.endsWith("`")) {
+			const inner = span.raw.slice(1, -1);
+			if (!/[\s$\\]/.test(inner) && (/^[A-Za-z]?\[[A-Za-z0-9+\-·]{1,6}\](?:[_^](?:\{[^}\s]+\}|[A-Za-z0-9]{1,4})){1,2}$/.test(inner)
+				|| /^[Δ∆][GHSAEF]‡?(?:[_^](?:\{[^}\s]+\}|[\u4e00-\u9fff]{1,4}|[A-Za-z0-9]{1,6})){1,2}$/.test(inner))) {
+				return wrapBareMathInProse(inner);
+			}
+		}
+		return span.raw;
+	}).join("");
+}
+
 /** Presentation-only, language-independent recovery. Shape parsing, saved
  * identities, grading and model history must use the unprojected source. */
 export function repairMathForDisplay(text: string): string {
-	return healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(text)));
+	return wrapBareMathFormulas(healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(text))));
 }

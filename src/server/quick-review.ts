@@ -4,6 +4,7 @@ import { piEngineForSpec } from "../agent/models.ts";
 import { promptModelJson } from "./model-json.ts";
 import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { getGraph } from "../core/graph.ts";
+import { wrapBareMathFormulas } from "../core/math-delims.ts";
 import {
 	artsCalibratedGrade,
 	estimateExpectedSeconds,
@@ -46,10 +47,13 @@ function preparedCards(raw: unknown, node: GraphNode): QuickReviewCard[] {
 		if (typeof row !== "object" || row === null) return [];
 		const value = row as Partial<QuickReviewCard>;
 		if (!isQuickCardKind(value.kind) || typeof value.prompt !== "string" || typeof value.answer !== "string") return [];
-		const takeaways = Array.isArray(value.takeaways) ? value.takeaways.filter((entry): entry is string => typeof entry === "string").slice(0, 3) : [];
+		const takeaways = Array.isArray(value.takeaways)
+			? value.takeaways.filter((entry): entry is string => typeof entry === "string").map(wrapBareMathFormulas).slice(0, 3)
+			: [];
 		if (takeaways.length === 0) return [];
 		const options = Array.isArray(value.options) ? value.options.filter((entry): entry is { value: string; label: string } =>
-			typeof entry === "object" && entry !== null && typeof entry.value === "string" && typeof entry.label === "string") : undefined;
+			typeof entry === "object" && entry !== null && typeof entry.value === "string" && typeof entry.label === "string")
+			.map((entry) => ({ value: entry.value, label: wrapBareMathFormulas(entry.label) })) : undefined;
 		return [{
 			itemId: typeof value.itemId === "string" ? value.itemId : `quick:${node.id}:${value.kind}`,
 			nodeId: node.id,
@@ -57,10 +61,10 @@ function preparedCards(raw: unknown, node: GraphNode): QuickReviewCard[] {
 			...(typeof value.partnerId === "string" ? { partnerId: value.partnerId } : {}),
 			...(typeof value.partnerName === "string" ? { partnerName: value.partnerName } : {}),
 			kind: value.kind,
-			prompt: value.prompt,
+			prompt: wrapBareMathFormulas(value.prompt),
 			...(options && options.length > 0 ? { options } : {}),
 			...(options && options.length > 0 && typeof value.correctValue === "string" ? { correctValue: value.correctValue } : {}),
-			answer: value.answer,
+			answer: wrapBareMathFormulas(value.answer),
 			takeaways,
 			estimatedSeconds: Math.max(15, Math.min(30, Number.isFinite(value.estimatedSeconds) ? value.estimatedSeconds! : 20)),
 			source: "prepared",
@@ -102,7 +106,7 @@ export async function pregenerateQuickCards(
 	const existing = quickReviewCardStore.read();
 	const generated: QuickReviewCard[] = [];
 	const generate = options.generate ?? defaultCardGenerator;
-	const prompt = "只返回 JSON 对象 {\"cards\": [...]}，数组内恰好 2 张 15–30 秒原子轻复习卡。每张卡 kind 只能是 perturbation、boundary、spot_error、discrimination、single_step、reverse_mechanism 之一。题目只考条件扰动、适用边界、找错、近亲辨析、一步执行或结果反推。明文禁止手推长公式、多步演算、长文论证。每张卡必须包含 kind、prompt、answer、takeaways、estimatedSeconds、invokedPremiseIds；若带选择题则附 3–4 个 options（{value,label}）与 correctValue。";
+	const prompt = "只返回 JSON 对象 {\"cards\": [...]}，数组内恰好 2 张 15–30 秒原子轻复习卡。每张卡 kind 只能是 perturbation、boundary、spot_error、discrimination、single_step、reverse_mechanism 之一。题目只考条件扰动、适用边界、找错、近亲辨析、一步执行或结果反推。明文禁止手推长公式、多步演算、长文论证。所有数学/化学公式、上下标、浓度与自由能符号（如 $t[\\text{cat}]_T^n$、$\\Delta G^\\ddagger_{\\text{翻盘}}$、$G(\\text{TS}_Y)$）必须用标准行内 LaTeX `$...$` 书写，严禁输出裸 ASCII 上下标（如 t[cat]_T^n）或用反引号包裹数学式。每张卡必须包含 kind、prompt、answer、takeaways、estimatedSeconds、invokedPremiseIds；若带选择题则附 3–4 个 options（{value,label}）与 correctValue，answer 直接写结论与理由，不要写“选 A/B”字母编号。";
 	for (const node of nodes) {
 		if (existing.filter((card) => card.nodeId === node.id).length >= 2) continue;
 		inFlightPregen.add(node.id);

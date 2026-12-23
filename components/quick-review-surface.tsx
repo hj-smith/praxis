@@ -198,7 +198,16 @@ export function QuickReviewSurface() {
 				<p className="mb-5 text-xs font-medium uppercase tracking-wider text-muted-foreground">{card.nodeName}</p>
 				<div data-testid="quick-review-prompt" className="lh-prose min-h-28 text-lg leading-relaxed"><HostMarkdown text={card.prompt} /></div>
 				{card.options && <div className="mt-7 grid gap-2" role="group" aria-label={locale === "zh-CN" ? "选择答案" : "Answer options"}>
-					{card.options.slice(0, 4).map((option, optionIndex) => <button key={option.value} type="button" data-option-key={optionIndex + 1} aria-pressed={selectedValue === option.value} onClick={() => { setSelectedValue(option.value); setSelectedCorrect(option.value === card.correctValue); setRevealed(true); }} className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${selectedValue === option.value ? option.value === card.correctValue ? "border-success bg-success/10" : "border-destructive bg-destructive/10" : "border-border hover:bg-accent"}`}><kbd className="mt-0.5 rounded border px-1.5 py-0.5 text-xs text-muted-foreground">{optionIndex + 1}</kbd><span><HostMarkdown text={option.label} /></span></button>)}
+					{card.options.slice(0, 4).map((option, optionIndex) => {
+						const isSelected = selectedValue === option.value;
+						const isCorrect = option.value === card.correctValue;
+						const tone = revealed && isCorrect
+							? "border-success bg-success/10"
+							: isSelected
+								? isCorrect ? "border-success bg-success/10" : "border-destructive bg-destructive/10"
+								: "border-border hover:bg-accent";
+						return <button key={option.value} type="button" data-option-key={optionIndex + 1} aria-pressed={isSelected} onClick={() => { setSelectedValue(option.value); setSelectedCorrect(isCorrect); setRevealed(true); }} className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${tone}`}><kbd className="mt-0.5 rounded border px-1.5 py-0.5 text-xs text-muted-foreground">{optionIndex + 1}</kbd><span className="min-w-0 flex-1"><HostMarkdown text={option.label} /></span></button>;
+					})}
 				</div>}
 				{revealed && <div data-testid="quick-review-answer" className="mt-7 border-t border-border pt-5"><p className={`mb-3 text-sm font-semibold ${selectedCorrect === false ? "text-destructive" : "text-success"}`}>{card.options ? selectedCorrect ? (locale === "zh-CN" ? "答对了" : "Correct") : (locale === "zh-CN" ? "再看一眼" : "Take another look") : (locale === "zh-CN" ? "答案" : "Answer")}</p><HostMarkdown text={card.answer} />{card.takeaways.length > 0 && <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted-foreground">{card.takeaways.map(takeaway => <li key={takeaway}><HostMarkdown text={takeaway} /></li>)}</ul>}</div>}
 				{!card.options && revealed && <div className="mt-6 grid grid-cols-4 gap-2">{([1, 2, 3, 4] as const).map(grade => <button key={grade} type="button" disabled={submitting} onClick={() => void submit(grade, grade >= 3)} className="rounded-lg border border-border px-2 py-2 text-sm hover:bg-accent"><span className="block font-semibold">{grade}</span><span className="text-xs text-muted-foreground">{["没记住", "有点卡", "记住了", "秒懂"][grade - 1]}</span></button>)}</div>}
