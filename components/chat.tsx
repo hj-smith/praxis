@@ -785,6 +785,8 @@ export function Chat({
 	activeProblemRef.current = activeProblem;
 
 	const localStream = status === "submitted" || status === "streaming";
+	const localStreamRef = useRef(false);
+	localStreamRef.current = localStream;
 	const busy = localStream || turnInFlight || reconciliation !== "ready";
 	const busyRef = useRef(busy);
 	busyRef.current = busy;
@@ -1434,10 +1436,21 @@ export function Chat({
 	const syncFromServer = useCallback(async () => {
 		const record = await syncRecord();
 		if (!record) return;
+		if (typeof record.title === "string" && record.title.trim()) {
+			setTitleText((prev) => (record.title !== prev ? record.title! : prev));
+		}
 		if (Array.isArray(record.turns)) setTurns(record.turns);
 		setPricing(record.pricing);
 		statsFailures.current = 0;
 		setStatsSyncError(undefined);
+		// If a server-initiated turn (such as probe→teach handoff or a wake turn)
+		// started while the previous stream was settling and its turn-started
+		// event raced with localStreamRef, attach immediately instead of leaving
+		// the main chat pane idle while the sidebar shows "处理中...".
+		if (record.turnInFlight === true && !localStreamRef.current && !turnInFlightRef.current) {
+			attachToRunningTurn();
+			return;
+		}
 		// The continuation seam (contracts.ts protocol §4): a job result
 		// landing in the record leaves the agent owing a continuation — the
 		// record ENDS on un-consumed results, the dock owns no question, and
@@ -1446,7 +1459,7 @@ export function Chat({
 		// Current model truth also guards retained/live failures: canonical
 		// sync must never automatically replace a reply that failed to save.
 		continueIfOwed(record.messages);
-	}, [syncRecord, continueIfOwed]);
+	}, [syncRecord, continueIfOwed, attachToRunningTurn]);
 
 	// The settled terminal's other half (stream-reattach wave): the
 	// transport resolved turn-settled — no turn running, the record is
@@ -1698,6 +1711,8 @@ export function Chat({
 	// tab) is now ANNOUNCED on the events channel — the turn-started
 	// subscription (below the jobs poll) attaches to it live. No polling
 	// window can expire; the freeze class is gone.
+	const settleAnnouncedRef = useRef(false);
+	const pendingFollowUpTurnRef = useRef(false);
 	const prevStatusRef = useRef(status);
 	useEffect(() => {
 		const transitioned = prevStatusRef.current !== "ready" && status === "ready";
@@ -1711,26 +1726,19 @@ export function Chat({
 		// The coverage ring re-reads at turn settle too (extraction-UX
 		// redesign, 2026-09-24); the ring's own running-poll handles runs.
 		setCoverageTick((t) => t + 1);
-		// CANONIZATION (fix B, the duplicate-previous-message bug, 2026-10-02):
-		// turn-settled for OUR OWN turn arrives while the stream is still open
-		// (endTurn emits from onFinish before the response terminates, so the
-		// SSE frame reliably beats [DONE]) — the handler below cannot sync
-		// there, it flags instead, and THIS flip consumes the flag: the record
-		// reflects durable truth (a failed settlement retains its notice,
-		// not its unsaved reply), so replacing the view absorbs the tail's
-		// streamed c_-id copies into base under their server ids. Without
-		// this the tail kept those copies forever and the next send's
-		// steer-adoption window rendered them a second time. The wake handoff
-		// cannot be missed by this sync: the wake fires only after the idle
-		// gates + grace (≥750ms past this flip), so its turn-started event
-		// lands at an idle, already-canonical view and attaches normally.
+		if (pendingFollowUpTurnRef.current) {
+			pendingFollowUpTurnRef.current = false;
+			settleAnnouncedRef.current = false;
+			attachToRunningTurn();
+			return;
+		}
 		if (settleAnnouncedRef.current) {
 			settleAnnouncedRef.current = false;
 			void syncFromServer();
 		}
 		// (The extraction-discovery nudges that lived here died at S5: the
 		// pipeline announces every phase on the events channel.)
-	}, [status, syncTurns, syncFromServer]);
+	}, [status, syncTurns, syncFromServer, attachToRunningTurn]);
 
 	// A stream that died MID-FLIGHT (network): the runner decoupled the turn
 	// from its view, so the server turn runs ON behind the error banner —
@@ -1772,8 +1780,6 @@ export function Chat({
 	// (duplicate message ids). So: a settle during a busy turn defers the
 	// sync; the next idle fetch adopts the finished record.
 	const [jobs, setJobs] = useState<JobRecord[]>([]);
-	const localStreamRef = useRef(false);
-	localStreamRef.current = localStream;
 	const jobStatusRef = useRef<Map<string, string>>(new Map());
 	// A settle seen during a busy turn — the sync is owed, not dropped.
 	const pendingSyncRef = useRef(false);
@@ -1861,7 +1867,10 @@ export function Chat({
 		}, 250);
 	});
 	// Reconnect catch-up: events missed while the channel was down.
-	useServerResync(() => fetchJobsRef.current());
+	useServerResync(() => {
+		fetchJobsRef.current();
+		if (!localStreamRef.current && !turnInFlightRef.current) void syncFromServer();
+	});
 	useEffect(
 		() => () => {
 			if (fetchDebounceRef.current) clearTimeout(fetchDebounceRef.current);
@@ -1878,18 +1887,20 @@ export function Chat({
 	// between renders, and a ref holds the live value at event time.
 	const statusRef = useRef(status);
 	statusRef.current = status;
-	/** Fix B (2026-10-02): turn-settled arrived for OUR OWN turn — the
-	 * record is durable (endTurn fires only after persistTurn); the ready
-	 * flip consumes this flag to canonize the view onto the record. See the
-	 * settle effect and the turn-settled handler below. */
-	const settleAnnouncedRef = useRef(false);
 	useServerEvent("turn-started", (p) => {
 		// Known non-issue: beginTurn emits before registerTurn in the same
 		// synchronous request flow; a GET /stream inside that sub-ms window
 		// gets a settled response — unwinnable by a network round-trip,
 		// self-healing via the eventual turn-settled. Do not engineer around.
 		if (p.chatId !== chatId) return;
-		if (localStreamRef.current) return; // our OWN turn — the 409-race guard
+		if (localStreamRef.current) {
+			// If our previous turn already announced turn-settled while its
+			// client stream/reconcile is still finishing, this turn-started
+			// belongs to a server-initiated follow-up turn (e.g. probe→teach
+			// handoff) — remember it and attach the instant status flips ready.
+			if (settleAnnouncedRef.current) pendingFollowUpTurnRef.current = true;
+			return;
+		}
 		if (turnInFlightRef.current) return; // already attached
 		attachToRunningTurn();
 	});
