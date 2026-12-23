@@ -134,8 +134,9 @@ export async function freezeVisitedStations(
 	opts: { maxLlmStations?: number; allowWhileTurnRunning?: boolean; deterministicFallback?: boolean } = {},
 ): Promise<LessonStationSummary[]> {
 	if (process.env.NODE_ENV === "test" && !deps.summarize && !opts.deterministicFallback) return [];
+	const maxLlm = Math.max(0, opts.maxLlmStations ?? 3);
 	const existing = runtimeState().inFlight.get(chatId);
-	if (existing) return existing;
+	if (existing) return maxLlm === 0 ? [] : existing;
 
 	const run = (async () => {
 		if (!opts.allowWhileTurnRunning && isTurnRunning(chatId)) return [];
@@ -146,12 +147,11 @@ export async function freezeVisitedStations(
 		const pending = unfrozenVisitedStations(record);
 		if (pending.length === 0) return [];
 
-		const maxLlm = opts.maxLlmStations ?? 3;
 		// Prioritize the newest visited stations for LLM summarization; older stations
-		// beyond maxLlm still get frozen deterministically if requested (e.g. rebuild),
-		// or will be picked up on the next background kick.
-		const llmBatch = pending.slice(-maxLlm);
-		const olderBatch = pending.slice(0, Math.max(0, pending.length - maxLlm));
+		// beyond maxLlm (or all stations when maxLlm === 0 on the foreground POST ack path)
+		// still get frozen deterministically if requested so rebuilds never stall.
+		const llmBatch = maxLlm > 0 ? pending.slice(-maxLlm) : [];
+		const olderBatch = maxLlm > 0 ? pending.slice(0, Math.max(0, pending.length - maxLlm)) : pending;
 
 		const frozen: LessonStationSummary[] = [];
 		if (opts.deterministicFallback) {

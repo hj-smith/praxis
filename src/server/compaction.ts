@@ -327,14 +327,14 @@ function chooseCompactionCut(
  *  caller — ensureCompacted). Reads the record fresh, cuts, summarizes,
  *  inserts the marker after the summarized messages, records usage,
  *  notifies. Never throws upward past the registry cleanup. */
-async function compact(deps: CompactionDeps, chatId: string): Promise<boolean> {
+async function compact(deps: CompactionDeps, chatId: string, foreground = false): Promise<boolean> {
 	// The actual start seam, shared by preflight, background, and manual
 	// callers. An earlier request check is insufficient: a competing answer
 	// may claim ownership while ensureCompacted awaits the structural gate.
 	// There is no await between this check and starting the summary; an
 	// already-running compaction is still awaited by every preflight.
 	if (isTurnRunning(chatId)) return false;
-	await awaitStationMemoryFreeze(chatId);
+	if (!foreground) await awaitStationMemoryFreeze(chatId);
 	let record = deps.chatStore.getChat(chatId);
 	if (!record) return false;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
@@ -344,6 +344,8 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<boolean> {
 
 	// Freeze any newly visited stations into immutable L2 summaries before compacting
 	// so we never re-summarize completed stations (no chained summary-of-summary drift).
+	// On the foreground POST /api/chat path, use deterministic freezing only (0 LLM calls)
+	// so the HTTP acknowledgment never hits reverse-proxy first-byte timeouts.
 	if (record.tree && unfrozenVisitedStations(record).length > 0 && (process.env.NODE_ENV !== "test" || deps.forceLayeredRebuild)) {
 		await freezeVisitedStations(
 			{
@@ -353,7 +355,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<boolean> {
 				canStart: deps.canStart,
 			},
 			chatId,
-			{ maxLlmStations: 3, deterministicFallback: true },
+			{ maxLlmStations: foreground ? 0 : 3, deterministicFallback: true },
 		);
 		record = deps.chatStore.getChat(chatId) ?? record;
 	}
@@ -512,7 +514,7 @@ export async function ensureCompacted(deps: CompactionDeps, chatId: string): Pro
 		await admitted;
 		return false;
 	}
-	const run = compact(deps, chatId);
+	const run = compact(deps, chatId, true);
 	state().inFlight.set(chatId, run);
 	try {
 		return await run;

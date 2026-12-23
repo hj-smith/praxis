@@ -950,7 +950,7 @@ export async function handleChatInput(
 				canStart: () => !isTurnRunning(chatId) && connectionBackgroundAllowed(conversation.provider),
 			},
 			chatId,
-			{ maxLlmStations: 3, deterministicFallback: true },
+			{ maxLlmStations: 0, deterministicFallback: true },
 		);
 		record = stores.chatStore.getChat(chatId) ?? record;
 	}

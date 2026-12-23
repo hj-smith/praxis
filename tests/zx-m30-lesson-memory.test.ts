@@ -457,4 +457,60 @@ describe("ZX-M30 structured lesson memory (L1 state board + L2 frozen stations)"
 		assert.ok(fb.summary.covered.length > 0);
 		assert.ok(composeLayeredCompactionSummary(record, "增量说明").includes("增量说明"));
 	});
+
+	it("freezes all visited stations deterministically with 0 LLM calls when maxLlmStations is 0 and never blocks on background freeze", async () => {
+		const record = makeMultiStationRecord();
+		const store = makeFakeStore(record);
+		const fakeEngine = { model: { provider: "test", id: "fake-model", api: "faux", contextWindow: 128_000, maxTokens: 4096 }, level: "off", streamFn: () => { throw new Error("unused"); } } as unknown as PiEngine;
+
+		let llmCalls = 0;
+		const frozen = await freezeVisitedStations(
+			{
+				chatStore: store,
+				engine: fakeEngine,
+				modelId: "test:fake-model",
+				summarize: async () => {
+					llmCalls++;
+					throw new Error("foreground maxLlmStations=0 must not call LLM");
+				},
+			},
+			record.id,
+			{ maxLlmStations: 0, deterministicFallback: true },
+		);
+		assert.equal(llmCalls, 0);
+		assert.equal(frozen.length, 2);
+		assert.equal(store.getChat(record.id)!.memory?.stationSummaries.length, 2);
+
+		// Also verify non-blocking return when an in-flight background freeze is already running.
+		const record2 = makeMultiStationRecord();
+		record2.id = "chat_mem_bg_race";
+		const store2 = makeFakeStore(record2);
+		let releaseBg!: () => void;
+		const bgGate = new Promise<void>((resolve) => { releaseBg = resolve; });
+		const bgPromise = freezeVisitedStations(
+			{
+				chatStore: store2,
+				engine: fakeEngine,
+				modelId: "test:fake-model",
+				summarize: async () => {
+					await bgGate;
+					return { text: JSON.stringify({ covered: "bg ok" }), usage: ZERO_USAGE };
+				},
+			},
+			record2.id,
+			{ maxLlmStations: 2 },
+		);
+		const fgResult = await freezeVisitedStations(
+			{
+				chatStore: store2,
+				engine: fakeEngine,
+				modelId: "test:fake-model",
+			},
+			record2.id,
+			{ maxLlmStations: 0, deterministicFallback: true },
+		);
+		assert.deepEqual(fgResult, []);
+		releaseBg();
+		await bgPromise;
+	});
 });
