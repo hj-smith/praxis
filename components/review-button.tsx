@@ -174,14 +174,14 @@ export function ReviewButton() {
 		disabled={busy}
 		aria-busy={busy}
 		onClick={() => router.push(quickReviewHref(5))}
-		className={DOOR}
+		className={`${DOOR} min-w-0 flex-1 gap-1.5 px-1.5`}
 	>
-		<RepeatIcon className="size-4" />
-		<span role={busy ? "status" : undefined}>{busy ? t("lang.review.preparing") : t("main.review")}</span>
+		<RepeatIcon className="size-4 shrink-0" />
+		<span className="whitespace-nowrap" role={busy ? "status" : undefined}>{busy ? t("lang.review.preparing") : t("main.review")}</span>
 		{due > 0 && (
 			<span
 				data-testid="review-due-count"
-				className="ml-auto rounded-full bg-primary px-1.5 py-px text-xs font-semibold tabular-nums text-primary-foreground"
+				className="ml-auto shrink-0 rounded-full bg-primary px-1.5 py-px text-xs font-semibold tabular-nums text-primary-foreground"
 			>
 				{due}
 			</span>
@@ -192,11 +192,11 @@ export function ReviewButton() {
 	return (
 		<div>
 		<Popover.Root open={open} onOpenChange={setOpen}>
-		<div className="flex items-center">
+		<div className="flex min-w-0 items-center">
 			<Hint label={error ?? reviewHint(snapshot, t, locale)} side="right">{trigger}</Hint>
 			<Popover.Trigger asChild>
 				<button type="button" disabled={busy} aria-label={t("lang.review.choose")}
-					className="shrink-0 rounded-md p-2 text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+					className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
 					<ChevronDownIcon className="size-4" />
 				</button>
 			</Popover.Trigger>

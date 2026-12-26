@@ -121,6 +121,7 @@ export function Home({
 	const [mode, setMode] = useState<"teach" | "practice">("teach");
 	const [practiceProps, setPracticeProps] = useState<{ id: string; name: string; statement: string }[]>([]);
 	const [chainSelectOpen, setChainSelectOpen] = useState(false);
+	const [graphSpatial, setGraphSpatial] = useState(false);
 	// The chain table is CONTROLLED off this id set (the lifted pick).
 	const pickedIds = useMemo(() => new Set(practiceProps.map((p) => p.id)), [practiceProps]);
 
@@ -207,6 +208,7 @@ export function Home({
 						onPracticeSelectionChange={setPracticeProps}
 						onBeginSelection={() => setChainSelectOpen(true)}
 						onChainSelectClose={() => setChainSelectOpen(false)}
+						onPerspectiveChange={setGraphSpatial}
 					/>
 				) : (
 					<MinimalHome
@@ -220,8 +222,8 @@ export function Home({
 			</main>
 
 
-			{/* Today: what is due, what is waiting, where to start. */}
-			<div data-graph-start-panels className={`pointer-events-none absolute left-3 z-10 flex flex-col items-start gap-2 has-[[data-testid=recent-imported-sources]]:max-h-[65dvh] has-[[data-testid=recent-imported-sources]]:overflow-y-auto ${rendering ? "top-[5.75rem]" : "top-12"}`}>
+			{/* Today: what is due, what is waiting, where to start. Hidden in 3D spatial exploration so the canvas and HUD stay unobstructed. */}
+			{!graphSpatial && <div data-graph-start-panels className={`pointer-events-none absolute left-3 z-10 flex flex-col items-start gap-2 has-[[data-testid=recent-imported-sources]]:max-h-[65dvh] has-[[data-testid=recent-imported-sources]]:overflow-y-auto ${rendering ? "top-[5.75rem]" : "top-12"}`}>
 				<div ref={setIndexStatusSlot} className="w-full empty:hidden md:hidden" />
 				<RecentImportedSources />
 				<div className="pointer-events-auto max-md:w-full">
@@ -232,13 +234,13 @@ export function Home({
 						}}
 					/>
 				</div>
-			</div>
+			</div>}
 
 			{/* New session — same floating blob as the chat composer, docked
 			    OVER the graph (no gradient: the graph runs clean under it to the
-			    bottom edge). Matches chat.tsx's DOCK geometry (max-w-[46rem]
-			    px-4) so nothing shifts when a session starts (owner). */}
-			<div className="lh-home-composer pointer-events-none absolute inset-x-0 bottom-0 pb-5">
+			    bottom edge). Hidden in 3D spatial exploration so it never collides
+			    with the bottom 3D shape/legend bar. */}
+			{!graphSpatial && <div className="lh-home-composer pointer-events-none absolute inset-x-0 bottom-0 pb-5">
 				<div className="pointer-events-auto mx-auto w-full max-w-[46rem] px-4">
 					{/* The pick bar (owner vision, 2026-10-04): the chain
 					    table's selection is PERSISTENT — picked
@@ -321,7 +323,7 @@ export function Home({
 						}
 					/>
 				</div>
-			</div>
+			</div>}
 
 			<SurfaceRegion target={surfaceTarget} />
 			</div>

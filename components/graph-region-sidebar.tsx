@@ -111,7 +111,7 @@ export function GraphRegionSidebar({
 		<aside
 			data-testid="graph-region-sidebar"
 			aria-label={t("terrain.regionsNav")}
-			className="lh-no-drag absolute right-3 top-[5.75rem] z-20 hidden max-h-[calc(100%-19.5rem)] w-64 flex-col overflow-hidden rounded-xl border bg-card/92 text-xs shadow-lg backdrop-blur md:flex"
+			className="lh-no-drag absolute right-3 top-[5.75rem] z-20 hidden max-h-[calc(100%-22.5rem)] w-64 flex-col overflow-hidden rounded-xl border bg-card/92 text-xs shadow-lg backdrop-blur md:flex"
 		>
 			<header className="flex items-center justify-between gap-2 border-b px-2.5 py-2">
 				<div className="flex items-center gap-1.5 font-semibold text-foreground">

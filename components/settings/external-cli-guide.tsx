@@ -116,7 +116,7 @@ export function ExternalCliGuide({ compact = false, onEnabled }: { compact?: boo
 							<span className="font-medium text-foreground">Antigravity CLI</span>
 							<span className="text-[11px] text-muted-foreground">
 								{!agy ? (checking ? (zh ? "正在检测…" : "Detecting…") : (zh ? "等待检测" : "Not checked"))
-									: agy.enabled && agy.signedIn ? (zh ? "已启用 · 已登录（Gemini Neon/Hydrogen、Claude；口语直听已开启）" : "Enabled · Signed in (Gemini & Claude + direct speech)")
+									: agy.enabled && agy.signedIn ? (zh ? "已启用 · 已登录（Gemini Neon/Helium、Claude；口语直听已开启）" : "Enabled · Signed in (Gemini & Claude + direct speech)")
 									: agy.signedIn ? (zh ? "已安装 · 已登录" : "Installed · Signed in")
 									: agy.installed ? (zh ? "已安装 · 尚未登录" : "Installed · Not signed in")
 									: (zh ? "未安装" : "Not installed")}
@@ -125,7 +125,7 @@ export function ExternalCliGuide({ compact = false, onEnabled }: { compact?: boo
 						{agy && !agy.installed && (
 							<p className="text-[11px] text-muted-foreground">
 								{zh
-									? "安装独立版 Antigravity CLI 并登录后，即可使用 Gemini（Neon / Hydrogen）与 Claude 模型，且自动开启外语口语直听。"
+									? "安装独立版 Antigravity CLI 并登录后，即可使用 Gemini（Neon / Helium）与 Claude 模型，且自动开启外语口语直听。"
 									: "Install the standalone Antigravity CLI and sign in to unlock Gemini/Claude models and direct speech coaching."}{" "}
 								<a href={agy.installUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
 									{zh ? "官方安装说明 ↗" : "Official setup ↗"}

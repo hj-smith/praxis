@@ -56,6 +56,49 @@ export const DEFAULT_WALK_VOICES: Readonly<Record<"zh" | "en", Record<WalkHostId
 	en: { hostA: "af_heart", hostB: "am_michael" },
 };
 
+const FRIENDLY_VOICE_LABELS: Readonly<Record<string, Record<WalkLocale, string>>> = {
+	zf_xiaobei: { "zh-CN": "晓贝（女声）", en: "Xiaobei (Female)" },
+	zf_xiaoni: { "zh-CN": "晓妮（女声）", en: "Xiaoni (Female)" },
+	zf_xiaoxiao: { "zh-CN": "晓晓（女声）", en: "Xiaoxiao (Female)" },
+	zf_xiaoyi: { "zh-CN": "晓伊（女声）", en: "Xiaoyi (Female)" },
+	zm_yunjian: { "zh-CN": "云健（男声）", en: "Yunjian (Male)" },
+	zm_yunxi: { "zh-CN": "云希（男声）", en: "Yunxi (Male)" },
+	zm_yunxia: { "zh-CN": "云夏（男声）", en: "Yunxia (Male)" },
+	zm_yunyang: { "zh-CN": "云扬（男声）", en: "Yunyang (Male)" },
+	"warm-female": { "zh-CN": "温柔女声", en: "Warm Female" },
+	"clear-male": { "zh-CN": "沉稳男声", en: "Clear Male" },
+	"calm-narrator": { "zh-CN": "舒缓女声", en: "Calm Narrator" },
+	"deep-narrator": { "zh-CN": "浑厚男声", en: "Deep Narrator" },
+	"bright-female": { "zh-CN": "明快女声", en: "Bright Female" },
+	"friendly-male": { "zh-CN": "亲切男声", en: "Friendly Male" },
+	"news-female": { "zh-CN": "播音女声", en: "News Female" },
+	"soft-guide": { "zh-CN": "轻柔引导", en: "Soft Guide" },
+};
+
+export function formatWalkVoiceLabel(
+	voiceId: string,
+	voices: readonly WalkVoiceDescriptor[],
+	locale: WalkLocale = "zh-CN",
+): string {
+	const found = voices.find((v) => v.id === voiceId);
+	if (found?.name && found.name.trim()) return found.name.trim();
+	const mapped = FRIENDLY_VOICE_LABELS[voiceId];
+	if (mapped) return mapped[locale];
+	if (voiceId.startsWith("edge:")) {
+		const raw = voiceId.slice("edge:".length).replace(/MultilingualNeural$|Neural$/, "");
+		const parts = raw.split("-");
+		const speaker = parts.at(-1) ?? raw;
+		return locale === "zh-CN" ? `Edge · ${speaker}` : `Edge · ${speaker}`;
+	}
+	const kokoro = /^[a-z]([fm])_([a-z0-9]+)$/i.exec(voiceId);
+	if (kokoro) {
+		const name = kokoro[2]![0]!.toUpperCase() + kokoro[2]!.slice(1);
+		if (locale === "zh-CN") return `${name}（${kokoro[1] === "f" ? "女声" : "男声"}）`;
+		return `${name} (${kokoro[1] === "f" ? "Female" : "Male"})`;
+	}
+	return voiceId;
+}
+
 export interface WalkVoiceDescriptor {
 	id: string;
 	engine: string;

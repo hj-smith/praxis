@@ -989,9 +989,11 @@ export function GraphView({
 	folderFilterSlot,
 	quietOnMobile = false,
 	indexStatusSlot,
+	onPerspectiveChange,
 }: {
 	quietOnMobile?: boolean;
 	indexStatusSlot?: HTMLElement | null;
+	onPerspectiveChange?: (active: boolean) => void;
 	/** Where the folder filter control portals: the home header's top-left
 	 *  chrome, after the sidebar toggle. Absent → no folder filter control. */
 	folderFilterSlot?: HTMLElement | null;
@@ -1076,6 +1078,9 @@ export function GraphView({
 	const [spaceBeat, setSpaceBeat] = useState<SpacePaint["beat"]>(null);
 	const [spaceArea, setSpaceArea] = useState<string[]>([]);
 	const [searchClosed, setSearchClosed] = useState(false);
+	useEffect(() => {
+		onPerspectiveChange?.(perspective);
+	}, [onPerspectiveChange, perspective]);
 	const paperSpace = perspective;
 	const [highlightedEvent, setHighlightedEvent] = useState<GraphHistoryEvent | null>(null);
 	const [present, setPresent] = useState(() => Date.now());

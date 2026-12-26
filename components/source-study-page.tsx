@@ -7,7 +7,7 @@ import { TopBar } from "./top-bar";
 import { GraphNodeNotes, sourceSessionRequest, useLearningStart } from "./graph-learning";
 import { useServerEvent } from "./server-events";
 import { sourceStudyOpening } from "@/src/core/source-study-session";
-import type { SourceStudyStatus } from "@/src/core/source-study";
+import { formatSourceChapterMark, formatSourceChapterName, type SourceStudyStatus } from "@/src/core/source-study";
 import type { GraphSourceStudy } from "@/src/server/source-study";
 import styles from "./source-study-page.module.css";
 
@@ -18,8 +18,8 @@ type Tab = "chapters" | "defense" | "doubts";
 const labels: Record<SourceStudyStatus, string> = { steady: "稳了", fresh: "刚懂", taught: "讲过", unseen: "没学", stuck: "卡壳" };
 const bands = ["steady", "fresh", "stuck", "taught", "unseen"] as const;
 const percent = (n: number) => `${Number(n.toFixed(n > 0 && n < 1 ? 1 : 0))}%`;
-const chapterName = (title: string) => title.replace(/^(\d+)\s+/, "第 $1 章 ");
-const chapterMark = (title: string) => /^\d+/.exec(title)?.[0] ?? title.slice(0, 1);
+const chapterName = formatSourceChapterName;
+const chapterMark = formatSourceChapterMark;
 const questionCount = (points: number) => points < 20 ? 3 : points <= 60 ? 4 : 5;
 
 function Progress({ mastery, learned }: Pick<Chapter, "mastery" | "learned">) {
@@ -217,7 +217,7 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 				{data.topConclusions.map((conclusion: TopConclusion) => <article key={conclusion.nodeId} className={styles.defense}>
 					<div className={styles.pointTitle}><Link href={nodeLink(conclusion.nodeId)}>{conclusion.title}</Link><StateLabel status={conclusion.status} /></div>
 					<p>{conclusion.statement}</p>
-					<p className={styles.muted}>最脆弱假设：{conclusion.fragileAssumption} · 预计 {conclusion.estimatedMinutes} 分钟{conclusion.chapterTitle ? ` · ${chapterName(conclusion.chapterTitle)}` : ""}</p>
+					<p className={styles.muted}>最脆弱假设：{conclusion.fragileAssumption} · 整章约 {conclusion.estimatedMinutes} 分钟{conclusion.chapterTitle ? ` · ${chapterName(conclusion.chapterTitle)}` : ""}</p>
 					<div className={styles.actions}>
 						<button type="button" className={styles.button} disabled={Boolean(actionBusy) || conclusion.parked || queuedQuickReview.has(conclusion.nodeId)} onClick={() => void studyAction("enqueue_quick_review", conclusion.nodeId)}>{queuedQuickReview.has(conclusion.nodeId) ? "已收进轻卡" : "收进轻卡"}</button>
 						<button type="button" className={styles.button} disabled={busy || Boolean(actionBusy)} onClick={() => openLesson([conclusion.nodeId], "10 分钟微课", conclusion.chapterTitle ? chapterName(conclusion.chapterTitle) : undefined, 0, 1)}>10 分钟微课</button>

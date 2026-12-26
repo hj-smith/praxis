@@ -117,3 +117,24 @@ export function chapterBlindSpots(
 	const route = target ? [...premises(target).filter(available).slice(-4), target] : [];
 	return [...new Set([...route, ...nodeIds.filter(available)])].slice(0, 5);
 }
+
+/** Display title for a source chapter: formats leading chapter numbers and trims long Latin/Greek epigraph suffixes. */
+export function formatSourceChapterName(title: string): string {
+	// Collapse PDF letter-spacing between standalone Chinese characters (e.g. "论 回 望" -> "论回望") without merging "第 3 章 标题".
+	const compact = title.trim().replace(/(?<!第\s*\d+\s*章)([\p{Script=Han}])[ \t]+(?=[\p{Script=Han}])/gu, "$1");
+	const numbered = compact.replace(/^(\d+)\s+/, "第 $1 章 ");
+	const zhLead = /^([\p{Script=Han}0-9《》「」【】（）()·、，：:—\- ]+?)\s+[A-Za-z\u00C0-\u024F\u0370-\u03FF\u1F00-\u1FFF].{12,}$/u.exec(numbered);
+	return zhLead && /[\p{Script=Han}]{2}/u.test(zhLead[1]!) ? zhLead[1]!.trim() : numbered;
+}
+
+/** Short label for heat-band cells: keeps chapter numbers, skips repetitive essay prefixes ("论"/"关于"), and preserves 2 Chinese characters. */
+export function formatSourceChapterMark(title: string): string {
+	const num = /^\d+/.exec(title)?.[0] ?? /^第\s*(\d+)\s*[章节点回篇]/.exec(title)?.[1];
+	if (num) return num;
+	const clean = formatSourceChapterName(title).replace(/^[（(【《「『]+/, "").trim();
+	const core = clean.replace(/^(?:论|试论|再论|关于)\s*(?=[\p{Script=Han}]{1,})/u, "");
+	const zhChars = core.match(/[\p{Script=Han}]/gu);
+	if (zhChars && zhChars.length > 0) return zhChars.slice(0, 2).join("");
+	const word = /[A-Za-z0-9]{2,}/.exec(clean)?.[0];
+	return word ? word.slice(0, 3) : clean.slice(0, 2);
+}

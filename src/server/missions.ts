@@ -168,9 +168,17 @@ export function collectMissionEpistemicStates(
 	return states;
 }
 
+function normalizeSourcePath(filePath: string): string {
+	return filePath.replace(/\\/g, "/").trim().toLowerCase();
+}
+
 export function collectMissionPickerSources(): MissionPickerSource[] {
 	const seen = new Map<string, MissionPickerSource>();
+	const seenPaths = new Set<string>();
 	for (const src of stores.graphStore.readSources()) {
+		const pathKey = normalizeSourcePath(src.filePath);
+		if (seenPaths.has(pathKey)) continue;
+		seenPaths.add(pathKey);
 		seen.set(src.id, {
 			id: src.id,
 			filePath: src.filePath,
@@ -180,7 +188,9 @@ export function collectMissionPickerSources(): MissionPickerSource[] {
 	}
 	try {
 		for (const libSrc of readLibrarySources()) {
-			if (!seen.has(libSrc.id)) {
+			const pathKey = normalizeSourcePath(libSrc.filePath);
+			if (!seen.has(libSrc.id) && !seenPaths.has(pathKey)) {
+				seenPaths.add(pathKey);
 				seen.set(libSrc.id, {
 					id: libSrc.id,
 					filePath: libSrc.filePath,

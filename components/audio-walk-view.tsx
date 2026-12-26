@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import {
 	assignWalkHostVoices,
+	formatWalkVoiceLabel,
 	WALK_HOSTS,
 	type WalkCheckpointEvaluation,
 	type WalkCheckpointSegment,
@@ -685,7 +686,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 														aria-label={copy.hostAVoice}
 													>
 														{matchingVoices.map((v) => (
-															<option key={v.id} value={v.id}>{v.name ?? v.id}</option>
+															<option key={v.id} value={v.id}>{formatWalkVoiceLabel(v.id, availableVoices, walkLocale)}</option>
 														))}
 													</select>
 												</label>
@@ -694,11 +695,11 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 													<select
 														value={hostVoices.hostB}
 														onChange={(e) => setVoiceOverrides((prev) => ({ ...prev, hostB: e.target.value }))}
-														className="max-w-28 bg-transparent text-foreground focus:outline-none"
+														className="max-w-32 bg-transparent text-foreground focus:outline-none"
 														aria-label={copy.hostBVoice}
 													>
 														{matchingVoices.map((v) => (
-															<option key={v.id} value={v.id}>{v.name ?? v.id}</option>
+															<option key={v.id} value={v.id}>{formatWalkVoiceLabel(v.id, availableVoices, walkLocale)}</option>
 														))}
 													</select>
 												</label>
@@ -717,7 +718,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 												<span>{currentHostSpec.label[walkLocale]}</span>
 											</span>
 											<span className="text-xs tabular-nums text-muted-foreground">
-												{hostVoices[currentSegment.speaker]}
+												{formatWalkVoiceLabel(hostVoices[currentSegment.speaker], availableVoices, walkLocale)}
 											</span>
 										</div>
 										<span className="text-xs tabular-nums text-muted-foreground">

@@ -1279,14 +1279,15 @@ export function MissionStudio({
 															: [...prev, src.id],
 													)
 												}
-												className={`lh-button h-8 px-2.5 py-1 text-xs ${
+												title={src.label}
+												className={`lh-button h-8 max-w-full min-w-0 px-2.5 py-1 text-xs ${
 													checked
 														? "border-[var(--lh-course)] bg-[var(--lh-course-surface)] text-[var(--lh-course-ink)]"
 														: ""
 												}`}
 											>
-												<FileText size={13} strokeWidth={1.75} aria-hidden="true" />
-												<span>{src.label}</span>
+												<FileText size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+												<span className="min-w-0 truncate">{src.label}</span>
 											</button>
 										);
 									})}

@@ -5,7 +5,7 @@ import { Popover } from "radix-ui";
 import { LanguagesIcon } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 import type { LanguageContext } from "@/src/core";
 
 export const LANGUAGE_STORAGE_KEY = "lh.language.last-session";
@@ -153,10 +153,12 @@ export function LanguagePicker({ value, onChange, open, onOpenChange, disabled =
 	disabled?: boolean;
 }) {
 	const t = useT();
+	const { locale } = useI18n();
 	const [target, setTarget] = useState(value ? value.target : "");
 	const [native, setNative] = useState(value ? value.native : "");
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const [side, setSide] = useState<"top" | "bottom">("top");
+	const defaultNative = () => listedLanguage(locale || navigator.language);
 	useLayoutEffect(() => {
 		if (open) {
 			const position = triggerRef.current!.getBoundingClientRect();
@@ -167,11 +169,11 @@ export function LanguagePicker({ value, onChange, open, onOpenChange, disabled =
 		if (open) {
 			const last = value ?? readLanguagePreference(localStorage);
 			setTarget(last ? last.target : "");
-			setNative(last ? last.native : listedLanguage(navigator.language));
+			setNative(last ? last.native : defaultNative());
 		}
-	}, [open, value]);
+	}, [open, value, locale]);
 	const apply = () => {
-		const language = { target, native: native || listedLanguage(navigator.language) };
+		const language = { target, native: native || defaultNative() };
 		localStorage.setItem(LANGUAGE_STORAGE_KEY, JSON.stringify(language));
 		onChange(language);
 		onOpenChange(false);

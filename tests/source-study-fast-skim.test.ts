@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	estimateSourceLessonMinutes,
+	formatSourceChapterMark,
+	formatSourceChapterName,
 	SOURCE_LESSON_POINTS,
 	SOURCE_LESSON_POINTS_DEEP,
 	SOURCE_LESSON_POINTS_FAST,
@@ -39,4 +41,20 @@ test("资料开讲：热身从 opening 移除，标准课直接进入核心结�
 	assert.match(opening, /直接切入本节核心结论/);
 	assert.doesNotMatch(opening, /热身复习/);
 	assert.match(opening, /重点补这 2 个盲区/);
+});
+
+test("资料章节名与热力带简标：裁剪长拉丁副题并跳过重复的“论/关于”前缀", () => {
+	assert.equal(
+		formatSourceChapterName("论回望 De respectu et contemplatione praeteritorum"),
+		"论回望",
+	);
+	assert.equal(formatSourceChapterName("3 聚合动力学方程"), "第 3 章 聚合动力学方程");
+	assert.equal(formatSourceChapterName("关于 Tg 转变的短注"), "关于 Tg 转变的短注");
+
+	assert.equal(formatSourceChapterMark("论回望 De respectu et contemplatione praeteritorum"), "回望");
+	assert.equal(formatSourceChapterMark("论自省与节制"), "自省");
+	assert.equal(formatSourceChapterMark("关于能量耗散"), "能量");
+	assert.equal(formatSourceChapterMark("3 聚合动力学方程"), "3");
+	assert.equal(formatSourceChapterMark("第 12 章 聚合物固化"), "12");
+	assert.equal(formatSourceChapterMark("Stochastic Calculus"), "Sto");
 });
