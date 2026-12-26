@@ -155,5 +155,10 @@ describe("ZX-M64a 讲课完成收尾", () => {
 		const donePractice = listItem({ id: "eyring", kind: "practice", practiceCompleted: true });
 		assert.equal(sessionMeta(donePractice, createT("zh-CN")), "已学完");
 		assert.equal(sessionToContinue([donePractice]), null);
+		assert.equal(completedLessonCount([
+			listItem({ id: "done", completed: true }),
+			donePractice,
+			listItem({ id: "practice-false", kind: "practice", completed: true }),
+		]), 2);
 	});
 });

@@ -76,7 +76,7 @@ describe("5/15/30 分钟 Today 路由", () => {
 		}
 	});
 
-	it("每次只给一个主推和最多两个备选，理由是白话", () => {
+	it("每次只给一个主推和最多两个备选，理由是白话且不给 404 的 /sources 死链", () => {
 		const result = planTodayActions({ budgetMinutes: 15, review: { dueReviews: [due], dueNew: [], scheduled: [due] } });
 		assert.ok(result.primary);
 		assert.ok(result.alternatives.length <= 2);
@@ -85,6 +85,30 @@ describe("5/15/30 分钟 Today 路由", () => {
 		for (const action of [result.primary!, ...result.alternatives]) {
 			assert.ok(action.reason.length > 5);
 			assert.doesNotMatch(action.reason, /密度|公式分|outDeg|retrievability/);
+			assert.notEqual(action.href, "/sources");
 		}
+		const sourceAlt = result.alternatives.find((a) => a.kind === "source-skim");
+		assert.equal(sourceAlt?.href, "/read");
+	});
+
+	it("有已导入资料时快筛备选直达资料学习页，且 15/30 分钟到期较多时轻复习沿用所选预算", () => {
+		const manyDue = Array.from({ length: 20 }, (_, i) => ({ ...due, id: `n${i}`, expectedSeconds: 25 }));
+		const result = planTodayActions({
+			budgetMinutes: 15,
+			review: { dueReviews: manyDue, dueNew: [], scheduled: manyDue },
+			sourceActions: [{
+				id: "source-skim:src_1",
+				kind: "source-skim",
+				title: "2 分钟资料快筛 · 一日一生",
+				reason: "先用五条核心结论抓住这份资料的主线，再决定哪一章值得细学。",
+				estimatedMinutes: 2,
+				href: "/sources/src_1",
+				sourceId: "src_1",
+			}],
+		});
+		const lightAlt = result.alternatives.find((a) => a.kind === "light-review");
+		const sourceAlt = result.alternatives.find((a) => a.kind === "source-skim");
+		assert.equal(lightAlt?.href, "/review?budget=15");
+		assert.equal(sourceAlt?.href, "/sources/src_1");
 	});
 });

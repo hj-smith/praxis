@@ -253,6 +253,8 @@ export interface ActivityBlob {
 	jobKind?: JobKind;
 	/** Extraction phase; jobs carry none. */
 	phase?: FeedExtraction["phase"];
+	/** Parallel chunk index/total for multi-part document extractions. */
+	part?: { i: number; n: number };
 	title: string;
 	chatId?: string;
 	openHref?: string | null;
@@ -339,6 +341,7 @@ export function toBlobs(feed: ActivityFeed, t: T = englishT): ActivityBlob[] {
 			id: run.id,
 			process: "extraction",
 			phase: run.phase,
+			part: run.part,
 			title: run.title,
 			chatId: run.chatId,
 			openHref: run.openHref,
@@ -487,7 +490,9 @@ function ActivityBlobRow({
 	const Icon = blob.process === "extraction" ? WaypointsIcon : (blob.jobKind && KIND_ICON[blob.jobKind]) || BotIcon;
 	const label =
 		blob.process === "extraction"
-			? t("main.extraction", { phase: phaseLabels[blob.phase ?? "running"] })
+			? (blob.part
+				? t("main.extractionPart", { i: blob.part.i, n: blob.part.n, phase: phaseLabels[blob.phase ?? "running"] })
+				: t("main.extraction", { phase: phaseLabels[blob.phase ?? "running"] }))
 			: blob.jobKind === "research"
 				? t("main.researcher")
 				: blob.jobKind === "demo"
@@ -562,6 +567,11 @@ function ActivityBlobRow({
 						</span>
 					</div>
 					<div className="flex flex-col gap-1 text-muted-foreground">
+						{blob.process === "extraction" && blob.part && (
+							<div className="break-words text-card-foreground/90">
+								{t("main.extractionPartNote", { i: blob.part.i, n: blob.part.n })}
+							</div>
+						)}
 						{blob.activity && <div className="break-words">{blob.activity}</div>}
 						<div className="flex justify-between gap-2">
 							<span>{t("main.cost")}</span>

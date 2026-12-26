@@ -470,4 +470,20 @@ describe("activity section render", () => {
 			for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
 		}
 	});
+
+	it("renders distinct chunk indices on the subtitle for parallel multi-part document extractions", () => {
+		const html = renderToStaticMarkup(
+			<ActivitySection
+				feed={{
+					jobs: [],
+					extractions: [
+						{ id: "src_book#1", chatId: "src_book", openHref: "/read?filePath=book.pdf", part: { i: 1, n: 4 }, title: "Very Long Document Name · 1/4", phase: "extracting", startedAt: NOW - 15_000 },
+						{ id: "src_book#2", chatId: "src_book", openHref: "/read?filePath=book.pdf", part: { i: 2, n: 4 }, title: "Very Long Document Name · 2/4", phase: "auditing", startedAt: NOW - 10_000 },
+					],
+				}}
+			/>,
+		);
+		assert.match(html, /Part 1\/4 · Extraction — extracting/);
+		assert.match(html, /Part 2\/4 · Extraction — auditing/);
+	});
 });

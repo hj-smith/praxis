@@ -105,15 +105,18 @@ function defaultAction(budget: TodayBudgetMinutes, input: TodayActionPlanningInp
 
 function fallbackAlternatives(budget: TodayBudgetMinutes, input: TodayActionPlanningInput): TodayAction[] {
 	const dueCount = dueItems(input).length;
+	const reviewEst = reviewMinutes(input);
+	const reviewBudget: TodayBudgetMinutes = budget === 5 ? 5 : (reviewEst > 5 ? budget : 5);
+	const cardCap = reviewBudget === 5 ? 15 : reviewBudget === 15 ? 30 : 50;
 	const light: TodayAction = {
 		id: `light-review:${budget}`,
 		kind: "light-review",
 		title: "零等待轻复习",
 		reason: dueCount ? "如果只想先热身，短卡可以马上开始。" : "短卡回合很短，适合先把手感找回来。",
-		estimatedMinutes: Math.min(5, budget),
-		href: `/review?budget=${Math.min(5, budget)}`,
-		budgetMinutes: Math.min(5, budget),
-		cardCount: Math.min(dueCount, 15),
+		estimatedMinutes: Math.min(reviewBudget, Math.max(2, reviewEst || 5)),
+		href: `/review?budget=${reviewBudget}`,
+		budgetMinutes: reviewBudget,
+		cardCount: Math.min(dueCount, cardCap),
 		pacing: "fast",
 	};
 	const source = input.sourceActions?.[0] ?? {
@@ -122,7 +125,7 @@ function fallbackAlternatives(budget: TodayBudgetMinutes, input: TodayActionPlan
 		title: "2 分钟资料快筛",
 		reason: "先抓住一份资料的核心结论，再决定要不要深入。",
 		estimatedMinutes: 2,
-		href: "/sources",
+		href: "/read",
 	};
 	return [light, source].slice(0, 2);
 }

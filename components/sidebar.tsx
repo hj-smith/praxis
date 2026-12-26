@@ -333,8 +333,13 @@ export function sessionMeta(chat: ChatListItem, t: T): string {
 	return timeAgo(chat.updatedAt, new Date(), t);
 }
 
+function isArchivableCompleted(chat: ChatListItem): boolean {
+	if (chat.archivedAt || chat.trashedAt) return false;
+	return Boolean(chat.practiceCompleted) || Boolean(chat.completed && (chat.kind ?? "teach") !== "practice");
+}
+
 export function completedLessonCount(chats: readonly ChatListItem[] | null | undefined): number {
-	return chats?.filter((chat) => chat.completed && (chat.kind ?? "teach") !== "practice" && !chat.archivedAt && !chat.trashedAt).length ?? 0;
+	return chats?.filter(isArchivableCompleted).length ?? 0;
 }
 
 /**
@@ -702,7 +707,7 @@ function SessionsSidebar() {
 	const contextChat = chats?.find(c => c.id === ctxChatId);
 	const completedCount = completedLessonCount(chats);
 	const archiveCompleted = async () => {
-		const targets = chats?.filter((chat) => chat.completed && (chat.kind ?? "teach") !== "practice" && !chat.archivedAt && !chat.trashedAt) ?? [];
+		const targets = chats?.filter(isArchivableCompleted) ?? [];
 		if (targets.length === 0) return;
 		setMoveError("");
 		const results = await Promise.allSettled(targets.map(async (chat) => {
