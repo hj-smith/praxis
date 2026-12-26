@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { formatWalkVoiceLabel, type WalkVoiceDescriptor } from "../src/core/audio-walk.ts";
 import { formatSourceChapterMark, formatSourceChapterName } from "../src/core/source-study.ts";
+import { recentSourceSkimActions } from "../src/server/today-actions.ts";
 
 describe("v1.0.37 UI polish helpers", () => {
 	test("formatWalkVoiceLabel maps raw Kokoro/VoxCPM2/Edge IDs to readable labels and preserves custom voice names", () => {
@@ -29,5 +30,13 @@ describe("v1.0.37 UI polish helpers", () => {
 		assert.equal(formatSourceChapterMark("论节制"), "节制");
 		assert.equal(formatSourceChapterMark("试论自省"), "自省");
 		assert.equal(formatSourceChapterMark("12 聚合固化动力学"), "12");
+	});
+
+	test("recentSourceSkimActions surfaces source directory read errors instead of silently hiding the card (#1366)", () => {
+		const failed = recentSourceSkimActions(() => {
+			throw new Error("EACCES: permission denied");
+		});
+		assert.deepEqual(failed.actions, []);
+		assert.equal(failed.sourceDirectoryError, "EACCES: permission denied");
 	});
 });

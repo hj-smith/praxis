@@ -27,7 +27,7 @@ const BUDGET_KEY = "lh.today.budget";
 const BUDGETS = [5, 15, 30] as const;
 type TodayBudget = typeof BUDGETS[number];
 type TodayAction = { id: string; kind: string; title: string; reason: string; estimatedMinutes: number; href: string; chatId?: string; sourceId?: string };
-type TodayActionsResponse = { budgetMinutes: TodayBudget; primary: TodayAction | null; alternatives: TodayAction[]; dueCount: number; reviewEstimatedMinutes: number };
+type TodayActionsResponse = { budgetMinutes: TodayBudget; primary: TodayAction | null; alternatives: TodayAction[]; dueCount: number; reviewEstimatedMinutes: number; sourceDirectoryError?: string };
 
 export async function requestTodayData<T>(path: string, body?: unknown): Promise<T> {
 	const response = await fetch(path, {
@@ -200,6 +200,13 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 					onClick={() => selectBudget(value)} className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${budget === value ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:bg-accent"}`}>{value} {t("shell.today.minutes")}</button>)}
 			</div>
 			{budgetError && <p role="status" className="mt-2 break-words text-xs text-destructive">{budgetError}</p>}
+			{budgetActions?.sourceDirectoryError && (
+				<p role="alert" data-testid="today-source-dir-error" className="mt-2 break-words rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-xs text-destructive">
+					{locale === "zh-CN"
+						? `资料快筛暂不可用（资料目录读取失败：${budgetActions.sourceDirectoryError}）`
+						: `Source quick-skim unavailable (failed to read source directory: ${budgetActions.sourceDirectoryError})`}
+				</p>
+			)}
 			{budgetActions?.primary && <section className="mt-3 rounded-lg border border-border bg-background p-3" data-testid="today-primary-action">
 				<p className="text-xs font-medium text-muted-foreground">{t("shell.today.recommended")}</p>
 				<h3 className="mt-1 text-sm font-semibold">{budgetActions.primary.title}</h3>
