@@ -24,9 +24,10 @@ import { attachImpToCommunities, birthSessionOf, birthSessionPartition } from ".
 import type { SourceOrganization } from "./source-organization.ts";
 import { tokenize } from "./recall.ts";
 
-export const GRAPH_REGIONS_VERSION = 1;
+export const GRAPH_REGIONS_VERSION = 2;
 export const LARGE_SOURCE_THRESHOLD = 45;
-const CONTINENT_MERGE_THRESHOLD = 0.17;
+const SOURCE_SIGNATURE_TOP_K = 120;
+const CONTINENT_MERGE_THRESHOLD = 0.16;
 
 export interface RegionLabelCacheEntry {
 	label: string;
@@ -120,8 +121,16 @@ function cleanSourceLabel(raw: string): string {
 		.trim() || raw;
 }
 
-function normalizeVector(counts: ReadonlyMap<string, number>, idf: (t: string) => number, limit?: number): Map<string, number> {
-	const entries = [...counts.entries()].map(([t, c]): [string, number] => [t, (1 + Math.log(c)) * idf(t)]);
+function normalizeVector(
+	counts: ReadonlyMap<string, number>,
+	idf: (t: string) => number,
+	limit?: number,
+	tfMode: "log" | "sqrt" = "log",
+): Map<string, number> {
+	const entries = [...counts.entries()].map(([t, c]): [string, number] => [
+		t,
+		(tfMode === "sqrt" ? Math.sqrt(c) : 1 + Math.log(c)) * idf(t),
+	]);
 	entries.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
 	const picked = limit === undefined ? entries : entries.slice(0, limit);
 	let norm2 = 0;
@@ -140,23 +149,6 @@ function cosineSim(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number
 		if (o !== undefined) sum += w * o;
 	}
 	return sum;
-}
-
-function asymmetricContainment(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): number {
-	if (a.size === 0 || b.size === 0) return 0;
-	let sumA = 0;
-	let sumB = 0;
-	let sharedA = 0;
-	let sharedB = 0;
-	for (const [t, w] of a) {
-		sumA += w;
-		if (b.has(t)) sharedA += w;
-	}
-	for (const [t, w] of b) {
-		sumB += w;
-		if (a.has(t)) sharedB += w;
-	}
-	return Math.max(sumA > 0 ? sharedA / sumA : 0, sumB > 0 ? sharedB / sumB : 0);
 }
 
 const CONTINENT_HUES = [208, 34, 148, 282, 12, 178, 326, 84, 242, 52];
@@ -670,7 +662,9 @@ export function buildGraphRegions(input: BuildGraphRegionsInput): GraphRegionsPa
 
 	const sourceKind = (id: string): "chat" | "file" => (Object.hasOwn(fileSources, id) ? "file" : "chat");
 
-	// 1. Build full substantive TF-IDF vectors per birth source (untruncated for accurate containment)
+	// 1. Build top-K core TF-IDF signatures per birth source (sqrt TF + top-120 cap
+	// prevents hundreds of generic background words in large documents from accumulating
+	// spurious cross-discipline cosine similarity).
 	const sourceTermCounts = new Map<string, Map<string, number>>();
 	for (const group of birthGroups) {
 		const bag = new Map<string, number>();
@@ -690,11 +684,15 @@ export function buildGraphRegions(input: BuildGraphRegionsInput): GraphRegionsPa
 		for (const t of bag.keys()) srcDf.set(t, (srcDf.get(t) ?? 0) + 1);
 	}
 	const totalSources = Math.max(1, birthGroups.length);
-	const srcIdf = (t: string) => Math.log(1 + (totalSources + 1) / ((srcDf.get(t) ?? 0) + 0.5));
+	const srcIdf = (t: string) => {
+		const df = srcDf.get(t) ?? 0;
+		if (totalSources >= 3 && df >= totalSources) return 0;
+		return Math.log(1 + (totalSources + 1) / (df + 0.5));
+	};
 	const sourceVecs = new Map<string, Map<string, number>>();
 	const sourceTopics = new Map<string, string[]>();
 	for (const [id, bag] of sourceTermCounts) {
-		const vec = normalizeVector(bag, srcIdf);
+		const vec = normalizeVector(bag, srcIdf, SOURCE_SIGNATURE_TOP_K, "sqrt");
 		sourceVecs.set(id, vec);
 		sourceTopics.set(id, [...vec.keys()].slice(0, 6));
 	}
@@ -740,45 +738,32 @@ export function buildGraphRegions(input: BuildGraphRegionsInput): GraphRegionsPa
 		}
 	}
 
-	// Centroid-linkage agglomerative clustering over unfiled sources:
-	// comparing merged continent centroids handles hub-and-spoke collections
-	// (one broad document + several specialized sessions in the same discipline)
-	// without pulling unrelated disciplines together.
+	// UPGMA average-linkage agglomerative clustering over fixed pairwise source affinities:
+	// keeps genuinely related sources together without letting merged mega-centroids
+	// or asymmetric containment swallow unrelated disciplines into a single continent.
 	const autoClusters: string[][] = unfiledSourceIds.map((id) => [id]);
-	const clusterVectors = new WeakMap<readonly string[], Map<string, number>>();
-	const clusterVec = (sids: readonly string[]): Map<string, number> => {
-		if (sids.length === 1) return sourceVecs.get(sids[0]!) ?? new Map();
-		const cached = clusterVectors.get(sids);
-		if (cached) return cached;
-		const merged = new Map<string, number>();
-		for (const sid of sids) {
-			for (const [t, c] of sourceTermCounts.get(sid) ?? []) merged.set(t, (merged.get(t) ?? 0) + c);
+	const pairAffinities = new Map<string, number>();
+	for (let i = 0; i < unfiledSourceIds.length; i++) {
+		const sa = unfiledSourceIds[i]!;
+		const va = sourceVecs.get(sa) ?? new Map<string, number>();
+		const sizeA = groupSizeById.get(sa) ?? 0;
+		for (let j = i + 1; j < unfiledSourceIds.length; j++) {
+			const sb = unfiledSourceIds[j]!;
+			const vb = sourceVecs.get(sb) ?? new Map<string, number>();
+			const sizeB = groupSizeById.get(sb) ?? 0;
+			const cos = cosineSim(va, vb);
+			const links = crossLinks.get(pairKey(sa, sb)) ?? 0;
+			const linkBonus = Math.min(0.45, (links / Math.max(1, Math.min(sizeA, sizeB))) * 1.5);
+			pairAffinities.set(pairKey(sa, sb), cos + linkBonus);
 		}
-		const vector = normalizeVector(merged, srcIdf);
-		clusterVectors.set(sids, vector);
-		return vector;
-	};
-	// Merging replaces one member array and removes the other, so scores for surviving pairs stay valid.
-	const affinities = new WeakMap<readonly string[], WeakMap<readonly string[], number>>();
+	}
 	const clusterAffinity = (aIds: readonly string[], bIds: readonly string[]): number => {
-		let scores = affinities.get(aIds);
-		if (!scores) affinities.set(aIds, scores = new WeakMap());
-		const cached = scores.get(bIds);
-		if (cached !== undefined) return cached;
-		const va = clusterVec(aIds);
-		const vb = clusterVec(bIds);
-		const cos = cosineSim(va, vb);
-		const contain = asymmetricContainment(va, vb);
-		let links = 0;
-		let sizeA = 0;
-		let sizeB = 0;
-		for (const sa of aIds) sizeA += groupSizeById.get(sa) ?? 0;
-		for (const sb of bIds) sizeB += groupSizeById.get(sb) ?? 0;
-		for (const sa of aIds) for (const sb of bIds) links += crossLinks.get(pairKey(sa, sb)) ?? 0;
-		const linkBonus = Math.min(0.45, (links / Math.max(1, Math.min(sizeA, sizeB))) * 1.5);
-		const score = 0.65 * cos + 0.35 * contain * Math.min(1, cos / 0.08) + linkBonus;
-		scores.set(bIds, score);
-		return score;
+		if (aIds.length === 0 || bIds.length === 0) return 0;
+		let sum = 0;
+		for (const sa of aIds) {
+			for (const sb of bIds) sum += pairAffinities.get(pairKey(sa, sb)) ?? 0;
+		}
+		return sum / (aIds.length * bIds.length);
 	};
 	while (autoClusters.length > 1) {
 		let bestI = -1;

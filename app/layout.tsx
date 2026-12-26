@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { MobileViewport } from "@/components/mobile-viewport";
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
@@ -28,6 +30,25 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
 
+const cachedBuildId = (() => {
+	try {
+		const idPath = join(process.cwd(), ".next", "BUILD_ID");
+		if (existsSync(idPath)) {
+			const id = readFileSync(idPath, "utf8").trim();
+			if (id) return id;
+		}
+	} catch {
+		// Fall through to package version below.
+	}
+	try {
+		const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version?: string };
+		if (pkg.version) return pkg.version;
+	} catch {
+		// Ignore unreadable package.json.
+	}
+	return "dev";
+})();
+
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
 	// The theme is server-rendered — its class AND its color variables —
 	// so no first frame ever shows the wrong theme. connection(): the
@@ -50,6 +71,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			style={vars as React.CSSProperties}
 			suppressHydrationWarning
 		>
+			<head>
+				<meta name="build" content={cachedBuildId} />
+				{!pluginHost && <script src="/auto-refresh.js" defer />}
+			</head>
 			<body className="min-h-dvh antialiased">
 			<MobileViewport /><I18nProvider initialLocale={locale}>
 			{pluginHost ? children : <>

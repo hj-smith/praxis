@@ -378,3 +378,55 @@ test("region fallback uses representative proposition title (never word pairs) a
 	assert.equal(expanded.plates.find((p) => p.sourceId === "src_a")?.label, "轨道动力学");
 	assert.equal(expanded.plates.find((p) => p.sourceId === "chat_b")?.namedBy, "auto");
 });
+
+test("large unrelated documents sharing hundreds of generic prose terms stay in separate continents", () => {
+	// Reproduce the production collapse mode: two large sources from orthogonal domains
+	// (polymer kinetics vs personal reflection) sharing ~120 generic Chinese words once per few nodes,
+	// plus a third finance source, must NOT collapse into one continent.
+	const genericWords = [
+		"环境", "学习", "校正", "连续", "事件", "属于", "修正", "稳定", "特定", "倾向",
+		"结构", "控制", "完成", "留在", "校准", "真正", "难以", "尚未", "客观", "彻底",
+		"累积", "周期", "观察", "构成", "描述", "缺乏", "触发", "边界", "判断", "效率",
+		"背景", "阶段", "核心", "目标", "路径", "反馈", "记录", "假设", "验证", "解释",
+		"约束", "比例", "顺序", "转换", "覆盖", "区分", "衡量", "评估", "预测", "收敛",
+		"平衡", "延迟", "代价", "容量", "策略", "演进", "特征", "维度", "层面", "框架",
+	];
+	const chemTerms = ["碳正离子", "缩合动力学", "凝胶点", "数均分子量", "交联密度", "引发剂", "链增长", "苯胺单体", "核磁积分", "活化能"];
+	const bookTerms = ["冥想觉察", "情绪惯性", "自我执念", "日常修心", "痛苦根源", "内在自由", "独处自省", "生活节律", "心智习气", "接纳当下"];
+	const finTerms = ["银行挤兑", "存款保险", "流动性枯竭", "同业拆借", "金融传染", "资本充足率", "央行贴现", "资产抛售", "偿付能力", "信用冻结"];
+
+	const nodes: GraphNode[] = [];
+	const buildLarge = (srcId: string, prefix: string, count: number, domainTerms: readonly string[]) => {
+		for (let i = 0; i < count; i++) {
+			const d1 = domainTerms[i % domainTerms.length]!;
+			const d2 = domainTerms[(i + 3) % domainTerms.length]!;
+			const g1 = genericWords[i % genericWords.length]!;
+			const g2 = genericWords[(i * 7 + 5) % genericWords.length]!;
+			const g3 = genericWords[(i * 11 + 2) % genericWords.length]!;
+			nodes.push(makeNode(
+				`${prefix}_${i}`,
+				`${d1}与${d2}规律${i}`,
+				`在${g1}下通过${g2}与${g3}检验${d1}对${d2}的支配关系`,
+				srcId,
+			));
+		}
+	};
+	buildLarge("src_chem_big", "nc", 180, chemTerms);
+	buildLarge("src_book_big", "nb", 140, bookTerms);
+	buildLarge("chat_fin_mid", "nf", 50, finTerms);
+
+	const regions = buildGraphRegions({
+		propositions: nodes,
+		chains: [],
+		logicalEdges: [],
+		sessions: { chat_fin_mid: "银行危机专题" },
+		fileSources: { src_chem_big: "/notes/polymer.md", src_book_big: "/notes/reflection.md" },
+	});
+
+	assert.equal(regions.continents.length, 3, "three orthogonal large sources must remain 3 distinct continents");
+	const contOf = continentByNodeId(regions);
+	assert.notEqual(contOf.get("nc_0")?.id, contOf.get("nb_0")?.id);
+	assert.notEqual(contOf.get("nc_0")?.id, contOf.get("nf_0")?.id);
+	assert.notEqual(contOf.get("nb_0")?.id, contOf.get("nf_0")?.id);
+});
+
