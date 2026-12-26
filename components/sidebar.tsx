@@ -324,7 +324,7 @@ export function timeAgo(iso: string, now = new Date(), t: T = englishT): string 
  *  ever wanted. */
 export function sessionMeta(chat: ChatListItem, t: T): string {
 	if (chat.compacting) return t("main.compactingMeta", { time: timeAgo(chat.updatedAt, new Date(), t) });
-	if (chat.completed) return t("main.completedMeta");
+	if (chat.completed || chat.practiceCompleted) return t("main.completedMeta");
 	if (chat.pendingQuestion) return t("main.waitingMeta", { time: timeAgo(chat.updatedAt, new Date(), t) });
 	if ((chat.kind ?? "teach") === "practice" && chat.pendingProblem) {
 		return t("main.problemMeta", { time: timeAgo(chat.updatedAt, new Date(), t) });

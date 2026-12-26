@@ -79,6 +79,40 @@ export function isLessonCompleted(record: Pick<ChatRecord, "kind" | "tree" | "me
 		&& activeProblemOf(record.messages) === null;
 }
 
+/** Derived completion for a practice session: at least one problem concluded,
+ * no active problem or dangling question, and after the learner's latest
+ * explicit [NEXT PROBLEM] go-ahead (which occurred after the last posed
+ * problem) the assistant replied in text to wrap the arc without posing
+ * another problem. */
+export function isPracticeCompleted(record: Pick<ChatRecord, "kind" | "messages">): boolean {
+	if (record.kind !== "practice") return false;
+	if (activeProblemOf(record.messages) !== null || danglingQuestionOf(record.messages) !== null) return false;
+	let concludeCount = 0;
+	let lastProblemIdx = -1;
+	let lastNextIdx = -1;
+	for (let i = 0; i < record.messages.length; i++) {
+		const message = record.messages[i]!;
+		if (message.role === "custom" && message.customType === "practice-next") {
+			lastNextIdx = i;
+		} else if (message.role === "assistant") {
+			for (const part of message.content) {
+				if (part.type === "toolCall" && part.name === "problem") lastProblemIdx = i;
+				else if (part.type === "toolCall" && part.name === "conclude") concludeCount++;
+			}
+		}
+	}
+	if (concludeCount === 0 || lastNextIdx <= lastProblemIdx) return false;
+	for (let i = lastNextIdx + 1; i < record.messages.length; i++) {
+		const message = record.messages[i]!;
+		if (message.role !== "assistant") continue;
+		if (message.stopReason === "error" || message.stopReason === "aborted") continue;
+		const hasProblem = message.content.some((part) => part.type === "toolCall" && part.name === "problem");
+		const hasText = message.content.some((part) => part.type === "text" && part.text.trim().length > 0);
+		if (!hasProblem && hasText) return true;
+	}
+	return false;
+}
+
 /** The completion transition gets one extraction attempt with the smallest
  * possible threshold. Once the summary was already complete, normal routing
  * remains unchanged and cannot re-fire a completion-only extraction. */
@@ -367,6 +401,8 @@ export interface ChatSummary {
 	pendingProblem: boolean;
 	/** Derived only at read time. Omitted by older/unreadable projections. */
 	completed?: boolean;
+	/** Derived only at read time for concluded practice sessions. */
+	practiceCompleted?: boolean;
 	/** Saved per-session model/thinking choices included in the list payload. */
 	settings?: ChatSettings;
 }

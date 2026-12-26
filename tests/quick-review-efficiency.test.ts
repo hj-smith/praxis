@@ -22,11 +22,15 @@ const item = (id: string, chatId = "chat-a", seconds = 20): ReviewItem => ({
 });
 
 describe("轻复习效率核心", () => {
-	it("fallback 卡零等待生成边界和条件自测", () => {
-		const card = fallbackQuickCard(node("n1"));
+	it("fallback 卡零等待生成边界和条件自测，并自动包裹裸数学上下标", () => {
+		const card = fallbackQuickCard({
+			...node("n1"),
+			statement: "冷却时热失配应力主要在 T_g 以下玻璃态积累，满足 t[cat]_T^n 边界。",
+		});
 		assert.equal(card.source, "fallback");
 		assert.equal(card.nodeId, "n1");
 		assert.match(card.prompt, /条件|边界|扰动/);
+		assert.match(card.answer, /\$T_g\$|\$t\[\\text\{cat\}\]_T\^n\$/);
 		assert.ok(card.answer.length > 20);
 		assert.ok(card.takeaways.length >= 2);
 		assert.doesNotMatch(card.prompt, /手推|多步演算/);

@@ -66,7 +66,7 @@ export function nextReviewTime(snapshot: ReviewSnapshot | null): Date | null {
  *  use the zero-wait quick review deck instead. */
 export function sessionToContinue(chats: readonly ChatListItem[]): ChatListItem | null {
 	const unfinished = chats.filter((chat) => {
-		if (chat.completed) return false;
+		if (chat.completed || chat.practiceCompleted) return false;
 		const title = (chat.title ?? "").trim();
 		if (/^(?:间隔复习|spaced review)\b/i.test(title)) return false;
 		if (chat.kind === "practice" && title.includes("间隔复习")) return false;

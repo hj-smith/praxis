@@ -13,7 +13,7 @@ import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { isLessonCompleted, type CallUsage, type ChatRecord, type ChatSettings, type ChatSummary, type ExtractionRunUsage, type ImageSnapshot, type LessonMemory, type PlanTree, type SideChatThread, type TurnUsage } from "../core/contracts.ts";
+import { isLessonCompleted, isPracticeCompleted, type CallUsage, type ChatRecord, type ChatSettings, type ChatSummary, type ExtractionRunUsage, type ImageSnapshot, type LessonMemory, type PlanTree, type SideChatThread, type TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
@@ -234,6 +234,7 @@ function buildChatSummary(entry: CachedChatEntry, includeFileNames: boolean): Ch
 		throw new StoreFileError(chatFile(record.id), "updatedAt 字段不是字符串");
 	}
 	const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, memory: _memory, ...summary } = record;
+	const practiceCompleted = isPracticeCompleted(record);
 	const base: ChatSummary = {
 		...summary,
 		kind: summary.kind ?? "teach",
@@ -242,6 +243,7 @@ function buildChatSummary(entry: CachedChatEntry, includeFileNames: boolean): Ch
 		pendingQuestion: danglingQuestionOf(messages) !== null,
 		pendingProblem: activeProblemOf(messages) !== null,
 		completed: isLessonCompleted(record),
+		...(practiceCompleted ? { practiceCompleted: true } : {}),
 	};
 	entry.summary = base;
 	if (!includeFileNames) return { ...base };

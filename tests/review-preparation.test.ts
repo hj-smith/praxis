@@ -90,6 +90,11 @@ it("warms up atomic quick-review cards for top 8 due nodes without creating lega
 	const queue = getQuickReviewQueue({ budgetMinutes: 5 });
 	assert.ok(queue.cards.length > 0);
 	assert.ok(queue.cards.every((card) => expectedIds.includes(card.nodeId) ? card.source === "prepared" : true));
+	// Prepared cards must always be served before any uncached fallback templates.
+	const firstFallbackIdx = queue.cards.findIndex((card) => card.source === "fallback");
+	if (firstFallbackIdx >= 0) {
+		assert.ok(queue.cards.slice(firstFallbackIdx).every((card) => card.source === "fallback"));
+	}
 	assert.equal((await get()).prepared, null);
 	assert.deepEqual((await listed(true)).sort(), ["language", "topic-a", "topic-b"]);
 	assert.equal(chatStore.listChats().filter((chat) => chat.kind === "practice").length, 0);

@@ -1,4 +1,5 @@
 import type { GraphNode } from "./contracts/graph.ts";
+import { wrapBareMathFormulas } from "./math-delims.ts";
 import type { ReviewGrade } from "./review.ts";
 
 export type QuickCardKind =
@@ -114,9 +115,9 @@ export function fallbackQuickCard(
 		nodeName: name,
 		...(partner ? { partnerId: partner.id, partnerName } : {}),
 		kind,
-		prompt,
-		answer,
-		takeaways: takeaways.slice(0, 3),
+		prompt: wrapBareMathFormulas(prompt),
+		answer: wrapBareMathFormulas(answer),
+		takeaways: takeaways.slice(0, 3).map(wrapBareMathFormulas),
 		estimatedSeconds: overrides.estimatedSeconds ?? 20,
 		source: "fallback",
 		invokedPremiseIds: overrides.invokedPremiseIds ?? [],

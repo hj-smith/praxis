@@ -157,7 +157,7 @@ import {
 	isQuestionToolCall, // [recall]
 	questionNeedsReveal,
 } from "@/src/core";
-import { isPlanCompleteLh } from "@/src/core";
+import { isPlanCompleteLh, isPracticeCompleted } from "@/src/core";
 import { ReadingThinkingField } from "@/components/reading-thinking";
 import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/thinking-block";
 
@@ -1576,6 +1576,14 @@ export function Chat({
 		&& !initialArchivedAt
 		&& !compacting
 		&& !busy;
+	const practiceCompleted = kind === "practice"
+		&& isPracticeCompleted({ kind, messages: nativeMessages })
+		&& !pending
+		&& !activeProblem
+		&& !pluginOwnsDock
+		&& !initialArchivedAt
+		&& !compacting
+		&& !busy;
 	const planProgress = usePlanProgressLabel(messages);
 	// The wide-screen route panel is on demand (owner, 2026-11-18): closed by
 	// default, opened from the top-bar progress chip, remembered per device.
@@ -2653,9 +2661,13 @@ export function Chat({
 						)
 					}
 					composer={<>
-						{lessonCompleted && (
+						{(lessonCompleted || practiceCompleted) && (
 							<div data-testid="lesson-completed-banner" className="mb-2 rounded-xl border border-border/70 bg-background/80 px-3 py-2.5">
-								<p className="text-sm text-muted-foreground">{t("main.lessonCompletedBanner")}</p>
+								<p className="text-sm text-muted-foreground">
+									{practiceCompleted
+										? (locale === "zh-CN" ? "本次专项练习已收束 · 可以直接归档或继续追问" : "This practice session is complete · archive it or keep asking")
+										: t("main.lessonCompletedBanner")}
+								</p>
 								<div className="mt-2 flex flex-wrap gap-1.5">
 									<button type="button" onClick={() => void archiveCompletedLesson()} className="rounded-md border border-border px-2.5 py-1.5 text-xs text-foreground transition-colors hover:bg-accent">
 										{t("main.archiveCompletedLesson")}

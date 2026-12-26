@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Check, ChevronRight, RotateCcw } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Eye, RotateCcw } from "lucide-react";
 import { HostMarkdown } from "@/components/host-markdown";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useI18n } from "@/lib/i18n";
@@ -65,8 +65,10 @@ export function QuickReviewSurface() {
 	const search = useSearchParams();
 	const { locale } = useI18n();
 	const requestedBudget = Number(search.get("budget"));
-	const budget = budgets.includes(requestedBudget as 5 | 15 | 30) ? requestedBudget : 5;
+	const initialBudget = (budgets.includes(requestedBudget as 5 | 15 | 30) ? requestedBudget : 5) as 5 | 15 | 30;
+	const [budget, setBudget] = useState<5 | 15 | 30>(initialBudget);
 	const groupKey = search.get("groupKey") ?? undefined;
+	useEffect(() => { setBudget(initialBudget); }, [initialBudget]);
 	const [queue, setQueue] = useState<QuickReviewQueueResponse>();
 	const [index, setIndex] = useState(0);
 	const [revealed, setRevealed] = useState(false);
@@ -161,7 +163,7 @@ export function QuickReviewSurface() {
 				setRevealed(value => !value);
 				return;
 			}
-			if (card.options && /^[1-4]$/.test(event.key)) {
+			if (card.options && !revealed && /^[1-4]$/.test(event.key)) {
 				const option = card.options[Number(event.key) - 1];
 				if (!option) return;
 				event.preventDefault();
@@ -190,12 +192,36 @@ export function QuickReviewSurface() {
 	if (completed) return <ReviewFrame><div data-testid="quick-review-complete" className="w-full max-w-md space-y-5 text-center"><div className="mx-auto flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary"><Check className="size-6" /></div><h1 className="text-2xl font-semibold">{locale === "zh-CN" ? "这一轮完成了" : "Round complete"}</h1><p className="text-sm text-muted-foreground">{locale === "zh-CN" ? `已复习 ${queue.cards.length} 张 · 用时约 ${Math.max(1, Math.round(elapsedSeconds / 60))} 分钟` : `${queue.cards.length} cards · about ${Math.max(1, Math.round(elapsedSeconds / 60))} minutes`}</p>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<div className="flex justify-center gap-2"><button className="lh-button" onClick={() => void load(5)}><RotateCcw className="size-4" />{locale === "zh-CN" ? "再刷 3 分钟" : "Another 3 minutes"}</button><button className="lh-button" onClick={() => router.push("/")}>{locale === "zh-CN" ? "回首页" : "Back home"}</button></div></div></ReviewFrame>;
 	if (!card) return <ReviewFrame><p role="status">{locale === "zh-CN" ? "这轮已经结束。" : "This round is complete."}</p></ReviewFrame>;
 
+	const progressPct = queue.cards.length > 0 ? Math.min(100, Math.round(((index + (revealed ? 1 : 0)) / queue.cards.length) * 100)) : 0;
+
 	return <ReviewFrame>
 		<div data-testid="quick-review-surface" className="w-full max-w-2xl">
-			<div className="mb-5 flex items-center justify-between text-xs text-muted-foreground"><span>{locale === "zh-CN" ? "轻复习" : "Quick review"} · {budget} {locale === "zh-CN" ? "分钟" : "min"}</span><span>{index + 1} / {queue.cards.length}</span></div>
+			<div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+				<div className="flex items-center gap-3">
+					<button type="button" onClick={() => router.push("/")} className="inline-flex items-center gap-1 text-muted-foreground transition-colors hover:text-foreground">
+						<ArrowLeft className="size-3.5" />
+						<span>{locale === "zh-CN" ? "回首页" : "Home"}</span>
+					</button>
+					<div className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-card/80 p-0.5" role="group" aria-label={locale === "zh-CN" ? "切换时长" : "Switch budget"}>
+						{budgets.map((mins) => (
+							<button
+								key={mins}
+								type="button"
+								disabled={submitting}
+								onClick={() => { if (mins !== budget) setBudget(mins); }}
+								className={`rounded-full px-2.5 py-0.5 transition-colors ${mins === budget ? "bg-foreground text-background font-medium" : "text-muted-foreground hover:text-foreground"}`}
+							>
+								{mins} {locale === "zh-CN" ? "分" : "m"}
+							</button>
+						))}
+					</div>
+				</div>
+				<span>{index + 1} / {queue.cards.length}</span>
+			</div>
+			<div className="mb-5 h-1 w-full overflow-hidden rounded-full bg-border/60"><div className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${progressPct}%` }} /></div>
 			{error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
 			<article className="rounded-2xl border border-border bg-card p-6 shadow-sm sm:p-9">
-				<p className="mb-5 text-xs font-medium uppercase tracking-wider text-muted-foreground">{card.nodeName}</p>
+				<p className="mb-5 text-xs font-medium uppercase tracking-wider text-muted-foreground">{card.partnerName ? `${card.nodeName} ↔ ${card.partnerName}` : card.nodeName}</p>
 				<div data-testid="quick-review-prompt" className="lh-prose min-h-28 text-lg leading-relaxed"><HostMarkdown text={card.prompt} /></div>
 				{card.options && <div className="mt-7 grid gap-2" role="group" aria-label={locale === "zh-CN" ? "选择答案" : "Answer options"}>
 					{card.options.slice(0, 4).map((option, optionIndex) => {
@@ -205,14 +231,25 @@ export function QuickReviewSurface() {
 							? "border-success bg-success/10"
 							: isSelected
 								? isCorrect ? "border-success bg-success/10" : "border-destructive bg-destructive/10"
-								: "border-border hover:bg-accent";
-						return <button key={option.value} type="button" data-option-key={optionIndex + 1} aria-pressed={isSelected} onClick={() => { setSelectedValue(option.value); setSelectedCorrect(isCorrect); setRevealed(true); }} className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${tone}`}><kbd className="mt-0.5 rounded border px-1.5 py-0.5 text-xs text-muted-foreground">{optionIndex + 1}</kbd><span className="min-w-0 flex-1"><HostMarkdown text={option.label} /></span></button>;
+								: revealed
+									? "border-border/60 opacity-75"
+									: "border-border hover:bg-accent";
+						return <button key={option.value} type="button" data-option-key={optionIndex + 1} aria-pressed={isSelected} disabled={revealed || submitting} onClick={() => { if (revealed) return; setSelectedValue(option.value); setSelectedCorrect(isCorrect); setRevealed(true); }} className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${tone}`}><kbd className="mt-0.5 rounded border px-1.5 py-0.5 text-xs text-muted-foreground">{optionIndex + 1}</kbd><span className="min-w-0 flex-1"><HostMarkdown text={option.label} /></span></button>;
 					})}
 				</div>}
-				{revealed && <div data-testid="quick-review-answer" className="mt-7 border-t border-border pt-5"><p className={`mb-3 text-sm font-semibold ${selectedCorrect === false ? "text-destructive" : "text-success"}`}>{card.options ? selectedCorrect ? (locale === "zh-CN" ? "答对了" : "Correct") : (locale === "zh-CN" ? "再看一眼" : "Take another look") : (locale === "zh-CN" ? "答案" : "Answer")}</p><HostMarkdown text={card.answer} />{card.takeaways.length > 0 && <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted-foreground">{card.takeaways.map(takeaway => <li key={takeaway}><HostMarkdown text={takeaway} /></li>)}</ul>}</div>}
+				{!card.options && !revealed && <div className="mt-7 flex items-center justify-between gap-3">
+					<button type="button" data-testid="quick-review-reveal" onClick={() => setRevealed(true)} className="lh-button">
+						<Eye className="size-4" />
+						<span>{locale === "zh-CN" ? "显示答案" : "Show answer"}</span>
+						<kbd className="ml-1 rounded border border-current/25 px-1.5 py-0.5 text-[11px] opacity-80">{locale === "zh-CN" ? "空格" : "Space"}</kbd>
+					</button>
+					<span className="text-xs text-muted-foreground">{locale === "zh-CN" ? "先在脑中过一遍要点，再翻看答案" : "Recall the key point first, then reveal"}</span>
+				</div>}
+				{revealed && <div data-testid="quick-review-answer" className="mt-7 border-t border-border pt-5"><p className={`mb-3 text-sm font-semibold ${selectedCorrect === false ? "text-destructive" : "text-success"}`}>{card.options ? selectedCorrect ? (locale === "zh-CN" ? "答对了" : "Correct") : (locale === "zh-CN" ? "再看一眼" : "Take another look") : (locale === "zh-CN" ? "参考要点" : "Key answer")}</p><HostMarkdown text={card.answer} />{card.takeaways.length > 0 && <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted-foreground">{card.takeaways.map(takeaway => <li key={takeaway}><HostMarkdown text={takeaway} /></li>)}</ul>}</div>}
 				{!card.options && revealed && <div className="mt-6 grid grid-cols-4 gap-2">{([1, 2, 3, 4] as const).map(grade => <button key={grade} type="button" disabled={submitting} onClick={() => void submit(grade, grade >= 3)} className="rounded-lg border border-border px-2 py-2 text-sm hover:bg-accent"><span className="block font-semibold">{grade}</span><span className="text-xs text-muted-foreground">{["没记住", "有点卡", "记住了", "秒懂"][grade - 1]}</span></button>)}</div>}
 				<div className="mt-7 flex flex-wrap items-center justify-between gap-3"><button type="button" disabled={submitting} onClick={() => void submit(selectedCorrect ? 4 : 1, selectedCorrect === true, true)} className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">{locale === "zh-CN" ? "展开讲 / 练一道推导" : "Explain more / practice one derivation"}</button>{card.options && revealed && <button type="button" disabled={submitting} onClick={() => void submit(selectedCorrect ? 4 : 1, selectedCorrect === true)} className="lh-button"><span>{locale === "zh-CN" ? "下一题" : "Next"}</span><ChevronRight className="size-4" /></button>}</div>
 			</article>
+			<p className="mt-3 text-center text-xs text-muted-foreground">{card.options ? (revealed ? (locale === "zh-CN" ? "按 Enter 进入下一题" : "Press Enter for next card") : (locale === "zh-CN" ? "按 1–4 键快速作答" : "Press 1–4 to answer")) : (revealed ? (locale === "zh-CN" ? "按 1–4 键记录掌握程度" : "Press 1–4 to rate recall") : (locale === "zh-CN" ? "按空格键翻看答案" : "Press Space to reveal answer"))}</p>
 		</div>
 	</ReviewFrame>;
 }

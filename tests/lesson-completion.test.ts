@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createT } from "../lib/i18n/translate.ts";
-import { isLessonCompleted, isPlanCompleteLh, lessonExtractionChunkTokens, type ChatListItem, type ChatRecord, type PlanTree } from "../src/core";
+import { isLessonCompleted, isPlanCompleteLh, isPracticeCompleted, lessonExtractionChunkTokens, type ChatListItem, type ChatRecord, type PlanTree } from "../src/core";
 import { planTodayActions } from "../src/core/time-budget-router.ts";
 import { sessionToContinue } from "../components/today-panel.tsx";
 import { completedLessonCount, sessionMeta } from "../components/sidebar.tsx";
@@ -120,5 +120,40 @@ describe("ZX-M64a 讲课完成收尾", () => {
 			listItem({ id: "archived", completed: true, archivedAt: "2026-12-21T01:00:00Z" }),
 			listItem({ id: "trash", completed: true, trashedAt: "2026-12-21T01:00:00Z" }),
 		]), 1);
+	});
+
+	it("专项练习在收束且无待答题时判定 practiceCompleted，首页跳过且侧边栏标已学完", () => {
+		const mkAsst = (id: string, content: LhMessage["content"], stopReason = "stop"): LhMessage => ({
+			id, role: "assistant", content, api: "faux", provider: "test", model: "test-model",
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason, timestamp: Date.now(),
+		} as LhMessage);
+		const mkRes = (id: string, toolName: string): LhMessage => ({
+			id: `r-${id}`, role: "toolResult", toolCallId: id, toolName, content: [], isError: false, timestamp: Date.now(),
+		} as LhMessage);
+		const baseMsgs: LhMessage[] = [
+			mkAsst("a1", [{ type: "toolCall", id: "p1", name: "problem", arguments: { statement: "题1", mode: "recall", target: ["n1"], modelSolution: "解1" } }], "toolUse"),
+			mkRes("p1", "problem"),
+			mkAsst("a2", [{ type: "toolCall", id: "c1", name: "conclude", arguments: { outcome: "solved", rung: null, missClass: null } }], "toolUse"),
+			mkRes("c1", "conclude"),
+		];
+		assert.equal(isPracticeCompleted({ kind: "practice", messages: baseMsgs }), false, "未点下一题前不算收束");
+		const withNext: LhMessage[] = [
+			...baseMsgs,
+			{ id: "nx1", role: "custom", customType: "practice-next", content: "[NEXT PROBLEM]", display: false, timestamp: Date.now() } as LhMessage,
+			mkAsst("a3", [{ type: "text", text: "本次专项练习到此完整收束，不再加题。" }], "stop"),
+		];
+		assert.equal(isPracticeCompleted({ kind: "practice", messages: withNext }), true, "点下一题后老师纯文本收束应判 practiceCompleted");
+		assert.equal(isPracticeCompleted({ kind: "teach", messages: withNext }), false, "非 practice 会话不命中");
+		const posedAgain: LhMessage[] = [
+			...baseMsgs,
+			{ id: "nx2", role: "custom", customType: "practice-next", content: "[NEXT PROBLEM]", display: false, timestamp: Date.now() } as LhMessage,
+			mkAsst("a4", [{ type: "toolCall", id: "p2", name: "problem", arguments: { statement: "题2", mode: "recall", target: ["n2"], modelSolution: "解2" } }], "toolUse"),
+			mkRes("p2", "problem"),
+		];
+		assert.equal(isPracticeCompleted({ kind: "practice", messages: posedAgain }), false, "点下一题后又出新题不算收束");
+		const donePractice = listItem({ id: "eyring", kind: "practice", practiceCompleted: true });
+		assert.equal(sessionMeta(donePractice, createT("zh-CN")), "已学完");
+		assert.equal(sessionToContinue([donePractice]), null);
 	});
 });

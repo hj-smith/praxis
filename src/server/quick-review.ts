@@ -160,14 +160,20 @@ export function getQuickReviewQueue(input: { budgetMinutes?: number; groupKey?: 
 	});
 	const nodes = new Map(evidence.nodes.map((node) => [node.id, node]));
 	const cached = quickReviewCardStore.read();
-	const cards = selected.picked.flatMap((item) => {
+	const rawCards = selected.picked.flatMap((item) => {
 		const node = nodes.get(item.id);
 		if (!node) return [];
 		const partner = item.confusionWith?.map((id) => nodes.get(id)).find((candidate): candidate is GraphNode => candidate !== undefined);
-		const prepared = cached.find((card) => card.nodeId === item.id && (!partner || card.partnerId === partner.id));
+		const prepared = (partner ? cached.find((card) => card.nodeId === item.id && card.partnerId === partner.id) : undefined)
+			?? cached.find((card) => card.nodeId === item.id);
 		return [queueCard(item, node, partner, prepared, latencyHistory)];
 	});
-	const uncachedIds = cards.filter((card) => card.source === "fallback").map((card) => card.nodeId).slice(0, 4);
+	// Serve ready 4-option prepared cards before fallback templates while uncached nodes warm in the background.
+	const cards = [
+		...rawCards.filter((card) => card.source === "prepared"),
+		...rawCards.filter((card) => card.source !== "prepared"),
+	];
+	const uncachedIds = [...new Set(cards.filter((card) => card.source === "fallback").map((card) => card.nodeId))];
 	if (uncachedIds.length > 0 && effectiveSettings().models.cheap) {
 		void pregenerateQuickCards(uncachedIds).catch((error) => {
 			console.warn("[quick-review] background card preparation failed:", error instanceof Error ? error.message : String(error));
