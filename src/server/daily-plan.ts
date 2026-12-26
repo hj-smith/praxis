@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PATHS } from "../../config.ts";
-import { buildPlanItems, dayEndMs, mergeLiveStatus, planDate, planTimezone, PURGED_PLAN_ITEM, readCaps, validPlanDate, type DailyPlan, type PlanCaps, type PlanItem } from "../core/daily-plan.ts";
+import { buildPlanItems, classifyPlanReviewItems, dayEndMs, mergeLiveStatus, planDate, planTimezone, PURGED_PLAN_ITEM, readCaps, validPlanDate, type DailyPlan, type PlanCaps, type PlanItem } from "../core/daily-plan.ts";
+import { reviewDueBreakdown } from "../core/review.ts";
 import { createDailyPlanStore } from "../store/daily-plan.ts";
 import { StoreFileError } from "../store/read-file.ts";
 import { captureStore } from "../store/capture.ts";
@@ -151,18 +152,33 @@ export function dailyPlanResponse(req: Request) {
   if (failure || plan.status === "failed") {
    return Response.json({ spoken: "计划暂时没准备好，可以让我重新排计划", data: { ...plan, status: "failed", error: failure ?? plan.error, items: visibleItems(plan, includeTrashed), organization_errors } });
   }
-  const review = reviewView(), priorities = teachingPriorities(), cards = currentCards(priorities);
+  const now = Date.now();
+  const review = reviewView(now), priorities = teachingPriorities(), cards = currentCards(priorities);
   const merged = mergeLiveStatus(plan, { review, priorities, cards });
   const open = merged.items.filter(i => !i.trashedAt && i.status === "open"), teaches = open.filter(i => i.kind === "teach" && !i.manual);
   const manual = open.filter(i => i.manual);
-  const spoken = plan.status === "building" ? "今天的计划正在准备，一分钟后再问我" : `今天有 ${open.filter(i => i.kind === "review").length} 道到期复习，要讲 ${teaches.length} 个主题${teaches.length ? `：${teaches.map(itemTitle).join("、")}` : ""}，还有 ${open.filter(i => i.kind === "inbox_followup").length} 件收件箱的事。${manual.length ? `你加了 ${manual.length} 项：${manual.map(itemTitle).join("、")}。` : ""}${open.length ? "按计划开始吧？" : "今天计划已完成。"}`;
+  const due = reviewDueBreakdown(review);
+  const classified = classifyPlanReviewItems(open, review, now);
+  const laterSuffix = classified.laterTodayReviews.length > 0 ? `（今日稍后还将到期 ${classified.laterTodayReviews.length} 道）` : "";
+  const dueDetail = due.dueTotal > 0 ? `（已学到期 ${due.dueReviews}、今日新学 ${due.dueNew}）` : "";
+  const spoken = plan.status === "building"
+   ? "今天的计划正在准备，一分钟后再问我"
+   : `当前有 ${due.dueTotal} 道到期复习${dueDetail}${laterSuffix}，要讲 ${teaches.length} 个主题${teaches.length ? `：${teaches.map(itemTitle).join("、")}` : ""}，还有 ${classified.followupItems.length} 件收件箱的事。${manual.length ? `你加了 ${manual.length} 项：${manual.map(itemTitle).join("、")}。` : ""}${open.length || due.dueTotal > 0 ? "按计划开始吧？" : "今天计划已完成。"}`;
   const newReadyCards = cards.filter(c =>
    c.status === "ready" && Date.parse(c.created_at) > Date.parse(plan.built_at)
    && !plan.items.some(i => i.kind === "teach" && i.refs.cluster_id === c.cluster_id && (i.trashedAt || i.refs.cluster_version === c.cluster_version)),
   ).slice(0, 2).map(c => ({ cluster_id: c.cluster_id, cluster_version: c.cluster_version, title: priorities.clusters.find(x => x.cluster_id === c.cluster_id)?.summary }));
   return Response.json({ spoken, data: {
    ...merged, items: visibleItems(merged, includeTrashed), organization_errors,
-   live: { due_now: review.dueReviews.length + review.dueNew.length, new_ready_cards: newReadyCards },
+   live: {
+    due_now: due.dueTotal,
+    due_reviews_now: due.dueReviews,
+    due_new_now: due.dueNew,
+    new_backlog: due.newBacklog,
+    plan_review_open: open.filter(i => i.kind === "review").length,
+    plan_review_later: classified.laterTodayReviews.length,
+    new_ready_cards: newReadyCards,
+   },
   } }, { headers: { "Cache-Control": "no-store" } });
  } catch (error) { return planFailure(error, 500, date); }
 }

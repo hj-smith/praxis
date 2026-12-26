@@ -188,6 +188,13 @@ interface TerrainBin {
  *  bins contribute their total mass and height at their centroid. */
 export function createTerrainSampler(points: Float64Array) {
 	"worklet";
+	const valid: number[] = [];
+	for (let i = 0; i + 2 < points.length; i += 3) {
+		if (Number.isFinite(points[i]!) && Number.isFinite(points[i + 1]!) && Number.isFinite(points[i + 2]!)) valid.push(i);
+	}
+	if (valid.length === 0) {
+		return { bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0 }, sample: () => 0 };
+	}
 	function bin(indices: number[]): TerrainBin {
 		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
 		let sumX = 0, sumY = 0, heightSum = 0;
@@ -210,7 +217,7 @@ export function createTerrainSampler(points: Float64Array) {
 		}
 		return { ...cell, children: quadrants.filter((region) => region.length > 0).map(bin) };
 	}
-	const root = bin(Array.from({ length: points.length / 3 }, (_, i) => i * 3));
+	const root = bin(valid);
 	const stack: TerrainBin[] = [];
 	function sample(x: number, y: number): number {
 		let weighted = 0, weights = 0;
@@ -303,9 +310,9 @@ export type TerrainSampler = ReturnType<typeof createTerrainSampler>;
  *  bilinear hillshade at an overlap, even at the edges of a patch. */
 export function sampleTerrainGrid(sampler: TerrainSampler, grid: TerrainGrid, previous?: TerrainField<Float32Array>): TerrainField<Float32Array<ArrayBuffer>> {
 	"worklet";
-	const { step } = grid;
-	const columns = Math.round((grid.maxX - grid.minX) / step) + 3;
-	const rows = Math.round((grid.maxY - grid.minY) / step) + 3;
+	const step = Number.isFinite(grid.step) && grid.step > 0 ? grid.step : 1;
+	const columns = Math.max(4, Math.round((grid.maxX - grid.minX) / step) + 3);
+	const rows = Math.max(4, Math.round((grid.maxY - grid.minY) / step) + 3);
 	const bounds = { minX: grid.minX - step, minY: grid.minY - step, maxX: grid.maxX + step, maxY: grid.maxY + step };
 	const values = new Float32Array(columns * rows);
 	const prevColumn = previous ? Math.round((bounds.minX - previous.bounds.minX) / step) : 0;
@@ -399,33 +406,78 @@ export interface TerrainViewport {
 	dpr: number;
 }
 
-function visibleBounds({ x, y, k, width, height }: TerrainViewport): TerrainBounds {
+export const MAX_TERRAIN_BITMAP_DIM = 2048;
+
+export function clampTerrainViewport(view: TerrainViewport): TerrainViewport {
 	"worklet";
+	const width = Number.isFinite(view.width) ? Math.max(1, Math.min(4096, view.width)) : 1;
+	const height = Number.isFinite(view.height) ? Math.max(1, Math.min(4096, view.height)) : 1;
+	const k = Number.isFinite(view.k) && view.k > 0 ? Math.max(0.005, Math.min(80, view.k)) : 1;
+	const dpr = Number.isFinite(view.dpr) && view.dpr > 0 ? Math.max(0.5, Math.min(3, view.dpr)) : 1;
+	const x = Number.isFinite(view.x) ? Math.max(-1e7, Math.min(1e7, view.x)) : 0;
+	const y = Number.isFinite(view.y) ? Math.max(-1e7, Math.min(1e7, view.y)) : 0;
+	return { x, y, k, width, height, dpr };
+}
+
+function visibleBounds(raw: TerrainViewport): TerrainBounds {
+	"worklet";
+	const { x, y, k, width, height } = clampTerrainViewport(raw);
 	return { minX: -x / k, minY: -y / k, maxX: (width - x) / k, maxY: (height - y) / k };
 }
 
-function terrainDetail({ k, dpr }: TerrainViewport) {
+function terrainDetail(raw: TerrainViewport) {
 	"worklet";
+	const { k, dpr } = clampTerrainViewport(raw);
 	const step = 2 ** Math.round(Math.log2(18 / (k * dpr)));
 	return { step, pixelsPerCell: Math.max(1, Math.round(step * k * dpr)) };
 }
 
-export function terrainGridForView(view: TerrainViewport): TerrainGrid {
+export function terrainGridForView(raw: TerrainViewport): TerrainGrid {
 	"worklet";
+	const view = clampTerrainViewport(raw);
 	const { minX, minY, maxX, maxY } = visibleBounds(view);
-	const { step, pixelsPerCell } = terrainDetail(view);
+	let { step, pixelsPerCell } = terrainDetail(view);
 	const dx = Math.max(step, (maxX - minX) / 5), dy = Math.max(step, (maxY - minY) / 5);
-	return { step, pixelsPerCell,
-		minX: Math.floor((minX - dx) / step) * step, minY: Math.floor((minY - dy) / step) * step,
-		maxX: Math.ceil((maxX + dx) / step) * step, maxY: Math.ceil((maxY + dy) / step) * step };
+	let gridMinX = Math.floor((minX - dx) / step) * step;
+	let gridMinY = Math.floor((minY - dy) / step) * step;
+	let gridMaxX = Math.ceil((maxX + dx) / step) * step;
+	let gridMaxY = Math.ceil((maxY + dy) / step) * step;
+	if (gridMaxX <= gridMinX) gridMaxX = gridMinX + step;
+	if (gridMaxY <= gridMinY) gridMaxY = gridMinY + step;
+	// Guard offscreen bitmap dimensions so extreme zoom/viewport never exceeds canvas limits.
+	let cols = Math.max(1, Math.round((gridMaxX - gridMinX) / step));
+	let rows = Math.max(1, Math.round((gridMaxY - gridMinY) / step));
+	while (Math.max(cols, rows) * pixelsPerCell > MAX_TERRAIN_BITMAP_DIM && pixelsPerCell > 1) {
+		pixelsPerCell = Math.max(1, Math.floor(pixelsPerCell / 2));
+	}
+	while (Math.max(cols, rows) * pixelsPerCell > MAX_TERRAIN_BITMAP_DIM) {
+		step *= 2;
+		gridMinX = Math.floor((minX - dx) / step) * step;
+		gridMinY = Math.floor((minY - dy) / step) * step;
+		gridMaxX = Math.ceil((maxX + dx) / step) * step;
+		gridMaxY = Math.ceil((maxY + dy) / step) * step;
+		if (gridMaxX <= gridMinX) gridMaxX = gridMinX + step;
+		if (gridMaxY <= gridMinY) gridMaxY = gridMinY + step;
+		cols = Math.max(1, Math.round((gridMaxX - gridMinX) / step));
+		rows = Math.max(1, Math.round((gridMaxY - gridMinY) / step));
+	}
+	return { step, pixelsPerCell, minX: gridMinX, minY: gridMinY, maxX: gridMaxX, maxY: gridMaxY };
 }
 
-export function terrainCovers(grid: TerrainGrid, view: TerrainViewport): boolean {
+export function terrainCovers(grid: TerrainGrid, raw: TerrainViewport): boolean {
 	"worklet";
+	const view = clampTerrainViewport(raw);
 	const bounds = visibleBounds(view);
-	const { step, pixelsPerCell } = terrainDetail(view);
-	return grid.step === step && grid.pixelsPerCell === pixelsPerCell &&
+	const expected = terrainGridForView(view);
+	return grid.step === expected.step && grid.pixelsPerCell === expected.pixelsPerCell &&
 		grid.minX <= bounds.minX && grid.minY <= bounds.minY && grid.maxX >= bounds.maxX && grid.maxY >= bounds.maxY;
+}
+
+export function terrainIntersects(grid: TerrainGrid, raw: TerrainViewport): boolean {
+	"worklet";
+	const bounds = visibleBounds(raw);
+	return Number.isFinite(grid.minX) && Number.isFinite(grid.maxX) && Number.isFinite(grid.minY) && Number.isFinite(grid.maxY) &&
+		grid.maxX > bounds.minX && grid.minX < bounds.maxX && grid.maxY > bounds.minY && grid.minY < bounds.maxY;
 }
 
 /** Smooth turns through edge intersections. The working viewport sits inside

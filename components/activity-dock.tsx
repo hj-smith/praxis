@@ -2,7 +2,7 @@
 
 import { useT, englishT, type T } from "@/lib/i18n";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIcon, BotIcon, FileTextIcon, PenToolIcon, PlayIcon, SearchIcon, SquareIcon, WaypointsIcon } from "lucide-react";
+import { ActivityIcon, BotIcon, CheckCircle2Icon, ChevronDownIcon, ChevronRightIcon, FileTextIcon, Loader2Icon, PenToolIcon, PlayIcon, RefreshCwIcon, SearchIcon, SquareIcon, WaypointsIcon, XCircleIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { CallUsage, JobKind, JobRecord } from "@/src/core";
 import { isModelsRefusal, isProviderKeyRefusal, subscriptionLabel, subscriptionLabels } from "@/src/core";
@@ -85,11 +85,31 @@ export interface FeedPluginWorker {
 	contextLimit: number | null;
 }
 
+export interface FeedFailure {
+	id: string;
+	title: string;
+	error: string;
+	at: string;
+	openHref: string | null;
+}
+
+export interface RecentActivityItem {
+	id: string;
+	title: string;
+	label: string;
+	status: "completed" | "failed";
+	at: string;
+	error?: string;
+	openHref?: string | null;
+}
+
 export interface ActivityFeed {
 	jobs: FeedJob[];
 	/** Optional for older payloads and consumers; current server always sends it. */
 	pluginWorkers?: FeedPluginWorker[];
 	extractions: FeedExtraction[];
+	/** Optional recent failures returned when requesting `/api/activity?include=failures`. */
+	failures?: FeedFailure[];
 }
 
 const EMPTY_FEED: ActivityFeed = { jobs: [], pluginWorkers: [], extractions: [] };
@@ -159,8 +179,14 @@ export async function refreshBackgroundView<T>(
 
 // ─── The activity feed (composition root: the root layout) ───────────────────
 
-const ActivityContext = createContext<{ feed: ActivityFeed; refresh: () => void; feedError?: string }>({
+const ActivityContext = createContext<{
+	feed: ActivityFeed;
+	recent: RecentActivityItem[];
+	refresh: () => void;
+	feedError?: string;
+}>({
 	feed: EMPTY_FEED,
+	recent: [],
 	refresh: () => {},
 });
 
@@ -178,12 +204,14 @@ const ActivityContext = createContext<{ feed: ActivityFeed; refresh: () => void;
  */
 export function ActivityProvider({ children }: { children: React.ReactNode }) {
 	const [feed, setFeed] = useState<ActivityFeed>(EMPTY_FEED);
+	const [recent, setRecent] = useState<RecentActivityItem[]>([]);
 	const [feedError, setFeedError] = useState<string>();
 	const [nonce, setNonce] = useState(0);
 	const refresh = useCallback(() => setNonce((n) => n + 1), []);
 	const refreshRef = useRef(refresh);
 	refreshRef.current = refresh;
 	const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const previousBlobsRef = useRef<ActivityBlob[]>([]);
 
 	const failedRounds = useRef(0);
 	useEffect(() => {
@@ -194,7 +222,30 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
 				request.signal, failedRounds, setFeedError,
 			);
 			if (!data || request.signal.aborted) return;
-			setFeed({ jobs: data.jobs ?? [], pluginWorkers: data.pluginWorkers ?? [], extractions: data.extractions ?? [] });
+			const nextFeed: ActivityFeed = {
+				jobs: data.jobs ?? [],
+				pluginWorkers: data.pluginWorkers ?? [],
+				extractions: data.extractions ?? [],
+			};
+			const nextBlobs = toBlobs(nextFeed);
+			const nextIds = new Set(nextBlobs.map((b) => b.id));
+			const finished = previousBlobsRef.current.filter((prev) => !nextIds.has(prev.id));
+			previousBlobsRef.current = nextBlobs;
+			if (finished.length > 0) {
+				const at = new Date().toISOString();
+				setRecent((current) => [
+					...finished.map((item): RecentActivityItem => ({
+						id: `${item.id}:${at}`,
+						title: item.title,
+						label: item.process === "extraction" ? "extraction" : (item.jobKind ?? "subagent"),
+						status: "completed",
+						at,
+						openHref: item.openHref,
+					})),
+					...current,
+				].slice(0, 15));
+			}
+			setFeed(nextFeed);
 		})();
 		return () => request.abort();
 	}, [nonce]);
@@ -230,7 +281,7 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
 		[],
 	);
 
-	return <ActivityContext.Provider value={{ feed, refresh, feedError }}>{children}</ActivityContext.Provider>;
+	return <ActivityContext.Provider value={{ feed, recent, refresh, feedError }}>{children}</ActivityContext.Provider>;
 }
 
 /** The activity feed seam for the rest of the shell: the dock's data +
@@ -387,15 +438,64 @@ const KIND_ICON: Record<JobKind, typeof SearchIcon> = {
 
 type AbortState = { pending: true } | { pending: false; error: string };
 
-export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
+export function ActivitySection({
+	feed: feedProp,
+	recent: recentProp,
+	defaultOpen = false,
+}: {
+	feed?: ActivityFeed;
+	recent?: RecentActivityItem[];
+	defaultOpen?: boolean;
+}) {
 	const t = useT();
 	const ctx = useContext(ActivityContext);
 	const feed = feedProp ?? ctx.feed;
 	const refresh = ctx.refresh;
 	const blobs = useMemo(() => toBlobs(feed, t), [feed, t]);
+	const [drawerOpen, setDrawerOpen] = useState(defaultOpen);
+	const [failures, setFailures] = useState<FeedFailure[]>(() => feedProp?.failures ?? []);
+	const [loadingHistory, setLoadingHistory] = useState(false);
 	const [openBlob, setOpenBlob] = useState<string | null>(null); // detail, inline-expanded
 	const [abortStates, setAbortStates] = useState<Record<string, AbortState>>({});
 	const now = useNow(blobs.length > 0);
+
+	useEffect(() => {
+		if (feedProp?.failures) setFailures(feedProp.failures);
+	}, [feedProp?.failures]);
+
+	const loadHistory = useCallback(async (signal?: AbortSignal) => {
+		if (feedProp) return;
+		setLoadingHistory(true);
+		try {
+			const data = await readBackgroundJson<Partial<ActivityFeed>>("/api/activity?include=failures", signal ?? new AbortController().signal);
+			if (!signal?.aborted && Array.isArray(data.failures)) setFailures(data.failures);
+		} catch {
+			// Best-effort history fetch; running state stays authoritative.
+		} finally {
+			if (!signal?.aborted) setLoadingHistory(false);
+		}
+	}, [feedProp]);
+
+	useEffect(() => {
+		if (!drawerOpen || feedProp) return;
+		const controller = new AbortController();
+		void loadHistory(controller.signal);
+		return () => controller.abort();
+	}, [drawerOpen, feedProp, loadHistory]);
+
+	const recentItems = useMemo<RecentActivityItem[]>(() => {
+		const completed = recentProp ?? ctx.recent;
+		const failed: RecentActivityItem[] = failures.map((item) => ({
+			id: `fail:${item.id}`,
+			title: item.title,
+			label: t("main.activityFailed"),
+			status: "failed",
+			at: item.at,
+			error: item.error,
+			openHref: item.openHref,
+		}));
+		return [...completed, ...failed].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 15);
+	}, [recentProp, ctx.recent, failures, t]);
 
 	const totalCost = useMemo(() => {
 		const priced = blobs.map((b) => b.cost).filter((c): c is number => c !== null);
@@ -430,22 +530,38 @@ export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
 		}
 	}, [refresh]);
 
-	// Sidebar-native skin (owner, sidebar round): part of the sidebar's
-	// surface, not a floating card — the border-t separator matches the
-	// sidebar's own edge line, the header matches the "Sessions" label, the
-	// rows match the session rows' hover. Empty means empty: the header sits
-	// alone (the cost span is population, not decoration).
 	return (
 		<section data-testid="activity-section" className="border-t border-border px-3 pb-3 pt-2">
-			<div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-widest text-muted-foreground/70">
-				<ActivityIcon className="size-3" />
-				{t("main.backgroundAgents")}
-				{blobs.length > 0 && (
-					<span className="ml-auto tabular-nums" data-testid="activity-total-cost" title={t("main.runningCost")}>
-						{planCostLabel(totalCost, subscriptionLabels(blobs.map((blob) => blob.model)))}
-				</span>
+			<button
+				type="button"
+				data-testid="activity-drawer-toggle"
+				aria-pressed={drawerOpen}
+				aria-controls="activity-drawer-panel"
+				onClick={() => setDrawerOpen((open) => !open)}
+				className="mb-1 flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+			>
+				{blobs.length > 0 ? (
+					<Loader2Icon className="size-3 shrink-0 animate-spin text-primary" />
+				) : (
+					<ActivityIcon className="size-3 shrink-0" />
 				)}
-			</div>
+				<span className="truncate font-medium tracking-wide">{t("main.backgroundAgents")}</span>
+				{blobs.length > 0 ? (
+					<span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-primary" data-testid="activity-running-badge">
+						{blobs.length}
+					</span>
+				) : (
+					<span className="text-[11px] text-muted-foreground/70">{t("main.activityIdle")}</span>
+				)}
+				<span className="ml-auto flex shrink-0 items-center gap-1.5">
+					{blobs.length > 0 && (
+						<span className="tabular-nums" data-testid="activity-total-cost" title={t("main.runningCost")}>
+							{planCostLabel(totalCost, subscriptionLabels(blobs.map((blob) => blob.model)))}
+						</span>
+					)}
+					{drawerOpen ? <ChevronDownIcon className="size-3 opacity-70" /> : <ChevronRightIcon className="size-3 opacity-70" />}
+				</span>
+			</button>
 			{!feedProp && ctx.feedError && <p role="alert" className="mb-1 break-words text-xs text-destructive">{t("main.activitySyncFailed", { reason: ctx.feedError })}</p>}
 			{blobs.length > 0 && (
 				<div className="flex max-h-[40dvh] flex-col gap-1 overflow-y-auto">
@@ -460,7 +576,74 @@ export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
 							onAbort={() => void abort(blob)}
 						/>
 					))}
-			</div>
+				</div>
+			)}
+			{drawerOpen && (
+				<div
+					id="activity-drawer-panel"
+					data-testid="activity-drawer"
+					className="mt-1.5 max-h-[40dvh] space-y-2 overflow-y-auto rounded-lg border border-border bg-card p-2.5 text-xs shadow-sm"
+				>
+					<div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+						<span>
+							{blobs.length > 0
+								? t("main.activityRunningCount", { n: blobs.length })
+								: t("main.activityRecent")}
+						</span>
+						<button
+							type="button"
+							onClick={() => {
+								refresh();
+								void loadHistory();
+							}}
+							disabled={loadingHistory}
+							className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] hover:bg-accent hover:text-foreground disabled:opacity-50"
+						>
+							<RefreshCwIcon className={cn("size-3", loadingHistory && "animate-spin")} />
+							{t("main.activityRefresh")}
+						</button>
+					</div>
+					{blobs.length === 0 && recentItems.length === 0 ? (
+						<p data-testid="activity-drawer-empty" className="py-2 text-center text-muted-foreground">
+							{t("main.activityEmpty")}
+						</p>
+					) : (
+						<>
+							{recentItems.length > 0 && (
+								<div className="space-y-1">
+									<div className="text-[11px] font-medium text-muted-foreground">{t("main.activityRecent")}</div>
+									<ul className="space-y-1">
+										{recentItems.map((item) => (
+											<li key={item.id} className="rounded-md bg-muted/40 px-2 py-1.5">
+												<div className="flex items-center gap-1.5">
+													{item.status === "failed" ? (
+														<XCircleIcon className="size-3.5 shrink-0 text-destructive" />
+													) : (
+														<CheckCircle2Icon className="size-3.5 shrink-0 text-success" />
+													)}
+													<span className="min-w-0 flex-1 truncate font-medium text-card-foreground" title={item.title}>
+														{item.title}
+													</span>
+													<span className="shrink-0 text-[10px] text-muted-foreground">
+														{item.status === "failed" ? t("main.activityFailed") : t("main.activityCompleted")}
+													</span>
+												</div>
+												{item.error && (
+													<p className="mt-0.5 break-words text-[11px] text-destructive/90">{item.error}</p>
+												)}
+												{item.openHref && (
+													<a href={item.openHref} className="mt-0.5 inline-block text-[11px] text-primary hover:underline">
+														{t("main.openSession")}
+													</a>
+												)}
+											</li>
+										))}
+									</ul>
+								</div>
+							)}
+						</>
+					)}
+				</div>
 			)}
 		</section>
 	);

@@ -20,6 +20,7 @@ import { useServerEvent } from "@/components/server-events";
 import { useI18n, useT } from "@/lib/i18n";
 import { RecallSuggestions } from "@/components/recall-suggestions"; // [recall]
 import { openLibrary } from "@/components/library-events"; // [recall]
+import { PersonalGoalReminderBanner } from "@/components/companion/personal-goals-card";
 
 const COLLAPSED_KEY = "lh.today.collapsed";
 const BUDGET_KEY = "lh.today.budget";
@@ -209,7 +210,14 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 
 			{review && <div className="mt-3">
 				{due > 0 ? (
-					<p className="text-sm font-medium text-foreground">{t("shell.today.reviewDue", { n: due })}</p>
+					<>
+						<p className="text-sm font-medium text-foreground">{t("shell.today.reviewDue", { n: due })}</p>
+						<p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+							{locale === "zh-CN"
+								? `已学到期 ${review.dueReviews.length} · 今日新学 ${review.dueNew.length}`
+								: `${review.dueReviews.length} review · ${review.dueNew.length} new`}
+						</p>
+					</>
 				) : (
 					<p className="text-sm text-muted-foreground">
 						{next
@@ -225,6 +233,8 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 					</div>
 				)}
 			</div>}
+
+			<PersonalGoalReminderBanner />
 
 			{resume && (
 				<div className="mt-4 border-t border-border pt-3">

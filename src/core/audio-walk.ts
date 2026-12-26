@@ -13,6 +13,7 @@ import type { RecallDocument } from "./recall.ts";
 import { tokenize } from "./recall.ts";
 import type { ReviewGrade, ReviewItem, ReviewMissClass, ReviewSnapshot } from "./review.ts";
 import { graphAliases } from "./graph-refactor.ts";
+import { formatSourceDisplayTitle } from "./source-study.ts";
 
 export type WalkLocale = "zh-CN" | "en";
 export type WalkHostId = "hostA" | "hostB";
@@ -256,6 +257,7 @@ export interface WalkPlanInput {
 	libraryDocuments?: readonly RecallDocument[];
 	practicedSourcePaths?: ReadonlySet<string>;
 	maxStops?: number;
+	preferLocale?: WalkLocale;
 }
 
 function containsCjk(text: string): boolean {
@@ -308,11 +310,13 @@ export function planWalkCandidates(input: WalkPlanInput): {
 	const chainCandidates: WalkStopCandidate[] = [];
 	const usedNodes = new Set<string>();
 
+	const preferZh = input.preferLocale === "zh-CN";
 	const nodeRank = (n: GraphNode): number => {
 		const baseScore = priorityMap.get(n.id)?.score ?? 20;
 		const chainCount = chainsByConclusion.get(n.id)?.length ?? 0;
 		const maxPremises = Math.max(0, ...(chainsByConclusion.get(n.id) ?? []).map((c) => c.premises.length));
-		return baseScore + (chainCount > 0 ? 12 + Math.min(6, maxPremises * 2) : 0);
+		const localeBonus = preferZh && (containsCjk(n.name) || containsCjk(n.statement)) ? 60 : 0;
+		return baseScore + (chainCount > 0 ? 12 + Math.min(6, maxPremises * 2) : 0) + localeBonus;
 	};
 
 	const rankedNodes = [...input.propositions].sort((a, b) => {
@@ -371,11 +375,18 @@ export function planWalkCandidates(input: WalkPlanInput): {
 			premises: [],
 			source: {
 				id: doc.id,
-				title: doc.title,
+				title: formatSourceDisplayTitle(doc.title),
 				...(filePath ? { filePath } : {}),
 				snippet,
 				unverified: true,
 			},
+		});
+	}
+	if (preferZh && libraryCandidates.length > 1) {
+		libraryCandidates.sort((a, b) => {
+			const aZh = containsCjk(a.source?.title ?? "") || containsCjk(a.source?.snippet ?? "") ? 1 : 0;
+			const bZh = containsCjk(b.source?.title ?? "") || containsCjk(b.source?.snippet ?? "") ? 1 : 0;
+			return bZh - aZh || b.urgency - a.urgency;
 		});
 	}
 
@@ -939,4 +950,226 @@ export function evaluateCheckpointDeterministically(input: {
 		missClass: "structural",
 		grade: 1,
 	};
+}
+
+const SPEECH_GREEK_ZH: Readonly<Record<string, string>> = {
+	alpha: "阿尔法", beta: "贝塔", gamma: "伽马", delta: "德尔塔", Delta: "德尔塔",
+	epsilon: "艾普西隆", zeta: "泽塔", eta: "艾塔", theta: "西塔", Theta: "西塔",
+	kappa: "卡帕", lambda: "拉姆达", Lambda: "拉姆达", mu: "缪", nu: "纽",
+	xi: "克西", pi: "派", Pi: "派", rho: "罗", sigma: "西格玛", Sigma: "西格玛",
+	tau: "陶", phi: "斐", Phi: "斐", chi: "凯", psi: "普西", Psi: "普西",
+	omega: "欧米伽", Omega: "欧米伽",
+};
+
+const SPEECH_UNICODE_GREEK_ZH: Readonly<Record<string, string>> = {
+	"α": "阿尔法", "β": "贝塔", "γ": "伽马", "δ": "德尔塔", "Δ": "德尔塔", "∆": "德尔塔",
+	"ε": "艾普西隆", "η": "艾塔", "θ": "西塔", "κ": "卡帕", "λ": "拉姆达", "μ": "缪",
+	"ν": "纽", "π": "派", "ρ": "罗", "σ": "西格玛", "τ": "陶", "φ": "斐", "ψ": "普西", "ω": "欧米伽",
+};
+
+const SPEECH_UNICODE_GREEK_EN: Readonly<Record<string, string>> = {
+	"α": "alpha", "β": "beta", "γ": "gamma", "δ": "delta", "Δ": "delta", "∆": "delta",
+	"ε": "epsilon", "η": "eta", "θ": "theta", "κ": "kappa", "λ": "lambda", "μ": "mu",
+	"ν": "nu", "π": "pi", "ρ": "rho", "σ": "sigma", "τ": "tau", "φ": "phi", "ψ": "psi", "ω": "omega",
+};
+
+function speakExponent(rawExp: string, zh: boolean): string {
+	const exp = rawExp.replace(/^\{|\}$/g, "").trim();
+	if (!exp) return "";
+	if (zh) {
+		if (exp === "2") return " 的平方";
+		if (exp === "3") return " 的立方";
+		if (exp === "-1") return " 的负一次方";
+		return ` 的 ${exp} 次方`;
+	}
+	if (exp === "2") return " squared";
+	if (exp === "3") return " cubed";
+	if (exp === "-1") return " to the minus one";
+	return ` to the power of ${exp}`;
+}
+
+function unwrapTexTextWrappers(input: string): string {
+	let out = input;
+	for (let i = 0; i < 4; i++) {
+		const next = out.replace(/\\(?:text|mathrm|mathbf|mathit|mathsf|mathcal|operatorname)\s*\{([^{}]*)\}/g, "$1");
+		if (next === out) break;
+		out = next;
+	}
+	return out;
+}
+
+/**
+ * Convert chemical formulas, LaTeX commands, and ASCII script notation
+ * (e.g. `t[cat]_T^n`, `[cat]_T^n`, `ΔG‡`, `110 °C`, `\text{...}`, `_`/`^`)
+ * into natural spoken phrasing for TTS so speech engines never read raw
+ * brackets, underscores, carets, or backslashes aloud.
+ */
+export function formatMathForSpeech(text: string, locale: WalkLocale = "zh-CN"): string {
+	if (!text) return "";
+	const zh = locale === "zh-CN";
+	let out = text;
+
+	// Strip Markdown inline wrappers and LaTeX math delimiters first.
+	out = out
+		.replace(/\$\$([\s\S]*?)\$\$/g, " $1 ")
+		.replace(/\$([^$\n]+)\$/g, " $1 ")
+		.replace(/\\\(([\s\S]*?)\\\)/g, " $1 ")
+		.replace(/\\\[([\s\S]*?)\\\]/g, " $1 ")
+		.replace(/`([^`\n]+)`/g, "$1")
+		.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+
+	// Heal double-escaped TeX commands (e.g. \\Delta, \\text, \\circ).
+	out = out.replace(/\\\\(?=[A-Za-z])/g, "\\");
+
+	// Unwrap \text{...}, \mathrm{...}, etc.
+	out = unwrapTexTextWrappers(out);
+
+	// Temperatures: 110\ ^\circ C, 110^\circ C, 110 °C, 110°F
+	out = out
+		.replace(/(\d+(?:\.\d+)?)\s*(?:\\\s*)?(?:\^\s*\{?\s*\\circ\s*\}?|°)\s*C\b/g, zh ? "$1 摄氏度" : "$1 degrees Celsius")
+		.replace(/(\d+(?:\.\d+)?)\s*(?:\\\s*)?(?:\^\s*\{?\s*\\circ\s*\}?|°)\s*F\b/g, zh ? "$1 华氏度" : "$1 degrees Fahrenheit")
+		.replace(/(?:\\\s*)?\^\s*\{?\s*\\circ\s*\}?|°/g, zh ? "度" : " degrees");
+
+	// Fractions & square roots (simple non-nested braces).
+	for (let i = 0; i < 3; i++) {
+		const next = out
+			.replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, zh ? "$1 除以 $2" : "$1 over $2")
+			.replace(/\\sqrt\s*\{([^{}]+)\}/g, zh ? "根号 $1" : "square root of $1");
+		if (next === out) break;
+		out = next;
+	}
+
+	// VTNA & catalyst concentration-time notation: t[cat]_T^n, [cat]_T^n, [cat]_T, [cat]
+	out = out
+		.replace(
+			/\bt\s*\[\s*cat\s*\](?:_\{?T\}?\^(\{[^}\s]+\}|[A-Za-z0-9.+-]+)|\^(\{[^}\s]+\}|[A-Za-z0-9.+-]+)_\{?T\}?)/gi,
+			(_m, e1: string | undefined, e2: string | undefined) => {
+				const exp = e1 ?? e2 ?? "";
+				return zh ? `时间乘以总催化剂浓度${speakExponent(exp, true)}` : `t times total catalyst concentration${speakExponent(exp, false)}`;
+			},
+		)
+		.replace(
+			/\[\s*cat\s*\](?:_\{?T\}?\^(\{[^}\s]+\}|[A-Za-z0-9.+-]+)|\^(\{[^}\s]+\}|[A-Za-z0-9.+-]+)_\{?T\}?)/gi,
+			(_m, e1: string | undefined, e2: string | undefined) => {
+				const exp = e1 ?? e2 ?? "";
+				return zh ? `总催化剂浓度${speakExponent(exp, true)}` : `total catalyst concentration${speakExponent(exp, false)}`;
+			},
+		)
+		.replace(/\bt\s*\[\s*cat\s*\]_\{?T\}?/gi, zh ? "时间乘以总催化剂浓度" : "t times total catalyst concentration")
+		.replace(/\[\s*cat\s*\]_\{?T\}?/gi, zh ? "总催化剂浓度" : "total catalyst concentration")
+		.replace(
+			/\[\s*cat\s*\]\^(\{[^}\s]+\}|[A-Za-z0-9.+-]+)/gi,
+			(_m, exp: string) => zh ? `催化剂浓度${speakExponent(exp, true)}` : `catalyst concentration${speakExponent(exp, false)}`,
+		)
+		.replace(/\[\s*cat\s*\]/gi, zh ? "催化剂浓度" : "catalyst concentration");
+
+	// General bracketed chemical species concentrations: [A]_0, [A]_sub^sup, [A]^n, [A]
+	out = out
+		.replace(
+			/\[([A-Za-z0-9+\-·]{1,6})\]_\{?0\}?(?![A-Za-z0-9_])/g,
+			(_m, sp: string) => zh ? `${sp} 的初始浓度` : `initial concentration of ${sp}`,
+		)
+		.replace(
+			/\[([A-Za-z0-9+\-·]{1,6})\](?:_(\{[^}\s]+\}|[A-Za-z0-9\u4e00-\u9fff]+)\^(\{[^}\s]+\}|[A-Za-z0-9.+-]+)|\^(\{[^}\s]+\}|[A-Za-z0-9.+-]+)_(\{[^}\s]+\}|[A-Za-z0-9\u4e00-\u9fff]+))/g,
+			(_m, sp: string, s1: string | undefined, e1: string | undefined, e2: string | undefined, s2: string | undefined) => {
+				const sub = (s1 ?? s2 ?? "").replace(/^\{|\}$/g, "");
+				const exp = e1 ?? e2 ?? "";
+				return zh
+					? `${sp} 浓度下标 ${sub}${speakExponent(exp, true)}`
+					: `concentration of ${sp} sub ${sub}${speakExponent(exp, false)}`;
+			},
+		)
+		.replace(
+			/\[([A-Za-z0-9+\-·]{1,6})\]\^(\{[^}\s]+\}|[A-Za-z0-9.+-]+)/g,
+			(_m, sp: string, exp: string) => zh ? `${sp} 浓度${speakExponent(exp, true)}` : `concentration of ${sp}${speakExponent(exp, false)}`,
+		)
+		.replace(
+			/\[([A-Za-z0-9+\-·]{1,6})\]_(\{[^}\s]+\}|[A-Za-z0-9\u4e00-\u9fff]+)/g,
+			(_m, sp: string, sub: string) => {
+				const cleanSub = sub.replace(/^\{|\}$/g, "");
+				return zh ? `${sp} 浓度下标 ${cleanSub}` : `concentration of ${sp} sub ${cleanSub}`;
+			},
+		)
+		.replace(
+			/(?<![A-Za-z0-9])\[([A-Za-z][A-Za-z0-9+\-·]{0,4})\](?![A-Za-z0-9_(])/g,
+			(_m, sp: string) => zh ? `${sp} 的浓度` : `concentration of ${sp}`,
+		);
+
+	// Activation free energy ΔG‡ / \Delta G^\ddagger and transition states TS‡
+	out = out
+		.replace(
+			/(?:\\Delta|[Δ∆])\s*G\s*(?:\^\s*\{?\s*(?:\\ddagger|‡)\s*\}?|‡)/g,
+			zh ? "德尔塔 G 活化能" : "delta G double dagger",
+		)
+		.replace(
+			/(?:\\Delta|[Δ∆])\s*([GHSAEF])\b/g,
+			(_m, sym: string) => zh ? `德尔塔 ${sym}` : `delta ${sym}`,
+		)
+		.replace(
+			/\bTS\s*(?:\^\s*\{?\s*(?:\\ddagger|‡)\s*\}?|‡)/g,
+			zh ? "过渡态 TS" : "transition state TS double dagger",
+		);
+
+	// Math relational & arithmetic operators (LaTeX commands + Unicode symbols)
+	const ops: ReadonlyArray<[RegExp, string, string]> = [
+		[/\\gg\b|≫/g, " 远大于 ", " much greater than "],
+		[/\\ll\b|≪/g, " 远小于 ", " much less than "],
+		[/\\approx\b|≈/g, " 约等于 ", " approximately equals "],
+		[/\\sim\b/g, " 约等于 ", " approximately "],
+		[/\\leq?\b|≤/g, " 小于等于 ", " less than or equal to "],
+		[/\\geq?\b|≥/g, " 大于等于 ", " greater than or equal to "],
+		[/\\neq?\b|≠/g, " 不等于 ", " not equal to "],
+		[/\\pm\b|±/g, " 正负 ", " plus or minus "],
+		[/\\times\b|×/g, " 乘以 ", " times "],
+		[/\\cdot\b/g, " 乘以 ", " times "],
+		[/\\rightleftharpoons\b|\\leftrightarrow\b|⇌/g, " 可逆转化为 ", " in equilibrium with "],
+		[/\\Rightarrow\b|⇒/g, " 推出 ", " implies "],
+		[/\\rightarrow\b|\\to\b|→/g, " 到 ", " to "],
+		[/\\propto\b|∝/g, " 正比于 ", " proportional to "],
+		[/\\infty\b|∞/g, " 无穷大 ", " infinity "],
+		[/\\ddagger\b|‡/g, " 双剑号 ", " double dagger "],
+		[/\\dagger\b|†/g, " 剑号 ", " dagger "],
+	];
+	for (const [pattern, zhRepl, enRepl] of ops) {
+		out = out.replace(pattern, zh ? zhRepl : enRepl);
+	}
+
+	// LaTeX Greek commands and Unicode Greek letters
+	out = out.replace(
+		/\\(alpha|beta|gamma|delta|Delta|epsilon|zeta|eta|theta|Theta|kappa|lambda|Lambda|mu|nu|xi|pi|Pi|rho|sigma|Sigma|tau|phi|Phi|chi|psi|Psi|omega|Omega)\b/g,
+		(_m, name: string) => zh ? ` ${SPEECH_GREEK_ZH[name] ?? name} ` : ` ${name.toLowerCase()} `,
+	);
+	out = out.replace(/[αβγδΔ∆εηθκλμνπρστφψω]/g, (ch) => {
+		const map = zh ? SPEECH_UNICODE_GREEK_ZH : SPEECH_UNICODE_GREEK_EN;
+		return map[ch] ? ` ${map[ch]} ` : ch;
+	});
+
+	// Remaining subscripts and superscripts on formula tokens
+	out = out
+		.replace(/\^(\{[^}\s]+\}|[A-Za-z0-9+\-]+)/g, (_m, exp: string) => speakExponent(exp, zh))
+		.replace(
+			/_(\{[^}\s]+\}|[\u4e00-\u9fff]{1,6}|[A-Za-z0-9]+)/g,
+			(_m, sub: string) => {
+				const cleanSub = sub.replace(/^\{|\}$/g, "");
+				return zh ? ` 下标 ${cleanSub} ` : ` sub ${cleanSub} `;
+			},
+		);
+
+	// Remove remaining TeX formatting commands, braces, and stray brackets.
+	out = out
+		.replace(/\\(?:left|right|big|Big|bigg|Bigg|quad|qquad|displaystyle)\b/g, " ")
+		.replace(/\\[ ,;:!]/g, " ")
+		.replace(/\\[A-Za-z]+/g, " ")
+		.replace(/[{}[\]^_\\]/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+
+	if (zh) {
+		// Tighten awkward spaces between Chinese characters and Chinese punctuation.
+		out = out
+			.replace(/([\u4e00-\u9fff])\s+([\u4e00-\u9fff])/g, "$1$2")
+			.replace(/([\u4e00-\u9fff])\s+([，。！？；：、）】」』])/g, "$1$2")
+			.replace(/([（【「『])\s+([\u4e00-\u9fff])/g, "$1$2");
+	}
+	return out;
 }

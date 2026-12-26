@@ -116,3 +116,52 @@ export function mergeLiveStatus(plan: DailyPlan, live: { review: ReviewSnapshot;
   return { ...item, reason, ...(done ? { status: "done" as const } : {}) };
  }) };
 }
+
+export interface ClassifiedPlanItems {
+ dueNowReviews: PlanItem[];
+ dueNowNew: PlanItem[];
+ laterTodayReviews: PlanItem[];
+ otherPlanReviews: PlanItem[];
+ teachItems: PlanItem[];
+ followupItems: PlanItem[];
+ manualItems: PlanItem[];
+}
+
+/** Separate open plan items against the live FSRS snapshot so due-now reviews,
+ *  later-today reviews, teaching cards, inbox followups, and manual todos never get conflated. */
+export function classifyPlanReviewItems(
+ items: readonly PlanItem[],
+ review: Pick<ReviewSnapshot, "dueReviews" | "dueNew">,
+ nowMs: number = Date.now(),
+): ClassifiedPlanItems {
+ const dueReviewsSet = new Set(review.dueReviews.map(item => item.id));
+ const dueNewSet = new Set(review.dueNew.map(item => item.id));
+ const result: ClassifiedPlanItems = {
+  dueNowReviews: [],
+  dueNowNew: [],
+  laterTodayReviews: [],
+  otherPlanReviews: [],
+  teachItems: [],
+  followupItems: [],
+  manualItems: [],
+ };
+ for (const item of items) {
+  if (item.trashedAt || item.status !== "open") continue;
+  if (item.manual) {
+   result.manualItems.push(item);
+   continue;
+  }
+  if (item.kind === "review") {
+   const props = item.refs.prop_ids ?? [];
+   if (props.some(id => dueReviewsSet.has(id))) result.dueNowReviews.push(item);
+   else if (props.some(id => dueNewSet.has(id))) result.dueNowNew.push(item);
+   else if (item.due && Date.parse(item.due) > nowMs) result.laterTodayReviews.push(item);
+   else result.otherPlanReviews.push(item);
+  } else if (item.kind === "teach") {
+   result.teachItems.push(item);
+  } else {
+   result.followupItems.push(item);
+  }
+ }
+ return result;
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { ModelServicesPanel } from "./model-services";
+import { EffectiveModelsOverview } from "./effective-models-overview";
 import { useT, englishT, type T } from "@/lib/i18n";
 /** Credential inventory and tool settings below the model-services panel. */
 
@@ -348,6 +349,7 @@ export function KeysSection({
 	return (
 		<div ref={editorScopeRef} className="contents">
 			{readError && <p role="alert" className="px-6 py-2 text-xs text-error">{readError}</p>}
+			<EffectiveModelsOverview />
 			<ModelServicesPanel />
 			<IllustrateSettingsSection />
 			{loading && <p className="px-6 py-5 text-xs text-muted-foreground/70">{t("settings.loadingKeys")}</p>}

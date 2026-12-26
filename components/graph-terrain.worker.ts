@@ -25,6 +25,7 @@ export interface TerrainRequest {
 
 export interface TerrainReply extends TerrainPatch {
 	version: number;
+	error?: string;
 }
 
 const scope = globalThis as unknown as {
@@ -32,18 +33,44 @@ const scope = globalThis as unknown as {
 	postMessage: (reply: TerrainReply | GraphNextStepsReply, transfer?: Transferable[]) => void;
 };
 
-let buildPatch: ReturnType<typeof createTerrainPatchBuilder>;
+let buildPatch: ReturnType<typeof createTerrainPatchBuilder> | undefined;
 if (typeof self !== "undefined") scope.onmessage = ({ data }) => {
 	if ("nextSteps" in data) {
 		scope.postMessage({ steps: computeGraphNextSteps(data.nextSteps) });
 		return;
 	}
 	const { version, grid, dark, points, memory } = data;
-	if (points) {
-		const weakness = memory ? memoryWeaknessPoints(memory) : undefined;
-		// The worker transfers the pixel buffer to the canvas thread.
-		buildPatch = createTerrainPatchBuilder(points, dark, weakness, false);
+	try {
+		if (points) {
+			const weakness = memory ? memoryWeaknessPoints(memory) : undefined;
+			// The worker transfers the pixel buffer to the canvas thread.
+			buildPatch = createTerrainPatchBuilder(points, dark, weakness, false);
+		}
+		if (!buildPatch) {
+			scope.postMessage({
+				version,
+				grid,
+				width: 0,
+				height: 0,
+				pixels: new Uint8ClampedArray(0),
+				contourLines: new Float64Array(0),
+				indexLines: new Float64Array(0),
+				error: "Terrain sampler uninitialized",
+			});
+			return;
+		}
+		const patch = buildPatch(grid);
+		scope.postMessage({ version, ...patch }, [patch.pixels.buffer, patch.contourLines.buffer, patch.indexLines.buffer]);
+	} catch (error) {
+		scope.postMessage({
+			version,
+			grid,
+			width: 0,
+			height: 0,
+			pixels: new Uint8ClampedArray(0),
+			contourLines: new Float64Array(0),
+			indexLines: new Float64Array(0),
+			error: error instanceof Error ? error.message : String(error),
+		});
 	}
-	const patch = buildPatch(grid);
-	scope.postMessage({ version, ...patch }, [patch.pixels.buffer, patch.contourLines.buffer, patch.indexLines.buffer]);
 };

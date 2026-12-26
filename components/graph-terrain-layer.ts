@@ -1,7 +1,7 @@
 import { marchingSquares, sampleTerrainField, type TerrainGrid } from "@/src/core";
 // eslint-disable-next-line import/no-restricted-paths
-import { terrainCovers, terrainGridForView, traceTerrainPath, type TerrainViewport } from "../src/core/graph-terrain-kernel.ts";
-export { terrainGridForView, type TerrainViewport } from "../src/core/graph-terrain-kernel.ts";
+import { clampTerrainViewport, MAX_TERRAIN_BITMAP_DIM, terrainCovers, terrainGridForView, terrainIntersects, traceTerrainPath, type TerrainViewport } from "../src/core/graph-terrain-kernel.ts";
+export { clampTerrainViewport, terrainGridForView, terrainIntersects, type TerrainViewport } from "../src/core/graph-terrain-kernel.ts";
 import type { TerrainReply, TerrainRequest } from "./graph-terrain.worker.ts";
 
 export interface TerrainPoint {
@@ -19,22 +19,28 @@ export interface TerrainProjection {
 }
 
 export function projectTerrainPoint(point: TerrainPoint, projection: TerrainProjection): { x: number; y: number } {
-	if (projection.angle === 0) {
-		return { x: point.x, y: point.y };
+	const px = Number.isFinite(point.x) ? point.x : 0;
+	const py = Number.isFinite(point.y) ? point.y : 0;
+	const rawAngle = Number.isFinite(projection.angle) ? projection.angle : 0;
+	const angle = Math.max(0, Math.min(1.32, rawAngle));
+	if (angle === 0) {
+		return { x: px, y: py };
 	}
-	const cx = projection.centerX ?? 0;
-	const cy = projection.centerY;
-	const yaw = projection.yaw ?? -0.45;
-	const dx = point.x - cx;
-	const dy = point.y - cy;
+	const cx = Number.isFinite(projection.centerX) ? projection.centerX! : 0;
+	const cy = Number.isFinite(projection.centerY) ? projection.centerY : 0;
+	const yaw = Number.isFinite(projection.yaw) ? projection.yaw! : -0.45;
+	const lift = Number.isFinite(projection.lift) ? Math.max(0, Math.min(10000, projection.lift)) : 0;
+	const elevation = Number.isFinite(point.elevation) ? Math.max(-0.25, Math.min(1.5, point.elevation)) : 0;
+	const dx = px - cx;
+	const dy = py - cy;
 	const cosY = Math.cos(yaw);
 	const sinY = Math.sin(yaw);
 	const rx = dx * cosY - dy * sinY;
 	const ry = dx * sinY + dy * cosY;
 	return {
 		x: cx + rx,
-		y: cy + ry * Math.cos(projection.angle)
-			- (point.elevation - 0.35) * projection.lift * Math.sin(projection.angle),
+		y: cy + ry * Math.cos(angle)
+			- (elevation - 0.35) * lift * Math.sin(angle),
 	};
 }
 
@@ -67,8 +73,10 @@ const TERRAIN_SETTLE_MS = 120;
 export class TerrainLayer {
 	private worker?: Worker;
 	private source?: Float64Array<ArrayBuffer>;
+	private backupSource?: Float64Array<ArrayBuffer>;
 	private dark = false;
 	private memory?: Float64Array<ArrayBuffer>;
+	private backupMemory?: Float64Array<ArrayBuffer>;
 	private version = 0;
 	private pending?: TerrainGrid;
 	private current?: PaintedTerrain;
@@ -86,8 +94,10 @@ export class TerrainLayer {
 		this.worker?.terminate();
 		this.worker = undefined;
 		this.source = points?.length ? points : undefined;
+		this.backupSource = points?.length ? new Float64Array(points) : undefined;
 		this.dark = dark;
-		this.memory = memory;
+		this.memory = memory?.length ? memory : undefined;
+		this.backupMemory = memory?.length ? new Float64Array(memory) : undefined;
 		this.pending = this.current = this.previous = undefined;
 		this.view = undefined;
 		this.zoomAt = -Infinity;
@@ -99,10 +109,18 @@ export class TerrainLayer {
 		return this.current !== undefined && performance.now() - this.receivedAt < TERRAIN_FADE_MS;
 	}
 
+	private recoverWorker(): void {
+		this.worker?.terminate();
+		this.worker = undefined;
+		this.pending = undefined;
+		if (this.backupSource?.length) this.source = new Float64Array(this.backupSource);
+		if (this.backupMemory?.length) this.memory = new Float64Array(this.backupMemory);
+	}
+
 	private request(): void {
 		const view = this.view;
 		if (!view || (!this.source && !this.worker) || this.pending || (this.current && terrainCovers(this.current.grid, view))) return;
-		const settle = this.current ? this.zoomAt + TERRAIN_SETTLE_MS - performance.now() : 0;
+		const settle = this.current && terrainIntersects(this.current.grid, view) ? this.zoomAt + TERRAIN_SETTLE_MS - performance.now() : 0;
 		if (settle > 0) {
 			clearTimeout(this.timer);
 			this.timer = setTimeout(() => this.request(), settle);
@@ -112,19 +130,40 @@ export class TerrainLayer {
 		if (!this.worker) {
 			const worker = this.startWorker();
 			this.worker = worker;
+			worker.onerror = () => {
+				if (this.worker !== worker) return;
+				this.recoverWorker();
+			};
 			worker.onmessage = ({ data }: MessageEvent<TerrainReply>) => {
 				if (data.version !== this.version) return;
 				this.pending = undefined;
-				// Avoid uploading a superseded patch once another is already visible.
-				if (!this.current || terrainCovers(data.grid, this.view!)) {
-					const canvas = document.createElement("canvas");
-					canvas.width = data.width;
-					canvas.height = data.height;
-					canvas.getContext("2d")!.putImageData(new ImageData(data.pixels, data.width, data.height), 0, 0);
-					this.previous = this.current;
-					this.current = { canvas, grid: data.grid, contours: terrainPath(data.contourLines), indices: terrainPath(data.indexLines) };
-					this.receivedAt = performance.now();
-					this.invalidate();
+				if (data.error) {
+					this.recoverWorker();
+					return;
+				}
+				const activeView = this.view;
+				// Accept patches that cover or intersect the live viewport so continuous pan/zoom never blanks out.
+				const useful = activeView && data.width > 0 && data.height > 0 && (
+					!this.current
+					|| terrainCovers(data.grid, activeView)
+					|| terrainIntersects(data.grid, activeView)
+				);
+				if (useful) {
+					try {
+						const canvas = document.createElement("canvas");
+						canvas.width = data.width;
+						canvas.height = data.height;
+						const ctx = canvas.getContext("2d");
+						if (ctx) {
+							ctx.putImageData(new ImageData(data.pixels, data.width, data.height), 0, 0);
+							this.previous = this.current;
+							this.current = { canvas, grid: data.grid, contours: terrainPath(data.contourLines), indices: terrainPath(data.indexLines) };
+							this.receivedAt = performance.now();
+							this.invalidate();
+						}
+					} catch {
+						// Ignore transient offscreen allocation errors and retry on next viewport request.
+					}
 				}
 				this.request();
 			};
@@ -137,8 +176,9 @@ export class TerrainLayer {
 		this.source = this.memory = undefined;
 	}
 
-	paint(ctx: CanvasRenderingContext2D, view: TerrainViewport): boolean {
-		if (view.width === 0 || view.height === 0) return false;
+	paint(ctx: CanvasRenderingContext2D, rawView: TerrainViewport): boolean {
+		if (!Number.isFinite(rawView.width) || !Number.isFinite(rawView.height) || rawView.width <= 0 || rawView.height <= 0) return false;
+		const view = clampTerrainViewport(rawView);
 		if (this.view && (this.view.k !== view.k || this.view.dpr !== view.dpr)) this.zoomAt = performance.now();
 		this.view = view;
 		this.request();
@@ -150,8 +190,11 @@ export class TerrainLayer {
 		ctx.lineJoin = "round";
 		ctx.lineCap = "round";
 		const paint = ({ canvas, grid, contours, indices }: PaintedTerrain, opacity: number) => {
+			const gw = grid.maxX - grid.minX;
+			const gh = grid.maxY - grid.minY;
+			if (canvas.width <= 0 || canvas.height <= 0 || !Number.isFinite(gw) || !Number.isFinite(gh) || gw <= 0 || gh <= 0) return;
 			ctx.globalAlpha = opacity;
-			ctx.drawImage(canvas, grid.minX, grid.minY, grid.maxX - grid.minX, grid.maxY - grid.minY);
+			ctx.drawImage(canvas, grid.minX, grid.minY, gw, gh);
 			ctx.strokeStyle = this.dark ? "#c89056" : "#b5651d";
 			ctx.lineWidth = 0.7 / view.k;
 			ctx.globalAlpha = opacity * (this.dark ? 0.42 : 0.28);
@@ -174,10 +217,11 @@ function clampChannel(v: number): number {
 
 /** Sample and rasterize in world coordinates; camera changes only blit this bitmap. */
 export function buildTerrainBitmap(
-	points: readonly TerrainPoint[],
+	rawPoints: readonly TerrainPoint[],
 	dark: boolean,
 	projection: TerrainProjection,
 ): TerrainBitmap | null {
+	const points = rawPoints.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.elevation));
 	if (points.length === 0) return null;
 	const rawMinX = Math.min(...points.map((p) => p.x));
 	const rawMaxX = Math.max(...points.map((p) => p.x));
@@ -210,11 +254,13 @@ export function buildTerrainBitmap(
 	const projMaxY = Math.max(...cornerCandidates.map((p) => p.y)) + 24;
 	const w = Math.max(1, projMaxX - projMinX);
 	const h = Math.max(1, projMaxY - projMinY);
+	if (!Number.isFinite(w) || !Number.isFinite(h)) return null;
 
 	const canvas = document.createElement("canvas");
-	const scale = 1500 / Math.max(w, h);
-	canvas.width = Math.max(1, Math.ceil(w * scale));
-	canvas.height = Math.max(1, Math.ceil(h * scale));
+	const scale = Math.min(1500, MAX_TERRAIN_BITMAP_DIM) / Math.max(w, h);
+	if (!Number.isFinite(scale) || scale <= 0) return null;
+	canvas.width = Math.max(1, Math.min(MAX_TERRAIN_BITMAP_DIM, Math.ceil(w * scale)));
+	canvas.height = Math.max(1, Math.min(MAX_TERRAIN_BITMAP_DIM, Math.ceil(h * scale)));
 	const ctx = canvas.getContext("2d")!;
 	ctx.scale(scale, scale);
 	ctx.translate(-projMinX, -projMinY);

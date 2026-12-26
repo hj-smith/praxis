@@ -2,8 +2,11 @@ import type { GraphContextPick } from "../core/native-messages.ts";
 import { computeConclusionMap, createRoutePlanner } from "../core/graph-route.ts";
 import { computeNodeLearnStates, taughtNodeIds, type NodeLearnMemory } from "../core/graph-terrain.ts";
 import { getGraph } from "../core/graph.ts";
+import { hasHanCharacters, nodeNeedsTranslation } from "../core/graph-translations.ts";
 import {
-	chapterBlindSpots, emptyStudyCounts, estimateSourceLessonMinutes, SOURCE_LESSON_POINTS, SOURCE_STUDY_MASTERY,
+	chapterBlindSpots, emptyStudyCounts, estimateSourceLessonMinutes,
+	formatSourceChapterName, formatSourceDisplayTitle, isTruncatedEnglishSentenceHeading,
+	SOURCE_LESSON_POINTS, SOURCE_STUDY_MASTERY,
 	sourceStudyChapters, sourceStudyStatus, studyAnswerCorrect, suggestSourceStudy,
 } from "../core/source-study.ts";
 import type { ReviewEvent } from "../core/review.ts";
@@ -12,6 +15,7 @@ import { sourceStudyPrefsStore } from "../store/source-study-prefs.ts";
 import { sourceAttachment } from "./graph-learning.ts";
 import { graphNotes } from "./graph-notes.ts";
 import { readGraphSourceText } from "./graph-source.ts";
+import { effectiveGraphLanguage, scheduleGraphTranslation } from "./graph-translations.ts";
 import { reviewEvidence, scheduledEvidence } from "./review-evidence.ts";
 import { stores } from "./stores.ts";
 import { sourceDisplayName } from "./source-name.ts";
@@ -26,16 +30,37 @@ export async function graphSourceStudy(sourceId: string, at = Date.now(), locale
 	const parkedChapterIds = new Set(prefs.parkedChapterIds);
 	const parkedNodeIds = new Set(prefs.parkedNodeIds);
 	const evidence = reviewEvidence(locale, acceptLanguage);
+	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
 	const { nodes, chains, chats } = evidence;
 	const matching = nodes.filter(({ provenance }) => provenance.some(({ chatId }) => chatId === sourceId));
+	if (targetLang !== "source" && matching.some((node) => nodeNeedsTranslation(node, targetLang))) {
+		scheduleGraphTranslation(targetLang);
+	}
 	const rawMatching = getGraph(stores.graphStore).nodes.filter(({ provenance }) => provenance.some(({ chatId }) => chatId === sourceId));
 	const sourceIds = new Set(matching.map(({ id }) => id));
 	const indexed = await readGraphSourceText(source);
 	const localizedById = new Map(matching.map((node) => [node.id, node]));
-	const groups = sourceStudyChapters(rawMatching, indexed?.passages ?? []).map((group) => ({
-		...group,
-		nodes: group.nodes.map((node) => localizedById.get(node.id) ?? node),
-	}));
+	const conclusionIds = new Set(chains.map(({ conclusion }) => conclusion).filter((id) => sourceIds.has(id)));
+	let truncatedBodyIndex = 0;
+	const groups = sourceStudyChapters(rawMatching, indexed?.passages ?? []).map((group) => {
+		const localizedNodes = group.nodes.map((node) => localizedById.get(node.id) ?? node);
+		let title = group.title;
+		if (targetLang === "zh-CN" && group.id !== "unplaced") {
+			if (isTruncatedEnglishSentenceHeading(title)) {
+				const leadNode = localizedNodes.find((n) => conclusionIds.has(n.id) && hasHanCharacters(n.name))
+					?? localizedNodes.find((n) => hasHanCharacters(n.name));
+				title = formatSourceChapterName(title, {
+					locale: "zh-CN",
+					index: truncatedBodyIndex,
+					fallbackTitle: leadNode?.name,
+				});
+				truncatedBodyIndex++;
+			} else {
+				title = formatSourceChapterName(title, { locale: "zh-CN" });
+			}
+		}
+		return { ...group, title, nodes: localizedNodes };
+	});
 	const review = scheduledEvidence(evidence, at);
 	const events = new Map<string, ReviewEvent[]>();
 	for (const event of review.events) {
@@ -137,7 +162,7 @@ export async function graphSourceStudy(sourceId: string, at = Date.now(), locale
 	}).filter((item): item is NonNullable<typeof item> => item !== null)
 		.sort((a, b) => b.coverageCount - a.coverageCount || a.nodeId.localeCompare(b.nodeId)).slice(0, 5);
 	return {
-		id: sourceId, name: sourceDisplayName(source.filePath),
+		id: sourceId, name: formatSourceDisplayTitle(sourceDisplayName(source.filePath)),
 		...totals, conclusionCount: conclusions.size, stuck: totals.counts.stuck, chapters,
 		continue: suggestSourceStudy(chapters.map((chapter, i) => ({ ...chapter,
 			blindSpotNodeIds: chapter.parked ? [] : chapterBlindSpots(chapter.conclusionNodeIds, groups[i]!.nodes.map(({ id }) => id), premises,

@@ -48,6 +48,19 @@ function StepRow({ step, text, image, alt }: { step: string; text: string; image
 	);
 }
 
+export function partitionPairedDevices(devices: readonly PairedDevice[] | undefined): {
+	active: PairedDevice[];
+	revoked: PairedDevice[];
+} {
+	const active: PairedDevice[] = [];
+	const revoked: PairedDevice[] = [];
+	for (const device of devices ?? []) {
+		if (device.revokedAt) revoked.push(device);
+		else active.push(device);
+	}
+	return { active, revoked };
+}
+
 export function DevicePairingSection() {
 	const [state, setState] = useState<PairingState>();
 	const [network, setNetwork] = useState<NetworkSnapshot>();
@@ -429,28 +442,51 @@ export function DevicePairingSection() {
 						</details>
 					</div>
 
-					{state && (
-						<div className="space-y-2 border-t border-border pt-3">
-							<h4 className="text-xs font-medium">已配对设备</h4>
-							{!state.devices?.length ? <p className="text-xs text-muted-foreground">还没有已配对的设备。</p> : (
-								<ul className="space-y-2">
-									{state.devices.map(device => (
-										<li key={device.id} className="flex items-center justify-between gap-3">
-											<div className="min-w-0 break-words">
-												<p className="text-sm">{device.name}</p>
-												<p className="text-xs text-muted-foreground">
-															{device.platform === "browser" ? "浏览器" : device.platform} · {device.lastUsedAt ? `最近连接 ${timeFormat.format(new Date(device.lastUsedAt))}` : "尚未连接"}
-												</p>
-											</div>
-											{device.revokedAt ? <span className="shrink-0 text-xs text-muted-foreground">已撤销</span> : (
+					{state && (() => {
+						const { active, revoked } = partitionPairedDevices(state.devices);
+						return (
+							<div className="space-y-2 border-t border-border pt-3">
+								<h4 className="text-xs font-medium">已配对设备</h4>
+								{active.length === 0 ? (
+									<p className="text-xs text-muted-foreground">当前没有生效中的已配对设备。</p>
+								) : (
+									<ul className="space-y-2" data-testid="active-paired-devices">
+										{active.map(device => (
+											<li key={device.id} className="flex items-center justify-between gap-3">
+												<div className="min-w-0 break-words">
+													<p className="text-sm">{device.name}</p>
+													<p className="text-xs text-muted-foreground">
+														{device.platform === "browser" ? "浏览器" : device.platform} · {device.lastUsedAt ? `最近连接 ${timeFormat.format(new Date(device.lastUsedAt))}` : "尚未连接"}
+													</p>
+												</div>
 												<Button type="button" size="xs" variant="outline" aria-label={`撤销 ${device.name}`} disabled={busy} onClick={() => revoke(device.id)}>撤销</Button>
-											)}
-										</li>
-									))}
-								</ul>
-							)}
-						</div>
-					)}
+											</li>
+										))}
+									</ul>
+								)}
+								{revoked.length > 0 && (
+									<details data-testid="revoked-devices-details" className="rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-xs">
+										<summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">
+											历史已撤销设备（{revoked.length}）
+										</summary>
+										<ul className="mt-2 space-y-2 border-t border-border/60 pt-2">
+											{revoked.map(device => (
+												<li key={device.id} className="flex items-center justify-between gap-3 opacity-75">
+													<div className="min-w-0 break-words">
+														<p className="text-sm">{device.name}</p>
+														<p className="text-xs text-muted-foreground">
+															{device.platform === "browser" ? "浏览器" : device.platform} · {device.lastUsedAt ? `最近连接 ${timeFormat.format(new Date(device.lastUsedAt))}` : "尚未连接"}
+														</p>
+													</div>
+													<span className="shrink-0 text-xs text-muted-foreground">已撤销</span>
+												</li>
+											))}
+										</ul>
+									</details>
+								)}
+							</div>
+						);
+					})()}
 					{error && <p role="alert" className="text-xs text-error">{error}</p>}
 				</>
 			)}

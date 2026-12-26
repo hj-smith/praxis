@@ -138,7 +138,7 @@ export function ProgressDashboard() {
 								<dt className="text-sm text-muted-foreground">{t("review.onTime")}</dt>
 								<dd className="mt-1 text-3xl font-semibold tabular-nums">
 									{data.review.stats.scheduledReviews === 0 ? "—"
-										: percent.format(data.review.stats.onTimeReviews / data.review.stats.scheduledReviews)}
+										: `${Math.round((data.review.stats.onTimeReviews / data.review.stats.scheduledReviews) * 100)}%`}
 								</dd>
 								<dd className="mt-2 text-xs leading-relaxed text-muted-foreground">
 									{t("review.onTimeDetail", { done: data.review.stats.onTimeReviews, total: data.review.stats.scheduledReviews })}
@@ -146,8 +146,14 @@ export function ProgressDashboard() {
 							</div>
 							<div>
 								<dt className="text-sm text-muted-foreground">{t("review.backlog")}</dt>
-								<dd className="mt-1 text-3xl font-semibold tabular-nums">{data.review.dueReviews.length}</dd>
-								<dd className="mt-2 text-xs leading-relaxed text-muted-foreground">{t("review.backlogHint")}</dd>
+								<dd className="mt-1 text-3xl font-semibold tabular-nums">
+									{data.review.dueReviews.length + data.review.dueNew.length}
+								</dd>
+								<dd className="mt-2 text-xs leading-relaxed text-muted-foreground">
+									{locale === "zh-CN"
+										? `已学到期 ${data.review.dueReviews.length} 项 · 今日新学 ${data.review.dueNew.length} 项`
+										: `${data.review.dueReviews.length} due reviews · ${data.review.dueNew.length} new today`}
+								</dd>
 							</div>
 							<div>
 								<dt className="text-sm text-muted-foreground">{t("review.newLimit")}</dt>

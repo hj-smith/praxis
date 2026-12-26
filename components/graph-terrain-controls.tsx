@@ -13,8 +13,8 @@ export interface TerrainFilters {
 	status: string;
 }
 
-const buttonClass = "flex h-9 shrink-0 items-center gap-1.5 rounded-xl border bg-card/85 px-2 text-xs "
-		+ "text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-accent "
+const buttonClass = "flex h-9 shrink-0 items-center gap-1.5 rounded-xl border bg-card/85 px-2.5 text-xs "
+		+ "text-muted-foreground shadow-lg backdrop-blur transition-colors hover:bg-accent max-md:min-h-10 "
 		+ "aria-pressed:border-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground "
 		+ "focus-visible:outline-2 focus-visible:outline-ring";
 
@@ -27,7 +27,8 @@ export function GraphOverviewToggle({ regions, onRegions, className }: {
 	const label = t(regions ? "terrain.allNodes" : "terrain.regionOverview");
 	return <button type="button" aria-pressed={regions} data-testid="graph-region-toggle"
 		onClick={onRegions} title={label} aria-label={label} className={`${buttonClass} ${className}`}>
-		<Grid2X2Icon className="size-3.5" aria-hidden="true" />
+		<Grid2X2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+		<span className="md:hidden">{label}</span>
 	</button>;
 }
 
@@ -58,17 +59,17 @@ export function GraphTerrainControls({
 	const states: TerrainMemoryBand[] = ["unpracticed", "stable", "fading", "due", "forgotten"];
 	return (
 		<div ref={rootRef} className="lh-no-drag relative flex shrink-0 gap-2 max-md:flex-wrap" data-testid="terrain-controls">
-			<button type="button" aria-pressed={terrain} data-testid="terrain-mode" onClick={() => onTerrain(!terrain)}
-				title={t(terrain ? "terrain.terrain" : "terrain.flat")} aria-label={t(terrain ? "terrain.terrain" : "terrain.flat")}
+			<button type="button" aria-pressed={terrain && !perspective} data-testid="terrain-mode" onClick={() => onTerrain(!terrain)}
+				title={t("terrain.terrain")} aria-label={t("terrain.terrain")}
 				className={buttonClass}>
-				<MountainIcon className="size-3.5" aria-hidden="true" />
-				<span className="hidden xl:inline">{t(terrain ? "terrain.terrain" : "terrain.flat")}</span>
+				<MountainIcon className="size-3.5 shrink-0" aria-hidden="true" />
+				<span className="inline md:hidden xl:inline">{t("terrain.terrain")}</span>
 			</button>
 			<button type="button" onClick={() => onPerspective(!perspective)} aria-pressed={perspective}
 				title={`${t("terrain.perspective")} · ${t("terrain.tiltHint")}`} aria-label={t("terrain.perspective")}
 				data-testid="terrain-perspective" className={buttonClass}>
-				<Layers3Icon className="size-3.5" aria-hidden="true" />
-				<span className="hidden xl:inline">{t("terrain.perspective")}</span>
+				<Layers3Icon className="size-3.5 shrink-0" aria-hidden="true" />
+				<span className="inline md:hidden xl:inline">{t("terrain.perspective")}</span>
 			</button>
 			{!perspective && <GraphOverviewToggle regions={regions} onRegions={onRegions} className="max-md:min-w-11 max-md:justify-center" />}
 			<button type="button" onClick={() => setOpen(!open)} aria-expanded={open}

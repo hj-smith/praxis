@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, BookOpen, ChevronDown } from "lucide-react";
 import { TopBar } from "./top-bar";
+import { MessageResponse } from "./ai-elements/message";
 import { GraphNodeNotes, sourceSessionRequest, useLearningStart } from "./graph-learning";
 import { useServerEvent } from "./server-events";
+import { repairMathForDisplay } from "@/src/core";
 import { sourceStudyOpening } from "@/src/core/source-study-session";
-import { formatSourceChapterMark, formatSourceChapterName, type SourceStudyStatus } from "@/src/core/source-study";
+import { formatSourceChapterMark, formatSourceChapterName, formatSourceDisplayTitle, type SourceStudyStatus } from "@/src/core/source-study";
 import type { GraphSourceStudy } from "@/src/server/source-study";
 import styles from "./source-study-page.module.css";
 
@@ -28,6 +30,24 @@ function Progress({ mastery, learned }: Pick<Chapter, "mastery" | "learned">) {
 		<span className={styles.learned} style={{ width: `${learned}%` }} />
 		<span className={styles.mastered} style={{ width: `${mastery}%` }} />
 	</div>;
+}
+
+const INLINE_STUDY_MATH_COMPONENTS = {
+	p: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+};
+
+function StudyMathText({ text }: { text: string }) {
+	const repaired = repairMathForDisplay(text);
+	if (!/[$\\]/.test(repaired)) return <>{repaired}</>;
+	return (
+		<MessageResponse
+			mode="static"
+			components={INLINE_STUDY_MATH_COMPONENTS}
+			className="inline !size-auto !text-[length:inherit] !leading-[inherit] [&_.katex]:text-[0.95em]"
+		>
+			{repaired}
+		</MessageResponse>
+	);
 }
 
 function StateLabel({ status }: { status: SourceStudyStatus }) {
@@ -158,10 +178,10 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 			<h3>本章结论地图</h3>
 			{chapter.conclusionNodeIds.length ? <ul className={styles.points}>
 				{chapter.conclusionNodeIds.map((id) => <li key={id}>
-					<Link href={nodeLink(id)}>{data.propositions[id]!.name} <ArrowRight size={13} aria-hidden="true" /></Link>
-					<p>{data.propositions[id]!.statement}</p>
+					<Link href={nodeLink(id)}><StudyMathText text={data.propositions[id]!.name} /> <ArrowRight size={13} aria-hidden="true" /></Link>
+					<p><StudyMathText text={data.propositions[id]!.statement} /></p>
 					{data.inference[id]?.map((chain) => <div className={styles.prerequisites} key={chain.join("/")}>
-						<span>由这些前提推出</span>{chain.map((premise) => <Link key={premise} href={nodeLink(premise)}>{data.propositions[premise]?.name}</Link>)}
+						<span>由这些前提推出</span>{chain.map((premise) => <Link key={premise} href={nodeLink(premise)}>{data.propositions[premise] ? <StudyMathText text={data.propositions[premise]!.name} /> : null}</Link>)}
 					</div>)}
 				</li>)}
 			</ul> : <p className={styles.muted}>本章暂无推理链结论。</p>}
@@ -170,8 +190,8 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 			{chapter.blindSpotNodeIds.length ? <ol className={styles.points}>
 				{chapter.blindSpotNodeIds.map((id) => {
 					const node = data.propositions[id]!;
-					return <li key={id}><div className={styles.pointTitle}><Link href={nodeLink(id)}>{node.name}</Link><StateLabel status={node.status} /></div>
-						<p>{node.statement}</p></li>;
+					return <li key={id}><div className={styles.pointTitle}><Link href={nodeLink(id)}><StudyMathText text={node.name} /></Link><StateLabel status={node.status} /></div>
+						<p><StudyMathText text={node.statement} /></p></li>;
 				})}
 			</ol> : <p className={styles.muted}>{chapter.points ? "本章知识点已达到掌握目标。" : "本章暂无定位到的知识点。"}</p>}
 		</section>}
@@ -180,10 +200,10 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 		const node = data.propositions[entry.id]!;
 		return <article className={styles.defense} key={entry.id}>
 			<div className={styles.pointTitle}><span className={styles.muted}>{chapterTitles.get(entry.chapterId)} · 覆盖 {entry.covers} 点</span><StateLabel status={entry.status} /></div>
-			<h3><Link href={nodeLink(entry.id)}>{node.name}</Link></h3>
-			<p>{node.statement}</p>
+			<h3><Link href={nodeLink(entry.id)}><StudyMathText text={node.name} /></Link></h3>
+			<p><StudyMathText text={node.statement} /></p>
 			{entry.prerequisiteIds.length > 0 && <div className={styles.prerequisites}>
-				<span>缺口前提</span>{entry.prerequisiteIds.map((id) => <Link key={id} href={nodeLink(id)}>{data.propositions[id]!.name}</Link>)}
+				<span>缺口前提</span>{entry.prerequisiteIds.map((id) => <Link key={id} href={nodeLink(id)}><StudyMathText text={data.propositions[id]!.name} /></Link>)}
 			</div>}
 			<div className={styles.actions}>
 				<button className={styles.button} disabled={busy} onClick={() => openLesson([entry.id], "结论质询", chapterTitles.get(entry.chapterId), 0, 0,
@@ -197,7 +217,7 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 
 	return <StudyFrame>
 		<header className={styles.ledger}>
-			<h1>{data.name}</h1>
+			<h1>{formatSourceDisplayTitle(data.name)}</h1>
 			<div className={styles.headline}><span>掌握 <strong>{percent(data.mastery)}</strong><span className={styles.muted}> · 已学 {percent(data.learned)}</span></span>
 				<span className={styles.muted}>{data.points} 个知识点 · {data.conclusionCount} 条核心结论</span></div>
 			<Progress mastery={data.mastery} learned={data.learned} />
@@ -215,9 +235,9 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 			{data.topConclusions.length > 0 && <section className={`${styles.tabContent} mt-4`} data-testid="source-top-conclusions">
 				<div className="mb-3 flex items-baseline justify-between gap-3"><h2>2 分钟全局快筛 · 核心结论</h2><span className={styles.muted}>先看最能覆盖全篇的 5 条</span></div>
 				{data.topConclusions.map((conclusion: TopConclusion) => <article key={conclusion.nodeId} className={styles.defense}>
-					<div className={styles.pointTitle}><Link href={nodeLink(conclusion.nodeId)}>{conclusion.title}</Link><StateLabel status={conclusion.status} /></div>
-					<p>{conclusion.statement}</p>
-					<p className={styles.muted}>最脆弱假设：{conclusion.fragileAssumption} · 整章约 {conclusion.estimatedMinutes} 分钟{conclusion.chapterTitle ? ` · ${chapterName(conclusion.chapterTitle)}` : ""}</p>
+					<div className={styles.pointTitle}><Link href={nodeLink(conclusion.nodeId)}><StudyMathText text={conclusion.title} /></Link><StateLabel status={conclusion.status} /></div>
+					<p><StudyMathText text={conclusion.statement} /></p>
+					<p className={styles.muted}>最脆弱假设：<StudyMathText text={conclusion.fragileAssumption} /> · 整章约 {conclusion.estimatedMinutes} 分钟{conclusion.chapterTitle ? ` · ${chapterName(conclusion.chapterTitle)}` : ""}</p>
 					<div className={styles.actions}>
 						<button type="button" className={styles.button} disabled={Boolean(actionBusy) || conclusion.parked || queuedQuickReview.has(conclusion.nodeId)} onClick={() => void studyAction("enqueue_quick_review", conclusion.nodeId)}>{queuedQuickReview.has(conclusion.nodeId) ? "已收进轻卡" : "收进轻卡"}</button>
 						<button type="button" className={styles.button} disabled={busy || Boolean(actionBusy)} onClick={() => openLesson([conclusion.nodeId], "10 分钟微课", conclusion.chapterTitle ? chapterName(conclusion.chapterTitle) : undefined, 0, 1)}>10 分钟微课</button>
@@ -274,8 +294,8 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 			{!data.doubts.length && <p className={styles.muted}>目前没有存疑。可在结论攻防或知识点批注中记下待核问题。</p>}
 			{data.doubts.map(({ nodeId, chapterId, text, pins }) => <article className={styles.defense} key={nodeId}>
 				<div className={styles.pointTitle}><span className={styles.muted}>{chapterTitles.get(chapterId)}</span><span>{pins.includes("question") ? "疑问" : "待核"}</span></div>
-				<h3><Link href={nodeLink(nodeId)}>{data.propositions[nodeId]!.name}</Link></h3>
-				{text && <p className={styles.note}>{text}</p>}
+				<h3><Link href={nodeLink(nodeId)}><StudyMathText text={data.propositions[nodeId]!.name} /></Link></h3>
+				{text && <p className={styles.note}><StudyMathText text={text} /></p>}
 				<button className={styles.button} aria-expanded={editNote === nodeId} onClick={() => setEditNote(editNote === nodeId ? undefined : nodeId)}>编辑批注</button>
 				{noteEditor(nodeId)}
 			</article>)}

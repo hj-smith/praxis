@@ -84,7 +84,7 @@ import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImpo
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
-import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, SlidersHorizontalIcon, WaypointsIcon } from "lucide-react";
+import { FileTextIcon, ListTreeIcon, Loader2Icon, Maximize2Icon, SearchIcon, SettingsIcon, SlidersHorizontalIcon, WaypointsIcon } from "lucide-react";
 import dynamic from "next/dynamic";
 import type { GraphHistoryEvent } from "@/src/core";
 import { formatChainLine, graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
@@ -1039,7 +1039,7 @@ export function GraphView({
 	const [detail, setDetail] = useState<{ id: string; data?: GraphNodeDetail; error?: string } | null>(null);
 	const selectedDetail = detail?.id === selectedId ? detail?.data : undefined;
 	const [hovered, setHovered] = useState<{ id: string; x: number; y: number } | null>(null);
-	const [terrain, setTerrain] = useState(true);
+	const [terrain, setTerrain] = useState(false);
 	const [memoryWeakness, setMemoryWeakness] = useState(false);
 	const [overviewMode, setOverviewMode] = useState<GraphOverviewMode>("nodes");
 	const [showRegions, setShowRegions] = useState(false);
@@ -1079,8 +1079,8 @@ export function GraphView({
 	const [spaceArea, setSpaceArea] = useState<string[]>([]);
 	const [searchClosed, setSearchClosed] = useState(false);
 	useEffect(() => {
-		onPerspectiveChange?.(perspective);
-	}, [onPerspectiveChange, perspective]);
+		onPerspectiveChange?.(perspective || terrain);
+	}, [onPerspectiveChange, perspective, terrain]);
 	const paperSpace = perspective;
 	const [highlightedEvent, setHighlightedEvent] = useState<GraphHistoryEvent | null>(null);
 	const [present, setPresent] = useState(() => Date.now());
@@ -2079,14 +2079,32 @@ export function GraphView({
 		return !item || !item.reps || item.state === "new" || item.state === "relearning" || item.routing === "teaching"
 			|| item.retrievability === undefined || item.retrievability < 0.85;
 	}).map(({ id }) => id)), [historyGraph.nodes, memories]);
-	const brainDue = useMemo(() => !viewingHistory && paperSpace && spaceShape === "brain" ? historyGraph.nodes
-		.filter(({ id }) => {
-			const memory = liveMemories.get(id);
-			return memory && memory.reps > 0 && memory.routing !== "teaching" && Date.parse(memory.due) <= present;
-		})
-		.sort((a, b) => (liveMemories.get(a.id)?.retrievability ?? 1) - (liveMemories.get(b.id)?.retrievability ?? 1)) : [],
-		[historyGraph.nodes, liveMemories, paperSpace, present, spaceShape, viewingHistory]);
-	const brainDueIds = useMemo(() => new Set(brainDue.map(({ id }) => id)), [brainDue]);
+	const [reviewDueIds, setReviewDueIds] = useState<ReadonlySet<string> | null>(null);
+	useEffect(() => {
+		if (!paperSpace || viewingHistory) return;
+		const request = new AbortController();
+		void requestGraphData<{ dueReviews?: { id: string }[]; dueNew?: { id: string }[] }>(`/api/review?locale=${locale}`, request.signal)
+			.then((data) => {
+				if (request.signal.aborted) return;
+				const ids = new Set<string>();
+				for (const item of data.dueReviews ?? []) ids.add(item.id);
+				for (const item of data.dueNew ?? []) ids.add(item.id);
+				setReviewDueIds(ids);
+			})
+			.catch(() => { /* fallback to liveMemories when review endpoint is unavailable */ });
+		return () => request.abort();
+	}, [paperSpace, viewingHistory, locale, refreshTick]);
+	const spaceDue = useMemo(() => {
+		if (viewingHistory || !paperSpace) return [];
+		const matched = reviewDueIds !== null
+			? historyGraph.nodes.filter(({ id }) => reviewDueIds.has(id))
+			: historyGraph.nodes.filter(({ id }) => {
+				const memory = liveMemories.get(id);
+				return memory && memory.reps > 0 && memory.routing !== "teaching" && Date.parse(memory.due) <= present;
+			});
+		return matched.sort((a, b) => (liveMemories.get(a.id)?.retrievability ?? 1) - (liveMemories.get(b.id)?.retrievability ?? 1));
+	}, [historyGraph.nodes, liveMemories, paperSpace, present, reviewDueIds, viewingHistory]);
+	const spaceDueIds = useMemo(() => new Set(spaceDue.map(({ id }) => id)), [spaceDue]);
 	const priorOverview = useRef(overview);
 	useEffect(() => {
 		const prior = priorOverview.current;
@@ -2115,9 +2133,9 @@ export function GraphView({
 	const paint = useMemo<SpacePaint>(() => ({ selected: selectedId ?? null, visible: visibleIds, highlighted: displayHighlights,
 		active: paperActive, states: learnStates, memory: paperMemory, weakPremises: paperWeakPremises,
 		activity: overview?.activity ?? {}, births: paperBirths, sources: paperSources, chains: historyGraph.chains, at,
-		beat: spaceBeat, due: brainDueIds, ink: spaceInk, analogies: showAnalogies, dark: resolvedMode === "dark",
+		beat: spaceBeat, due: viewingHistory ? undefined : spaceDueIds, ink: spaceInk, analogies: showAnalogies, dark: resolvedMode === "dark",
 	}), [selectedId, visibleIds, displayHighlights, paperActive, learnStates, paperMemory, paperWeakPremises,
-		overview?.activity, paperBirths, paperSources, historyGraph.chains, at, spaceBeat, brainDueIds, spaceInk, showAnalogies, resolvedMode]);
+		overview?.activity, paperBirths, paperSources, historyGraph.chains, at, spaceBeat, viewingHistory, spaceDueIds, spaceInk, showAnalogies, resolvedMode]);
 	const selectSpaceNode = (id: string | null) => {
 		setSpaceArea([]);
 		setCtxNode(null);
@@ -2478,12 +2496,25 @@ export function GraphView({
 							})}
 						</div>
 					</div>}
+					{!perspective && !showRegions && !isEmpty && (
+						<button
+							type="button"
+							data-testid="graph-2d-reset"
+							onClick={() => rendererRef.current?.fit()}
+							title="回全图"
+							aria-label="回全图"
+							className={`lh-no-drag absolute right-3 z-20 inline-flex h-9 items-center gap-1.5 rounded-xl border bg-card/90 px-2.5 text-xs font-medium text-foreground shadow-sm backdrop-blur transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring ${terrain ? "bottom-4" : "bottom-24 md:bottom-4"}`}
+						>
+							<Maximize2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+							<span>回全图</span>
+						</button>
+					)}
 					{perspective && spaceInput && <div className="absolute inset-0" data-testid="graph-space-container">
 						<GraphPaperSpace input={spaceInput} worker={paperWorker} workerError={paperWorkerError}
 							onRetry={() => setPaperRetryKey((n) => n + 1)}
 							paint={paint} shape={spaceShape} focus={spaceFocus} camera={paperCamera}
 							onShape={setSpaceShape} onInk={setSpaceInk} onSelect={selectSpaceNode} onUnavailable={() => setPerspective(false)}
-							viewingHistory={viewingHistory} due={brainDue} withJourney={spaceJourney}
+							viewingHistory={viewingHistory} due={spaceDue} withJourney={spaceJourney}
 							onArea={(ids) => { setSelected(null); setSpaceArea(ids); }}
 							onContext={(id, anchor) => {
 								const node = snapshot!.nodes.find((candidate) => candidate.id === id);
@@ -2605,8 +2636,9 @@ export function GraphView({
 								<div className="max-md:order-first max-md:w-full md:flex md:shrink-0 md:items-center md:gap-1.5">
 									<GraphTerrainControls terrain={terrain} perspective={perspective}
 										memoryWeakness={memoryWeakness} onMemoryWeakness={(value) => { setMemoryWeakness(value); if (value) setTerrain(true); }}
-										regions={showRegions} onRegions={() => setOverviewMode(showRegions ? "nodes" : "regions")}
-										onTerrain={setTerrain} onPerspective={(value) => { if (value) setRouteView(undefined); setPerspective(value); }}
+										regions={showRegions} onRegions={() => { setToolsOpen(false); setOverviewMode(showRegions ? "nodes" : "regions"); }}
+										onTerrain={(value) => { setToolsOpen(false); if (value) setPerspective(false); setTerrain(value); }}
+										onPerspective={(value) => { setToolsOpen(false); if (value) setRouteView(undefined); setPerspective(value); }}
 										filters={filters} onFilters={setFilters} sources={sources} languages={languages} count={visibleCount}
 										onConclusionMap={viewingHistory ? undefined : (id) => { setToolsOpen(false); openConclusionMap(id); }} />
 								</div>

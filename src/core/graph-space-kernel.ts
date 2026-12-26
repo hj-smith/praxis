@@ -180,6 +180,8 @@ export function buildSpaceGeometry(input: SpaceInput, anatomy: BrainAnatomy): Sp
 		}
 	}
 	const brain = buildBrainGeometry(input, { ids, labels, edges }, birthParent, anatomy);
+	// Keep top-level domains strictly aligned with brain continent isolation (including plate-inherited / ungrouped nodes).
+	domains.set(brain.domains);
 	return { positions: Float32Array.from(positions), parents: Float32Array.from(parents), brain,
 		levels: Float32Array.from(levels), importance: Float32Array.from(importance), ids, edges, labels, domains, width, depth, maxLevel, ridges, washes };
 }
@@ -245,6 +247,34 @@ export function sampleSpaceTerrain(field: Float32Array, width: number, depth: nu
 	const a = field[offset]! * (1 - tx) + field[offset + 4]! * tx;
 	const b = field[offset + TERRAIN_SIZE * 4]! * (1 - tx) + field[offset + (TERRAIN_SIZE + 1) * 4]! * tx;
 	return (a * (1 - ty) + b * ty) * SPACE_HEIGHT;
+}
+
+export type SpaceStageCounts = {
+	lit: number;
+	due: number;
+	seen: number;
+	frontier: number;
+	fog: number;
+	total: number;
+	litTotal: number;
+};
+
+/** Partition active nodes into five mutually exclusive legend buckets so their sum always equals active.size. */
+export function computeSpaceStageCounts(
+	active: ReadonlySet<string>,
+	states: ReadonlyMap<string, { stage: "fog" | "frontier" | "seen" | "lit"; dueRing?: boolean }>,
+	dueIds?: ReadonlySet<string>,
+): SpaceStageCounts {
+	const counts: SpaceStageCounts = { lit: 0, due: 0, seen: 0, frontier: 0, fog: 0, total: active.size, litTotal: 0 };
+	for (const id of active) {
+		const state = states.get(id);
+		const stage = state?.stage ?? "fog";
+		if (stage === "lit") counts.litTotal++;
+		const isDue = dueIds !== undefined ? dueIds.has(id) : Boolean(state?.dueRing);
+		if (isDue) counts.due++;
+		else counts[stage]++;
+	}
+	return counts;
 }
 
 const isJunction = (id: string) => id.startsWith("arg_");

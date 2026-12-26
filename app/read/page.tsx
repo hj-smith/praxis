@@ -20,7 +20,7 @@ import { LIBRARY_ADDED_EVENT, LIBRARY_CLOSED_EVENT } from "@/components/library-
 import { LibraryHost } from "@/components/library-host";
 import { openLibrary } from "@/components/library-events";
 import type { LibraryRoot } from "@/src/core";
-import { sourceStudyHref } from "@/src/core/source-study";
+import { formatSourceDisplayTitle, sourceReaderHref, sourceStudyHref } from "@/src/core/source-study";
 
 export default function ReadPage() {
 	return <Suspense><ReadRoute /></Suspense>;
@@ -65,6 +65,7 @@ async function readerJson<T>(url: string, options: RequestInit): Promise<T> {
 
 function FilePicker() {
 	const t = useT();
+	const { locale } = useI18n();
 	const router = useRouter();
 	const [roots, setRoots] = useState<LibraryRoot[]>();
 	const [query, setQuery] = useState("");
@@ -159,17 +160,27 @@ function FilePicker() {
 			{files.length > 0 && matching.length === 0 && <p className="mt-6 text-muted-foreground">{t("read.noMatch")}</p>}
 			{shown.length > 0 && <ul className="mt-4 divide-y rounded-lg border">
 				{shown.map(({ file, processing }) => (
-					<li key={file.filePath}>
-						<button type="button" className="flex w-full items-start gap-3 px-4 py-2.5 text-left hover:bg-accent" data-testid="reader-file"
-							onClick={() => router.push(file.studySourceId ? sourceStudyHref(file.studySourceId) : `/read?filePath=${encodeURIComponent(file.filePath)}`)}>
+					<li key={file.filePath} className="flex items-center gap-2 hover:bg-accent/40">
+						<button type="button" className="flex min-w-0 flex-1 items-start gap-3 px-4 py-2.5 text-left hover:bg-accent" data-testid="reader-file"
+							onClick={() => router.push(sourceReaderHref(file.filePath))}>
 							<FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
 							<span className="min-w-0 flex-1">
-								<span className="block truncate font-medium">{baseName(file.filePath)}</span>
+								<span className="block truncate font-medium">{formatSourceDisplayTitle(baseName(file.filePath))}</span>
 								<span className="block truncate text-xs text-muted-foreground">{file.filePath}</span>
 							</span>
 							{file.status === "ready" ? processing && <span className="shrink-0 text-xs text-muted-foreground">{t("read.processing")}</span>
 								: <span className="shrink-0 text-xs text-muted-foreground" title={file.reason}>{t(`recall.library.${file.status}`)}</span>}
 						</button>
+						{file.studySourceId && (
+							<Link
+								href={sourceStudyHref(file.studySourceId)}
+								onClick={(event) => event.stopPropagation()}
+								data-testid="reader-file-study-link"
+								className="mr-3 shrink-0 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+							>
+								{locale === "zh-CN" ? "资料学习" : "Study"}
+							</Link>
+						)}
 					</li>
 				))}
 			</ul>}
@@ -286,7 +297,7 @@ function Reader({ filePath, sourceId, initialPage, highlight, offset, length, no
 					<Link href="/read" className="text-sm text-primary underline underline-offset-4">{t("read.back")}</Link>
 					{node && <Link href={"/?" + new URLSearchParams({ node })} className="text-sm text-primary underline underline-offset-4"
 						data-testid="reader-back-to-graph">{t("graph.week2.backToGraph")}</Link>}
-					<span className="min-w-0 flex-1 truncate font-semibold" title={filePath}>{preview?.title ?? baseName(filePath)}</span>
+					<span className="min-w-0 flex-1 truncate font-semibold" title={filePath}>{formatSourceDisplayTitle(preview?.title ?? baseName(filePath))}</span>
 					<div className="flex rounded-md border text-sm" role="group">
 						<button type="button" aria-pressed={bilingual} onClick={() => toggle(true)} className={`px-2.5 py-1 ${bilingual ? "bg-accent font-medium" : "text-muted-foreground"}`}>{t("read.bilingual")}</button>
 						<button type="button" aria-pressed={!bilingual} onClick={() => toggle(false)} className={`px-2.5 py-1 ${!bilingual ? "bg-accent font-medium" : "text-muted-foreground"}`}>{t("read.original")}</button>

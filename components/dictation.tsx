@@ -375,6 +375,17 @@ function browserSpeechCtor(): BrowserSpeechCtor | null {
 	return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
+async function checkLocalSpeechAvailable(): Promise<boolean> {
+	try {
+		const health = await fetch("/api/speech/health");
+		if (!health.ok) return false;
+		const status = (await health.json().catch(() => null)) as { ok?: boolean } | null;
+		return status?.ok !== false;
+	} catch {
+		return false;
+	}
+}
+
 export function useDictation({ append, destination = "primary", disabled = false }: {
 	append: (text: string) => void;
 	/** Explicit destinations never register or consult the core primary target. */
@@ -383,7 +394,8 @@ export function useDictation({ append, destination = "primary", disabled = false
 }): Dictation {
 	const t = useT();
 	const [engine, setEngine] = useState<"deepgram" | "local" | "browser">();
-	const engineRef = useRef<"deepgram" | "local" | "browser">("deepgram");
+	const engineRef = useRef<"deepgram" | "local" | "browser" | undefined>(undefined);
+	const localReadyRef = useRef<boolean | null>(null);
 	const browserRecRef = useRef<BrowserSpeechRecognition | null>(null);
 	const { record, stopRecording, cancelRecording, isStartingRecording } = useSpeech();
 	const primary = destination === "primary";
@@ -505,7 +517,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 				if (failed) waiter.reject(failed.error);
 				else waiter.resolve();
 			}
-			if (warmNext) warmTokens.refresh();
+			if (warmNext && engineRef.current === "deepgram") warmTokens.refresh();
 		};
 		if (appended && typeof (appended as PromiseLike<unknown>).then === "function") {
 			appendPendingRef.current = true;
@@ -597,7 +609,6 @@ export function useDictation({ append, destination = "primary", disabled = false
 		clearRevision();
 		destinationRef.current = target;
 		setDestinationId(target.id);
-		engineRef.current = "deepgram";
 		recordingOwner = owner;
 		recordingTarget = target.append;
 		setDictationActive(true);
@@ -614,27 +625,25 @@ export function useDictation({ append, destination = "primary", disabled = false
 		} catch (e) {
 			if (gen !== genRef.current) return;
 			setError(e instanceof Error ? e.message : t("graph.dictation.language.unavailable"));
-			cleanup();
+			cleanup(false);
 			return;
 		}
 		if (gen !== genRef.current) return;
 
-		// Resolve the transport before choosing streaming capture or a local clip.
-		let token: string;
-		try {
-			token = await warmTokens.mint();
-			engineRef.current = "deepgram";
-			setEngine("deepgram");
-		} catch {
-			if (gen !== genRef.current) return;
+		// Prefer local speech (SenseVoice) when available so users on local STT
+		// never hit /api/stt/token 503 errors. Only mint a Deepgram token when
+		// local speech is unavailable and cloud mode is active.
+		const preferLocal = localReadyRef.current === true
+			? true
+			: engineRef.current === "deepgram"
+				? false
+				: await checkLocalSpeechAvailable();
+		if (gen !== genRef.current) return;
+		if (preferLocal) {
+			localReadyRef.current = true;
+			engineRef.current = "local";
+			setEngine("local");
 			try {
-				const health = await fetch("/api/speech/health");
-				if (!health.ok) throw new Error(t("lang.dictationUnavailable"));
-				const status = await health.json() as { ok: boolean };
-				if (!status.ok) throw new Error(t("lang.dictationUnavailable"));
-				if (gen !== genRef.current) return;
-				engineRef.current = "local";
-				setEngine("local");
 				const capture = record();
 				setPhase("recording");
 				const audio = await capture;
@@ -656,50 +665,66 @@ export function useDictation({ append, destination = "primary", disabled = false
 					});
 				}
 			} catch (cause) {
-				const SpeechCtor = !isSpeechCancelled(cause) ? browserSpeechCtor() : null;
-				if (gen === genRef.current && SpeechCtor) {
-					try {
-						engineRef.current = "browser";
-						setEngine("browser");
-						const rec = new SpeechCtor();
-						browserRecRef.current = rec;
-						rec.lang = language === "multi" ? "zh-CN" : language;
-						rec.continuous = true;
-						rec.interimResults = false;
-						await new Promise<void>((resolve, reject) => {
-							let settled = false;
-							const finishBrowser = (err?: Error) => {
-								if (settled) return;
-								settled = true;
-								if (browserRecRef.current === rec) browserRecRef.current = null;
-								if (err) reject(err);
-								else resolve();
-							};
-							rec.onresult = (event) => {
-								if (gen !== genRef.current) return;
-								for (let i = event.resultIndex; i < event.results.length; i++) {
-									const item = event.results[i];
-									const text = item?.[0]?.transcript?.trim();
-									if (item?.isFinal && text) bufferRef.current.push(text);
-								}
-							};
-							rec.onerror = (event) => {
-								finishBrowser(event.error === "aborted" ? undefined : new Error(event.error));
-							};
-							rec.onend = () => finishBrowser();
-							setPhase("recording");
-							rec.start();
-						});
-						return;
-					} catch {
-						if (gen === genRef.current) setError(t("lang.dictationUnavailable"));
-					}
-				} else if (gen === genRef.current && !isSpeechCancelled(cause)) {
-					setError(t("lang.dictationUnavailable"));
+				if (gen === genRef.current && !isSpeechCancelled(cause)) {
+					setError(cause instanceof Error ? cause.message : t("lang.dictationUnavailable"));
 				}
 			} finally {
-				if (gen === genRef.current) cleanup();
+				if (gen === genRef.current) cleanup(false);
 			}
+			return;
+		}
+
+		// Local speech unavailable: try Deepgram streaming, then browser speech fallback.
+		let token: string;
+		try {
+			token = await warmTokens.mint();
+			engineRef.current = "deepgram";
+			setEngine("deepgram");
+		} catch (cause) {
+			if (gen !== genRef.current) return;
+			const SpeechCtor = browserSpeechCtor();
+			if (SpeechCtor) {
+				try {
+					engineRef.current = "browser";
+					setEngine("browser");
+					const rec = new SpeechCtor();
+					browserRecRef.current = rec;
+					rec.lang = language === "multi" ? "zh-CN" : language;
+					rec.continuous = true;
+					rec.interimResults = false;
+					await new Promise<void>((resolve, reject) => {
+						let settled = false;
+						const finishBrowser = (err?: Error) => {
+							if (settled) return;
+							settled = true;
+							if (browserRecRef.current === rec) browserRecRef.current = null;
+							if (err) reject(err);
+							else resolve();
+						};
+						rec.onresult = (event) => {
+							if (gen !== genRef.current) return;
+							for (let i = event.resultIndex; i < event.results.length; i++) {
+								const item = event.results[i];
+								const text = item?.[0]?.transcript?.trim();
+								if (item?.isFinal && text) bufferRef.current.push(text);
+							}
+						};
+						rec.onerror = (event) => {
+							finishBrowser(event.error === "aborted" ? undefined : new Error(event.error));
+						};
+						rec.onend = () => finishBrowser();
+						setPhase("recording");
+						rec.start();
+					});
+				} catch {
+					if (gen === genRef.current) setError(t("lang.dictationUnavailable"));
+				} finally {
+					if (gen === genRef.current) cleanup(false);
+				}
+				return;
+			}
+			setError(cause instanceof Error && cause.message === DICTATION_KEYLESS ? DICTATION_KEYLESS : t("lang.dictationUnavailable"));
+			cleanup(false);
 			return;
 		}
 		if (gen !== genRef.current) return;
@@ -851,27 +876,39 @@ export function useDictation({ append, destination = "primary", disabled = false
 	// focused plugin control first, otherwise core fallback; Esc always
 	// cancels the actual recording owner rather than the focused widget.
 	useEffect(() => {
-		void warmTokens.mint().then(() => {
-			setEngine("deepgram");
-		}).catch(async () => {
-			try {
-				const health = await fetch("/api/speech/health");
-				if (health.ok) setEngine("local");
-				else if (browserSpeechCtor()) setEngine("browser");
-				else setError(t("lang.dictationUnavailable"));
-			} catch {
-				if (browserSpeechCtor()) setEngine("browser");
-				else setError(t("lang.dictationUnavailable"));
+		let alive = true;
+		void (async () => {
+			if (await checkLocalSpeechAvailable()) {
+				if (!alive) return;
+				localReadyRef.current = true;
+				engineRef.current = "local";
+				setEngine("local");
+				return;
 			}
-		});
+			if (!alive) return;
+			localReadyRef.current = false;
+			try {
+				await warmTokens.mint();
+				if (!alive) return;
+				engineRef.current = "deepgram";
+				setEngine("deepgram");
+			} catch {
+				if (!alive) return;
+				if (browserSpeechCtor()) {
+					engineRef.current = "browser";
+					setEngine("browser");
+				}
+			}
+		})();
 		return () => {
+			alive = false;
 			// Navigation cancels capture: invalidate every pending await before
 			// releasing resources, and never append into a different page's input.
 			bufferRef.current = [];
 			cancelRecording();
 			cleanup(false);
 		};
-	}, [cleanup, cancelRecording, t]);
+	}, [cleanup, cancelRecording]);
 	useEffect(() => registerController(owner, { primary, toggle, cancel }), [owner, primary, toggle, cancel]);
 
 	return {
@@ -977,10 +1014,19 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 					disabled={disabled || blocked}
 					aria-label={errorLabel ? t("graph.dictation.failed", { error: errorLabel }) : engineLabel}
 					data-testid="dictation-toggle"
-					className="flex h-7 w-full min-w-0 items-center justify-center gap-1.5 rounded-md border border-border/50 bg-card/50 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground"
+					className="flex h-7 w-full min-w-8 items-center justify-center gap-1.5 rounded-md border border-border/50 bg-card/50 px-2 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground sm:px-2.5"
 				>
-					<MicIcon className="size-3.5" />
-					<span className="max-w-full truncate">{errorLabel ?? engineLabel}</span>
+					<span className="relative inline-flex shrink-0 items-center justify-center">
+						<MicIcon className="size-3.5 shrink-0" />
+						<span
+							aria-hidden
+							data-testid="dictation-status-dot"
+							className={`absolute -top-0.5 -right-1 size-1.5 rounded-full sm:hidden ${
+								error ? "bg-destructive" : engine ? "bg-success" : "bg-muted-foreground/40"
+							}`}
+						/>
+					</span>
+					<span className="hidden max-w-full truncate sm:inline">{errorLabel ?? engineLabel}</span>
 				</button>
 			</Hint>
 		);
@@ -1007,7 +1053,7 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 					{t("graph.stop")}
 				</button>
 			</Hint>
-			<span role="status" className="max-w-[12rem] truncate text-xs text-muted-foreground">
+			<span role="status" className="hidden max-w-[12rem] truncate text-xs text-muted-foreground sm:inline">
 				{engine === "local" ? t(phase === "stopping" ? "lang.localRecognizing" : "lang.localRecording") : engineLabel}
 			</span>
 			<span className="size-1.5 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden />

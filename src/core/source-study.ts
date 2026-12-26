@@ -6,6 +6,7 @@ import type { ReviewEvent } from "./review.ts";
 const THREE_DAYS = 3 * 86_400_000;
 export const SOURCE_STUDY_MASTERY = 0.8;
 export const sourceStudyHref = (id: string) => `/sources/${encodeURIComponent(id)}`;
+export const sourceReaderHref = (filePath: string) => `/read?filePath=${encodeURIComponent(filePath)}`;
 
 export type SourceStudyStatus = "steady" | "fresh" | "taught" | "unseen" | "stuck";
 export const emptyStudyCounts = (): Record<SourceStudyStatus, number> => ({ steady: 0, fresh: 0, taught: 0, unseen: 0, stuck: 0 });
@@ -118,20 +119,123 @@ export function chapterBlindSpots(
 	return [...new Set([...route, ...nodeIds.filter(available)])].slice(0, 5);
 }
 
-/** Display title for a source chapter: formats leading chapter numbers and trims long Latin/Greek epigraph suffixes. */
-export function formatSourceChapterName(title: string): string {
+const DOC_EXT_RE = /\.(?:pdf|md|markdown|txt|docx?|pptx?|xlsx?|html?|epub|rtf|tex|csv)$/i;
+const DOI_TOKEN_RE = /(?:^|[\s_-])(?:doi[\s_:-]*)?10\.\d{4,9}[/_-][A-Za-z0-9._;()/:+-]+/gi;
+const ARXIV_TOKEN_RE = /(?:^|[\s_-])arxiv[\s_:-]*\d{4}\.\d{4,5}(?:v\d+)?/gi;
+
+/** Clean a raw source filename or title for human display: strips extensions,
+ * copy counters, DOI/arXiv noise, and underscore separators without losing author/year/topic. */
+export function formatSourceDisplayTitle(raw: string): string {
+	const trimmed = raw.trim();
+	if (!trimmed) return "";
+	const base = trimmed.split(/[\\/]/).pop() || trimmed;
+	let title = base.replace(DOC_EXT_RE, "").replace(/(?:\s*\(\d+\))+\s*$/, "").trim();
+	const withoutDoi = title.replace(DOI_TOKEN_RE, " ").replace(ARXIV_TOKEN_RE, " ").trim();
+	if (withoutDoi) title = withoutDoi;
+	title = title
+		.replace(/_+/g, " ")
+		.replace(/^[\s\-·_]+|[\s\-·_]+$/g, "")
+		.replace(/\s{2,}/g, " ")
+		.trim();
+	const paperLead = /^([A-Z][A-Za-z'-]{1,24})\s+((?:19|20)\d{2})\s+(.+)$/.exec(title);
+	if (paperLead) {
+		title = `${paperLead[1]} (${paperLead[2]}) ${paperLead[3]}`;
+	}
+	return title || base.replace(DOC_EXT_RE, "") || trimmed;
+}
+
+const SECTION_ZH_MAP: ReadonlyArray<{ pattern: RegExp; name: string; mark: string }> = [
+	{ pattern: /^(?:abstract|summary)$/i, name: "摘要", mark: "摘要" },
+	{ pattern: /^(?:introduction|background|overview)$/i, name: "引言", mark: "引言" },
+	{ pattern: /^(?:results?\s*(?:and|&)\s*discussion)$/i, name: "结果与讨论", mark: "结果" },
+	{ pattern: /^(?:results?)$/i, name: "结果", mark: "结果" },
+	{ pattern: /^(?:discussion)$/i, name: "讨论", mark: "讨论" },
+	{ pattern: /^(?:experimental(?:\s+section)?|methods?|materials?\s*(?:and|&)\s*methods?|methodology)$/i, name: "实验方法", mark: "方法" },
+	{ pattern: /^(?:conclusions?(?:\s*(?:and|&)\s*outlook)?)$/i, name: "结论", mark: "结论" },
+	{ pattern: /^(?:supporting\s+information|supplementary\s+(?:information|material|materials|data))$/i, name: "附录", mark: "附录" },
+	{ pattern: /^(?:appendix(?:\s+[A-Z0-9]+)?)$/i, name: "附录", mark: "附录" },
+	{ pattern: /^(?:references|bibliography)$/i, name: "参考文献", mark: "文献" },
+	{ pattern: /^(?:acknowledg(?:e)?ments?)$/i, name: "致谢", mark: "致谢" },
+];
+
+const DANGLING_ENGLISH_END = /\b(?:have|has|had|been|become|becomes|became|is|are|was|were|be|being|can|could|may|might|will|would|shall|should|of|in|to|for|with|by|on|at|from|that|which|who|and|or|but|the|a|an|as|into|upon|over|under|between|through)$/i;
+const PROSE_VERB_PHRASE = /\b(?:have\s+become|has\s+been|have\s+been|was\s+found|were\s+observed|can\s+be|is\s+shown|are\s+shown|we\s+report|we\s+show|we\s+demonstrate|here\s+we|in\s+this\s+(?:work|paper|study|letter|communication))\b/i;
+
+/** Detect PDF-extracted English prose sentences mistaken for chapter headings
+ * (e.g. "Mechanistic studies of catalytic reactions have become"). */
+export function isTruncatedEnglishSentenceHeading(title: string): boolean {
+	const clean = title.trim();
+	if (!clean || /\p{Script=Han}/u.test(clean)) return false;
+	const words = clean.match(/[A-Za-z][A-Za-z0-9'-]*/g) ?? [];
+	if (words.length < 5) return false;
+	if (words.length >= 7) return true;
+	return DANGLING_ENGLISH_END.test(clean) || PROSE_VERB_PHRASE.test(clean);
+}
+
+function matchStandardSection(title: string): { name: string; mark: string } | null {
+	const trimmed = title.trim().replace(/^\d+(?:\.\d+)*\s+/, "");
+	for (const entry of SECTION_ZH_MAP) {
+		if (entry.pattern.test(trimmed)) {
+			const appendixLetter = /^appendix\s+([A-Z0-9]+)$/i.exec(trimmed)?.[1];
+			if (appendixLetter) return { name: `附录 ${appendixLetter}`, mark: "附录" };
+			return { name: entry.name, mark: entry.mark };
+		}
+	}
+	return null;
+}
+
+export interface FormatChapterOptions {
+	locale?: string;
+	index?: number;
+	fallbackTitle?: string;
+}
+
+/** Display title for a source chapter: formats leading chapter numbers, maps
+ * standard English paper sections in zh-CN, replaces PDF-truncated English
+ * prose headings, and trims long Latin/Greek epigraph suffixes. */
+export function formatSourceChapterName(title: string, options?: FormatChapterOptions): string {
 	// Collapse PDF letter-spacing between standalone Chinese characters (e.g. "论 回 望" -> "论回望") without merging "第 3 章 标题".
 	const compact = title.trim().replace(/(?<!第\s*\d+\s*章)([\p{Script=Han}])[ \t]+(?=[\p{Script=Han}])/gu, "$1");
+	const zhMode = options?.locale !== "en";
+	if (zhMode) {
+		const standard = matchStandardSection(compact);
+		if (standard) return standard.name;
+		if (isTruncatedEnglishSentenceHeading(compact)) {
+			const fallback = options?.fallbackTitle?.trim();
+			if (fallback && /\p{Script=Han}/u.test(fallback)) {
+				const shortFallback = fallback.length > 22 ? `${fallback.slice(0, 22).trimEnd()}…` : fallback;
+				return shortFallback.startsWith("正文") ? shortFallback : `正文 · ${shortFallback}`;
+			}
+			return options?.index !== undefined && options.index > 0 ? `正文 · 第 ${options.index + 1} 节` : "正文";
+		}
+	}
 	const numbered = compact.replace(/^(\d+)\s+/, "第 $1 章 ");
 	const zhLead = /^([\p{Script=Han}0-9《》「」【】（）()·、，：:—\- ]+?)\s+[A-Za-z\u00C0-\u024F\u0370-\u03FF\u1F00-\u1FFF].{12,}$/u.exec(numbered);
 	return zhLead && /[\p{Script=Han}]{2}/u.test(zhLead[1]!) ? zhLead[1]!.trim() : numbered;
 }
 
-/** Short label for heat-band cells: keeps chapter numbers, skips repetitive essay prefixes ("论"/"关于"), and preserves 2 Chinese characters. */
-export function formatSourceChapterMark(title: string): string {
-	const num = /^\d+/.exec(title)?.[0] ?? /^第\s*(\d+)\s*[章节点回篇]/.exec(title)?.[1];
+/** Short label for heat-band cells: keeps chapter numbers, maps standard paper
+ * sections and truncated English sentences to clear Chinese marks (正文/附录/未定位),
+ * skips repetitive essay prefixes ("论"/"关于"), and preserves 2 Chinese characters. */
+export function formatSourceChapterMark(title: string, options?: Pick<FormatChapterOptions, "locale" | "index">): string {
+	const trimmed = title.trim();
+	if (trimmed === "未定位") return "未定位";
+	const zhMode = options?.locale !== "en";
+	if (zhMode) {
+		const standard = matchStandardSection(trimmed);
+		if (standard) return standard.mark;
+		if (isTruncatedEnglishSentenceHeading(trimmed)) {
+			return options?.index !== undefined && options.index > 0 ? `正${options.index + 1}` : "正文";
+		}
+		const bodyNumbered = /^正文\s*·\s*第\s*(\d+)\s*节/.exec(trimmed);
+		if (bodyNumbered) return `正${bodyNumbered[1]}`;
+		if (/^正文(?:[\s·：:]|$)/.test(trimmed)) return "正文";
+		if (/^附录(?:[\s·：:A-Za-z0-9]|$)/.test(trimmed)) return "附录";
+		if (/^摘要(?:[\s·：:]|$)/.test(trimmed)) return "摘要";
+	}
+	const num = /^\d+/.exec(trimmed)?.[0] ?? /^第\s*(\d+)\s*[章节点回篇]/.exec(trimmed)?.[1];
 	if (num) return num;
-	const clean = formatSourceChapterName(title).replace(/^[（(【《「『]+/, "").trim();
+	const clean = formatSourceChapterName(trimmed, options).replace(/^[（(【《「『]+/, "").trim();
 	const core = clean.replace(/^(?:论|试论|再论|关于)\s*(?=[\p{Script=Han}]{1,})/u, "");
 	const zhChars = core.match(/[\p{Script=Han}]/gu);
 	if (zhChars && zhChars.length > 0) return zhChars.slice(0, 2).join("");

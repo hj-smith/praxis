@@ -9,12 +9,24 @@ import type { InboxOrganizationErrors } from "@/src/core/capture";
 import { requestTodayData } from "@/components/today-panel";
 import { Input } from "@/components/ui/input";
 import { WordsEntry } from "@/components/companion/words-entry";
+import { PersonalGoalsCard } from "@/components/companion/personal-goals-card";
 import {
   WrapupCards,
   type Wrapup,
   type Weekly,
 } from "@/components/companion/wrapup-cards";
-type PlanView = DailyPlan & { organization_errors?: InboxOrganizationErrors };
+type PlanLive = {
+  due_now: number;
+  due_reviews_now?: number;
+  due_new_now?: number;
+  new_backlog?: number;
+  plan_review_open?: number;
+  plan_review_later?: number;
+};
+type PlanView = DailyPlan & {
+  organization_errors?: InboxOrganizationErrors;
+  live?: PlanLive;
+};
 
 export default function TodayPage() {
   const t = useT();
@@ -88,6 +100,7 @@ export default function TodayPage() {
         )}
         <ReviewRound onRecorded={() => void refresh()} />
         <WordsEntry />
+        <PersonalGoalsCard />
         <WrapupCards wrapup={wrapup} weekly={weekly} />
         <PlanList
           plan={plan?.data}
@@ -108,6 +121,9 @@ export default function TodayPage() {
           {wrapup && (
             <span className="text-sm text-muted-foreground">
               {wrapup.data.due_now} {t("companion.copy006")}
+              {wrapup.data.due_reviews_now !== undefined && wrapup.data.due_new_now !== undefined && (
+                <span>（已学 {wrapup.data.due_reviews_now} · 新学 {wrapup.data.due_new_now}）</span>
+              )}
             </span>
           )}
         </nav>
@@ -140,10 +156,36 @@ function PlanList({ plan, spoken, busy, act }: {
   const statusLabels = {
     open: t("companion.copy009"), done: t("companion.copy010"), skipped: t("companion.copy011"),
   };
+  const nowMs = Date.now();
+  const kindBadge = (item: PlanItem) => {
+    if (item.manual) return locale === "zh-CN" ? "手动待办" : "Manual";
+    if (item.kind === "review") {
+      if (item.due && Date.parse(item.due) > nowMs) return locale === "zh-CN" ? "今日稍后到期" : "Due later today";
+      return locale === "zh-CN" ? "到期复习" : "Due review";
+    }
+    if (item.kind === "teach") return locale === "zh-CN" ? "待学主题" : "Lesson";
+    return locale === "zh-CN" ? "收件箱跟进" : "Inbox";
+  };
 
   return (
     <section className="space-y-4 border-t py-6">
-      <h2 className="text-lg font-semibold">{t("companion.copy007")}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold">{t("companion.copy007")}</h2>
+        {plan?.live && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span className="rounded-full border border-border px-2.5 py-0.5 tabular-nums">
+              {locale === "zh-CN"
+                ? `此刻到期 ${plan.live.due_now}${plan.live.due_reviews_now !== undefined && plan.live.due_new_now !== undefined ? `（已学 ${plan.live.due_reviews_now} + 新学 ${plan.live.due_new_now}）` : ""}`
+                : `Due now ${plan.live.due_now}`}
+            </span>
+            {(plan.live.plan_review_later ?? 0) > 0 && (
+              <span className="rounded-full border border-border px-2.5 py-0.5 tabular-nums">
+                {locale === "zh-CN" ? `今日稍后到期 ${plan.live.plan_review_later}` : `Later today ${plan.live.plan_review_later}`}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
       {locale === "zh-CN" && spoken && <p className="text-sm text-muted-foreground">{spoken}</p>}
       {plan?.error && <p role="alert" className="break-words text-sm text-destructive">{t("companion.planFailed", { reason: plan.error })}</p>}
       {plan?.organization_errors?.embed && <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">{t("companion.inboxEmbedFailed", { reason: plan.organization_errors.embed })}</p>}
@@ -152,8 +194,13 @@ function PlanList({ plan, spoken, busy, act }: {
         <ol className="divide-y">
           {active.map(item => (
             <li key={item.item_id} className="space-y-2 py-3">
-              <div className="flex flex-wrap justify-between gap-2">
-                <span className="min-w-0 break-words font-medium">{itemTitle(item)}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="min-w-0 break-words font-medium">{itemTitle(item)}</span>
+                  <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+                    {kindBadge(item)}
+                  </span>
+                </div>
                 <span className="text-sm text-muted-foreground">{statusLabels[item.status]}</span>
               </div>
               {item.reason && <p className="text-sm text-muted-foreground">{item.reason}</p>}

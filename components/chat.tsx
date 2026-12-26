@@ -210,6 +210,33 @@ function localizeSystemUserPrompt(raw: string, locale: Locale): string {
 	}
 	return raw;
 }
+
+const SYSTEM_OPENING_PROMPT_RE = /(?:sourceNodeId|\bprobe\s*题卡|每轮只发一张|摸底题纲|优先使用会话带入的证据|tag every problem['’]s target|用命题\s*id\s*标注\s*target|Use the attached lesson propositions|Begin with a worked example|Spaced review:\s*\d+\s+propositions?|间隔复习：当前有|间隔复习：有\s*\d+\s*个命题到期|图谱已按前置关系带入|已保存的原文件是)/i;
+
+/** Collapse verbose system-generated opening directives (such as diagnostic
+ *  probe instructions containing `probe` / `sourceNodeId` / file paths) into a
+ *  clean one-line human goal summary while keeping the full text inspectable on demand. */
+export function summarizeSystemOpeningPrompt(
+	raw: string,
+	locale: Locale,
+): { summary: string; fullText: string; isSystemPrompt: boolean } {
+	const fullText = localizeSystemUserPrompt(raw, locale);
+	const trimmed = fullText.trim();
+	const isSystemPrompt = SYSTEM_OPENING_PROMPT_RE.test(raw) || SYSTEM_OPENING_PROMPT_RE.test(trimmed);
+	if (!isSystemPrompt) {
+		return { summary: fullText, fullText, isSystemPrompt: false };
+	}
+	const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? trimmed;
+	const sentences = firstLine
+		.split(/(?<=[。！？.!?])\s*/)
+		.map((s) => s.trim())
+		.filter(Boolean);
+	const cleanSentence = sentences.find(
+		(s) => !/(?:sourceNodeId|\bprobe\b|每轮只发一张|不需要先问|直接出第一题|标注\s*target|tag every problem)/i.test(s),
+	) ?? sentences[0] ?? firstLine;
+	const summary = cleanSentence.length > 90 ? `${cleanSentence.slice(0, 89).trimEnd()}…` : cleanSentence;
+	return { summary, fullText, isSystemPrompt: true };
+}
 // The DOCK container's fixed width (46rem, questionCardGeometry at the
 // root font size — with its horizontal chrome, px-4 + the shell's 1px
 // borders: an adapted card's content width plus that chrome is the
@@ -1404,11 +1431,13 @@ export function Chat({
 	const pendingThinkingInput = !!pendingThinkingTarget && !!pluginManager?.hasPendingSubmissionInput(pendingThinkingTarget);
 
 	/* THE PRACTICE PAUSE (owner round 16): between problems — practice
-	 * kind, nothing active, nothing in flight, and at least one problem
-	 * has ever been posed (the fresh session's opening turn is owed, not
-	 * the move-on). Enter-on-empty and the Next chip both key on it. */
+	 * kind, nothing active, nothing in flight, not already concluded, and at
+	 * least one problem has ever been posed (the fresh session's opening turn
+	 * is owed, not the move-on). Enter-on-empty and the Next chip both key on it. */
+	const practiceConcluded = kind === "practice" && isPracticeCompleted({ kind, messages: nativeMessages });
 	const nextReady =
 		kind === "practice" &&
+		!practiceConcluded &&
 		!pending &&
 		!pluginOwnsDock &&
 		!activeProblem &&
@@ -1578,8 +1607,7 @@ export function Chat({
 		&& !initialArchivedAt
 		&& !compacting
 		&& !busy;
-	const practiceCompleted = kind === "practice"
-		&& isPracticeCompleted({ kind, messages: nativeMessages })
+	const practiceCompleted = practiceConcluded
 		&& !pending
 		&& !activeProblem
 		&& !pluginOwnsDock
@@ -2401,11 +2429,32 @@ export function Chat({
 																	onCancel={() => setEditingMessageId(null)}
 																	onSubmit={editPrompt}
 																/>
-															) : (
-																<div className="lh-prose whitespace-pre-wrap text-foreground">
-																	<PathText text={localizeSystemUserPrompt(m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n"), locale)} />
-																</div>
-															)}
+															) : (() => {
+																const rawText = m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n");
+																const promptView = summarizeSystemOpeningPrompt(rawText, locale);
+																if (!promptView.isSystemPrompt) {
+																	return (
+																		<div className="lh-prose whitespace-pre-wrap text-foreground">
+																			<PathText text={promptView.fullText} />
+																		</div>
+																	);
+																}
+																return (
+																	<div className="space-y-1.5" data-testid="system-prompt-summary">
+																		<div className="lh-prose text-foreground">
+																			{promptView.summary}
+																		</div>
+																		<details data-testid="system-prompt-disclosure" className="text-xs text-muted-foreground">
+																			<summary className="cursor-pointer select-none hover:text-foreground">
+																				{t("main.showFullPrompt")}
+																			</summary>
+																			<div className="lh-prose mt-2 whitespace-pre-wrap rounded-md border border-border/60 bg-background/60 p-2.5 text-muted-foreground">
+																				<PathText text={promptView.fullText} />
+																			</div>
+																		</details>
+																	</div>
+																);
+															})()}
 														</>
 													);
 												})()}
@@ -2706,7 +2755,15 @@ export function Chat({
 							// applies.
 							nextProblem={nextReady}
 							onNext={sendNext}
-							placeholder={nextReady ? t("main.practicePlaceholder") : undefined}
+							completedArchiveAction={practiceCompleted ? () => void archiveCompletedLesson() : undefined}
+							completedArchiveLabel={t("main.archiveCompletedLesson")}
+							placeholder={
+								practiceCompleted
+									? t("main.practiceCompletedPlaceholder")
+									: nextReady
+										? t("main.practicePlaceholder")
+										: undefined
+							}
 							clipboard={composerClipboard}
 						/>
 					</>}

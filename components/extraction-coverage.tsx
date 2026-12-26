@@ -1,5 +1,5 @@
 "use client";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useActivity } from "@/components/activity-dock";
@@ -164,6 +164,8 @@ export function CoverageMenuBody({
 	onExtract: () => void;
 }) {
 	const t = useT();
+	const { locale } = useI18n();
+	const zh = locale === "zh-CN";
 	const busy = coverage.running || extracting;
 	const complete = coverage.uncoveredTokens === 0 && coverage.uncoveredCount === 0;
 	return (
@@ -177,11 +179,15 @@ export function CoverageMenuBody({
 				<span className="text-muted-foreground">{t("graph.fully.extracted")}</span>
 			) : (
 				<span className="flex flex-col">
-					<span className="tabular-nums text-foreground">
-						{formatTokens(coverage.uncoveredTokens)} {t("graph.tok.uncovered")}
-					</span>
-					<span className="tabular-nums text-muted-foreground">
-						{t("graph.unextracted.messages", { n: coverage.uncoveredCount })}
+					{!zh && (
+						<span className="tabular-nums text-foreground">
+							{formatTokens(coverage.uncoveredTokens)} {t("graph.tok.uncovered")}
+						</span>
+					)}
+					<span className={`tabular-nums ${zh ? "text-foreground" : "text-muted-foreground"}`}>
+						{coverage.uncoveredCount > 0
+							? t("graph.unextracted.messages", { n: coverage.uncoveredCount })
+							: t("graph.unextracted.fallback")}
 					</span>
 				</span>
 			)}
@@ -194,6 +200,9 @@ export function CoverageMenuBody({
 			>
 				{busy ? t("graph.running") : t("graph.extract")}
 			</button>
+			<span className="text-[11px] leading-snug text-muted-foreground/80">
+				{t("graph.extract.hint")}
+			</span>
 		</div>
 	);
 }

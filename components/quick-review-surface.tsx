@@ -55,6 +55,16 @@ export function quickReviewSubmitPayload(card: QuickReviewCard, grade: 1 | 2 | 3
 	};
 }
 
+/** Rewrite legacy derivation-heavy deep-practice prompts into intuitive
+ *  judgment and engineering/experimental scenario application prompts. */
+export function normalizeDeepPracticePrompt(prompt: string, nodeName: string, locale: string): string {
+	const asksDerivation = /完整推导|手推|推导题|derivation/i.test(prompt);
+	if (!asksDerivation) return prompt;
+	return locale === "zh-CN"
+		? `围绕「${nodeName}」换一个贴近实际工程或实验的新场景出题练习：先说明适用边界，重点考查直观判断与机制运用，不需要手推长公式。`
+		: `Create a scenario-based practice question on "${nodeName}" grounded in an engineering or experimental context: state the boundary conditions first and focus on intuitive judgment and mechanism application rather than long hand derivations.`;
+}
+
 const readError = async (response: Response, fallback: string) => {
 	const body = await response.json().catch(() => null) as { error?: string } | null;
 	return body?.error || `${fallback}（HTTP ${response.status}）`;
@@ -143,7 +153,8 @@ export function QuickReviewSurface() {
 				if (!chat.ok) throw new Error(await readError(chat, locale === "zh-CN" ? "深度练习入口打开失败" : "Deep practice could not open"));
 				const created = await chat.json() as { id?: string };
 				if (!created.id) throw new Error(locale === "zh-CN" ? "深度练习入口打开失败" : "Deep practice could not open");
-				if (!stashOpeningPrompt(created.id, seed.openingPrompt)) throw new Error(locale === "zh-CN" ? "深度练习入口打开失败" : "Deep practice could not open");
+				const openingPrompt = normalizeDeepPracticePrompt(seed.openingPrompt, card.nodeName, locale);
+				if (!stashOpeningPrompt(created.id, openingPrompt)) throw new Error(locale === "zh-CN" ? "深度练习入口打开失败" : "Deep practice could not open");
 				router.push(`/chat/${created.id}`);
 				return;
 			}
@@ -216,7 +227,14 @@ export function QuickReviewSurface() {
 						))}
 					</div>
 				</div>
-				<span>{index + 1} / {queue.cards.length}</span>
+				<span>
+					{index + 1} / {queue.cards.length}
+					{queue.dueTotal > queue.cards.length && (
+						<span className="ml-1.5 text-muted-foreground/80">
+							{locale === "zh-CN" ? `（共 ${queue.dueTotal} 项到期）` : `(${queue.dueTotal} due total)`}
+						</span>
+					)}
+				</span>
 			</div>
 			<div className="mb-5 h-1 w-full overflow-hidden rounded-full bg-border/60"><div className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${progressPct}%` }} /></div>
 			{error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
@@ -247,7 +265,7 @@ export function QuickReviewSurface() {
 				</div>}
 				{revealed && <div data-testid="quick-review-answer" className="mt-7 border-t border-border pt-5"><p className={`mb-3 text-sm font-semibold ${selectedCorrect === false ? "text-destructive" : "text-success"}`}>{card.options ? selectedCorrect ? (locale === "zh-CN" ? "答对了" : "Correct") : (locale === "zh-CN" ? "再看一眼" : "Take another look") : (locale === "zh-CN" ? "参考要点" : "Key answer")}</p><HostMarkdown text={card.answer} />{card.takeaways.length > 0 && <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted-foreground">{card.takeaways.map(takeaway => <li key={takeaway}><HostMarkdown text={takeaway} /></li>)}</ul>}</div>}
 				{!card.options && revealed && <div className="mt-6 grid grid-cols-4 gap-2">{([1, 2, 3, 4] as const).map(grade => <button key={grade} type="button" disabled={submitting} onClick={() => void submit(grade, grade >= 3)} className="rounded-lg border border-border px-2 py-2 text-sm hover:bg-accent"><span className="block font-semibold">{grade}</span><span className="text-xs text-muted-foreground">{["没记住", "有点卡", "记住了", "秒懂"][grade - 1]}</span></button>)}</div>}
-				<div className="mt-7 flex flex-wrap items-center justify-between gap-3"><button type="button" disabled={submitting} onClick={() => void submit(selectedCorrect ? 4 : 1, selectedCorrect === true, true)} className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">{locale === "zh-CN" ? "展开讲 / 练一道推导" : "Explain more / practice one derivation"}</button>{card.options && revealed && <button type="button" disabled={submitting} onClick={() => void submit(selectedCorrect ? 4 : 1, selectedCorrect === true)} className="lh-button"><span>{locale === "zh-CN" ? "下一题" : "Next"}</span><ChevronRight className="size-4" /></button>}</div>
+				<div className="mt-7 flex flex-wrap items-center justify-between gap-3"><button type="button" disabled={submitting} onClick={() => void submit(selectedCorrect ? 4 : 1, selectedCorrect === true, true)} className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">{locale === "zh-CN" ? "展开讲 / 换个场景练" : "Explain more / practice a scenario"}</button>{card.options && revealed && <button type="button" disabled={submitting} onClick={() => void submit(selectedCorrect ? 4 : 1, selectedCorrect === true)} className="lh-button"><span>{locale === "zh-CN" ? "下一题" : "Next"}</span><ChevronRight className="size-4" /></button>}</div>
 			</article>
 			<p className="mt-3 text-center text-xs text-muted-foreground">{card.options ? (revealed ? (locale === "zh-CN" ? "按 Enter 进入下一题" : "Press Enter for next card") : (locale === "zh-CN" ? "按 1–4 键快速作答" : "Press 1–4 to answer")) : (revealed ? (locale === "zh-CN" ? "按 1–4 键记录掌握程度" : "Press 1–4 to rate recall") : (locale === "zh-CN" ? "按空格键翻看答案" : "Press Space to reveal answer"))}</p>
 		</div>

@@ -88,35 +88,46 @@ export class SpaceOrbit {
 		}
 		if (this.dolly) {
 			const motion = this.dolly;
-			const step = motion.amount * (1 - Math.exp(-seconds * 22));
+			const step = motion.amount * (1 - Math.exp(-Math.max(0.001, seconds) * 22));
 			motion.amount -= step;
-			this.zoom(motion.anchor, step, motion.minimum, motion.maximum);
-			if (Math.abs(motion.amount) <= 0.006) this.dolly = undefined;
+			const moved = this.zoom(motion.anchor, step, motion.minimum, motion.maximum);
+			if (!moved || Math.abs(motion.amount) <= 0.006) this.dolly = undefined;
 			return true;
 		}
 		const { x, y } = this.velocity;
-		if (Math.hypot(x, y) < 0.025) return false;
-		const decay = Math.exp(-seconds * 16);
+		if (!Number.isFinite(x) || !Number.isFinite(y) || Math.hypot(x, y) < 0.025) return false;
+		const decay = Math.exp(-Math.max(0.001, seconds) * 16);
 		this.velocity.x *= decay;
 		this.velocity.y *= decay;
 		return this.rotate(x * (1 - decay) / 16, y * (1 - decay) / 16);
 	}
 
-	setPivot(point: Vector3) { this.bounds.clampPoint(point, this.target); }
+	setPivot(point: Vector3) {
+		if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(point.z)) return;
+		this.bounds.clampPoint(point, this.target);
+	}
 
 	orbit(dx: number, dy: number, height: number, seconds: number) {
-		const scale = 3.5 / height;
+		if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+		const safeHeight = Number.isFinite(height) && height > 1 ? height : 600;
+		const safeSeconds = Number.isFinite(seconds) && seconds > 0.004 ? seconds : 1 / 60;
+		const scale = 3.5 / safeHeight;
 		const x = MathUtils.clamp(-dx * scale, -0.35, 0.35), y = MathUtils.clamp(-dy * scale, -0.35, 0.35);
 		const turned = this.rotate(x, y);
-		this.velocity.x = turned ? MathUtils.clamp(x / seconds, -2.2, 2.2) : 0;
-		this.velocity.y = turned ? MathUtils.clamp(y / seconds, -2.2, 2.2) : 0;
+		this.velocity.x = turned ? MathUtils.clamp(x / safeSeconds, -2.2, 2.2) : 0;
+		this.velocity.y = turned ? MathUtils.clamp(y / safeSeconds, -2.2, 2.2) : 0;
 	}
 
 	private rotate(x: number, y: number) {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
 		this.turn.setFromAxisAngle(this.axis.copy(UP).applyQuaternion(this.camera.quaternion), x);
 		this.pitch.setFromAxisAngle(this.axis.copy(RIGHT).applyQuaternion(this.camera.quaternion), y);
 		this.turn.multiply(this.pitch);
 		this.trial.copy(this.camera.position).sub(this.target).applyQuaternion(this.turn).add(this.target);
+		if (!Number.isFinite(this.trial.x) || !Number.isFinite(this.trial.y) || !Number.isFinite(this.trial.z)) {
+			this.stop();
+			return false;
+		}
 		if (this.safeFraction(this.trial) < 0.999) { this.stop(); return false; }
 		this.previousPosition.copy(this.camera.position);
 		this.previousRotation.copy(this.camera.quaternion);
@@ -126,12 +137,15 @@ export class SpaceOrbit {
 	}
 
 	pan(dx: number, dy: number, height: number) {
+		if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+		const safeHeight = Number.isFinite(height) && height > 1 ? height : 600;
 		const depth = this.offset.copy(this.target).sub(this.camera.position).dot(this.direction.copy(FORWARD).applyQuaternion(this.camera.quaternion));
-		const scale = Math.max(3, depth) * 2 * Math.tan(MathUtils.degToRad(this.camera.fov / 2)) / height;
+		const scale = Math.max(3, Number.isFinite(depth) ? depth : 3) * 2 * Math.tan(MathUtils.degToRad(this.camera.fov / 2)) / safeHeight;
 		this.offset.set(-dx * scale, dy * scale, 0).applyQuaternion(this.camera.quaternion);
 		this.nextTarget.copy(this.target).add(this.offset);
 		this.bounds.clampPoint(this.nextTarget, this.nextTarget).sub(this.target);
 		this.trial.copy(this.camera.position).add(this.nextTarget);
+		if (!Number.isFinite(this.trial.x) || !Number.isFinite(this.trial.y) || !Number.isFinite(this.trial.z)) return;
 		const fraction = this.safeFraction(this.trial);
 		this.previousPosition.copy(this.camera.position);
 		this.previousRotation.copy(this.camera.quaternion);
@@ -142,26 +156,63 @@ export class SpaceOrbit {
 	}
 
 	scroll(anchor: Vector3, amount: number, minimum: number, maximum: number) {
+		if (!Number.isFinite(amount) || amount === 0 || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y) || !Number.isFinite(anchor.z)) return;
 		this.animation = undefined;
 		this.velocity.x = this.velocity.y = 0;
-		const before = this.dolly?.anchor === anchor ? this.dolly.amount : 0;
+		// Immediately discard residual momentum when the scroll direction reverses so zooming back out responds on the first notch.
+		const sameDirection = this.dolly && Math.sign(this.dolly.amount) === Math.sign(amount);
+		const before = sameDirection && this.dolly!.anchor === anchor ? this.dolly!.amount : 0;
 		this.dolly = { anchor, amount: MathUtils.clamp(before + amount, -1.0, 1.0), minimum, maximum };
 	}
 
-	zoom(point: Vector3, amount: number, minimum: number, maximum: number) {
-		const distance = this.offset.subVectors(this.camera.position, point).length();
-		if (distance < 0.01) return;
+	zoom(point: Vector3, amount: number, minimum: number, maximum: number): boolean {
+		if (!Number.isFinite(amount) || !Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(point.z)) return false;
+		const minDist = Number.isFinite(minimum) ? Math.max(0.1, minimum) : 0.1;
+		const maxDist = Number.isFinite(maximum) ? Math.max(minDist + 1, maximum) : minDist + 1000;
+		let distance = this.offset.subVectors(this.camera.position, point).length();
+		if (distance < 0.01) {
+			if (amount <= 0) {
+				this.dolly = undefined;
+				return false;
+			}
+			// Recover cleanly when camera sits on the anchor point by backing out along the view axis.
+			this.offset.copy(FORWARD).applyQuaternion(this.camera.quaternion).negate().normalize();
+			distance = 1;
+			this.trial.copy(point).addScaledVector(this.offset, Math.max(minDist, 1));
+			this.previousPosition.copy(this.camera.position);
+			this.previousRotation.copy(this.camera.quaternion);
+			this.camera.position.copy(this.trial);
+			if (this.accept()) { this.setPivot(point); this.sync(); return true; }
+			return false;
+		}
+		if (amount < 0 && distance <= minDist + 0.005) {
+			this.dolly = undefined;
+			return false;
+		}
+		if (amount > 0 && distance >= maxDist - 0.005) {
+			this.dolly = undefined;
+			return false;
+		}
 		const rate = Math.exp(MathUtils.clamp(amount, -0.85, 0.85));
-		const span = Math.max(amount > 0 ? minimum : 0, distance - minimum);
+		const span = amount > 0 ? Math.max(minDist, distance) : Math.max(0, distance - minDist);
 		const desired = distance + span * (rate - 1);
-		const move = MathUtils.clamp(desired, Math.min(distance, minimum), Math.max(distance, maximum));
-		if (Math.abs(move - distance) < 0.005) return;
+		const move = MathUtils.clamp(desired, Math.min(distance, minDist), Math.max(distance, maxDist));
+		if (Math.abs(move - distance) < 0.005) {
+			this.dolly = undefined;
+			return false;
+		}
 		this.trial.copy(point).addScaledVector(this.offset, move / distance);
+		if (!Number.isFinite(this.trial.x) || !Number.isFinite(this.trial.y) || !Number.isFinite(this.trial.z)) return false;
 		const fraction = this.safeFraction(this.trial);
+		if (fraction < 0.01) {
+			this.dolly = undefined;
+			return false;
+		}
 		this.previousPosition.copy(this.camera.position);
 		this.previousRotation.copy(this.camera.quaternion);
 		this.camera.position.lerp(this.trial, fraction);
-		if (this.accept()) { this.setPivot(point); this.sync(); }
+		if (this.accept()) { this.setPivot(point); this.sync(); return true; }
+		return false;
 	}
 
 	/** Push a flight's camera to the outside surface on the target-to-camera ray. */

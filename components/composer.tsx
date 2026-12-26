@@ -63,6 +63,8 @@ export function ChatSessionComposer({
 	placeholder,
 	nextProblem,
 	onNext,
+	completedArchiveAction,
+	completedArchiveLabel,
 	pendingInput = false,
 	clipboard,
 }: {
@@ -80,6 +82,8 @@ export function ChatSessionComposer({
 	placeholder?: string;
 	nextProblem?: boolean;
 	onNext?: () => void;
+	completedArchiveAction?: () => void;
+	completedArchiveLabel?: string;
 	pendingInput?: boolean;
 	clipboard?: LearnerImageClipboard;
 }) {
@@ -106,8 +110,10 @@ export function ChatSessionComposer({
 			placeholder={placeholder}
 			nextProblem={nextProblem}
 			onNext={onNext}
+			completedArchiveAction={completedArchiveAction}
+			completedArchiveLabel={completedArchiveLabel}
 			clipboard={clipboard}
-			showPacingChips={!nextProblem && !busy}
+			showPacingChips={!nextProblem && !busy && !completedArchiveAction}
 		/>
 	);
 }
@@ -128,6 +134,8 @@ export function Composer({
 	placeholder,
 	nextProblem = false,
 	onNext,
+	completedArchiveAction,
+	completedArchiveLabel,
 	defaultDropTarget = true,
 	fileInsertion = true,
 	clipboard,
@@ -160,6 +168,10 @@ export function Composer({
 	/** The signal's dispatcher (send({type:"next"})) — the chip and the
 	 *  empty-Enter share it. */
 	onNext?: () => void;
+	/** When a practice session has already concluded, offer an explicit
+	 *  archive button while the composer is empty instead of "Next problem". */
+	completedArchiveAction?: () => void;
+	completedArchiveLabel?: string;
 	/** Neutral plugin composers opt out without changing core defaults. */
 	defaultDropTarget?: boolean;
 	fileInsertion?: boolean;
@@ -256,6 +268,16 @@ export function Composer({
 					>
 						{t("main.nextProblem")}
 						<ArrowRightIcon className="size-4" />
+					</button>
+				) : completedArchiveAction && !busy && !canSend ? (
+					<button
+						type="button"
+						data-testid="archive-completed-button"
+						aria-label={completedArchiveLabel ?? t("main.archiveCompletedLesson")}
+						onClick={completedArchiveAction}
+						className="flex h-10 shrink-0 items-center justify-center rounded-[10px] border border-border bg-secondary px-3.5 font-ui text-xs font-medium text-foreground transition-colors hover:bg-accent"
+					>
+						{completedArchiveLabel ?? t("main.archiveCompletedLesson")}
 					</button>
 				) : (
 					<button

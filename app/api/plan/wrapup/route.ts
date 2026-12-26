@@ -1,4 +1,4 @@
-import { dailyWrapupResponse } from "@/src/server";
+import { unifiedDailyWrapupResponse } from "@/src/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export function GET(req: Request) { return dailyWrapupResponse(req); }
+export function GET(req: Request) { return unifiedDailyWrapupResponse(req); }

@@ -4,6 +4,7 @@ import { parseHTML } from "linkedom";
 import { comparisonPath, resolvePolicy } from "../agent/tools/file-access.ts";
 import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
 import { sourceFileLabel } from "../core/source-label.ts";
+import { formatSourceDisplayTitle } from "../core/source-study.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { readLibraryDisplayNames } from "./library.ts";
 
@@ -31,7 +32,7 @@ function htmlSourceTitle(filePath: string): string {
 export function sourceDisplayName(filePath: string, libraryNames = readLibraryDisplayNames()): string {
 	const name = isAbsolute(filePath) ? libraryNames.get(comparisonPath(filePath)) : undefined;
 	const filename = sourceFileLabel(filePath);
-	const fallback = filename.replace(/(?:\s*\(\d+\))+\s*$/, "").trim();
+	const fallback = formatSourceDisplayTitle(filename);
 	return name || htmlSourceTitle(filePath) || fallback || filename;
 }
 

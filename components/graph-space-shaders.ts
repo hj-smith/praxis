@@ -75,6 +75,7 @@ export const pointVertex = `${surface}
 	varying float size;
 	varying float flag;
 	varying float battery;
+	varying float closeDamp;
 	void main() {
 		float birth = shapeData.z;
 		float timeSince = cursor - birth;
@@ -100,19 +101,27 @@ export const pointVertex = `${surface}
 		size = min(14.0, size + state.w * 1.5);
 		if (junction > 0.0) size = mix(2.0, 5.4, max(detail, state.w * 0.8));
 		if (aggregate > 0.0) {
-			size = clamp(14.0 + sqrt(shapeData.x) * 4.0, 18.0, 62.0);
-			state.z *= 1.0 - smoothstep(0.05, 0.37, detail);
+			size = clamp(14.0 + sqrt(shapeData.x) * 4.0, 18.0, 52.0);
+			state.z *= 1.0 - smoothstep(0.03, 0.26, detail);
 		}
 		if (brainMix > 0.0) {
-			float cellSize = mix(5.8 + spread * 2.3, 11.0 + spread * 3.0, sizing);
-			cellSize += charge * mix(4.4, 9.0, sizing) + state.w * 1.7;
-			if (mod(state.y, 2.0) > 0.5) cellSize += 3.0;
-			size = mix(size, min(25.0, cellSize), brainMix * (1.0 - junction));
+			float cellSize = mix(5.8 + spread * 2.3, 10.5 + spread * 2.6, sizing);
+			cellSize += charge * mix(3.8, 7.2, sizing) + state.w * 1.6;
+			if (mod(state.y, 2.0) > 0.5) cellSize += 2.6;
+			size = mix(size, min(22.0, cellSize), brainMix * (1.0 - junction));
 			state.z *= 1.0 - aggregate * brainMix;
 		}
 		float depth = max(length((modelViewMatrix * vec4(point, 1.0)).xyz), 1.0);
-		float spanned = 2.4 * viewport.y / (depth * 0.849);
-		size = min(max(size, spanned), viewport.y * 0.62);
+		closeDamp = 1.0 - smoothstep(16.0, 110.0, depth);
+		if (aggregate > 0.5) {
+			size = min(size, viewport.y * 0.10);
+		} else {
+			float maxNodeSize = brainMix > 0.5
+				? min(24.0 + state.w * 2.0, viewport.y * 0.052)
+				: min(19.0 + state.w * 3.0, viewport.y * 0.044);
+			float spanned = (brainMix > 0.5 ? 1.15 : 0.85) * viewport.y / (depth * 0.849);
+			size = min(max(size, min(spanned, maxNodeSize)), maxNodeSize);
+		}
 		gl_PointSize = state.z > 0.003 ? (size + flag * 7.0) * pixelRatio : 1.0;
 	}
 `;
@@ -130,6 +139,7 @@ export const pointFragment = `
 	varying float size;
 	varying float flag;
 	varying float battery;
+	varying float closeDamp;
 	float ring(float d, float r, float w) {
 		return 1.0 - smoothstep(w * 0.28, w, abs(d - r));
 	}
@@ -139,13 +149,15 @@ export const pointFragment = `
 		p = p * (size + flag * 7.0) / size;
 		float d = length(p);
 		vec3 color = tint;
-		float aa = clamp(fwidth(d) * 0.65, 0.07, 0.30);
+		float aa = clamp(max(fwidth(d) * 0.72, 1.35 / max(size, 4.0)), 0.035, 0.24);
 		float alpha = 1.0 - smoothstep(0.85 - aa, 0.85 + aa, d);
 		if (state.x > 1.5 && state.x < 2.5) alpha *= smoothstep(0.43 - aa, 0.43 + aa, d);
 		if (brainMix > 0.0) {
 			float center = mix(0.30, 0.62, battery);
 			float body = 1.0 - smoothstep(center - aa, center + aa, d);
-			float halo = exp(-4.1 * d * d) * battery * 0.43 * (1.0 - smoothstep(0.90, 1.0, d));
+			float haloDecay = mix(4.3, 7.4, closeDamp);
+			float haloAlpha = mix(0.38, 0.14, closeDamp);
+			float halo = exp(-haloDecay * d * d) * battery * haloAlpha * (1.0 - smoothstep(0.82, 0.98, d));
 			bool due = mod(state.y, 2.0) > 0.5;
 			float neuron = max(body * mix(0.30, 1.0, battery), halo);
 			if (state.x < 2.5) neuron = max(body * battery * 0.64, ring(d, 0.59, 0.16 + aa * 0.20) * (state.x < 1.5 ? 0.36 : 0.70));
@@ -154,11 +166,11 @@ export const pointFragment = `
 				color = mix(color, mod(state.y, 2.0) > 0.5 ? amber : state.w > 1.0 ? selectInk : gold, rim);
 				neuron = max(neuron, rim * (due ? 0.65 : 1.0));
 			}
-			if (battery > 0.0) color = mix(color, cellLight, (1.0 - smoothstep(0.06, 0.36, d)) * battery * 0.68);
+			if (battery > 0.0) color = mix(color, cellLight, (1.0 - smoothstep(0.06, 0.36, d)) * battery * mix(0.68, 0.42, closeDamp));
 			gl_FragColor = vec4(color, neuron * state.z * brainMix + alpha * state.z * (1.0 - brainMix));
 			return;
 		}
-		if (aggregate > 0.0) alpha = exp(-d * d * 5.0) * 0.33;
+		if (aggregate > 0.0) alpha = exp(-d * d * 6.5) * 0.26 * (1.0 - closeDamp * 0.85);
 		if (state.y > 0.0 || state.w >= 1.0) {
 			bool due = mod(state.y, 2.0) > 0.5;
 			bool steady = mod(floor(state.y / 2.0), 2.0) > 0.5;
@@ -233,11 +245,12 @@ export const washVertex = `${surface}${ridgeInk}
 `;
 
 export const washFragment = `
+	uniform float detail;
 	varying vec3 ink;
 	varying float strength;
 	varying float layer;
 	void main() {
-		gl_FragColor = vec4(ink, strength * pow(clamp(layer, 0.0, 1.0), 1.25));
+		gl_FragColor = vec4(ink, strength * mix(1.0, 0.56, detail) * pow(clamp(layer, 0.0, 1.0), 1.25));
 	}
 `;
 

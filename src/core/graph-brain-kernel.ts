@@ -77,6 +77,36 @@ function layoutNodes(input: SpaceInput, ids: Map<string, number>, anatomy: Brain
 		assigned[index] = 1;
 		discipline[index] = i;
 	}
+	// Resolve any node missing direct continent membership via its plate's majority continent,
+	// or place truly ungrouped nodes in an isolated trailing domain so they never mix into domain 0.
+	if (continents.length > 0) {
+		const plateDomainCounts = new Map<string, Map<number, number>>();
+		for (let i = 0; i < nodes.length; i++) {
+			const plateId = nodes[i]!.plate;
+			if (!plateId || !assigned[i]) continue;
+			let counts = plateDomainCounts.get(plateId);
+			if (!counts) plateDomainCounts.set(plateId, counts = new Map());
+			const d = discipline[i]!;
+			counts.set(d, (counts.get(d) ?? 0) + 1);
+		}
+		const plateDomain = new Map<string, number>();
+		for (const [plateId, counts] of plateDomainCounts) {
+			let bestDomain = 0, bestCount = -1;
+			for (const [d, count] of counts) {
+				if (count > bestCount || (count === bestCount && d < bestDomain)) {
+					bestDomain = d; bestCount = count;
+				}
+			}
+			plateDomain.set(plateId, bestDomain);
+		}
+		const fallbackDomain = continents.length;
+		for (let i = 0; i < nodes.length; i++) {
+			if (assigned[i]) continue;
+			const inherited = nodes[i]!.plate ? plateDomain.get(nodes[i]!.plate!) : undefined;
+			discipline[i] = inherited !== undefined ? inherited : fallbackDomain;
+			assigned[i] = 1;
+		}
+	}
 	const plates = new Map<string, Patch>();
 	for (const [i, node] of nodes.entries()) {
 		const domain = discipline[i]!;
@@ -114,13 +144,76 @@ function layoutNodes(input: SpaceInput, ids: Map<string, number>, anatomy: Brain
 		domains[index] = domain;
 	};
 	const leftCount = nodes.length - rightCount;
-	scatter(left.filter(({ indices }) => indices.length), surfaceSamples(anatomy, -1, leftCount * 3), leftCount, place(-1));
-	const samples = surfaceSamples(anatomy, 1, rightCount * 3);
-	samples.sort((a, b) => a.u - b.u);
-	const boundary = samples.length - (secondary && right.length ? Math.max(secondary * 3, Math.round(samples.length * 0.16)) : secondary * 3);
-	scatter(right, samples.slice(0, Math.max(rightCount - secondary, boundary)), rightCount - secondary, place(1));
-	lobes.sort((a, b) => a.domain - b.domain);
-	scatter(lobes, samples.slice(boundary), secondary, place(1));
+	const activeLeft = left.filter(({ indices }) => indices.length);
+	if (leftCount > 0 && activeLeft.length > 0) {
+		scatter(activeLeft, surfaceSamples(anatomy, -1, Math.max(leftCount * 4, 12)), leftCount, place(-1));
+	}
+	const mainRightCount = rightCount - secondary;
+	const rightSampleCount = Math.max(rightCount * 5, 60);
+	const samples = surfaceSamples(anatomy, 1, rightSampleCount);
+	samples.sort((a, b) => a.u - b.u || a.v - b.v);
+
+	const scatterByDomain = (domainPatches: Patch[], pool: Sample[], totalCount: number) => {
+		if (!totalCount || !domainPatches.length || !pool.length) return;
+		const byDomain = new Map<number, Patch[]>();
+		for (const patch of domainPatches) {
+			let list = byDomain.get(patch.domain);
+			if (!list) byDomain.set(patch.domain, list = []);
+			list.push(patch);
+		}
+		const orderedDomains = [...byDomain.entries()].sort((a, b) => a[0] - b[0]);
+		if (orderedDomains.length === 1) {
+			scatter(orderedDomains[0]![1], pool, totalCount, place(1));
+			return;
+		}
+		// Partition disjoint cortex lobes along the wider UV axis with a physical sulcus buffer between continents.
+		let minU = 1, maxU = 0, minV = 1, maxV = 0;
+		for (const { u, v } of pool) {
+			if (u < minU) minU = u; if (u > maxU) maxU = u;
+			if (v < minV) minV = v; if (v > maxV) maxV = v;
+		}
+		const axis = (maxV - minV) >= (maxU - minU) * 0.85 ? "v" : "u";
+		const orderedPool = pool.slice().sort((a, b) => a[axis] - b[axis]);
+		const gaps = orderedDomains.length - 1;
+		const gapSize = Math.min(
+			Math.max(1, Math.floor((orderedPool.length - totalCount) / Math.max(gaps * 2, 1))),
+			Math.max(1, Math.round(orderedPool.length * 0.035)),
+		);
+		const usable = Math.max(totalCount, orderedPool.length - gaps * gapSize);
+		let cursor = 0;
+		let remainingNodes = totalCount;
+		for (let idx = 0; idx < orderedDomains.length; idx++) {
+			const [, group] = orderedDomains[idx]!;
+			const groupCount = group.reduce((sum, p) => sum + p.indices.length, 0);
+			const remainingGaps = (orderedDomains.length - 1 - idx) * gapSize;
+			const maxEnd = orderedPool.length - remainingGaps - (remainingNodes - groupCount);
+			const share = idx === orderedDomains.length - 1
+				? orderedPool.length - cursor
+				: Math.max(groupCount, Math.min(maxEnd - cursor, Math.round(usable * groupCount / totalCount)));
+			const slice = orderedPool.slice(cursor, cursor + share);
+			scatter(group, slice, groupCount, place(1));
+			cursor += share + gapSize;
+			remainingNodes -= groupCount;
+		}
+	};
+
+	if (mainRightCount > 0 && secondary > 0) {
+		// Reserve strictly disjoint anterior/posterior slices on the right hemisphere separated by a sulcus gap.
+		const gapSamples = Math.min(
+			Math.max(2, Math.round(samples.length * 0.05)),
+			Math.max(1, samples.length - rightCount),
+		);
+		const usable = samples.length - gapSamples;
+		const minSecondaryShare = Math.min(0.45, Math.max(0.18, secondary / rightCount));
+		const secondarySamples = Math.max(secondary, Math.min(usable - mainRightCount, Math.round(usable * minSecondaryShare)));
+		const mainEnd = usable - secondarySamples;
+		scatter(right, samples.slice(0, mainEnd), mainRightCount, place(1));
+		scatterByDomain(lobes, samples.slice(mainEnd + gapSamples), secondary);
+	} else if (mainRightCount > 0) {
+		scatter(right, samples, mainRightCount, place(1));
+	} else if (secondary > 0) {
+		scatterByDomain(lobes, samples, secondary);
+	}
 }
 
 const CALLOSUM: Point = [0, -7, -10];

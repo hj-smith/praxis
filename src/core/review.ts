@@ -224,6 +224,60 @@ export interface ReviewItem {
 
 export type DueEntry = { nodeId: string; due: number; doneAt?: number };
 
+export interface ReviewDueBreakdown {
+	/** Already-reviewed propositions due right now (`dueReviews.length`). */
+	dueReviews: number;
+	/** Never-reviewed propositions released in today's new quota (`dueNew.length`). */
+	dueNew: number;
+	/** Authoritative total due right now (`dueReviews + dueNew`). */
+	dueTotal: number;
+	/** Never-reviewed propositions waiting beyond today's daily new quota (`newBacklog`). */
+	newBacklog: number;
+}
+
+export function reviewDueBreakdown(
+	snapshot: Pick<ReviewSnapshot, "dueReviews" | "dueNew" | "newBacklog">,
+): ReviewDueBreakdown {
+	const dueReviews = snapshot.dueReviews.length;
+	const dueNew = snapshot.dueNew.length;
+	return { dueReviews, dueNew, dueTotal: dueReviews + dueNew, newBacklog: snapshot.newBacklog };
+}
+
+export interface OnTimeMetrics {
+	on_time: number;
+	late: number;
+	missed: number;
+	pending: number;
+	total: number;
+	rate: number | null;
+}
+
+const SHANGHAI_TZ = "Asia/Shanghai";
+
+function shanghaiDateOf(ms: number): string {
+	return new Intl.DateTimeFormat("en-CA", {
+		timeZone: SHANGHAI_TZ,
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+	}).format(new Date(ms));
+}
+
+/** Seven Shanghai calendar days `[startMs, endMs)` ending on `endDate` (default: local day of `nowMs`). */
+export function shanghaiWeekWindow(nowMs: number = Date.now(), endDate?: string): {
+	startDate: string;
+	endDate: string;
+	startMs: number;
+	endMs: number;
+} {
+	const resolvedEnd = endDate ?? shanghaiDateOf(nowMs);
+	const endStartMs = Date.parse(`${resolvedEnd}T00:00:00+08:00`);
+	const startMs = endStartMs - 6 * 86400000;
+	const startDate = shanghaiDateOf(startMs);
+	const endMs = endStartMs + 86400000;
+	return { startDate, endDate: resolvedEnd, startMs, endMs };
+}
+
 export function onTimeStats(log: readonly DueEntry[], startMs: number, endMs: number, nowMs: number) {
 	let on_time = 0, late = 0, missed = 0, pending = 0;
 	for (const entry of log) {
@@ -234,6 +288,18 @@ export function onTimeStats(log: readonly DueEntry[], startMs: number, endMs: nu
 	}
 	const total = on_time + late + missed;
 	return { on_time, late, missed, pending, rate: total ? on_time / total : null };
+}
+
+/** Single authoritative weekly on-time calculation shared by `/progress` and `/today` weekly review. */
+export function weeklyOnTimeMetrics(
+	snapshot: Pick<ReviewSnapshot, "dueLog" | "now">,
+	nowMs: number = Date.parse(snapshot.now),
+	endDate?: string,
+): OnTimeMetrics {
+	const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+	const { startMs, endMs } = shanghaiWeekWindow(safeNow, endDate);
+	const stats = onTimeStats(snapshot.dueLog, startMs, endMs, safeNow);
+	return { ...stats, total: stats.on_time + stats.late + stats.missed };
 }
 
 export interface ReviewSnapshot {
@@ -631,8 +697,6 @@ export function reviewSnapshotFromEvents(
 	const [today, tomorrow] = localDayBounds(nowMs);
 	let reviewedToday = 0;
 	let newStartedToday = 0;
-	let onTimeReviews = 0;
-	let scheduledReviews = 0;
 	const items: ReviewItem[] = [];
 	const dueLog: DueEntry[] = [];
 
@@ -657,12 +721,8 @@ export function reviewSnapshotFromEvents(
 		let card: Card = createEmptyCard(new Date(introducedMs));
 		card = { ...card, due: new Date(introducedMs + settings.firstReviewDelayMs) };
 		for (const e of nodeEvents) {
-			if (card.reps > 0) dueLog.push({ nodeId: node.id, due: card.due.getTime(), doneAt: e.at });
+			dueLog.push({ nodeId: node.id, due: card.due.getTime(), doneAt: e.at });
 			const at = new Date(Math.max(e.at, card.last_review ? card.last_review.getTime() : 0));
-			if (e.at >= nowMs - 7 * 86400000 && e.at <= nowMs) {
-				scheduledReviews++;
-				if (e.at <= card.due.getTime() + 86400000) onTimeReviews++;
-			}
 			card = scheduler.next(card, at, e.grade as Grade).card;
 			if (isOverconfidentReview(e)) {
 				card.due = new Date(at.getTime() + (card.due.getTime() - at.getTime()) * 0.5);
@@ -768,6 +828,11 @@ export function reviewSnapshotFromEvents(
 			if (group.picks.length >= settings.perSession) break;
 		}
 	}
+
+	const week = shanghaiWeekWindow(nowMs);
+	const weeklyOnTime = onTimeStats(dueLog, week.startMs, week.endMs, nowMs);
+	const onTimeReviews = weeklyOnTime.on_time;
+	const scheduledReviews = weeklyOnTime.on_time + weeklyOnTime.late + weeklyOnTime.missed;
 
 	return {
 		dueLog, events, needsTeaching, overconfident,

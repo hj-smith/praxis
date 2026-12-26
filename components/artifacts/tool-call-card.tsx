@@ -53,9 +53,34 @@ function outputText(output: unknown, t: T = englishT): string | null {
  *  their id with the underscores opened up. */
 export function toolLabel(tool: string, t: T): string {
 	switch (tool) {
-		case "list_sessions": return t("shell.tool.list_sessions");
-		case "list_propositions": return t("shell.tool.list_propositions");
-		case "find_candidates": return t("shell.tool.find_candidates");
+		case "list_teaching_priorities": return t("main.tool.list_teaching_priorities");
+		case "list_sessions": return t("main.tool.list_sessions");
+		case "list_propositions": return t("main.tool.list_propositions");
+		case "find_candidates": return t("main.tool.find_candidates");
+		case "search_graph": return t("main.tool.search_graph");
+		case "query_sessions": return t("main.tool.query_sessions");
+		case "show_source_figure": return t("main.tool.show_source_figure");
+		case "show_image": return t("main.tool.show_image");
+		case "update_lesson_memory": return t("main.tool.update_lesson_memory");
+		case "plan_init": return t("main.tool.plan_init");
+		case "probe_done": return t("main.tool.probe_done");
+		case "web_fetch_pdf": return t("main.tool.web_fetch_pdf");
+		case "pdf_info": return t("main.tool.pdf_info");
+		case "pdf_extract": return t("main.tool.pdf_extract");
+		case "pdf_search": return t("main.tool.pdf_search");
+		case "pdf_render": return t("main.tool.pdf_render");
+		case "research": return t("main.tool.research");
+		case "demo": return t("main.tool.demo");
+		case "visual": return t("main.tool.visual");
+		case "pdf": return t("main.tool.pdf");
+		case "problem": return t("main.tool.problem");
+		case "conclude": return t("main.tool.conclude");
+		case "send_to_user": return t("main.tool.send_to_user");
+		case "quiz": return t("main.tool.quiz");
+		case "probe": return t("main.tool.probe");
+		case "recall": return t("main.tool.recall");
+		case "explain": return t("main.tool.explain");
+		case "ask_user_question": return t("main.tool.ask_user_question");
 		case "read": return t("shell.tool.read");
 		case "ls": return t("shell.tool.ls");
 		case "find": return t("shell.tool.find");
@@ -116,7 +141,7 @@ function ToolCallTrace({ part: p, tool, arg }: { part: ToolCallPart; tool: strin
 				aria-keyshortcuts={images.length > 0 ? "ArrowDown ArrowUp" : undefined}
 				className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden"
 			>
-				<span className={`font-medium uppercase tracking-wide ${failed ? "text-error" : ""}`}>
+				<span className={`font-medium tracking-wide ${failed ? "text-error" : ""}`}>
 					{toolLabel(tool, t)}
 					{failed ? ` · ${t("shell.tool.failed")}` : ""}
 				</span>

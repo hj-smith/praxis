@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { CheckCircle2Icon, CircleDashedIcon, CircleDotIcon } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import type { LhViewMessage } from "@/src/core";
+import { repairMathForDisplay, type LhViewMessage } from "@/src/core";
+import { MessageResponse } from "@/components/ai-elements/message";
 import type { GraphContextData } from "@/components/graph-context-card";
 
 const COPY = {
@@ -53,15 +54,132 @@ const COPY = {
 	},
 };
 
+const INLINE_MATH_COMPONENTS = {
+	p: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+};
+
+const BARE_TEX_FRAGMENT_RE =
+	/(?:\b\d+(?:\.\d+)?\s*(?:\\\s*)?\^\s*\{?\s*\\circ\s*\}?\s*(?:\\text\s*\{[A-Za-z]+\}|[CFK])?|\\(?:text|mathrm|mathbf|Delta|kappa|alpha|beta|gamma|sigma|lambda|mu|nu|omega|tau|eta|theta|phi|psi|rho|pi|frac|sqrt|ddagger|dagger|circ|gg|ll|approx|leq?|geq?|neq?|pm|times|cdot|to|rightarrow|leftrightarrow|rightleftharpoons|Rightarrow|infty|partial|nabla)\b(?:[A-Za-z0-9_{}^\\+\-*/=<>().,\s]*?(?=[，。！？；：、（）【】《》「」\u4e00-\u9fff]|$)))/g;
+
+function wrapStrayBareTex(prose: string): string {
+	if (!prose.includes("\\")) return prose;
+	return prose.replace(BARE_TEX_FRAGMENT_RE, (match) => {
+		const trimmed = match.trim();
+		if (!trimmed || !/\\[A-Za-z]/.test(trimmed)) return match;
+		const lead = /^\s*/.exec(match)?.[0] ?? "";
+		const tail = /\s*$/.exec(match)?.[0] ?? "";
+		return `${lead}$${trimmed}$${tail}`;
+	});
+}
+
+function cleanProseFragment(prose: string): string {
+	const stripped = prose
+		.replace(/\*\*([^*]+)\*\*/g, "$1")
+		.replace(/\*([^*]+)\*/g, "$1")
+		.replace(/`([^`]+)`/g, "$1")
+		.replace(/\s+/g, " ");
+	return wrapStrayBareTex(stripped);
+}
+
+/**
+ * Compact inline problem summary that preserves `$...$` math spans (and repairs
+ * bare formulas / overescaped TeX) while stripping block Markdown chrome and
+ * truncating safely without ever slicing through the middle of a math span.
+ */
+export function mathSafeProblemSummary(raw: string, maxChars = 110): string {
+	const repaired = repairMathForDisplay(raw);
+	const strippedBlocks = repaired
+		.replace(/```[\s\S]*?```/g, " ")
+		.replace(/^#{1,6}\s+/gm, "")
+		.replace(/^\s*\|.*\|\s*$/gm, " ")
+		.replace(/^\s*>\s?/gm, "")
+		.replace(/^\s*[-*+]\s+/gm, "")
+		.replace(/\$\$([\s\S]*?)\$\$/g, (_m, body: string) => `$${body.replace(/\s+/g, " ").trim()}$`)
+		.replace(/\\\[([\s\S]*?)\\\]/g, (_m, body: string) => `$${body.replace(/\s+/g, " ").trim()}$`)
+		.replace(/\\\(([\s\S]*?)\\\)/g, (_m, body: string) => `$${body.replace(/\s+/g, " ").trim()}$`);
+
+	// Split into alternating prose and inline `$...$` math tokens.
+	const tokens: Array<{ kind: "prose" | "math"; text: string; visibleLen: number }> = [];
+	const mathRe = /\$([^$\n]+)\$/g;
+	let cursor = 0;
+	let m: RegExpExecArray | null;
+	while ((m = mathRe.exec(strippedBlocks)) !== null) {
+		if (m.index > cursor) {
+			const cleaned = cleanProseFragment(strippedBlocks.slice(cursor, m.index));
+			if (cleaned) tokens.push({ kind: "prose", text: cleaned, visibleLen: cleaned.length });
+		}
+		const body = m[1]!.replace(/\s+/g, " ").trim();
+		if (body) {
+			const visibleApprox = Math.max(1, body.replace(/\\[A-Za-z]+|[{}^_\\]/g, "").trim().length);
+			tokens.push({ kind: "math", text: `$${body}$`, visibleLen: visibleApprox });
+		}
+		cursor = m.index + m[0].length;
+	}
+	if (cursor < strippedBlocks.length) {
+		const cleaned = cleanProseFragment(strippedBlocks.slice(cursor));
+		if (cleaned) tokens.push({ kind: "prose", text: cleaned, visibleLen: cleaned.length });
+	}
+
+	let out = "";
+	let used = 0;
+	let truncated = false;
+	for (const token of tokens) {
+		if (token.kind === "math") {
+			if (used + token.visibleLen > maxChars && used > 0) {
+				truncated = true;
+				break;
+			}
+			out += token.text;
+			used += token.visibleLen;
+			continue;
+		}
+		const remaining = maxChars - used;
+		if (remaining <= 0) {
+			if (token.text.trim()) truncated = true;
+			break;
+		}
+		if (token.text.length <= remaining) {
+			out += token.text;
+			used += token.text.length;
+		} else {
+			out += token.text.slice(0, remaining).trimEnd();
+			used = maxChars;
+			truncated = true;
+			break;
+		}
+	}
+
+	const finalText = out.replace(/\s+/g, " ").trim();
+	if (!finalText) return plainMarkdownSummary(raw).slice(0, maxChars);
+	return truncated ? `${finalText}…` : finalText;
+}
+
+function InlineMathText({ text, className }: { text: string; className?: string }) {
+	const repaired = repairMathForDisplay(text);
+	if (!/[$\\]/.test(repaired)) {
+		return <span className={className}>{repaired}</span>;
+	}
+	return (
+		<span className={className}>
+			<MessageResponse
+				mode="static"
+				components={INLINE_MATH_COMPONENTS}
+				className="inline !size-auto !text-[length:inherit] !leading-[inherit] [&_.katex]:text-[0.95em]"
+			>
+				{repaired}
+			</MessageResponse>
+		</span>
+	);
+}
+
 export function plainMarkdownSummary(raw: string): string {
+	if (typeof raw !== "string") return String(raw ?? "");
 	const cleaned = raw
 		.replace(/```[\s\S]*?```/g, " ")
 		.replace(/^#{1,6}\s+/gm, "")
 		.replace(/^\s*\|.*\|\s*$/gm, " ")
 		.replace(/\*\*([^*]+)\*\*/g, "$1")
 		.replace(/\*([^*]+)\*/g, "$1")
-		.replace(/\$\$([\s\S]*?)\$\$/g, "$1")
-		.replace(/\$([^$\n]+)\$/g, "$1")
 		.replace(/\s+/g, " ")
 		.trim();
 	return cleaned || raw.trim();
@@ -110,7 +228,7 @@ export function PracticeWindow({ messages }: { messages: readonly LhViewMessage[
 						id: tp.toolCallId,
 						index: posed.length + 1,
 						mode,
-						summary: plainMarkdownSummary(statement).slice(0, 90),
+						summary: mathSafeProblemSummary(statement, 110),
 						status: "active",
 					});
 				} else if (part.type === "tool-conclude") {
@@ -211,7 +329,9 @@ export function PracticeWindow({ messages }: { messages: readonly LhViewMessage[
 										</span>
 									</div>
 									{p.summary && (
-										<p className="mt-0.5 line-clamp-2 leading-relaxed text-muted-foreground">{p.summary}</p>
+										<div className="mt-0.5 line-clamp-2 leading-relaxed text-muted-foreground" data-testid="practice-problem-summary">
+											<InlineMathText text={p.summary} />
+										</div>
 									)}
 								</div>
 							</li>
@@ -230,7 +350,7 @@ export function PracticeWindow({ messages }: { messages: readonly LhViewMessage[
 						{propositions.map((prop, idx) => (
 							<li key={prop.id} className="py-1.5 text-xs font-medium text-foreground">
 								<span className="mr-1.5 text-muted-foreground tabular-nums">{idx + 1}.</span>
-								{prop.name}
+								<InlineMathText text={prop.name} />
 							</li>
 						))}
 					</ol>
@@ -240,7 +360,7 @@ export function PracticeWindow({ messages }: { messages: readonly LhViewMessage[
 						<ol className="mt-2 space-y-1.5 text-muted-foreground">
 							{propositions.map((prop, idx) => (
 								<li key={prop.id} className="leading-relaxed">
-									<span className="mr-1.5 tabular-nums">{idx + 1}.</span>{prop.statement}
+									<span className="mr-1.5 tabular-nums">{idx + 1}.</span><InlineMathText text={prop.statement} />
 								</li>
 							))}
 						</ol>
@@ -250,7 +370,7 @@ export function PracticeWindow({ messages }: { messages: readonly LhViewMessage[
 								<ul className="space-y-1.5 text-muted-foreground">
 									{chains.map((chain, i) => (
 										<li key={i} className="rounded border border-border/70 bg-muted/20 px-2.5 py-1.5 leading-relaxed">
-											{chain}
+											<InlineMathText text={chain} />
 										</li>
 									))}
 								</ul>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
 	CheckIcon,
@@ -20,7 +20,9 @@ import {
 } from "lucide-react";
 import {
 	assignWalkHostVoices,
+	formatMathForSpeech,
 	formatWalkVoiceLabel,
+	repairMathForDisplay,
 	WALK_HOSTS,
 	type WalkCheckpointEvaluation,
 	type WalkCheckpointSegment,
@@ -32,6 +34,7 @@ import {
 } from "@/src/core";
 import { useI18n } from "@/lib/i18n";
 import { TopBar } from "@/components/top-bar";
+import { MessageResponse } from "@/components/ai-elements/message";
 import { splitIntoSpeakableSentences, usePrefetchSpeech } from "@/components/speech/prefetch-queue";
 import { transcribeAudio } from "@/components/speech/recognize";
 import { isMicrophoneUnavailable, isSpeechCancelled, useSpeech } from "@/components/speech/use-speech";
@@ -212,8 +215,37 @@ function ControlGlyph({ kind, status }: {
 	);
 }
 
-function segmentSpokenText(seg: WalkSegment): string {
-	return seg.kind === "checkpoint" ? seg.question : seg.text;
+const INLINE_WALK_MATH_COMPONENTS = {
+	p: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+};
+
+function WalkMathText({ text, className }: { text: string; className?: string }) {
+	const repaired = repairMathForDisplay(text);
+	if (!/[$\\]/.test(repaired)) {
+		return <span className={className}>{repaired}</span>;
+	}
+	return (
+		<span className={className}>
+			<MessageResponse
+				mode="static"
+				components={INLINE_WALK_MATH_COMPONENTS}
+				className="inline !size-auto !text-[length:inherit] !leading-[inherit] [&_.katex]:text-[0.95em]"
+			>
+				{repaired}
+			</MessageResponse>
+		</span>
+	);
+}
+
+function segmentSpeechLocale(lang: string, fallback: WalkLocale): WalkLocale {
+	if (lang.toLowerCase().startsWith("zh")) return "zh-CN";
+	if (lang.toLowerCase().startsWith("en")) return "en";
+	return fallback;
+}
+
+function segmentSpokenText(seg: WalkSegment, fallbackLocale: WalkLocale): string {
+	const raw = seg.kind === "checkpoint" ? seg.question : seg.text;
+	return formatMathForSpeech(raw, segmentSpeechLocale(seg.lang, fallbackLocale));
 }
 
 export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
@@ -336,14 +368,14 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 	const warmNextSegment = useCallback((fromIdx: number, activeEpisode: WalkEpisode) => {
 		const nextSeg = activeEpisode.segments[fromIdx + 1];
 		if (!nextSeg) return;
-		const firstSentence = splitIntoSpeakableSentences(segmentSpokenText(nextSeg), nextSeg.lang)[0];
+		const firstSentence = splitIntoSpeakableSentences(segmentSpokenText(nextSeg, walkLocale), nextSeg.lang)[0];
 		if (!firstSentence) return;
 		prefetchSpeech.prefetch(firstSentence, {
 			lang: nextSeg.lang,
 			voice: hostVoices[nextSeg.speaker],
 			speed,
 		});
-	}, [hostVoices, prefetchSpeech, speed]);
+	}, [hostVoices, prefetchSpeech, speed, walkLocale]);
 
 	const startHandsFreeRef = useRef<(checkpoint: WalkCheckpointSegment) => Promise<void>>(async () => {});
 
@@ -412,11 +444,14 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 
 			if (token !== runTokenRef.current) return;
 			try {
-				await prefetchSpeech.speak(result.evaluation.hostReply, {
-					lang: checkpoint.lang,
-					voice: hostVoices[result.evaluation.hostSpeaker],
-					speed,
-				});
+				await prefetchSpeech.speak(
+					formatMathForSpeech(result.evaluation.hostReply, segmentSpeechLocale(checkpoint.lang, walkLocale)),
+					{
+						lang: checkpoint.lang,
+						voice: hostVoices[result.evaluation.hostSpeaker],
+						speed,
+					},
+				);
 			} catch (err) {
 				if (!isSpeechCancelled(err)) {
 					setSpeechError(err instanceof Error ? err.message : String(err));
@@ -480,7 +515,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 		warmNextSegment(index, activeEpisode);
 
 		try {
-			await prefetchSpeech.speak(segmentSpokenText(seg), {
+			await prefetchSpeech.speak(segmentSpokenText(seg, walkLocale), {
 				lang: seg.lang,
 				voice: hostVoices[seg.speaker],
 				speed,
@@ -518,7 +553,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 				setAutoWalk(false);
 			}
 		}
-	}, [checkpointMap, hostVoices, prefetchSpeech, speed, startHandsFreeRecording, warmNextSegment]);
+	}, [checkpointMap, hostVoices, prefetchSpeech, speed, startHandsFreeRecording, walkLocale, warmNextSegment]);
 
 	// Drive continuous playback whenever `currentIndex` advances during `autoWalk`.
 	useEffect(() => {
@@ -648,7 +683,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 								{/* Episode Heading & Honest Route Metadata */}
 								<header className="space-y-2 border-b border-border pb-5">
 									<h2 className="text-xl font-semibold leading-snug sm:text-2xl" data-testid="walk-episode-title">
-										{episode.title}
+										<WalkMathText text={episode.title} />
 									</h2>
 									<p className="text-sm leading-relaxed text-muted-foreground">{copy.subtitle}</p>
 									<p className="pt-1 text-xs tabular-nums text-muted-foreground" data-testid="walk-route-summary">
@@ -739,13 +774,13 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 
 									{currentSegment.kind === "dialogue" ? (
 										<div className="space-y-4 pt-1">
-											<p
+											<div
 												lang={currentSegment.lang}
 												className="lh-prose text-lg leading-relaxed text-foreground sm:text-xl sm:leading-8"
 												data-testid="walk-dialogue-text"
 											>
-												{currentSegment.text}
-											</p>
+												<WalkMathText text={currentSegment.text} />
+											</div>
 											<div className="pt-1">
 												<button
 													type="button"
@@ -753,7 +788,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 													onClick={() => {
 														runTokenRef.current++;
 														setAutoWalk(false);
-														void prefetchSpeech.speak(currentSegment.text, {
+														void prefetchSpeech.speak(segmentSpokenText(currentSegment, walkLocale), {
 															lang: currentSegment.lang,
 															voice: hostVoices[currentSegment.speaker],
 															speed,
@@ -778,13 +813,13 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 												</span>
 											</div>
 
-											<p
+											<div
 												lang={currentSegment.lang}
 												className="lh-prose text-lg leading-relaxed text-foreground sm:text-xl sm:leading-8"
 												data-testid="walk-checkpoint-question"
 											>
-												{currentSegment.question}
-											</p>
+												<WalkMathText text={currentSegment.question} />
+											</div>
 
 											{/* Host Feedback / Scaffold / Graph Illumination Banner */}
 											{currentCheckpointProgress?.evaluation && (
@@ -810,9 +845,9 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 															) : null
 														)}
 													</div>
-													<p className="lh-prose text-base leading-relaxed text-foreground">
-														{currentCheckpointProgress.evaluation.hostReply}
-													</p>
+													<div className="lh-prose text-base leading-relaxed text-foreground">
+														<WalkMathText text={currentCheckpointProgress.evaluation.hostReply} />
+													</div>
 												</div>
 											)}
 
@@ -855,7 +890,7 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 														onClick={() => {
 															runTokenRef.current++;
 															setAutoWalk(false);
-															void prefetchSpeech.speak(currentSegment.question, {
+															void prefetchSpeech.speak(segmentSpokenText(currentSegment, walkLocale), {
 																lang: currentSegment.lang,
 																voice: hostVoices[currentSegment.speaker],
 																speed,
@@ -1065,7 +1100,9 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 													onClick={() => jumpToSegment(idx)}
 													className="min-h-12 py-1 text-left"
 												>
-													<span className="line-clamp-2 text-sm">{preview}</span>
+													<span className="line-clamp-2 text-sm">
+														<WalkMathText text={preview} />
+													</span>
 												</button>
 											</th>
 											<td className="lh-control-status">

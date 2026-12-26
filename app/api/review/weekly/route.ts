@@ -1,4 +1,4 @@
-import { weeklyReviewResponse } from "@/src/server";
+import { unifiedWeeklyReviewResponse } from "@/src/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export function GET(req: Request) { return weeklyReviewResponse(req); }
+export function GET(req: Request) { return unifiedWeeklyReviewResponse(req); }

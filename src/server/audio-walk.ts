@@ -21,8 +21,10 @@ import {
 	type WalkStopCandidate,
 } from "../core/audio-walk.ts";
 import { CONCLUDE_ACK_TEXT } from "../core/contracts/chat.ts";
+import type { GraphNode } from "../core/contracts/graph.ts";
 import { emit } from "../core/events.ts";
 import { getGraph } from "../core/graph.ts";
+import { nodeNeedsTranslation } from "../core/graph-translations.ts";
 import {
 	newGraphContextMessage,
 	newMessageId,
@@ -34,8 +36,11 @@ import {
 import type { ChatStore, GraphStore, SettingsStore } from "../core/ports.ts";
 import type { RecallDocument } from "../core/recall.ts";
 import { reviewSnapshot, REVIEW_DEFAULTS, type ReviewSnapshot } from "../core/review.ts";
-import { resolveSlot } from "../core/settings-resolution.ts";
+import type { ResolvedGraphLanguage } from "../core/settings.ts";
+import { resolveGraphLanguage, resolveSlot } from "../core/settings-resolution.ts";
+import { formatSourceDisplayTitle } from "../core/source-study.ts";
 import { recallStore } from "../store/recall.ts";
+import { localizeNodesForLanguage, scheduleGraphTranslation } from "./graph-translations.ts";
 import { readLibrarySources } from "./library.ts";
 import { reviewView } from "./review.ts";
 import { stores } from "./stores.ts";
@@ -77,6 +82,8 @@ export interface AudioWalkServiceDeps {
 	settingsStore: Pick<SettingsStore, "readSettings">;
 	getReviewSnapshot?: (nowMs?: number) => ReviewSnapshot;
 	readLibraryDocs?: () => RecallDocument[] | Promise<RecallDocument[]>;
+	localizeNodes?: (nodes: readonly GraphNode[], targetLang: ResolvedGraphLanguage) => GraphNode[];
+	triggerTranslation?: (targetLang: ResolvedGraphLanguage) => boolean;
 	generateEpisodeWithModel?: (input: {
 		candidates: readonly WalkStopCandidate[];
 		locale: WalkLocale;
@@ -128,7 +135,7 @@ async function defaultReadLibraryDocs(graphStore: Pick<GraphStore, "readSources"
 		if (cached) {
 			for (const doc of cached.documents) {
 				if (doc.kind !== "source") continue;
-				docs.push(doc);
+				docs.push({ ...doc, title: formatSourceDisplayTitle(doc.title) });
 				if (doc.location && "filePath" in doc.location) {
 					seenFiles.add(doc.location.filePath);
 				}
@@ -150,7 +157,7 @@ async function defaultReadLibraryDocs(graphStore: Pick<GraphStore, "readSources"
 						docs.push({
 							kind: "source",
 							id: libSource.id,
-							title: path.basename(libSource.filePath, ext),
+							title: formatSourceDisplayTitle(path.basename(libSource.filePath, ext)),
 							text: raw.slice(0, 600),
 							location: { filePath: libSource.filePath },
 						});
@@ -175,7 +182,7 @@ async function defaultReadLibraryDocs(graphStore: Pick<GraphStore, "readSources"
 					docs.push({
 						kind: "source",
 						id: note.id,
-						title: path.basename(note.filePath, ext),
+						title: formatSourceDisplayTitle(path.basename(note.filePath, ext)),
 						text: raw.slice(0, 600),
 						location: { filePath: note.filePath },
 					});
@@ -226,9 +233,30 @@ function syntheticStamps() {
 export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 	const nowFn = deps.now ?? (() => Date.now());
 
-	const computeReview = (nowMs: number): ReviewSnapshot => {
+	const resolveTargetLang = (requestLocale?: string | null): ResolvedGraphLanguage => {
+		const settings = deps.settingsStore.readSettings();
+		return resolveGraphLanguage(
+			settings?.graph?.propositionLanguage,
+			settings?.appearance?.language,
+			requestLocale,
+		);
+	};
+
+	const loadLocalizedGraph = (requestLocale?: string | null) => {
+		const graph = getGraph(deps.graphStore as GraphStore);
+		const targetLang = resolveTargetLang(requestLocale);
+		const localize = deps.localizeNodes ?? localizeNodesForLanguage;
+		const nodes = targetLang === "source" ? graph.nodes : localize(graph.nodes, targetLang);
+		if (targetLang !== "source" && nodes.some((node) => nodeNeedsTranslation(node, targetLang))) {
+			const trigger = deps.triggerTranslation ?? scheduleGraphTranslation;
+			trigger(targetLang);
+		}
+		return { ...graph, nodes, targetLang };
+	};
+
+	const computeReview = (nowMs: number, localizedNodes?: readonly GraphNode[]): ReviewSnapshot => {
 		if (deps.getReviewSnapshot) return deps.getReviewSnapshot(nowMs);
-		const { nodes } = getGraph(deps.graphStore as GraphStore);
+		const nodes = localizedNodes ? [...localizedNodes] : getGraph(deps.graphStore as GraphStore).nodes;
 		const summaries = deps.chatStore.listChats();
 		const teachStarts = new Map(
 			summaries
@@ -267,7 +295,7 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		const systemPrompt = [
 			"You write brisk, natural two-host audio-walk study dialogues for a walking learner.",
 			zh
-				? "Speak natural Simplified Chinese. Host A (hostA) is 主讲领航员 (clear route framing); Host B (hostB) is 追问搭档 (curious mechanism prober)."
+				? "Speak natural Simplified Chinese. Host A (hostA) is 主讲领航员 (clear route framing); Host B (hostB) is 追问搭档 (curious mechanism prober). Write EVERY field (title, dialogue turns, question, scaffoldHint, outro) in natural Simplified Chinese even if an input proposition or source excerpt contains English; translate English claims cleanly while keeping standard chemical formulas, abbreviations, and mathematical symbols accurate."
 				: "Speak natural concise English. Host A (hostA) is Route Navigator; Host B (hostB) is Probing Co-Host.",
 			"For EVERY stop in the input, produce 2 or 3 short conversational dialogue turns (1-2 sentences each, easy to listen to eyes-free), followed by one concrete reasoning `question` and one Socratic `scaffoldHint`.",
 			"Whenever a stop has `unverified: true` (library source), explicitly treat it as an unverified external source (`外部资料·待核验` / `[unverified source]`) whose hidden premises must be checked.",
@@ -418,12 +446,18 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		};
 	};
 
-	async function getOverview(maxStops = 5): Promise<WalkOverview> {
+	async function getOverview(maxStops = 5, requestLocale?: string | null): Promise<WalkOverview> {
 		const nowMs = nowFn();
-		const graph = getGraph(deps.graphStore as GraphStore);
-		const review = computeReview(nowMs);
+		const graph = loadLocalizedGraph(requestLocale);
+		const review = computeReview(nowMs, graph.nodes);
 		const libraryDocuments = await (deps.readLibraryDocs ?? (() => defaultReadLibraryDocs(deps.graphStore)))();
 		const practicedPaths = practicedSourceSet(deps.graphStore, review);
+		const preferLocale: WalkLocale | undefined =
+			graph.targetLang === "zh-CN" || requestLocale?.toLowerCase().startsWith("zh")
+				? "zh-CN"
+				: requestLocale === "en"
+					? "en"
+					: undefined;
 		const { candidates, stats } = planWalkCandidates({
 			propositions: graph.nodes,
 			chains: graph.chains,
@@ -431,6 +465,7 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 			libraryDocuments,
 			practicedSourcePaths: practicedPaths,
 			maxStops,
+			...(preferLocale ? { preferLocale } : {}),
 		});
 		const settings = deps.settingsStore.readSettings();
 		const hasConfiguredModel = Boolean(
@@ -450,9 +485,9 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		const nowMs = nowFn();
 		const routeIds = request.routeIds;
 		const candidates = routeIds ? (() => {
-			const { nodes, chains } = getGraph(deps.graphStore);
+			const { nodes, chains } = loadLocalizedGraph(locale);
 			return graphRouteWalkCandidates(routeIds, nodes, chains);
-		})() : (await getOverview(maxStops)).candidates;
+		})() : (await getOverview(maxStops, locale)).candidates;
 		if (routeIds && !candidates.length) throw Object.assign(new Error("No remaining graph route stops"), { status: 404 });
 		const fallback = buildDeterministicWalkEpisode({
 			candidates,
@@ -489,7 +524,7 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		}
 
 		// Only log durable practice review evidence once the checkpoint concludes on real graph nodes.
-		const graph = getGraph(deps.graphStore as GraphStore);
+		const graph = loadLocalizedGraph(locale);
 		const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
 		const validNodeIds = (request.checkpoint.targetNodeIds ?? []).filter((id) => nodeById.has(id));
 
@@ -649,7 +684,8 @@ export async function audioWalkOverviewResponse(
 	const url = new URL(req.url);
 	const rawMax = Number(url.searchParams.get("maxStops") ?? "5");
 	const maxStops = Number.isFinite(rawMax) ? Math.max(1, Math.trunc(rawMax)) : 5;
-	return Response.json(await service.getOverview(maxStops), {
+	const locale = url.searchParams.get("locale") ?? req.headers.get("accept-language");
+	return Response.json(await service.getOverview(maxStops, locale), {
 		headers: { "Cache-Control": "no-store" },
 	});
 }

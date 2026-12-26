@@ -222,7 +222,7 @@ export function Home({
 			</main>
 
 
-			{/* Today: what is due, what is waiting, where to start. Hidden in 3D spatial exploration so the canvas and HUD stay unobstructed. */}
+			{/* Today: what is due, what is waiting, where to start. Hidden in 3D spatial or terrain exploration so the canvas and HUD stay unobstructed. */}
 			{!graphSpatial && <div data-graph-start-panels className={`pointer-events-none absolute left-3 z-10 flex flex-col items-start gap-2 has-[[data-testid=recent-imported-sources]]:max-h-[65dvh] has-[[data-testid=recent-imported-sources]]:overflow-y-auto ${rendering ? "top-[5.75rem]" : "top-12"}`}>
 				<div ref={setIndexStatusSlot} className="w-full empty:hidden md:hidden" />
 				<RecentImportedSources />
@@ -238,8 +238,8 @@ export function Home({
 
 			{/* New session — same floating blob as the chat composer, docked
 			    OVER the graph (no gradient: the graph runs clean under it to the
-			    bottom edge). Hidden in 3D spatial exploration so it never collides
-			    with the bottom 3D shape/legend bar. */}
+			    bottom edge). Hidden in 3D spatial or terrain exploration so it never collides
+			    with the bottom shape/legend bar or terrain labels. */}
 			{!graphSpatial && <div className="lh-home-composer pointer-events-none absolute inset-x-0 bottom-0 pb-5">
 				<div className="pointer-events-auto mx-auto w-full max-w-[46rem] px-4">
 					{/* The pick bar (owner vision, 2026-10-04): the chain

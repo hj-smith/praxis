@@ -13,6 +13,33 @@ export function formatContextMeasurement(tokens: number | null, limit: number | 
 	return limit === null ? numerator : `${numerator} / ${formatTokens(limit)}`;
 }
 
+/** Resolve the context tokens shown in the stats bar. A single-turn context
+ *  window cannot physically exceed the model's context limit — if a CLI reports
+ *  multi-step cumulative tokens above `limit` (e.g. 1.8M / 1M), fall back to
+ *  the transcript estimate when sane so the meter never prints impossible ratios. */
+export function effectiveContextDisplay(
+	contextTokens: number | null,
+	estimatedContextTokens: number | null,
+	limit: number | null,
+): { tokens: number | null; estimated: boolean } {
+	if (contextTokens !== null) {
+		if (limit !== null && contextTokens > limit) {
+			if (estimatedContextTokens !== null && estimatedContextTokens <= limit) {
+				return { tokens: estimatedContextTokens, estimated: true };
+			}
+			return { tokens: null, estimated: false };
+		}
+		return { tokens: contextTokens, estimated: false };
+	}
+	if (estimatedContextTokens !== null) {
+		if (limit !== null && estimatedContextTokens > limit) {
+			return { tokens: limit, estimated: true };
+		}
+		return { tokens: estimatedContextTokens, estimated: true };
+	}
+	return { tokens: null, estimated: false };
+}
+
 /** CLI aliases have no global catalog limit: only this session's matching
  * response can supply a denominator. Other providers keep their catalog join. */
 export function contextLimitForModel(model: string | undefined, limits: ReadonlyMap<string, number> | undefined,
@@ -92,8 +119,11 @@ export function StatsBar({
 	const { catalog } = useModelCatalog();
 	const limits = useMemo(() => (catalog ? catalogLimits(catalog) : undefined), [catalog]);
 	const limit = contextLimitForModel(selectedModel, limits, cliContextWindow);
-	const displayContextTokens = contextTokens ?? estimatedContextTokens;
-	const isEstimatedContext = contextTokens === null && estimatedContextTokens !== null;
+	const { tokens: displayContextTokens, estimated: isEstimatedContext } = effectiveContextDisplay(
+		contextTokens,
+		estimatedContextTokens,
+		limit,
+	);
 	const contextLabel = formatContextMeasurement(displayContextTokens, limit, isEstimatedContext);
 	const cacheHitRate = useMemo(() => sessionCacheHitRate({ turns }), [turns]);
 	const { cost = 0, unpriced = turns.length, subscription = 0 } = pricing ?? {};
