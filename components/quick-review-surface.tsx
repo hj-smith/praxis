@@ -239,7 +239,7 @@ export function QuickReviewSurface() {
 			<div className="mb-5 h-1 w-full overflow-hidden rounded-full bg-border/60"><div className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${progressPct}%` }} /></div>
 			{error && <p role="alert" className="mb-3 text-sm text-destructive">{error}</p>}
 			<article className="rounded-2xl border border-border bg-card p-6 shadow-sm sm:p-9">
-				<p className="mb-5 text-xs font-medium uppercase tracking-wider text-muted-foreground">{card.partnerName ? `${card.nodeName} ↔ ${card.partnerName}` : card.nodeName}</p>
+				<p className="mb-5 text-xs font-medium tracking-wider text-muted-foreground">{card.partnerName ? `${card.nodeName} ↔ ${card.partnerName}` : card.nodeName}</p>
 				<div data-testid="quick-review-prompt" className="lh-prose min-h-28 text-lg leading-relaxed"><HostMarkdown text={card.prompt} /></div>
 				{card.options && <div className="mt-7 grid gap-2" role="group" aria-label={locale === "zh-CN" ? "选择答案" : "Answer options"}>
 					{card.options.slice(0, 4).map((option, optionIndex) => {

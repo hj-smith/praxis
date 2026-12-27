@@ -11,6 +11,7 @@ import { AppShell, SidebarProvider } from "@/components/sidebar";
 import { ActivityProvider } from "@/components/activity-dock";
 import { ServerEventsProvider } from "@/components/server-events";
 import { AppearanceProvider } from "@/components/settings/appearance";
+import { PersonalGoalGlobalReminder } from "@/components/companion/personal-goals-card";
 import UpdateBanner from "@/components/update-banner";
 import { I18nProvider, resolveLocale } from "@/lib/i18n";
 import { PluginsProvider } from "@/components/plugins";
@@ -93,6 +94,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			</ServerEventsProvider>
 			{/* Auto-update banner (Wave C): fixed card, Electron-only pushes. */}
 			<UpdateBanner />
+			{/* Proactive daily-goal reminders across every learning page. */}
+			<PersonalGoalGlobalReminder />
 			</>}
 			</I18nProvider>
 		</body>

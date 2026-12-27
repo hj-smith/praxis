@@ -2,17 +2,20 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import {
 	BellIcon,
 	BellOffIcon,
 	CheckCircle2Icon,
 	CircleIcon,
+	ClockIcon,
 	FlameIcon,
 	PauseIcon,
 	PlayIcon,
 	PlusIcon,
 	RotateCcwIcon,
 	Trash2Icon,
+	XIcon,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/lib/i18n";
@@ -145,13 +148,15 @@ function fireDesktopNotifications(items: readonly PersonalGoalView[], zh: boolea
 }
 
 /** Shared polling & once-per-day proactive reminder trigger hook. */
-function useProactiveGoalReminders(options: { includeTrashed: boolean; silentErrors?: boolean }) {
+function useProactiveGoalReminders(options: { includeTrashed: boolean; silentErrors?: boolean; enabled?: boolean }) {
+	const enabled = options.enabled ?? true;
 	const { locale } = useI18n();
 	const zh = locale === "zh-CN";
 	const [state, setState] = useState<GoalsResponse | null>(null);
 	const [activeAlerts, setActiveAlerts] = useState<PersonalGoalView[]>([]);
 	const [error, setError] = useState("");
 	const ackedRef = useRef<Set<string>>(new Set());
+	const snoozeTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
 	const handleReminders = useCallback(async (data: GoalsResponse) => {
 		const freshDue = data.dueReminders.filter(
@@ -178,6 +183,7 @@ function useProactiveGoalReminders(options: { includeTrashed: boolean; silentErr
 	}, [options.includeTrashed, zh]);
 
 	const refresh = useCallback(async () => {
+		if (!enabled) return;
 		try {
 			const data = await fetchGoals(options.includeTrashed);
 			setState(data);
@@ -193,9 +199,10 @@ function useProactiveGoalReminders(options: { includeTrashed: boolean; silentErr
 				setError(cause instanceof Error ? cause.message : String(cause));
 			}
 		}
-	}, [handleReminders, options.includeTrashed, options.silentErrors]);
+	}, [enabled, handleReminders, options.includeTrashed, options.silentErrors]);
 
 	useEffect(() => {
+		if (!enabled) return;
 		void refresh();
 		const timer = setInterval(() => void refresh(), POLL_INTERVAL_MS);
 		const onVisible = () => {
@@ -206,13 +213,128 @@ function useProactiveGoalReminders(options: { includeTrashed: boolean; silentErr
 			clearInterval(timer);
 			document.removeEventListener("visibilitychange", onVisible);
 		};
-	}, [refresh]);
+	}, [enabled, refresh]);
+
+	useEffect(() => () => {
+		for (const t of snoozeTimersRef.current.values()) clearTimeout(t);
+		snoozeTimersRef.current.clear();
+	}, []);
 
 	const dismissAlert = useCallback((id: string) => {
+		const pending = snoozeTimersRef.current.get(id);
+		if (pending) {
+			clearTimeout(pending);
+			snoozeTimersRef.current.delete(id);
+		}
 		setActiveAlerts((prev) => prev.filter((item) => item.id !== id));
 	}, []);
 
-	return { state, setState, activeAlerts, dismissAlert, error, setError, refresh };
+	const snoozeAlert = useCallback((goal: PersonalGoalView, minutes = 15) => {
+		setActiveAlerts((prev) => prev.filter((item) => item.id !== goal.id));
+		const existing = snoozeTimersRef.current.get(goal.id);
+		if (existing) clearTimeout(existing);
+		const timer = setTimeout(() => {
+			snoozeTimersRef.current.delete(goal.id);
+			setActiveAlerts((prev) => (prev.some((item) => item.id === goal.id) ? prev : [...prev, goal]));
+			fireDesktopNotifications([goal], zh);
+		}, minutes * 60_000);
+		snoozeTimersRef.current.set(goal.id, timer);
+	}, [zh]);
+
+	return { state, setState, activeAlerts, dismissAlert, snoozeAlert, error, setError, refresh };
+}
+
+/** Global floating reminder card mounted in RootLayout so due goals fire on every page
+ *  (chat, reader, review, graph, source study) even when the learner isn't on `/` or `/today`. */
+export function PersonalGoalGlobalReminder() {
+	const pathname = usePathname();
+	const handledInline = pathname === "/" || pathname === "/today";
+	const { locale } = useI18n();
+	const zh = locale === "zh-CN";
+	const { activeAlerts, dismissAlert, snoozeAlert, refresh } = useProactiveGoalReminders({
+		includeTrashed: false,
+		silentErrors: true,
+		enabled: !handledInline,
+	});
+	const [busyId, setBusyId] = useState<string | null>(null);
+
+	if (handledInline || activeAlerts.length === 0) return null;
+
+	const quickCheckin = async (goal: PersonalGoalView) => {
+		setBusyId(goal.id);
+		try {
+			await mutateGoals({ action: "checkin", id: goal.id, done: true, include_trashed: false });
+			dismissAlert(goal.id);
+			await refresh();
+		} catch {
+			/* Keep card visible if network blips */
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	return (
+		<aside
+			role="status"
+			aria-live="polite"
+			data-testid="personal-goal-global-reminder"
+			className="fixed bottom-4 right-4 z-50 w-[min(22rem,calc(100vw-2rem))] space-y-2 rounded-xl border border-primary/40 bg-popover/95 p-3.5 text-popover-foreground shadow-lg backdrop-blur"
+		>
+			<div className="flex items-center justify-between gap-2 text-xs font-semibold text-primary">
+				<span className="inline-flex items-center gap-1.5">
+					<BellIcon className="size-3.5" />
+					<span>{zh ? "日常目标到点提醒" : "Daily Goal Reminder"}</span>
+				</span>
+				<button
+					type="button"
+					aria-label={zh ? "关闭提醒" : "Dismiss"}
+					onClick={() => activeAlerts.forEach((g) => dismissAlert(g.id))}
+					className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+				>
+					<XIcon className="size-3.5" />
+				</button>
+			</div>
+			{activeAlerts.map((goal) => {
+				const cta = actionLabel(goal, zh);
+				return (
+					<div key={goal.id} className="space-y-2 rounded-lg border border-border/70 bg-background/90 p-2.5 text-xs">
+						<div className="flex items-center justify-between gap-2">
+							<span className="font-medium text-foreground">{goal.title}</span>
+							<span className="shrink-0 tabular-nums text-muted-foreground">{goal.reminderTime}</span>
+						</div>
+						{goal.note && <p className="text-muted-foreground">{goal.note}</p>}
+						<div className="flex flex-wrap items-center gap-1.5">
+							<button
+								type="button"
+								disabled={busyId === goal.id}
+								onClick={() => void quickCheckin(goal)}
+								className="rounded bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+							>
+								{zh ? "立即打卡" : "Check in"}
+							</button>
+							{goal.actionHref && cta && (
+								<Link
+									href={goal.actionHref}
+									onClick={() => dismissAlert(goal.id)}
+									className="rounded border border-border px-2 py-1 text-foreground hover:bg-accent"
+								>
+									{cta}
+								</Link>
+							)}
+							<button
+								type="button"
+								onClick={() => snoozeAlert(goal, 15)}
+								className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+							>
+								<ClockIcon className="size-3" />
+								<span>{zh ? "15 分钟后再提" : "Snooze 15m"}</span>
+							</button>
+						</div>
+					</div>
+				);
+			})}
+		</aside>
+	);
 }
 
 /** Lightweight proactive reminder banner for Home's TodayPanel. Fails silently when offline. */
@@ -385,8 +507,8 @@ export function PersonalGoalsCard() {
 					</h2>
 					<p className="text-xs text-muted-foreground">
 						{zh
-							? "管理早睡、英语口语、西语等长期习惯，到点主动提醒（每 30 秒检查，每日每项一次）。"
-							: "Track sleep, speaking, and daily routines with proactive reminders checked every 30 seconds."}
+							? "管理早睡、英语口语、西语等长期习惯，到点在任意页面自动提醒。"
+							: "Track sleep, speaking, and daily routines with proactive reminders across every page."}
 					</p>
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
