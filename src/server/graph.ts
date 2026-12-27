@@ -18,7 +18,7 @@ import { MIN_CLUSTER_SIZE } from "../core/clusters.ts";
 import type { GraphNode, GraphSnapshot } from "../core/contracts.ts";
 import { createGraphHistory, type GraphHistoryChat } from "../core/graph-history.ts";
 import { deriveEpistemicMap } from "../core/graph-mutations.ts";
-import { graphAliases } from "../core/graph-refactor.ts";
+import { graphAliases, lastGraphEdit, type LastGraphEdit } from "../core/graph-refactor.ts";
 import { graphActivity } from "../core/graph-views.ts";
 import { formatChainLine } from "../core/chains.ts";
 import { sourceDisplayNames } from "./source-name.ts";
@@ -258,10 +258,10 @@ export function graphSearch(query: string, locale?: string | null, acceptLanguag
 }
 
 /** The chain table intentionally browses full statements and aliases. */
-export function graphChainTable(locale?: string | null, acceptLanguage?: string | null): Pick<GraphSnapshot, "propositions" | "chains"> {
+export function graphChainTable(locale?: string | null, acceptLanguage?: string | null): Pick<GraphSnapshot, "propositions" | "chains"> & { lastEdit?: LastGraphEdit } {
 	const targetLang = effectiveGraphLanguage(locale, acceptLanguage);
 	const { nodes, chains } = getGraph(stores.graphStore);
-	return { propositions: localizeNodesForLanguage(nodes, targetLang), chains };
+	return { propositions: localizeNodesForLanguage(nodes, targetLang), chains, lastEdit: lastGraphEdit(stores.graphStore.readMutations?.() ?? []) };
 }
 
 export function graphNodeDetail(id: string, locale?: string | null, acceptLanguage?: string | null): GraphNodeDetail | null {

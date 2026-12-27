@@ -20,7 +20,7 @@ const { POST } = await import("../app/api/graph/refactor/route.ts");
 const { POST: createNode } = await import("../app/api/graph/nodes/route.ts");
 const { PATCH: updateNode } = await import("../app/api/graph/nodes/[id]/route.ts");
 const { audioWalkPostResponse, createAudioWalkService } = await import("../src/server/audio-walk.ts");
-const { graphNodeDetail, graphOverview } = await import("../src/server/graph.ts");
+const { graphChainTable, graphNodeDetail, graphOverview } = await import("../src/server/graph.ts");
 const { reviewView } = await import("../src/server/review.ts");
 const { graphLearningStore } = await import("../src/store/graph-learning.ts");
 
@@ -67,6 +67,22 @@ it("links, disconnects an assertion with multiple premises, and undoes without l
 	assert.deepEqual(live().chains.find(({ id }) => id === first.id)?.premises, [a.id]);
 	undoGraphRefactor(unlink.mutationId);
 	assert.deepEqual(live().chains.find(({ id }) => id === first.id)?.premises, first.premises);
+});
+
+it("offers the latest panel edit for undo from the ledger, step by step, and skips source clean-ups", () => {
+	const joint = structuredClone(live().chains.find(({ id }) => id === first.id));
+	const rename = refactorGraph([{ kind: "edit", id: e.id, name: "Cured product" }]);
+	const unlink = refactorGraph([{ kind: "unlink", chainId: first.id }]);
+	assert.partialDeepStrictEqual(graphChainTable().lastEdit, { id: unlink.mutationId, kind: "unlink", nodeId: c.id });
+	undoGraphRefactor(graphChainTable().lastEdit!.id);
+	assert.deepEqual(live().chains.find(({ id }) => id === first.id), joint);
+	assert.partialDeepStrictEqual(graphChainTable().lastEdit, { id: rename.mutationId, kind: "edit", nodeId: e.id });
+	const cover = refactorGraph([{ kind: "cover", from: d.id, coveredBy: [a.id, b.id] }]);
+	assert.equal(graphChainTable().lastEdit, undefined);
+	undoGraphRefactor(cover.mutationId);
+	undoGraphRefactor(graphChainTable().lastEdit!.id);
+	assert.equal(graphChainTable().lastEdit, undefined);
+	assert.equal(live().nodes.find(({ id }) => id === e.id)?.name, e.name);
 });
 
 it("retains merged IDs, old review events, source assertions and rewired chains until undo", () => {
@@ -198,7 +214,7 @@ it("passes ordered station titles and propositions through the walk API and prod
 	assert.deepEqual(candidates[0]?.conclusion, { id: b.id, name: b.name, statement: b.statement });
 	const service = createAudioWalkService({
 		chatStore: {} as never,
-		graphStore, settingsStore: {} as never,
+		graphStore, settingsStore: { readSettings: () => null },
 		generateEpisodeWithModel: async ({ candidates, locale }) => buildDeterministicWalkEpisode({ candidates, locale }),
 	});
 	const response = await audioWalkPostResponse(new Request("http://local/api/walk", {

@@ -149,7 +149,7 @@ export { computeRecommendedRetention } from "./fsrs-optimize.ts";
 export * from "./recall.ts"; // [recall]
 export type { GraphHistoryEvent, GraphHistoryPayload } from "./graph-history.ts";
 export * from "./graph-mutations.ts";
-export { graphEdit, GraphRefactorError, type GraphEdit } from "./graph-refactor.ts";
+export { graphEdit, GraphRefactorError, type GraphEdit, type LastGraphEdit } from "./graph-refactor.ts";
 export { graphProposals, validateGraphProposals, type GraphProposal } from "./graph-reorganize.ts";
 export * from "./graph-views.ts";
 export * from "./graph-isomorphism.ts";

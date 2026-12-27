@@ -203,9 +203,29 @@ export function prepareRefactor(before: GraphRows, edits: readonly GraphRefactor
 	return { mutation, focus, ...(unmappedChains.length ? { unmappedChains } : {}) };
 }
 
-export function prepareGraphUndo(rows: GraphRows, ledger: GraphMutationRecord[], mutationId?: string, at = new Date().toISOString()) {
+function latestRefactor(ledger: readonly GraphMutationRecord[], mutationId?: string) {
 	const undone = new Set(ledger.filter(({ kind }) => kind === "undo-refactor" || kind === "restore").map(({ restoredMutationId }) => restoredMutationId));
-	const target = ledger.findLast(({ id, kind }) => kind === "refactor" && !undone.has(id) && (!mutationId || mutationId === id));
+	return ledger.findLast(({ id, kind }) => kind === "refactor" && !undone.has(id) && (!mutationId || mutationId === id));
+}
+
+export type LastGraphEdit = { id: string; kind: GraphEdit["kind"] | "batch"; at: string; nodeId?: string };
+
+/** The step the edit panel can still undo after a reload. Source clean-ups are not panel edits. */
+export function lastGraphEdit(ledger: readonly GraphMutationRecord[]): LastGraphEdit | undefined {
+	const target = latestRefactor(ledger);
+	if (!target?.changes) return undefined;
+	const kind = target.note;
+	if (kind !== "batch" && kind !== "create" && kind !== "edit" && kind !== "merge" && kind !== "split"
+		&& kind !== "link-premise" && kind !== "bridge" && kind !== "unlink") return undefined;
+	const { nodes, chains } = target.changes;
+	const nodeId = kind === "batch" ? undefined
+		: kind === "create" || kind === "edit" || kind === "merge" ? nodes.find(({ after }) => after.length)?.id
+		: (chains[0]?.after[0] ?? chains[0]?.before[0])?.conclusion;
+	return { id: target.id, kind, at: target.at, nodeId };
+}
+
+export function prepareGraphUndo(rows: GraphRows, ledger: GraphMutationRecord[], mutationId?: string, at = new Date().toISOString()) {
+	const target = latestRefactor(ledger, mutationId);
 	if (!target?.changes) throw new GraphRefactorError("No structure change to undo", 404);
 	function reverse<T extends { id: string }>(current: T[], changes: RowChange<T>[]) {
 		const groups = groupRows(current);

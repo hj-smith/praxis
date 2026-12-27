@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowDownIcon, ArrowRightIcon, GripVerticalIcon, HeadphonesIcon, PencilIcon, PlusIcon, SparklesIcon, XIcon } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { graphModes, type Footprint, type GraphAnalogyBridge, type GraphMode, type GraphEdit, type GraphProposal, type GraphChain, type GraphNode } from "@/src/core";
+import { graphModes, type Footprint, type GraphAnalogyBridge, type GraphMode, type GraphEdit, type GraphProposal, type GraphChain, type GraphNode, type LastGraphEdit } from "@/src/core";
 
 const button = "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium hover:bg-accent disabled:opacity-50";
 const primary = button + " border-primary/30 bg-primary/10 text-primary";
@@ -96,8 +96,9 @@ export function GraphRefactor({ active, selected, nodes, revision, onClose, onUp
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [proposalList, setProposalList] = useState<{ items: GraphProposal[]; analogies: GraphAnalogyBridge[]; analogyError?: string; method: string }>();
-	const [table, setTable] = useState<{ revision: unknown; propositions: GraphNode[]; chains: GraphChain[] }>();
+	const [table, setTable] = useState<{ revision: unknown; propositions: GraphNode[]; chains: GraphChain[]; lastEdit?: LastGraphEdit }>();
 	const [loading, setLoading] = useState(false);
+	const lastEdit = table?.lastEdit;
 	const fullName = (id: string) => (table?.propositions ?? nodes).find((node) => node.id === id)?.name || t("graph.refactor.untitled");
 	const loadTable = async () => {
 		setLoading(true);
@@ -162,15 +163,16 @@ export function GraphRefactor({ active, selected, nodes, revision, onClose, onUp
 			return false;
 		} finally { setBusy(false); }
 	};
-	const undo = async () => {
+	const undo = async (mutationId: string) => {
 		setBusy(true);
 		setError("");
 		try {
-			await graphRequest<RefactorResult>("/api/graph/refactor", { action: "undo", mutationId: toast?.id });
+			const { focus } = await graphRequest<RefactorResult>("/api/graph/refactor", { action: "undo", mutationId });
 			setToast(undefined);
 			setTable(undefined);
 			setProposalList(undefined);
-			onUpdated(toast?.previous);
+			onUpdated(toast ? toast.previous : focus);
+			if (active === "edit") void loadTable();
 		} catch (error) { setError(String(error)); }
 		finally { setBusy(false); }
 	};
@@ -192,6 +194,15 @@ export function GraphRefactor({ active, selected, nodes, revision, onClose, onUp
 					: table ? <GraphEditForm key={selected?.id} selected={selected} nodes={table.propositions} chains={table.chains}
 						busy={busy} onSubmit={(edit) => void apply([edit], edit.kind === "bridge" ? "link-premise" : edit.kind, true)} />
 					: <button type="button" className={button} onClick={() => void loadTable()}>{t("graph.refactor.retry")}</button>)}
+				{active === "edit" && !loading && !toast && lastEdit && <div data-testid="graph-last-edit" className="flex items-center justify-between gap-2 border-t pt-3">
+					<p className="min-w-0 break-words text-xs text-muted-foreground">
+						{t(`graph.refactor.done.${lastEdit.kind}`)}{lastEdit.nodeId && ` · ${fullName(lastEdit.nodeId)}`}{" · "}
+						<time dateTime={lastEdit.at}>{new Date(lastEdit.at).toLocaleString(locale, {
+							month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai",
+						})}</time>
+					</p>
+					<button type="button" className={button + " shrink-0"} disabled={busy} onClick={() => void undo(lastEdit.id)}>{t("graph.refactor.undo")}</button>
+				</div>}
 				{active === "ai" && <>
 					<p className="text-xs text-muted-foreground">{t("graph.refactor.preview")}</p>
 					<div className="flex flex-wrap gap-2">
@@ -232,7 +243,7 @@ export function GraphRefactor({ active, selected, nodes, revision, onClose, onUp
 		{toast && <div className="lh-no-drag absolute inset-x-2 bottom-3 z-[60] flex justify-center">
 			<div className="flex max-w-full flex-wrap items-center gap-x-2 rounded-xl border bg-card px-2.5 py-1.5 text-sm shadow-lg">
 				<span role="status">{t(`graph.refactor.done.${toast.kind}`)}</span>
-				<button className={primary} type="button" disabled={busy} onClick={() => void undo()}>{t("graph.refactor.undo")}</button>
+				<button className={primary} type="button" disabled={busy} onClick={() => void undo(toast.id)}>{t("graph.refactor.undo")}</button>
 				<button className={button} type="button" aria-label={t("graph.learn.close")} onClick={() => setToast(undefined)}><XIcon className="size-3.5" /></button>
 				{error && !active && <span role="alert" className="basis-full break-words text-xs text-destructive">{error}</span>}
 			</div>
@@ -253,6 +264,8 @@ function GraphEditForm({ selected, nodes, chains, busy, onSubmit }: {
 	const [children, setChildren] = useState<Draft[]>([blank(), blank()]);
 	const [direction, setDirection] = useState("incoming");
 	const [chainId, setChainId] = useState("");
+	const [premise, setPremise] = useState("");
+	const chain = mode === "unlink" ? chains.find((c) => c.id === chainId) : undefined;
 	const nameOf = (id: string) => nodes.find((node) => node.id === id)?.name || t("graph.refactor.untitled");
 	const changeMode = (value: EditMode) => {
 		setMode(value);
@@ -269,7 +282,7 @@ function GraphEditForm({ selected, nodes, chains, busy, onSubmit }: {
 		if (mode === "create") onSubmit({ kind: mode, ...current });
 		else if (mode === "edit") onSubmit({ kind: mode, id: nodeId, ...current });
 		else if (mode === "split") onSubmit({ kind: mode, id: nodeId, children });
-		else if (mode === "unlink") onSubmit({ kind: mode, chainId });
+		else if (mode === "unlink" && chain) onSubmit({ kind: mode, chainId, premise: premise || undefined });
 		else connect();
 	};
 	const pair = mode === "merge" || mode === "link-premise";
@@ -296,11 +309,21 @@ function GraphEditForm({ selected, nodes, chains, busy, onSubmit }: {
 			to={nameOf(mode === "link-premise" && direction === "outgoing" ? other : nodeId)}
 			busy={busy} onDrop={connect} />}
 		{mode === "unlink" && <label className="block space-y-1 text-xs">{t("graph.refactor.chain")}
-			<select value={chainId} className={field} onChange={(event) => setChainId(event.target.value)}>
+			<select value={chainId} className={field} onChange={(event) => {
+				const chosen = chains.find((c) => c.id === event.target.value);
+				setChainId(event.target.value);
+				setPremise(chosen && chosen.premises.length > 1 && chosen.premises.includes(nodeId) ? nodeId : "");
+			}}>
 				<option value="">{t("graph.refactor.pickChain")}</option>
 				{chains.filter((c) => c.conclusion === nodeId || c.premises.includes(nodeId)).map((c) => <option key={c.id} value={c.id}>
 					{c.premises.map(nameOf).join(" + ")} → {nameOf(c.conclusion)}
 				</option>)}
+			</select>
+		</label>}
+		{chain && chain.premises.length > 1 && <label className="block space-y-1 text-xs">{t("graph.refactor.operation.unlink")}
+			<select value={premise} className={field} onChange={(event) => setPremise(event.target.value)}>
+				<option value="">{chain.premises.map(nameOf).join(" + ")} → {nameOf(chain.conclusion)}</option>
+				{chain.premises.map((id) => <option key={id} value={id}>{nameOf(id)} → {nameOf(chain.conclusion)}</option>)}
 			</select>
 		</label>}
 		{(mode === "create" || mode === "edit") && draftInputs(current, setDraft)}
