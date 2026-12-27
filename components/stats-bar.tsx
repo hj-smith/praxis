@@ -157,8 +157,9 @@ export function StatsBar({
 			    the home composer's mode switch. */}
 			{leadingSlot}
 			{/* The left side: the session-data summary — only once a session
-			    exists (turns). Pre-chat renders nothing (see the header). */}
-			{(chatId || turns.length > 0) && (
+			    has recorded turns or measurable context tokens. Pre-chat and
+			    empty 0-turn sessions render nothing (avoids `? · —`). */}
+			{(turns.length > 0 || displayContextTokens !== null) && (
 			<div ref={barRef} className="relative">
 				{/* No tooltip — the numbers describe themselves and the popover
 			    speaks on click (owner, subtlety round 2026-09-25). */}

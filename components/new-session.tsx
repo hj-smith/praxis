@@ -96,6 +96,7 @@ export function DraftShell({
 	languageControl,
 	recentSources,
 	initialModels,
+	initialSpeechEngine,
 }: {
 	busy: boolean;
 	text: string;
@@ -104,6 +105,7 @@ export function DraftShell({
 	startError?: boolean | string | null;
 	pickerError?: string | null;
 	initialModels?: ModelsSettings;
+	initialSpeechEngine?: "deepgram" | "local" | "browser";
 	/** The practice draft (owner, 2026-10-04): ?mode=practice — the
 	 *  created session carries kind:"practice" and the copy changes
 	 *  (the practice agent opens; no probing). */
@@ -145,6 +147,7 @@ export function DraftShell({
 		[]);
 	useFieldCycle(cycleComposer);
 	const dictation = useDictation({
+		initialEngine: initialSpeechEngine,
 		append: (t) => onChange(joinDictation(text, t)),
 	});
 	// A LIVE dictation keeps the composer sendable ("nothing gets lost"
@@ -265,7 +268,7 @@ export function DraftShell({
 	);
 }
 
-export function NewSession({ initialConfigured, initialModels, mode = "teach" }: { initialConfigured: boolean; initialModels?: ModelsSettings; mode?: "teach" | "practice" }) {
+export function NewSession({ initialConfigured, initialModels, initialSpeechEngine, mode = "teach" }: { initialConfigured: boolean; initialModels?: ModelsSettings; initialSpeechEngine?: "deepgram" | "local" | "browser"; mode?: "teach" | "practice" }) {
 	const t = useT();
 	const router = useRouter();
 	const languageRequested = useSearchParams()?.get("language") === "1";
@@ -374,6 +377,7 @@ export function NewSession({ initialConfigured, initialModels, mode = "teach" }:
 				onSend={send}
 				mode={mode}
 				initialModels={initialModels}
+				initialSpeechEngine={initialSpeechEngine}
 				language={language}
 				recentSources={<RecentImportedSources />}
 				languageControl={<LanguagePicker value={language} onChange={setLanguage} open={languageOpen}

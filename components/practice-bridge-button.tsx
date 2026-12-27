@@ -65,6 +65,8 @@ export function PracticeBridgeButton({ chatId }: { chatId: string }) {
 			<button
 				type="button"
 				data-testid="practice-this-lesson"
+				aria-label={busy ? t("lang.bridge.preparing") : t("lang.bridge.start")}
+				title={t("lang.bridge.start")}
 				disabled={busy}
 				aria-busy={busy}
 				aria-describedby={error ? `practice-bridge-error-${chatId}` : undefined}
@@ -72,7 +74,7 @@ export function PracticeBridgeButton({ chatId }: { chatId: string }) {
 				className="flex cursor-pointer items-center gap-1.5 rounded-full border border-border/80 px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-wait disabled:opacity-70"
 			>
 				{busy ? <BrailleSpinner className="text-xs" /> : <DumbbellIcon className="size-3.5" aria-hidden />}
-				<span role={busy ? "status" : undefined}>{busy ? t("lang.bridge.preparing") : t("lang.bridge.start")}</span>
+				<span className="hidden sm:inline" role={busy ? "status" : undefined}>{busy ? t("lang.bridge.preparing") : t("lang.bridge.start")}</span>
 			</button>
 			{error && <p id={`practice-bridge-error-${chatId}`} role="alert" className="absolute right-0 top-full z-50 mt-2 w-64 max-w-[calc(100vw-2rem)] rounded-md border border-border bg-background p-3 text-sm text-foreground shadow-md">{error}</p>}
 		</div>

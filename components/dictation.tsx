@@ -408,16 +408,17 @@ async function checkLocalSpeechAvailable(): Promise<boolean> {
 	}
 }
 
-export function useDictation({ append, destination = "primary", disabled = false }: {
+export function useDictation({ append, destination = "primary", disabled = false, initialEngine }: {
 	append: (text: string) => void;
 	/** Explicit destinations never register or consult the core primary target. */
 	destination?: "primary" | "explicit";
 	disabled?: boolean;
+	initialEngine?: "deepgram" | "local" | "browser";
 }): Dictation {
 	const t = useT();
-	const [engine, setEngine] = useState<"deepgram" | "local" | "browser">();
-	const engineRef = useRef<"deepgram" | "local" | "browser" | undefined>(undefined);
-	const localReadyRef = useRef<boolean | null>(null);
+	const [engine, setEngine] = useState<"deepgram" | "local" | "browser" | undefined>(initialEngine);
+	const engineRef = useRef<"deepgram" | "local" | "browser" | undefined>(initialEngine);
+	const localReadyRef = useRef<boolean | null>(initialEngine === "local" ? true : null);
 	const browserRecRef = useRef<BrowserSpeechRecognition | null>(null);
 	const { record, stopRecording, cancelRecording, isStartingRecording } = useSpeech();
 	const primary = destination === "primary";

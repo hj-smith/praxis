@@ -244,3 +244,45 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 }
 
 export const proxySpeech = createSpeechProxy();
+
+let cachedSpeechHealth: { ok: boolean; at: number } | undefined;
+let speechHealthInflight: Promise<boolean> | undefined;
+const SPEECH_HEALTH_TTL_MS = 60_000;
+
+async function probeLocalSpeechHealth(timeoutMs = 350): Promise<boolean> {
+	const base = (process.env.LH_SPEECH_URL ?? "http://127.0.0.1:8765").replace(/\/$/, "");
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		const res = await globalThis.fetch(`${base}/health`, { cache: "no-store", signal: controller.signal });
+		if (!res.ok) return false;
+		const body = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+		return body?.ok !== false;
+	} catch {
+		return false;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** Fast SSR-safe local speech health check with 60s cache so pages can render
+ *  `语音输入 · 本地` on frame 0 without blocking or waiting 7–10s on client probes. */
+export async function isLocalSpeechHealthy(): Promise<boolean> {
+	const now = Date.now();
+	if (cachedSpeechHealth && now - cachedSpeechHealth.at < SPEECH_HEALTH_TTL_MS) {
+		return cachedSpeechHealth.ok;
+	}
+	if (cachedSpeechHealth) {
+		// Stale-while-revalidate: return last truth immediately and refresh in background.
+		if (!speechHealthInflight) {
+			speechHealthInflight = probeLocalSpeechHealth(1_000)
+				.then((ok) => { cachedSpeechHealth = { ok, at: Date.now() }; return ok; })
+				.finally(() => { speechHealthInflight = undefined; });
+		}
+		return cachedSpeechHealth.ok;
+	}
+	speechHealthInflight ??= probeLocalSpeechHealth(350)
+		.then((ok) => { cachedSpeechHealth = { ok, at: Date.now() }; return ok; })
+		.finally(() => { speechHealthInflight = undefined; });
+	return speechHealthInflight;
+}

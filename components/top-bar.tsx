@@ -85,7 +85,7 @@ export function TopBar({
 		<header
 			ref={header}
 			onMouseDown={onMouseDown}
-			className={`${drag ? "lh-drag " : ""}${sidebarToggle ? "" : "lh-native-window-clearance "}lh-top-bar lh-wco-gutter flex h-15 shrink-0 select-none items-center gap-3 border-b border-border px-4 ${className}`}
+			className={`${drag ? "lh-drag " : ""}${sidebarToggle ? "" : "lh-native-window-clearance "}lh-top-bar lh-wco-gutter flex h-15 shrink-0 select-none items-center gap-1.5 border-b border-border px-2.5 sm:gap-3 sm:px-4 ${className}`}
 		>
 			{sidebarToggle && <SidebarToggle />}
 			{children}

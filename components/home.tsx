@@ -36,10 +36,12 @@ import type { ModelsSettings, TurnUsage } from "@/src/core";
 export function Home({
 	initialConfigured,
 	initialModels,
+	initialSpeechEngine,
 	rendering = true,
 }: {
 	initialConfigured: boolean;
 	initialModels?: ModelsSettings;
+	initialSpeechEngine?: "deepgram" | "local" | "browser";
 	/** GRAPH RENDERING off (owner, 2026-10-06): the home's main view is
 	 * the chains view, not the canvas. Read server-side per navigation —
 	 * changing the setting applies on the next visit home. */
@@ -78,6 +80,7 @@ export function Home({
 	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the
 	// topic draft; the strip lives in the stats bar's middle slot.
 	const dictation = useDictation({
+		initialEngine: initialSpeechEngine,
 		// Ref-first: the join reads the mirror so the send resuming after
 		// `await finish()` sees the dictated tail.
 		append: (t) => {

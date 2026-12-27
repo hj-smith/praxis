@@ -486,6 +486,7 @@ export function Chat({
 	initialSessionSettings,
 	initialTurns,
 	initialPricing,
+	initialSpeechEngine,
 	kind = "teach",
 }: {
 	chatId: string;
@@ -518,6 +519,7 @@ export function Chat({
 	initialSessionSettings?: ChatSettings;
 	initialTurns?: TurnUsage[];
 	initialPricing?: SessionPricing;
+	initialSpeechEngine?: "deepgram" | "local" | "browser";
 }) {
 	const t = useT();
 	const { locale } = useI18n();
@@ -1338,6 +1340,7 @@ export function Chat({
 	}, []);
 	useFieldCycle(cycleChatFields);
 	const recording = useDictation({
+		initialEngine: initialSpeechEngine,
 		// Ref-first (see textRef): the join is computed from the mirror so a
 		// send resuming after `await finish()` reads the dictated tail.
 		append: (t) => { if (!pluginOwnsDock) applyText(joinDictation(textRef.current, t)); },
@@ -2246,14 +2249,14 @@ export function Chat({
 								setRenaming(true);
 							}}
 							data-plugin-chrome-title
-							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 text-left font-title text-3xl tracking-tight transition-colors hover:bg-accent"
+							className="lh-no-drag -mx-1.5 min-w-0 flex-1 cursor-text truncate rounded-md px-1.5 text-left font-title text-base tracking-tight transition-colors hover:bg-accent sm:flex-initial sm:shrink sm:text-3xl"
 						>
 							{displayTitle(titleText, kind) || t("main.untitledSession")}
 							</button>
 						</Hint>
 							{/* flex-1 spacer: keeps the chips at the right edge AND stays a
 							    drag surface (no carve-out) — the freed bar is grippable. */}
-							<div className="min-w-4 flex-1" aria-hidden="true" />
+							<div className="hidden min-w-4 flex-1 sm:block" aria-hidden="true" />
 					</>
 					)}
 					{/* The plan chip (owner, plan-placement round): session-level
@@ -2264,6 +2267,7 @@ export function Chat({
 <button
 							type="button"
 							data-testid="plan-chip"
+							aria-label={planProgress ?? t("main.plan")}
 							aria-pressed={routePanelOpen}
 							onClick={(e) => {
 								blurAfterPointerClick(e);
@@ -2271,10 +2275,10 @@ export function Chat({
 								if (window.matchMedia("(min-width: 80rem)").matches) toggleRoutePanel(!routePanelOpen);
 								else setPlanOpen(true);
 							}}
-							className={`lh-no-drag flex min-w-0 max-w-[26rem] cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground ${routePanelOpen ? "border-border bg-accent text-foreground" : "border-border/80"}`}
+							className={`lh-no-drag flex min-w-0 max-w-[26rem] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground sm:px-2.5 sm:py-0.5 ${routePanelOpen ? "border-border bg-accent text-foreground" : "border-border/80"}`}
 						>
 							<WaypointsIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
-							<span className="truncate">{planProgress ?? t("main.plan")}</span>
+							<span className="hidden truncate sm:inline">{planProgress ?? t("main.plan")}</span>
 						</button>
 </Hint>
 					)}
@@ -2282,30 +2286,32 @@ export function Chat({
 						<button
 							type="button"
 							data-testid="lesson-memory-chip"
+							aria-label={t("main.lessonMemory")}
 							aria-pressed={memoryOpen}
 							onClick={(e) => {
 								blurAfterPointerClick(e);
 								setMemoryOpen(true);
 							}}
-							className={`lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground ${memoryOpen ? "border-border bg-accent text-foreground" : "border-border/80"}`}
+							className={`lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground sm:px-2.5 sm:py-0.5 ${memoryOpen ? "border-border bg-accent text-foreground" : "border-border/80"}`}
 						>
 							<BookMarkedIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
-							<span>{t("main.lessonMemory")}</span>
+							<span className="hidden sm:inline">{t("main.lessonMemory")}</span>
 						</button>
 					</Hint>
 					<Hint label={t("main.sessionNotes")} action="toggle-session-notes" side="bottom">
 						<button
 							type="button"
 							data-testid="session-notes-chip"
+							aria-label={t("main.sessionNotes")}
 							aria-pressed={rightPanelSnapshot.visible && rightPanelSnapshot.activeTabId === "notes"}
 							onClick={(e) => {
 								blurAfterPointerClick(e);
 								openSessionNotes({ toggleIfActive: true });
 							}}
-							className={`lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground ${rightPanelSnapshot.visible && rightPanelSnapshot.activeTabId === "notes" ? "border-border bg-accent text-foreground" : "border-border/80"}`}
+							className={`lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground sm:px-2.5 sm:py-0.5 ${rightPanelSnapshot.visible && rightPanelSnapshot.activeTabId === "notes" ? "border-border bg-accent text-foreground" : "border-border/80"}`}
 						>
 							<NotebookPenIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
-							<span>{t("main.sessionNotes")}</span>
+							<span className="hidden sm:inline">{t("main.sessionNotes")}</span>
 						</button>
 					</Hint>
 					{!rightPanelSnapshot.visible && rightPanelSnapshot.tabs.length > 0 && (
@@ -2342,7 +2348,7 @@ export function Chat({
 							data-testid="phase-chip"
 							data-phase="practice"
 							aria-hidden="true"
-							className="pointer-events-none flex shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground"
+							className="pointer-events-none hidden shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground sm:flex"
 						>
 							<DumbbellIcon className="size-3" />
 							{t("main.practice")}

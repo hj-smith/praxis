@@ -894,7 +894,7 @@ export function GraphChromeRow({
 					{noMatch && (
 						<div className="px-1.5 pt-1 text-[11px] text-muted-foreground">{t("graph.no.matching.nodes")}</div>
 					)}
-					{!!searchChoices?.length && <ul role="listbox" aria-label="图谱搜索结果" className="absolute inset-x-0 top-full mt-1 max-h-72 space-y-0.5 overflow-y-auto rounded-lg border bg-card p-1 shadow-lg">
+					{!!searchChoices?.length && <ul role="listbox" aria-label="图谱搜索结果" className="absolute inset-x-0 top-full z-50 mt-1 max-h-72 space-y-0.5 overflow-y-auto rounded-lg border bg-card p-1 shadow-lg">
 						{searchChoices.map(({ id, name, select }, index) => <li key={id} role="option" aria-selected={index === boundedChoice}>
 							<button type="button"
 								className={`block w-full truncate rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent focus-visible:bg-accent ${index === boundedChoice ? "bg-accent font-medium" : ""}`}
@@ -2616,7 +2616,7 @@ export function GraphView({
 					</button>
 				</div>
 				{mobileStatus && <div className="pb-2 md:hidden">{mobileStatus}</div>}
-				<div className="lh-no-drag lh-wco-floating md:pointer-events-none md:absolute md:right-2 md:top-2 md:flex md:max-w-[calc(100%-5.5rem)] md:flex-col md:items-end md:gap-2">
+				<div className="lh-no-drag lh-wco-floating md:pointer-events-none md:absolute md:right-2 md:top-2 md:z-[35] md:flex md:max-w-[calc(100%-5.5rem)] md:flex-col md:items-end md:gap-2">
 				{/* z-20 (2026-09-20): the row paints above the cost number below
 				    it — without this, the later-in-DOM cost control layered over
 				    the settings/coverage dropdowns (owner report), still hoverable

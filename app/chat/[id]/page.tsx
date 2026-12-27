@@ -4,6 +4,7 @@ import { Chat } from "@/components/chat";
 import { slotsConfigured } from "@/src/core";
 import { sourceLessonContext } from "@/src/core/native-messages";
 import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, sessionCost, turnFailure } from "@/src/server";
+import { isLocalSpeechHealthy } from "@/src/server/speech";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +15,7 @@ export default async function ChatPage({
 	params: Promise<{ id: string }>;
 	searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-	const [{ id }, query] = await Promise.all([params, searchParams]);
+	const [{ id }, query, localSpeech] = await Promise.all([params, searchParams, isLocalSpeechHealthy()]);
 	const chat = getChat(id);
 	if (!chat) notFound();
 	// The persistent setup CTA's seed (BYOK, owner 2026-09-22): slotsConfigured
@@ -38,6 +39,7 @@ export default async function ChatPage({
 			initialSessionSettings={chat.settings}
 			initialTurns={chat.turns}
 			initialPricing={sessionCost(chat)}
+			initialSpeechEngine={localSpeech ? "local" : undefined}
 			initialPrompt={typeof query.prompt === "string" ? query.prompt : undefined}
 			graphJourney={parseGraphJourney(query)}
 			lessonSourceId={sourceLessonContext(chat.messages)?.id}

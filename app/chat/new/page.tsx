@@ -1,5 +1,6 @@
 import { NewSession } from "@/components/new-session";
 import { readSettingsRecord } from "@/src/server";
+import { isLocalSpeechHealthy } from "@/src/server/speech";
 import { slotsConfigured } from "@/src/core";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +21,7 @@ export default async function NewSessionPage({
 }: {
 	searchParams: Promise<{ mode?: string; language?: string }>;
 }) {
-	const { mode, language } = await searchParams;
+	const [{ mode, language }, localSpeech] = await Promise.all([searchParams, isLocalSpeechHealthy()]);
 	const languageMode = language === "1";
 	const record = readSettingsRecord();
 	return (
@@ -31,6 +32,7 @@ export default async function NewSessionPage({
 			<NewSession
 				initialConfigured={slotsConfigured(record?.models)}
 				initialModels={record?.models}
+				initialSpeechEngine={localSpeech ? "local" : undefined}
 				mode={mode === "practice" ? "practice" : "teach"}
 			/>
 		</div>

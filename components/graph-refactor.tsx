@@ -25,7 +25,7 @@ export function GraphViewModes({ mode, footprint, onMode, onFootprint, onEdit, o
 	onEdit?: () => void; onAI?: () => void; toolsOnly?: boolean;
 }) {
 	const { t } = useI18n();
-	return <div className={toolsOnly ? "flex min-w-0 flex-wrap items-center gap-2" : "lh-no-drag absolute inset-x-3 top-12 z-[45] hidden min-w-0 flex-wrap items-start gap-1.5 md:flex"}>
+	return <div className={toolsOnly ? "flex min-w-0 flex-wrap items-center gap-2" : "lh-no-drag absolute inset-x-3 top-12 z-[25] hidden min-w-0 flex-wrap items-start gap-1.5 md:flex"}>
 		{!toolsOnly && <div role="group" aria-label={t("graph.refactor.views")} className="flex min-w-0 rounded-lg border bg-card p-0.5 shadow-sm">
 			{graphModes.map((view) => <button key={view} type="button" aria-pressed={view === mode} onClick={() => onMode(view)}
 				className="min-h-9 rounded-md px-1.5 text-xs font-medium hover:bg-accent aria-pressed:bg-primary/10 aria-pressed:text-primary sm:px-2.5">
