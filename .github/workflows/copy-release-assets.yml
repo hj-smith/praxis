@@ -1,0 +1,46 @@
+name: Copy Unchanged Release Assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Source release tag containing unchanged large assets (e.g. v1.0.42)
+        required: true
+        type: string
+      target_tag:
+        description: Target release tag (draft or published) to receive the assets
+        required: true
+        type: string
+      assets:
+        description: Comma-separated asset filenames to copy server-side
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  copy-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mirror unchanged assets between GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          TARGET_TAG: ${{ inputs.target_tag }}
+          ASSETS_CSV: ${{ inputs.assets }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/release-mirror
+          cd /tmp/release-mirror
+          IFS=',' read -ra NAMES <<< "$ASSETS_CSV"
+          for raw in "${NAMES[@]}"; do
+            name="$(echo "$raw" | xargs)"
+            [ -z "$name" ] && continue
+            echo "Downloading $name from $SOURCE_TAG..."
+            gh release download "$SOURCE_TAG" --repo "${GITHUB_REPOSITORY}" --pattern "$name" --dir . --clobber
+            echo "Uploading $name to $TARGET_TAG..."
+            gh release upload "$TARGET_TAG" "$name" --repo "${GITHUB_REPOSITORY}" --clobber
+            rm -f "$name"
+          done
+          echo "Done mirroring unchanged assets to $TARGET_TAG."
