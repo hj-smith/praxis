@@ -109,6 +109,7 @@ function attr(geometry: THREE.BufferGeometry, name: string, data: Float32Array, 
 
 export class PaperGraphSpace {
 	private renderer: THREE.WebGLRenderer;
+	private readonly software: boolean;
 	private camera = new THREE.PerspectiveCamera(46, 1, 0.8, 8500);
 	private controls: CameraControls;
 	private orbit = new SpaceOrbit(this.camera, () => this.visibleView(), (ray, limit) => this.surfaceHit(ray, limit));
@@ -231,7 +232,18 @@ export class PaperGraphSpace {
 		this.uniforms.ground.value = Number(shape === "flat" || shape === "mountain");
 		this.uniforms.brainMix.value = Number(shape === "brain");
 		this.uniforms.lift.value = Number(shape !== "flat");
-		this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+		const options: THREE.WebGLRendererParameters = { antialias: true, alpha: false, powerPreference: "high-performance" };
+		this.renderer = new THREE.WebGLRenderer(options);
+		// Multisampling is particularly expensive on software rasterizers. Only replace
+		// this still-empty context on those machines, before attaching the canvas.
+		const gl = this.renderer.getContext();
+		const debug = gl.getExtension("WEBGL_debug_renderer_info");
+		this.software = !!debug && /swiftshader|llvmpipe|software rasterizer|basic render driver/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL));
+		if (this.software && gl.getContextAttributes()?.antialias) {
+			this.renderer.dispose();
+			this.renderer.forceContextLoss();
+			this.renderer = new THREE.WebGLRenderer({ ...options, antialias: false });
+		}
 		const linearField = this.renderer.extensions.has("OES_texture_float_linear");
 		if (linearField) this.emptyField.minFilter = this.emptyField.magFilter = THREE.LinearFilter;
 		const material = (vertexShader: string, fragmentShader: string) => new THREE.ShaderMaterial({
@@ -330,7 +342,12 @@ export class PaperGraphSpace {
 			attr(shell, "cortexChart", mesh.chart, 2);
 			attr(shell, "grooveDepth", mesh.grooves, 1);
 			attr(shell, "part", mesh.parts, 1);
-			shell.setIndex(new THREE.BufferAttribute(mesh.indexes, 1));
+			// Depth and colour passes share a surface. Picking always uses mesh.indexes.
+			const combined = new Uint16Array(mesh.previewIndexes.length + mesh.indexes.length);
+			combined.set(mesh.previewIndexes);
+			combined.set(mesh.indexes, mesh.previewIndexes.length);
+			shell.setIndex(new THREE.BufferAttribute(combined, 1));
+			shell.setDrawRange(mesh.previewIndexes.length, mesh.indexes.length);
 		}
 		this.geometry = g;
 		this.cortexSight = new Float32Array(g.importance.length * 5);
@@ -1335,10 +1352,22 @@ export class PaperGraphSpace {
 			for (const [buffer, prefix] of this.previewCounts) {
 				buffer.setDrawRange(preview ? 0 : prefix, preview ? prefix : Infinity);
 			}
+			const shellPreview = preview && mix > 0.003;
+			const { previewIndexes, indexes } = this.brainMesh!;
+			this.cortex.geometry.setDrawRange(shellPreview ? 0 : previewIndexes.length,
+				shellPreview ? previewIndexes.length : indexes.length);
+			// The label canvas and the camera stay in CSS pixels at full precision.
+			const normal = Math.min(window.devicePixelRatio || 1, 1.6);
+			const ratio = shellPreview ? Math.min(normal, this.software ? 0.52 : 1) : normal;
+			if (ratio !== this.renderer.getPixelRatio()) {
+				this.uniforms.pixelRatio.value = ratio;
+				this.renderer.setPixelRatio(ratio);
+			}
 			this.updateBrainInterior();
 			this.renderer.render(this.scene, this.camera);
 			this.drawLabels();
-			this.drawDueRims();
+			if (shellPreview) this.dueCanvas.hidden = true;
+			else this.drawDueRims();
 			if (this.drawCalls !== this.renderer.info.render.calls) {
 				this.drawCalls = this.renderer.info.render.calls;
 				this.host.dataset.drawCalls = String(this.drawCalls);
@@ -1611,7 +1640,7 @@ export class PaperGraphSpace {
 		const context = this.context, g = this.geometry!;
 		this.labelsPending = false;
 		// Advance the occlusion work across frames. An unresolved label waits for its surface check.
-		this.sightBudget = 88;
+		this.sightBudget = this.preview ? 16 : 88;
 		const interior = this.brainInterior.size > 0;
 		const mode = interior ? "interior" : detail >= 0.34 ? "nodes" : "regions";
 		if (this.host.dataset.labelMode !== mode) this.host.dataset.labelMode = mode;
@@ -1724,7 +1753,9 @@ export class PaperGraphSpace {
 			}
 		};
 		if (mode !== "regions") {
+			let remaining = this.preview && !interior ? 512 : Infinity;
 			for (const label of this.brainLabels) {
+				if (placed >= limits.maxLabels || remaining-- <= 0) break;
 				if (label.point === this.hovered || interior && !this.brainInterior.has(label.point)) continue;
 				const linked = label.id === paint.selected || this.near.has(label.id) || this.cone.has(label.id);
 				display(label, label.point, linked);
@@ -1733,7 +1764,10 @@ export class PaperGraphSpace {
 			for (const label of this.brainRegions) {
 				const anchor = this.project(label.point), x = anchor.x, y = anchor.y;
 				let best = -1, score = -Infinity;
-				for (const i of label.members!) {
+				const members = label.members!;
+				const step = this.preview ? Math.max(1, Math.ceil(members.length / 32)) : 1;
+				for (let offset = 0; offset < members.length; offset += step) {
+					const i = members[offset]!;
 					if (!paint.active.has(g.ids[i]!)) continue;
 					const face = this.frontness(i);
 					if (face <= 0.08) continue;

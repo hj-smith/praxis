@@ -5,6 +5,7 @@
 	grooves: Float32Array;
 	parts: Float32Array;
 	indexes: Uint16Array;
+	previewIndexes: Uint16Array;
 };
 
 type CortexSampler = {
@@ -19,7 +20,7 @@ export function loadBrainAnatomy() {
 }
 
 async function readBrainAnatomy(): Promise<BrainAnatomy> {
-	const { default: encoded } = await import("./graph-brain-anatomy.asset.ts");
+	const { default: encoded, previewFaces } = await import("./graph-brain-anatomy.asset.ts");
 	const compressed = Uint8Array.from(atob(encoded), (byte) => byte.charCodeAt(0));
 	const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
 	const buffer = await new Response(stream).arrayBuffer();
@@ -52,5 +53,7 @@ async function readBrainAnatomy(): Promise<BrainAnatomy> {
 	const chart = Float32Array.from(coordinates, (value) => value / 65535);
 	const normals = Float32Array.from(sources, (value) => value / 127);
 	const grooves = Float32Array.from(relief, (value) => value / 255);
-	return { mesh: { positions, normals, indexes, chart, parts, grooves }, left: sampler(leftFaces!, 0), right: sampler(rightFaces!, leftFaces!) };
+	const previewBytes = Uint8Array.from(atob(previewFaces), byte => byte.charCodeAt(0));
+	const previewIndexes = new Uint16Array(previewBytes.buffer);
+	return { mesh: { positions, normals, indexes, previewIndexes, chart, parts, grooves }, left: sampler(leftFaces!, 0), right: sampler(rightFaces!, leftFaces!) };
 }

@@ -6,6 +6,17 @@ import { countReachable, buildSpaceGeometry, buildSpaceTerrain, computeGraphSpac
 
 const createdAt = "2026-12-01T00:00:00.000Z";
 const anatomy = await loadBrainAnatomy();
+test("brain motion mesh uses original vertices and covers both hemispheres and the stem", () => {
+	const { previewIndexes, indexes, parts, positions } = anatomy.mesh;
+	assert.ok(previewIndexes.length > 0 && previewIndexes.length < indexes.length / 8);
+	assert.equal(previewIndexes.length % 3, 0);
+	const seen = new Set<number>();
+	for (const i of previewIndexes) {
+		assert.ok(i < positions.length / 3);
+		seen.add(parts[i]!);
+	}
+	assert.deepEqual(seen, new Set([-1, 1, 2]));
+});
 const input: SpaceInput = {
 	nodes: [
 		{ id: "a", name: "甲", createdAt, point: { x: -2, y: 0 }, plate: "p1" },
