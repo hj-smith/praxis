@@ -130,6 +130,11 @@ test("exchanges once, stores only the hash, admits learning routes, and refuses 
 		assert.equal(proxy(request(path, "GET", bearer(token))).headers.get("x-middleware-next"), "1", path);
 	}
 	assert.deepEqual(await health().json(), { ok: true });
+	for (const method of ["GET", "POST"]) {
+		assert.equal(proxy(request("/api/tonight", method, bearer(token))).headers.get("x-middleware-next"), "1");
+		assert.equal(proxy(request("/api/tonight", method)).status, 403);
+	}
+	assert.equal(proxy(request("/api/tonight", "DELETE", bearer(token))).status, 403);
 	for (const [method, path] of [
 		["GET", "/api/settings"], ["GET", "/api/models"], ["GET", "/api/model-services"],
 		["GET", "/api/claude-code"], ["GET", "/api/antigravity"], ["PUT", "/api/settings/models"],
