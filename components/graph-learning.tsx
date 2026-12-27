@@ -290,7 +290,7 @@ export function GraphLearningDrawer({ node, canLearn, known, knownBusy, routeOpe
 	const moveLevel = (step: number) => setLevel((current) => Math.min(2, Math.max(0, current + step)) as DrawerLevel);
 	const height = keyboard ? Math.max(160, keyboard.height - 58) : level === 1 ? "min(52dvh, calc(100% - 3.75rem))"
 		: level === 2 ? "min(85dvh, calc(100% - 3.75rem))" : undefined;
-	return <aside data-testid="graph-node-detail" data-node-id={node.id} data-learn-stage={stage} data-level={level}
+	return <aside data-graph-label-obstacle data-testid="graph-node-detail" data-node-id={node.id} data-learn-stage={stage} data-level={level}
 		aria-label={node.name}
 		style={{ "--drawer-height": height, "--drawer-bottom": keyboard ? `${keyboard.inset}px` : undefined } as React.CSSProperties}
 		className={`lh-no-drag absolute inset-x-0 bottom-[var(--drawer-bottom,0px)] z-30 flex h-[var(--drawer-height,auto)] max-h-[calc(100%-3.75rem)] flex-col rounded-t-2xl border bg-card text-left shadow-lg sm:inset-x-auto sm:right-3 sm:bottom-auto sm:h-fit sm:w-[min(23.5rem,42%)] sm:rounded-xl ${routeOpen ? "sm:top-[6.5rem] sm:max-h-[calc(100%-7.25rem)]" : "sm:top-14 sm:max-h-[calc(100%-4.25rem)]"}`}>

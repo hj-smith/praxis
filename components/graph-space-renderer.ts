@@ -55,8 +55,8 @@ const ease = (value: number) => value * value * (3 - 2 * value);
 const DAY = 86_400_000;
 const BRIDGE_STEPS = 24;
 const UP = new THREE.Vector3(0, 1, 0);
-const ANGLE = { flat: 0.0001, mountain: 1.02, stars: 1.10, brain: 1.00 } as const;
-const BRAIN_AZIMUTH = 1.28;
+const ANGLE = { flat: 0.0001, mountain: 1.02, stars: 1.10, brain: 0.90 } as const;
+const BRAIN_AZIMUTH = 0.26;
 const BRAIN_TURN_MS = 1700;
 const BRAIN_CLOSE_DETAIL = 0.77;
 const BRAIN_CLOSE_POINTS = 96;
@@ -1316,7 +1316,7 @@ export class PaperGraphSpace {
 		if (layout) {
 			const { left, top } = this.host.getBoundingClientRect();
 			const controls = layout.querySelectorAll(
-				'[data-testid="graph-tools-panel"], [data-testid="graph-mobile-toolbar"], [data-testid^="terrain-timeline"], :scope > .lh-no-drag > :is([role="group"], select, button)',
+				'[data-testid="graph-tools-panel"], [data-testid="graph-mobile-toolbar"], [data-testid^="terrain-timeline"], [data-testid="graph-node-detail"], [data-testid="graph-region-sidebar"], :scope > .lh-no-drag > :is([role="group"], select, button)',
 			);
 			for (const control of controls) {
 				const { x, y, width, height } = control.getBoundingClientRect();

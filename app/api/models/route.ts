@@ -12,6 +12,16 @@ const headers = { "Cache-Control": "no-store" };
 export async function GET(request?: Request) {
 	try {
 		const force = Boolean(request && new URL(request.url, "http://localhost").searchParams.get("refresh") === "1");
+		const warm = !force ? modelCatalog() : null;
+		if (warm && warm.models.length > 0) {
+			// Return the warm catalog immediately so page mounts never stall on
+			// upstream gateway/CLI discovery; refresh stale entries in background.
+			void Promise.all([
+				refreshConnectionCatalog(),
+				refreshGatewayModels({ force: false, awaitRefresh: false, timeoutMs: 3_000 }),
+			]).catch(() => {});
+			return Response.json(warm, { headers });
+		}
 		await Promise.all([
 			refreshConnectionCatalog(),
 			refreshGatewayModels({ force, awaitRefresh: true, timeoutMs: 3_000 }),

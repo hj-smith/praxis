@@ -1,7 +1,7 @@
 "use client";
 
 import { FeedbackEntry, FeedbackProvider } from "@/components/feedback";
-import { useT, englishT, type T } from "@/lib/i18n";
+import { useI18n, useT, englishT, type T } from "@/lib/i18n";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { activeSourceOrganization, buildSessionTree, flattenSessionTree, placementOf, type SourceFolder, type SessionTreeNode } from "@/src/core";
+import { formatSourceDisplayTitle } from "@/src/core/source-study";
 import { useSourceDirectory } from "@/components/source-directory";
 import { NewFolderRow, SidebarFolderRow, SidebarFolderRule, SIDEBAR_COMPACT_ROW, sidebarNameFont, sidebarRail, sidebarRowBox, useOpenFolders, useSidebarDrop } from "@/components/sidebar-folders";
 import { useAppearance } from "@/components/settings/appearance";
@@ -371,6 +372,10 @@ export function SessionRow({
 	onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
 	const t = useT();
+	const { locale } = useI18n();
+	const formattedFileNames = chat.fileNames?.length
+		? chat.fileNames.map((name) => formatSourceDisplayTitle(name, { locale })).join(" · ")
+		: "";
 	return (
 		<div className="flex min-w-0 items-center">
 		<button
@@ -390,8 +395,8 @@ export function SessionRow({
 			<SessionStatus busy={chat.busy || chat.compacting} />
 			<span className="min-w-0 flex-1">
 				<span className={cn("block truncate", sidebarNameFont(compact))}>{displayTitle(chat.title, chat.kind) || t("main.untitledSession")}</span>
-				{chat.fileNames?.length ? <span className="block truncate text-xs text-muted-foreground"
-					title={chat.fileNames.join(" · ")} data-testid="session-file-names">{chat.fileNames.join(" · ")}</span> : null}
+				{formattedFileNames ? <span className="block truncate text-xs text-muted-foreground"
+					title={chat.fileNames!.join(" · ")} data-testid="session-file-names">{formattedFileNames}</span> : null}
 				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat, t)}</span>}
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —

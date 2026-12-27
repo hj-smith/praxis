@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { BookOpenIcon } from "lucide-react";
 import { messageAnchorId, type RecallResult } from "@/src/core";
+import { formatSourceDisplayTitle } from "@/src/core/source-study";
 import { FilePathChip } from "@/components/file-path-chip";
 import { SourcePreviewDrawer } from "@/components/source-preview-drawer";
 import { useI18n, useT, type T } from "@/lib/i18n";
@@ -39,7 +40,7 @@ export function RecallSource({ result }: { result: RecallResult }) {
 			<span>{t("recall.source")}:</span>
 			{location && "filePath" in location ? (
 				<>
-					<FilePathChip path={location.filePath} className="text-xs" />
+					<FilePathChip path={location.filePath} displayLabel={formatSourceDisplayTitle(location.filePath, { locale })} className="text-xs" />
 					{location.page !== undefined && <span>{t("recall.page", { n: location.page })}</span>}
 					{location.heading && <span className="break-words">{location.heading}</span>}
 					<button

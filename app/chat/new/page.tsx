@@ -22,13 +22,15 @@ export default async function NewSessionPage({
 }) {
 	const { mode, language } = await searchParams;
 	const languageMode = language === "1";
+	const record = readSettingsRecord();
 	return (
 		<div
 			data-language-session={languageMode ? "true" : undefined}
 			className="contents [&[data-language-session=true]_[data-testid=recent-imported-sources]]:hidden [&:has([data-language-picker-open=true])_[data-testid=recent-imported-sources]]:hidden"
 		>
 			<NewSession
-				initialConfigured={slotsConfigured(readSettingsRecord()?.models)}
+				initialConfigured={slotsConfigured(record?.models)}
+				initialModels={record?.models}
 				mode={mode === "practice" ? "practice" : "teach"}
 			/>
 		</div>

@@ -89,6 +89,7 @@ import {
 	type LhMessage,
 	type ModelCatalogResponse,
 	type ModelSlotName,
+	type ModelsSettings,
 } from "@/src/core";
 import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
 import { PlanMarginalia, PlanWindow, planExists, usePlanProgressLabel } from "@/components/plan-window";
@@ -481,6 +482,10 @@ export function Chat({
 	initiallyCompacting = false,
 	initialArchivedAt,
 	initialConfigured = false,
+	initialModels,
+	initialSessionSettings,
+	initialTurns,
+	initialPricing,
 	kind = "teach",
 }: {
 	chatId: string;
@@ -509,6 +514,10 @@ export function Chat({
 	 *  it (BYOK, owner 2026-09-22). The server gate stays the truth; this
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
+	initialModels?: ModelsSettings;
+	initialSessionSettings?: ChatSettings;
+	initialTurns?: TurnUsage[];
+	initialPricing?: SessionPricing;
 }) {
 	const t = useT();
 	const { locale } = useI18n();
@@ -997,7 +1006,10 @@ export function Chat({
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const catalogRef = useRef(catalog);
 	catalogRef.current = catalog;
-	const [selectedModel, setSelectedModel] = useState<string | undefined>();
+	const [selectedModel, setSelectedModel] = useState<string | undefined>(() => {
+		const m = initialSessionSettings?.model ?? initialModels?.strong?.model;
+		return m?.provider && m?.id ? `${m.provider}:${m.id}` : undefined;
+	});
 	const [provisionalModelDismissed, setProvisionalModelDismissed] = useState(false);
 	const provisionalModel = useMemo(
 		() =>
@@ -1729,8 +1741,8 @@ export function Chat({
 	// refreshed when the local stream settles (each turn appends to the log
 	// server-side), and kept fresh by syncFromServer whenever it already
 	// fetches the record. No turns yet → the bar renders "—" everywhere.
-	const [turns, setTurns] = useState<TurnUsage[]>([]);
-	const [pricing, setPricing] = useState<SessionPricing | undefined>();
+	const [turns, setTurns] = useState<TurnUsage[]>(() => initialTurns ?? []);
+	const [pricing, setPricing] = useState<SessionPricing | undefined>(initialPricing);
 	// The per-chat model control state (model-picker writes via PUT; the
 	// record is the source of truth, lifted here so the stats bar re-renders).
 	// The dock's reserved tail height (DockOverlay reports it; the spacer at
@@ -2761,6 +2773,8 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
+					initialModels={initialModels}
+					initialSessionSettings={initialSessionSettings}
 					provisionalModel={provisionalModel}
 					onOpenProvisionalModel={() => {
 						setProvisionalModelDismissed(true);
@@ -3150,6 +3164,8 @@ export function DockOverlay({
 	onSubmitAnswer,
 	chatId,
 	onModelChange,
+	initialModels,
+	initialSessionSettings,
 	provisionalModel,
 	onOpenProvisionalModel,
 	onReserve,
@@ -3219,6 +3235,8 @@ export function DockOverlay({
 	/** The model control's pass-through (the stats bar hosts it). */
 	chatId: string;
 	onModelChange: (model: string | undefined) => void;
+	initialModels?: ModelsSettings;
+	initialSessionSettings?: ChatSettings;
 	provisionalModel?: ProvisionalModelDisplay | null;
 	onOpenProvisionalModel?: () => void;
 	/** Reports the dock's settled height (block + gradient), and on a
@@ -3834,6 +3852,8 @@ export function DockOverlay({
 							dictationSlot={dictationSlot}
 							chatId={chatId}
 							onModelChange={onModelChange}
+							initialModels={initialModels}
+							initialSessionSettings={initialSessionSettings}
 						/>
 						{provisionalModel && (
 							<div

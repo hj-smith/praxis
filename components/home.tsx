@@ -25,7 +25,7 @@ import { RecentImportedSources } from "@/components/graph-learning";
 import { TodayPanel } from "@/components/today-panel";
 import { LibraryHost } from "@/components/library-host"; // [recall]
 import { openLibrary } from "@/components/library-events";
-import type { TurnUsage } from "@/src/core";
+import type { ModelsSettings, TurnUsage } from "@/src/core";
 
 /**
  * Home — the knowledge graph is the main view, full-bleed edge to edge
@@ -35,9 +35,11 @@ import type { TurnUsage } from "@/src/core";
  */
 export function Home({
 	initialConfigured,
+	initialModels,
 	rendering = true,
 }: {
 	initialConfigured: boolean;
+	initialModels?: ModelsSettings;
 	/** GRAPH RENDERING off (owner, 2026-10-06): the home's main view is
 	 * the chains view, not the canvas. Read server-side per navigation —
 	 * changing the setting applies on the next visit home. */
@@ -297,7 +299,8 @@ export function Home({
 					    while the RIGHT keeps the strong-slot control (fix wave: the
 					    pills write /api/settings/models). */}
 					<StatsBar
- purpose={mode === "practice" ? "practice" : "teaching"}
+						purpose={mode === "practice" ? "practice" : "teaching"}
+						initialModels={initialModels}
 						dictationSlot={<DictationBar dictation={dictation} disabled={busy} />}
 						turns={[] as TurnUsage[]}
 						leadingSlot={

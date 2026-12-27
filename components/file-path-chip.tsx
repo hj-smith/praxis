@@ -27,15 +27,18 @@ function fileIcon(label: string) {
 
 export interface FilePathChipProps {
 	path: string;
+	/** Optional localized display label; falls back to filePathLabel(path). */
+	displayLabel?: string;
 	/** Editors can make the chip atomic; transcript renderers can omit this. */
 	contentEditable?: false;
 	className?: string;
 }
 
 /** Pure presentation: no links, open actions, HTML injection or path probing. */
-export function FilePathChip({ path, contentEditable, className }: FilePathChipProps) {
-	const label = filePathLabel(path);
-	const Icon = isDirectoryReference(path) ? Folder : fileIcon(label);
+export function FilePathChip({ path, displayLabel, contentEditable, className }: FilePathChipProps) {
+	const rawLabel = filePathLabel(path);
+	const label = displayLabel?.trim() || rawLabel;
+	const Icon = isDirectoryReference(path) ? Folder : fileIcon(rawLabel);
 	return (
 		<span
 			role="img"

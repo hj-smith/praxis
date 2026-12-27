@@ -156,7 +156,8 @@ export function GraphPaperSpace(props: Props) {
 		observer.observe(canvas);
 		for (const control of controls) observer.observe(control);
 		measure();
-		return () => observer.disconnect();
+		const raf = requestAnimationFrame(measure);
+		return () => { cancelAnimationFrame(raf); observer.disconnect(); };
 	});
 
 	const counts = computeSpaceStageCounts(props.paint.active, props.paint.states, props.viewingHistory ? undefined : props.paint.due);

@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { Chat } from "@/components/chat";
 import { slotsConfigured } from "@/src/core";
 import { sourceLessonContext } from "@/src/core/native-messages";
-import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
+import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, sessionCost, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +34,10 @@ export default async function ChatPage({
 				initialMessages={chat.messages}
 			initialError={turnFailure(chat.id)}
 			initialConfigured={slotsConfigured(record?.models)}
+			initialModels={record?.models}
+			initialSessionSettings={chat.settings}
+			initialTurns={chat.turns}
+			initialPricing={sessionCost(chat)}
 			initialPrompt={typeof query.prompt === "string" ? query.prompt : undefined}
 			graphJourney={parseGraphJourney(query)}
 			lessonSourceId={sourceLessonContext(chat.messages)?.id}

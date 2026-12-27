@@ -375,6 +375,28 @@ function browserSpeechCtor(): BrowserSpeechCtor | null {
 	return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
+const DICTATION_ENGINE_STORAGE_KEY = "lh:dictation-engine:v1";
+let cachedDictationEngine: "deepgram" | "local" | "browser" | undefined;
+
+function readCachedDictationEngine(): "deepgram" | "local" | "browser" | undefined {
+	if (cachedDictationEngine) return cachedDictationEngine;
+	if (typeof window === "undefined") return undefined;
+	try {
+		const v = window.sessionStorage.getItem(DICTATION_ENGINE_STORAGE_KEY);
+		if (v === "local" || v === "deepgram" || v === "browser") {
+			cachedDictationEngine = v;
+			return v;
+		}
+	} catch { /* ignore */ }
+	return undefined;
+}
+
+function writeCachedDictationEngine(engine: "deepgram" | "local" | "browser"): void {
+	cachedDictationEngine = engine;
+	if (typeof window === "undefined") return;
+	try { window.sessionStorage.setItem(DICTATION_ENGINE_STORAGE_KEY, engine); } catch { /* ignore */ }
+}
+
 async function checkLocalSpeechAvailable(): Promise<boolean> {
 	try {
 		const health = await fetch("/api/speech/health");
@@ -877,11 +899,18 @@ export function useDictation({ append, destination = "primary", disabled = false
 	// cancels the actual recording owner rather than the focused widget.
 	useEffect(() => {
 		let alive = true;
+		const cached = readCachedDictationEngine();
+		if (cached) {
+			if (cached === "local") localReadyRef.current = true;
+			engineRef.current = cached;
+			setEngine(cached);
+		}
 		void (async () => {
 			if (await checkLocalSpeechAvailable()) {
 				if (!alive) return;
 				localReadyRef.current = true;
 				engineRef.current = "local";
+				writeCachedDictationEngine("local");
 				setEngine("local");
 				return;
 			}
@@ -891,11 +920,13 @@ export function useDictation({ append, destination = "primary", disabled = false
 				await warmTokens.mint();
 				if (!alive) return;
 				engineRef.current = "deepgram";
+				writeCachedDictationEngine("deepgram");
 				setEngine("deepgram");
 			} catch {
 				if (!alive) return;
 				if (browserSpeechCtor()) {
 					engineRef.current = "browser";
+					writeCachedDictationEngine("browser");
 					setEngine("browser");
 				}
 			}

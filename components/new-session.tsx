@@ -22,7 +22,7 @@ import { ComposerActions, NodePickerControl } from "@/components/composer-action
 import { SessionStarter } from "@/components/start-session";
 import { RecentImportedSources } from "@/components/graph-learning";
 import { LanguagePicker, readLanguagePreference } from "@/components/language/language-picker";
-import type { GraphSnapshot, LanguageContext } from "@/src/core";
+import type { GraphSnapshot, LanguageContext, ModelsSettings } from "@/src/core";
 
 /** The draft's pick set (owner round 10): the SAME shape the home pick
  *  bar lifts — resolved nodes as the learner SAW them at pick time. */
@@ -95,6 +95,7 @@ export function DraftShell({
 	language,
 	languageControl,
 	recentSources,
+	initialModels,
 }: {
 	busy: boolean;
 	text: string;
@@ -102,6 +103,7 @@ export function DraftShell({
 	onSend: (captureImages?: CaptureClipboardSubmission) => void;
 	startError?: boolean | string | null;
 	pickerError?: string | null;
+	initialModels?: ModelsSettings;
 	/** The practice draft (owner, 2026-10-04): ?mode=practice — the
 	 *  created session carries kind:"practice" and the copy changes
 	 *  (the practice agent opens; no probing). */
@@ -239,6 +241,7 @@ export function DraftShell({
 									/>
 								</div>
 								<StatsBar
+									initialModels={initialModels}
 									dictationSlot={<DictationBar dictation={dictation} disabled={busy} />}
 									turns={[]}
 								/>
@@ -262,7 +265,7 @@ export function DraftShell({
 	);
 }
 
-export function NewSession({ initialConfigured, mode = "teach" }: { initialConfigured: boolean; mode?: "teach" | "practice" }) {
+export function NewSession({ initialConfigured, initialModels, mode = "teach" }: { initialConfigured: boolean; initialModels?: ModelsSettings; mode?: "teach" | "practice" }) {
 	const t = useT();
 	const router = useRouter();
 	const languageRequested = useSearchParams()?.get("language") === "1";
@@ -370,6 +373,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				onChange={applyText}
 				onSend={send}
 				mode={mode}
+				initialModels={initialModels}
 				language={language}
 				recentSources={<RecentImportedSources />}
 				languageControl={<LanguagePicker value={language} onChange={setLanguage} open={languageOpen}

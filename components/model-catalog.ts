@@ -26,6 +26,28 @@ const CATALOG_STALE_MS = 30_000;
 const catalogReaders = new Set<() => void>();
 const publishCatalog = () => { for (const reader of catalogReaders) reader(); };
 
+const CATALOG_STORAGE_KEY = "lh:model-catalog:v1";
+
+function readCachedCatalog(): ModelCatalogResponse | undefined {
+	if (catalogCache) return catalogCache;
+	if (typeof window === "undefined") return undefined;
+	try {
+		const raw = window.sessionStorage.getItem(CATALOG_STORAGE_KEY);
+		if (!raw) return undefined;
+		const parsed = JSON.parse(raw) as ModelCatalogResponse;
+		if (parsed && Array.isArray(parsed.models)) {
+			catalogCache = parsed;
+			return parsed;
+		}
+	} catch { /* ignore storage errors */ }
+	return undefined;
+}
+
+function writeCachedCatalog(catalog: ModelCatalogResponse): void {
+	if (typeof window === "undefined") return;
+	try { window.sessionStorage.setItem(CATALOG_STORAGE_KEY, JSON.stringify(catalog)); } catch { /* ignore */ }
+}
+
 function fetchCatalog(revalidate = false): void {
 	if (revalidate) { catalogGeneration++; catalogInflight = undefined; }
 	if (catalogInflight) return;
@@ -39,6 +61,7 @@ function fetchCatalog(revalidate = false): void {
 				catalogCache = c;
 				catalogError = null;
 				catalogFetchedAt = Date.now();
+				writeCachedCatalog(c);
 				publishCatalog();
 			}
 		})
@@ -59,6 +82,8 @@ export async function refreshRemoteModelCatalog() {
 		catalogInflight = undefined;
 		catalogCache = catalog;
 		catalogError = null;
+		catalogFetchedAt = Date.now();
+		writeCachedCatalog(catalog);
 		publishCatalog();
 	} else {
 		// A settings/connection change superseded this response. Re-read the
@@ -71,6 +96,10 @@ export async function refreshRemoteModelCatalog() {
 export function useModelCatalog(): { catalog: ModelCatalogResponse | undefined; error: string | null; refresh: () => void } {
 	const [snapshot, setSnapshot] = useState(() => ({ catalog: catalogCache, error: catalogError }));
 	useEffect(() => {
+		const cached = readCachedCatalog();
+		if (cached && snapshot.catalog !== cached) {
+			setSnapshot({ catalog: cached, error: catalogError });
+		}
 		const first = catalogReaders.size === 0;
 		const read = () => setSnapshot({ catalog: catalogCache, error: catalogError });
 		catalogReaders.add(read);

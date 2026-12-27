@@ -42,13 +42,29 @@ export function catalogLimits(catalog: Pick<ModelCatalogResponse, "models">): Ma
  * changing the new-session default. Unpicked reads "—" (the
  * no-factory-fallback language: the UI never presents a default model).
  */
-export function ModelControl({ chatId, onModelChange, purpose = "teaching" }: { chatId?: string; onModelChange?: (model: string | undefined) => void; purpose?: "teaching" | "practice" | "language" }) {
+export function ModelControl({
+	chatId,
+	onModelChange,
+	purpose = "teaching",
+	initialModels,
+	initialSessionSettings,
+}: {
+	chatId?: string;
+	onModelChange?: (model: string | undefined) => void;
+	purpose?: "teaching" | "practice" | "language";
+	initialModels?: ModelsSettings;
+	initialSessionSettings?: ChatSettings;
+}) {
 	const t = useT();
 	const { catalog, error: catalogError, refresh } = useModelCatalog();
-	const [models, setModels] = useState<ModelsSettings | undefined>();
+	const [models, setModels] = useState<ModelsSettings | undefined>(initialModels);
 	// A successful read with no settings is a legacy session; undefined
 	// means no session record is known yet, not permission to inherit Strong.
-	const [session, setSession] = useState<{ settings?: ChatSettings }>();
+	const [session, setSession] = useState<{ settings?: ChatSettings } | undefined>(() =>
+		chatId && (initialSessionSettings !== undefined || initialModels !== undefined)
+			? { settings: initialSessionSettings }
+			: undefined,
+	);
 	const [open, setOpen] = useState<"model" | "thinking" | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [settingsReadError, setSettingsReadError] = useState<string | null>(null);
