@@ -145,6 +145,34 @@ function listedLanguage(tag: string): string {
 	return exact ? exact.code : base ? base.code : tag;
 }
 
+function languageBase(code: string): string {
+	return code.trim().toLowerCase().split("-")[0] ?? "";
+}
+
+/** Pick a sensible default study language distinct from the explanation language. */
+export function defaultTargetLanguage(nativeCode: string): string {
+	const base = languageBase(nativeCode);
+	if (base === "zh") return "en";
+	if (base === "en") return "zh-CN";
+	return "en";
+}
+
+/** Resolve initial target + explanation language so first-time or polluted
+ * preferences never default to studying the explanation language itself. */
+export function resolveInitialLanguageSelection(
+	saved: LanguageContext | undefined,
+	locale: string,
+	browserLanguage = "en",
+): LanguageContext {
+	const fallbackNative = listedLanguage(locale || browserLanguage || "en");
+	const native = saved?.native?.trim() ? listedLanguage(saved.native) : fallbackNative;
+	const savedTarget = saved?.target?.trim() ? listedLanguage(saved.target) : "";
+	const target = savedTarget && languageBase(savedTarget) !== languageBase(native)
+		? savedTarget
+		: defaultTargetLanguage(native);
+	return { target, native };
+}
+
 export function LanguagePicker({ value, onChange, open, onOpenChange, disabled = false }: {
 	value: LanguageContext | undefined;
 	onChange: (language: LanguageContext | undefined) => void;
@@ -154,11 +182,12 @@ export function LanguagePicker({ value, onChange, open, onOpenChange, disabled =
 }) {
 	const t = useT();
 	const { locale } = useI18n();
-	const [target, setTarget] = useState(value ? value.target : "");
-	const [native, setNative] = useState(value ? value.native : "");
+	const initial = resolveInitialLanguageSelection(value, locale, typeof navigator !== "undefined" ? navigator.language : "en");
+	const [target, setTarget] = useState(value ? value.target : initial.target);
+	const [native, setNative] = useState(value ? value.native : initial.native);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const [side, setSide] = useState<"top" | "bottom">("top");
-	const defaultNative = () => listedLanguage(locale || navigator.language);
+	const defaultNative = () => listedLanguage(locale || (typeof navigator !== "undefined" ? navigator.language : "en"));
 	useLayoutEffect(() => {
 		if (open) {
 			const position = triggerRef.current!.getBoundingClientRect();
@@ -168,10 +197,17 @@ export function LanguagePicker({ value, onChange, open, onOpenChange, disabled =
 	useEffect(() => {
 		if (open) {
 			const last = value ?? readLanguagePreference(localStorage);
-			setTarget(last ? last.target : "");
-			setNative(last ? last.native : defaultNative());
+			const resolved = resolveInitialLanguageSelection(last, locale, typeof navigator !== "undefined" ? navigator.language : "en");
+			setTarget(resolved.target);
+			setNative(resolved.native);
 		}
 	}, [open, value, locale]);
+	const handleNativeChange = (nextNative: string) => {
+		setNative(nextNative);
+		if (languageBase(target) === languageBase(nextNative)) {
+			setTarget(defaultTargetLanguage(nextNative));
+		}
+	};
 	const apply = () => {
 		const language = { target, native: native || defaultNative() };
 		localStorage.setItem(LANGUAGE_STORAGE_KEY, JSON.stringify(language));
@@ -182,18 +218,27 @@ export function LanguagePicker({ value, onChange, open, onOpenChange, disabled =
 		<Popover.Root open={open} onOpenChange={onOpenChange}>
 			<Popover.Trigger asChild>
 				<button ref={triggerRef} type="button" disabled={disabled} data-testid="language-picker"
+					data-language-picker-open={open ? "true" : undefined}
 					className="flex min-h-9 items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">
 					<LanguagesIcon className="size-3.5 text-muted-foreground" aria-hidden />
 					{value ? languageName(value.target) : t("lang.session.language")}
 				</button>
 			</Popover.Trigger>
 			<Popover.Portal>
+				{open && (
+					<div
+						data-testid="language-picker-backdrop"
+						aria-hidden="true"
+						onClick={() => onOpenChange(false)}
+						className="fixed inset-0 z-40 bg-background/90 backdrop-blur-md"
+					/>
+				)}
 				<Popover.Content side={side} align="start" sideOffset={8} collisionPadding={12} avoidCollisions
 					aria-label={t("lang.session.choose")}
-					className="z-50 max-h-[min(36rem,var(--radix-popover-content-available-height))] w-[min(26rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-border bg-background p-4 text-foreground shadow-md">
+					className="z-50 max-h-[min(36rem,var(--radix-popover-content-available-height))] w-[min(26rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-foreground shadow-xl">
 					<div className="space-y-4">
 						<TargetLanguages value={target} onChange={setTarget} />
-						<ExplanationLanguage value={native} onChange={setNative} />
+						<ExplanationLanguage value={native} onChange={handleNativeChange} />
 					</div>
 					<div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
 						<Button type="button" variant="ghost" size="sm" onClick={() => {

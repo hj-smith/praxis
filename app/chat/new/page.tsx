@@ -18,13 +18,19 @@ export const dynamic = "force-dynamic";
 export default async function NewSessionPage({
 	searchParams,
 }: {
-	searchParams: Promise<{ mode?: string }>;
+	searchParams: Promise<{ mode?: string; language?: string }>;
 }) {
-	const { mode } = await searchParams;
+	const { mode, language } = await searchParams;
+	const languageMode = language === "1";
 	return (
-		<NewSession
-			initialConfigured={slotsConfigured(readSettingsRecord()?.models)}
-			mode={mode === "practice" ? "practice" : "teach"}
-		/>
+		<div
+			data-language-session={languageMode ? "true" : undefined}
+			className="contents [&[data-language-session=true]_[data-testid=recent-imported-sources]]:hidden [&:has([data-language-picker-open=true])_[data-testid=recent-imported-sources]]:hidden"
+		>
+			<NewSession
+				initialConfigured={slotsConfigured(readSettingsRecord()?.models)}
+				mode={mode === "practice" ? "practice" : "teach"}
+			/>
+		</div>
 	);
 }

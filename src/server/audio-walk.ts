@@ -38,11 +38,17 @@ import type { RecallDocument } from "../core/recall.ts";
 import { reviewSnapshot, REVIEW_DEFAULTS, type ReviewSnapshot } from "../core/review.ts";
 import type { ResolvedGraphLanguage } from "../core/settings.ts";
 import { resolveGraphLanguage, resolveSlot } from "../core/settings-resolution.ts";
-import { formatSourceDisplayTitle } from "../core/source-study.ts";
+import {
+	cleanSpacedPdfText,
+	formatSourceDisplayTitle,
+	isSpacedLatinCoverNoise,
+	isTruncatedEnglishSentenceHeading,
+} from "../core/source-study.ts";
 import { recallStore } from "../store/recall.ts";
 import { localizeNodesForLanguage, scheduleGraphTranslation } from "./graph-translations.ts";
-import { readLibrarySources } from "./library.ts";
+import { readLibraryDisplayNames, readLibrarySources } from "./library.ts";
 import { reviewView } from "./review.ts";
+import { sourceDisplayName } from "./source-name.ts";
 import { stores } from "./stores.ts";
 
 export interface WalkCheckpointRespondRequest {
@@ -126,18 +132,98 @@ const modelEvalPayloadSchema = Type.Object({
 	hostReply: Type.String({ minLength: 1 }),
 });
 
-async function defaultReadLibraryDocs(graphStore: Pick<GraphStore, "readSources">): Promise<RecallDocument[]> {
+const FILENAME_LIKE_TITLE_RE = /(?:^[A-Za-z]:[\\/]|__|10\.\d{4,9}[/_-]|\.(?:pdf|html?|md|txt|docx?|epub)$)/i;
+
+/** Clean PDF-extracted spaced CJK characters ("《论 自 我 之 审 问》" -> "《论自我之审问》")
+ * and strip spaced-out Latin cover/epigraph noise ("S I N G U L O S D I E S ...") for walk scripts. */
+export function cleanWalkText(text: string, locale: WalkLocale = "zh-CN"): string {
+	return cleanSpacedPdfText(text, { locale });
+}
+
+export function sanitizeWalkLibraryDoc(
+	doc: RecallDocument,
+	locale: WalkLocale = "zh-CN",
+	libraryNames?: Map<string, string>,
+): RecallDocument | null {
+	const cleanedText = cleanWalkText(doc.text, locale);
+	if (!cleanedText) return null;
+
+	const filePath = doc.location && "filePath" in doc.location ? doc.location.filePath : undefined;
+	const rawCleanedTitle = cleanWalkText(doc.title, locale);
+	const titleIsBad =
+		!rawCleanedTitle
+		|| isSpacedLatinCoverNoise(doc.title)
+		|| (locale === "zh-CN" && isTruncatedEnglishSentenceHeading(rawCleanedTitle));
+
+	let nextTitle = rawCleanedTitle;
+	if (titleIsBad) {
+		nextTitle = filePath
+			? sourceDisplayName(filePath, libraryNames ?? readLibraryDisplayNames(), locale)
+			: formatSourceDisplayTitle(rawCleanedTitle, { locale });
+	} else if (FILENAME_LIKE_TITLE_RE.test(rawCleanedTitle)) {
+		nextTitle = filePath
+			? sourceDisplayName(filePath, libraryNames ?? readLibraryDisplayNames(), locale)
+			: formatSourceDisplayTitle(rawCleanedTitle, { locale });
+	}
+
+	return {
+		...doc,
+		title: nextTitle || (filePath ? sourceDisplayName(filePath, libraryNames ?? readLibraryDisplayNames(), locale) : doc.title),
+		text: cleanedText,
+	};
+}
+
+function sanitizeWalkEpisode(episode: WalkEpisode, locale: WalkLocale): WalkEpisode {
+	return {
+		...episode,
+		title: cleanWalkText(episode.title, locale) || episode.title,
+		segments: episode.segments.map((seg) => {
+			if (seg.kind === "dialogue") {
+				return {
+					...seg,
+					text: cleanWalkText(seg.text, locale) || seg.text,
+				};
+			}
+			return {
+				...seg,
+				question: cleanWalkText(seg.question, locale) || seg.question,
+				scaffoldHint: cleanWalkText(seg.scaffoldHint, locale) || seg.scaffoldHint,
+				modelExplanation: cleanWalkText(seg.modelExplanation, locale) || seg.modelExplanation,
+				expectedKeyPoints: seg.expectedKeyPoints
+					.map((kp) => cleanWalkText(kp, locale))
+					.filter((kp) => kp.length > 0),
+				...(seg.sourceRef
+					? {
+						sourceRef: {
+							...seg.sourceRef,
+							title: cleanWalkText(seg.sourceRef.title, locale) || seg.sourceRef.title,
+							snippet: cleanWalkText(seg.sourceRef.snippet, locale) || seg.sourceRef.snippet,
+						},
+					}
+					: {}),
+			};
+		}),
+	};
+}
+
+async function defaultReadLibraryDocs(
+	graphStore: Pick<GraphStore, "readSources">,
+	locale: WalkLocale = "zh-CN",
+): Promise<RecallDocument[]> {
 	const docs: RecallDocument[] = [];
 	const seenFiles = new Set<string>();
+	const libraryNames = readLibraryDisplayNames();
 
 	try {
 		const cached = await recallStore.readIndexAsync();
 		if (cached) {
 			for (const doc of cached.documents) {
 				if (doc.kind !== "source") continue;
-				docs.push({ ...doc, title: formatSourceDisplayTitle(doc.title) });
-				if (doc.location && "filePath" in doc.location) {
-					seenFiles.add(doc.location.filePath);
+				const cleaned = sanitizeWalkLibraryDoc(doc, locale, libraryNames);
+				if (!cleaned) continue;
+				docs.push(cleaned);
+				if (cleaned.location && "filePath" in cleaned.location) {
+					seenFiles.add(cleaned.location.filePath);
 				}
 			}
 		}
@@ -154,13 +240,14 @@ async function defaultReadLibraryDocs(graphStore: Pick<GraphStore, "readSources"
 					const raw = fs.readFileSync(libSource.filePath, "utf8").trim();
 					if (raw) {
 						seenFiles.add(libSource.filePath);
-						docs.push({
+						const cleaned = sanitizeWalkLibraryDoc({
 							kind: "source",
 							id: libSource.id,
-							title: formatSourceDisplayTitle(path.basename(libSource.filePath, ext)),
+							title: sourceDisplayName(libSource.filePath, libraryNames, locale),
 							text: raw.slice(0, 600),
 							location: { filePath: libSource.filePath },
-						});
+						}, locale, libraryNames);
+						if (cleaned) docs.push(cleaned);
 					}
 				} catch {
 					// Unreadable file skipped gracefully.
@@ -179,13 +266,14 @@ async function defaultReadLibraryDocs(graphStore: Pick<GraphStore, "readSources"
 				const raw = fs.readFileSync(note.filePath, "utf8").trim();
 				if (raw) {
 					seenFiles.add(note.filePath);
-					docs.push({
+					const cleaned = sanitizeWalkLibraryDoc({
 						kind: "source",
 						id: note.id,
-						title: formatSourceDisplayTitle(path.basename(note.filePath, ext)),
+						title: sourceDisplayName(note.filePath, libraryNames, locale),
 						text: raw.slice(0, 600),
 						location: { filePath: note.filePath },
-					});
+					}, locale, libraryNames);
+					if (cleaned) docs.push(cleaned);
 				}
 			} catch {
 				// Source file moved since import; skip gracefully.
@@ -450,14 +538,19 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 		const nowMs = nowFn();
 		const graph = loadLocalizedGraph(requestLocale);
 		const review = computeReview(nowMs, graph.nodes);
-		const libraryDocuments = await (deps.readLibraryDocs ?? (() => defaultReadLibraryDocs(deps.graphStore)))();
-		const practicedPaths = practicedSourceSet(deps.graphStore, review);
 		const preferLocale: WalkLocale | undefined =
 			graph.targetLang === "zh-CN" || requestLocale?.toLowerCase().startsWith("zh")
 				? "zh-CN"
 				: requestLocale === "en"
 					? "en"
 					: undefined;
+		const docLocale: WalkLocale = preferLocale ?? "zh-CN";
+		const rawLibraryDocuments = await (deps.readLibraryDocs ?? (() => defaultReadLibraryDocs(deps.graphStore, docLocale)))();
+		const libraryNames = readLibraryDisplayNames();
+		const libraryDocuments = rawLibraryDocuments
+			.map((doc) => sanitizeWalkLibraryDoc(doc, docLocale, libraryNames))
+			.filter((doc): doc is RecallDocument => doc !== null);
+		const practicedPaths = practicedSourceSet(deps.graphStore, review);
 		const { candidates, stats } = planWalkCandidates({
 			propositions: graph.nodes,
 			chains: graph.chains,
@@ -489,18 +582,18 @@ export function createAudioWalkService(deps: AudioWalkServiceDeps) {
 			return graphRouteWalkCandidates(routeIds, nodes, chains);
 		})() : (await getOverview(maxStops, locale)).candidates;
 		if (routeIds && !candidates.length) throw Object.assign(new Error("No remaining graph route stops"), { status: 404 });
-		const fallback = buildDeterministicWalkEpisode({
+		const fallback = sanitizeWalkEpisode(buildDeterministicWalkEpisode({
 			candidates,
 			locale,
 			episodeId: `walk_${nowMs.toString(36)}`,
 			nowIso: new Date(nowMs).toISOString(),
-		});
+		}), locale);
 
 		if (request.fast || !candidates.length) return fallback;
 		const generator = deps.generateEpisodeWithModel ?? defaultGenerateWithModel;
 		const episode = await generator({ candidates, locale, fallback });
 		if (!episode) throw new Error("Audio Walk model returned no episode");
-		return episode;
+		return sanitizeWalkEpisode(episode, locale);
 	}
 
 	async function respondToCheckpoint(request: WalkCheckpointRespondRequest): Promise<WalkCheckpointRespondResult> {

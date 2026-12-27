@@ -3,6 +3,8 @@ import fs from "node:fs/promises";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import path from "node:path";
 import { getGraph } from "../core/graph.ts";
+import type { GraphNode } from "../core/contracts/graph.ts";
+import { hasHanCharacters, nameNeedsZhTranslation } from "../core/graph-translations.ts";
 import type { ChatRecord } from "../core/contracts/chat.ts";
 import type { ChatStore, GraphStore } from "../core/ports.ts";
 import { failedOutputCallIds, userFacingTextOf } from "../core/native-messages.ts";
@@ -10,19 +12,29 @@ import {
 	iterateSourceChunks, searchRecallAsync, tokenize,
 	type Embedder, type RecallDocument, type RecallEmbeddings, type RecallResult,
 } from "../core/recall.ts";
+import type { ResolvedGraphLanguage } from "../core/settings.ts";
+import {
+	cleanSpacedPdfText,
+	formatSourceChapterName,
+	formatSourceDisplayTitle,
+	isSpacedLatinCoverNoise,
+	isTruncatedEnglishSentenceHeading,
+} from "../core/source-study.ts";
 import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
 import { resolvePolicy, type FileAccessPolicy } from "../agent/tools/file-access.ts";
 import { convertPdf } from "../agent/subagents/pdf-ops.ts";
 import { extractOfficePages, ocrPdfImagePages } from "./office-ocr.ts";
 import TurndownService from "turndown";
+import { effectiveGraphLanguage, localizeNodesForLanguage } from "./graph-translations.ts";
 import { indexHtmlSource, libraryTextMarkdown } from "./library-preview.ts";
 import { figuresInSection, formatSourceFigureLines } from "./source-figures.ts";
 import { createRecallStore, recallStore, type RecallCache, type RecallShard } from "../store/recall.ts";
 import { storeFileErrorResponse } from "../store/read-file.ts";
 import { fileAccessPolicy } from "./file-access.ts";
+import { sourceDisplayName } from "./source-name.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import "./keys.ts";
-import { libraryExclusions, readLibrarySources } from "./library.ts";
+import { libraryExclusions, readLibraryDisplayNames, readLibrarySources } from "./library.ts";
 import { piEngineForSpec, piModels } from "../agent/models.ts";
 
 const fingerprint = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -51,7 +63,177 @@ function truncateForEmbedding(text: string, numCtx: number): string {
 }
 
 export interface RecallOptions { limit?: number; deep?: boolean; backgroundVectors?: boolean; localOnly?: boolean }
+export interface RecallSuggestionsOptions { locale?: string | null; acceptLanguage?: string | null }
 export interface RecallEvidence { id: string; score: number; reason: string }
+
+function normalizeSuggestionPath(filePath: string): string {
+	return filePath.replace(/\\/g, "/").trim().toLowerCase();
+}
+
+function suggestionBaseName(filePath: string): string {
+	return (filePath.split(/[\\/]/).pop() ?? filePath).trim().toLowerCase();
+}
+
+const STANDARD_ZH_SECTION_NAMES = new Set(["摘要", "引言", "结果与讨论", "结果", "讨论", "实验方法", "结论", "附录", "参考文献", "致谢"]);
+
+/**
+ * Clean & localize home "你可能想学" recall suggestions for zh-CN:
+ * - Replaces bare truncated English prose headings (e.g. "Mechanistic studies of catalytic reactions have become")
+ *   and PDF cover noise with translated Chinese graph node titles or clean Chinese source display titles.
+ * - Cleans PDF spaced-out CJK/Latin headings & snippets.
+ * - Drops any leftover unlocalized truncated English sentence headings and deduplicates collapsed titles.
+ */
+export function localizeRecallSuggestions(
+	results: readonly RecallResult[],
+	options: {
+		targetLang: ResolvedGraphLanguage;
+		nodes: readonly GraphNode[];
+		sources: ReadonlyArray<{ id: string; filePath: string }>;
+		libraryNames?: Map<string, string>;
+		resolveSourceName?: (filePath: string) => string;
+	},
+): RecallResult[] {
+	if (options.targetLang !== "zh-CN") return [...results];
+
+	const nodesBySourceId = new Map<string, GraphNode[]>();
+	for (const node of options.nodes) {
+		if (!hasHanCharacters(node.name)) continue;
+		for (const point of node.provenance) {
+			const bucket = nodesBySourceId.get(point.chatId) ?? [];
+			bucket.push(node);
+			nodesBySourceId.set(point.chatId, bucket);
+		}
+	}
+
+	const nodesByPath = new Map<string, GraphNode[]>();
+	const nodesByBase = new Map<string, GraphNode[]>();
+	for (const src of options.sources) {
+		const matched = nodesBySourceId.get(src.id);
+		if (!matched?.length) continue;
+		const pKey = normalizeSuggestionPath(src.filePath);
+		const bKey = suggestionBaseName(src.filePath);
+		nodesByPath.set(pKey, [...(nodesByPath.get(pKey) ?? []), ...matched]);
+		nodesByBase.set(bKey, [...(nodesByBase.get(bKey) ?? []), ...matched]);
+	}
+
+	const libraryNames = options.libraryNames ?? readLibraryDisplayNames();
+	const resolveSourceTitle = options.resolveSourceName
+		?? ((filePath: string) => sourceDisplayName(filePath, libraryNames, "zh-CN"));
+
+	const findBestChineseNode = (result: RecallResult): GraphNode | null => {
+		const candidates: GraphNode[] = [];
+		const seen = new Set<string>();
+		const pushList = (list?: readonly GraphNode[]) => {
+			if (!list) return;
+			for (const n of list) {
+				if (seen.has(n.id)) continue;
+				seen.add(n.id);
+				candidates.push(n);
+			}
+		};
+		const prefixId = result.id.split(":")[0];
+		if (prefixId) pushList(nodesBySourceId.get(prefixId));
+		if (result.location && "filePath" in result.location) {
+			pushList(nodesByPath.get(normalizeSuggestionPath(result.location.filePath)));
+			pushList(nodesByBase.get(suggestionBaseName(result.location.filePath)));
+		}
+		if (candidates.length === 0) return null;
+
+		const queryTokens = new Set(tokenize(`${result.title} ${result.snippet}`));
+		let best: GraphNode | null = null;
+		let bestScore = 0;
+		for (const node of candidates) {
+			const nodeTokens = tokenize(`${node.name} ${node.statement} ${node.aliases.join(" ")}`);
+			if (nodeTokens.length === 0) continue;
+			let overlap = 0;
+			for (const tok of new Set(nodeTokens)) {
+				if (queryTokens.has(tok)) overlap++;
+			}
+			const score = overlap / Math.max(1, Math.min(nodeTokens.length, 8));
+			if (score > bestScore) {
+				bestScore = score;
+				best = node;
+			}
+		}
+		return bestScore > 0 ? best : null;
+	};
+
+	const out: RecallResult[] = [];
+	const seenKey = new Set<string>();
+
+	for (const result of results) {
+		const filePath = result.location && "filePath" in result.location ? result.location.filePath : undefined;
+		const cleanedRawTitle = cleanSpacedPdfText(result.title, { locale: "zh-CN" });
+		const cleanedSnippet = cleanSpacedPdfText(result.snippet, { locale: "zh-CN" });
+		const isTruncatedHeading = isTruncatedEnglishSentenceHeading(cleanedRawTitle);
+		const needsReplacement =
+			!cleanedRawTitle
+			|| isSpacedLatinCoverNoise(result.title)
+			|| isTruncatedHeading
+			|| (!hasHanCharacters(cleanedRawTitle) && nameNeedsZhTranslation(cleanedRawTitle));
+
+		let nextTitle = cleanedRawTitle;
+		if (needsReplacement) {
+			const matchedNode = findBestChineseNode(result);
+			const sourceTitle = filePath ? resolveSourceTitle(filePath) : "";
+			if (matchedNode && hasHanCharacters(matchedNode.name)) {
+				nextTitle = matchedNode.name.trim();
+			} else if (sourceTitle && !isTruncatedEnglishSentenceHeading(sourceTitle) && !isSpacedLatinCoverNoise(sourceTitle)) {
+				nextTitle = sourceTitle;
+			} else if (isTruncatedHeading || isSpacedLatinCoverNoise(result.title)) {
+				nextTitle = "";
+			} else {
+				nextTitle = formatSourceDisplayTitle(cleanedRawTitle, { locale: "zh-CN" });
+			}
+		}
+
+		if (!nextTitle || isSpacedLatinCoverNoise(nextTitle) || isTruncatedEnglishSentenceHeading(nextTitle)) {
+			continue;
+		}
+
+		let nextLocation = result.location;
+		if (nextLocation && "filePath" in nextLocation && nextLocation.heading) {
+			const cleanedHeading = cleanSpacedPdfText(nextLocation.heading, { locale: "zh-CN" });
+			if (
+				!cleanedHeading
+				|| isSpacedLatinCoverNoise(nextLocation.heading)
+				|| isTruncatedEnglishSentenceHeading(cleanedHeading)
+				|| cleanedHeading === nextTitle
+			) {
+				const mappedSection = cleanedHeading ? formatSourceChapterName(cleanedHeading, { locale: "zh-CN" }) : "";
+				if (STANDARD_ZH_SECTION_NAMES.has(mappedSection) && mappedSection !== nextTitle) {
+					nextLocation = { ...nextLocation, heading: mappedSection };
+				} else {
+					const { heading: _drop, ...restLoc } = nextLocation;
+					nextLocation = restLoc;
+				}
+			} else if (!hasHanCharacters(cleanedHeading) && nameNeedsZhTranslation(cleanedHeading)) {
+				const mappedSection = formatSourceChapterName(cleanedHeading, { locale: "zh-CN" });
+				if (STANDARD_ZH_SECTION_NAMES.has(mappedSection)) {
+					nextLocation = { ...nextLocation, heading: mappedSection };
+				} else {
+					const { heading: _drop, ...restLoc } = nextLocation;
+					nextLocation = restLoc;
+				}
+			} else {
+				nextLocation = { ...nextLocation, heading: cleanedHeading };
+			}
+		}
+
+		const dedupeKey = `${filePath ? normalizeSuggestionPath(filePath) : result.kind}::${nextTitle}`;
+		if (seenKey.has(dedupeKey)) continue;
+		seenKey.add(dedupeKey);
+
+		out.push({
+			...result,
+			title: nextTitle,
+			snippet: cleanedSnippet || result.snippet,
+			...(nextLocation ? { location: nextLocation } : {}),
+		});
+	}
+
+	return out;
+}
 export type RecallJudge = (query: string, candidates: RecallResult[], signal: AbortSignal) => Promise<RecallEvidence[]>;
 
 export const judgeRecallEvidence: RecallJudge = async (query, candidates, signal) => {
@@ -495,7 +677,18 @@ export function createRecallService(deps: RecallDependencies) {
 		}
 	}
 
-	async function suggestions(limit?: number): Promise<RecallResult[]> {
+	async function suggestions(limit?: number, options?: RecallSuggestionsOptions): Promise<RecallResult[]> {
+		const targetLang = effectiveGraphLanguage(options?.locale, options?.acceptLanguage);
+		const finalize = (rawResults: readonly RecallResult[]): RecallResult[] => {
+			const localized = targetLang === "zh-CN"
+				? localizeRecallSuggestions(rawResults, {
+					targetLang,
+					nodes: localizeNodesForLanguage(getGraph(deps.graphStore as GraphStore).nodes, "zh-CN"),
+					sources: deps.graphStore.readSources(),
+				})
+				: [...rawResults];
+			return limit === undefined ? localized : localized.slice(0, limit);
+		};
 		const current = await readableIndex();
 		const recent = deps.chatStore.listChats().filter((chat) => chat.kind !== "practice").slice(0, 10);
 		if (recent.length === 0) return [];
@@ -507,7 +700,7 @@ export function createRecallService(deps: RecallDependencies) {
 			String(vectorAvailable),
 		].join("\n");
 		if (suggestionsCache && suggestionsCache.index === current && suggestionsCache.key === cacheKey) {
-			return limit === undefined ? suggestionsCache.results : suggestionsCache.results.slice(0, limit);
+			return finalize(suggestionsCache.results);
 		}
 
 		const sourceDocs = current.documents.filter((doc) => doc.kind === "source");
@@ -646,7 +839,7 @@ export function createRecallService(deps: RecallDependencies) {
 		}
 		const sorted = [...candidates.values()].sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
 		suggestionsCache = { index: current, key: cacheKey, results: sorted };
-		return limit === undefined ? sorted : sorted.slice(0, limit);
+		return finalize(sorted);
 	}
 
 	async function feedback(id: string): Promise<void> {

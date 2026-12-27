@@ -49,6 +49,52 @@ const baseName = (p: string) => p.split(/[\\/]/).at(-1) ?? p;
 const FILES_PER_PAGE = 50;
 type LibraryListing = { roots: LibraryRoot[] };
 
+const FORMAT_LABELS: Readonly<Record<string, string>> = {
+	pdf: "PDF",
+	html: "HTML",
+	htm: "HTML",
+	md: "Markdown",
+	markdown: "Markdown",
+	txt: "TXT",
+	docx: "DOCX",
+	doc: "DOC",
+	pptx: "PPTX",
+	ppt: "PPT",
+	xlsx: "XLSX",
+	xls: "XLS",
+	epub: "EPUB",
+	rtf: "RTF",
+	tex: "TeX",
+	csv: "CSV",
+};
+
+function formatDateYmd(date: Date): string {
+	const year = date.getFullYear();
+	const month = String(date.getMonth() + 1).padStart(2, "0");
+	const day = String(date.getDate()).padStart(2, "0");
+	return `${year}-${month}-${day}`;
+}
+
+/** Human-readable metadata for a library file without exposing local drive letters or directory paths. */
+function formatLibraryFileMeta(filePath: string, addedAt?: string | null, mtimeMs?: number): string {
+	const name = baseName(filePath);
+	const extMatch = /\.([A-Za-z0-9]{1,8})$/.exec(name);
+	const extKey = extMatch?.[1]?.toLowerCase() ?? "";
+	const formatLabel = extKey ? (FORMAT_LABELS[extKey] ?? extKey.toUpperCase()) : "";
+
+	const folderDate = /(?:^|[\\/])((?:19|20)\d{2}-\d{2}-\d{2})(?:[\\/]|$)/.exec(filePath)?.[1];
+	let dateLabel = folderDate ?? "";
+	if (!dateLabel && addedAt) {
+		const parsed = Date.parse(addedAt);
+		if (Number.isFinite(parsed)) dateLabel = formatDateYmd(new Date(parsed));
+	}
+	if (!dateLabel && typeof mtimeMs === "number" && Number.isFinite(mtimeMs) && mtimeMs > 86_400_000) {
+		dateLabel = formatDateYmd(new Date(mtimeMs));
+	}
+
+	return [formatLabel, dateLabel].filter(Boolean).join(" · ");
+}
+
 async function readerJson<T>(url: string, options: RequestInit): Promise<T> {
 	const response = await fetch(url, options);
 	if (!response.ok) {
@@ -124,10 +170,10 @@ function FilePicker() {
 		};
 	}, [load]);
 	const files = useMemo(() => {
-		const byPath = new Map<string, { file: LibraryRoot["files"][number]; processing: boolean }>();
+		const byPath = new Map<string, { file: LibraryRoot["files"][number]; processing: boolean; addedAt: string }>();
 		for (const root of roots ?? []) {
 			for (const file of root.files) {
-				const entry = { file, processing: root.status === "scanning" || root.status === "embedding" };
+				const entry = { file, processing: root.status === "scanning" || root.status === "embedding", addedAt: root.addedAt };
 				const existing = byPath.get(file.filePath);
 				if (!existing || existing.file.mtimeMs < file.mtimeMs || (existing.processing && !entry.processing)) byPath.set(file.filePath, entry);
 			}
@@ -136,8 +182,13 @@ function FilePicker() {
 	}, [roots]);
 	const matching = useMemo(() => {
 		const q = query.trim().toLocaleLowerCase();
-		return files.filter(({ file }) => file.filePath.toLocaleLowerCase().includes(q));
-	}, [files, query]);
+		if (!q) return files;
+		return files.filter(({ file }) => {
+			const rawName = baseName(file.filePath).toLocaleLowerCase();
+			const displayName = formatSourceDisplayTitle(baseName(file.filePath), { locale }).toLocaleLowerCase();
+			return rawName.includes(q) || displayName.includes(q);
+		});
+	}, [files, query, locale]);
 	const total = Math.max(1, Math.ceil(matching.length / FILES_PER_PAGE));
 	const current = Math.min(page, total);
 	const shown = matching.slice((current - 1) * FILES_PER_PAGE, current * FILES_PER_PAGE);
@@ -159,14 +210,17 @@ function FilePicker() {
 			{roots && files.length === 0 && <p role="status" className="mt-6 text-muted-foreground">{t(processing ? "read.processing" : "read.noFiles")}</p>}
 			{files.length > 0 && matching.length === 0 && <p className="mt-6 text-muted-foreground">{t("read.noMatch")}</p>}
 			{shown.length > 0 && <ul className="mt-4 divide-y rounded-lg border">
-				{shown.map(({ file, processing }) => (
+				{shown.map(({ file, processing, addedAt }) => {
+					const displayTitle = formatSourceDisplayTitle(baseName(file.filePath), { locale });
+					const metaLabel = formatLibraryFileMeta(file.filePath, addedAt, file.mtimeMs);
+					return (
 					<li key={file.filePath} className="flex items-center gap-2 hover:bg-accent/40">
 						<button type="button" className="flex min-w-0 flex-1 items-start gap-3 px-4 py-2.5 text-left hover:bg-accent" data-testid="reader-file"
 							onClick={() => router.push(sourceReaderHref(file.filePath))}>
 							<FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
 							<span className="min-w-0 flex-1">
-								<span className="block truncate font-medium">{formatSourceDisplayTitle(baseName(file.filePath))}</span>
-								<span className="block truncate text-xs text-muted-foreground">{file.filePath}</span>
+								<span className="block truncate font-medium">{displayTitle}</span>
+								{metaLabel && <span className="block truncate text-xs text-muted-foreground" data-testid="reader-file-meta">{metaLabel}</span>}
 							</span>
 							{file.status === "ready" ? processing && <span className="shrink-0 text-xs text-muted-foreground">{t("read.processing")}</span>
 								: <span className="shrink-0 text-xs text-muted-foreground" title={file.reason}>{t(`recall.library.${file.status}`)}</span>}
@@ -182,7 +236,8 @@ function FilePicker() {
 							</Link>
 						)}
 					</li>
-				))}
+					);
+				})}
 			</ul>}
 			{total > 1 && <nav className="mt-4 flex items-center justify-between text-sm">
 				<button type="button" className="lh-button" disabled={current === 1} onClick={() => setPage(current - 1)}>{t("read.prev")}</button>
@@ -297,7 +352,7 @@ function Reader({ filePath, sourceId, initialPage, highlight, offset, length, no
 					<Link href="/read" className="text-sm text-primary underline underline-offset-4">{t("read.back")}</Link>
 					{node && <Link href={"/?" + new URLSearchParams({ node })} className="text-sm text-primary underline underline-offset-4"
 						data-testid="reader-back-to-graph">{t("graph.week2.backToGraph")}</Link>}
-					<span className="min-w-0 flex-1 truncate font-semibold" title={filePath}>{formatSourceDisplayTitle(preview?.title ?? baseName(filePath))}</span>
+					<span className="min-w-0 flex-1 truncate font-semibold" title={formatSourceDisplayTitle(preview?.title ?? baseName(filePath), { locale })}>{formatSourceDisplayTitle(preview?.title ?? baseName(filePath), { locale })}</span>
 					<div className="flex rounded-md border text-sm" role="group">
 						<button type="button" aria-pressed={bilingual} onClick={() => toggle(true)} className={`px-2.5 py-1 ${bilingual ? "bg-accent font-medium" : "text-muted-foreground"}`}>{t("read.bilingual")}</button>
 						<button type="button" aria-pressed={!bilingual} onClick={() => toggle(false)} className={`px-2.5 py-1 ${!bilingual ? "bg-accent font-medium" : "text-muted-foreground"}`}>{t("read.original")}</button>

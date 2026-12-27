@@ -4,7 +4,7 @@ import type { BrainMesh } from "../src/core/graph-brain-anatomy.ts";
 import { BRAIN_DEPTH, BRAIN_FIELD, BRAIN_FIBER_STEPS, BRAIN_HEIGHT, BRAIN_WIDTH, brainWave } from "../src/core/graph-brain-kernel.ts";
 import { FIRE_HOPS } from "../src/core/graph-learning.ts";
 import { GRAPH_STAGE, graphStarFlags } from "../src/core/graph-star-kernel.ts";
-import { computeGraphSpaceLineage, sampleSpaceTerrain, SPACE_HEIGHT, TERRAIN_SIZE, terrainExtent, type SpaceChain, type SpaceGeometry, type SpaceInk, type SpaceShape } from "../src/core/graph-space-kernel.ts";
+import { buildSpaceSourcePalette, computeGraphSpaceLineage, computeSpaceLabelSafeRect, isLabelBoxInSafeRect, sampleSpaceTerrain, SPACE_HEIGHT, TERRAIN_SIZE, terrainExtent, type SpaceChain, type SpaceGeometry, type SpaceInk, type SpaceShape } from "../src/core/graph-space-kernel.ts";
 import type { NodeLearnState, TerrainMemoryBand } from "../src/core/graph-terrain.ts";
 import { CortexSurface, NO_HIT, SpaceOrbit } from "./graph-space-orbit";
 import { brainDepthFragment, brainFragment, brainVertex, fiberFragment, fiberVertex, lineFragment, lineVertex, pointFragment, pointVertex, washFragment, washVertex } from "./graph-space-shaders";
@@ -22,6 +22,7 @@ export type SpacePaint = {
 	activity: Readonly<Record<string, number>>;
 	births: ReadonlyMap<string, number>;
 	sources: ReadonlyMap<string, string>;
+	sourceLabels?: ReadonlyMap<string, string>;
 	chains: readonly SpaceChain[];
 	at: number;
 	beat: { at: number; began: number; duration: number; nodeIds: ReadonlySet<string>; reviews: ReadonlySet<string>; lessons: ReadonlySet<string> } | null;
@@ -76,6 +77,14 @@ export function brainLabelLimits(viewportWidth: number) {
 	return { maxLabels: 24, maxWidth: 268, margin: 4 };
 }
 
+function domainHexColor(domain: number, ink: ReturnType<typeof palette>, dark: boolean): string {
+	if (domain <= 0) return ink.text;
+	if (domain === 1) return ink.secondaryInk;
+	const hue = DOMAIN_HUES[(domain - 1) % DOMAIN_HUES.length]! + Math.floor((domain - 1) / DOMAIN_HUES.length) * 0.05;
+	const temp = new THREE.Color().setHSL(hue % 1, dark ? 0.56 : 0.52, dark ? 0.72 : 0.36, THREE.SRGBColorSpace);
+	return `#${temp.getHexString()}`;
+}
+
 function setDomainColor(target: THREE.Color, domain: number, ink: ReturnType<typeof palette>, dark: boolean) {
 	if (domain === 1) target.set(ink.secondaryInk);
 	else {
@@ -83,12 +92,6 @@ function setDomainColor(target: THREE.Color, domain: number, ink: ReturnType<typ
 		target.setHSL(hue % 1, dark ? 0.52 : 0.46, dark ? 0.68 : 0.38, THREE.SRGBColorSpace);
 	}
 	target.convertLinearToSRGB();
-}
-
-function sourceHue(id: string) {
-	let hash = 2166136261;
-	for (const char of id) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-	return (hash >>> 0) / 4294967296;
 }
 
 function texture(data: Float32Array) {
@@ -162,6 +165,7 @@ export class PaperGraphSpace {
 	private peaks = new Set<number>();
 	private labelBoxes: LabelBox[] = Array.from({ length: 40 }, () => ({ x: 0, y: 0, w: 0, h: 0 }));
 	private labelObstacles: LabelBox[] = [];
+	private sourceColors = new Map<string, string>();
 	private cone = new Set<string>();
 	private near = new Set<string>();
 	private selectedPlate = new Set<string>();
@@ -522,6 +526,10 @@ export class PaperGraphSpace {
 		this.uniforms.cursor.value = (paint.at - this.datum + 0.01) / DAY;
 		const weight = (id: string) => !paint.selected || this.cone.has(id) ? 1 : this.near.has(id) ? 0.90 : this.selectedPlate.has(id) ? 0.80 : 0.32;
 		const growthColor = new THREE.Color(ink.selectInk);
+		const sourcePalette = paint.ink === "source"
+			? buildSpaceSourcePalette(paint.active, paint.sources, paint.sourceLabels, paint.dark)
+			: null;
+		this.sourceColors = sourcePalette ? sourcePalette.colorBySource : new Map();
 		for (const [i, id] of g.ids.entries()) {
 			const node = i < g.importance.length, region = regions.get(i);
 			const learn = paint.states.get(id);
@@ -532,8 +540,15 @@ export class PaperGraphSpace {
 			const priority = id === paint.selected ? 2 : paint.highlighted.has(id) || !node && !region && this.cone.has(id) ? 1 : 0;
 			const onMap = node ? paint.active.has(id) : (region?.kind === "plate" && paint.active.size === g.importance.length) || chains.has(id);
 			const visibility = paint.visible.has(id) || priority || this.cone.has(id) || (!node && onMap) ? 1 : 0.17;
-			const opacity = (learn ? learn.stage === "fog" ? 0.58 : 0.86 + learn.brightness * 0.14 : 0.82) * visibility * weight(id);
-			if (paint.ink === "source" && node && paint.sources.has(id)) color.setHSL(sourceHue(paint.sources.get(id)!), 0.40, paint.dark ? 0.67 : 0.32, THREE.SRGBColorSpace);
+			const baseOpacity = paint.ink === "source" && node
+				? Math.max(0.84, learn ? (learn.stage === "fog" ? 0.84 : 0.90 + learn.brightness * 0.10) : 0.86)
+				: (learn ? learn.stage === "fog" ? 0.58 : 0.86 + learn.brightness * 0.14 : 0.82);
+			const opacity = baseOpacity * visibility * weight(id);
+			if (paint.ink === "source" && node) {
+				const srcId = paint.sources.get(id);
+				const srcHex = srcId ? sourcePalette?.colorBySource.get(srcId) : undefined;
+				color.set(srcHex ?? ink.fogInk);
+			}
 			else if (paint.ink === "memory" && node) color.set(ink.memory[paint.memory.get(id) ?? "unpracticed"]);
 			else if (paint.ink === "growth" && node) color.set(ink.stage[1]!).lerp(growthColor, clamp(1 - (paint.at - Math.max(birth, paint.activity[id] ?? birth)) / (30 * DAY)));
 			else color.set(priority && !node ? ink.selectInk : ink.stage[stage]!);
@@ -547,7 +562,8 @@ export class PaperGraphSpace {
 			shape.setXYZW(i, g.importance[i] ?? region?.count ?? 0, node ? 0 : region ? 2 : 1,
 				((grows ? paint.beat!.at : birth) - this.datum) / DAY, grows ? g.levels[i]! : -1000);
 			states.setXYZW(i, stage, flags, opacity * Number(onMap), priority);
-			charge.setX(i, learn?.stage === "lit" ? learn.mastery : learn?.brightness ?? 0);
+			const rawCharge = learn?.stage === "lit" ? learn.mastery : learn?.brightness ?? 0;
+			charge.setX(i, paint.ink === "source" && node ? Math.max(rawCharge, 0.62) : rawCharge);
 			const isDue = paint.due !== undefined ? paint.due.has(id) : Boolean(learn?.dueRing);
 			if (node && onMap && isDue) this.duePoints.push(i);
 		}
@@ -574,6 +590,11 @@ export class PaperGraphSpace {
 			const strength = bridge ? 0.48 : focused ? immediate ? 0.92 : 0.55 : illuminated ? 0.60 : cross ? 0.029 : 0.09;
 			const fiberOpacity = available && !bundle ? Math.max(pulse ? 0.065 : 0, strength * Math.min(weight(from), weight(to)) * (matched || focused ? 1 : 0.23)) : 0;
 			if (bridge) color.set(ink.selectInk).convertLinearToSRGB();
+			else if (paint.ink === "source" && !focused) {
+				const srcId = paint.sources.get(from) ?? paint.sources.get(to);
+				const srcHex = srcId ? sourcePalette?.colorBySource.get(srcId) : undefined;
+				color.set(srcHex ?? ink.edge).convertLinearToSRGB();
+			}
 			else if (illuminated && !focused) color.set(ink.green).convertLinearToSRGB();
 			else if (!focused && !cross && (g.brain.domains[edge.from] || g.brain.domains[edge.to])) {
 				const d = g.brain.domains[edge.from] || g.brain.domains[edge.to] || 1;
@@ -1335,10 +1356,15 @@ export class PaperGraphSpace {
 		delete this.host.dataset.labelCandidates;
 		this.drawFocusedChain(ink.selectInk, detail, g.importance.length);
 		const boxes = this.labelBoxes;
+		const safe = computeSpaceLabelSafeRect(this.width, this.height);
 		const limit = this.width < 640 ? 8 : this.width < 1024 ? 18 : boxes.length;
 		const selected = paint.selected ? this.pointIndex.get(paint.selected) ?? -1 : -1;
 		const near = this.near;
 		let placed = 0;
+		context.save();
+		context.beginPath();
+		context.rect(safe.left, safe.top, safe.right - safe.left, safe.bottom - safe.top);
+		context.clip();
 		for (let i = 0; i < this.labelQueue.length + 2 && placed < limit; i++) {
 			const label = i === 0 ? g.labels[selected] : i === 1 ? g.labels[this.hovered] : this.labelQueue[i - 2];
 			if (!label || (i === 1 && this.hovered === selected)) continue;
@@ -1359,7 +1385,7 @@ export class PaperGraphSpace {
 					: mandatory || near.has(id) ? 1 : globalHub ? 0.68 : important ? ease(clamp((detail - 0.14) / 0.33)) : 0;
 			if (alpha < 0.03) continue;
 			const p = this.project(peak ? region!.peak : point);
-			if (p.z < -1 || p.z > 1 || p.x < -24 || p.x > this.width + 24 || p.y < -24 || p.y > this.height + 24) continue;
+			if (p.z < -1 || p.z > 1 || p.x < safe.left - 16 || p.x > safe.right + 16 || p.y < safe.top - 16 || p.y > safe.bottom + 16) continue;
 			const font = plaque ? "600 14px" : kind === "plate" || mandatory || near.has(id) ? "600 12px" : "400 11px";
 			const family = "system-ui, 'Microsoft YaHei', sans-serif";
 			context.font = `${font} ${family}`;
@@ -1379,10 +1405,11 @@ export class PaperGraphSpace {
 			}
 			const w = Math.max(measure, subWidth) + (plaque ? 18 : 10), h = plaque ? 36 : 18;
 			for (let side = 0; side < 4; side++) {
-				const x = clamp(p.x + (side < 2 ? -w / 2 : side === 2 ? 12 : -w - 12), 6, this.width - w - 6);
+				const x = p.x + (side < 2 ? -w / 2 : side === 2 ? 12 : -w - 12);
 				const plaqueGap = kind === "continent" && this.shape === "stars" ? 54 : 23;
 				const dy = plaque ? (side === 0 ? -h - plaqueGap : side === 1 ? 13 : -h / 2) : (side === 0 ? 11 : side === 1 ? -h - 12 : -9);
-				const y = clamp(p.y + dy, 6, this.height - h - 6);
+				const y = p.y + dy;
+				if (!isLabelBoxInSafeRect({ x, y, w, h }, safe)) continue;
 				if (coversControl(x, y, w, h)) continue;
 				let overlap = false;
 				for (let j = 0; j < placed && !overlap; j++) {
@@ -1395,9 +1422,10 @@ export class PaperGraphSpace {
 				context.globalAlpha = alpha * (!paint.selected || this.cone.has(id) || mandatory || plaque ? 1 : this.selectedPlate.has(id) ? 0.76 : 0.40);
 				context.textBaseline = "middle"; context.lineWidth = 0.6;
 				context.fillStyle = ink.paper;
-				const secondary = !!label.domain;
-				const labelInk = id === paint.selected ? ink.selectInk : secondary ? ink.secondaryInk : ink.text;
-				context.strokeStyle = id === paint.selected ? ink.selectInk : secondary ? ink.secondaryInk : ink.fogInk;
+				const labelDomain = label.domain ?? (kind === "node" ? g.domains[point] ?? 0 : 0);
+				const sourceColor = paint.ink === "source" && kind === "node" ? this.sourceColors.get(paint.sources.get(id) ?? "") : undefined;
+				const labelInk = id === paint.selected ? ink.selectInk : sourceColor ?? (labelDomain ? domainHexColor(labelDomain, ink, paint.dark) : ink.text);
+				context.strokeStyle = id === paint.selected ? ink.selectInk : sourceColor ?? (labelDomain ? domainHexColor(labelDomain, ink, paint.dark) : ink.fogInk);
 				if (plaque && side < 2) {
 					context.beginPath(); context.moveTo(clamp(p.x, x + 8, x + w - 8), side === 0 ? y + h : y);
 					context.lineTo(p.x, p.y); context.stroke();
@@ -1411,6 +1439,7 @@ export class PaperGraphSpace {
 				break;
 			}
 		}
+		context.restore();
 		context.globalAlpha = 1;
 		if (this.labelCount !== placed) {
 			this.labelCount = placed;
@@ -1500,6 +1529,7 @@ export class PaperGraphSpace {
 		else this.brainLabelCells.fill(0);
 		const cells = this.brainLabelCells;
 		const limits = brainLabelLimits(this.width);
+		const safe = computeSpaceLabelSafeRect(this.width, this.height);
 		let placed = 0;
 		const fits = (x: number, y: number, width: number, height: number, mark: boolean) => {
 			const pad = mark ? 0 : limits.margin;
@@ -1521,13 +1551,18 @@ export class PaperGraphSpace {
 			return true;
 		};
 		const family = "system-ui, 'Microsoft YaHei', sans-serif";
+		context.save();
+		context.beginPath();
+		context.rect(safe.left, safe.top, safe.right - safe.left, safe.bottom - safe.top);
+		context.clip();
 		const display = (label: SpaceGeometry["labels"][number], index: number, priority: boolean, hover = false) => {
 			if (!hover && placed >= limits.maxLabels) return;
 			const close = this.brainInterior.get(index);
 			const facing = close || hover ? 1 : this.frontness(index);
 			if (facing <= 0) return;
 			const p = close ?? this.project(index), px = p.x, py = p.y;
-			if ("z" in p && (p.z < -1 || p.z > 1 || px < 0 || px > this.width || py < 0 || py > this.height)) return;
+			if ("z" in p && (p.z < -1 || p.z > 1)) return;
+			if (px < safe.left - 12 || px > safe.right + 12 || py < safe.top - 12 || py > safe.bottom + 12) return;
 			const region = label.kind !== "node";
 			const text = region ? `${label.name} · ${this.regionDetails.get(label.point)!.count} 个神经元` : label.name;
 			const compact = this.width < 640;
@@ -1539,24 +1574,29 @@ export class PaperGraphSpace {
 				metric = { text, width: context.measureText(text).width };
 				this.brainMetrics.set(key, metric);
 			}
-			const cap = hover || label.id === paint.selected ? Math.min(this.width - 12, Math.max(limits.maxWidth, 220)) : limits.maxWidth;
-			const width = Math.min(metric.width + 12, this.width - 12, cap), height = region ? (compact ? 20 : 22) : 18;
-			if (width < 12 || this.height < 35) return;
+			const safeWidth = Math.max(0, safe.right - safe.left);
+			const cap = hover || label.id === paint.selected ? Math.min(safeWidth, Math.max(limits.maxWidth, 220)) : limits.maxWidth;
+			const width = Math.min(metric.width + 12, safeWidth, cap), height = region ? (compact ? 20 : 22) : 18;
+			if (width < 12 || safe.bottom - safe.top < height) return;
 			const placeLabel = (dx: number, dy: number, leader: boolean) => {
-				const x = clamp(px + dx, 6, this.width - width - 6);
-				const y = clamp(py + dy, 6, this.height - height - 6);
+				const rawX = px + dx;
+				const rawY = py + dy;
+				const x = hover ? clamp(rawX, safe.left, safe.right - width) : rawX;
+				const y = hover ? clamp(rawY, safe.top, safe.bottom - height) : rawY;
+				if (!isLabelBoxInSafeRect({ x, y, w: width, h: height }, safe)) return false;
 				if (!hover && !fits(x, y, width, height, false)) return false;
 				if (coversControl(x, y, width, height)) return false;
 				if (!close && !hover && !this.cortexLabelVisible(index)) return true;
 				fits(x, y, width, height, true);
 				const emphasized = label.id === paint.selected || hover;
-				const secondary = Boolean(label.domain || g.domains[index]);
-				const color = emphasized ? ink.selectInk : secondary ? ink.secondaryInk : ink.text;
+				const domain = label.domain ?? g.domains[index] ?? 0;
+				const sourceColor = paint.ink === "source" && !region ? this.sourceColors.get(paint.sources.get(label.id) ?? "") : undefined;
+				const color = emphasized ? ink.selectInk : sourceColor ?? (domain ? domainHexColor(domain, ink, paint.dark) : ink.text);
 				const window = this.uniforms.cortexWindow.value;
 				context.globalAlpha = hover ? 1 : close ? 1 - 0.42 * ease(clamp((close.depth - window.x) / (BRAIN_DEPTH * 0.72)))
 					: (0.35 + 0.65 * ease(clamp(facing / 0.38))) * (!paint.selected || priority || region ? 1 : 0.36);
 				context.fillStyle = ink.paper;
-				context.strokeStyle = emphasized || secondary ? color : ink.fogInk;
+				context.strokeStyle = emphasized || domain || sourceColor ? color : ink.fogInk;
 				context.lineWidth = emphasized ? 1 : 0.65;
 				if (region || leader) {
 					context.beginPath(); context.moveTo(px, py);
@@ -1615,6 +1655,7 @@ export class PaperGraphSpace {
 			}
 		}
 		if (this.hovered >= 0) display(g.labels[this.hovered]!, this.hovered, true, true);
+		context.restore();
 		context.globalAlpha = 1;
 		if (this.labelCount !== placed) {
 			this.labelCount = placed;

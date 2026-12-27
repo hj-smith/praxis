@@ -2,6 +2,7 @@
  *  src/utils/server/edge-tts, GPL-3.0, © Read Frog authors). Unofficial endpoint: a fallback engine, not the primary one. */
 
 import { createHmac, randomUUID } from "node:crypto";
+import { edgeVoiceLabel } from "../core/audio-walk.ts";
 
 const TOKEN_URL = "https://dev.microsofttranslator.com/apps/endpoint?api-version=1.0";
 const SIGNATURE_APP = "MSTranslatorAndroidApp";
@@ -49,9 +50,15 @@ function defaultEdgeVoice(lang: string): string {
 }
 
 export function edgeVoices(): { id: string; engine: "edge"; lang: string[]; description: string }[] {
-	return Object.values(VOICES).flatMap((voices) => voices.map((voice) => ({
-		id: `edge:${voice}`, engine: "edge", lang: [voiceLocale(voice)], description: voice,
-	})));
+	return Object.values(VOICES).flatMap((voices) => voices.map((voice) => {
+		const id = `edge:${voice}`;
+		return {
+			id,
+			engine: "edge",
+			lang: [voiceLocale(voice)],
+			description: edgeVoiceLabel(id, "zh-CN"),
+		};
+	}));
 }
 
 type EndpointToken = { region: string; token: string; expiresAt: number };

@@ -5,7 +5,7 @@ import { useT } from "@/lib/i18n";
 import { Children, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { EllipsisIcon, PuzzleIcon } from "lucide-react";
 import type { PluginAction, PluginActionContext } from "@/src/core";
-import type { FrontendPlugin } from "@/components/plugin-manager";
+import type { FrontendPlugin, PluginSnapshot } from "@/components/plugin-manager";
 import { usePlugins } from "@/components/plugins";
 import { useSidebar } from "@/components/sidebar";
 import { useInteractionLayers } from "@/components/interaction-layers";
@@ -74,17 +74,27 @@ function ActionButton({ item, context, captureContext, className, iconOnly = fal
 
 const SIDEBAR_CONTEXT = { placement: "sidebar", surface: "sidebar" } as const;
 const GRAPH_CONTEXT = { placement: "graph", surface: "graph" } as const;
-const SIDEBAR_BUTTON = "flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
+const SIDEBAR_BUTTON = "flex min-w-0 w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground/85 transition-colors hover:bg-accent hover:text-foreground";
 const TOP_BUTTON = "flex h-9 min-w-0 max-w-48 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
 
+/** Show a direct fallback link for a built-in sidebar plugin only while it is still
+ * loading, so mobile/desktop drawers never show an empty slot during startup while
+ * avoiding duplicates once active and respecting disabled/error states. */
+export function shouldShowFallbackSidebarAction(snapshot: Pick<PluginSnapshot, "loading" | "plugins">, pluginId: string): boolean {
+	if (placedPluginActions(snapshot.plugins, SIDEBAR_CONTEXT).some(item => item.pluginId === pluginId)) return false;
+	const plugin = snapshot.plugins.find(item => item.info.id === pluginId);
+	if (plugin) return plugin.info.enabled && plugin.phase === "loading";
+	return snapshot.loading;
+}
+
 /** Core teaching/practice children lead the same row-major grid as placed actions. */
-export function PluginSidebarActions({ children }: { children: ReactNode }) {
+export function PluginSidebarActions({ children, onActionRun }: { children: ReactNode; onActionRun?: () => void }) {
 	const { snapshot } = usePlugins();
 	const actions = placedPluginActions(snapshot.plugins, SIDEBAR_CONTEXT);
 	const count = Children.count(children) + actions.length;
-	return <div data-testid="sidebar-actions" className={`lh-plugin-scroll mx-3 mb-2 grid max-h-[13.5rem] shrink-0 gap-1.5 overflow-y-auto ${count >= 6 ? "grid-cols-2" : "grid-cols-1"}`}>
+	return <div data-testid="sidebar-actions" className={`lh-plugin-scroll mx-3 mb-2 grid max-h-[13.5rem] max-sm:max-h-[18rem] shrink-0 gap-1.5 overflow-y-auto ${count >= 6 ? "grid-cols-2" : "grid-cols-1"}`}>
 		{children}
-		{actions.map(item => <ActionButton key={item.key} item={item} context={SIDEBAR_CONTEXT} className={SIDEBAR_BUTTON} />)}
+		{actions.map(item => <ActionButton key={item.key} item={item} context={SIDEBAR_CONTEXT} className={SIDEBAR_BUTTON} onRun={onActionRun} />)}
 	</div>;
 }
 

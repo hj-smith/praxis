@@ -57,6 +57,33 @@ export const DEFAULT_WALK_VOICES: Readonly<Record<"zh" | "en", Record<WalkHostId
 	en: { hostA: "af_heart", hostB: "am_michael" },
 };
 
+const EDGE_VOICE_LABELS: Readonly<Record<string, Record<WalkLocale, string>>> = {
+	"edge:zh-CN-XiaoxiaoMultilingualNeural": { "zh-CN": "晓晓 · 多语（云端女声）", en: "Xiaoxiao · Multilingual (Cloud Female)" },
+	"edge:zh-CN-XiaoxiaoNeural": { "zh-CN": "晓晓 · 标准（云端女声）", en: "Xiaoxiao · Standard (Cloud Female)" },
+	"edge:zh-CN-YunxiNeural": { "zh-CN": "云希（云端男声）", en: "Yunxi (Cloud Male)" },
+	"edge:zh-TW-HsiaoChenNeural": { "zh-CN": "晓臻（台湾女声）", en: "HsiaoChen (Taiwan Female)" },
+	"edge:zh-TW-YunJheNeural": { "zh-CN": "云哲（台湾男声）", en: "YunJhe (Taiwan Male)" },
+	"edge:yue-CN-XiaoMinNeural": { "zh-CN": "晓敏（粤语女声）", en: "XiaoMin (Cantonese Female)" },
+	"edge:en-US-AndrewMultilingualNeural": { "zh-CN": "安德鲁 · 多语（英语男声）", en: "Andrew · Multilingual (US Male)" },
+	"edge:en-US-AvaNeural": { "zh-CN": "艾娃（英语女声）", en: "Ava (US Female)" },
+	"edge:en-US-AndrewNeural": { "zh-CN": "安德鲁 · 标准（英语男声）", en: "Andrew · Standard (US Male)" },
+	"edge:ja-JP-MasaruMultilingualNeural": { "zh-CN": "胜 · 多语（日语男声）", en: "Masaru · Multilingual (Japanese Male)" },
+	"edge:ja-JP-NanamiNeural": { "zh-CN": "七海（日语女声）", en: "Nanami (Japanese Female)" },
+	"edge:ja-JP-KeitaNeural": { "zh-CN": "圭太（日语男声）", en: "Keita (Japanese Male)" },
+	"edge:ko-KR-HyunsuMultilingualNeural": { "zh-CN": "贤洙 · 多语（韩语男声）", en: "Hyunsu · Multilingual (Korean Male)" },
+	"edge:ko-KR-SunHiNeural": { "zh-CN": "善熙（韩语女声）", en: "SunHi (Korean Female)" },
+	"edge:ko-KR-InJoonNeural": { "zh-CN": "仁俊（韩语男声）", en: "InJoon (Korean Male)" },
+	"edge:fr-FR-RemyMultilingualNeural": { "zh-CN": "雷米 · 多语（法语男声）", en: "Remy · Multilingual (French Male)" },
+	"edge:fr-FR-DeniseNeural": { "zh-CN": "丹妮丝（法语女声）", en: "Denise (French Female)" },
+	"edge:fr-FR-HenriNeural": { "zh-CN": "亨利（法语男声）", en: "Henri (French Male)" },
+	"edge:de-DE-FlorianMultilingualNeural": { "zh-CN": "弗洛里安 · 多语（德语男声）", en: "Florian · Multilingual (German Male)" },
+	"edge:de-DE-KatjaNeural": { "zh-CN": "卡佳（德语女声）", en: "Katja (German Female)" },
+	"edge:de-DE-ConradNeural": { "zh-CN": "康拉德（德语男声）", en: "Conrad (German Male)" },
+	"edge:es-ES-TristanMultilingualNeural": { "zh-CN": "特里斯坦 · 多语（西语男声）", en: "Tristan · Multilingual (Spanish Male)" },
+	"edge:es-ES-ElviraNeural": { "zh-CN": "埃尔维拉（西语女声）", en: "Elvira (Spanish Female)" },
+	"edge:es-ES-AlvaroNeural": { "zh-CN": "阿尔瓦罗（西语男声）", en: "Alvaro (Spanish Male)" },
+};
+
 const FRIENDLY_VOICE_LABELS: Readonly<Record<string, Record<WalkLocale, string>>> = {
 	zf_xiaobei: { "zh-CN": "晓贝（女声）", en: "Xiaobei (Female)" },
 	zf_xiaoni: { "zh-CN": "晓妮（女声）", en: "Xiaoni (Female)" },
@@ -74,7 +101,23 @@ const FRIENDLY_VOICE_LABELS: Readonly<Record<string, Record<WalkLocale, string>>
 	"friendly-male": { "zh-CN": "亲切男声", en: "Friendly Male" },
 	"news-female": { "zh-CN": "播音女声", en: "News Female" },
 	"soft-guide": { "zh-CN": "轻柔引导", en: "Soft Guide" },
+	...EDGE_VOICE_LABELS,
 };
+
+export function edgeVoiceLabel(voiceId: string, locale: WalkLocale = "zh-CN"): string {
+	const normalizedId = voiceId.startsWith("edge:") ? voiceId : `edge:${voiceId}`;
+	const mapped = EDGE_VOICE_LABELS[normalizedId];
+	if (mapped) return mapped[locale];
+	const body = normalizedId.slice("edge:".length);
+	const isMultilingual = /MultilingualNeural$/i.test(body);
+	const raw = body.replace(/MultilingualNeural$|Neural$/i, "");
+	const parts = raw.split("-");
+	const speaker = parts.at(-1) ?? raw;
+	if (locale === "zh-CN") {
+		return isMultilingual ? `${speaker} · 多语（云端音色）` : `${speaker}（云端音色）`;
+	}
+	return isMultilingual ? `${speaker} · Multilingual (Cloud)` : `${speaker} (Cloud)`;
+}
 
 export function formatWalkVoiceLabel(
 	voiceId: string,
@@ -86,10 +129,7 @@ export function formatWalkVoiceLabel(
 	const mapped = FRIENDLY_VOICE_LABELS[voiceId];
 	if (mapped) return mapped[locale];
 	if (voiceId.startsWith("edge:")) {
-		const raw = voiceId.slice("edge:".length).replace(/MultilingualNeural$|Neural$/, "");
-		const parts = raw.split("-");
-		const speaker = parts.at(-1) ?? raw;
-		return locale === "zh-CN" ? `Edge · ${speaker}` : `Edge · ${speaker}`;
+		return edgeVoiceLabel(voiceId, locale);
 	}
 	const kokoro = /^[a-z]([fm])_([a-z0-9]+)$/i.exec(voiceId);
 	if (kokoro) {

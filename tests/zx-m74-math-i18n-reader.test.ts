@@ -384,7 +384,7 @@ describe("Source display titles & English paper chapter formatting", () => {
 			formatSourceDisplayTitle("G:\\docs\\Bures_2016_Angew_order_in_catalyst_VTNA_10.1002-anie.201508983.pdf"),
 			"Bures (2016) Angew order in catalyst VTNA",
 		);
-		assert.equal(formatSourceDisplayTitle("聚合动力学_实验报告 (2).pdf"), "聚合动力学 实验报告");
+		assert.equal(formatSourceDisplayTitle("聚合动力学_实验报告 (2).pdf"), "聚合动力学实验报告");
 	});
 
 	it("maps truncated English paper headings and standard sections to clear Chinese chapter labels & marks", () => {
@@ -536,7 +536,7 @@ describe("/read bilingual reader file picker navigation", () => {
 
 		const rowBtn = doc.querySelector('[data-testid="reader-file"]') as HTMLButtonElement;
 		assert.ok(rowBtn, "Expected reader-file button");
-		assert.match(rowBtn.textContent ?? "", /Bures \(2016\) Angew order in catalyst VTNA/);
+		assert.match(rowBtn.textContent ?? "", /Bures \(2016\) 催化剂级数分析（VTNA）/);
 
 		await act(async () => { rowBtn.click(); });
 		assert.deepEqual(pushed, [sourceReaderHref(filePath)], "Main row must navigate to bilingual reader, NOT source study");

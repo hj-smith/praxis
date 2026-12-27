@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useSettingsSaved } from "@/components/settings-signal";
 import { prettyModel } from "@/components/usage-format";
@@ -41,7 +41,8 @@ function formatModelPin(
 	providers: ReadonlyMap<string, string>,
 ): string | null {
 	if (!pin?.provider || !pin?.id) return null;
-	const providerName = providers.get(pin.provider) ?? pin.provider;
+	const normalized = pin.provider.trim().toLowerCase();
+	const providerName = providers.get(pin.provider) ?? providers.get(normalized) ?? pin.provider;
 	const suffix = pin.thinkingLevel ? ` · ${pin.thinkingLevel}` : "";
 	return `${prettyModel(pin.id)}（${providerName}${suffix}）`;
 }
@@ -63,7 +64,11 @@ export function buildEffectiveModelOverview({
 	locale?: string;
 }): EffectiveModelOverviewRow[] {
 	const zh = locale === "zh-CN";
-	const providerNames = new Map(providers.map((p) => [p.id, p.name]));
+	const providerNames = new Map<string, string>();
+	for (const p of providers) {
+		providerNames.set(p.id, p.name);
+		providerNames.set(p.id.trim().toLowerCase(), p.name);
+	}
 	const slots = catalog?.slots;
 
 	const strongPin = defaults?.teaching
@@ -172,7 +177,11 @@ export function buildEffectiveModelOverview({
 	];
 }
 
-export function EffectiveModelsOverview() {
+export function EffectiveModelsOverview({
+	onSpeechStatus,
+}: {
+	onSpeechStatus?: (status: SpeechOverviewInput) => void;
+} = {}) {
 	const { locale } = useI18n();
 	const zh = locale === "zh-CN";
 	const [catalog, setCatalog] = useState<ModelCatalogResponse | null>(null);
@@ -181,6 +190,9 @@ export function EffectiveModelsOverview() {
 	const [illustrate, setIllustrate] = useState<IllustrateOverviewInput | null>(null);
 	const [speech, setSpeech] = useState<SpeechOverviewInput | null>(null);
 	const [loading, setLoading] = useState(true);
+	const [initialized, setInitialized] = useState(false);
+	const onSpeechStatusRef = useRef(onSpeechStatus);
+	onSpeechStatusRef.current = onSpeechStatus;
 
 	const load = useCallback(async () => {
 		setLoading(true);
@@ -204,13 +216,16 @@ export function EffectiveModelsOverview() {
 		setDefaults(servicesRes.body?.defaults ?? null);
 		setProviders(servicesRes.body?.providers ?? []);
 		setIllustrate(illustrateRes.body);
-		setSpeech({
+		const nextSpeech: SpeechOverviewInput = {
 			healthy: speechHealthRes.ok && speechHealthRes.body?.ok !== false,
 			installed: speechSetupRes.body?.installed,
 			engines: speechSetupRes.body?.engines,
 			voxLoaded: speechHealthRes.body?.status?.tts?.voxcpm2?.loaded,
 			voxAvailable: speechHealthRes.body?.status?.tts?.voxcpm2?.available,
-		});
+		};
+		setSpeech(nextSpeech);
+		onSpeechStatusRef.current?.(nextSpeech);
+		setInitialized(true);
 		setLoading(false);
 	}, []);
 
@@ -224,7 +239,9 @@ export function EffectiveModelsOverview() {
 		}
 	});
 
-	const rows = buildEffectiveModelOverview({ catalog, defaults, providers, illustrate, speech, locale });
+	const rows = initialized
+		? buildEffectiveModelOverview({ catalog, defaults, providers, illustrate, speech, locale })
+		: [];
 
 	return (
 		<section
@@ -242,33 +259,44 @@ export function EffectiveModelsOverview() {
 							: "See which model is active for each task and what switching it affects."}
 					</p>
 				</div>
-				{loading && (
+				{loading && initialized && (
 					<span className="text-xs text-muted-foreground">
-						{zh ? "正在汇总…" : "Loading…"}
+						{zh ? "正在刷新…" : "Refreshing…"}
 					</span>
 				)}
 			</div>
-			<div className="divide-y divide-border/70 rounded-md border border-border/70 bg-card/80">
-				{rows.map((row) => (
-					<div
-						key={row.id}
-						data-testid={`effective-scene-${row.id}`}
-						className="grid gap-1 px-3 py-2 text-xs sm:grid-cols-[12rem_minmax(0,1fr)] sm:items-start sm:gap-3"
-					>
-						<div className="flex items-center gap-1.5 font-medium text-foreground">
-							<span
-								aria-hidden
-								className={`size-1.5 shrink-0 rounded-full ${row.ready ? "bg-success" : "bg-muted-foreground/40"}`}
-							/>
-							<span>{row.scene}</span>
+			{!initialized ? (
+				<div
+					role="status"
+					data-testid="effective-models-loading"
+					className="flex items-center gap-2 rounded-md border border-border/70 bg-card/80 px-3 py-4 text-xs text-muted-foreground"
+				>
+					<span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-muted-foreground/50" />
+					<span>{zh ? "正在读取当前配置…" : "Loading active configuration…"}</span>
+				</div>
+			) : (
+				<div className="divide-y divide-border/70 rounded-md border border-border/70 bg-card/80">
+					{rows.map((row) => (
+						<div
+							key={row.id}
+							data-testid={`effective-scene-${row.id}`}
+							className="grid gap-1 px-3 py-2 text-xs sm:grid-cols-[12rem_minmax(0,1fr)] sm:items-start sm:gap-3"
+						>
+							<div className="flex items-center gap-1.5 font-medium text-foreground">
+								<span
+									aria-hidden
+									className={`size-1.5 shrink-0 rounded-full ${row.ready ? "bg-success" : "bg-muted-foreground/40"}`}
+								/>
+								<span>{row.scene}</span>
+							</div>
+							<div className="min-w-0 space-y-0.5">
+								<div className="break-words font-medium text-foreground">{row.effective}</div>
+								<div className="text-[11px] leading-snug text-muted-foreground">{row.scope}</div>
+							</div>
 						</div>
-						<div className="min-w-0 space-y-0.5">
-							<div className="break-words font-medium text-foreground">{row.effective}</div>
-							<div className="text-[11px] leading-snug text-muted-foreground">{row.scope}</div>
-						</div>
-					</div>
-				))}
-			</div>
+					))}
+				</div>
+			)}
 		</section>
 	);
 }

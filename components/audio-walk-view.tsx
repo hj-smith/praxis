@@ -675,10 +675,16 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 					</button>
 				</div>
 			) : (
-				<div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_24rem]">
-					{/* Primary Radio Stage & Interactive Checkpoint Column */}
-					<div className="flex min-h-0 min-w-0 flex-col">
-						<div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8 sm:py-8">
+				<div
+					className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-[minmax(0,1fr)_auto]"
+					data-testid="walk-layout"
+				>
+					<div
+						className="min-h-0 flex-1 overflow-y-auto lg:contents"
+						data-testid="walk-mobile-scroll"
+					>
+						{/* Primary Radio Stage & Interactive Checkpoint Column */}
+						<div className="px-4 py-5 pb-6 sm:px-8 sm:py-8 lg:col-start-1 lg:row-start-1 lg:min-h-0 lg:overflow-y-auto">
 							<div className="mx-auto max-w-[68ch] space-y-6">
 								{/* Episode Heading & Honest Route Metadata */}
 								<header className="space-y-2 border-b border-border pb-5">
@@ -712,12 +718,12 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 										</div>
 										{matchingVoices.length >= 2 && (
 											<>
-												<label className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-muted-foreground">
-													<span>{copy.hostAVoice}</span>
+												<label className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-muted-foreground">
+													<span className="shrink-0">{copy.hostAVoice}</span>
 													<select
 														value={hostVoices.hostA}
 														onChange={(e) => setVoiceOverrides((prev) => ({ ...prev, hostA: e.target.value }))}
-														className="max-w-28 bg-transparent text-foreground focus:outline-none"
+														className="min-w-0 max-w-36 bg-transparent text-foreground focus:outline-none sm:max-w-32"
 														aria-label={copy.hostAVoice}
 													>
 														{matchingVoices.map((v) => (
@@ -725,12 +731,12 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 														))}
 													</select>
 												</label>
-												<label className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-muted-foreground">
-													<span>{copy.hostBVoice}</span>
+												<label className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-muted-foreground">
+													<span className="shrink-0">{copy.hostBVoice}</span>
 													<select
 														value={hostVoices.hostB}
 														onChange={(e) => setVoiceOverrides((prev) => ({ ...prev, hostB: e.target.value }))}
-														className="max-w-32 bg-transparent text-foreground focus:outline-none"
+														className="min-w-0 max-w-36 bg-transparent text-foreground focus:outline-none sm:max-w-32"
 														aria-label={copy.hostBVoice}
 													>
 														{matchingVoices.map((v) => (
@@ -984,139 +990,139 @@ export function AudioWalkView({ routeKey }: { routeKey?: string } = {}) {
 							</div>
 						</div>
 
-						{/* Thumb-Friendly >=48px Bottom Transport Bar */}
-						<div
-							className="border-t border-border bg-background px-4 py-3 sm:px-8"
-							data-testid="walk-transport-bar"
+						{/* Orienteering Route Control Table (Adjacent Flat Pane on desktop, seamless flow on mobile) */}
+						<aside
+							className="border-t border-border bg-background px-4 py-5 pb-8 lg:col-start-2 lg:row-span-2 lg:min-h-0 lg:overflow-y-auto lg:border-t-0 lg:border-l lg:px-5 lg:py-6"
+							aria-label={copy.routeTableCaption}
+							data-testid="walk-route-pane"
 						>
-							<div className="mx-auto flex max-w-[68ch] flex-wrap items-center justify-between gap-2.5">
-								<div className="flex items-center gap-2">
-									<button
-										type="button"
-										disabled={currentIndex <= 0}
-										onClick={() => jumpToSegment(currentIndex - 1)}
-										aria-label={copy.prevStop}
-										data-testid="walk-prev-button"
-										className="lh-button inline-flex min-h-12 min-w-12 items-center justify-center px-3"
-									>
-										<ChevronLeftIcon className="size-5" />
-									</button>
+							<h3 className="mb-3 text-base font-semibold text-foreground">{copy.routeTableCaption}</h3>
+							<table className="lh-control-table">
+								<thead>
+									<tr>
+										<th scope="col">{copy.colControl}</th>
+										<th scope="col">{copy.colSegment}</th>
+										<th scope="col">{copy.colState}</th>
+									</tr>
+								</thead>
+								<tbody>
+									{segments.map((seg, idx) => {
+										const status = segmentStatus(seg, idx);
+										const rowAttr = status === "current"
+											? "current"
+											: status === "upcoming"
+												? "upcoming"
+												: "visited";
+										const hostLabel = WALK_HOSTS.find((h) => h.id === seg.speaker)?.shortName[walkLocale] ?? seg.speaker;
+										const preview = seg.kind === "checkpoint"
+											? `${copy.checkpointHeading(seg.controlNumber)}: ${seg.question}`
+											: `${hostLabel}: ${seg.text}`;
+										const stateText = status === "current"
+											? copy.stateCurrent
+											: status === "mastered"
+												? copy.stateMastered
+												: status === "revealed"
+													? copy.stateRevealed
+													: status === "visited"
+														? copy.stateVisited
+														: copy.stateUpcoming;
+										return (
+											<tr key={seg.id} data-status={rowAttr}>
+												<td className="lh-control-number tabular-nums">
+													{seg.kind === "checkpoint" ? `C${seg.controlNumber}` : idx + 1}
+												</td>
+												<th scope="row">
+													<button
+														type="button"
+														onClick={() => jumpToSegment(idx)}
+														className="min-h-12 py-1 text-left"
+													>
+														<span className="line-clamp-2 text-sm">
+															<WalkMathText text={preview} />
+														</span>
+													</button>
+												</th>
+												<td className="lh-control-status">
+													<span>
+														<ControlGlyph kind={seg.kind} status={status} />
+														<span>{stateText}</span>
+													</span>
+												</td>
+											</tr>
+										);
+									})}
+								</tbody>
+							</table>
+						</aside>
+					</div>
 
-									<button
-										type="button"
-										onClick={toggleWalkPlayback}
-										aria-pressed={autoWalk}
-										data-testid="walk-play-toggle"
-										className="lh-button lh-button-primary inline-flex min-h-12 items-center justify-center gap-2 px-6 text-base font-semibold"
-									>
-										{autoWalk || prefetchSpeech.isSpeaking ? (
-											<>
-												{prefetchSpeech.playback === "loading" ? (
-													<LoaderCircleIcon className="size-5 animate-spin" />
-												) : (
-													<PauseIcon className="size-5" />
-												)}
-												<span>{copy.pauseWalk}</span>
-											</>
-										) : (
-											<>
-												<PlayIcon className="size-5" />
-												<span>{visitedIds.size > 0 ? copy.resumeWalk : copy.playWalk}</span>
-											</>
-										)}
-									</button>
-
-									<button
-										type="button"
-										disabled={currentIndex >= segments.length - 1}
-										onClick={() => jumpToSegment(currentIndex + 1)}
-										aria-label={copy.nextStop}
-										data-testid="walk-next-button"
-										className="lh-button inline-flex min-h-12 min-w-12 items-center justify-center px-3"
-									>
-										<ChevronRightIcon className="size-5" />
-									</button>
-								</div>
+					{/* Thumb-Friendly Bottom Transport Bar — pinned below mobile scroll container (zero overlap) and left column on desktop */}
+					<div
+						className="shrink-0 border-t border-border bg-background px-3 py-2.5 sm:px-8 sm:py-3 lg:col-start-1 lg:row-start-2"
+						data-testid="walk-transport-bar"
+					>
+						<div className="mx-auto flex max-w-[68ch] flex-wrap items-center justify-between gap-2">
+							<div className="flex items-center gap-1.5 sm:gap-2">
+								<button
+									type="button"
+									disabled={currentIndex <= 0}
+									onClick={() => jumpToSegment(currentIndex - 1)}
+									aria-label={copy.prevStop}
+									data-testid="walk-prev-button"
+									className="lh-button inline-flex min-h-11 min-w-11 items-center justify-center px-2.5 sm:min-h-12 sm:min-w-12 sm:px-3"
+								>
+									<ChevronLeftIcon className="size-5" />
+								</button>
 
 								<button
 									type="button"
-									aria-pressed={autoMic && !micBlocked}
-									disabled={Boolean(micBlocked)}
-									onClick={() => setAutoMic((v) => !v)}
-									data-testid="walk-automic-toggle"
-									className="lh-button inline-flex min-h-12 items-center gap-2 px-4 text-sm"
+									onClick={toggleWalkPlayback}
+									aria-pressed={autoWalk}
+									data-testid="walk-play-toggle"
+									className="lh-button lh-button-primary inline-flex min-h-11 items-center justify-center gap-1.5 px-4 text-sm font-semibold sm:min-h-12 sm:gap-2 sm:px-6 sm:text-base"
 								>
-									{autoMic && !micBlocked ? <MicIcon className="size-4" /> : <MicOffIcon className="size-4" />}
-									<span>{autoMic && !micBlocked ? copy.autoMicOn : copy.autoMicOff}</span>
+									{autoWalk || prefetchSpeech.isSpeaking ? (
+										<>
+											{prefetchSpeech.playback === "loading" ? (
+												<LoaderCircleIcon className="size-5 animate-spin" />
+											) : (
+												<PauseIcon className="size-5" />
+											)}
+											<span>{copy.pauseWalk}</span>
+										</>
+									) : (
+										<>
+											<PlayIcon className="size-5" />
+											<span>{visitedIds.size > 0 ? copy.resumeWalk : copy.playWalk}</span>
+										</>
+									)}
+								</button>
+
+								<button
+									type="button"
+									disabled={currentIndex >= segments.length - 1}
+									onClick={() => jumpToSegment(currentIndex + 1)}
+									aria-label={copy.nextStop}
+									data-testid="walk-next-button"
+									className="lh-button inline-flex min-h-11 min-w-11 items-center justify-center px-2.5 sm:min-h-12 sm:min-w-12 sm:px-3"
+								>
+									<ChevronRightIcon className="size-5" />
 								</button>
 							</div>
+
+							<button
+								type="button"
+								aria-pressed={autoMic && !micBlocked}
+								disabled={Boolean(micBlocked)}
+								onClick={() => setAutoMic((v) => !v)}
+								data-testid="walk-automic-toggle"
+								className="lh-button inline-flex min-h-11 items-center gap-1.5 px-3 text-xs sm:min-h-12 sm:gap-2 sm:px-4 sm:text-sm"
+							>
+								{autoMic && !micBlocked ? <MicIcon className="size-4" /> : <MicOffIcon className="size-4" />}
+								<span>{autoMic && !micBlocked ? copy.autoMicOn : copy.autoMicOff}</span>
+							</button>
 						</div>
 					</div>
-
-					{/* Orienteering Route Control Table (Adjacent Flat Pane) */}
-					<aside
-						className="min-h-0 overflow-y-auto border-t border-border bg-background px-4 py-5 lg:border-t-0 lg:border-l lg:px-5 lg:py-6"
-						aria-label={copy.routeTableCaption}
-						data-testid="walk-route-pane"
-					>
-						<h3 className="mb-3 text-base font-semibold text-foreground">{copy.routeTableCaption}</h3>
-						<table className="lh-control-table">
-							<thead>
-								<tr>
-									<th scope="col">{copy.colControl}</th>
-									<th scope="col">{copy.colSegment}</th>
-									<th scope="col">{copy.colState}</th>
-								</tr>
-							</thead>
-							<tbody>
-								{segments.map((seg, idx) => {
-									const status = segmentStatus(seg, idx);
-									const rowAttr = status === "current"
-										? "current"
-										: status === "upcoming"
-											? "upcoming"
-											: "visited";
-									const hostLabel = WALK_HOSTS.find((h) => h.id === seg.speaker)?.shortName[walkLocale] ?? seg.speaker;
-									const preview = seg.kind === "checkpoint"
-										? `${copy.checkpointHeading(seg.controlNumber)}: ${seg.question}`
-										: `${hostLabel}: ${seg.text}`;
-									const stateText = status === "current"
-										? copy.stateCurrent
-										: status === "mastered"
-											? copy.stateMastered
-											: status === "revealed"
-												? copy.stateRevealed
-												: status === "visited"
-													? copy.stateVisited
-													: copy.stateUpcoming;
-									return (
-										<tr key={seg.id} data-status={rowAttr}>
-											<td className="lh-control-number tabular-nums">
-												{seg.kind === "checkpoint" ? `C${seg.controlNumber}` : idx + 1}
-											</td>
-											<th scope="row">
-												<button
-													type="button"
-													onClick={() => jumpToSegment(idx)}
-													className="min-h-12 py-1 text-left"
-												>
-													<span className="line-clamp-2 text-sm">
-														<WalkMathText text={preview} />
-													</span>
-												</button>
-											</th>
-											<td className="lh-control-status">
-												<span>
-													<ControlGlyph kind={seg.kind} status={status} />
-													<span>{stateText}</span>
-												</span>
-											</td>
-										</tr>
-									);
-								})}
-							</tbody>
-						</table>
-					</aside>
 				</div>
 			)}
 		</main>

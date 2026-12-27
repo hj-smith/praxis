@@ -69,6 +69,7 @@ import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { JobsContext } from "@/components/jobs-context";
 import { StatsBar } from "@/components/stats-bar";
+import { prettyModel } from "@/components/usage-format";
 import { readBackgroundJson, refreshBackgroundView, syncErrorText } from "@/components/activity-dock";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import {
@@ -86,6 +87,7 @@ import {
 	type ChatInput,
 	type ChatSettings,
 	type LhMessage,
+	type ModelCatalogResponse,
 	type ModelSlotName,
 } from "@/src/core";
 import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
@@ -389,6 +391,73 @@ export function PendingTurnIndicator({ evaluating }: { evaluating: boolean }) {
 			<Shimmer duration={1}>{evaluating ? t("upstream.chatEvaluatingLive") : t("upstream.chatThinkingLive")}</Shimmer>
 		</span>
 	);
+}
+
+export interface ProvisionalModelDisplay {
+	modelLabel: string;
+	thinkingLabel?: string;
+	source: "transcript" | "default" | "loading";
+}
+
+/**
+ * While a long historical session is waiting for GET /api/chats/:id to return
+ * its saved per-session settings, avoid flashing jarring `— ▾` `— ▾` pills in
+ * the bottom stats bar by showing the last assistant turn's model, the loaded
+ * default strong model, or a gentle loading label.
+ */
+export function resolveProvisionalModelDisplay({
+	selectedModel,
+	configured,
+	nativeMessages,
+	catalog,
+	locale = "zh-CN",
+	thinkingLabelFor,
+}: {
+	selectedModel: string | undefined;
+	configured: boolean;
+	nativeMessages: readonly LhMessage[];
+	catalog: ModelCatalogResponse | undefined;
+	locale?: Locale;
+	thinkingLabelFor?: (level: string) => string;
+}): ProvisionalModelDisplay | null {
+	if (selectedModel) return null;
+
+	for (let i = nativeMessages.length - 1; i >= 0; i--) {
+		const msg = nativeMessages[i];
+		if (msg?.role === "assistant" && typeof msg.model === "string" && msg.model.trim()) {
+			const modelId = msg.model.trim();
+			const provider = typeof msg.provider === "string" ? msg.provider.trim() : "";
+			const strong = catalog?.slots?.strong;
+			const matchingLevel =
+				strong && strong.model.id === modelId && (!provider || strong.model.provider === provider)
+					? strong.thinkingLevel
+					: undefined;
+			return {
+				modelLabel: prettyModel(modelId),
+				...(matchingLevel && thinkingLabelFor ? { thinkingLabel: thinkingLabelFor(matchingLevel) } : {}),
+				source: "transcript",
+			};
+		}
+	}
+
+	const strong = catalog?.slots?.strong;
+	if (strong?.model?.id) {
+		const level = strong.thinkingLevel;
+		return {
+			modelLabel: prettyModel(strong.model.id),
+			...(level && thinkingLabelFor ? { thinkingLabel: thinkingLabelFor(level) } : {}),
+			source: "default",
+		};
+	}
+
+	if (configured || catalog === undefined) {
+		return {
+			modelLabel: locale === "zh-CN" ? "读取模型…" : "Loading model…",
+			source: "loading",
+		};
+	}
+
+	return null;
 }
 
 /**
@@ -929,6 +998,21 @@ export function Chat({
 	const catalogRef = useRef(catalog);
 	catalogRef.current = catalog;
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
+	const [provisionalModelDismissed, setProvisionalModelDismissed] = useState(false);
+	const provisionalModel = useMemo(
+		() =>
+			provisionalModelDismissed
+				? null
+				: resolveProvisionalModelDisplay({
+					selectedModel,
+					configured,
+					nativeMessages,
+					catalog,
+					locale,
+					thinkingLabelFor: (level) => t(`settings.thinking.${level}` as Parameters<typeof t>[0]),
+				}),
+		[provisionalModelDismissed, selectedModel, configured, nativeMessages, catalog, locale, t],
+	);
 	useFeedbackLesson(selectedModel, useCallback(() => {
 		const failedOutputs = failedOutputCallIds(nativeMessages);
 		return nativeMessages.flatMap(message => {
@@ -2677,6 +2761,11 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
+					provisionalModel={provisionalModel}
+					onOpenProvisionalModel={() => {
+						setProvisionalModelDismissed(true);
+						openModelPicker();
+					}}
 					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
 					onOpenPlan={() => setPlanOpen(true)}
 					requiresReveal={requiresReveal}
@@ -3061,6 +3150,8 @@ export function DockOverlay({
 	onSubmitAnswer,
 	chatId,
 	onModelChange,
+	provisionalModel,
+	onOpenProvisionalModel,
 	onReserve,
 	plan,
 	onOpenPlan,
@@ -3128,6 +3219,8 @@ export function DockOverlay({
 	/** The model control's pass-through (the stats bar hosts it). */
 	chatId: string;
 	onModelChange: (model: string | undefined) => void;
+	provisionalModel?: ProvisionalModelDisplay | null;
+	onOpenProvisionalModel?: () => void;
 	/** Reports the dock's settled height (block + gradient), and on a
 	 *  shrinking exit from a docked question/problem, the current viewport's
 	 *  lower edge in transcript coordinates. */
@@ -3731,16 +3824,45 @@ export function DockOverlay({
 					{/* The stats row: beneath the composer/question shell, not
 					    flush to the screen bottom — static height, outside the
 					    morphing shell so it never joins a height animation. */}
-					<StatsBar
-						turns={turns}
-						contextTokens={contextTokens}
-						estimatedContextTokens={estimatedContextTokens}
-						cliContextWindow={cliContextWindow}
-						pricing={pricing}
-						dictationSlot={dictationSlot}
-						chatId={chatId}
-						onModelChange={onModelChange}
-					/>
+					<div className={cn("relative", provisionalModel && "[&_[data-testid='stats-model']]:invisible [&_[data-testid='stats-thinking']]:invisible")}>
+						<StatsBar
+							turns={turns}
+							contextTokens={contextTokens}
+							estimatedContextTokens={estimatedContextTokens}
+							cliContextWindow={cliContextWindow}
+							pricing={pricing}
+							dictationSlot={dictationSlot}
+							chatId={chatId}
+							onModelChange={onModelChange}
+						/>
+						{provisionalModel && (
+							<div
+								data-testid="stats-model-provisional"
+								className="pointer-events-auto absolute right-3 top-2 flex items-center gap-1.5"
+							>
+								<button
+									type="button"
+									onClick={onOpenProvisionalModel}
+									className="flex items-center gap-1.5 rounded-full border bg-card/85 px-2.5 py-1 font-ui text-xs text-muted-foreground shadow-lg backdrop-blur transition-colors hover:border-border hover:bg-muted"
+								>
+									<span className={provisionalModel.source === "loading" ? "animate-pulse" : "text-card-foreground/85"}>
+										{provisionalModel.modelLabel}
+									</span>
+									<span aria-hidden className="text-xs text-muted-foreground">▾</span>
+								</button>
+								{provisionalModel.thinkingLabel && (
+									<button
+										type="button"
+										onClick={onOpenProvisionalModel}
+										className="flex items-center gap-1.5 rounded-full border bg-card/85 px-2.5 py-1 font-ui text-xs text-muted-foreground shadow-lg backdrop-blur transition-colors hover:border-border hover:bg-muted"
+									>
+										<span className="text-card-foreground/85">{provisionalModel.thinkingLabel}</span>
+										<span aria-hidden className="text-xs text-muted-foreground">▾</span>
+									</button>
+								)}
+							</div>
+						)}
+					</div>
 					{/* The scroll-down disc (moved here from the Conversation,
 					    owner refinement round 2026-09-24): anchored to the BLOCK's
 					    top edge — above the composer shell AND the stats row, in

@@ -23,12 +23,14 @@ import {
 	type MissionRecord,
 	type SynthesizedMissionGapInput,
 } from "../core/mission.ts";
-import { sourceFileLabel } from "../core/source-label.ts";
+import { formatSourceDisplayTitle } from "../core/source-study.ts";
 import { deleteMission, getMission as readMission, listMissions, purgeMission, restoreMission, saveMission } from "../store/missions.ts";
 import { graphView } from "./graph.ts";
-import { readLibrarySources } from "./library.ts";
+import { effectiveGraphLanguage } from "./graph-translations.ts";
+import { readLibraryDisplayNames, readLibrarySources } from "./library.ts";
 import { recall } from "./recall.ts";
 import { reviewView } from "./review.ts";
+import { sourceDisplayName } from "./source-name.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 
 export { listMissions, saveMission, deleteMission, restoreMission, purgeMission };
@@ -172,9 +174,56 @@ function normalizeSourcePath(filePath: string): string {
 	return filePath.replace(/\\/g, "/").trim().toLowerCase();
 }
 
-export function collectMissionPickerSources(): MissionPickerSource[] {
+function formatMissionSourceRefLabel(
+	sourceRef: NonNullable<MissionFrontierItem["sourceRef"]>,
+	libraryNames: Map<string, string>,
+	locale: string,
+): NonNullable<MissionFrontierItem["sourceRef"]> {
+	if (sourceRef.filePath) {
+		const base = sourceDisplayName(sourceRef.filePath, libraryNames, locale);
+		return {
+			...sourceRef,
+			label: sourceRef.page !== undefined ? `${base} · p.${sourceRef.page}` : base,
+		};
+	}
+	const pageSuffixMatch = /^(.*?)\s*·\s*p\.(\d+)\s*$/i.exec(sourceRef.label);
+	const rawBase = pageSuffixMatch ? pageSuffixMatch[1]! : sourceRef.label;
+	const pageText = pageSuffixMatch?.[2] ?? (sourceRef.page !== undefined ? String(sourceRef.page) : undefined);
+	const cleanBase = formatSourceDisplayTitle(rawBase, { locale }) || rawBase;
+	return {
+		...sourceRef,
+		label: pageText ? `${cleanBase} · p.${pageText}` : cleanBase,
+	};
+}
+
+function sanitizeMissionFrontierSourceRefs(
+	frontier: readonly MissionFrontierItem[],
+	libraryNames: Map<string, string>,
+	locale: string,
+): MissionFrontierItem[] {
+	return frontier.map((item) => (
+		item.sourceRef
+			? { ...item, sourceRef: formatMissionSourceRefLabel(item.sourceRef, libraryNames, locale) }
+			: item
+	));
+}
+
+function sanitizeMissionRecordDisplay(
+	mission: MissionRecord,
+	libraryNames: Map<string, string>,
+	locale: string,
+): MissionRecord {
+	return {
+		...mission,
+		frontier: sanitizeMissionFrontierSourceRefs(mission.frontier, libraryNames, locale),
+	};
+}
+
+export function collectMissionPickerSources(locale?: string | null): MissionPickerSource[] {
 	const seen = new Map<string, MissionPickerSource>();
 	const seenPaths = new Set<string>();
+	const libraryNames = readLibraryDisplayNames();
+	const targetLang = effectiveGraphLanguage(locale);
 	for (const src of stores.graphStore.readSources()) {
 		const pathKey = normalizeSourcePath(src.filePath);
 		if (seenPaths.has(pathKey)) continue;
@@ -182,7 +231,7 @@ export function collectMissionPickerSources(): MissionPickerSource[] {
 		seen.set(src.id, {
 			id: src.id,
 			filePath: src.filePath,
-			label: sourceFileLabel(src.filePath),
+			label: sourceDisplayName(src.filePath, libraryNames, targetLang),
 			origin: "graph_notes",
 		});
 	}
@@ -194,7 +243,7 @@ export function collectMissionPickerSources(): MissionPickerSource[] {
 				seen.set(libSrc.id, {
 					id: libSrc.id,
 					filePath: libSrc.filePath,
-					label: sourceFileLabel(libSrc.filePath),
+					label: sourceDisplayName(libSrc.filePath, libraryNames, targetLang),
 					origin: "library",
 				});
 			}
@@ -260,12 +309,14 @@ async function missionGaps(objective: string, frontier: readonly MissionFrontier
 	catch (error) { analysisErrors.push(missionFailure("prerequisites", error)); return []; }
 }
 
-export function listMissionsOverview(options?: { trashed?: boolean }): MissionOverviewPayload {
-	const snapshot = graphView();
+export function listMissionsOverview(options?: { trashed?: boolean; locale?: string | null }): MissionOverviewPayload {
+	const targetLang = effectiveGraphLanguage(options?.locale);
+	const snapshot = graphView(options?.locale);
+	const libraryNames = readLibraryDisplayNames();
 	return {
-		missions: listMissions(options),
+		missions: listMissions(options).map((mission) => sanitizeMissionRecordDisplay(mission, libraryNames, targetLang)),
 		availableNodes: snapshot.propositions,
-		availableSources: collectMissionPickerSources(),
+		availableSources: collectMissionPickerSources(targetLang),
 		...loadMissionMastery(snapshot.propositions),
 	};
 }
@@ -333,6 +384,9 @@ export async function createMissionRecord(input: CreateMissionInput): Promise<{
 	}
 
 	const now = new Date().toISOString();
+	const targetLang = effectiveGraphLanguage(input.locale);
+	const libraryNames = readLibraryDisplayNames();
+	const cleanedFrontier = sanitizeMissionFrontierSourceRefs(finalPrune.frontier, libraryNames, targetLang);
 	const draftMarkdown =
 		typeof input.draftMarkdown === "string"
 			? input.draftMarkdown
@@ -340,7 +394,7 @@ export async function createMissionRecord(input: CreateMissionInput): Promise<{
 					title,
 					objective,
 					deliverableType,
-					frontier: finalPrune.frontier,
+					frontier: cleanedFrontier,
 					locale: input.locale ?? "zh-CN",
 			  });
 
@@ -352,7 +406,7 @@ export async function createMissionRecord(input: CreateMissionInput): Promise<{
 		createdAt: now,
 		updatedAt: now,
 		sourceIds,
-		frontier: finalPrune.frontier,
+		frontier: cleanedFrontier,
 		draftMarkdown,
 		prunedOutCount: finalPrune.prunedOutCount,
 	});
@@ -373,16 +427,18 @@ export async function createMissionRecord(input: CreateMissionInput): Promise<{
 	};
 }
 
-export function getMissionDetail(id: string): {
+export function getMissionDetail(id: string, locale?: string | null): {
 	mission: MissionRecord;
 	grounding?: DeliverableGroundingReport;
 	availableNodes: GraphNode[];
 	epistemicStates: Record<string, MissionEpistemicRecord>;
 	epistemicError?: string;
 } | null {
-	const mission = getMission(id);
-	if (!mission) return null;
-	const snapshot = graphView();
+	const rawMission = getMission(id);
+	if (!rawMission) return null;
+	const targetLang = effectiveGraphLanguage(locale);
+	const mission = sanitizeMissionRecordDisplay(rawMission, readLibraryDisplayNames(), targetLang);
+	const snapshot = graphView(locale);
 	const mastery = loadMissionMastery(snapshot.propositions);
 	const grounding = mastery.epistemicError ? undefined : analyzeDeliverableGrounding(
 		mission.draftMarkdown,
@@ -570,11 +626,12 @@ export async function repruneMissionRecord(
 		}
 	}
 
+	const targetLang = effectiveGraphLanguage();
 	const updated = saveMission({
 		...existing,
 		objective,
 		sourceIds,
-		frontier: mergedFrontier,
+		frontier: sanitizeMissionFrontierSourceRefs(mergedFrontier, readLibraryDisplayNames(), targetLang),
 		prunedOutCount: result.prunedOutCount,
 		updatedAt: new Date().toISOString(),
 	});

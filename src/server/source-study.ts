@@ -162,7 +162,7 @@ export async function graphSourceStudy(sourceId: string, at = Date.now(), locale
 	}).filter((item): item is NonNullable<typeof item> => item !== null)
 		.sort((a, b) => b.coverageCount - a.coverageCount || a.nodeId.localeCompare(b.nodeId)).slice(0, 5);
 	return {
-		id: sourceId, name: formatSourceDisplayTitle(sourceDisplayName(source.filePath)),
+		id: sourceId, name: sourceDisplayName(source.filePath, undefined, targetLang),
 		...totals, conclusionCount: conclusions.size, stuck: totals.counts.stuck, chapters,
 		continue: suggestSourceStudy(chapters.map((chapter, i) => ({ ...chapter,
 			blindSpotNodeIds: chapter.parked ? [] : chapterBlindSpots(chapter.conclusionNodeIds, groups[i]!.nodes.map(({ id }) => id), premises,

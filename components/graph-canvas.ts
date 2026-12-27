@@ -557,6 +557,53 @@ export function labelAlpha(
 	return clamp01(1 - (ratio - labelZoom) / span);
 }
 
+export const HIERARCHY_LABEL_TOP_SAFE_PX = { desktop: 88, mobile: 76 } as const;
+
+/**
+ * Clamp a 2D hierarchy pill label's screen center Y so top continent pills never collide with the
+ * floating search bar / toolbar while still scrolling naturally off-screen once the region leaves view.
+ */
+export function clamp2DHierarchyLabelY(
+	rawScreenCenterY: number,
+	boxHeightPx: number,
+	regionBottomScreenY: number,
+	viewportHeight: number,
+	topSafePx: number,
+	bottomSafePx = 24,
+): number {
+	const halfH = boxHeightPx / 2;
+	const minCenter = topSafePx + halfH;
+	if (rawScreenCenterY < minCenter && regionBottomScreenY > topSafePx + boxHeightPx) {
+		return Math.min(minCenter, regionBottomScreenY - halfH);
+	}
+	const maxCenter = Math.max(minCenter, viewportHeight - bottomSafePx - halfH);
+	if (rawScreenCenterY > maxCenter && rawScreenCenterY - boxHeightPx < viewportHeight) {
+		return maxCenter;
+	}
+	return rawScreenCenterY;
+}
+
+/** Frame `bbox` inside a viewport with asymmetric safe insets (reserves space for top search/toolbars & continent pills). */
+export function fitTransformWithInsets(
+	bbox: { minX: number; maxX: number; minY: number; maxY: number },
+	w: number,
+	h: number,
+	insets: { top: number; bottom: number; left: number; right: number },
+): { x: number; y: number; k: number } {
+	const bw = Math.max(bbox.maxX - bbox.minX, 1e-6);
+	const bh = Math.max(bbox.maxY - bbox.minY, 1e-6);
+	const availW = Math.max(1, w - insets.left - insets.right);
+	const availH = Math.max(1, h - insets.top - insets.bottom);
+	const k = Math.min(availW / bw, availH / bh);
+	const cx = (bbox.minX + bbox.maxX) / 2;
+	const cy = (bbox.minY + bbox.maxY) / 2;
+	return {
+		x: insets.left + availW / 2 - cx * k,
+		y: insets.top + availH / 2 - cy * k,
+		k,
+	};
+}
+
 /** The camera transform that frames `bbox` in a w×h viewport with padding. */
 export function fitTransform(
 	bbox: { minX: number; maxX: number; minY: number; maxY: number },
@@ -564,12 +611,7 @@ export function fitTransform(
 	h: number,
 	padding: number,
 ): { x: number; y: number; k: number } {
-	const bw = Math.max(bbox.maxX - bbox.minX, 1e-6);
-	const bh = Math.max(bbox.maxY - bbox.minY, 1e-6);
-	const k = Math.min((w - 2 * padding) / bw, (h - 2 * padding) / bh);
-	const cx = (bbox.minX + bbox.maxX) / 2;
-	const cy = (bbox.minY + bbox.maxY) / 2;
-	return { x: w / 2 - cx * k, y: h / 2 - cy * k, k };
+	return fitTransformWithInsets(bbox, w, h, { top: padding, bottom: padding, left: padding, right: padding });
 }
 
 /** The arrowhead geometry for a directed edge a→b: shaft endpoints
@@ -1192,7 +1234,8 @@ export class GraphCanvasRenderer {
 		const w = this.canvas.clientWidth;
 		const h = this.canvas.clientHeight;
 		if (w < 10 || h < 10) return; // layout not ready yet; the ResizeObserver retries
-		const t = fitTransform(this.worldBBox, w, h, 40);
+		const topInset = Math.min(w < 640 ? 104 : 124, Math.max(40, h * 0.22));
+		const t = fitTransformWithInsets(this.worldBBox, w, h, { top: topInset, bottom: 56, left: 40, right: 40 });
 		this.kFit = t.k;
 		this.hasFit = true;
 		select(this.canvas).call(
@@ -1208,7 +1251,10 @@ export class GraphCanvasRenderer {
 		if (!this.worldBBox) return;
 		const w = this.canvas.clientWidth;
 		const h = this.canvas.clientHeight;
-		if (w >= 10 && h >= 10) this.kFit = fitTransform(this.worldBBox, w, h, 40).k;
+		if (w >= 10 && h >= 10) {
+			const topInset = Math.min(w < 640 ? 104 : 124, Math.max(40, h * 0.22));
+			this.kFit = fitTransformWithInsets(this.worldBBox, w, h, { top: topInset, bottom: 56, left: 40, right: 40 }).k;
+		}
 	}
 
 	pulseNode(id: string) {
@@ -2720,7 +2766,7 @@ export class GraphCanvasRenderer {
 		// centroid line by line.
 		if (settings.clusterLabels) {
 			if (this.regionView === "hierarchy" && (this.continentMeta.length > 0 || this.plateMeta.length > 0)) {
-				this.paintHierarchyLabels(ctx, k, tx, ratio, settings, data, view);
+				this.paintHierarchyLabels(ctx, k, tx, ty, ratio, settings, data, view);
 			} else if (regionAlpha > 0.01) {
 				ctx.save();
 				ctx.globalAlpha = regionAlpha;
@@ -2838,6 +2884,7 @@ export class GraphCanvasRenderer {
 		ctx: CanvasRenderingContext2D,
 		k: number,
 		tx: number,
+		ty: number,
 		ratio: number,
 		settings: GraphRenderSettings,
 		data: CanvasData,
@@ -2848,10 +2895,14 @@ export class GraphCanvasRenderer {
 		// Far zoom (zoomScale < 1.55) => Continents dominate; Near zoom (zoomScale >= 1.4) => Plates dominate.
 		const contAlpha = clamp01(1 - (zoomScale - 1.45) / 0.45);
 		const plateAlpha = clamp01((zoomScale - 1.35) / 0.45) * clamp01(1 - (zoomScale - 5.2) / 2.2);
+		const viewW = this.canvas.clientWidth;
+		const viewH = this.canvas.clientHeight;
+		const topSafePx = viewW < 640 ? HIERARCHY_LABEL_TOP_SAFE_PX.mobile : HIERARCHY_LABEL_TOP_SAFE_PX.desktop;
 
 		const drawPill = (
 			cx: number,
 			cy: number,
+			regionBottomY: number,
 			title: string,
 			subtitle: string | null,
 			hue: number,
@@ -2861,7 +2912,8 @@ export class GraphCanvasRenderer {
 		) => {
 			if (alpha <= 0.02) return;
 			const p = projectTerrainPoint({ x: cx, y: cy, elevation: 0 }, this.projection);
-			if (p.x < view.minX - 200 / k || p.x > view.maxX + 200 / k || p.y < view.minY - 120 / k || p.y > view.maxY + 120 / k) return;
+			const bottomP = projectTerrainPoint({ x: cx, y: regionBottomY, elevation: 0 }, this.projection);
+			if (p.x < view.minX - 200 / k || p.x > view.maxX + 200 / k || bottomP.y < view.minY - 120 / k || p.y > view.maxY + 120 / k) return;
 			ctx.save();
 			ctx.globalAlpha = alpha;
 			const mainFont = `${bold ? 700 : 600} ${fontPx / k}px ${data.fontFamily}`;
@@ -2878,12 +2930,14 @@ export class GraphCanvasRenderer {
 			const dotGap = 11 / k;
 			const boxW = Math.max(mainW + dotGap, subW) + padX * 2;
 			const boxH = (subtitle ? fontPx * 2.15 : fontPx * 1.35) / k + padY * 2;
-			const narrow = this.canvas.clientWidth < 640;
-			const drawX = narrow
-				? Math.max((8 - tx) / k + boxW / 2, Math.min(p.x, (this.canvas.clientWidth - 8 - tx) / k - boxW / 2))
-				: p.x;
+			const boxHPx = boxH * k;
+			const rawScreenY = p.y * k + ty;
+			const regionBottomScreenY = bottomP.y * k + ty;
+			const clampedScreenY = clamp2DHierarchyLabelY(rawScreenY, boxHPx, regionBottomScreenY, viewH, topSafePx);
+			const drawY = (clampedScreenY - ty) / k;
+			const drawX = Math.max((12 - tx) / k + boxW / 2, Math.min(p.x, (viewW - 12 - tx) / k - boxW / 2));
 			const left = drawX - boxW / 2;
-			const top = p.y - boxH / 2;
+			const top = drawY - boxH / 2;
 			const rad = Math.min(12 / k, boxH / 2);
 
 			ctx.beginPath();
@@ -2899,7 +2953,7 @@ export class GraphCanvasRenderer {
 			ctx.lineWidth = (bold ? 1.5 : 1.15) / k;
 			ctx.stroke();
 
-			const mainY = subtitle ? top + padY + (fontPx * 0.62) / k : p.y;
+			const mainY = subtitle ? top + padY + (fontPx * 0.62) / k : drawY;
 			// Color indicator dot
 			ctx.beginPath();
 			ctx.arc(drawX - mainW / 2 - 4 / k, mainY, (bold ? 4 : 3) / k, 0, Math.PI * 2);
@@ -2926,7 +2980,7 @@ export class GraphCanvasRenderer {
 				// Anchor continent title near upper-center of its envelope so it never buries central nodes
 				const anchorY = cont.bounds.minY - Math.max(36, LINK_DISTANCE * 1.15);
 				const sub = cont.plateCount > 1 ? `${cont.plateCount} 板块 · ${cont.count} 知识点` : `${cont.count} 知识点`;
-				drawPill(cont.cx, anchorY, cont.label, sub, cont.hue, contFont, contAlpha, true);
+				drawPill(cont.cx, anchorY, cont.bounds.maxY, cont.label, sub, cont.hue, contFont, contAlpha, true);
 			}
 		}
 
@@ -2935,7 +2989,7 @@ export class GraphCanvasRenderer {
 			for (const plate of this.plateMeta) {
 				const anchorY = plate.bounds.minY - Math.max(18, LINK_DISTANCE * 0.55);
 				const sub = `${plate.count} 点`;
-				drawPill(plate.cx, anchorY, plate.label, sub, plate.hue, plateFont, plateAlpha, false);
+				drawPill(plate.cx, anchorY, plate.bounds.maxY, plate.label, sub, plate.hue, plateFont, plateAlpha, false);
 			}
 		}
 	}

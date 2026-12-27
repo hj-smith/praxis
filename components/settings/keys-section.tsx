@@ -1,8 +1,8 @@
 "use client";
 
 import { ModelServicesPanel } from "./model-services";
-import { EffectiveModelsOverview } from "./effective-models-overview";
-import { useT, englishT, type T } from "@/lib/i18n";
+import { EffectiveModelsOverview, type SpeechOverviewInput } from "./effective-models-overview";
+import { useI18n, useT, englishT, type T } from "@/lib/i18n";
 /** Credential inventory and tool settings below the model-services panel. */
 
 import { useEffect, useRef, useState } from "react";
@@ -262,10 +262,11 @@ export function KeysSection({
 }: {
 	initialRow?: string;
 }) {
-	const t = useT();
+	const { t, locale } = useI18n();
 	const subscriptionsUnavailable = useSubscriptionsUnavailable();
 	const [statuses, setStatuses] = useState<AuthKeyStatus[] | null>(null);
 	const [providers, setProviders] = useState<ProviderKeyInfo[] | undefined>(undefined);
+	const [localSpeech, setLocalSpeech] = useState<SpeechOverviewInput | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [readError, setReadError] = useState<string | null>(null);
 	const [openRow, setOpenRow] = useState<string | null>(initialRow ?? null);
@@ -349,7 +350,7 @@ export function KeysSection({
 	return (
 		<div ref={editorScopeRef} className="contents">
 			{readError && <p role="alert" className="px-6 py-2 text-xs text-error">{readError}</p>}
-			<EffectiveModelsOverview />
+			<EffectiveModelsOverview onSpeechStatus={setLocalSpeech} />
 			<ModelServicesPanel />
 			<IllustrateSettingsSection />
 			{loading && <p className="px-6 py-5 text-xs text-muted-foreground/70">{t("settings.loadingKeys")}</p>}
@@ -371,6 +372,16 @@ export function KeysSection({
 			</SettingsGroup>
 
 			{(["Dictation", "Search"] as const).map((label) => <SettingsGroup key={label} label={t(label === "Dictation" ? "settings.dictation" : "settings.search")} testid={label === "Dictation" ? "group-dictation" : "group-search"}>
+				{label === "Dictation" && localSpeech?.healthy && (
+					<p
+						data-testid="dictation-local-speech-status"
+						className="rounded-md border border-border/70 bg-muted/30 px-2.5 py-2 text-xs leading-relaxed text-foreground"
+					>
+						{locale === "zh-CN"
+							? "当前已启用本地语音识别（SenseVoice），日常可直接语音输入；仅需云端备选时再填写 Deepgram API 密钥。"
+							: "Local speech recognition (SenseVoice) is active for everyday dictation. Only add a Deepgram API key if you want a cloud fallback."}
+					</p>
+				)}
 				{statuses && toolRows.filter(status => label === "Dictation" ? status.id === "DEEPGRAM_API_KEY" : status.id !== "DEEPGRAM_API_KEY")
 					.map(status => keyRow(status, `key-${status.id.toLowerCase()}`))}
 				{label === "Dictation" && <>

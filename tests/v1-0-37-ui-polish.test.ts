@@ -20,7 +20,7 @@ describe("v1.0.37 UI polish helpers", () => {
 		assert.equal(formatWalkVoiceLabel("warm-female", voices, "zh-CN"), "温柔女声");
 		assert.equal(formatWalkVoiceLabel("af_bella", voices, "zh-CN"), "Bella（女声）");
 		assert.equal(formatWalkVoiceLabel("af_bella", voices, "en"), "Bella (Female)");
-		assert.equal(formatWalkVoiceLabel("edge:zh-CN-XiaoxiaoMultilingualNeural", voices, "zh-CN"), "Edge · Xiaoxiao");
+		assert.equal(formatWalkVoiceLabel("edge:zh-CN-XiaoxiaoMultilingualNeural", voices, "zh-CN"), "晓晓 · 多语（云端女声）");
 	});
 
 	test("formatSourceChapterName & formatSourceChapterMark handle classical Chinese essay headings and numbered chapters cleanly", () => {

@@ -36,8 +36,8 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import type { ChatListItem } from "@/src/core";
 import { kbdEventForAction } from "@/src/core";
 import { notifySettingsSaved } from "@/components/settings-signal";
-import { PluginWidgets } from "@/components/plugins";
-import { PluginSidebarActions } from "@/components/plugin-chrome";
+import { PluginWidgets, usePlugins } from "@/components/plugins";
+import { PluginSidebarActions, shouldShowFallbackSidebarAction } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
@@ -252,6 +252,8 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 export function SidebarToggle() {
 	const t = useT();
 	const { open, toggle } = useSidebar();
+	const { snapshot: pluginSnapshot } = usePlugins();
+	const showFlashcardsFallback = shouldShowFallbackSidebarAction(pluginSnapshot, "flashcards");
 	return (
 		<span
 			className={cn(
@@ -484,6 +486,8 @@ function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
 	const { open, toggle } = useSidebar();
+	const { snapshot: pluginSnapshot } = usePlugins();
+	const showFlashcardsFallback = shouldShowFallbackSidebarAction(pluginSnapshot, "flashcards");
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [renameError, setRenameError] = useState<string | null>(null);
@@ -977,7 +981,7 @@ function SessionsSidebar() {
 				</div>
 
 				{/* Core doors always lead explicit plugin sidebar placements. */}
-				<PluginSidebarActions>
+				<PluginSidebarActions onActionRun={() => { if (typeof window !== "undefined" && window.innerWidth < SIDEBAR_AUTOCLOSE && open) toggle(); }}>
 					<button
 						type="button"
 						data-testid="new-session"
@@ -1030,6 +1034,22 @@ function SessionsSidebar() {
 						<NotebookPenIcon className="size-4" aria-hidden />
 						{t("words.title")}
 					</Link>
+					{showFlashcardsFallback && (
+						<Link
+							href="/plugins/flashcards/library"
+							prefetch={prefetchDoor}
+							onClick={() => { if (typeof window !== "undefined" && window.innerWidth < SIDEBAR_AUTOCLOSE && open) toggle(); }}
+							data-testid="flashcards-entry"
+							className={DOOR}
+						>
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="size-4 shrink-0" aria-hidden="true">
+								<path d="M7 4h12a1 1 0 0 1 1 1v12" />
+								<rect x="3" y="8" width="14" height="13" rx="2" />
+								<path d="M6 12h8M6 16h5" />
+							</svg>
+							<span className="min-w-0 truncate">{t("upstream.flashcardsName")}</span>
+						</Link>
+					)}
 				</PluginSidebarActions>
 
 				<div className="mx-3 mb-2 flex items-center gap-2">
@@ -1398,6 +1418,8 @@ export function MobileBottomNav({ pathname, open, toggle }: { pathname: string; 
 /** The app frame: sidebar inline + content. Rendered once in the root layout. */
 export function AppShell({ children }: { children: React.ReactNode }) {
 	const { open, toggle } = useSidebar();
+	const { snapshot: pluginSnapshot } = usePlugins();
+	const showFlashcardsFallback = shouldShowFallbackSidebarAction(pluginSnapshot, "flashcards");
 	const t = useT();
 	const [contentRoot, setContentRoot] = useState<HTMLElement | null>(null);
 	const pathname = useAppPathname();

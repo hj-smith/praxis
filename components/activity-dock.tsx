@@ -1,6 +1,6 @@
 "use client";
 
-import { useT, englishT, type T } from "@/lib/i18n";
+import { useI18n, useT, englishT, type Locale, type T } from "@/lib/i18n";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIcon, BotIcon, CheckCircle2Icon, ChevronDownIcon, ChevronRightIcon, FileTextIcon, Loader2Icon, PenToolIcon, PlayIcon, RefreshCwIcon, SearchIcon, SquareIcon, WaypointsIcon, XCircleIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -132,6 +132,41 @@ export function syncErrorText(error: unknown): string {
 		} catch { return text; } // A plain response body can start with a brace.
 	}
 	return text;
+}
+
+const ZH_ACTIVITY_ERROR_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+	[/\bthe researcher produced no text\b/i, "检索助手未返回有效内容，可重试"],
+	[/\bresearch question unavailable\b/i, "检索问题缺失，无法继续执行"],
+	[/\bdemo build failed\b/i, "交互演示生成失败，可重试"],
+	[/\bvisual build failed\b/i, "图示绘制失败，可重试"],
+	[/\bunknown kind\b/i, "未知后台任务类型"],
+	[/\b(?:timed?\s*out|timeout|AbortError|aborted)\b/i, "任务执行超时或已中止，请稍后重试"],
+	[/\b(?:models_not_configured|provider_key_missing|missing:\s*(?:strong|cheap|vision))\b/i, "模型服务或密钥尚未配置，请先在设置中检查模型配置"],
+	[/\b(?:rate limit|too many requests|quota|429)\b/i, "模型请求频率或额度受限，请稍后重试"],
+	[/\b(?:fetch failed|network|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up)\b/i, "网络连接异常，未能连通模型服务，请稍后重试"],
+];
+
+/** Map common internal English background-job errors to plain Chinese in zh-CN UI. */
+export function localizeActivityError(raw: string, locale: Locale = "zh-CN"): string {
+	const trimmed = raw.trim();
+	if (!trimmed || locale !== "zh-CN") return trimmed;
+	for (const [pattern, zhMessage] of ZH_ACTIVITY_ERROR_PATTERNS) {
+		if (pattern.test(trimmed)) return zhMessage;
+	}
+	const prefixed = /^(Research failed|PDF failed|FAILED)\s*:\s*(.+)$/i.exec(trimmed);
+	if (prefixed) {
+		const [, prefix, detail] = prefixed;
+		for (const [pattern, zhMessage] of ZH_ACTIVITY_ERROR_PATTERNS) {
+			if (pattern.test(detail!)) return zhMessage;
+		}
+		const zhPrefix = /^research/i.test(prefix!)
+			? "资料检索失败："
+			: /^pdf/i.test(prefix!)
+				? "PDF 阅读失败："
+				: "执行失败：";
+		return `${zhPrefix}${detail!.trim()}`;
+	}
+	return trimmed;
 }
 
 function waitForRetry(signal: AbortSignal): Promise<void> {
@@ -447,7 +482,7 @@ export function ActivitySection({
 	recent?: RecentActivityItem[];
 	defaultOpen?: boolean;
 }) {
-	const t = useT();
+	const { t, locale } = useI18n();
 	const ctx = useContext(ActivityContext);
 	const feed = feedProp ?? ctx.feed;
 	const refresh = ctx.refresh;
@@ -629,7 +664,7 @@ export function ActivitySection({
 													</span>
 												</div>
 												{item.error && (
-													<p className="mt-0.5 break-words text-[11px] text-destructive/90">{item.error}</p>
+													<p className="mt-0.5 break-words text-[11px] text-destructive/90">{localizeActivityError(item.error, locale)}</p>
 												)}
 												{item.openHref && (
 													<a href={item.openHref} className="mt-0.5 inline-block text-[11px] text-primary hover:underline">
@@ -665,7 +700,7 @@ function ActivityBlobRow({
 	abortState: AbortState | undefined;
 	onAbort: () => void;
 }) {
-	const t = useT();
+	const { t, locale } = useI18n();
 	const phaseLabels = {
 		queued: t("main.phaseQueued"), extracting: t("main.phaseExtracting"), waiting: t("main.phaseWaiting"),
 		auditing: t("main.phaseAuditing"), merging: t("main.phaseMerging"), running: t("main.phaseRunning"),

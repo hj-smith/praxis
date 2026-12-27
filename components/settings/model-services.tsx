@@ -15,6 +15,55 @@ import {
 } from "@/src/core";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { GatewayGuide } from "./gateway-guide";
+
+export function normalizeProviderKey(provider: string | undefined): string {
+  return (provider ?? "").trim().toLowerCase();
+}
+
+export function purposeAllowsModel(
+  purpose: (typeof modelPurposes)[number],
+  provider: string,
+): boolean {
+  return (
+    (purpose !== "imageGeneration" && purpose !== "webResearch") ||
+    !isExternalCliProvider(normalizeProviderKey(provider))
+  );
+}
+
+export function matchPurposePin<T extends { provider: string; id: string }>(
+  pin: { provider: string; id: string } | undefined,
+  options: readonly T[],
+  providers: readonly { id: string; name?: string }[] = [],
+): T | undefined {
+  if (!pin?.provider || !pin?.id) return undefined;
+  const exact = options.find(
+    (model) => model.provider === pin.provider && model.id === pin.id,
+  );
+  if (exact) return exact;
+  const targetProvider = normalizeProviderKey(pin.provider);
+  const targetId = pin.id.trim();
+  const targetIdLower = targetId.toLowerCase();
+  const matchedProvider = providers.find(
+    (provider) =>
+      normalizeProviderKey(provider.id) === targetProvider ||
+      normalizeProviderKey(provider.name) === targetProvider,
+  );
+  const canonicalProvider = matchedProvider
+    ? normalizeProviderKey(matchedProvider.id)
+    : targetProvider;
+  return (
+    options.find(
+      (model) =>
+        normalizeProviderKey(model.provider) === canonicalProvider &&
+        model.id.trim() === targetId,
+    ) ??
+    options.find(
+      (model) =>
+        normalizeProviderKey(model.provider) === canonicalProvider &&
+        model.id.trim().toLowerCase() === targetIdLower,
+    )
+  );
+}
 type Provider = Omit<ModelService, "models"> & { models: (ServiceModel & { offline?: boolean })[]; keyPresent?: boolean; keySource?: string; keyNeedsReentry?: boolean };
 type View = { authError?: string } & {
   providers: Provider[];
@@ -189,9 +238,9 @@ export function ModelServicesPanel() {
   );
   const trashed = view?.trashed ?? [];
   const available = (view?.available ?? []).map((model) => ({ ...model, offline: false }));
-  const availableIds = new Set(available.map((model) => JSON.stringify([model.provider, model.id])));
+  const availableIds = new Set(available.map((model) => JSON.stringify([normalizeProviderKey(model.provider), model.id.trim()])));
   const savedModels = (view?.providers ?? []).filter((provider) => provider.enabled).flatMap((provider) => provider.models
-    .filter((model) => model.enabled && !availableIds.has(JSON.stringify([provider.id, model.id])))
+    .filter((model) => model.enabled && !availableIds.has(JSON.stringify([normalizeProviderKey(provider.id), model.id.trim()])))
     .map((model) => ({ ...model, provider: provider.id, supportedLevels: model.levels ?? [], offline: true })));
   const selectableModels = [...available, ...savedModels];
   return (
@@ -689,8 +738,7 @@ export function ModelServicesPanel() {
       <section className="space-y-3 border-t pt-5">
         <h3 className="font-semibold">{t("services.defaults")}</h3>
         {modelPurposes.map((purpose) => {
-          const pin = defaults[purpose],
-            value = pin ? JSON.stringify([pin.provider, pin.id]) : "";
+          const pin = defaults[purpose];
           const defaultOptionLabel =
             purpose === "visual" ? t("services.visualDefault")
             : purpose === "translation" ? t("services.translationDefault")
@@ -701,16 +749,21 @@ export function ModelServicesPanel() {
             : purpose === "auxiliary" ? t("services.auxiliaryDefault")
             : t("services.legacy");
           const options = selectableModels
-            .filter((model) =>
-              (purpose !== "visual" && purpose !== "imageGeneration" && purpose !== "webResearch")
-              || !isExternalCliProvider(model.provider),
-            )
+            .filter((model) => purposeAllowsModel(purpose, model.provider))
             .sort((a, b) => {
               if (purpose !== "imageGeneration") return 0;
               const aImg = a.imageOutput || isImageGenerationModel(a) ? 0 : 1;
               const bImg = b.imageOutput || isImageGenerationModel(b) ? 0 : 1;
               return aImg - bImg;
             });
+          const matchedOption = matchPurposePin(pin, options, view?.providers);
+          const value = matchedOption
+            ? JSON.stringify([matchedOption.provider, matchedOption.id])
+            : pin
+              ? JSON.stringify([pin.provider, pin.id])
+              : "";
+          const providerLabelOf = (providerId: string) =>
+            view?.providers.find((p) => normalizeProviderKey(p.id) === normalizeProviderKey(providerId))?.name ?? providerId;
           return (
             <div
               key={purpose}
@@ -734,13 +787,9 @@ export function ModelServicesPanel() {
                 }}
               >
                 <option value="">{defaultOptionLabel}</option>
-                {pin &&
-                  !options.some(
-                    (model) =>
-                      model.provider === pin.provider && model.id === pin.id,
-                  ) && (
+                {pin && !matchedOption && (
                     <option value={value}>
-                      {pin.provider} · {pin.id} ({t("services.unavailable")})
+                      {providerLabelOf(pin.provider)} · {pin.id} ({t("services.unavailable")})
                     </option>
                   )}
                 {options.map((model) => {
@@ -750,7 +799,7 @@ export function ModelServicesPanel() {
                       key={JSON.stringify([model.provider, model.id])}
                       value={JSON.stringify([model.provider, model.id])}
                     >
-                      {view?.providers.find((p) => p.id === model.provider)?.name ?? model.provider} · {model.id}
+                      {providerLabelOf(model.provider)} · {model.id}
                       {model.offline ? ` (${t("services.offline")})` : ""}
                       {purpose === "imageGeneration" && isImg ? ` (${t("services.imageTag")})` : ""}
                     </option>
@@ -762,7 +811,7 @@ export function ModelServicesPanel() {
                 <select className="lh-field" value={pin.thinkingLevel ?? ""}
                   onChange={event => setDefaults({ ...defaults, [purpose]: { ...pin, thinkingLevel: (event.target.value || undefined) as ServiceModel["thinkingLevel"] } })}>
                   <option value="">{t("services.default")}</option>
-                  {(options.find(m => m.provider === pin.provider && m.id === pin.id)?.supportedLevels ?? []).map(level =>
+                  {(matchedOption?.supportedLevels ?? []).map(level =>
                     <option key={level} value={level}>{t(`services.${level}`)}</option>)}
                 </select>
               </label>}

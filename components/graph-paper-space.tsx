@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeftIcon, ChevronDownIcon, Maximize2Icon, MinusIcon, PlusIcon } from "lucide-react";
-import { computeSpaceStageCounts, type SpaceGeometry, type SpaceInk, type SpaceInput, type SpaceShape } from "../src/core/graph-space-kernel.ts";
+import { buildSpaceSourcePalette, computeSpaceStageCounts, type SpaceGeometry, type SpaceInk, type SpaceInput, type SpaceShape } from "../src/core/graph-space-kernel.ts";
 import { PaperGraphSpace, type SpaceCamera, type SpacePaint } from "./graph-space-renderer";
 import { NodeLearningActions } from "./graph-learning";
 import type { SpaceWorkerReply, SpaceWorkerRequest } from "./graph-space.worker";
@@ -160,6 +160,9 @@ export function GraphPaperSpace(props: Props) {
 	});
 
 	const counts = computeSpaceStageCounts(props.paint.active, props.paint.states, props.viewingHistory ? undefined : props.paint.due);
+	const sourcePalette = props.paint.ink === "source"
+		? buildSpaceSourcePalette(props.paint.active, props.paint.sources, props.paint.sourceLabels, props.paint.dark, 8)
+		: null;
 	const duePosition = Math.max(0, props.due.findIndex(({ id }) => id === dueSelection));
 	const dueNode = props.due[duePosition];
 	const litPercent = counts.total ? Math.round(100 * counts.litTotal / counts.total) : 0;
@@ -197,7 +200,30 @@ export function GraphPaperSpace(props: Props) {
 			<li className="text-muted-foreground tabular-nums sm:hidden">共 {counts.total}</li>
 			{props.shape === "brain" && <li className="hidden basis-full text-muted-foreground lg:block">{brainLabelGuide}</li>}
 		</ul>}
-		{props.shape === "brain" && props.paint.ink !== "stage" && <p data-graph-label-obstacle className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] hidden text-[11px] text-muted-foreground lg:block">{brainLabelGuide}</p>}
+		{props.paint.ink === "source" && sourcePalette && sourcePalette.legend.length > 0 && (
+			<ul
+				data-graph-label-obstacle
+				data-testid="graph-space-source-legend"
+				aria-label="来源配色图例"
+				className={`pointer-events-none absolute z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md border bg-card/95 px-2 py-1 text-[10px] text-foreground shadow-xs backdrop-blur-sm sm:max-w-[min(44rem,calc(100%-13rem))] sm:px-2.5 sm:py-1.5 sm:text-[11px] lg:bottom-[3.85rem] lg:left-[10.4rem] lg:right-auto ${props.shape === "brain" ? "bottom-[10.1rem] left-2 right-14 sm:bottom-[9.9rem] sm:left-3 sm:right-auto" : "bottom-[4.85rem] left-2 right-14 sm:bottom-[4.25rem] sm:left-3 sm:right-auto"}`}
+			>
+				{sourcePalette.legend.map((entry) => (
+					<li key={entry.id} className="flex max-w-[8.5rem] items-center gap-1 sm:max-w-[11rem]">
+						<span
+							aria-hidden="true"
+							className="size-2.5 shrink-0 rounded-full border border-foreground/15"
+							style={{ backgroundColor: entry.color }}
+						/>
+						<span className="truncate" title={entry.label}>{entry.label}</span>
+						<span className="shrink-0 tabular-nums text-muted-foreground">{entry.count}</span>
+					</li>
+				))}
+				{sourcePalette.otherCount > 0 && (
+					<li className="shrink-0 tabular-nums text-muted-foreground">其他 {sourcePalette.otherCount}</li>
+				)}
+			</ul>
+		)}
+		{props.shape === "brain" && props.paint.ink !== "stage" && props.paint.ink !== "source" && <p data-graph-label-obstacle className="pointer-events-none absolute bottom-[3.85rem] left-[10.4rem] hidden text-[11px] text-muted-foreground lg:block">{brainLabelGuide}</p>}
 		{props.shape === "brain" && <section data-graph-label-obstacle className="lh-no-drag pointer-events-auto absolute bottom-[6.8rem] left-2 right-14 z-20 w-auto max-w-[calc(100%-4rem)] rounded-md border bg-card px-2.5 py-1.5 text-xs shadow-sm sm:bottom-[6.95rem] sm:left-3 sm:right-auto sm:w-max sm:max-w-[calc(100%-1.5rem)] sm:px-3 sm:py-2"
 			aria-label="第二大脑学习进度">
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -232,10 +258,25 @@ export function GraphPaperSpace(props: Props) {
 			</label>
 			{props.shape === "mountain" && <span className="hidden text-[11px] text-muted-foreground lg:inline">山高是推理深度 · 按住 Alt＋Shift 拖动框选</span>}
 		</div>
-		<div data-graph-label-obstacle data-testid="graph-space-total" className={`pointer-events-none absolute ${spatial ? "bottom-[4.6rem]" : "bottom-14"} right-3 hidden text-[11px] tabular-nums text-muted-foreground sm:block`}>
-			{counts.total} 个知识点 · {props.paint.chains.length} 条推理链
+		<div
+			data-graph-label-obstacle
+			className="pointer-events-none absolute bottom-[3.65rem] right-3 z-10 hidden flex-col items-end gap-1 sm:flex"
+		>
+			<div
+				data-testid="graph-space-total"
+				className="rounded-md border border-border/50 bg-background/85 px-2 py-0.5 text-[11px] tabular-nums text-foreground/80 shadow-xs backdrop-blur-sm"
+			>
+				{counts.total} 个知识点 · {props.paint.chains.length} 条推理链
+			</div>
+			{spatial && (
+				<p
+					data-testid="graph-space-hint"
+					className="hidden rounded-md border border-border/50 bg-background/85 px-2 py-0.5 text-[11px] text-muted-foreground shadow-xs backdrop-blur-sm md:block"
+				>
+					左键转动 · 右键平移 · 滚轮缩放 · 双击飞到 · Home 回全图
+				</p>
+			)}
 		</div>
-		{spatial && <p data-graph-label-obstacle className="pointer-events-none absolute bottom-14 right-3 hidden text-[11px] text-muted-foreground md:block">左键转动 · 右键平移 · 滚轮缩放 · 双击飞到 · Home 回全图</p>}
 		<div data-graph-label-obstacle data-testid="graph-space-controls" className="lh-no-drag absolute bottom-[4.85rem] right-2 z-20 flex flex-col rounded-md border bg-card/95 shadow-sm backdrop-blur-xs sm:bottom-4 sm:right-3 sm:flex-row">
 			<button className={iconButton} type="button" title="上一视角" aria-label="上一视角" data-testid="graph-space-back" onClick={() => renderer.current?.goBack()}><ArrowLeftIcon size={14} /></button>
 			<button className={iconButton} type="button" title="回全图" aria-label="回全图" data-testid="graph-space-reset" onClick={() => renderer.current?.reset()}><Maximize2Icon size={14} /></button>

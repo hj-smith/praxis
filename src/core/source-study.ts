@@ -120,15 +120,263 @@ export function chapterBlindSpots(
 }
 
 const DOC_EXT_RE = /\.(?:pdf|md|markdown|txt|docx?|pptx?|xlsx?|html?|epub|rtf|tex|csv)$/i;
-const DOI_TOKEN_RE = /(?:^|[\s_-])(?:doi[\s_:-]*)?10\.\d{4,9}[/_-][A-Za-z0-9._;()/:+-]+/gi;
-const ARXIV_TOKEN_RE = /(?:^|[\s_-])arxiv[\s_:-]*\d{4}\.\d{4,5}(?:v\d+)?/gi;
+const DOI_TOKEN_RE = /(?:^|[\s_-]+)(?:doi[\s_:-]*)?10\.\d{4,9}[/_-][A-Za-z0-9._;()/:+-]+/gi;
+const ARXIV_TOKEN_RE = /(?:^|[\s_-]+)arxiv[\s_:-]*\d{4}\.\d{4,5}(?:v\d+)?/gi;
+const HAN_RE = /\p{Script=Han}/u;
+
+/** Spaced-out single-letter Latin cover/epigraph sequences extracted from PDFs
+ * (e.g. "S I N G U L O S D I E S S I N G U L A S V I T A S" or "s i v e d e i n t e r r o g a t i o n e s u i"). */
+const SPACED_LATIN_RUN_ZH_RE = /(?:^|(?<=[\s《》「」『』【】（）()，。！？；：、,.!?;:"'—\-/]))(?:[A-Za-z\u00C0-\u024F][ \t]+){5,}[A-Za-z\u00C0-\u024F](?=$|[\s《》「」『』【】（）()，。！？；：、,.!?;:"'—\-/])/g;
+const SPACED_LATIN_RUN_ANY_RE = /(?:^|(?<=[\s《》「」『』【】（）()，。！？；：、,.!?;:"'—\-/]))(?:[A-Za-z\u00C0-\u024F][ \t]+){7,}[A-Za-z\u00C0-\u024F](?=$|[\s《》「」『』【】（）()，。！？；：、,.!?;:"'—\-/])/g;
+const PDF_ORNAMENT_RE = /[❦❧❖✦✧❁❀✿❃❂]+/g;
+
+/** Clean PDF-extracted letter-spacing artifacts:
+ * - collapses single-character spaces between Chinese characters & punctuation
+ *   (e.g. "《论 自 我 之 审 问》" -> "《论自我之审问》", "一 生 太 长 ， 无 从 下 手" -> "一生太长，无从下手");
+ * - removes meaningless spaced-letter Latin/English cover/epigraph runs
+ *   (e.g. "S I N G U L O S D I E S ..."). */
+export function cleanSpacedPdfText(raw: string, options?: { locale?: string | null }): string {
+	let text = raw.replace(/\r\n?/g, "\n");
+	const zhMode = !options?.locale || /^zh/i.test(options.locale) || HAN_RE.test(text);
+	text = text.replace(zhMode ? SPACED_LATIN_RUN_ZH_RE : SPACED_LATIN_RUN_ANY_RE, " ");
+	text = text.replace(PDF_ORNAMENT_RE, " ");
+	// Collapse PDF letter-spacing between Chinese characters (including 〇) and CJK punctuation
+	// without touching ASCII numbers or English words (so "第 3 章" stays intact).
+	let prev = "";
+	while (text !== prev) {
+		prev = text;
+		text = text
+			.replace(/([\p{Script=Han}\u3007])[ \t]+(?=[\p{Script=Han}\u3007])/gu, "$1")
+			.replace(/([\p{Script=Han}\u3007])[ \t]+(?=[，。！？；：、（）《》「」『』【】“”‘’—…])/gu, "$1")
+			.replace(/([，。！？；：、（）《》「」『』【】“”‘’—…])[ \t]+(?=[\p{Script=Han}\u3007])/gu, "$1")
+			.replace(/([，。！？；：、（）《》「」『』【】“”‘’—…])[ \t]+(?=[，。！？；：、（）《》「」『』【】“”‘’—…])/gu, "$1");
+	}
+	return text
+		.replace(/[《（(【「『]\s*[》）)】」』]/g, " ")
+		.replace(/[ \t]{2,}/g, " ")
+		.replace(/[ \t]+\n/g, "\n")
+		.replace(/\n[ \t]+/g, "\n")
+		.replace(/\n{3,}/g, "\n\n")
+		.trim();
+}
+
+export function isSpacedLatinCoverNoise(raw: string): boolean {
+	const trimmed = raw.trim();
+	if (!trimmed || HAN_RE.test(trimmed)) return false;
+	const stripped = trimmed
+		.replace(SPACED_LATIN_RUN_ZH_RE, " ")
+		.replace(PDF_ORNAMENT_RE, " ")
+		.replace(/[\s\-·/.,;:!?()[\]《》「」]+/g, "");
+	return stripped.length === 0;
+}
+
+const JOURNAL_PREFIX_RE = /^(?:Angew(?:andte)?(?:\s+Chem(?:\s+Int\s+Ed)?)?|JACS|J\s+Am\s+Chem\s+Soc|Nature(?:\s+(?:Chem|Catal|Mater|Commun))?|Science(?:\s+Adv)?|Chem\s+(?:Rev|Sci|Soc\s+Rev|Eur\s+J|Commun)|ACS\s+(?:Catal|Nano|Central\s+Sci|Macro\s+Lett)|Org\s+Lett|JOC|J\s+Org\s+Chem|Macromolecules|Polymer|Adv\s+(?:Mater|Funct\s+Mater|Sci)|PNAS|Nat\s+(?:Chem|Catal|Mater|Commun))\b[\s,:-]*/i;
+
+const SCIENTIFIC_ACRONYM_RE = /^(?:VTNA|RPKA|NMR|DFT|GIAO|DSC|TGA|FTIR|GPC|SEC|XRD|SEM|TEM|XPS|AFM|DMA|TMA|HPLC|UPLC|LCMS|GCMS|MS|IR|UV|ESR|EPR|KMC|MD|DOE|ML|AI|CV|EIS|XAS|EXAFS|XANES|TOF|TON|KIE|LFER|HOMO|LUMO|PES|TST|SI)$/;
+
+const ENGLISH_SOURCE_PHRASES_ZH: ReadonlyArray<readonly [RegExp, string]> = [
+	[/\bvariable[\s-]+time[\s-]+normalization[\s-]+analysis\b/gi, "变量时间归一化分析"],
+	[/\breaction[\s-]+progress[\s-]+kinetic[\s-]+analysis\b/gi, "反应进程动力学分析"],
+	[/\border\s+in\s+(?:the\s+)?catalysts?\b/gi, "催化剂级数分析"],
+	[/\bcatalyst\s+order\b/gi, "催化剂级数分析"],
+	[/\bmechanistic\s+stud(?:y|ies)\s+of\s+catalytic\s+reactions?\b/gi, "催化反应机理研究"],
+	[/\bcatalytic\s+reactions?\b/gi, "催化反应"],
+	[/\breaction\s+kinetics?\b/gi, "反应动力学"],
+	[/\bkinetic\s+analysis\b/gi, "动力学分析"],
+	[/\brate\s+law\b/gi, "速率方程"],
+	[/\brate\s+constants?\b/gi, "速率常数"],
+	[/\bactivation\s+energ(?:y|ies)\b/gi, "活化能"],
+	[/\btransition\s+states?\b/gi, "过渡态"],
+	[/\bcure\s+shrinkage\b/gi, "固化收缩"],
+	[/\bcur(?:e|ing)\s+kinetics?\b/gi, "固化动力学"],
+	[/\bring[\s-]+opening\s+polymerization\b/gi, "开环聚合"],
+	[/\bfree[\s-]+radical\s+polymerization\b/gi, "自由基聚合"],
+	[/\bglass\s+transition\b/gi, "玻璃化转变"],
+	[/\bthermal\s+stability\b/gi, "热稳定性"],
+	[/\bmolecular\s+dynamics\b/gi, "分子动力学"],
+	[/\bdensity\s+functional\s+theory\b/gi, "密度泛函理论"],
+	[/\bquantum\s+chemistry\b/gi, "量子化学"],
+	[/\bsupporting\s+information\b/gi, "补充材料"],
+	[/\bsupplementary\s+(?:information|materials?|data)\b/gi, "补充材料"],
+	[/\bliterature\s+review\b/gi, "文献综述"],
+	[/\breview\s+article\b/gi, "综述"],
+	[/\bcase\s+study\b/gi, "案例研究"],
+	[/\bexperimental\s+section\b/gi, "实验部分"],
+	[/\bmachine\s+learning\b/gi, "机器学习"],
+	[/\bdeep\s+learning\b/gi, "深度学习"],
+	[/\bneural\s+networks?\b/gi, "神经网络"],
+	[/\bstochastic\s+calculus\b/gi, "随机微积分"],
+	[/\blinear\s+algebra\b/gi, "线性代数"],
+];
+
+const ENGLISH_SOURCE_WORDS_ZH: Readonly<Record<string, string>> = {
+	catalyst: "催化剂",
+	catalysts: "催化剂",
+	catalysis: "催化",
+	catalytic: "催化",
+	kinetics: "动力学",
+	kinetic: "动力学",
+	mechanism: "机理",
+	mechanistic: "机理",
+	order: "级数",
+	reaction: "反应",
+	reactions: "反应",
+	polymer: "聚合物",
+	polymers: "聚合物",
+	polymerization: "聚合",
+	resin: "树脂",
+	resins: "树脂",
+	epoxy: "环氧",
+	curing: "固化",
+	cure: "固化",
+	monomer: "单体",
+	monomers: "单体",
+	dimer: "二聚体",
+	dimers: "二聚体",
+	ligand: "配体",
+	ligands: "配体",
+	complex: "络合物",
+	complexes: "络合物",
+	solvent: "溶剂",
+	solvents: "溶剂",
+	substrate: "底物",
+	substrates: "底物",
+	equilibrium: "平衡",
+	thermodynamics: "热力学",
+	thermodynamic: "热力学",
+	spectroscopy: "光谱分析",
+	synthesis: "合成",
+	deactivation: "失活",
+	inhibition: "抑制",
+	selectivity: "选择性",
+	activity: "活性",
+	concentration: "浓度",
+	temperature: "温度",
+	analysis: "分析",
+	study: "研究",
+	studies: "研究",
+	method: "方法",
+	methods: "方法",
+	model: "模型",
+	modeling: "建模",
+	modelling: "建模",
+	theory: "理论",
+	review: "综述",
+	report: "报告",
+	guide: "指南",
+	manual: "手册",
+	handbook: "手册",
+	notes: "笔记",
+	tutorial: "教程",
+	paper: "论文",
+	article: "论文",
+	appendix: "附录",
+	introduction: "引言",
+	overview: "概览",
+	summary: "摘要",
+	protocol: "实验方案",
+};
+
+const ENGLISH_TITLE_STOPWORDS = new Set([
+	"in", "of", "on", "for", "to", "with", "by", "from", "and", "or",
+	"the", "a", "an", "using", "via", "based", "as", "at", "into", "over", "under",
+]);
+
+/** Deterministic zh-CN localization for pure-English research source titles
+ * (e.g. "Bures (2016) Angew order in catalyst VTNA" -> "Bures (2016) 催化剂级数分析（VTNA）"). */
+export function localizeEnglishSourceTitleZh(cleanTitle: string): string {
+	const trimmed = cleanTitle.trim();
+	if (!trimmed || HAN_RE.test(trimmed) || isTruncatedEnglishSentenceHeading(trimmed)) return trimmed;
+
+	let leadPrefix = "";
+	let body = trimmed;
+	const leadMatch = /^([A-Z][A-Za-z'-]{1,24}\s*\((?:19|20)\d{2}\))\s+(.+)$/.exec(body);
+	if (leadMatch) {
+		leadPrefix = leadMatch[1]!;
+		body = leadMatch[2]!.trim();
+	}
+
+	const withoutJournal = body.replace(JOURNAL_PREFIX_RE, "").trim();
+	if (withoutJournal) body = withoutJournal;
+
+	const acronyms: string[] = [];
+	const bodyTokens = body.split(/\s+/).filter(Boolean);
+	const remainingTokens: string[] = [];
+	for (const token of bodyTokens) {
+		const stripped = token.replace(/^[([（]+|[)\]）.,;:]+$/g, "");
+		if (SCIENTIFIC_ACRONYM_RE.test(stripped)) {
+			if (!acronyms.includes(stripped)) acronyms.push(stripped);
+		} else {
+			remainingTokens.push(token);
+		}
+	}
+	let working = remainingTokens.join(" ").trim();
+
+	let translatedHits = 0;
+	for (const [pattern, zh] of ENGLISH_SOURCE_PHRASES_ZH) {
+		if (pattern.test(working)) {
+			pattern.lastIndex = 0;
+			working = working.replace(pattern, ` ${zh} `);
+			translatedHits++;
+		}
+		pattern.lastIndex = 0;
+	}
+
+	const outParts: string[] = [];
+	for (const token of working.split(/\s+/).filter(Boolean)) {
+		if (HAN_RE.test(token)) {
+			outParts.push(token);
+			continue;
+		}
+		const lower = token.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+		if (!lower) continue;
+		const mapped = ENGLISH_SOURCE_WORDS_ZH[lower];
+		if (mapped) {
+			outParts.push(mapped);
+			translatedHits++;
+		} else if (ENGLISH_TITLE_STOPWORDS.has(lower)) {
+			continue;
+		} else {
+			outParts.push(token);
+		}
+	}
+
+	if (translatedHits === 0) {
+		return trimmed;
+	}
+
+	// Join consecutive Chinese parts without spaces, keep spaces around Latin tokens.
+	let localizedBody = "";
+	for (const part of outParts) {
+		if (!localizedBody) {
+			localizedBody = part;
+		} else if (HAN_RE.test(localizedBody.slice(-1)) && HAN_RE.test(part[0] ?? "")) {
+			localizedBody += part;
+		} else {
+			localizedBody += ` ${part}`;
+		}
+	}
+
+	const acronymSuffix = acronyms.length > 0 ? `（${acronyms.join(" / ")}）` : "";
+	const combined = `${leadPrefix ? `${leadPrefix} ` : ""}${localizedBody}${acronymSuffix}`.trim();
+	return combined || trimmed;
+}
+
+export interface FormatSourceTitleOptions {
+	locale?: string | null;
+}
 
 /** Clean a raw source filename or title for human display: strips extensions,
- * copy counters, DOI/arXiv noise, and underscore separators without losing author/year/topic. */
-export function formatSourceDisplayTitle(raw: string): string {
+ * copy counters, DOI/arXiv noise, and underscore separators without losing author/year/topic.
+ * When `options.locale` is Chinese (e.g. "zh-CN"), deterministically localizes
+ * recognized pure-English scientific titles into readable Chinese. */
+export function formatSourceDisplayTitle(raw: string, options?: FormatSourceTitleOptions): string {
 	const trimmed = raw.trim();
 	if (!trimmed) return "";
-	const base = trimmed.split(/[\\/]/).pop() || trimmed;
+	const looksLikePath =
+		/^[A-Za-z]:[\\/]|^~?[\\/]|\\/.test(trimmed)
+		|| (!/\s\/\s/.test(trimmed) && !/10\.\d{4,9}\//.test(trimmed) && /\/[^/\s]/.test(trimmed) && (DOC_EXT_RE.test(trimmed) || !/\s/.test(trimmed)));
+	const base = looksLikePath ? (trimmed.split(/[\\/]/).pop() || trimmed) : trimmed;
 	let title = base.replace(DOC_EXT_RE, "").replace(/(?:\s*\(\d+\))+\s*$/, "").trim();
 	const withoutDoi = title.replace(DOI_TOKEN_RE, " ").replace(ARXIV_TOKEN_RE, " ").trim();
 	if (withoutDoi) title = withoutDoi;
@@ -137,11 +385,16 @@ export function formatSourceDisplayTitle(raw: string): string {
 		.replace(/^[\s\-·_]+|[\s\-·_]+$/g, "")
 		.replace(/\s{2,}/g, " ")
 		.trim();
+	title = cleanSpacedPdfText(title, { locale: options?.locale });
 	const paperLead = /^([A-Z][A-Za-z'-]{1,24})\s+((?:19|20)\d{2})\s+(.+)$/.exec(title);
 	if (paperLead) {
 		title = `${paperLead[1]} (${paperLead[2]}) ${paperLead[3]}`;
 	}
-	return title || base.replace(DOC_EXT_RE, "") || trimmed;
+	const clean = title || base.replace(DOC_EXT_RE, "") || trimmed;
+	if (options?.locale && /^zh/i.test(options.locale)) {
+		return localizeEnglishSourceTitleZh(clean);
+	}
+	return clean;
 }
 
 const SECTION_ZH_MAP: ReadonlyArray<{ pattern: RegExp; name: string; mark: string }> = [
@@ -161,11 +414,14 @@ const SECTION_ZH_MAP: ReadonlyArray<{ pattern: RegExp; name: string; mark: strin
 const DANGLING_ENGLISH_END = /\b(?:have|has|had|been|become|becomes|became|is|are|was|were|be|being|can|could|may|might|will|would|shall|should|of|in|to|for|with|by|on|at|from|that|which|who|and|or|but|the|a|an|as|into|upon|over|under|between|through)$/i;
 const PROSE_VERB_PHRASE = /\b(?:have\s+become|has\s+been|have\s+been|was\s+found|were\s+observed|can\s+be|is\s+shown|are\s+shown|we\s+report|we\s+show|we\s+demonstrate|here\s+we|in\s+this\s+(?:work|paper|study|letter|communication))\b/i;
 
+const PAPER_AUTHOR_YEAR_RE = /^[A-Z][A-Za-z'-]{1,24}\s*\((?:19|20)\d{2}\)\s+/;
+
 /** Detect PDF-extracted English prose sentences mistaken for chapter headings
  * (e.g. "Mechanistic studies of catalytic reactions have become"). */
 export function isTruncatedEnglishSentenceHeading(title: string): boolean {
 	const clean = title.trim();
 	if (!clean || /\p{Script=Han}/u.test(clean)) return false;
+	if (PAPER_AUTHOR_YEAR_RE.test(clean)) return false;
 	const words = clean.match(/[A-Za-z][A-Za-z0-9'-]*/g) ?? [];
 	if (words.length < 5) return false;
 	if (words.length >= 7) return true;

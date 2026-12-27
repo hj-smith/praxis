@@ -2046,11 +2046,21 @@ export function GraphView({
 	const spaceInput = useMemo<SpaceInput | null>(() => {
 		if (!snapshot || !paperSpace) return null;
 		const plates = plateByNodeId(snapshot.regions);
+		const continents = continentByNodeId(snapshot.regions);
 		const pointOf = (id: string) => snapshot.positions?.[id] ?? posRef.current?.get(id);
 		return {
 			nodes: snapshot.propositions.flatMap((node) => {
 				const point = pointOf(node.id);
-				return point ? [{ id: node.id, name: node.name, createdAt: node.createdAt, point, plate: plates.get(node.id)?.id }] : [];
+				const sourceId = node.provenance[0]?.chatId ?? snapshot.nodeSessions[node.id]?.[0];
+				return point ? [{
+					id: node.id,
+					name: node.name,
+					createdAt: node.createdAt,
+					point,
+					plate: plates.get(node.id)?.id,
+					continent: continents.get(node.id)?.id,
+					sourceId,
+				}] : [];
 			}),
 			chains: snapshot.chains.map(({ id, premises, conclusion }) => ({ id, premises, conclusion, point: pointOf(id) })),
 			regions: [
@@ -2070,9 +2080,16 @@ export function GraphView({
 		return Number.isFinite(time) ? [[id, time] as const] : [];
 	})), [spaceInput]);
 	const paperSources = useMemo(() => new Map(snapshot?.propositions.flatMap(({ id, provenance }) => {
-		const source = provenance[0]?.chatId;
+		const source = provenance[0]?.chatId ?? snapshot.nodeSessions[id]?.[0];
 		return source ? [[id, source] as const] : [];
 	})), [snapshot]);
+	const paperSourceLabels = useMemo(() => {
+		const labels = new Map<string, string>();
+		if (!snapshot) return labels;
+		for (const [id, title] of Object.entries(snapshot.sessions)) labels.set(id, displayTitle(title));
+		for (const [id, filePath] of Object.entries(snapshot.fileSources)) labels.set(id, fileSourceNames?.[id] ?? filePathLabel(filePath));
+		return labels;
+	}, [snapshot, fileSourceNames]);
 	const paperMemory = useMemo(() => new Map(historyGraph.nodes.map(({ id }) => [id, nodeMemoryBand(id)])), [historyGraph.nodes, nodeMemoryBand]);
 	const paperWeakPremises = useMemo(() => new Set(historyGraph.nodes.filter(({ id }) => {
 		const item = memories.get(id);
@@ -2132,10 +2149,10 @@ export function GraphView({
 	};
 	const paint = useMemo<SpacePaint>(() => ({ selected: selectedId ?? null, visible: visibleIds, highlighted: displayHighlights,
 		active: paperActive, states: learnStates, memory: paperMemory, weakPremises: paperWeakPremises,
-		activity: overview?.activity ?? {}, births: paperBirths, sources: paperSources, chains: historyGraph.chains, at,
+		activity: overview?.activity ?? {}, births: paperBirths, sources: paperSources, sourceLabels: paperSourceLabels, chains: historyGraph.chains, at,
 		beat: spaceBeat, due: viewingHistory ? undefined : spaceDueIds, ink: spaceInk, analogies: showAnalogies, dark: resolvedMode === "dark",
 	}), [selectedId, visibleIds, displayHighlights, paperActive, learnStates, paperMemory, paperWeakPremises,
-		overview?.activity, paperBirths, paperSources, historyGraph.chains, at, spaceBeat, viewingHistory, spaceDueIds, spaceInk, showAnalogies, resolvedMode]);
+		overview?.activity, paperBirths, paperSources, paperSourceLabels, historyGraph.chains, at, spaceBeat, viewingHistory, spaceDueIds, spaceInk, showAnalogies, resolvedMode]);
 	const selectSpaceNode = (id: string | null) => {
 		setSpaceArea([]);
 		setCtxNode(null);

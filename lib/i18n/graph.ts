@@ -560,7 +560,7 @@ export const zhGraph = {
 	"graph.folder": "文件夹",
 	"graph.extract.files.into.the.graph": "从文件抽取到图谱",
 	"graph.extracting": "正在抽取…",
-	"graph.extract.files": "抽取文件…",
+	"graph.extract.files": "提炼知识点…",
 	"graph.for.lessons.attach.material.to.a.session.instead": "要用资料上课，请把文件添加到会话。",
 	"graph.folder.name": "文件夹名称",
 	"graph.source.or.folder.name": "来源或文件夹名称",

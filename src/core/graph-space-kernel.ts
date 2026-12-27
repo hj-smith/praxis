@@ -6,7 +6,12 @@ import { graphElevations } from "./graph-terrain-kernel.ts";
 export type SpaceShape = "flat" | "mountain" | "stars" | "brain";
 export type SpaceInk = "stage" | "memory" | "growth" | "source";
 export type SpacePosition = { x: number; y: number };
-type PositionedNode = Pick<GraphNode, "id" | "name" | "createdAt"> & { point: SpacePosition; plate?: string };
+type PositionedNode = Pick<GraphNode, "id" | "name" | "createdAt"> & {
+	point: SpacePosition;
+	plate?: string;
+	continent?: string;
+	sourceId?: string;
+};
 export type SpaceRegion = { id: string; name: string; members: readonly string[]; kind: "plate" | "continent" };
 export type SpaceChain = Pick<GraphChain, "id" | "premises" | "conclusion"> & { point?: SpacePosition };
 export type SpaceBridge = { id: string; from: string; to: string };
@@ -275,6 +280,139 @@ export function computeSpaceStageCounts(
 		else counts[stage]++;
 	}
 	return counts;
+}
+
+export type SourceColorEntry = {
+	id: string;
+	label: string;
+	count: number;
+	color: string;
+	hue: number;
+};
+
+export type SpaceSourcePalette = {
+	colorBySource: Map<string, string>;
+	legend: SourceColorEntry[];
+	otherCount: number;
+};
+
+const SOURCE_PALETTE_LIGHT = [
+	{ hex: "#1d5fd6", hue: 218 },
+	{ hex: "#d9483b", hue: 5 },
+	{ hex: "#0f8a5f", hue: 159 },
+	{ hex: "#d97706", hue: 32 },
+	{ hex: "#7c3aed", hue: 262 },
+	{ hex: "#c02684", hue: 324 },
+	{ hex: "#0284c7", hue: 200 },
+	{ hex: "#658c00", hue: 77 },
+	{ hex: "#b45309", hue: 26 },
+	{ hex: "#4f46e5", hue: 243 },
+	{ hex: "#0d9488", hue: 175 },
+	{ hex: "#be123c", hue: 345 },
+] as const;
+
+const SOURCE_PALETTE_DARK = [
+	{ hex: "#60a5fa", hue: 213 },
+	{ hex: "#fb7185", hue: 351 },
+	{ hex: "#22dd99", hue: 158 },
+	{ hex: "#fbbf24", hue: 43 },
+	{ hex: "#a78bfa", hue: 255 },
+	{ hex: "#f472b6", hue: 330 },
+	{ hex: "#38bdf8", hue: 198 },
+	{ hex: "#a3e635", hue: 82 },
+	{ hex: "#fb923c", hue: 27 },
+	{ hex: "#818cf8", hue: 235 },
+	{ hex: "#2dd4bf", hue: 173 },
+	{ hex: "#f87171", hue: 0 },
+] as const;
+
+function hslToHex(hDeg: number, s: number, l: number): string {
+	const h = ((hDeg % 360) + 360) % 360;
+	const c = (1 - Math.abs(2 * l - 1)) * s;
+	const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+	const m = l - c / 2;
+	let r = 0, g = 0, b = 0;
+	if (h < 60) [r, g, b] = [c, x, 0];
+	else if (h < 120) [r, g, b] = [x, c, 0];
+	else if (h < 180) [r, g, b] = [0, c, x];
+	else if (h < 240) [r, g, b] = [0, x, c];
+	else if (h < 300) [r, g, b] = [x, 0, c];
+	else [r, g, b] = [c, 0, x];
+	const toByte = (v: number) => Math.round(Math.max(0, Math.min(255, (v + m) * 255))).toString(16).padStart(2, "0");
+	return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
+}
+
+/** Assign high-contrast, perceptually separated categorical colors to active sources, ordered by node count. */
+export function buildSpaceSourcePalette(
+	active: ReadonlySet<string>,
+	sources: ReadonlyMap<string, string>,
+	sourceLabels?: ReadonlyMap<string, string>,
+	dark = false,
+	maxLegend = 8,
+): SpaceSourcePalette {
+	const counts = new Map<string, number>();
+	for (const nodeId of active) {
+		const srcId = sources.get(nodeId);
+		if (!srcId) continue;
+		counts.set(srcId, (counts.get(srcId) ?? 0) + 1);
+	}
+	const ordered = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+	const table = dark ? SOURCE_PALETTE_DARK : SOURCE_PALETTE_LIGHT;
+	const colorBySource = new Map<string, string>();
+	const legend: SourceColorEntry[] = [];
+	let otherCount = 0;
+	for (let i = 0; i < ordered.length; i++) {
+		const [id, count] = ordered[i]!;
+		const swatch = table[i];
+		const hue = swatch ? swatch.hue : Math.round((i * 137.508 + 19) % 360);
+		const color = swatch ? swatch.hex : hslToHex(hue, dark ? 0.78 : 0.72, dark ? 0.64 : 0.42);
+		colorBySource.set(id, color);
+		if (i < maxLegend) {
+			const rawLabel = sourceLabels?.get(id)?.trim();
+			legend.push({ id, label: rawLabel || id, count, color, hue });
+		} else {
+			otherCount += count;
+		}
+	}
+	return { colorBySource, legend, otherCount };
+}
+
+export type SpaceLabelSafeRect = {
+	left: number;
+	top: number;
+	right: number;
+	bottom: number;
+};
+
+export const SPACE_LABEL_SAFE_INSETS = {
+	top: 112,
+	bottom: 110,
+	horizontal: 16,
+} as const;
+
+/** Safe canvas rectangle for 3D projected labels (clears top search/toolbars and bottom legends/hints). */
+export function computeSpaceLabelSafeRect(viewportWidth: number, viewportHeight: number): SpaceLabelSafeRect {
+	const left = SPACE_LABEL_SAFE_INSETS.horizontal;
+	const right = Math.max(left, viewportWidth - SPACE_LABEL_SAFE_INSETS.horizontal);
+	const top = Math.min(SPACE_LABEL_SAFE_INSETS.top, Math.max(0, viewportHeight * 0.34));
+	const bottomInset = Math.min(SPACE_LABEL_SAFE_INSETS.bottom, Math.max(0, viewportHeight * 0.34));
+	const bottom = Math.max(top, viewportHeight - bottomInset);
+	return { left, top, right, bottom };
+}
+
+/** True only when the entire label bounding box stays strictly inside the safe canvas rectangle. */
+export function isLabelBoxInSafeRect(
+	box: { x: number; y: number; w: number; h: number },
+	safe: SpaceLabelSafeRect,
+): boolean {
+	return (
+		box.w > 0 &&
+		box.h > 0 &&
+		box.x >= safe.left &&
+		box.y >= safe.top &&
+		box.x + box.w <= safe.right &&
+		box.y + box.h <= safe.bottom
+	);
 }
 
 const isJunction = (id: string) => id.startsWith("arg_");
