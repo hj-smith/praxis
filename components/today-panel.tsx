@@ -86,10 +86,26 @@ function whenLabel(date: Date, locale: string): string {
 	return `${day} ${time}`;
 }
 
+function isEveningShanghai(nowMs: number = Date.now()): boolean {
+	const sh = new Date(nowMs + 8 * 3600_000);
+	const h = sh.getUTCHours();
+	return h >= 20 || h < 5;
+}
+
 export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 	const t = useT();
 	const { locale } = useI18n();
 	const [collapsed, setCollapsed] = useState(false);
+	const [eveningFirst, setEveningFirst] = useState(() => isEveningShanghai());
+	useEffect(() => {
+		const update = () => setEveningFirst(isEveningShanghai());
+		const timer = setInterval(update, 60_000);
+		document.addEventListener("visibilitychange", update);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener("visibilitychange", update);
+		};
+	}, []);
 	const [review, setReview] = useState<ReviewSnapshot | null>(null);
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [refreshError, setRefreshError] = useState("");
@@ -196,6 +212,8 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 
 			{refreshError && <p role="alert" className="mt-2 break-words text-sm text-destructive">{t("shell.today.refreshFailed", { reason: refreshError })}</p>}
 
+			{eveningFirst && <TonightFocusCard compact />}
+
 			<div className="mt-3 flex gap-1.5" role="group" aria-label="学习时间">
 				{BUDGETS.map(value => <button key={value} type="button" aria-pressed={budget === value} data-today-budget={value}
 					onClick={() => selectBudget(value)} className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${budget === value ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:bg-accent"}`}>{value} {t("shell.today.minutes")}</button>)}
@@ -242,7 +260,7 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 				)}
 			</div>}
 
-			<TonightFocusCard compact />
+			{!eveningFirst && <TonightFocusCard compact />}
 
 			<PersonalGoalReminderBanner />
 

@@ -44,6 +44,21 @@ describe("Dual-Brain P0: 今晚早睡主卡 + 睡前提醒 + 随手记一句", (
 			const laterPayload = toTonightPayload(store.read(laterMs), { nowMs: laterMs });
 			assert.equal(laterPayload.focus.ordinaryAction, "22:45 关灯躺下");
 			assert.equal(laterPayload.reminderDue, true);
+
+			// 凌晨 00:20（2026-12-28 00:20 北京 = 2026-12-27 16:20 UTC）点 60 秒保底，算前一晚 2026-12-27，不占 2026-12-28
+			const lateNightMs = Date.parse("2026-12-27T16:20:00.000Z");
+			const afterLateTap = store.logDay("fallback", undefined, lateNightMs);
+			const latePayload = toTonightPayload(afterLateTap, { nowMs: lateNightMs });
+			assert.equal(latePayload.today, "2026-12-27");
+			assert.equal(latePayload.todayStatus, "fallback");
+			assert.equal(latePayload.reminderDue, false);
+
+			// 次日晚上 2026-12-28 22:55 北京（14:55 UTC）仍为未记录，且正常触发提醒
+			const nextEveningMs = Date.parse("2026-12-28T14:55:00.000Z");
+			const nextEvening = toTonightPayload(store.read(nextEveningMs), { nowMs: nextEveningMs });
+			assert.equal(nextEvening.today, "2026-12-28");
+			assert.equal(nextEvening.todayStatus, null);
+			assert.equal(nextEvening.reminderDue, true);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

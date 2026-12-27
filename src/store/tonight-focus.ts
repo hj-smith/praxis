@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { PATHS } from "../../config.ts";
-import { shanghaiClock } from "../core/personal-goals.ts";
 import {
 	DEFAULT_TONIGHT_FOCUS,
 	defaultTonightState,
 	isValidTonightDate,
 	isValidTonightTime,
+	reminderTimeToCycleMinutes,
 	sanitizeTonightNoteUrl,
+	tonightCycleClock,
 	type TonightFocusConfig,
 	type TonightFocusState,
 	type TonightLogStatus,
@@ -104,8 +105,8 @@ export function createTonightFocusStore(dataDir: string) {
 				const rt = patch.reminderTime.trim();
 				if (!isValidTonightTime(rt)) throw new Error("invalid_tonight: reminderTime");
 				if (rt !== next.reminderTime) {
-					const { date, time } = shanghaiClock(nowMs);
-					if (next.lastRemindedDate === date && rt > time) {
+					const { date, cycleMinutes } = tonightCycleClock(nowMs);
+					if (next.lastRemindedDate === date && reminderTimeToCycleMinutes(rt) > cycleMinutes) {
 						delete next.lastRemindedDate;
 					}
 				}
@@ -119,7 +120,7 @@ export function createTonightFocusStore(dataDir: string) {
 			return updated;
 		},
 		logDay(status: TonightLogStatus | null, date?: string, nowMs: number = Date.now()): TonightFocusState {
-			const targetDate = date ?? shanghaiClock(nowMs).date;
+			const targetDate = date ?? tonightCycleClock(nowMs).date;
 			if (!isValidTonightDate(targetDate)) throw new Error("invalid_tonight: date");
 			const state = read(nowMs);
 			const logs = { ...state.logs };
@@ -133,7 +134,7 @@ export function createTonightFocusStore(dataDir: string) {
 			return updated;
 		},
 		ackReminder(date?: string, nowMs: number = Date.now()): TonightFocusState {
-			const targetDate = date ?? shanghaiClock(nowMs).date;
+			const targetDate = date ?? tonightCycleClock(nowMs).date;
 			if (!isValidTonightDate(targetDate)) throw new Error("invalid_tonight: date");
 			const state = read(nowMs);
 			const updated: TonightFocusState = {

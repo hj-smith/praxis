@@ -666,12 +666,12 @@ export function PersonalGoalsCard() {
 				</p>
 			)}
 
-			{templates.length > 0 && (
+			{templates.filter((tpl) => tpl.id !== "template-early-sleep").length > 0 && (
 				<div className="flex flex-wrap items-center gap-2" data-testid="personal-goal-templates">
 					<span className="text-xs text-muted-foreground">
 						{zh ? "一键模板：" : "Quick templates:"}
 					</span>
-					{templates.map((tpl) => {
+					{templates.filter((tpl) => tpl.id !== "template-early-sleep").map((tpl) => {
 						const added = activeTitles.has(tpl.title);
 						return (
 							<button
@@ -717,7 +717,7 @@ export function PersonalGoalsCard() {
 			{activeGoals.length === 0 ? (
 				<p className="text-sm text-muted-foreground">
 					{zh
-						? "还没有日常目标。可以点击上方一键模板，或新建早睡、口语、习惯打卡目标。"
+						? "还没有日常目标。可以点击上方一键模板，或新建口语、阅读、习惯打卡目标。"
 						: "No daily goals yet. Pick a template above or create your own routine."}
 				</p>
 			) : (
@@ -893,7 +893,7 @@ function PersonalGoalForm({
 					<span className="font-medium text-muted-foreground">{zh ? "目标名称" : "Goal name"}</span>
 					<Input
 						required
-						placeholder={zh ? "例如：23:00 早睡打卡 / 英语口语 15 分钟" : "e.g. Sleep before 23:00"}
+						placeholder={zh ? "例如：英语口语 15 分钟 / 每天读 10 页" : "e.g. English speaking 15m"}
 						value={draft.title}
 						onChange={(event) => setDraft((prev) => ({ ...prev, title: event.target.value }))}
 					/>

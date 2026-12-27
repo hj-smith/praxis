@@ -459,20 +459,22 @@ export function TonightFocusCard({ compact = false }: { compact?: boolean }) {
 					</label>
 					<label className="block space-y-1">
 						<span className="font-medium text-foreground">{zh ? "寻常做法" : "Ordinary action"}</span>
-						<input
+						<textarea
 							value={draftOrdinary}
 							onChange={(e) => setDraftOrdinary(e.target.value)}
 							required
-							className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm"
+							rows={2}
+							className="w-full resize-y rounded-md border border-border bg-background px-2.5 py-1.5 text-sm leading-relaxed"
 						/>
 					</label>
 					<label className="block space-y-1">
 						<span className="font-medium text-foreground">{zh ? "60 秒保底做法" : "60-second fallback"}</span>
-						<input
+						<textarea
 							value={draftFallback}
 							onChange={(e) => setDraftFallback(e.target.value)}
 							required
-							className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm"
+							rows={2}
+							className="w-full resize-y rounded-md border border-border bg-background px-2.5 py-1.5 text-sm leading-relaxed"
 						/>
 					</label>
 					<div className="flex flex-wrap items-center gap-3">
@@ -571,13 +573,20 @@ export function TonightFocusCard({ compact = false }: { compact?: boolean }) {
 
 			{/* 随手记一句 + iPhone 快捷指令分享菜单接入 */}
 			<div className="mt-3 border-t border-border/70 pt-3">
-				<form onSubmit={submitNote} className="flex items-center gap-2">
-					<input
+				<form onSubmit={submitNote} className="flex items-end gap-2">
+					<textarea
 						value={noteText}
 						onChange={(e) => setNoteText(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+								e.preventDefault();
+								void submitNote(e as unknown as React.FormEvent);
+							}
+						}}
+						rows={2}
 						data-testid="tonight-note-input"
-						placeholder={zh ? "随手记一句（睡前想法、临时念头…）" : "Jot one line…"}
-						className="min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+						placeholder={zh ? "随手记一句…" : "Jot one line…"}
+						className="min-w-0 flex-1 resize-y rounded-md border border-border bg-background px-2.5 py-1.5 text-xs leading-relaxed placeholder:text-muted-foreground focus:border-primary focus:outline-none"
 					/>
 					<button
 						type="submit"
@@ -595,11 +604,12 @@ export function TonightFocusCard({ compact = false }: { compact?: boolean }) {
 						{visibleNotes.map((note) => (
 							<li key={note.id} className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs">
 								{editingNoteId === note.id ? (
-									<div className="flex items-center gap-1.5">
-										<input
+									<div className="flex items-end gap-1.5">
+										<textarea
 											value={editingNoteText}
 											onChange={(e) => setEditingNoteText(e.target.value)}
-											className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
+											rows={2}
+											className="min-w-0 flex-1 resize-y rounded border border-border bg-background px-2 py-1 text-xs leading-relaxed"
 											autoFocus
 										/>
 										<button type="button" onClick={() => void saveNoteEdit(note.id)} className="rounded bg-primary px-2 py-1 text-primary-foreground">

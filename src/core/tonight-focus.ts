@@ -60,6 +60,9 @@ export const DEFAULT_TONIGHT_FOCUS: Omit<TonightFocusConfig, "updatedAt"> = {
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Hours before 05:00 Asia/Shanghai belong to the previous evening's "tonight" cycle,
+ *  so tapping "60s fallback" at 00:20 logs to last night and won't pre-check tomorrow night. */
+export const TONIGHT_DAY_CUTOFF_HOUR = 5;
 
 export function isValidTonightTime(value: string): boolean {
 	return TIME_RE.test(value.trim());
@@ -67,6 +70,47 @@ export function isValidTonightTime(value: string): boolean {
 
 export function isValidTonightDate(value: string): boolean {
 	return DATE_RE.test(value.trim());
+}
+
+function shiftDate(isoDate: string, deltaDays: number): string {
+	const [y, m, d] = isoDate.split("-").map(Number);
+	const dt = new Date(Date.UTC(y!, m! - 1, d! + deltaDays));
+	return dt.toISOString().slice(0, 10);
+}
+
+/** Cycle-adjusted Shanghai clock: 00:00–04:59 maps to the previous calendar date
+ *  with cycleMinutes in [1440..1739] so bedtime comparisons and reminder dedupe stay aligned. */
+export function tonightCycleClock(nowMs: number = Date.now()): {
+	date: string;
+	time: string;
+	hour: number;
+	cycleMinutes: number;
+} {
+	const { date: calDate, time } = shanghaiClock(nowMs);
+	const [hStr, mStr] = time.split(":");
+	const hour = Number(hStr ?? 0);
+	const minute = Number(mStr ?? 0);
+	if (hour < TONIGHT_DAY_CUTOFF_HOUR) {
+		return {
+			date: shiftDate(calDate, -1),
+			time,
+			hour,
+			cycleMinutes: (hour + 24) * 60 + minute,
+		};
+	}
+	return {
+		date: calDate,
+		time,
+		hour,
+		cycleMinutes: hour * 60 + minute,
+	};
+}
+
+export function reminderTimeToCycleMinutes(reminderTime: string): number {
+	const [hStr, mStr] = reminderTime.trim().split(":");
+	const hour = Number(hStr ?? 0);
+	const minute = Number(mStr ?? 0);
+	return (hour < TONIGHT_DAY_CUTOFF_HOUR ? hour + 24 : hour) * 60 + minute;
 }
 
 export function defaultTonightState(nowMs: number = Date.now()): TonightFocusState {
@@ -88,16 +132,10 @@ export function isTonightReminderDue(
 	const { focus, logs } = state;
 	if (!focus.reminderEnabled) return false;
 	if (!isValidTonightTime(focus.reminderTime)) return false;
-	const { date, time } = shanghaiClock(nowMs);
+	const { date, cycleMinutes } = tonightCycleClock(nowMs);
 	if (logs[date]) return false;
 	if (focus.lastRemindedDate === date) return false;
-	return time >= focus.reminderTime;
-}
-
-function shiftDate(isoDate: string, deltaDays: number): string {
-	const [y, m, d] = isoDate.split("-").map(Number);
-	const dt = new Date(Date.UTC(y!, m! - 1, d! + deltaDays));
-	return dt.toISOString().slice(0, 10);
+	return cycleMinutes >= reminderTimeToCycleMinutes(focus.reminderTime);
 }
 
 export function toTonightPayload(
@@ -105,7 +143,7 @@ export function toTonightPayload(
 	options: { includeTrashed?: boolean; nowMs?: number } = {},
 ): TonightFocusPayload {
 	const nowMs = options.nowMs ?? Date.now();
-	const { date: today, time: nowTime } = shanghaiClock(nowMs);
+	const { date: today, time: nowTime } = tonightCycleClock(nowMs);
 	const todayLog = state.logs[today] ?? null;
 	const recentDays: Array<{ date: string; status: TonightLogStatus | null }> = [];
 	for (let offset = 6; offset >= 0; offset--) {
