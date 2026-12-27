@@ -708,7 +708,7 @@
   .play-panel.on { display: block; opacity: 1; transform: none; }
   .play-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
   .play-mode-bar {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
     margin-bottom: 12px; padding: 4px; border-radius: 12px;
     background: var(--paper); border: 1px solid var(--line);
   }
@@ -855,6 +855,111 @@
   }
   .chap-btn.on, .chap-btn:hover { color: var(--ink); }
 
+
+  .mast-right {
+    display: flex; align-items: center; gap: 10px;
+    pointer-events: auto;
+  }
+  .mast-cta {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 14px; border-radius: 999px;
+    border: 1px solid rgba(148, 35, 146, 0.36);
+    background: rgba(255, 255, 255, 0.9);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    color: var(--purple); font-family: var(--sans);
+    font-size: 12px; font-weight: 800; letter-spacing: 0.03em;
+    cursor: pointer; box-shadow: 0 6px 20px rgba(31, 42, 31, 0.06);
+    transition: background 0.2s, color 0.2s, transform 0.2s;
+  }
+  .mast-cta:hover { background: var(--purple); color: #ffffff; transform: translateY(-1px); }
+
+  .brain-legend {
+    position: absolute;
+    bottom: clamp(56px, 8.2vh, 72px);
+    max-width: min(94vw, 760px);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px 10px;
+    padding: 7px 14px; border-radius: 14px;
+    background: var(--paper-card);
+    border: 1px solid var(--line);
+    box-shadow: 0 12px 30px rgba(31, 42, 31, 0.08);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    opacity: 0; transform: translateY(10px);
+    transition: opacity 0.45s ease, transform 0.5s ease;
+  }
+  .brain-legend.on { opacity: 1; transform: none; }
+  .bl-item {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; font-weight: 700; color: var(--ink-soft); white-space: nowrap;
+  }
+  .bl-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .bl-meta {
+    font-size: 11px; font-weight: 800; color: var(--purple);
+    padding-left: 8px; border-left: 1px solid var(--line); white-space: nowrap;
+  }
+
+  .phone-meta {
+    font-size: 9px; font-weight: 700; color: var(--green);
+    text-align: center; line-height: 1.3; margin-top: 2px; white-space: nowrap;
+  }
+
+  .try-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+    margin-bottom: 12px;
+  }
+  .try-card {
+    background: var(--paper); border: 1px solid var(--line);
+    border-radius: 13px; padding: 12px 13px;
+    display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
+  }
+  .try-card.featured {
+    border-color: rgba(148, 35, 146, 0.36);
+    background: linear-gradient(180deg, #fdf8fd 0%, var(--paper) 100%);
+  }
+  .try-badge {
+    display: inline-block; align-self: flex-start;
+    font-size: 10.5px; font-weight: 800; letter-spacing: 0.04em;
+    padding: 2px 8px; border-radius: 999px;
+    color: var(--purple); background: var(--purple-soft);
+  }
+  .try-badge.win { color: var(--green); background: var(--green-soft); }
+  .try-title {
+    font-family: var(--serif); font-size: 16px; font-weight: 900; color: var(--ink);
+    line-height: 1.3;
+  }
+  .try-desc { font-size: 12px; line-height: 1.5; color: var(--ink-soft); }
+  .try-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 8px 12px; border-radius: 999px; text-decoration: none;
+    font-size: 12.5px; font-weight: 800; text-align: center;
+    transition: transform 0.2s, opacity 0.2s;
+  }
+  .try-btn:hover { transform: translateY(-1px); opacity: 0.95; }
+  .try-btn.primary { background: var(--purple); color: #ffffff; box-shadow: 0 8px 20px rgba(148, 35, 146, 0.24); }
+  .try-btn.green   { background: var(--green);  color: #ffffff; box-shadow: 0 8px 20px rgba(66, 105, 43, 0.22); }
+
+  .feat-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    margin-bottom: 10px;
+  }
+  .feat-item {
+    background: var(--paper); border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px 10px;
+  }
+  .feat-item strong {
+    display: block; font-size: 12px; font-weight: 800; color: var(--ink);
+    margin-bottom: 2px;
+  }
+  .feat-item span {
+    display: block; font-size: 11px; line-height: 1.45; color: var(--ink-soft);
+  }
+  .try-foot {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    padding-top: 8px; border-top: 1px dashed var(--line);
+    font-size: 11.5px; color: var(--ink-muted);
+  }
+  .try-foot-links { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cta-link-btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+
   @media (max-width: 780px) {
     .mast-hint { display: none; }
     .lesson-card { grid-template-columns: 1fr; gap: 10px; padding: 12px; }
@@ -894,6 +999,17 @@
     .hook-alert { margin-left: 0; }
     .climax-cue { gap: 7px; padding: 7px 14px; }
     .climax-step { font-size: 11.5px; }
+    .mast-cta { padding: 5px 11px; font-size: 11.5px; }
+    .brain-legend { bottom: 64px; padding: 5px 10px; gap: 4px 7px; }
+    .bl-item { font-size: 10px; }
+    .bl-meta { border-left: 0; padding-left: 0; width: 100%; text-align: center; font-size: 10px; }
+    .play-mode-btn { font-size: 11.5px; padding: 7px 4px; }
+    .try-grid, .feat-grid { grid-template-columns: 1fr; gap: 7px; }
+    .try-card { padding: 10px 11px; gap: 6px; }
+    .try-title { font-size: 14.5px; }
+    .try-desc { font-size: 11.5px; }
+    .feat-item { padding: 7px 9px; }
+    .phone-meta { font-size: 9px; }
   }
 </style>
 </head>
@@ -906,7 +1022,10 @@
     <span class="brand-mark">P</span>
     <span class="brand-word">PRAXIS</span>
   </div>
-  <div class="mast-hint">滚轮或滑动翻页 · 点击底部章节直达</div>
+  <div class="mast-right">
+    <div class="mast-hint">滚轮或滑动翻页 · 点击底部章节直达</div>
+    <button class="mast-cta" id="btnOpenTry" type="button">下载与试用</button>
+  </div>
 </header>
 
 <div class="caption" id="caption">
@@ -930,11 +1049,11 @@
 <!-- Chapter 2: Ingest Formats Whisper -->
 <div class="stage-layer" id="ingestLayer">
   <div class="ingest-strip" id="ingestStrip">
-    <span class="ingest-chip">教材与书</span>
-    <span class="ingest-chip">几百页 PDF</span>
+    <span class="ingest-chip">1,739 节点 · 7 大陆 24 板块</span>
+    <span class="ingest-chip">双语阅读选中「问老师」</span>
+    <span class="ingest-chip">顶刊 PDF 首字下沉自动修</span>
     <span class="ingest-chip">2 分钟核心结论快筛</span>
     <span class="ingest-chip">章节一键跳过</span>
-    <span class="ingest-chip">全图谱统一语言</span>
   </div>
 </div>
 
@@ -953,10 +1072,10 @@
       </div>
     </div>
     <div class="lesson-strip">
-      <span>课堂右侧常驻 · 本地共享笔记与演示面板</span>
+      <span>双语阅读选中「问老师」带页码开课 · 共享笔记面板</span>
       <div class="lesson-pills">
-        <span class="lesson-pill fast">太细了 · 快进</span>
-        <span class="lesson-pill fast">这里展开深挖</span>
+        <span class="lesson-pill fast">PDF 首字下沉修复与跳页</span>
+        <span class="lesson-pill fast">快进 / 深挖</span>
         <span class="lesson-pill safe">流式防复读熔断</span>
       </div>
     </div>
@@ -1031,7 +1150,7 @@
         <span class="eff-foot-tag">ARTS 反应时校准</span>
         <span class="eff-foot-tag">保守单跳 FIRe</span>
         <span class="eff-foot-tag">CMRR 留存均衡</span>
-        <span class="eff-foot-tag">底部克制切深练</span>
+        <span class="eff-foot-tag">本机离线语音秒级就绪</span>
       </div>
     </div>
   </div>
@@ -1048,6 +1167,16 @@
 
 <!-- Chapter 8: Climax Progression Cue (Star Growth -> Second Brain -> Knowledge Mountains) -->
 <div class="stage-layer" id="climaxLayer">
+  <div class="brain-legend" id="brainLegend">
+    <span class="bl-item"><i class="bl-dot" style="background:#942392"></i>化学与材料</span>
+    <span class="bl-item"><i class="bl-dot" style="background:#42692b"></i>数学与统计</span>
+    <span class="bl-item"><i class="bl-dot" style="background:#2a7ab0"></i>物理与工程</span>
+    <span class="bl-item"><i class="bl-dot" style="background:#b36b0a"></i>金融与宏观</span>
+    <span class="bl-item"><i class="bl-dot" style="background:#b33428"></i>计算机与 AI</span>
+    <span class="bl-item"><i class="bl-dot" style="background:#1e7d68"></i>生命与医学</span>
+    <span class="bl-item"><i class="bl-dot" style="background:#7d5630"></i>人文与方法</span>
+    <span class="bl-meta">1,739 节点 · 7 大陆 24 板块 · 搜索直达</span>
+  </div>
   <div class="climax-cue" id="climaxCue">
     <span class="climax-step" id="cStep0">单星生长</span>
     <span class="climax-sep">→</span>
@@ -1068,7 +1197,7 @@
           <div class="hw-laptop-screen">
             <div class="dev-head"><span>桌面端 · 笔记本</span><span class="dev-sync-tag">同步中</span></div>
             <svg class="dev-mini-svg sync-svg" viewBox="0 0 240 120" fill="none"></svg>
-            <div class="dev-foot">跨历史课堂检索 · 资料留在本地</div>
+            <div class="dev-foot">本机离线语音秒级就绪 · 跨历史检索</div>
           </div>
         </div>
         <div class="hw-laptop-base"><span class="hw-laptop-notch"></span></div>
@@ -1082,7 +1211,7 @@
         <div class="hw-browser-body">
           <div class="dev-head"><span>网页版</span><span class="dev-sync-tag">同步中</span></div>
           <svg class="dev-mini-svg sync-svg" viewBox="0 0 240 120" fill="none"></svg>
-          <div class="dev-foot">共享笔记演示 · 全图谱统一语言</div>
+          <div class="dev-foot">空闲无感换新保留滚动 · 选中问老师</div>
         </div>
       </div>
     </div>
@@ -1098,6 +1227,7 @@
           </div>
           <div class="voice-quote">“患病基数极低，假阳性人数远多于真阳性。”</div>
         </div>
+        <div class="phone-meta">切回前台自动更新 · 日常目标定时提醒</div>
         <div class="hw-phone-home"></div>
       </div>
     </div>
@@ -1109,7 +1239,8 @@
   <div class="play-panel" id="playPanel">
     <div class="play-mode-bar">
       <button class="play-mode-btn active" id="modeQuizBtn" type="button">亲手点亮星座</button>
-      <button class="play-mode-btn" id="modeCapBtn" type="button">时间胶囊与轻复习</button>
+      <button class="play-mode-btn" id="modeCapBtn" type="button">时间胶囊轻复习</button>
+      <button class="play-mode-btn" id="modeTryBtn" type="button">下载与公开试用</button>
     </div>
     <div id="playQuizWrap">
       <div id="playQuizView">
@@ -1124,9 +1255,11 @@
       </div>
       <div id="playDoneView" class="cta-wrap" style="display:none">
         <div class="cta-slogan">Praxis · 你的第二大脑，从此看得见</div>
-        <div class="cta-sub" id="playDoneSub">这片星图现在已经点亮了。连上你自己的模型，手头的论文和笔记就能慢慢连成整张知识脉络。</div>
+        <div class="cta-sub" id="playDoneSub">这片星图现在已经点亮了。手机端填自己的 API 密钥即可独立试用，连上个人电脑同步解锁完整资料库。</div>
         <div class="cta-actions">
-          <button class="cta-primary" id="btnStartStar" type="button">去 GitHub 项目主页，点亮你的第一颗星</button>
+          <a class="cta-primary cta-link-btn" id="btnDoneTestFlight" href="https://testflight.apple.com/join/zwtq2Pda" target="_blank" rel="noopener">iPhone TestFlight 公开试用</a>
+          <a class="cta-ghost cta-link-btn" id="btnDoneWin" href="https://github.com/hj-smith/praxis/releases/latest" target="_blank" rel="noopener">下载 Windows 最新版</a>
+          <button class="cta-ghost" id="btnStartStar" type="button">GitHub 项目主页</button>
           <button class="cta-ghost" id="btnTryOther" type="button">换一个领域再玩</button>
           <button class="cta-ghost" id="btnReplayAll" type="button">重播全片</button>
         </div>
@@ -1150,7 +1283,52 @@
         <span>拒绝手推长公式 · 秒出校准反馈</span>
         <div>
           <button class="cap-esc-link" id="btnNextAtom" type="button">换一张轻复习卡</button>
-          <button class="cap-esc-link" id="btnCapGitHub" type="button">去 GitHub 体验</button>
+          <button class="cap-esc-link" id="btnCapGitHub" type="button">下载与试用</button>
+        </div>
+      </div>
+    </div>
+    <div id="playTryWrap" style="display:none">
+      <div class="try-grid">
+        <div class="try-card featured">
+          <div>
+            <span class="try-badge">iPhone 公开试用 · TestFlight</span>
+            <div class="try-title" style="margin-top:6px">装上就能用，自带密钥立即可玩</div>
+            <div class="try-desc" style="margin-top:4px">支持手机独立模式填入你自己的 API 密钥即刻开课与轻复习；连接个人电脑后自动解锁完整本地资料库与三端同步。</div>
+          </div>
+          <a class="try-btn primary" href="https://testflight.apple.com/join/zwtq2Pda" target="_blank" rel="noopener">打开 TestFlight 公开试用</a>
+        </div>
+        <div class="try-card">
+          <div>
+            <span class="try-badge win">Windows 完整正式版</span>
+            <div class="try-title" style="margin-top:6px">本地服务与离线语音一键安装</div>
+            <div class="try-desc" style="margin-top:4px">个人资料与密钥留在自己电脑，本机离线语音秒级就绪；网页端空闲自动换新版，手机切回前台自动拉取空中更新。</div>
+          </div>
+          <a class="try-btn green" href="https://github.com/hj-smith/praxis/releases/latest" target="_blank" rel="noopener">前往 Releases 下载最新版</a>
+        </div>
+      </div>
+      <div class="feat-grid">
+        <div class="feat-item">
+          <strong>跨学科知识图谱物理分叶</strong>
+          <span>1,739 个真实节点跨 7 块学科大陆、24 个二级板块清晰分片；3D 大脑按真实 3D 坐标划分脑叶并带来源高对比色板与图例，默认前上方视角一眼分清，搜索下拉直达定位。</span>
+        </div>
+        <div class="feat-item">
+          <strong>外文 / PDF 双语阅读一键「问老师」</strong>
+          <span>电脑与手机双语阅读页选中论文公式、机理或段落，悬浮条直接点「问老师」即可带资料名、页码与上下文进入新讲课；自动修复顶刊 PDF 首字下沉半句假标题并支持顶部快捷跳页。</span>
+        </div>
+        <div class="feat-item">
+          <strong>日常目标与主动定时提醒</strong>
+          <span>电脑与手机同步管理早睡、口语、每日学习习惯等日常目标，到点由系统主动推送本地定时提醒。</span>
+        </div>
+        <div class="feat-item">
+          <strong>全端无感自动换新与首帧本地语音</strong>
+          <span>网页端空闲时自动换新版且保留当前滚动位置，手机切回前台自动拉取空中更新；本机离线语音秒级就绪。</span>
+        </div>
+      </div>
+      <div class="try-foot">
+        <span>资料留在本地 · 开源透明</span>
+        <div class="try-foot-links">
+          <a class="cap-esc-link cta-link-btn" href="https://github.com/hj-smith/praxis" target="_blank" rel="noopener">GitHub 项目主页</a>
+          <button class="cap-esc-link" id="btnTryReplay" type="button">重播全片</button>
         </div>
       </div>
     </div>
@@ -1170,20 +1348,20 @@
   const CHAPTERS = [
     { name: '开场', dur: 26.6, cap: '', sub: '' },
     { name: '真会', dur: 9.5,  cap: '进度条只说真话', sub: '看过划过不算数，亲手答对才着色点亮，答错当场归零' },
-    { name: '星图', dur: 11.5, cap: '任何资料，几分钟长成统一语言的知识图谱', sub: '书、PDF 与笔记拆成推理网络，2 分钟先筛核心结论、章节随时跳过' },
+    { name: '星图', dur: 11.5, cap: '任何资料，几分钟长成统一语言的知识图谱', sub: '1,739 个真实节点跨 7 块学科大陆、24 个二级板块清晰分片，2 分钟先筛核心结论' },
     { name: '摸底', dur: 9.5,  cap: '先摸底剪枝，只讲你不会的', sub: '高阶桥接诊断跳过整片已会分支，速通、标准、精学三档节奏随心切' },
-    { name: '精讲', dur: 12.0, cap: 'AI 私教一对一，讲到哪画到哪', sub: '右侧共享笔记与演示面板常驻，课内随时快进或深挖，流式复读自动熔断' },
+    { name: '精讲', dur: 12.0, cap: 'AI 私教一对一，讲到哪画到哪', sub: '双语阅读选中公式或段落一键「问老师」带页码上下文开课，自动修复顶刊 PDF 首字下沉并支持顶部跳页' },
     { name: '点亮', dur: 10.5, cap: '别人在重读，你在点亮', sub: '答对一点、航线通电，纸面淡雾向四周散开' },
-    { name: '抗忘', dur: 11.5, cap: '在你快忘的那一刻，轻声拉你一把', sub: 'ARTS 反应时校准与保守单跳隐式复习，枢纽与普通节点按留存均衡调度' },
+    { name: '抗忘', dur: 11.5, cap: '在你快忘的那一刻，轻声拉你一把', sub: 'ARTS 反应时校准与单跳隐式复习；电脑手机同步早睡、口语等日常目标，到点主动定时提醒' },
     { name: '效率', dur: 13.5, cap: '每一分钟，都换来真正的掌握', sub: '5 / 15 / 30 分钟时间胶囊路由，3 分钟零等待原子轻复习，三层分层消除等待' },
     { name: '领域', dur: 14.0, cap: '同一张地图，装下任何世界', sub: '从小学太阳系、考证冲刺到前沿专业，自由变形' },
     { name: '大脑', dur: 24.0, cap: '一颗星，逐级长成你的庞大网络', sub: '多份资料自动融合，新知识自动接上旧知识' },
-    { name: '三端', dur: 9.5,  cap: '手机、电脑、网页，同一个大脑', sub: '随时跨历史课堂只读检索，地铁口语轻复习，资料稳稳留在自己电脑' },
-    { name: '试玩', dur: 10.0, cap: '点亮星座，或试一轮轻复习', sub: '答对三题点亮星图，或切时间胶囊体验反应时轻复习' }
+    { name: '三端', dur: 9.5,  cap: '手机、电脑、网页，同一个大脑', sub: '网页空闲自动换新并保留滚动位置，手机切回前台自动空中更新；本机离线语音秒级就绪' },
+    { name: '试玩', dur: 10.0, cap: '亲手点亮星座，或立即试用', sub: 'iPhone TestFlight 公开试用填密钥即可玩，Windows 完整版一键装到本地' }
   ];
   const CLIMAX_CAPS = [
     { cap: '一颗星，逐级长成你的庞大网络', sub: '多份资料自动融合，新知识自动接上旧知识' },
-    { cap: '万点汇流，长出你的超级第二大脑', sub: '神经冲动全网奔涌，越学越连通，越连通越聪明' },
+    { cap: '物理分叶，长出你的超级第二大脑', sub: '按真实 3D 坐标划分 7 块学科脑叶与来源高对比图例，前上方默认视角一眼分清，搜索下拉直达定位' },
     { cap: '你的第二大脑，每天都在长高', sub: '大脑舒展落地，等高线层层隆起成绵延起伏的知识山脉' }
   ];
 
@@ -1307,7 +1485,7 @@
 
   const twistEl = document.createElement('div');
   twistEl.className = 'hook-twist';
-  twistEl.innerHTML = `<h1>AI 给了你答案，<br><em>没给你理解</em>。</h1><p>懂了的感觉，不等于懂了。Praxis 不替你回答——它让你自己答出来。</p>`;
+  twistEl.innerHTML = `<h1>答案之外的<em>真正掌握</em></h1><p>看懂答案不等于掌握。Praxis 会先定位你真正卡住的那一跳前提，再通过连续提问带你亲手答出来。</p>`;
   hookLayer.appendChild(twistEl);
 
   /* =====================================================================
@@ -2640,8 +2818,10 @@
 
   const modeQuizBtn = document.getElementById('modeQuizBtn');
   const modeCapBtn = document.getElementById('modeCapBtn');
+  const modeTryBtn = document.getElementById('modeTryBtn');
   const playQuizWrap = document.getElementById('playQuizWrap');
   const playCapWrap = document.getElementById('playCapWrap');
+  const playTryWrap = document.getElementById('playTryWrap');
   const capDemoPills = [...document.querySelectorAll('#capDemoPills .cap-demo-btn')];
   const capDemoPlan = document.getElementById('capDemoPlan');
   const capCardTag = document.getElementById('capCardTag');
@@ -2688,17 +2868,28 @@
   }
   capDemoPills.forEach((b, i) => { b.onclick = () => { capBudgetIdx = i; renderCapDemo(); }; });
   document.getElementById('btnNextAtom').onclick = () => { atomIdx = (atomIdx + 1) % ATOM_CARDS.length; renderAtomCard(); };
-  document.getElementById('btnCapGitHub').onclick = () => { window.open('https://github.com/hj-smith/praxis', '_blank', 'noopener'); };
-  modeQuizBtn.onclick = () => {
-    modeQuizBtn.classList.add('active'); modeCapBtn.classList.remove('active');
-    playQuizWrap.style.display = 'block'; playCapWrap.style.display = 'none';
+  function setPlayMode(mode) {
+    modeQuizBtn.classList.toggle('active', mode === 'quiz');
+    modeCapBtn.classList.toggle('active', mode === 'cap');
+    modeTryBtn.classList.toggle('active', mode === 'try');
+    playQuizWrap.style.display = mode === 'quiz' ? 'block' : 'none';
+    playCapWrap.style.display  = mode === 'cap'  ? 'block' : 'none';
+    playTryWrap.style.display  = mode === 'try'  ? 'block' : 'none';
+    if (mode === 'cap') { renderCapDemo(); renderAtomCard(); }
+  }
+  document.getElementById('btnCapGitHub').onclick = () => setPlayMode('try');
+  document.getElementById('btnTryReplay').onclick = () => { setPlayMode('quiz'); clock = 0; playing = true; syncPlayBtn(); };
+  document.getElementById('btnOpenTry').onclick = () => {
+    clock = STARTS[CHAPTERS.length - 1] + 0.05;
+    playing = false; syncPlayBtn();
+    setPlayMode('try');
   };
-  modeCapBtn.onclick = () => {
-    modeCapBtn.classList.add('active'); modeQuizBtn.classList.remove('active');
-    playQuizWrap.style.display = 'none'; playCapWrap.style.display = 'block';
-    renderCapDemo(); renderAtomCard();
-  };
+  modeQuizBtn.onclick = () => setPlayMode('quiz');
+  modeCapBtn.onclick  = () => setPlayMode('cap');
+  modeTryBtn.onclick  = () => setPlayMode('try');
   renderCapDemo(); renderAtomCard();
+  if (params.get('tab') === 'try') setPlayMode('try');
+  else if (params.get('tab') === 'cap') setPlayMode('cap');
 
   /* =====================================================================
      7. NAVIGATION: CHAPTER BAR, WHEEL, SWIPE, KEYBOARD
@@ -2804,6 +2995,7 @@
   const domainPill = document.getElementById('domainPill');
   const domainDot = document.getElementById('domainDot'), domainWho = document.getElementById('domainWho'), domainName = document.getElementById('domainName');
   const climaxCue = document.getElementById('climaxCue');
+  const brainLegend = document.getElementById('brainLegend');
   const cSteps = [document.getElementById('cStep0'), document.getElementById('cStep1'), document.getElementById('cStep2')];
   const syncStage = document.getElementById('syncStage');
   const voiceBars = [...document.querySelectorAll('#voiceBars i')];
@@ -3006,6 +3198,7 @@
     }
 
     climaxCue.classList.toggle('on', ci === 9);
+    brainLegend.classList.toggle('on', ci === 9 && climaxStage === 1);
     if (ci === 9) cSteps.forEach((s, i) => s.classList.toggle('active', i === climaxStage));
 
     syncStage.classList.toggle('on', ci === 10);
