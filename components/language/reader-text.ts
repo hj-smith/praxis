@@ -24,6 +24,34 @@ function splitLong(block: string): string[] {
 	return parts;
 }
 
+const HEADING_RE = /^(#{1,6})\s+(.*)$/;
+const METADATA_HEADING_RE = /\b(?:DOI\s*:|ISSN\b|Edition\s*:|Volume\b|Vol\.|pp\.|https?:\/\/)/i;
+const AUTHOR_HEADING_RE = /[*†‡§]\s*$|^(?:[A-Z]\.\s*){1,3}[A-Z][a-z]+/;
+
+function headingBody(line: string): string {
+	return line.replace(/^#{1,6}\s+/, "").trim();
+}
+
+/** True when a PDF extractor mistakenly marked a drop-cap opening sentence as a heading. */
+function isBrokenSentenceHeading(current: string, nextLine: string): boolean {
+	const body = headingBody(current);
+	if (!body || /[.!?。！？:：]["”’)\]]?$/u.test(body)) return false;
+	if (METADATA_HEADING_RE.test(body) || AUTHOR_HEADING_RE.test(body)) return false;
+	// Next body line continues mid-sentence with a lowercase letter (e.g. "... have become" + "more common ...").
+	return /^\p{Ll}/u.test(nextLine);
+}
+
+/** True when two adjacent heading lines are a single wrapped title rather than DOI/title/author. */
+function shouldMergeHeadings(current: string, nextLine: string): boolean {
+	const a = headingBody(current);
+	const b = headingBody(nextLine);
+	if (!a || !b) return false;
+	if (METADATA_HEADING_RE.test(a) || METADATA_HEADING_RE.test(b)) return false;
+	if (AUTHOR_HEADING_RE.test(a) || AUTHOR_HEADING_RE.test(b)) return false;
+	if (/[.!?。！？]$/.test(a)) return false;
+	return true;
+}
+
 export function reflowPdfLines(text: string): string[] {
 	// A bare page number is dropped (it would glue onto a title); other lines without letters —
 	// table rows, publication codes, equations — are content and stay.
@@ -35,12 +63,31 @@ export function reflowPdfLines(text: string): string[] {
 	const paragraphs: string[] = [];
 	let current = lines[0]!;
 	let last = lines[0]!;
-	const isHeading = (line: string) => /^#{1,6}\s/.test(line);
+	const isHeading = (line: string) => HEADING_RE.test(line);
 	for (const line of lines.slice(1)) {
-		// Headings never merge with body text; a title printed over two lines becomes one heading.
+		// Drop-cap opening lines in journal PDFs are sometimes emitted as "# Mechanistic studies ... have become"
+		// followed by lowercase "more common ...". Demote the false heading back into the prose paragraph.
+		if (isHeading(current) && !isHeading(line) && isBrokenSentenceHeading(current, line)) {
+			const plain = headingBody(current);
+			if (/[A-Za-z]-$/.test(plain) && /^\p{Ll}/u.test(line)) {
+				current = plain.slice(0, -1) + line;
+			} else if (/[a-z]$/.test(plain) && BROKEN_TAIL.test(line)) {
+				current = plain + line;
+			} else {
+				current = plain + " " + line;
+			}
+			last = line;
+			continue;
+		}
+		// Headings never merge with body text; a title printed over two lines becomes one heading,
+		// while journal DOI headers and author lines stay distinct blocks.
 		if (isHeading(line) || isHeading(current)) {
-			if (isHeading(line) && isHeading(current)) current += " " + line.replace(/^#{1,6}\s+/, "");
-			else { paragraphs.push(current); current = line; }
+			if (isHeading(line) && isHeading(current) && shouldMergeHeadings(current, line)) {
+				current += " " + headingBody(line);
+			} else {
+				paragraphs.push(current);
+				current = line;
+			}
 			last = line;
 			continue;
 		}

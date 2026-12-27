@@ -82,7 +82,7 @@ export const enWords = {
 	"read.pageOf": "Page {page} / {total}",
 	"read.noText": "This page has no selectable text.",
 	"read.back": "Other documents",
-	"read.hint": "Select words to translate, hear or save them.",
+	"read.hint": "Select words or a passage to translate, hear, save or ask your tutor.",
 	"read.loading": "Loading…",
 };
 
@@ -169,6 +169,6 @@ export const zhWords: Record<keyof typeof enWords, string> = {
 	"read.pageOf": "第 {page} / {total} 页",
 	"read.noText": "这一页没有可选的文字。",
 	"read.back": "换一份资料",
-	"read.hint": "选中词句可以翻译、朗读、存入生词本。",
+	"read.hint": "选中词句或段落可以翻译、朗读、存生词或直接问老师。",
 	"read.loading": "正在打开…",
 };

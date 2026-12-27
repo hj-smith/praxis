@@ -268,10 +268,13 @@ export function DraftShell({
 	);
 }
 
+export const NEW_SESSION_DRAFT_STORAGE_KEY = "lh.new-session.draft";
+
 export function NewSession({ initialConfigured, initialModels, initialSpeechEngine, mode = "teach" }: { initialConfigured: boolean; initialModels?: ModelsSettings; initialSpeechEngine?: "deepgram" | "local" | "browser"; mode?: "teach" | "practice" }) {
 	const t = useT();
 	const router = useRouter();
-	const languageRequested = useSearchParams()?.get("language") === "1";
+	const searchParams = useSearchParams();
+	const languageRequested = searchParams?.get("language") === "1";
 	const [text, setText] = useState("");
 	const [language, setLanguage] = useState<LanguageContext>();
 	const [languageOpen, setLanguageOpen] = useState(false);
@@ -290,6 +293,14 @@ export function NewSession({ initialConfigured, initialModels, initialSpeechEngi
 		textRef.current = v;
 		setText(v);
 	};
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const seeded = sessionStorage.getItem(NEW_SESSION_DRAFT_STORAGE_KEY);
+		if (seeded && seeded.trim()) {
+			sessionStorage.removeItem(NEW_SESSION_DRAFT_STORAGE_KEY);
+			applyText(seeded);
+		}
+	}, []);
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef<AbortController | null>(null);
 	const starterRef = useRef(new SessionStarter());

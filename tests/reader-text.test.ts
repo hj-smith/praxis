@@ -53,3 +53,23 @@ it("number-only content lines (publication codes, table rows) are kept; only bar
 	assert.match(text, /12\.5 13\.2 14\.1/);
 	assert.doesNotMatch(text, /(^|\s)7$/);
 });
+
+it("journal DOI header, paper title, author line stay separate and drop-cap false headings merge back into prose", () => {
+	const bures = [
+		"## German Edition: DOI: 10.1002/ange.201508983 International Edition: DOI: 10.1002/anie.201508983",
+		"# A Simple Graphical Method to Determine the Order in Catalyst",
+		"## Jordi Burés*",
+		"Abstract: A graphical analysis to elucidate the order in catalyst is presented.",
+		"# Mechanistic studies of catalytic reactions have become",
+		"more common in academia and industry owing to their value",
+		"for improving processes.",
+	].join("\n\n");
+	const paragraphs = readerParagraphs(bures, "pdf");
+	assert.equal(paragraphs[0], "## German Edition: DOI: 10.1002/ange.201508983 International Edition: DOI: 10.1002/anie.201508983");
+	assert.equal(paragraphs[1], "# A Simple Graphical Method to Determine the Order in Catalyst");
+	assert.equal(paragraphs[2], "## Jordi Burés*");
+	assert.ok(
+		paragraphs.some((p) => p === "Mechanistic studies of catalytic reactions have become more common in academia and industry owing to their value for improving processes."),
+		paragraphs.join("\n---\n"),
+	);
+});

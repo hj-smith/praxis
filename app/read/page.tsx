@@ -9,12 +9,13 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronLeft, ChevronRight, FileText, FolderPlus, LoaderCircle } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, FolderPlus, LoaderCircle, MessageSquarePlus } from "lucide-react";
 import { useI18n, useT } from "@/lib/i18n";
 import { TopBar } from "@/components/top-bar";
 import { MessageResponse } from "@/components/ai-elements/message";
-import { SelectionToolbar } from "@/components/selection-toolbar";
-import { createWordActions, WordTools } from "@/components/language/word-tools";
+import { SelectionToolbar, type SelectionAction } from "@/components/selection-toolbar";
+import { createWordActions, selectionContext, WordTools } from "@/components/language/word-tools";
+import { NEW_SESSION_DRAFT_STORAGE_KEY } from "@/components/new-session";
 import { readerParagraphs } from "@/components/language/reader-text";
 import { LIBRARY_ADDED_EVENT, LIBRARY_CLOSED_EVENT } from "@/components/library-dialog";
 import { LibraryHost } from "@/components/library-host";
@@ -266,9 +267,11 @@ function Reader({ filePath, sourceId, initialPage, highlight, offset, length, no
 }) {
 	const t = useT();
 	const { locale } = useI18n();
+	const router = useRouter();
 	const storageKey = `lh.read.page:${sourceId ?? filePath}`;
 	const stored = (key: string) => typeof window === "undefined" ? null : localStorage.getItem(key);
 	const [page, setPage] = useState(() => initialPage ?? (Number(stored(storageKey)) || 1));
+	const [pageInput, setPageInput] = useState<string | null>(null);
 	const [preview, setPreview] = useState<Preview>();
 	const [previewError, setPreviewError] = useState("");
 	const [retry, setRetry] = useState(0);
@@ -279,7 +282,33 @@ function Reader({ filePath, sourceId, initialPage, highlight, offset, length, no
 	const [articleElement, setArticleElement] = useState<HTMLElement | null>(null);
 	const scroller = useRef<HTMLElement>(null);
 	const anchoredParagraph = useRef<HTMLElement>(null);
-	const wordActions = useMemo(() => createWordActions(t), [t]);
+	const displayTitle = formatSourceDisplayTitle(preview?.title ?? baseName(filePath), { locale });
+	const wordActions = useMemo<SelectionAction[]>(() => {
+		const askLabel = locale === "zh-CN" ? "问老师" : "Ask tutor";
+		const askAction: SelectionAction = {
+			id: "reader-ask-tutor",
+			label: askLabel,
+			ariaLabel: askLabel,
+			icon: MessageSquarePlus,
+			visible: () => true,
+			onSelect: (capture) => {
+				const selected = capture.selector.text.trim();
+				if (!selected) return false;
+				const ctx = selectionContext(capture.range).trim();
+				const pageNo = preview?.page ?? page;
+				const excerpt = ctx && ctx.length > selected.length + 20 && selected.length < 220
+					? `${selected}\n\n（所在段上下文：${ctx.slice(0, 600)}）`
+					: selected;
+				const prompt = locale === "zh-CN"
+					? `我在读《${displayTitle}》第 ${pageNo} 页时看到这段内容，请结合物理/原理背景帮我讲透：\n\n> ${excerpt.replace(/\n/g, "\n> ")}`
+					: `I am reading "${displayTitle}" (p. ${pageNo}) and want to understand this passage clearly:\n\n> ${excerpt.replace(/\n/g, "\n> ")}`;
+				sessionStorage.setItem(NEW_SESSION_DRAFT_STORAGE_KEY, prompt);
+				router.push("/chat/new");
+				return true;
+			},
+		};
+		return [...createWordActions(t), askAction];
+	}, [t, locale, displayTitle, preview?.page, page, router]);
 
 	useEffect(() => {
 		const controller = new AbortController();
@@ -343,16 +372,64 @@ function Reader({ filePath, sourceId, initialPage, highlight, offset, length, no
 	const toggle = (on: boolean) => { setBilingual(on); localStorage.setItem("lh.read.bilingual", on ? "1" : "0"); };
 	const total = preview?.totalPages ?? page;
 	const current = preview?.page ?? page;
+	const commitPageJump = () => {
+		if (pageInput === null) return;
+		const parsed = Number.parseInt(pageInput.trim(), 10);
+		setPageInput(null);
+		if (Number.isFinite(parsed)) {
+			const clamped = Math.max(1, Math.min(total, parsed));
+			if (clamped !== current) setPage(clamped);
+		}
+	};
 	const batchOf = (i: number) => batches(paragraphs).find((b) => b.includes(i))!;
 
 	return (
 		<main ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
 			<div className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur">
-				<div className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 px-5 py-2.5">
+				<div className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-3 gap-y-2 px-5 py-2.5">
 					<Link href="/read" className="text-sm text-primary underline underline-offset-4">{t("read.back")}</Link>
 					{node && <Link href={"/?" + new URLSearchParams({ node })} className="text-sm text-primary underline underline-offset-4"
 						data-testid="reader-back-to-graph">{t("graph.week2.backToGraph")}</Link>}
-					<span className="min-w-0 flex-1 truncate font-semibold" title={formatSourceDisplayTitle(preview?.title ?? baseName(filePath), { locale })}>{formatSourceDisplayTitle(preview?.title ?? baseName(filePath), { locale })}</span>
+					<span className="min-w-0 flex-1 truncate font-semibold" title={displayTitle}>{displayTitle}</span>
+					{preview && total > 1 && (
+						<div className="flex items-center gap-1 rounded-md border px-1 py-0.5 text-xs" data-testid="reader-top-pager">
+							<button type="button" aria-label={t("read.prev")} disabled={current <= 1}
+								onClick={() => setPage(current - 1)}
+								className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40">
+								<ChevronLeft className="size-3.5" />
+							</button>
+							{pageInput !== null ? (
+								<input
+									type="text"
+									inputMode="numeric"
+									autoFocus
+									aria-label={locale === "zh-CN" ? "跳转到页码" : "Jump to page"}
+									value={pageInput}
+									onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ""))}
+									onBlur={commitPageJump}
+									onKeyDown={(e) => {
+										if (e.key === "Enter") commitPageJump();
+										else if (e.key === "Escape") setPageInput(null);
+									}}
+									className="w-10 rounded bg-accent px-1 py-0.5 text-center font-medium text-foreground outline-none"
+								/>
+							) : (
+								<button
+									type="button"
+									onClick={() => setPageInput(String(current))}
+									title={locale === "zh-CN" ? "点击输入页码快速跳转" : "Click to jump to page"}
+									className="rounded px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								>
+									{current} / {total}
+								</button>
+							)}
+							<button type="button" aria-label={t("read.next")} disabled={current >= total}
+								onClick={() => setPage(current + 1)}
+								className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40">
+								<ChevronRight className="size-3.5" />
+							</button>
+						</div>
+					)}
 					<div className="flex rounded-md border text-sm" role="group">
 						<button type="button" aria-pressed={bilingual} onClick={() => toggle(true)} className={`px-2.5 py-1 ${bilingual ? "bg-accent font-medium" : "text-muted-foreground"}`}>{t("read.bilingual")}</button>
 						<button type="button" aria-pressed={!bilingual} onClick={() => toggle(false)} className={`px-2.5 py-1 ${!bilingual ? "bg-accent font-medium" : "text-muted-foreground"}`}>{t("read.original")}</button>
