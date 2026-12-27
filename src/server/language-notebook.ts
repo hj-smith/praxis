@@ -11,6 +11,7 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import type { GraphNode } from "../core/contracts.ts";
+import { mergeEdit } from "../core/phone-merge.ts";
 import { chatStore, moveChat } from "../store/chats.ts";
 import { graphStore } from "../store/graph.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
@@ -24,6 +25,9 @@ export interface NotebookEntry {
 	lang: string;
 	meaning: string;
 	sentence?: string;
+	/** Kept from a phone entry. */
+	phonetic?: string;
+	note?: string;
 	source?: NotebookSource;
 	createdAt: string;
 	updatedAt: string;
@@ -104,7 +108,7 @@ export function saveWord(input: SaveWordInput): NotebookEntry {
 	return entry;
 }
 
-export function updateWord(id: string, patch: Pick<Partial<SaveWordInput>, "word" | "lang" | "meaning" | "sentence">): NotebookEntry | null {
+export function updateWord(id: string, patch: Pick<Partial<SaveWordInput>, "word" | "lang" | "meaning" | "sentence">, updatedAt = new Date().toISOString()): NotebookEntry | null {
 	const previous = readNotebook();
 	const data = structuredClone(previous);
 	const entry = data.entries.find((e) => e.id === id);
@@ -115,7 +119,7 @@ export function updateWord(id: string, patch: Pick<Partial<SaveWordInput>, "word
 	if (patch.lang !== undefined) entry.lang = patch.lang.trim();
 	if (patch.meaning !== undefined) entry.meaning = patch.meaning.trim();
 	if (patch.sentence !== undefined) entry.sentence = patch.sentence.trim();
-	entry.updatedAt = new Date().toISOString();
+	entry.updatedAt = updatedAt;
 	if (!entry.deletedAt && (entry.word !== previousWord || entry.lang !== previousLang)) {
 		const previousChat = data.chats[previousLang];
 		const native = previousChat ? chatStore.getChat(previousChat)?.language?.native : undefined;
@@ -157,10 +161,40 @@ export function restoreWord(id: string, native = "zh-CN"): NotebookEntry | null 
 	if (!entry) return null;
 	if (entry.deletedAt) {
 		delete entry.deletedAt;
+		entry.updatedAt = new Date().toISOString();
 		const node = nodeFor(entry, notebookChat(data, entry.lang, native));
 		writeWordChange(data, previous, () => graphStore.appendNode(node));
 	}
 	return entry;
+}
+
+/** One word from a phone's ledger, saved under the phone's id. */
+export function mergePhoneWord(phone: { id: string; word: string; lang: string; meaning: string; sentence: string; phonetic: string; note: string;
+	courseId: string | null; createdAt: string; at: string; base?: Record<string, string>; deleted?: boolean }) {
+	const { word, lang, meaning, sentence, phonetic, note } = phone, fields = { word, lang, meaning, sentence, phonetic, note };
+	const previous = readNotebook();
+	const data = structuredClone(previous);
+	const entry = data.entries.find((e) => e.id === phone.id);
+	if (!entry) {
+		const added: NotebookEntry = { id: phone.id, ...fields, createdAt: phone.createdAt, updatedAt: phone.at,
+			...(phone.courseId ? { source: { chatId: phone.courseId, title: chatStore.getChat(phone.courseId)?.title } } : {}),
+			...(phone.deleted ? { deletedAt: phone.at } : {}) };
+		data.entries.push(added);
+		if (phone.deleted) return writeNotebook(data);
+		const node = nodeFor(added, notebookChat(data, lang, "zh-CN"));
+		return writeWordChange(data, previous, () => graphStore.appendNode(node));
+	}
+	const current = { word: entry.word, lang: entry.lang, meaning: entry.meaning, sentence: entry.sentence ?? "", phonetic: entry.phonetic ?? "", note: entry.note ?? "" };
+	const { phonetic: nextPhonetic, note: nextNote, ...patch } = mergeEdit(current, fields, phone.base, Date.parse(phone.at) > Date.parse(entry.updatedAt));
+	// The phone's clock, so that its next edit still counts as the later one.
+	const updatedAt = phone.at > entry.updatedAt ? phone.at : entry.updatedAt;
+	if (nextPhonetic !== undefined || nextNote !== undefined) {
+		if (nextPhonetic !== undefined) entry.phonetic = nextPhonetic;
+		if (nextNote !== undefined) entry.note = nextNote;
+		entry.updatedAt = updatedAt;
+		writeNotebook(data);
+	}
+	if (Object.keys(patch).length) updateWord(phone.id, patch, updatedAt);
 }
 
 export function notebookFailure(error: unknown): Response {

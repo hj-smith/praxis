@@ -65,6 +65,15 @@ function createChat(title: string, kind?: "practice", language?: import("../core
 	return { ...record, version: CURRENT_CHAT_VERSION }; // the in-memory twin of what landed on disk
 }
 
+/** A lesson taught on a phone keeps the phone's id, so later syncs find it again. */
+export function importChat({ id, title, createdAt }: Pick<ChatRecord, "id" | "title" | "createdAt">): ChatRecord {
+	const record: ChatRecord = { id, title: title.trim() || "Untitled session", createdAt, updatedAt: createdAt, messages: [] };
+	fs.mkdirSync(PATHS.chats, { recursive: true });
+	writeChat(record);
+	emit("chats-changed", {});
+	return record;
+}
+
 /** Stamp unstamped and older records lazily. Preserve a newer stamp and
  * the record's additional fields when a known field is updated. */
 function writeChat(record: ChatRecord): void {
@@ -428,11 +437,12 @@ function saveSettings(id: string, settings: ChatSettings): void {
 
 /** A manual rename keeps its exact meaning, including a cleared title.
  * Like saveSettings, it leaves updatedAt alone to preserve sidebar order. */
-function renameChat(id: string, title: string): ChatRecord {
+export function renameChat(id: string, title: string, at = new Date().toISOString()): ChatRecord {
 	const record = getChat(id);
 	if (!record) throw new Error(`Chat not found: ${id}`);
 	record.title = title.trim();
 	record.titleSource = "user";
+	record.titleChangedAt = at;
 	writeChat(record);
 	emit("chats-changed", {});
 	return record;
@@ -440,14 +450,16 @@ function renameChat(id: string, title: string): ChatRecord {
 
 /** Move without deleting transcript, graph contributions or review history.
  * Trashing an archived record keeps its archive marker, so restore returns there. */
-export function moveChat(id: string, action: "archive" | "unarchive" | "trash" | "restore", trashedWith?: string): ChatRecord | null {
+export function moveChat(id: string, action: "archive" | "unarchive" | "trash" | "restore", trashedWith?: string, at = new Date().toISOString()): ChatRecord | null {
 	const record = getChat(id);
 	if (!record) return null;
-	if (action === "archive") record.archivedAt = new Date().toISOString();
+	if (action === "archive" || action === "unarchive") record.archiveChangedAt = at;
+	else record.trashChangedAt = at;
+	if (action === "archive") record.archivedAt = at;
 	if (action === "unarchive") delete record.archivedAt;
 	if (action === "trash") {
 		if (record.trashedAt) return record;
-		record.trashedAt = new Date().toISOString();
+		record.trashedAt = at;
 		if (trashedWith !== undefined) record.trashedWith = trashedWith;
 	}
 	if (action === "restore") {

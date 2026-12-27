@@ -28,6 +28,10 @@ export interface ChatRecord {
 	archivedAt?: string;
 	trashedAt?: string;
 	trashedWith?: string;
+	/** Independent clocks for manual changes that must not reorder the sidebar. */
+	titleChangedAt?: string;
+	archiveChangedAt?: string;
+	trashChangedAt?: string;
 	language?: LanguageContext;
 	id: string;
 	title: string;

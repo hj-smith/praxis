@@ -9,6 +9,8 @@ import {
 import { buildLearnerProfile } from "../core/learner-profile.ts";
 import { calibratedReviewGrade, gradeForConclude, reviewRouting, type ReviewEvent, type ReviewItem } from "../core/review.ts";
 import type { GraphNode } from "../core/contracts/graph.ts";
+import { graphAliases } from "../core/graph-refactor.ts";
+import { graphLearningStore } from "../store/graph-learning.ts";
 import { cleanToolCallIds } from "../core/native-messages.ts";
 import { readLearnerProfile } from "../store/learner-profile.ts";
 import { companionReviewStore } from "../store/companion-review.ts";
@@ -334,6 +336,47 @@ export async function syncEvents(raw: unknown, now = Date.now()): Promise<Review
  });
  reconcileTeachingTickets(evidence.nodes, evidence.chats, [...transcript, ...companionReviewStore.events()], now);
  return { spoken: `同步完成：收到 ${output.accepted.length} 条，其中 ${output.no_interval_change.length} 条电脑上已复习过，只记录不改间隔；重复 ${output.duplicates.length} 条，未收下 ${output.rejected.length} 条。`, data: output };
+}
+
+/** Self-graded answers from a phone's own ledger, at the time they were given. They
+ *  follow the offline-pack rule: a later review here keeps its interval. */
+export async function recordPhoneReviews(reviews: readonly { id: string; nodeId: string; rating: 1 | 2 | 3 | 4; answer: string; at: string }[], now = Date.now()) {
+	const evidence = reviewEvidence(), profile = readLearnerProfile(), aliases = graphAliases(evidence.nodes);
+	const ids = new Set(evidence.nodes.map((node) => node.id));
+	const transcript = collectReviewEvents(evidence.nodes, evidence.chats);
+	const grades = { 1: ["again", "movedOn"], 2: ["hard", "solved"], 3: ["good", "solved"], 4: ["easy", "solved"] } as const;
+	const rejected: string[] = [];
+	await companionReviewStore.recordMany((entries) => {
+		const added: CompanionLedgerEntry[] = [], known = new Set(entries.map((entry) => entry.event_id)), latest = new Map<string, number>();
+		for (const event of [...transcript, ...graphLearningStore.events(), ...entries.flatMap((entry) => entry.events)]) {
+			latest.set(event.nodeId, Math.max(latest.get(event.nodeId) ?? -Infinity, event.at));
+		}
+		for (const review of reviews.toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
+			if (known.has(review.id)) continue;
+			const nodeId = aliases.get(review.nodeId) ?? review.nodeId;
+			if (!ids.has(nodeId)) { rejected.push(review.id); continue; }
+			const occurred = Math.min(now, Date.parse(review.at)), [grade, outcome] = grades[review.rating];
+			const input: CompanionLedgerEntry["input"] = { client: "mobile", event_id: review.id, queue_token: "phone", item_id: nodeId, grade, outcome,
+				miss_class: null, rung: null, latency_s: 0, modality: "text", occurred_at: new Date(occurred).toISOString() };
+			const generated = companionEvents(input, { facet: "recall", prop_ids: [nodeId], confusion_with: [] }, ids, occurred);
+			const older = (latest.get(nodeId) ?? -Infinity) >= occurred;
+			if (!older) latest.set(nodeId, occurred);
+			known.add(review.id);
+			companionReviewStore.saveResponse(review.id, review.answer);
+			added.push({ event_id: review.id, source: "xueban", modality: "text", synced_at: new Date(now).toISOString(), input,
+				events: older ? [] : generated, superseded: older ? generated : [],
+				result: { spoken: "已记录手机上的复习。", data: { next_due: "", routing: "recall" } } });
+		}
+		if (added.length) {
+			const next = scheduledEvidence(evidence, now, [...entries, ...added].flatMap((entry) => entry.events), profile);
+			const due = new Map(next.scheduled.map((card) => [card.id, card.due]));
+			for (const entry of added) entry.result.data.next_due = due.get(entry.input.item_id)!;
+		}
+		return { added, output: undefined };
+	});
+	reconcileTeachingTickets(evidence.nodes, evidence.chats, [...transcript, ...companionReviewStore.events()], now);
+	scheduleReviewPreparation();
+	return rejected;
 }
 
 function reviewFailure(error: unknown, invalid = false) {

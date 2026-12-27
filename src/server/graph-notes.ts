@@ -10,7 +10,7 @@ import { writeFileAtomicSync } from "../store/atomic-write.ts";
 export const graphNoteInput = z.object({ text: z.string(), pins: z.array(z.enum(graphPins)) });
 
 type TrashedNote = GraphNote & { id: string; trashedAt: string };
-type StoredNote = GraphNote & { trash?: TrashedNote[] };
+type StoredNote = GraphNote & { trash?: TrashedNote[]; updatedAt?: string };
 const emptyNote = (): GraphNote => ({ text: "", pins: [] });
 
 export function createGraphNotes(file: string) {
@@ -24,7 +24,7 @@ export function createGraphNotes(file: string) {
 		const entry = notes.get(id);
 		if (!entry || (!entry.text && !entry.pins.length)) return;
 		const { text, pins, trash = [] } = entry;
-		notes.set(id, { ...emptyNote(), trash: [{ text, pins, id: randomUUID(), trashedAt: new Date().toISOString() }, ...trash] });
+		notes.set(id, { ...emptyNote(), updatedAt: new Date().toISOString(), trash: [{ text, pins, id: randomUUID(), trashedAt: new Date().toISOString() }, ...trash] });
 		save(notes);
 	};
 	return {
@@ -38,6 +38,20 @@ export function createGraphNotes(file: string) {
 		trash(id: string): TrashedNote[] {
 			return read().get(id)?.trash ?? [];
 		},
+		mergePhoneText(id: string, text: string, at: string, base?: string) {
+			const notes = read();
+			const current: StoredNote = notes.get(id) ?? emptyNote();
+			if (current.text === text) return;
+			const conflict = current.text !== base;
+			const keepLocal = conflict && current.updatedAt && Date.parse(current.updatedAt) >= Date.parse(at);
+			const other = keepLocal ? text : current.text;
+			const trash = current.trash ?? [];
+			if (other && !trash.some(item => item.text === other)) {
+				trash.unshift({ id: randomUUID(), text: other, pins: [], trashedAt: new Date().toISOString() });
+			}
+			notes.set(id, { ...current, trash, ...(keepLocal ? {} : { text, updatedAt: at }) });
+			save(notes);
+		},
 		put(id: string, note: GraphNote) {
 			const normalized = { ...note, pins: [...new Set(note.pins)] };
 			if (!normalized.text && !normalized.pins.length) {
@@ -45,7 +59,8 @@ export function createGraphNotes(file: string) {
 				return normalized;
 			}
 			const notes = read();
-			notes.set(id, { ...normalized, trash: notes.get(id)?.trash });
+			const old = notes.get(id);
+			notes.set(id, { ...normalized, updatedAt: old?.text === normalized.text ? old.updatedAt : new Date().toISOString(), trash: old?.trash });
 			save(notes);
 			return normalized;
 		},
@@ -59,7 +74,7 @@ export function createGraphNotes(file: string) {
 				text: [entry.text, restored.text].filter(Boolean).join("\n\n"),
 				pins: [...new Set([...entry.pins, ...restored.pins])],
 			};
-			notes.set(id, { ...note, trash: entry.trash?.filter((item) => item.id !== trashId) });
+			notes.set(id, { ...note, updatedAt: new Date().toISOString(), trash: entry.trash?.filter((item) => item.id !== trashId) });
 			save(notes);
 			return note;
 		},
