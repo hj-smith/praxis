@@ -205,7 +205,7 @@ export function GraphPaperSpace(props: Props) {
 				data-graph-label-obstacle
 				data-testid="graph-space-source-legend"
 				aria-label="来源配色图例"
-				className={`pointer-events-none absolute z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md border bg-card/95 px-2 py-1 text-[10px] text-foreground shadow-xs backdrop-blur-sm sm:max-w-[min(44rem,calc(100%-13rem))] sm:px-2.5 sm:py-1.5 sm:text-[11px] lg:bottom-[3.85rem] lg:left-[10.4rem] lg:right-auto ${props.shape === "brain" ? "bottom-[10.1rem] left-2 right-14 sm:bottom-[9.9rem] sm:left-3 sm:right-auto" : "bottom-[4.85rem] left-2 right-14 sm:bottom-[4.25rem] sm:left-3 sm:right-auto"}`}
+				className={`pointer-events-none absolute z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md border bg-card/95 px-2 py-1 text-[10px] text-foreground shadow-xs backdrop-blur-sm sm:px-2.5 sm:py-1.5 sm:text-[11px] lg:bottom-[3.85rem] lg:right-auto ${props.shape === "brain" ? "bottom-[10.1rem] left-2 right-14 sm:bottom-[10.2rem] sm:left-3 sm:right-auto sm:max-w-[calc(100%-18rem)] lg:left-[20.5rem] lg:max-w-[min(36rem,calc(100%-41rem))]" : "bottom-[4.85rem] left-2 right-14 sm:bottom-[4.25rem] sm:left-3 sm:right-auto sm:max-w-[min(44rem,calc(100%-13rem))] lg:left-[10.4rem]"}`}
 			>
 				{sourcePalette.legend.map((entry) => (
 					<li key={entry.id} className="flex max-w-[8.5rem] items-center gap-1 sm:max-w-[11rem]">

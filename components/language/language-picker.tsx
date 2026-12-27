@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Popover } from "radix-ui";
 import { LanguagesIcon } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -215,40 +216,43 @@ export function LanguagePicker({ value, onChange, open, onOpenChange, disabled =
 		onOpenChange(false);
 	};
 	return (
-		<Popover.Root open={open} onOpenChange={onOpenChange}>
-			<Popover.Trigger asChild>
-				<button ref={triggerRef} type="button" disabled={disabled} data-testid="language-picker"
-					data-language-picker-open={open ? "true" : undefined}
-					className="flex min-h-9 items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">
-					<LanguagesIcon className="size-3.5 text-muted-foreground" aria-hidden />
-					{value ? languageName(value.target) : t("lang.session.language")}
-				</button>
-			</Popover.Trigger>
-			<Popover.Portal>
-				{open && (
-					<div
-						data-testid="language-picker-backdrop"
-						aria-hidden="true"
-						onClick={() => onOpenChange(false)}
-						className="fixed inset-0 z-40 bg-background/90 backdrop-blur-md"
-					/>
-				)}
-				<Popover.Content side={side} align="start" sideOffset={8} collisionPadding={12} avoidCollisions
-					aria-label={t("lang.session.choose")}
-					className="z-50 max-h-[min(36rem,var(--radix-popover-content-available-height))] w-[min(26rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-foreground shadow-xl">
-					<div className="space-y-4">
-						<TargetLanguages value={target} onChange={setTarget} />
-						<ExplanationLanguage value={native} onChange={handleNativeChange} />
-					</div>
-					<div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-						<Button type="button" variant="ghost" size="sm" onClick={() => {
-							onChange(undefined);
-							onOpenChange(false);
-						}}>{t("lang.session.notLanguage")}</Button>
-						<Button type="button" size="sm" disabled={!target} onClick={apply}>{t("lang.session.apply")}</Button>
-					</div>
-				</Popover.Content>
-			</Popover.Portal>
-		</Popover.Root>
+		<>
+			{open && typeof document !== "undefined" && createPortal(
+				<div
+					data-testid="language-picker-backdrop"
+					aria-hidden="true"
+					onClick={() => onOpenChange(false)}
+					className="fixed inset-0 z-40 bg-background/90 backdrop-blur-md"
+				/>,
+				document.body,
+			)}
+			<Popover.Root open={open} onOpenChange={onOpenChange}>
+				<Popover.Trigger asChild>
+					<button ref={triggerRef} type="button" disabled={disabled} data-testid="language-picker"
+						data-language-picker-open={open ? "true" : undefined}
+						className="flex min-h-9 items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">
+						<LanguagesIcon className="size-3.5 text-muted-foreground" aria-hidden />
+						{value ? languageName(value.target) : t("lang.session.language")}
+					</button>
+				</Popover.Trigger>
+				<Popover.Portal>
+					<Popover.Content side={side} align="start" sideOffset={8} collisionPadding={12} avoidCollisions
+						aria-label={t("lang.session.choose")}
+						className="z-50 max-h-[min(36rem,var(--radix-popover-content-available-height))] w-[min(26rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-foreground shadow-xl">
+						<div className="space-y-4">
+							<TargetLanguages value={target} onChange={setTarget} />
+							<ExplanationLanguage value={native} onChange={handleNativeChange} />
+						</div>
+						<div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+							<Button type="button" variant="ghost" size="sm" onClick={() => {
+								onChange(undefined);
+								onOpenChange(false);
+							}}>{t("lang.session.notLanguage")}</Button>
+							<Button type="button" size="sm" disabled={!target} onClick={apply}>{t("lang.session.apply")}</Button>
+						</div>
+					</Popover.Content>
+				</Popover.Portal>
+			</Popover.Root>
+		</>
 	);
 }
