@@ -146,6 +146,12 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 				headers.delete("Content-Type");
 			} else body = method === "POST" ? await request.arrayBuffer() : undefined;
 			if (!options.url && !options.fetch && (endpoint === "health" || endpoint === "stt" || endpoint === "analyze")) {
+				if (endpoint === "health" && cachedHealthResponse && Date.now() - cachedHealthResponse.at < HEALTH_RESPONSE_TTL_MS) {
+					return new Response(cachedHealthResponse.body, {
+						status: cachedHealthResponse.status,
+						headers: { "Content-Type": cachedHealthResponse.contentType, "Cache-Control": "no-store" },
+					});
+				}
 				await ensureManagedSpeechRunning();
 			}
 			const base = options.url ?? process.env.LH_SPEECH_URL ?? "http://127.0.0.1:8765";
@@ -179,6 +185,15 @@ export function createSpeechProxy(options: SpeechProxyOptions = {}) {
 				return Response.json([...voices, ...edgeVoices()], { status: upstream.status, headers: responseHeaders });
 			}
 			const bytes = await upstream.arrayBuffer();
+			if (endpoint === "health" && upstream.ok && !options.url && !options.fetch) {
+				cachedHealthResponse = {
+					status: upstream.status,
+					contentType: responseHeaders.get("Content-Type") ?? "application/json",
+					body: bytes.slice(0),
+					at: Date.now(),
+				};
+				cachedSpeechHealth = { ok: true, at: Date.now() };
+			}
 			if (endpoint === "analyze" && !upstream.ok) {
 				logSpeechFailure(endpoint, "upstream", `HTTP ${upstream.status} ${new TextDecoder().decode(bytes)}`);
 			}
@@ -247,17 +262,30 @@ export const proxySpeech = createSpeechProxy();
 
 let cachedSpeechHealth: { ok: boolean; at: number } | undefined;
 let speechHealthInflight: Promise<boolean> | undefined;
-const SPEECH_HEALTH_TTL_MS = 60_000;
+let cachedHealthResponse: { status: number; contentType: string; body: ArrayBuffer; at: number } | undefined;
+const SPEECH_HEALTH_OK_TTL_MS = 60_000;
+const SPEECH_HEALTH_ERR_TTL_MS = 5_000;
+const HEALTH_RESPONSE_TTL_MS = 30_000;
 
-async function probeLocalSpeechHealth(timeoutMs = 350): Promise<boolean> {
+async function probeLocalSpeechHealth(timeoutMs = 4_000): Promise<boolean> {
 	const base = (process.env.LH_SPEECH_URL ?? "http://127.0.0.1:8765").replace(/\/$/, "");
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	try {
 		const res = await globalThis.fetch(`${base}/health`, { cache: "no-store", signal: controller.signal });
 		if (!res.ok) return false;
-		const body = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-		return body?.ok !== false;
+		const text = await res.text();
+		const body = (() => { try { return JSON.parse(text) as { ok?: boolean }; } catch { return null; } })();
+		const ok = body?.ok !== false;
+		if (ok) {
+			cachedHealthResponse = {
+				status: res.status,
+				contentType: res.headers.get("Content-Type") ?? "application/json",
+				body: new TextEncoder().encode(text).buffer,
+				at: Date.now(),
+			};
+		}
+		return ok;
 	} catch {
 		return false;
 	} finally {
@@ -265,24 +293,36 @@ async function probeLocalSpeechHealth(timeoutMs = 350): Promise<boolean> {
 	}
 }
 
-/** Fast SSR-safe local speech health check with 60s cache so pages can render
- *  `语音输入 · 本地` on frame 0 without blocking or waiting 7–10s on client probes. */
+/** Fast SSR-safe local speech health check with 60s positive / 5s negative cache
+ *  so pages render `语音输入 · 本地` on frame 0 without blocking or waiting 7–10s. */
 export async function isLocalSpeechHealthy(): Promise<boolean> {
 	const now = Date.now();
-	if (cachedSpeechHealth && now - cachedSpeechHealth.at < SPEECH_HEALTH_TTL_MS) {
+	const ttl = cachedSpeechHealth?.ok ? SPEECH_HEALTH_OK_TTL_MS : SPEECH_HEALTH_ERR_TTL_MS;
+	if (cachedSpeechHealth && now - cachedSpeechHealth.at < ttl) {
 		return cachedSpeechHealth.ok;
 	}
 	if (cachedSpeechHealth) {
 		// Stale-while-revalidate: return last truth immediately and refresh in background.
 		if (!speechHealthInflight) {
-			speechHealthInflight = probeLocalSpeechHealth(1_000)
+			speechHealthInflight = probeLocalSpeechHealth(4_000)
 				.then((ok) => { cachedSpeechHealth = { ok, at: Date.now() }; return ok; })
 				.finally(() => { speechHealthInflight = undefined; });
 		}
 		return cachedSpeechHealth.ok;
 	}
-	speechHealthInflight ??= probeLocalSpeechHealth(350)
+	speechHealthInflight ??= probeLocalSpeechHealth(4_000)
 		.then((ok) => { cachedSpeechHealth = { ok, at: Date.now() }; return ok; })
 		.finally(() => { speechHealthInflight = undefined; });
-	return speechHealthInflight;
+	// Bound first cold SSR wait to 300ms while letting the 4s probe finish populating cache.
+	return Promise.race([
+		speechHealthInflight,
+		new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 300)),
+	]);
+}
+
+// Warm local speech health asynchronously on server boot (skip during tests).
+if (typeof process !== "undefined" && process.env.NODE_ENV === "production") {
+	void probeLocalSpeechHealth(4_000).then((ok) => {
+		cachedSpeechHealth = { ok, at: Date.now() };
+	}).catch(() => {});
 }
