@@ -840,6 +840,7 @@ export class GraphCanvasRenderer {
 	private gpuSurface?: HTMLCanvasElement;
 	private gpuDataDirty = true;
 	private wasGpuVisible = false;
+	private motionMap?: { image: HTMLCanvasElement; x: number; y: number; scale: number };
 	private perspective = false;
 	private tilt = 0.96;
 	private yaw = -0.45;
@@ -1852,7 +1853,43 @@ export class GraphCanvasRenderer {
 			edges[e++] = this.edgeStyle(edge);
 		}
 		this.gpu!.upload(nodes.subarray(0, n), edges.subarray(0, e));
+		this.motionMap = n >= 7 * 10000 ? this.makeMotionMap(nodes, n, edges, e, data.colors) : undefined;
 		this.gpuDataDirty = false;
+	}
+
+	/** Cache the entire dense map, including offscreen points. During a gesture the
+	 * camera can reveal any area without resubmitting tens of thousands of quads.
+	 * Picking and labels still use the live spatial index. */
+	private makeMotionMap(nodes: Float32Array, n: number, edges: Float32Array, e: number, colors: CanvasColors) {
+		const box = this.worldBBox!;
+		const width = box.maxX - box.minX, height = box.maxY - box.minY;
+		const scale = Math.min(4, 2048 / Math.max(1, width, height));
+		const x = box.minX - 32 / scale, y = box.minY - 32 / scale;
+		const image = this.motionMap?.image ?? document.createElement("canvas");
+		image.width = Math.ceil(width * scale) + 64;
+		image.height = Math.ceil(height * scale) + 64;
+		const ctx = image.getContext("2d")!;
+		ctx.setTransform(scale, 0, 0, scale, -x * scale, -y * scale);
+		ctx.lineWidth = 1 / scale;
+		ctx.strokeStyle = colors.edge;
+		ctx.globalAlpha = this.route ? ROUTE_BACKGROUND_ALPHA : 0.48;
+		ctx.beginPath();
+		for (let i = 0; i < e; i += 9) {
+			ctx.moveTo(edges[i]!, edges[i + 1]!);
+			ctx.lineTo(edges[i + 2]!, edges[i + 3]!);
+		}
+		ctx.stroke();
+		for (let i = 0; i < n; i += 7) {
+			const flags = nodes[i + 5]!;
+			const r = Math.max(0.7 / scale, nodes[i + 2]!);
+			ctx.fillStyle = flags & 8 ? (colors.dark ? "#f0a9eb" : "#942392")
+				: flags & 1 ? colors.warning ?? colors.node : nodes[i + 4] === 1 ? colors.edge : colors.node;
+			ctx.globalAlpha = nodes[i + 6]! * Math.max(0.35, nodes[i + 3]!);
+			ctx.beginPath();
+			ctx.arc(nodes[i]!, nodes[i + 1]!, r, 0, Math.PI * 2);
+			ctx.fill();
+		}
+		return { image, scale, x, y };
 	}
 
 	private nodeHighlighted(id: string): boolean {
@@ -2466,7 +2503,7 @@ export class GraphCanvasRenderer {
 			}
 			this.callbacks.onOverview?.(showOverview);
 		}
-		if (this.gpuSurface) this.gpuSurface.style.visibility = useGpu ? "" : "hidden";
+		if (this.gpuSurface && !useGpu) this.gpuSurface.style.visibility = "hidden";
 		const ground = this.backdrop ?? ctx;
 		if (ground !== ctx) {
 			ground.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2647,7 +2684,12 @@ export class GraphCanvasRenderer {
 		const view = this.viewport(VIEWPORT_PAD);
 		if (useGpu) {
 			if (this.gpuDataDirty) this.uploadGpu(data, settings);
-			this.gpu!.draw({ x: tx, y: ty, k, width: w, height: h, edgeWidth: settings.edgeWidth,
+			const map = this.motionMap;
+			const preview = map && (this.cameraMoving || this.focusFrame || this.zoomTarget) && !draggedNode && k < map.scale * 3;
+			this.gpuSurface!.style.visibility = preview ? "hidden" : "";
+			if (preview) {
+				ctx.drawImage(map.image, map.x, map.y, map.image.width / map.scale, map.image.height / map.scale);
+			} else this.gpu!.draw({ x: tx, y: ty, k, width: w, height: h, edgeWidth: settings.edgeWidth,
 				quietAlpha: this.terrainStates.size ? 0.43 : 1, dim: this.route ? ROUTE_BACKGROUND_ALPHA : 1, colors: data.colors });
 		} else this.paintStationary(k, dpr, this.cameraMoving || this.focusFrame !== 0 || this.zoomTarget !== null || !!draggedNode);
 		if (draggedNode && settings.edgeWidth) {

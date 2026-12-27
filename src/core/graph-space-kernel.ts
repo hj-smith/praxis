@@ -53,6 +53,83 @@ const TERRAIN_MARGIN = 130;
 const TERRAIN_RADIUS = 118;
 export const terrainExtent = (span: number) => span + TERRAIN_MARGIN * 2;
 
+/** Count the distinct points downstream of each point. Strongly connected
+ * components are swept in reverse topological order, 1024 points per pass, so
+ * a chain of n points costs n²/32 word operations and linear memory. */
+export function countReachable(outgoing: readonly ReadonlySet<number>[]): Float32Array {
+	const count = outgoing.length;
+	const offsets = new Uint32Array(count + 1);
+	for (let i = 0; i < count; i++) offsets[i + 1] = offsets[i]! + outgoing[i]!.size;
+	const targets = new Uint32Array(offsets[count]!);
+	for (let i = 0; i < count; i++) {
+		let at = offsets[i]!;
+		for (const next of outgoing[i]!) targets[at++] = next;
+	}
+	// Iterative Tarjan. `order` lists members by component, every component after its successors.
+	const component = new Int32Array(count).fill(-1);
+	const visited = new Uint32Array(count), low = new Uint32Array(count), cursor = offsets.slice(0, count);
+	const order = new Uint32Array(count), starts: number[] = [];
+	const path: number[] = [], pending: number[] = [];
+	let clock = 0, placed = 0;
+	for (let root = 0; root < count; root++) {
+		if (visited[root]) continue;
+		path.push(root); pending.push(root);
+		visited[root] = low[root] = ++clock;
+		while (path.length) {
+			const node = path[path.length - 1]!;
+			if (cursor[node]! < offsets[node + 1]!) {
+				const next = targets[cursor[node]!++]!;
+				if (!visited[next]) {
+					visited[next] = low[next] = ++clock;
+					path.push(next); pending.push(next);
+				} else if (component[next]! < 0) low[node] = Math.min(low[node]!, visited[next]!);
+				continue;
+			}
+			path.pop();
+			if (path.length) low[path[path.length - 1]!] = Math.min(low[path[path.length - 1]!]!, low[node]!);
+			if (low[node] !== visited[node]) continue;
+			const id = starts.length;
+			starts.push(placed);
+			let member: number;
+			do {
+				member = pending.pop()!;
+				component[member] = id;
+				order[placed++] = member;
+			} while (member !== node);
+		}
+	}
+	const components = starts.length;
+	starts.push(count);
+	const words = 32;
+	const reached = new Uint32Array(components * words), totals = new Uint32Array(components);
+	for (let base = 0; base < count; base += words * 32) {
+		const limit = Math.min(count, base + words * 32);
+		// Components finished before this block can only reach earlier points.
+		for (let id = component[order[base]!]!; id < components; id++) {
+			const row = id * words, first = starts[id]!, last = starts[id + 1]!;
+			reached.fill(0, row, row + words);
+			for (let at = Math.max(first, base); at < Math.min(last, limit); at++) reached[row + ((at - base) >>> 5)]! |= 1 << ((at - base) & 31);
+			for (let at = first; at < last; at++) {
+				const node = order[at]!;
+				for (let edge = offsets[node]!; edge < offsets[node + 1]!; edge++) {
+					const next = component[targets[edge]!]!;
+					if (next === id || starts[next + 1]! <= base) continue;
+					for (let word = 0, from = next * words; word < words; word++) reached[row + word]! |= reached[from + word]!;
+				}
+			}
+			let total = 0;
+			for (let word = row; word < row + words; word++) {
+				let bits = reached[word]!;
+				bits -= (bits >>> 1) & 0x55555555;
+				bits = (bits & 0x33333333) + ((bits >>> 2) & 0x33333333);
+				total += Math.imul((bits + (bits >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+			}
+			totals[id]! += total;
+		}
+	}
+	return Float32Array.from(component, (id) => totals[id]! - 1);
+}
+
 export function buildSpaceGeometry(input: SpaceInput, anatomy: BrainAnatomy): SpaceGeometry {
 	const { nodes, chains, regions, bridges } = input;
 	let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
@@ -68,7 +145,7 @@ export function buildSpaceGeometry(input: SpaceInput, anatomy: BrainAnatomy): Sp
 	const validChains = chains.filter(({ premises, conclusion }) =>
 		premises.length && nodeIndex.has(conclusion) && premises.every((id) => nodeIndex.has(id)));
 	const elevations = graphElevations(nodes, validChains.flatMap(({ premises, conclusion }) => premises.map((from) => ({ from, to: conclusion }))));
-	const positions: number[] = [], levels: number[] = [], parents: number[] = [], importance: number[] = [];
+	const positions: number[] = [], levels: number[] = [], parents: number[] = [];
 	const labels: SpaceGeometry["labels"] = [];
 	let maxLevel = 0;
 	const world = (point: SpacePosition, y: number) => [(point.x - (left + right) / 2) * scale, y, (point.y - (top + bottom) / 2) * scale];
@@ -159,18 +236,7 @@ export function buildSpaceGeometry(input: SpaceInput, anatomy: BrainAnatomy): Sp
 		if (nodeIndex.has(from) && nodeIndex.has(to)) edges.push({ from: nodeIndex.get(from)!, to: nodeIndex.get(to)!, id, kind: "bridge", strength: 1 });
 	}
 	edges.push(...bundles.values());
-	// Count distinct reachable conclusions. Typed visitation marks avoid constructing a Set per point.
-	const seen = new Uint32Array(nodes.length);
-	const queue: number[] = [];
-	for (let i = 0; i < nodes.length; i++) {
-		const mark = i + 1;
-		queue.length = 0; queue.push(i); seen[i] = mark;
-		for (const id of queue) for (const next of outgoing[id]!) {
-			if (seen[next] === mark) continue;
-			seen[next] = mark; queue.push(next);
-		}
-		importance.push(queue.length - 1);
-	}
+	const importance = countReachable(outgoing);
 	const rows = 38, columns = 170;
 	const ridges = new Float32Array(rows * (columns - 1) * 6);
 	const washes = new Float32Array(rows * (columns - 1) * 18);
@@ -188,7 +254,7 @@ export function buildSpaceGeometry(input: SpaceInput, anatomy: BrainAnatomy): Sp
 	// Keep top-level domains strictly aligned with brain continent isolation (including plate-inherited / ungrouped nodes).
 	domains.set(brain.domains);
 	return { positions: Float32Array.from(positions), parents: Float32Array.from(parents), brain,
-		levels: Float32Array.from(levels), importance: Float32Array.from(importance), ids, edges, labels, domains, width, depth, maxLevel, ridges, washes };
+		levels: Float32Array.from(levels), importance, ids, edges, labels, domains, width, depth, maxLevel, ridges, washes };
 }
 
 export type TerrainInput = {
@@ -217,7 +283,7 @@ export function buildSpaceTerrain({ geometry, active, chains, learning, due }: T
 		const x = (geometry.positions[i * 3]! + width / 2) / stepX;
 		const y = (geometry.positions[i * 3 + 2]! + depth / 2) / stepY;
 		const centerX = Math.round(x), centerY = Math.round(y);
-		const level = elevation.level / Math.max(geometry.maxLevel, 1);
+		const level = (elevation.level / Math.max(geometry.maxLevel, 1)) ** 1.20;
 		const learned = learning[i]!, amber = due[i]!, secondary = geometry.domains[i] ? Math.max(0.55, learned) : 0;
 		for (let iy = Math.max(0, centerY - ry); iy <= Math.min(side - 1, centerY + ry); iy++) {
 			const dy = ((iy - y) * stepY / TERRAIN_RADIUS) ** 2;
@@ -225,10 +291,12 @@ export function buildSpaceTerrain({ geometry, active, chains, learning, due }: T
 				const d = ((ix - x) * stepX / TERRAIN_RADIUS) ** 2 + dy;
 				if (d >= 1) continue;
 				const at = iy * side + ix;
-				const weight = (1 - d) ** 2 / (0.105 + d);
-				const inkWeight = Math.max(0, 1 - d * 1.80) ** 2;
+				const near = 1 - d, weight = near * near / (0.105 + d);
 				weights[at]! += weight;
-				field[at * 4]! += weight * (level ** 1.20);
+				field[at * 4]! += weight * level;
+				const core = 1 - d * 1.80;
+				if (core <= 0) continue;
+				const inkWeight = core * core;
 				field[at * 4 + 1] = Math.max(field[at * 4 + 1]!, inkWeight * learned);
 				field[at * 4 + 2] = Math.max(field[at * 4 + 2]!, inkWeight * amber);
 				field[at * 4 + 3] = Math.max(field[at * 4 + 3]!, inkWeight * secondary);
@@ -422,17 +490,24 @@ export function computeGraphSpaceLineage(
 	selectedId: string,
 	edges: ReadonlyArray<{ from: string; to: string }>,
 ): Set<string> {
-	const cone = new Set<string>([selectedId]);
+	return indexGraphSpaceLineage(edges)(selectedId);
+}
+
+/** Reuse one adjacency index while the reader moves between selections. */
+export function indexGraphSpaceLineage(edges: ReadonlyArray<{ from: string; to: string }>) {
 	const incoming = new Map<string, string[]>();
 	const outgoing = new Map<string, string[]>();
 	for (const { from, to } of edges) {
-		const inc = incoming.get(to) ?? [];
-		inc.push(from);
-		incoming.set(to, inc);
-		const out = outgoing.get(from) ?? [];
-		out.push(to);
-		outgoing.set(from, out);
+		const inc = incoming.get(to);
+		if (inc) inc.push(from); else incoming.set(to, [from]);
+		const out = outgoing.get(from);
+		if (out) out.push(to); else outgoing.set(from, [to]);
 	}
+	return (selectedId: string) => lineageCone(selectedId, incoming, outgoing);
+}
+
+function lineageCone(selectedId: string, incoming: ReadonlyMap<string, string[]>, outgoing: ReadonlyMap<string, string[]>) {
+	const cone = new Set<string>([selectedId]);
 	const upQueue = [selectedId];
 	const seenUp = new Set<string>([selectedId]);
 	while (upQueue.length > 0) {

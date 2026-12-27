@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadBrainAnatomy } from "../src/core/graph-brain-anatomy.ts";
 import { BRAIN_FIBER_STEPS, brainWave, buildBrainCoverage } from "../src/core/graph-brain-kernel.ts";
-import { buildSpaceGeometry, buildSpaceTerrain, computeGraphSpaceLineage, sampleSpaceTerrain, terrainExtent, type SpaceInput } from "../src/core/graph-space-kernel.ts";
+import { countReachable, buildSpaceGeometry, buildSpaceTerrain, computeGraphSpaceLineage, sampleSpaceTerrain, terrainExtent, type SpaceInput } from "../src/core/graph-space-kernel.ts";
 
 const createdAt = "2026-12-01T00:00:00.000Z";
 const anatomy = await loadBrainAnatomy();
@@ -109,4 +109,15 @@ test("only graded cortex coverage thickens and recorded review waves follow real
 	assert.deepEqual([...review.values()].sort(), [0, 1, 1]);
 	assert.ok([...review.keys()].every((i) => edges[i]!.id === "arg_abc"));
 	assert.equal(brainWave(edges, new Set(), available, false, 8).size, 0);
+});
+
+test("reachability counts distinct descendants across cycles and bitset blocks", () => {
+	const edges = Array.from({ length: 2050 }, (_, i) => new Set(i < 2049 ? [i + 1] : []));
+	edges[0]!.add(0).add(1024);
+	edges[1024]!.add(1023).add(2049);
+	const counts = countReachable(edges);
+	assert.equal(counts[0], 2049);
+	assert.equal(counts[1023], 1026);
+	assert.equal(counts[1024], 1026);
+	assert.equal(counts[2049], 0);
 });
