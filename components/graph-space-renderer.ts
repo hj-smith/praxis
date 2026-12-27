@@ -503,6 +503,12 @@ export class PaperGraphSpace {
 		this.near = new Set(paint.selected ? paint.chains.flatMap(({ conclusion, premises }) =>
 			conclusion === paint.selected || premises.includes(paint.selected!) ? [conclusion, ...premises] : []) : []);
 		const selectedIndex = paint.selected ? this.pointIndex.get(paint.selected) : undefined;
+		const prefix = this.previewCounts.get(this.points.geometry);
+		const index = this.points.geometry.index;
+		if (prefix && index && index.getX(0) !== (selectedIndex ?? 0)) {
+			index.setX(0, selectedIndex ?? 0);
+			index.needsUpdate = true;
+		}
 		const selectedPlate = selectedIndex === undefined ? undefined : this.labelOrder.find(({ kind, members }) => kind === "plate" && members?.includes(selectedIndex));
 		this.selectedPlate = new Set(selectedPlate?.members?.map(i => g.ids[i]!));
 		this.focusedSegments = [];

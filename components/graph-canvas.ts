@@ -1868,7 +1868,7 @@ export class GraphCanvasRenderer {
 		const image = this.motionMap?.image ?? document.createElement("canvas");
 		image.width = Math.ceil(width * scale) + 64;
 		image.height = Math.ceil(height * scale) + 64;
-		const ctx = image.getContext("2d")!;
+		const ctx = image.getContext("2d", { willReadFrequently: true })!;
 		ctx.setTransform(scale, 0, 0, scale, -x * scale, -y * scale);
 		ctx.lineWidth = 1 / scale;
 		ctx.strokeStyle = colors.edge;
@@ -1883,11 +1883,17 @@ export class GraphCanvasRenderer {
 			const flags = nodes[i + 5]!;
 			const r = Math.max(0.7 / scale, nodes[i + 2]!);
 			ctx.fillStyle = flags & 8 ? (colors.dark ? "#f0a9eb" : "#942392")
-				: flags & 1 ? colors.warning ?? colors.node : nodes[i + 4] === 1 ? colors.edge : colors.node;
+				: nodes[i + 4] === 1 ? colors.edge : colors.node;
 			ctx.globalAlpha = nodes[i + 6]! * Math.max(0.35, nodes[i + 3]!);
 			ctx.beginPath();
 			ctx.arc(nodes[i]!, nodes[i + 1]!, r, 0, Math.PI * 2);
 			ctx.fill();
+			if (flags & 3) {
+				ctx.strokeStyle = colors.warning ?? colors.node;
+				ctx.beginPath();
+				ctx.arc(nodes[i]!, nodes[i + 1]!, r * (flags & 1 ? 1.55 : 1.25), 0, Math.PI * 2);
+				ctx.stroke();
+			}
 		}
 		return { image, scale, x, y };
 	}
@@ -2685,7 +2691,9 @@ export class GraphCanvasRenderer {
 		if (useGpu) {
 			if (this.gpuDataDirty) this.uploadGpu(data, settings);
 			const map = this.motionMap;
-			const preview = map && (this.cameraMoving || this.focusFrame || this.zoomTarget) && !draggedNode && k < map.scale * 3;
+			const inMotion = this.cameraMoving || this.focusFrame || this.zoomTarget || this.labelsTimer;
+			const overview = !this.selectedId && !this.route && !this.highlightedIds?.size && k <= (map?.scale ?? 0) * 0.85;
+			const preview = map && (inMotion || overview) && !draggedNode && k < map.scale * 3;
 			this.gpuSurface!.style.visibility = preview ? "hidden" : "";
 			if (preview) {
 				ctx.drawImage(map.image, map.x, map.y, map.image.width / map.scale, map.image.height / map.scale);
@@ -2958,8 +2966,11 @@ export class GraphCanvasRenderer {
 			if (p.x < view.minX - 200 / k || p.x > view.maxX + 200 / k || bottomP.y < view.minY - 120 / k || p.y > view.maxY + 120 / k) return;
 			ctx.save();
 			ctx.globalAlpha = alpha;
-			const mainFont = `${bold ? 700 : 600} ${fontPx / k}px ${data.fontFamily}`;
-			const subFont = `500 ${Math.max(10, fontPx - 3) / k}px ${data.fontFamily}`;
+			// Measure type in screen pixels so a wheel gesture reuses the same fonts.
+			ctx.translate(-tx / k, -ty / k);
+			ctx.scale(1 / k, 1 / k);
+			const mainFont = `${bold ? 700 : 600} ${fontPx}px ${data.fontFamily}`;
+			const subFont = `500 ${Math.max(10, fontPx - 3)}px ${data.fontFamily}`;
 			ctx.font = mainFont;
 			const mainW = ctx.measureText(title).width;
 			let subW = 0;
@@ -2967,20 +2978,20 @@ export class GraphCanvasRenderer {
 				ctx.font = subFont;
 				subW = ctx.measureText(subtitle).width;
 			}
-			const padX = 12 / k;
-			const padY = 6 / k;
-			const dotGap = 11 / k;
+			const padX = 12;
+			const padY = 6;
+			const dotGap = 11;
 			const boxW = Math.max(mainW + dotGap, subW) + padX * 2;
-			const boxH = (subtitle ? fontPx * 2.15 : fontPx * 1.35) / k + padY * 2;
-			const boxHPx = boxH * k;
+			const boxH = (subtitle ? fontPx * 2.15 : fontPx * 1.35) + padY * 2;
+			const boxHPx = boxH;
 			const rawScreenY = p.y * k + ty;
 			const regionBottomScreenY = bottomP.y * k + ty;
 			const clampedScreenY = clamp2DHierarchyLabelY(rawScreenY, boxHPx, regionBottomScreenY, viewH, topSafePx);
-			const drawY = (clampedScreenY - ty) / k;
-			const drawX = Math.max((12 - tx) / k + boxW / 2, Math.min(p.x, (viewW - 12 - tx) / k - boxW / 2));
+			const drawY = clampedScreenY;
+			const drawX = Math.max(12 + boxW / 2, Math.min(p.x * k + tx, viewW - 12 - boxW / 2));
 			const left = drawX - boxW / 2;
 			const top = drawY - boxH / 2;
-			const rad = Math.min(12 / k, boxH / 2);
+			const rad = Math.min(12, boxH / 2);
 
 			ctx.beginPath();
 			ctx.moveTo(left + rad, top);
@@ -2992,13 +3003,13 @@ export class GraphCanvasRenderer {
 			ctx.fillStyle = dark ? "rgba(18, 22, 24, 0.84)" : "rgba(255, 255, 255, 0.88)";
 			ctx.fill();
 			ctx.strokeStyle = `hsla(${hue}, 65%, ${dark ? 66 : 42}%, 0.65)`;
-			ctx.lineWidth = (bold ? 1.5 : 1.15) / k;
+			ctx.lineWidth = (bold ? 1.5 : 1.15);
 			ctx.stroke();
 
-			const mainY = subtitle ? top + padY + (fontPx * 0.62) / k : drawY;
+			const mainY = subtitle ? top + padY + (fontPx * 0.62) : drawY;
 			// Color indicator dot
 			ctx.beginPath();
-			ctx.arc(drawX - mainW / 2 - 4 / k, mainY, (bold ? 4 : 3) / k, 0, Math.PI * 2);
+			ctx.arc(drawX - mainW / 2 - 4, mainY, (bold ? 4 : 3), 0, Math.PI * 2);
 			ctx.fillStyle = `hsl(${hue}, 72%, ${dark ? 64 : 46}%)`;
 			ctx.fill();
 
@@ -3006,12 +3017,12 @@ export class GraphCanvasRenderer {
 			ctx.textBaseline = "middle";
 			ctx.font = mainFont;
 			ctx.fillStyle = dark ? `hsla(${hue}, 60%, 86%, 0.96)` : `hsla(${hue}, 55%, 24%, 0.95)`;
-			ctx.fillText(title, drawX + 4 / k, mainY);
+			ctx.fillText(title, drawX + 4, mainY);
 
 			if (subtitle) {
 				ctx.font = subFont;
 				ctx.fillStyle = dark ? "rgba(205, 214, 212, 0.78)" : "rgba(75, 86, 82, 0.82)";
-				ctx.fillText(subtitle, drawX, top + boxH - padY - (Math.max(10, fontPx - 3) * 0.55) / k);
+				ctx.fillText(subtitle, drawX, top + boxH - padY - (Math.max(10, fontPx - 3) * 0.55));
 			}
 			ctx.restore();
 		};
