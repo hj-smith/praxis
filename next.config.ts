@@ -5,6 +5,8 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
 const publicDesktopBuild = process.env.LH_PUBLIC_DESKTOP_BUILD === "1";
 
 const nextConfig: NextConfig = {
+	...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
+	...(process.env.NEXT_SKIP_TYPECHECK === "1" ? { typescript: { ignoreBuildErrors: true } } : {}),
 	// Public build metadata only; no new runtime Electron version API.
 	env: {
 		LH_VERSION: pkg.version,
