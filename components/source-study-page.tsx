@@ -237,7 +237,7 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 				{data.topConclusions.map((conclusion: TopConclusion) => <article key={conclusion.nodeId} className={styles.defense}>
 					<div className={styles.pointTitle}><Link href={nodeLink(conclusion.nodeId)}><StudyMathText text={conclusion.title} /></Link><StateLabel status={conclusion.status} /></div>
 					<p><StudyMathText text={conclusion.statement} /></p>
-					<p className={styles.muted}>最脆弱假设：<StudyMathText text={conclusion.fragileAssumption} /> · 整章约 {conclusion.estimatedMinutes} 分钟{conclusion.chapterTitle ? ` · ${chapterName(conclusion.chapterTitle)}` : ""}</p>
+					<p className={styles.muted}>最脆弱假设：<StudyMathText text={conclusion.fragileAssumption.trim().replace(/[。．.]+$/, "")} /> · 整章约 {conclusion.estimatedMinutes} 分钟{conclusion.chapterTitle ? ` · ${chapterName(conclusion.chapterTitle)}` : ""}</p>
 					<div className={styles.actions}>
 						<button type="button" className={styles.button} disabled={Boolean(actionBusy) || conclusion.parked || queuedQuickReview.has(conclusion.nodeId)} onClick={() => void studyAction("enqueue_quick_review", conclusion.nodeId)}>{queuedQuickReview.has(conclusion.nodeId) ? "已收进轻卡" : "收进轻卡"}</button>
 						<button type="button" className={styles.button} disabled={busy || Boolean(actionBusy)} onClick={() => openLesson([conclusion.nodeId], "10 分钟微课", conclusion.chapterTitle ? chapterName(conclusion.chapterTitle) : undefined, 0, 1)}>10 分钟微课</button>

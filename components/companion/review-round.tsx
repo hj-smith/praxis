@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useT, useI18n } from "@/lib/i18n";
 import { useState } from "react";
 import type {
@@ -150,9 +151,31 @@ export function ReviewRound({ onRecorded }: { onRecorded?: () => void }) {
   return (
     <section className="space-y-4 border-t py-6">
       <h2 className="text-lg font-semibold">{t("companion.copy023")}</h2>
-      <div className="flex flex-wrap items-center gap-3">
-        <button
+      <div className="flex flex-wrap items-center gap-2.5">
+        <Link
+          href="/review?budget=5"
           className="lh-button lh-button-primary"
+          data-testid="today-quick-review-5"
+        >
+          {t("companion.quickReview5")}
+        </Link>
+        <Link
+          href="/review?budget=15"
+          className="lh-button"
+          data-testid="today-quick-review-15"
+        >
+          {t("companion.quickReview15")}
+        </Link>
+        <Link
+          href="/review?budget=30"
+          className="lh-button"
+          data-testid="today-quick-review-30"
+        >
+          {t("companion.quickReview30")}
+        </Link>
+        <button
+          type="button"
+          className="lh-button"
           disabled={busy}
           onClick={() => void start()}
         >

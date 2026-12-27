@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import {
 	BellIcon,
 	BellOffIcon,
@@ -147,26 +146,81 @@ function fireDesktopNotifications(items: readonly PersonalGoalView[], zh: boolea
 	}
 }
 
+const EMPTY_ALERTS: PersonalGoalView[] = [];
+let inlineGoalReminderHostCount = 0;
+let sharedActiveAlerts: PersonalGoalView[] = EMPTY_ALERTS;
+const sharedAckedKeys = new Set<string>();
+const sharedSnoozeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const inlineHostListeners = new Set<() => void>();
+const alertListeners = new Set<() => void>();
+
+function notifyInlineHosts() {
+	for (const listener of inlineHostListeners) listener();
+}
+
+function subscribeInlineHosts(listener: () => void) {
+	inlineHostListeners.add(listener);
+	return () => {
+		inlineHostListeners.delete(listener);
+	};
+}
+
+function hasInlineGoalReminderHost(): boolean {
+	return inlineGoalReminderHostCount > 0;
+}
+
+function useRegisterInlineGoalReminderHost() {
+	useEffect(() => {
+		inlineGoalReminderHostCount += 1;
+		notifyInlineHosts();
+		return () => {
+			inlineGoalReminderHostCount = Math.max(0, inlineGoalReminderHostCount - 1);
+			notifyInlineHosts();
+		};
+	}, []);
+}
+
+function subscribeSharedAlerts(listener: () => void) {
+	alertListeners.add(listener);
+	return () => {
+		alertListeners.delete(listener);
+	};
+}
+
+function getSharedAlerts(): PersonalGoalView[] {
+	return sharedActiveAlerts;
+}
+
+function getServerAlerts(): PersonalGoalView[] {
+	return EMPTY_ALERTS;
+}
+
+function updateSharedAlerts(updater: (prev: PersonalGoalView[]) => PersonalGoalView[]) {
+	const next = updater(sharedActiveAlerts);
+	if (next === sharedActiveAlerts) return;
+	sharedActiveAlerts = next;
+	for (const listener of alertListeners) listener();
+}
+
 /** Shared polling & once-per-day proactive reminder trigger hook. */
 function useProactiveGoalReminders(options: { includeTrashed: boolean; silentErrors?: boolean; enabled?: boolean }) {
 	const enabled = options.enabled ?? true;
 	const { locale } = useI18n();
 	const zh = locale === "zh-CN";
 	const [state, setState] = useState<GoalsResponse | null>(null);
-	const [activeAlerts, setActiveAlerts] = useState<PersonalGoalView[]>([]);
+	const activeAlerts = useSyncExternalStore(subscribeSharedAlerts, getSharedAlerts, getServerAlerts);
 	const [error, setError] = useState("");
-	const ackedRef = useRef<Set<string>>(new Set());
-	const snoozeTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
 	const handleReminders = useCallback(async (data: GoalsResponse) => {
 		const freshDue = data.dueReminders.filter(
-			(goal) => !ackedRef.current.has(`${data.today}:${goal.id}`),
+			(goal) => !sharedAckedKeys.has(`${data.today}:${goal.id}`),
 		);
 		if (freshDue.length === 0) return;
-		for (const goal of freshDue) ackedRef.current.add(`${data.today}:${goal.id}`);
-		setActiveAlerts((prev) => {
+		for (const goal of freshDue) sharedAckedKeys.add(`${data.today}:${goal.id}`);
+		updateSharedAlerts((prev) => {
 			const existing = new Set(prev.map((item) => item.id));
-			return [...prev, ...freshDue.filter((item) => !existing.has(item.id))];
+			const additions = freshDue.filter((item) => !existing.has(item.id));
+			return additions.length > 0 ? [...prev, ...additions] : prev;
 		});
 		fireDesktopNotifications(freshDue, zh);
 		try {
@@ -189,10 +243,13 @@ function useProactiveGoalReminders(options: { includeTrashed: boolean; silentErr
 			setState(data);
 			setError("");
 			// Remove alerts for goals that were checked in, paused, or trashed.
-			setActiveAlerts((prev) => prev.filter((alert) => {
-				const latest = data.goals.find((goal) => goal.id === alert.id);
-				return latest !== undefined && !latest.trashedAt && !latest.paused && !latest.checkedInToday;
-			}));
+			updateSharedAlerts((prev) => {
+				const filtered = prev.filter((alert) => {
+					const latest = data.goals.find((goal) => goal.id === alert.id);
+					return latest !== undefined && !latest.trashedAt && !latest.paused && !latest.checkedInToday;
+				});
+				return filtered.length === prev.length ? prev : filtered;
+			});
 			await handleReminders(data);
 		} catch (cause) {
 			if (!options.silentErrors) {
@@ -215,40 +272,35 @@ function useProactiveGoalReminders(options: { includeTrashed: boolean; silentErr
 		};
 	}, [enabled, refresh]);
 
-	useEffect(() => () => {
-		for (const t of snoozeTimersRef.current.values()) clearTimeout(t);
-		snoozeTimersRef.current.clear();
-	}, []);
-
 	const dismissAlert = useCallback((id: string) => {
-		const pending = snoozeTimersRef.current.get(id);
+		const pending = sharedSnoozeTimers.get(id);
 		if (pending) {
 			clearTimeout(pending);
-			snoozeTimersRef.current.delete(id);
+			sharedSnoozeTimers.delete(id);
 		}
-		setActiveAlerts((prev) => prev.filter((item) => item.id !== id));
+		updateSharedAlerts((prev) => prev.filter((item) => item.id !== id));
 	}, []);
 
 	const snoozeAlert = useCallback((goal: PersonalGoalView, minutes = 15) => {
-		setActiveAlerts((prev) => prev.filter((item) => item.id !== goal.id));
-		const existing = snoozeTimersRef.current.get(goal.id);
+		updateSharedAlerts((prev) => prev.filter((item) => item.id !== goal.id));
+		const existing = sharedSnoozeTimers.get(goal.id);
 		if (existing) clearTimeout(existing);
 		const timer = setTimeout(() => {
-			snoozeTimersRef.current.delete(goal.id);
-			setActiveAlerts((prev) => (prev.some((item) => item.id === goal.id) ? prev : [...prev, goal]));
+			sharedSnoozeTimers.delete(goal.id);
+			updateSharedAlerts((prev) => (prev.some((item) => item.id === goal.id) ? prev : [...prev, goal]));
 			fireDesktopNotifications([goal], zh);
 		}, minutes * 60_000);
-		snoozeTimersRef.current.set(goal.id, timer);
+		sharedSnoozeTimers.set(goal.id, timer);
 	}, [zh]);
 
 	return { state, setState, activeAlerts, dismissAlert, snoozeAlert, error, setError, refresh };
 }
 
 /** Global floating reminder card mounted in RootLayout so due goals fire on every page
- *  (chat, reader, review, graph, source study) even when the learner isn't on `/` or `/today`. */
+ *  (chat, reader, review, graph, source study, and Home whenever TodayPanel is collapsed or in 3D/terrain mode)
+ *  while staying hidden whenever an inline reminder surface is actively mounted on screen. */
 export function PersonalGoalGlobalReminder() {
-	const pathname = usePathname();
-	const handledInline = pathname === "/" || pathname === "/today";
+	const handledInline = useSyncExternalStore(subscribeInlineHosts, hasInlineGoalReminderHost, () => false);
 	const { locale } = useI18n();
 	const zh = locale === "zh-CN";
 	const { activeAlerts, dismissAlert, snoozeAlert, refresh } = useProactiveGoalReminders({
@@ -339,6 +391,7 @@ export function PersonalGoalGlobalReminder() {
 
 /** Lightweight proactive reminder banner for Home's TodayPanel. Fails silently when offline. */
 export function PersonalGoalReminderBanner() {
+	useRegisterInlineGoalReminderHost();
 	const { locale } = useI18n();
 	const zh = locale === "zh-CN";
 	const { activeAlerts, dismissAlert, refresh } = useProactiveGoalReminders({
@@ -450,6 +503,7 @@ function draftFromGoal(goal: PersonalGoalView): GoalDraft {
 }
 
 export function PersonalGoalsCard() {
+	useRegisterInlineGoalReminderHost();
 	const { locale } = useI18n();
 	const zh = locale === "zh-CN";
 	const { state, setState, activeAlerts, dismissAlert, error, setError, refresh } =
