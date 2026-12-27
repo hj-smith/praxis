@@ -21,6 +21,7 @@ import { useI18n, useT } from "@/lib/i18n";
 import { RecallSuggestions } from "@/components/recall-suggestions"; // [recall]
 import { openLibrary } from "@/components/library-events"; // [recall]
 import { PersonalGoalReminderBanner } from "@/components/companion/personal-goals-card";
+import { TonightFocusCard } from "@/components/companion/tonight-focus-card";
 
 const COLLAPSED_KEY = "lh.today.collapsed";
 const BUDGET_KEY = "lh.today.budget";
@@ -240,6 +241,8 @@ export function TodayPanel({ onStartLesson }: { onStartLesson?: () => void }) {
 					</div>
 				)}
 			</div>}
+
+			<TonightFocusCard compact />
 
 			<PersonalGoalReminderBanner />
 

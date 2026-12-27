@@ -10,6 +10,7 @@ import { requestTodayData } from "@/components/today-panel";
 import { Input } from "@/components/ui/input";
 import { WordsEntry } from "@/components/companion/words-entry";
 import { PersonalGoalsCard } from "@/components/companion/personal-goals-card";
+import { TonightFocusCard } from "@/components/companion/tonight-focus-card";
 import {
   WrapupCards,
   type Wrapup,
@@ -98,6 +99,7 @@ export default function TodayPage() {
             {error}
           </p>
         )}
+        <TonightFocusCard />
         <ReviewRound onRecorded={() => void refresh()} />
         <WordsEntry />
         <PersonalGoalsCard />

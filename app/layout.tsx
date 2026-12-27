@@ -12,6 +12,7 @@ import { ActivityProvider } from "@/components/activity-dock";
 import { ServerEventsProvider } from "@/components/server-events";
 import { AppearanceProvider } from "@/components/settings/appearance";
 import { PersonalGoalGlobalReminder } from "@/components/companion/personal-goals-card";
+import { TonightBedtimeGlobalReminder } from "@/components/companion/tonight-focus-card";
 import UpdateBanner from "@/components/update-banner";
 import { I18nProvider, resolveLocale } from "@/lib/i18n";
 import { PluginsProvider } from "@/components/plugins";
@@ -94,8 +95,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			</ServerEventsProvider>
 			{/* Auto-update banner (Wave C): fixed card, Electron-only pushes. */}
 			<UpdateBanner />
-			{/* Proactive daily-goal reminders across every learning page. */}
+			{/* Proactive daily-goal & tonight bedtime reminders across every learning page. */}
 			<PersonalGoalGlobalReminder />
+			<TonightBedtimeGlobalReminder />
 			</>}
 			</I18nProvider>
 		</body>
