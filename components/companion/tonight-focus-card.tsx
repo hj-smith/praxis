@@ -200,7 +200,12 @@ function useTonightSync(options: { includeTrashed?: boolean; enabled?: boolean }
 function formatNoteTime(iso: string): string {
 	const d = new Date(iso);
 	if (Number.isNaN(d.getTime())) return "";
-	return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+	return d.toLocaleTimeString("zh-CN", {
+		hour: "2-digit",
+		minute: "2-digit",
+		hour12: false,
+		timeZone: "Asia/Shanghai",
+	});
 }
 
 export function TonightFocusCard({ compact = false }: { compact?: boolean }) {
@@ -408,7 +413,9 @@ export function TonightFocusCard({ compact = false }: { compact?: boolean }) {
 				<div className="flex items-center gap-2">
 					<MoonIcon className="size-4 shrink-0 text-primary" />
 					<h2 className={compact ? "text-sm font-semibold" : "text-base font-semibold"}>
-						{zh ? `今晚 · ${payload.focus.title}` : `Tonight · ${payload.focus.title}`}
+						{zh
+							? (payload.focus.title.startsWith("今晚") ? payload.focus.title : `今晚 · ${payload.focus.title}`)
+							: `Tonight · ${payload.focus.title}`}
 					</h2>
 					{payload.focus.reminderEnabled && (
 						<span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary tabular-nums">
