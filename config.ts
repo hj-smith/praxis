@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,9 +18,14 @@ export const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // Mutable runtime paths are not deployment assets. Turbopack analyzes each
 // path-producing call independently, so derived paths need their own opt-out.
 // Keep ROOT/teacherPrompt traceable: read-only shipped assets still belong.
+// A direct node --test run can evaluate config through a static import before
+// the test body sets LH_DATA_DIR. Keep both fallback paths outside the profile.
+const defaultRoot = process.env.NODE_TEST_CONTEXT
+	? path.join(/* turbopackIgnore: true */ tmpdir(), `lh-test-${process.pid}-${performance.timeOrigin}`)
+	: ROOT;
 const DATA_ROOT = process.env.LH_DATA_DIR
 	? path.resolve(/* turbopackIgnore: true */ process.env.LH_DATA_DIR)
-	: path.join(/* turbopackIgnore: true */ ROOT, "data");
+	: path.join(/* turbopackIgnore: true */ defaultRoot, "data");
 
 export const PATHS = {
 	root: ROOT,
@@ -176,4 +182,4 @@ export const THEMES_DIR = path.join(/* turbopackIgnore: true */ DATA_ROOT, "them
  */
 export const AUTH_FILE = process.env.LH_AUTH_FILE
 	? path.resolve(/* turbopackIgnore: true */ process.env.LH_AUTH_FILE)
-	: path.join(/* turbopackIgnore: true */ ROOT, "auth.json");
+	: path.join(/* turbopackIgnore: true */ defaultRoot, "auth.json");

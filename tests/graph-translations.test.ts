@@ -13,7 +13,6 @@ import {
 	nodeSourceHash,
 } from "../src/core/graph-translations.ts";
 import { resolveGraphLanguage } from "../src/core/settings-resolution.ts";
-import { propositionLanguageInstruction } from "../src/agent/subagents/extraction.ts";
 import type { GraphNodeDetail, GraphOverview } from "../app/api/graph/contract.ts";
 
 const fixture = mkdtempSync(join(tmpdir(), "lh-graph-translations-"));
@@ -21,6 +20,8 @@ process.env.LH_DATA_DIR = fixture;
 after(() => rmSync(fixture, { recursive: true, force: true }));
 
 const { LEDGER_FILES, GRAPH_TRANSLATIONS_FILE, PATHS } = await import("../config.ts");
+assert.equal(PATHS.data, fixture);
+const { propositionLanguageInstruction } = await import("../src/agent/subagents/extraction.ts");
 const { graphStore } = await import("../src/store/graph.ts");
 const { chatStore } = await import("../src/store/chats.ts");
 const { writeSettings } = await import("../src/store/settings.ts");
