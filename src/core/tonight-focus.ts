@@ -1,8 +1,24 @@
 import { shanghaiClock } from "./personal-goals.ts";
 
-export type TonightLogStatus = "ordinary" | "fallback";
+export const NIGHT_STATUSES = ["ordinary", "fallback", "partial", "missed", "exempt"] as const;
+export type TonightLogStatus = (typeof NIGHT_STATUSES)[number];
+export function isNightStatus(value: unknown): value is TonightLogStatus {
+	return NIGHT_STATUSES.some(status => status === value);
+}
 
-export interface TonightFocusConfig {
+export interface TonightPlan {
+	mode?: "active" | "paused" | "released";
+	reason?: string;
+	reviewDate?: string;
+	muteUntil?: string;
+}
+
+export function reminderAllowed(focus: TonightFocusConfig, nowMs = Date.now()) {
+	return focus.reminderEnabled && (focus.mode ?? "active") === "active"
+		&& !(focus.muteUntil && Date.parse(focus.muteUntil) > nowMs);
+}
+
+export interface TonightFocusConfig extends TonightPlan {
 	title: string;
 	ordinaryAction: string;
 	fallbackAction: string;
@@ -45,6 +61,7 @@ export interface TonightFocusPayload {
 	todayStatus: TonightLogStatus | null;
 	todayRecordedAt: string | null;
 	reminderDue: boolean;
+	historyDays?: Array<{ date: string; status: TonightLogStatus | null }>;
 	recentDays: Array<{ date: string; status: TonightLogStatus | null }>;
 	notes: TonightNote[];
 	trashedCount: number;
@@ -69,7 +86,7 @@ export function isValidTonightTime(value: string): boolean {
 }
 
 export function isValidTonightDate(value: string): boolean {
-	return DATE_RE.test(value.trim());
+	return DATE_RE.test(value) && Number.isFinite(Date.parse(value)) && shiftDate(value, 0) === value;
 }
 
 function shiftDate(isoDate: string, deltaDays: number): string {
@@ -130,7 +147,7 @@ export function isTonightReminderDue(
 	nowMs: number = Date.now(),
 ): boolean {
 	const { focus, logs } = state;
-	if (!focus.reminderEnabled) return false;
+	if (!reminderAllowed(focus, nowMs)) return false;
 	if (!isValidTonightTime(focus.reminderTime)) return false;
 	const { date, cycleMinutes } = tonightCycleClock(nowMs);
 	if (logs[date]) return false;
@@ -145,10 +162,10 @@ export function toTonightPayload(
 	const nowMs = options.nowMs ?? Date.now();
 	const { date: today, time: nowTime } = tonightCycleClock(nowMs);
 	const todayLog = state.logs[today] ?? null;
-	const recentDays: Array<{ date: string; status: TonightLogStatus | null }> = [];
-	for (let offset = 6; offset >= 0; offset--) {
+	const historyDays: Array<{ date: string; status: TonightLogStatus | null }> = [];
+	for (let offset = 13; offset >= 0; offset--) {
 		const day = shiftDate(today, -offset);
-		recentDays.push({ date: day, status: state.logs[day]?.status ?? null });
+		historyDays.push({ date: day, status: state.logs[day]?.status ?? null });
 	}
 	const sortedNotes = [...state.notes].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 	const trashedCount = sortedNotes.filter((n) => Boolean(n.trashedAt)).length;
@@ -160,7 +177,8 @@ export function toTonightPayload(
 		todayStatus: todayLog?.status ?? null,
 		todayRecordedAt: todayLog?.recordedAt ?? null,
 		reminderDue: isTonightReminderDue(state, nowMs),
-		recentDays,
+		historyDays,
+		recentDays: historyDays.slice(-7),
 		notes,
 		trashedCount,
 	};

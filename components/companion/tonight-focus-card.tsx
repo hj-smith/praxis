@@ -16,6 +16,8 @@ import {
 	XIcon,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { TonightReview, statusLabel } from "./tonight-review";
+import { reminderAllowed } from "@/src/core/tonight-focus";
 import type { TonightFocusPayload, TonightLogStatus, TonightNote } from "@/src/core/tonight-focus";
 
 const POLL_INTERVAL_MS = 30_000;
@@ -70,8 +72,9 @@ function getSharedReminderVisible() {
 }
 
 function setSharedPayload(next: TonightFocusPayload) {
+	const changedDay = sharedTonightPayload?.today !== next.today;
 	sharedTonightPayload = next;
-	if (next.todayStatus !== null) {
+	if (changedDay || next.todayStatus !== null || !reminderAllowed(next.focus)) {
 		sharedReminderVisible = false;
 		if (sharedSnoozeTimer) {
 			clearTimeout(sharedSnoozeTimer);
@@ -89,7 +92,7 @@ async function fetchTonight(includeTrashed = false): Promise<TonightFocusPayload
 	return data;
 }
 
-async function postTonight(body: Record<string, unknown>): Promise<TonightFocusPayload & { note?: TonightNote }> {
+async function postTonight(body: Record<string, unknown>): Promise<TonightFocusPayload & { note?: TonightNote; claimed?: boolean }> {
 	const res = await fetch("/api/tonight", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -105,11 +108,9 @@ function fireBedtimeDesktopNotification(payload: TonightFocusPayload, zh: boolea
 	if (Notification.permission !== "granted") return;
 	try {
 		const n = new Notification(
-			zh ? `Praxis · ${payload.focus.title}（${payload.focus.reminderTime}）` : `Praxis · ${payload.focus.title} (${payload.focus.reminderTime})`,
+			zh ? "Praxis · 睡前提醒" : "Praxis · Bedtime reminder",
 			{
-				body: zh
-					? `${payload.focus.ordinaryAction}（实在忙晚了：${payload.focus.fallbackAction}）`
-					: `${payload.focus.ordinaryAction} (60s fallback: ${payload.focus.fallbackAction})`,
+				body: zh ? "打开「今天」看看今晚的安排。" : "Open Today to see tonight’s plan.",
 				tag: `praxis-tonight-${payload.today}`,
 			},
 		);
@@ -140,14 +141,14 @@ function useTonightSync(options: { includeTrashed?: boolean; enabled?: boolean }
 			setError("");
 			if (next.reminderDue && !ackingRef.current) {
 				ackingRef.current = true;
-				sharedReminderVisible = true;
-				notifyState();
-				fireBedtimeDesktopNotification(next, zh);
 				try {
 					const acked = await postTonight({ action: "ack_reminder", date: next.today, include_trashed: includeTrashed });
 					setSharedPayload(acked);
-				} catch {
-					/* Keep in-page reminder visible even if ack transiently fails */
+					if (acked.claimed) {
+						sharedReminderVisible = true;
+						notifyState();
+						fireBedtimeDesktopNotification(acked, zh);
+					}
 				} finally {
 					ackingRef.current = false;
 				}
@@ -396,6 +397,7 @@ export function TonightFocusCard({ compact = false }: { compact?: boolean }) {
 		);
 	}
 
+	const active = !payload.focus.mode || payload.focus.mode === "active";
 	const activeNotes = payload.notes.filter((n) => !n.trashedAt);
 	const trashedNotes = payload.notes.filter((n) => Boolean(n.trashedAt));
 	const visibleNotes = compact ? activeNotes.slice(0, 3) : activeNotes;
@@ -417,7 +419,7 @@ export function TonightFocusCard({ compact = false }: { compact?: boolean }) {
 							? (payload.focus.title.startsWith("今晚") ? payload.focus.title : `今晚 · ${payload.focus.title}`)
 							: `Tonight · ${payload.focus.title}`}
 					</h2>
-					{payload.focus.reminderEnabled && (
+					{reminderAllowed(payload.focus) && (
 						<span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary tabular-nums">
 							<BellIcon className="size-3" />
 							{payload.focus.reminderTime}
@@ -503,14 +505,15 @@ export function TonightFocusCard({ compact = false }: { compact?: boolean }) {
 						</button>
 					</div>
 				</form>
-			) : (
+			) : active && (
 				<>
 					<p className="mt-1.5 text-xs text-muted-foreground" data-testid="tonight-status-text">
 						{payload.todayStatus === "ordinary"
 							? (zh ? "今晚已记下：完成了寻常做法（再点一下可撤销）" : "Logged: ordinary action done (tap again to undo)")
 							: payload.todayStatus === "fallback"
 								? (zh ? "今晚已记下：完成了 60 秒保底（再点一下可撤销）" : "Logged: 60s fallback done (tap again to undo)")
-								: (zh ? "点一下算做了；没点算未知，不算失败。" : "Tap once when done; unlogged means unknown, never failure.")}
+								: payload.todayStatus ? (zh ? "今晚已记下 · " : "Logged · ") + statusLabel(payload.todayStatus, zh)
+								: (zh ? "点一下算做了，没点算未知，不算失败。" : "Tap once when done; unlogged means unknown, never failure.")}
 					</p>
 
 					<div className={compact ? "mt-2.5 space-y-2" : "mt-3 grid gap-2.5 sm:grid-cols-2"}>
@@ -570,6 +573,21 @@ export function TonightFocusCard({ compact = false }: { compact?: boolean }) {
 					</div>
 				</>
 			)}
+
+			{!editingFocus && <TonightReview payload={payload} zh={zh} busy={busy} save={async change => {
+				if (busy) return false;
+				setBusy(true);
+				setError("");
+				try {
+					setSharedPayload(await postTonight({ ...change, include_trashed: !compact && showTrash }));
+					return true;
+				} catch (cause) {
+					setError(cause instanceof Error ? cause.message : String(cause));
+					return false;
+				} finally {
+					setBusy(false);
+				}
+			}} />}
 
 			{/* 随手记一句 + iPhone 快捷指令分享菜单接入 */}
 			<div className="mt-3 border-t border-border/70 pt-3">

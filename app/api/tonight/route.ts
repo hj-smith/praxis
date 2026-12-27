@@ -1,4 +1,4 @@
-import { toTonightPayload, type TonightLogStatus, type TonightNote } from "@/src/core/tonight-focus";
+import { isNightStatus, toTonightPayload, type TonightLogStatus, type TonightNote } from "@/src/core/tonight-focus";
 import { tonightFocusStore } from "@/src/store/tonight-focus";
 
 export const runtime = "nodejs";
@@ -26,7 +26,15 @@ export async function POST(req: Request) {
 	try {
 		switch (action) {
 			case "update_focus": {
+				const { mode, reason, reviewDate, muteUntil } = body;
+				if (mode !== undefined && mode !== "active" && mode !== "paused" && mode !== "released") {
+					throw new Error("invalid_tonight: mode");
+				}
 				const state = tonightFocusStore.updateFocus({
+					...(mode !== undefined ? { mode } : {}),
+					...(typeof reason === "string" ? { reason } : {}),
+					...(typeof reviewDate === "string" ? { reviewDate } : {}),
+					...(typeof muteUntil === "string" ? { muteUntil } : {}),
 					...(typeof body.title === "string" ? { title: body.title } : {}),
 					...(typeof body.ordinaryAction === "string" ? { ordinaryAction: body.ordinaryAction } : {}),
 					...(typeof body.fallbackAction === "string" ? { fallbackAction: body.fallbackAction } : {}),
@@ -40,7 +48,7 @@ export async function POST(req: Request) {
 			case "log": {
 				const rawStatus = body.status;
 				const status: TonightLogStatus | null =
-					rawStatus === "ordinary" || rawStatus === "fallback" ? rawStatus
+					isNightStatus(rawStatus) ? rawStatus
 					: rawStatus === null || rawStatus === "unknown" || rawStatus === "" ? null
 					: (() => { throw new Error("invalid_tonight: status"); })();
 				const date = typeof body.date === "string" ? body.date : undefined;
@@ -51,8 +59,11 @@ export async function POST(req: Request) {
 			}
 			case "ack_reminder": {
 				const date = typeof body.date === "string" ? body.date : undefined;
-				const state = tonightFocusStore.ackReminder(date, nowMs);
-				return Response.json(toTonightPayload(state, { includeTrashed, nowMs }), {
+				const current = tonightFocusStore.read(nowMs);
+				const snapshot = toTonightPayload(current, { includeTrashed, nowMs });
+				const claimed = snapshot.reminderDue && (!date || date === snapshot.today);
+				const state = claimed ? tonightFocusStore.ackReminder(snapshot.today, nowMs) : current;
+				return Response.json({ ...toTonightPayload(state, { includeTrashed, nowMs }), claimed }, {
 					headers: { "Cache-Control": "no-store" },
 				});
 			}

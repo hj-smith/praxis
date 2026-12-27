@@ -1,10 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { PATHS } from "../../config.ts";
 import {
 	DEFAULT_TONIGHT_FOCUS,
 	defaultTonightState,
+	isNightStatus,
+	type TonightPlan,
 	isValidTonightDate,
 	isValidTonightTime,
 	reminderTimeToCycleMinutes,
@@ -19,7 +22,7 @@ import { writeFileAtomicSync } from "./atomic-write.ts";
 import { dataPath, dataWriteTarget } from "./data-path.ts";
 import { readJsonIfExists } from "./read-file.ts";
 
-export interface UpdateTonightFocusInput {
+export interface UpdateTonightFocusInput extends TonightPlan {
 	title?: string;
 	ordinaryAction?: string;
 	fallbackAction?: string;
@@ -27,15 +30,22 @@ export interface UpdateTonightFocusInput {
 	reminderEnabled?: boolean;
 }
 
-export function createTonightFocusStore(dataDir: string) {
+export function createTonightFocusStore(dataDir: string, legacyDir?: string) {
 	const root = path.resolve(dataDir);
 	const filePath = () => dataPath(root, "tonight-focus.json");
 
 	function read(nowMs: number = Date.now()): TonightFocusState {
-		const raw = readJsonIfExists(filePath()) as Partial<TonightFocusState> | undefined;
+		// Read a pre-P1 ledger until the first private write. Keep the old file intact.
+		const current = readJsonIfExists(filePath());
+		const raw = (current === undefined && legacyDir
+			? readJsonIfExists(dataPath(legacyDir, "tonight-focus.json")) : current) as Partial<TonightFocusState> | undefined;
 		if (!raw || typeof raw !== "object") return defaultTonightState(nowMs);
 		const rawFocus: Partial<TonightFocusConfig> = (raw.focus && typeof raw.focus === "object") ? raw.focus : {};
 		const focus: TonightFocusConfig = {
+			mode: rawFocus.mode === "paused" || rawFocus.mode === "released" ? rawFocus.mode : "active",
+			reason: typeof rawFocus.reason === "string" ? rawFocus.reason : "",
+			reviewDate: rawFocus.reviewDate && isValidTonightDate(rawFocus.reviewDate) ? rawFocus.reviewDate : "",
+			muteUntil: typeof rawFocus.muteUntil === "string" && Number.isFinite(Date.parse(rawFocus.muteUntil)) ? rawFocus.muteUntil : "",
 			title: typeof rawFocus.title === "string" && rawFocus.title.trim() ? rawFocus.title.trim() : DEFAULT_TONIGHT_FOCUS.title,
 			ordinaryAction: typeof rawFocus.ordinaryAction === "string" && rawFocus.ordinaryAction.trim()
 				? rawFocus.ordinaryAction.trim()
@@ -57,7 +67,7 @@ export function createTonightFocusStore(dataDir: string) {
 			for (const [day, entry] of Object.entries(raw.logs)) {
 				if (!isValidTonightDate(day) || !entry || typeof entry !== "object") continue;
 				const st = (entry as { status?: unknown }).status;
-				if (st !== "ordinary" && st !== "fallback") continue;
+				if (!isNightStatus(st)) continue;
 				logs[day] = {
 					status: st,
 					recordedAt: typeof (entry as { recordedAt?: unknown }).recordedAt === "string"
@@ -115,13 +125,28 @@ export function createTonightFocusStore(dataDir: string) {
 			if (patch.reminderEnabled !== undefined) {
 				next.reminderEnabled = Boolean(patch.reminderEnabled);
 			}
+			if (patch.mode !== undefined) {
+				if (!["active", "paused", "released"].includes(patch.mode)) throw new Error("invalid_tonight: mode");
+				next.mode = patch.mode;
+			}
+			if (patch.reason !== undefined) next.reason = patch.reason.trim().slice(0, 200);
+			if (patch.reviewDate !== undefined) {
+				if (patch.reviewDate && !isValidTonightDate(patch.reviewDate)) throw new Error("invalid_tonight: reviewDate");
+				next.reviewDate = patch.reviewDate;
+			}
+			if (next.mode !== "paused") next.reviewDate = "";
+			if (next.mode === "active") next.reason = "";
+			if (patch.muteUntil !== undefined) {
+				if (patch.muteUntil && !Number.isFinite(Date.parse(patch.muteUntil))) throw new Error("invalid_tonight: muteUntil");
+				next.muteUntil = patch.muteUntil ? new Date(patch.muteUntil).toISOString() : "";
+			}
 			const updated: TonightFocusState = { ...state, focus: next };
 			write(updated);
 			return updated;
 		},
 		logDay(status: TonightLogStatus | null, date?: string, nowMs: number = Date.now()): TonightFocusState {
 			const targetDate = date ?? tonightCycleClock(nowMs).date;
-			if (!isValidTonightDate(targetDate)) throw new Error("invalid_tonight: date");
+			if (!isValidTonightDate(targetDate) || targetDate > tonightCycleClock(nowMs).date) throw new Error("invalid_tonight: date");
 			const state = read(nowMs);
 			const logs = { ...state.logs };
 			if (status === null) {
@@ -209,4 +234,9 @@ export function createTonightFocusStore(dataDir: string) {
 	};
 }
 
-export const tonightFocusStore = createTonightFocusStore(PATHS.data);
+// Separate profiles (including temporary test profiles) must never share a ledger.
+const profileKey = createHash("sha256").update(PATHS.data).digest("hex").slice(0, 24);
+const privateRoot = process.env.LH_TONIGHT_DIR || path.join(
+	/* turbopackIgnore: true */ process.env.LOCALAPPDATA || homedir(), ".praxis-private", "tonight", profileKey,
+);
+export const tonightFocusStore = createTonightFocusStore(privateRoot, PATHS.data);
