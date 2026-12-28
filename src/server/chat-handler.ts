@@ -46,6 +46,7 @@ import { getGraph } from "../core/graph.ts";
 import { pregenerateQuickCards } from "./quick-review.ts";
 import { readSourceFigure } from "./source-figures.ts";
 import { runIllustrate } from "./illustrate.ts";
+import { planIllustrations } from "./plan-illustrations.ts";
 import { getPluginAgentContributions, getPluginHost } from "./plugins.ts";
 import { preparePluginQuestionSubmission, reconcilePluginQuestionCompatibility, type QuestionTypeResolver } from "./plugin-questions.ts";
 import { searchAvailable, searchProvider } from "./search.ts";
@@ -1368,7 +1369,7 @@ export async function handleChatInput(
 	});
 	const agentOpts: AgentBuildOptions = {
 		recall, // [recall] Closure injection keeps server/store imports out of agents.
-		illustrate: (input) => runIllustrate(input),
+		illustrate: teaching && record.kind !== "practice" ? planIllustrations.forTeacher(record) : (input) => runIllustrate(input),
 		language: record.language,
 		pacing: record.settings?.pacing,
 		budgetMinutes: record.settings?.budgetMinutes,
@@ -1457,7 +1458,8 @@ export async function handleChatInput(
 					{
 						chatId,
 						chatStore: stores.chatStore,
-					loadSourceFigure: readSourceFigure,
+						loadSourceFigure: readSourceFigure,
+						planVisualMode: planIllustrations.mode(),
 						jobStore: stores.jobStore,
 						spawn: (job, input) => void jobRunner.runJob(job.id, input),
 						// The registry drop's signal (2026-09-20): no live engine
@@ -1720,6 +1722,7 @@ export async function handleChatInput(
 				// ones stay parked for the chat's next run (the registry is the
 				// stranding safety net — the agent's undrained copy died above).
 				reconcileUserSteers(chatId, stamped);
+				if (saved && !turnErrored && teaching) void planIllustrations.kick(saved);
 				if (saved && !turnErrored && process.env.NODE_ENV !== "test") kickQuestionPreparation(saved);
 				// THE SETTLE KICK (owner round 14): the turn settled — if the
 				// projection is now over threshold, the summary starts in the

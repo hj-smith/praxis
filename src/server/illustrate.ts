@@ -695,8 +695,9 @@ async function runVisualModel(
 	timeoutMs: number,
 	signal?: AbortSignal,
 	image?: ImageContent,
+	background = false,
 ): Promise<string> {
-	const engine = piEngineForSpec(spec, false);
+	const engine = piEngineForSpec(spec, background);
 	if (image && !engine.model.input.includes("image")) throw new Error("当前图示模型不支持图片输入，请在设置中选择支持视觉输入的模型。");
 	const agent = new Agent({
 		identity: APP_IDENTITY,
@@ -849,20 +850,32 @@ export function cachedVisualAid(req: VisualAidRequest, opts?: IllustrateRuntimeO
 	return job;
 }
 
-function savePreparedFigure(asset: FigureFallbackAsset, dir: string): IllustrateItem {
+export function savePreparedFigure(asset: FigureFallbackAsset, dir: string): IllustrateItem {
 	const { bytes, caption, sourceLabel } = asset;
 	const id = "prepared_" + createHash("sha256").update(bytes).update(caption).update(sourceLabel).digest("hex").slice(0, 24);
-	if (!existsSync(path.join(dir, id + ".json"))) {
+	if (!existsSync(path.join(dir, id + ".json")) || !existsSync(path.join(dir, id + ".png"))) {
 		mkdirSync(dir, { recursive: true });
 		writeFileAtomicSync(path.join(dir, id + ".png"), bytes);
 		const meta: StoredIllustrationMeta = {
 			id, ext: "png", mimeType: "image/png", caption, prompt: "", modelUsed: "", sourceLabel,
 			createdAt: new Date().toISOString(),
 		};
-		mkdirSync(dir, { recursive: true });
 		writeFileAtomicSync(path.join(dir, id + ".json"), JSON.stringify(meta));
 	}
 	return { id, imageUrl: "/api/illustrate/" + id, caption, sourceLabel, mode: "generate" };
+}
+
+/** One background call on the admitted model, with no discovery, API fallback or image endpoint. */
+export async function drawPlanDiagram(prompt: string, locale: "zh-CN" | "en", spec: ResolvedModelSpec): Promise<string> {
+	const markdown = await generateDiagramMarkdownWithLlm(prompt, locale, true, {
+		diagramModelRunner: ({ systemPrompt, userPrompt }) => runVisualModel(
+			spec, systemPrompt + "\nQualitative concept only. No quantities, axes, curves, chemical notation or solutions.",
+			userPrompt, 90_000, undefined, undefined, true,
+		),
+	});
+	const svg = inlineScienceDiagram(markdown);
+	if (!svg) throw new Error("No valid concept diagram");
+	return svg;
 }
 
 async function lessonScienceAid(

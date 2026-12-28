@@ -1,5 +1,5 @@
 import { createCanvas, GlobalFonts, loadImage } from "@napi-rs/canvas";
-import { Resvg } from "@resvg/resvg-js";
+import { renderAsync, Resvg } from "@resvg/resvg-js";
 import { parseChemFence, sanitizeInlineSvg } from "../core/visual-blocks.ts";
 import { plotSpec, renderPlotSvg, type PlotSpec } from "./plot.ts";
 
@@ -54,12 +54,14 @@ export function inlineScienceDiagram(text: string): string | undefined {
 	return svg ? sanitizeInlineSvg(svg) ?? undefined : undefined;
 }
 
+const portableSvg = (svg: string) => svg.replace(/font-family=(["'])(.*?)\1/gi, 'font-family="' + canvasFont + '"');
+const renderOptions = {
+	fitTo: { mode: "width", value: 960 },
+	font: { defaultFontFamily: canvasFont, sansSerifFamily: canvasFont },
+} as const;
+
 function svgPng(svg: string): Buffer {
-	const portableSvg = svg.replace(/font-family=(["'])(.*?)\1/gi, 'font-family="' + canvasFont + '"');
-	return Buffer.from(new Resvg(portableSvg, {
-		fitTo: { mode: "width", value: 960 },
-		font: { defaultFontFamily: canvasFont, sansSerifFamily: canvasFont },
-	}).render().asPng());
+	return Buffer.from(new Resvg(portableSvg(svg), renderOptions).render().asPng());
 }
 
 export async function renderQuestionDiagram(
@@ -70,7 +72,7 @@ export async function renderQuestionDiagram(
 ): Promise<FigureFallbackAsset> {
 	const zh = locale === "zh-CN";
 	return {
-		bytes: svgPng(svg),
+		bytes: Buffer.from((await renderAsync(portableSvg(svg), renderOptions)).asPng()),
 		sourceLabel: sourceLabel ?? (zh ? "题目原图" : "Question diagram"),
 		caption: caption?.trim() || (zh ? "题目给出的情境示意。" : "The setup shown in the question."),
 	};

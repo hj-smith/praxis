@@ -44,6 +44,7 @@ import { isQuestionToolCall } from "./pending.ts"; // [recall]
 import type { SubagentArtifactData, SubagentResultMeta } from "./contracts/jobs.ts";
 import { LESSON_MEMORY_TOOL } from "./contracts/lesson-memory.ts";
 import type { PlanBlockData } from "./contracts/chat.ts";
+import type { IllustrateItem } from "./visual-blocks.ts";
 
 /** One projected transcript part consumed by host renderers and phase/input
  * scanners. type selects the part vocabulary; common fields are optional
@@ -208,6 +209,8 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 	// was summarized away. Everything before it stays visible to the
 	// user (full history is never hidden); only the MODEL's context jumps.
 	const compaction = activeCompactionOf(messages);
+	let planned: Map<string, IllustrateItem> | undefined;
+	let sourceShown = false;
 
 	for (const m of messages) {
 		const role = (m as { role?: string }).role;
@@ -243,7 +246,21 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 		}
 
 		if (role === "toolResult") {
-			applyResultTo(findToolPart(m as LhMessage & ToolResultMessage), m as ToolResultMessage);
+			const result = m as LhMessage & ToolResultMessage;
+			applyResultTo(findToolPart(result), result);
+			if (!result.isError && result.toolName === "plan_init") {
+				const details = result.details as { ok?: boolean; prepared?: { nodeId: string; item: IllustrateItem }[] } | undefined;
+				if (details?.ok) {
+					planned = details.prepared?.length ? new Map(details.prepared.map(({ nodeId, item }) => [nodeId, item])) : undefined;
+					sourceShown = false;
+				}
+			} else if (planned?.size && !result.isError) {
+				if (result.toolName === "show_source_figure") sourceShown = true;
+				if (result.toolName === "illustrate") {
+					const items = (result.details as { items?: IllustrateItem[] } | undefined)?.items;
+					for (const [nodeId, figure] of planned) if (items?.some((item) => item.id === figure.id)) planned.delete(nodeId);
+				}
+			}
 			continue;
 		}
 
@@ -275,6 +292,22 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 					reasoning.push({ type: "reasoning", id: `${m.id}-r${reasoningN++}`, text: block.thinking, state: "done" });
 				} else if (block.type === "toolCall") {
 					const annotation = readPluginQuestionMessageAnnotation(m, contentIndex);
+					// A ready diagram that wasn't already shown by the teacher
+					// belongs beside this node's first check, even on replay.
+					if (planned?.size && !streamingMessage && assistant.stopReason !== "error" && assistant.stopReason !== "aborted") {
+						const input = annotation.status === "posed" && annotation.snapshot.variant === "teach" ? annotation.snapshot.input
+							: annotation.status === "absent" && (block.name === "quiz" || block.name === "explain") ? block.arguments : undefined;
+						const nodeId = (input as { nodeId?: string } | undefined)?.nodeId;
+						if (nodeId) {
+							const item = planned.get(nodeId);
+							if (item && !sourceShown) rest.push({
+								type: "tool-illustrate", toolCallId: `planned-${block.id}`, state: "output-available",
+								input: { mode: "planned", nodeId }, output: { kind: "illustrate", items: [item] },
+							});
+							planned.delete(nodeId);
+							sourceShown = false;
+						}
+					}
 					if (annotation.status !== "absent") {
 						// Source position, not reasoning-partitioned/grouped view index.
 						rest.push({ type: `tool-${block.name}`, toolCallId: block.id,

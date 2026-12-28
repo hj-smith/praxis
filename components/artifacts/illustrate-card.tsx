@@ -248,6 +248,7 @@ export function IllustrateArtifactCard({ part }: ArtifactPartProps) {
 		return <><ToolCallCard part={part} />{part.state === "output-error" && <FeedbackEntry error={(part as { errorText?: string }).errorText || "课堂配图失败"} />}</>;
 	}
 	const items = extractIllustrateItems(part.output);
+	if (items?.length === 0 && (part.input as { mode?: string } | undefined)?.mode === "planned") return null;
 	if (!items) {
 		return <ToolCallCard part={part} />;
 	}

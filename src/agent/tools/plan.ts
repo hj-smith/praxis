@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
-import type { PlanToolResult, PlanTree } from "../../core/contracts.ts";
+import type { PlanVisual } from "../../core/contracts.ts";
 import type { ChatStore } from "../../core/ports.ts";
 import { createTree, PlanTreeError } from "../../core/plan-tree.ts";
 import { parseMermaidPlan } from "./mermaid-plan.ts";
@@ -19,6 +19,7 @@ export interface PlanToolContext {
 	chatId: string;
 	/** The storage port plan tools persist through. */
 	chatStore: ChatStore;
+	planVisualMode?: "off" | "local" | "background";
 }
 
 /**
@@ -50,6 +51,12 @@ export interface PlanToolContext {
  * agent-invisible channel, serializer-verified).
  */
 const planInitInput = Type.Object({
+	visuals: Type.Optional(Type.Array(Type.Object({
+		nodeId: Type.String({ minLength: 1 }),
+		prompt: Type.String({ minLength: 1, description: "One self-contained qualitative scene, viewpoint and spatial relation. Never include answers or numerical plots." }),
+		caption: Type.String({ minLength: 1, description: "What to notice, in the learner's language." }),
+		svg: Type.Optional(Type.String({ description: "Optional existing compact, standalone qualitative SVG for local rendering." })),
+	}), { description: "Whole lesson manifest, one entry per selected node without a relevant original. Omit for plot, chem, mermaid, source figures and text-only nodes. Replace on rewrite." })),
 	mermaid: Type.String({
 		minLength: 1,
 		description:
@@ -69,9 +76,12 @@ export function planTools(ctx: PlanToolContext): Record<string, AgentTool<any>> 
 				"Call once right after the probe concludes, to present the map; re-call whenever the map is wrong (the new block replaces the old tree). " +
 				"A mermaid graph block (any direction): one node per line (`slug[Short Title]` — slugs are permanent lowercase ids: a-z, 0-9, hyphens/underscores), " +
 				"`-->` edges meaning 'from must be understood before to' (chains fine). 5–15 nodes: a map, not a syllabus — one reasoning step per node, compress. " +
-				"Every check you fire names the node it assesses via `nodeId`; where the lesson stands derives from those tags.",
+				"Every check you fire names the node it assesses via `nodeId`; where the lesson stands derives from those tags. " +
+				(ctx.planVisualMode === "off" ? "Planned illustrations disabled. Omit visuals."
+					: ctx.planVisualMode === "local" ? "Local rendering only. Supply a compact standalone svg for each visual, or omit the entry and use an inline figure during teaching."
+					: "Include visuals with short qualitative prompts for selected nodes only."),
 			parameters: planInitInput,
-			execute: serverExecute("plan_init", planInitInput, async ({ mermaid }) => {
+			execute: serverExecute("plan_init", planInitInput, async ({ mermaid, visuals }) => {
 				const { chatId, chatStore } = ctx;
 				const record = chatStore.getChat(chatId);
 				if (!record) return { ok: false, error: `Chat not found: ${chatId}` };
@@ -87,15 +97,28 @@ export function planTools(ctx: PlanToolContext): Record<string, AgentTool<any>> 
 					// createTree validates the structure (duplicate ids, missing
 					// edge endpoints, self-loops, cycles → PlanTreeError).
 					const next = createTree(parsed.plan.nodes, parsed.plan.edges);
+					const byNode = new Map<string, PlanVisual>();
+					for (const entry of visuals ?? []) {
+						const nodeId = entry.nodeId.trim();
+						const prompt = entry.prompt.trim();
+						const caption = entry.caption.trim();
+						const svg = entry.svg?.trim();
+						if (!next.nodes.some((n) => n.id === nodeId) || !prompt || !caption || byNode.has(nodeId)) {
+							return { ok: false, error: `Invalid visual for "${nodeId}". Use one entry per existing node with a non-empty prompt and caption.` };
+						}
+						byNode.set(nodeId, { nodeId, prompt, caption, ...(svg ? { svg } : {}) });
+					}
+					if (byNode.size) next.visuals = [...byNode.values()];
 					chatStore.saveTree(chatId, next);
 					// Context diet: content = the validated nodeIds + the reminder (the
-				// ids just became binding for every quiz/explain call); details =
+					// ids just became binding for every quiz/explain call); details =
 					// the full tree for the record/UI — the plan popup's latestTree
 					// seam, agent-invisible (the serializer sends content only).
 					return {
 						text: JSON.stringify({
 							ok: true,
 							nodeIds: next.nodes.map((n) => n.id),
+							...(next.visuals ? { plannedIllustrations: [...byNode.keys()], display: 'At that node use illustrate({mode:"planned",nodeId}). Never regenerate a planned figure.' } : {}),
 							reminder: PLAN_NODE_IDS_REMINDER,
 						}),
 						details: { ok: true, tree: next },

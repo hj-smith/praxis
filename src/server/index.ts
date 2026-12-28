@@ -116,6 +116,7 @@ export * from "./missions.ts";
 export * from "./translate-thinking.ts";
 export * from "./chem-render.ts";
 export * from "./illustrate.ts";
+export { planIllustrations } from "./plan-illustrations.ts";
 export { backfillSessionTitles, requestSessionTitle, sessionProgress } from "./session-title.ts";
 export { companionReviewResponse } from "./companion-review.ts";
 export { getQuickReviewQueue, pregenerateQuickCards, quickReviewResponse, submitQuickReviewResult } from "./quick-review.ts";

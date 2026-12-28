@@ -2,6 +2,7 @@ import { moveChat, compactionInFlight, deleteChatSession, ensureQuestionPreparat
 import { pendingPluginQuestionOf, activeProblemOf, buildLessonMemoryView, isLessonCompleted, isPracticeCompleted } from "@/src/core";
 import { isPluginHostError } from "@/src/server/plugin-host";
 import { storeFileErrorResponse } from "@/src/store/read-file";
+import { planIllustrations } from "@/src/server";
 
 function sessionError(error: unknown, status = 500): Response {
 	return storeFileErrorResponse(error) ?? Response.json({ error: error instanceof Error ? error.message : String(error) }, {
@@ -55,7 +56,7 @@ async function readSession(req: Request, id: string) {
 	// route died with the redesign; the Extract POST stays). getChat
 	// already 404'd, so the block exists.
 	// Wave D (owner-approved 2026-09-26): the record's messages are native
-	// agent history, served VERBATIM — the client derives its view
+	// agent history with read-only prepared figure references on plan results — the client derives its view
 	// (core/view.ts projectView). turnInFlight lets a returning client
 	// re-attach to a running turn; coverage is the chat view's ring meter.
 	// Snapshot bytes have a session-scoped endpoint; do not resend the whole image pool on every poll.
@@ -63,7 +64,7 @@ async function readSession(req: Request, id: string) {
 	const { imageSnapshots: _imageSnapshots, ...record } = chat;
 	return Response.json({
 		...record,
-		messages: chat.messages,
+		messages: planIllustrations.forView(chat),
 		pluginQuestionAvailability: pluginQuestionAvailabilityOf(chat, questionResolver),
 		pluginProblemAvailability: pluginProblemAvailabilityOf(chat, problemResolver),
 		pricing: sessionCost(chat),

@@ -26,9 +26,18 @@ export interface PlanEdge {
 	to: string;
 }
 
+/** Qualitative illustrations only. Progress and cached assets live outside the map. */
+export interface PlanVisual {
+	nodeId: string;
+	prompt: string;
+	caption: string;
+	svg?: string;
+}
+
 export interface PlanTree {
 	nodes: PlanNode[];
 	edges: PlanEdge[];
+	visuals?: PlanVisual[];
 	/** Increments on every mutation — lets the UI animate/react to changes. */
 	version: number;
 }

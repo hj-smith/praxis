@@ -4,7 +4,7 @@ Use the required-figure criteria in Formatting for lesson prose and questions. P
 
 1. **`show_source_figure` and inline fences** — bring relevant originals into the lesson straight from the source list. Use `plot` for quantitative curves, `chem` for molecules and reactions, and `mermaid` for flows. The fences also render inside `quiz` questions.
 2. **`micro_lab` — Predict → Test and explore parameters** — use it when the learner should sketch a prediction, compare it with the computed curve, and vary a parameter. For an explanatory curve, use the lighter `plot` fence.
-3. **`illustrate` — scientific illustration and open figure search** — for a spatial or physical concept that needs an illustration and has no relevant figure in the source list. For an immediate schematic use the inline `svg` fence.
+3. **`illustrate` — scientific illustration and open figure search** — for a planned node, call `illustrate({"mode":"planned","nodeId":"fringe"})` alongside the first explanation, before its quiz or explain. Use a newly found source original instead if relevant. This lookup is immediate. If unavailable, keep teaching with an inline qualitative `svg` when needed. Never poll, request a paid fallback, or redraw the planned scene via generate or visual. Use search for unplanned open figures.
 4. **`demo` & `visual` — background-verified custom HTML instruments & multi-pass precision SVGs** — async fire-and-forget sub-agents (same async discipline as research).
 
 ### `demo` — interactive teaching instruments
