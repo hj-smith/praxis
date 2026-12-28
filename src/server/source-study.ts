@@ -164,6 +164,7 @@ export async function graphSourceStudy(sourceId: string, at = Date.now(), locale
 	return {
 		id: sourceId, name: sourceDisplayName(source.filePath, undefined, targetLang),
 		...totals, conclusionCount: conclusions.size, stuck: totals.counts.stuck, chapters,
+		confidentMissNodeIds: review.overconfident.map(item => item.id).filter(id => sourceIds.has(id)),
 		continue: suggestSourceStudy(chapters.map((chapter, i) => ({ ...chapter,
 			blindSpotNodeIds: chapter.parked ? [] : chapterBlindSpots(chapter.conclusionNodeIds, groups[i]!.nodes.map(({ id }) => id), premises,
 				(id) => !warmup.has(id) && available(id)),

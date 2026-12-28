@@ -19,7 +19,9 @@ describe("historical review evidence", () => {
 	it("retains easy grades instead of translating them into good", () => {
 		const events = [event(4, T0 + DAY)];
 		const snapshot = reviewSnapshotFromEvents([node], chats, events, T0 + 2 * DAY);
-		const scheduler = fsrs(generatorParameters({ request_retention: 0.9, enable_fuzz: false, enable_short_term: false }));
+		// This isolated node has no downstream dependencies, so it uses the standard tier.
+		assert.equal(snapshot.scheduled[0]!.targetRetention, 0.82);
+		const scheduler = fsrs(generatorParameters({ request_retention: 0.82, enable_fuzz: false, enable_short_term: false }));
 		let card = createEmptyCard(new Date(T0));
 		card.due = new Date(T0 + REVIEW_DEFAULTS.firstReviewDelayMs);
 		const expected = scheduler.next(card, new Date(T0 + DAY), 4 as Grade).card;

@@ -89,6 +89,33 @@ test("adaptation off: today's stacked card, nothing measured, no layout reported
 	} finally { await act(async () => root.unmount()); host.remove(); }
 });
 
+test("probe confidence shortcuts control the existing score, reset, and submit without a second answer", async () => {
+	const host = document.createElement("div"); document.body.append(host);
+	const root = createRoot(host);
+	const answers: (number | undefined)[] = [];
+	try {
+		await act(async () => root.render(<QuestionDock toolName="probe" toolCallId="probe-shortcut" input={input}
+			expanded onExpand={() => {}} onSubmit={answer => { answers.push(answer.confidence); }} dictationClaim={false} />));
+		const [sure, unsure] = host.querySelectorAll<HTMLButtonElement>("[data-question-confidence] button");
+		const value = () => host.querySelector<HTMLInputElement>('[data-testid="confidence-slider"]')!.value;
+		assert.equal(value(), "50");
+		await act(async () => unsure!.click());
+		assert.equal(value(), "30");
+		await act(async () => unsure!.click());
+		assert.equal(value(), "50");
+		await act(async () => sure!.click());
+		assert.equal(value(), "90");
+		assert.equal(sure!.getAttribute("aria-pressed"), "true");
+		assert.deepEqual(answers, []);
+		await act(async () => host.querySelector<HTMLButtonElement>('[role="radio"]')!.click());
+		const submit = host.querySelector<HTMLButtonElement>('button[type="submit"]');
+		assert.ok(submit && !submit.disabled);
+		// linkedom does not perform the native form submission following a button click.
+		await act(async () => { submit.closest("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
+		assert.deepEqual(answers, [90]);
+	} finally { await act(async () => root.unmount()); host.remove(); }
+});
+
 test("adaptation on: question left, options + confidence right (one scroller), thinking full width below; typing never re-measures", async () => {
 	const layouts: (QuestionLayout | null)[] = [];
 	measurements = 0;

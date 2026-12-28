@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { sourceStudyOpening } from "../src/core/source-study-session.ts";
 import type { GraphNode } from "../src/core/contracts/graph.ts";
 import type { NodeLearnMemory, NodeLearnState } from "../src/core/graph-terrain.ts";
 import { chapterBlindSpots, sourceStudyChapters, sourceStudyStatus, suggestSourceStudy } from "../src/core/source-study.ts";
@@ -8,6 +9,13 @@ import { newGraphContextMessage, type LhMessage } from "../src/core/native-messa
 
 const day = 86_400_000;
 const now = Date.parse("2026-12-07T08:00:00Z");
+test("rechecking a confident miss targets just the selected source proposition", () => {
+	const opening = sourceStudyOpening({ name: "实验", propositions: [{ id: "n_p", name: "活化能", statement: "..." }],
+		probe: { min: 1, max: 1, chapters: [] } });
+	assert.match(opening, /只测「活化能」/);
+	assert.match(opening, /sourceNodeId 设为 n_p/);
+	assert.doesNotMatch(opening, /下一章|整份快速/);
+});
 const memory: NodeLearnMemory = { reps: 2, due: "2026-12-09", retrievability: 0.8, stability: 4, state: "review", routing: "recall" };
 const learned: NodeLearnState = { stage: "lit", mastery: 0.8, brightness: 1, struggling: false, dueRing: false, masteredGold: false };
 const event = (at: number, correct = true): ReviewEvent => ({ at, correct, grade: correct ? 3 : 1, nodeId: "n_r", chatId: "lesson", concludeCallId: String(at) });

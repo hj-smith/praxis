@@ -91,6 +91,8 @@ const OTHER_PLACEHOLDER = "Type your own answer…";
 // question-layout.ts) centers the slider between the last option (whose
 // list ends in 8px) and whatever follows — 8+6 above, 14 below (owner).
 const QC_CONFIDENCE_ROW = "flex items-center gap-3";
+const QC_PRESETS = "mt-1.5 flex flex-wrap gap-2";
+const QC_PRESET = "min-h-9 rounded-md border border-border px-3 text-sm text-muted-foreground hover:bg-muted aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-foreground disabled:opacity-40";
 const QC_CONFIDENCE_LABEL = "shrink-0 text-xs font-medium uppercase tracking-wide";
 const QC_CONFIDENCE_TRACK = "relative h-4 min-w-0 flex-1";
 // Balanced gaps (owner): the rail is inset 8px in its track on both ends,
@@ -169,7 +171,8 @@ export function questionCardStandIn(doc: Document, c: QuestionCardContent): { qu
 			el("div", QC_CONFIDENCE_ROW,
 				el("span", QC_CONFIDENCE_LABEL, "Confidence"),
 				el("div", QC_CONFIDENCE_TRACK),
-				el("span", QC_CONFIDENCE_VALUE, "50%")))
+				el("span", QC_CONFIDENCE_VALUE, "50%")),
+			el("div", QC_PRESETS, el("span", QC_PRESET, "Confident"), el("span", QC_PRESET, "Not sure")))
 		: null;
 	return { question, options, confidence };
 }
@@ -178,6 +181,7 @@ const copy = {
 	en: {
 		probe: "Probe", recall: "Recall", prediction: "Prediction", check: "Check", explain: "Explain", question: "Question",
 		reveal: "Check your understanding", open: "Open", answer: "Answer", selectAll: " · select all that apply",
+		confident: "Confident", unsure: "Not sure",
 		confidence: "Confidence", confidenceDescription: "Confidence — the probability your selected answer is correct",
 		confidenceHint: "The probability your selected answer is correct — 50% is a coin flip. Adjust with ←/→.",
 		confidenceValue: (value: number) => `${value} percent`,
@@ -189,6 +193,7 @@ const copy = {
 	"zh-CN": {
 		probe: "摸底", recall: "回忆", prediction: "预测", check: "检查", explain: "解释", question: "提问",
 		reveal: "检查你的理解", open: "开始", answer: "作答", selectAll: " · 选择所有符合的选项",
+		confident: "有把握", unsure: "拿不准",
 		confidence: "把握程度", confidenceDescription: "把握程度——你认为所选答案正确的概率",
 		confidenceHint: "你认为所选答案正确的概率——50% 表示两种结果一样可能。使用 ←/→ 调整。",
 		confidenceValue: (value: number) => `百分之${value}`,
@@ -974,6 +979,16 @@ function QuestionDockForm({
 					>
 						{sel.dontKnow ? "—" : `${CONFIDENCE_STOPS[confIdx]}%`}
 					</span>
+				</div>
+				<div className={QC_PRESETS}>
+					{([[90, labels.confident], [30, labels.unsure]] as const).map(([value, label]) => (
+						<button type="button" key={value} className={QC_PRESET} disabled={sel.dontKnow}
+							aria-pressed={!sel.dontKnow && CONFIDENCE_STOPS[confIdx] === value}
+							onClick={() => setConfIdx(current => CONFIDENCE_STOPS[current] === value
+								? DEFAULT_CONFIDENCE_INDEX : CONFIDENCE_STOPS.indexOf(value))}>
+							{label}
+						</button>
+					))}
 				</div>
 			</div>
 	) : null;

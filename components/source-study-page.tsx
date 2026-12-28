@@ -113,6 +113,7 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 	const nextChapter = data.chapters.find(({ id }) => id === recommendation?.chapterId);
 	const chapterTitles = new Map(data.chapters.map(({ id, title }) => [id, chapterName(title)]));
 	const freshSource = data.counts.unseen === data.points;
+	const confidentMisses = (data.confidentMissNodeIds ?? []).flatMap(id => data.propositions[id] ?? []);
 	const openChapter = (id: string, jump = false) => {
 		setTab("chapters");
 		setSelected(id);
@@ -222,6 +223,17 @@ export function SourceStudyPage({ sourceId, initialStudy }: { sourceId: string; 
 				<span className={styles.muted}>{data.points} 个知识点 · {data.conclusionCount} 条核心结论</span></div>
 			<Progress mastery={data.mastery} learned={data.learned} />
 			<div className={styles.legend}>{bands.map((status) => <span key={status}><StateLabel status={status} /> <strong>{data.counts[status]}</strong></span>)}</div>
+			{confidentMisses.length > 0 && <details className={styles.misses}>
+				<summary>有把握却答错 · {confidentMisses.length} 个知识点</summary>
+				{confidentMisses.map(node => <article className={styles.defense} key={node.id}>
+					<h3><Link href={nodeLink(node.id)}><StudyMathText text={node.name} /></Link></h3>
+					<p><StudyMathText text={node.statement} /></p>
+					<button type="button" className={styles.button} disabled={busy}
+						onClick={() => openLesson([node.id], "再测一次", undefined, 0, 0, { min: 1, max: 1, chapters: [] })}>
+						再测一次
+					</button>
+				</article>)}
+			</details>}
 			{data.chapters.length > 0 && <section className={styles.heatmap} aria-label="全书热力带">
 				<h2>全书热力带</h2>
 				<div className={styles.bands}>{data.chapters.map((chapter) => <button type="button" key={chapter.id} title={chapterName(chapter.title)}

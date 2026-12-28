@@ -19,6 +19,14 @@ export function sourceStudyOpening({ name, attachment, chapter, propositions, re
 		: "根据会话带入的原文知识点出题和讲解，证据不足时说明缺哪项数据。";
 	const names = (picks: readonly GraphContextPick[]) => picks.map(({ name }) => name).join("；");
 	if (probe) {
+		if (probe.max === 1 && propositions.length === 1) {
+			const point = propositions[0]!;
+			return [
+				`给我做${scope}的单点摸底。只测「${point.name}」，换一个条件，直接出一道能判分的 probe 题卡。`,
+				`将 sourceNodeId 设为 ${point.id}。题面不显示编号，答完讲清判断依据，提示我返回资料学习页。`,
+				grounded,
+			].join("\n");
+		}
 		const count = probe.min === probe.max ? String(probe.min) : `${probe.min}–${probe.max}`;
 		return [
 			`给我做${scope}的${chapter ? "单章" : "整份快速"}摸底，共 ${count} 题。直接出第一题，不需要先问学习目标或讲定义。每轮只发一张可作答的 probe 题卡。`,
