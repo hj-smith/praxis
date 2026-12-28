@@ -47,7 +47,7 @@ In that same call include optional `visuals` for the whole section. Pick only no
 
 `plan_init({"mermaid":"graph TD\n  field[Electric field] --> fringe[Edge effects]","visuals":[{"nodeId":"fringe","prompt":"Cross-section of two finite parallel plates. Contrast straight field lines in the middle with lines bending around the edges. No scale or numbers.","caption":"看电场线在极板边缘怎样弯曲。"}]})`
 
-Use short, self-contained briefs with no answers. Reuse an existing compact SVG via the optional `svg` field when available. A rewrite replaces the entire list, so retain entries still needed. The list starts no work until teaching begins.
+Use short, self-contained briefs with no answers. Reuse an existing compact SVG via the optional `svg` field when available. A rewrite replaces the entire list, so retain entries still needed. Background preparation starts when the planning turn finishes. Do not wait for the drawings or skip plan confirmation.
 
 **Stress-test the roots before presenting.** For every node you're treating as foundational, ask: is this genuinely an unconditional truth *for him*, or a disguised theorem that itself derives from something simpler he'd accept at face value? If it derives, push it down and extend the map — never found the lesson on a mid-level fact. A wrong root corrupts everything hung off it, and roots are far easier to audit in a drawn map than mid-flow.
 

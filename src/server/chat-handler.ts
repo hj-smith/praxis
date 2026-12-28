@@ -1722,7 +1722,7 @@ export async function handleChatInput(
 				// ones stay parked for the chat's next run (the registry is the
 				// stranding safety net — the agent's undrained copy died above).
 				reconcileUserSteers(chatId, stamped);
-				if (saved && !turnErrored && teaching) void planIllustrations.kick(saved);
+				if (saved && !turnErrored && saved.tree?.visuals?.length) void planIllustrations.kick(saved);
 				if (saved && !turnErrored && process.env.NODE_ENV !== "test") kickQuestionPreparation(saved);
 				// THE SETTLE KICK (owner round 14): the turn settled — if the
 				// projection is now over threshold, the summary starts in the

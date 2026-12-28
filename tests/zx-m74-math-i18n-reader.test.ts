@@ -262,6 +262,7 @@ describe("AudioWalkView & SourceStudyPage bare-formula KaTeX rendering", () => {
 		const { SourceStudyPage } = await import("../components/source-study-page.tsx");
 		const study: GraphSourceStudy = {
 			id: "src_bures",
+			confidentMissNodeIds: [],
 			name: "Bures_2016_Angew_order_in_catalyst_VTNA_10.1002-anie.201508983",
 			points: 2,
 			counts: { steady: 0, fresh: 0, taught: 0, unseen: 2, stuck: 0 },

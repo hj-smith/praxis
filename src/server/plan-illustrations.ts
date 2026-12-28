@@ -74,7 +74,7 @@ export function createPlanIllustrations({
 			const chat = getChat(chatId);
 			const tree = chat?.tree;
 			if (!chat || chat.trashedAt || chat.kind === "practice" || !tree?.visuals?.length ||
-				phaseAt3Lh(chat.messages) !== "teach") return;
+				phaseAt3Lh(chat.messages) === "probe") return;
 			const settings = readSettings();
 			if (!enabled(settings)) return;
 			const current = derivePlanStatusesLh(tree, chat.messages).current;

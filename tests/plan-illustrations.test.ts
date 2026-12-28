@@ -47,7 +47,7 @@ async function lesson(visuals?: PlanVisual[]) {
 	return { read, append, rewrite };
 }
 
-test("plan presentation is inert, first tagged check prewarms the whole lesson once and lookup never waits", async () => {
+test("the saved plan prewarms once before the first teaching question without revealing a figure early", async () => {
 	const { read, append, rewrite } = await lesson([intro, visual, { ...visual, nodeId: "recap", caption: "回看边缘弯曲" }]);
 	const original = read().tree;
 	assert.equal((await rewrite([{ ...visual, nodeId: "absent" }])).ok, false);
@@ -59,9 +59,6 @@ test("plan presentation is inert, first tagged check prewarms the whole lesson o
 	const services = { readSettings: () => settings, allowed: () => true,
 		draw: async (prompt: string) => { calls.push(prompt); start.resolve(); await gate.promise; return svg; } };
 	const service = createPlanIllustrations(services);
-	await service.kick(read());
-	assert.deepEqual(calls, []);
-	append(call("quiz", { nodeId: "field" }));
 	const job = service.kick(read());
 	assert.equal(service.kick(read()), job);
 	await start.promise;
@@ -72,6 +69,9 @@ test("plan presentation is inert, first tagged check prewarms the whole lesson o
 	gate.resolve();
 	await job;
 	assert.deepEqual(calls, [intro.prompt, visual.prompt]);
+	assert.equal(cards(service.forView(read())).length, 0);
+	append(call("quiz", { nodeId: "field" }));
+	assert.equal(cards(service.forView(read())).length, 1);
 	const restarted = createPlanIllustrations(services);
 	await restarted.kick(read());
 	const ready = restarted.forTeacher(read());
