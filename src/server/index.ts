@@ -141,3 +141,4 @@ export { graphStudyDetail, graphSourcePage } from "./graph-source.ts";
 export { graphNoteInput, graphNotes } from "./graph-notes.ts";
 
 export { feedbackCredentials, feedbackToken, localFeedbackWindow, publishFeedback, saveFeedbackCredentials } from "./feedback.ts";
+export { submitAsyncJob, readAsyncJob, cancelAsyncJob } from "./async-jobs.ts";

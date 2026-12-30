@@ -271,7 +271,7 @@ async function synthesizeMissionGapsOptional(
 			content: JSON.stringify({ objective, existingCheckpoints: existingFrontier.map(({ title, statement }) => ({ title, statement })) }),
 			timestamp: Date.now(),
 		}],
-	}), { signal: AbortSignal.timeout(isExternalCliProvider(slot.provider) ? 30_000 : 6_000), maxTokens: 600 }).result();
+	}), { signal: AbortSignal.timeout(60_000), maxTokens: 600 }).result();
 	if (response.stopReason !== "stop") throw new Error(response.errorMessage ?? `Prerequisite analysis stopped: ${response.stopReason}`);
 	const text = response.content.filter(block => block.type === "text").map(block => block.text).join("").trim();
 	const parsed: unknown = JSON.parse(text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));

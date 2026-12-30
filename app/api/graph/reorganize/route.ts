@@ -6,7 +6,7 @@ export async function POST(req: Request) {
 	const { propositions, chains } = graphChainTable();
 	const candidates = graphProposals(propositions, chains, zh);
 	const analogyPromise = discoverCrossContinentAnalogies(
-		AbortSignal.any([req.signal, AbortSignal.timeout(25_000)]),
+		req.signal,
 		{ zh, save: false },
 	).then(
 		({ bridges }) => ({ analogyProposals: bridges }),
@@ -21,7 +21,7 @@ export async function POST(req: Request) {
 	try {
 		const response = await graphLearningCompletion(
 			`Review candidate knowledge-graph edits. Keep only plausible duplicates or directed inferences supported by the statements. Use only the supplied kind/from/to tuples. Return a JSON array of {kind,from,to,reason}; use ${zh ? "Simplified Chinese" : "English"} for the reason.`,
-			JSON.stringify({ nodes, candidates }), AbortSignal.any([req.signal, AbortSignal.timeout(12_000)]),
+			JSON.stringify({ nodes, candidates }), req.signal,
 		);
 		const parsed: unknown = JSON.parse(response.replace(/^```(?:json)?\s*|\s*```$/gi, ""));
 		const proposals = validateGraphProposals(parsed, candidates);

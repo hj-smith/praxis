@@ -67,7 +67,7 @@ function cached<T>(key: unknown, make: () => Promise<T>): Promise<{ value: T; ca
 	});
 }
 
-async function runModel(systemPrompt: string, content: string, timeoutMs = 60_000): Promise<string> {
+async function runModel(systemPrompt: string, content: string, timeoutMs = 180_000): Promise<string> {
 	const spec = translationModel();
 	const engine = piEngineForSpec(spec, false);
 	const agent = new Agent({
@@ -175,7 +175,7 @@ export async function translateParagraphs(input: { paragraphs: string[]; title?:
 			`Return strict JSON only: {"source": ["<paragraph 1 exactly as given, with only those split words rejoined>", ...], "paragraphs": ["<translation of 1>", ...]}, each list with exactly ${input.paragraphs.length} items, in order. In "source" change nothing but those spaces: no spelling, punctuation or wording.${glossaryBlock(terms)}`,
 		].join("\n");
 		const user = [input.title ? `DOCUMENT TITLE: ${input.title}` : "", ...input.paragraphs.map((p, i) => `[${i + 1}]\n${p}`)].filter(Boolean).join("\n\n");
-		const out = jsonObject(await runModel(system, user, 120_000));
+		const out = jsonObject(await runModel(system, user, 240_000));
 		const list = Array.isArray(out.paragraphs) ? out.paragraphs.map(String) : [];
 		if (list.length !== input.paragraphs.length) throw new Error("Translation came back with a different paragraph count; please retry");
 		const cleaned = Array.isArray(out.source) ? out.source.map(String) : [];
